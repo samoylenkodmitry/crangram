@@ -82,7 +82,6 @@ version = "0.1.0"
 dependencies = [
  "crangram-crypto",
  "crangram-tl",
- "log",
  "miniz_oxide",
  "thiserror",
  "zeroize",
