@@ -18,7 +18,7 @@ use zeroize::Zeroize;
 use crate::{error::MtprotoError, session::MsgIdGenerator};
 
 const UNENCRYPTED_HEADER_LEN: usize = 20;
-const MAX_TRANSPORT_PADDING: usize = 15;
+const MAX_TRANSPORT_PADDING: usize = 512;
 const MIN_ENTROPY_BYTES: usize = 32;
 const PQ_INNER_PADDED_LEN: usize = 192;
 const RSA_PAD_RETRY_BYTES: usize = 256;

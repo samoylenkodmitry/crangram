@@ -179,6 +179,7 @@ pub struct TelegramClient {
     connection: ConnectionStatus,
     pending_phone: Option<String>,
     pending_password: Option<String>,
+    pending_qr_login: bool,
     qr_refresh_at_ms: u64,
     users: HashMap<i64, UserRecord>,
     chats: HashMap<i64, ChatRecord>,
@@ -285,6 +286,7 @@ impl TelegramClient {
             connection,
             pending_phone: None,
             pending_password: None,
+            pending_qr_login: false,
             qr_refresh_at_ms: 0,
             users: HashMap::new(),
             chats: HashMap::new(),
@@ -338,6 +340,7 @@ impl TelegramClient {
             ClientCommand::SubmitPassword { password } => self.handle_submit_password(password),
             ClientCommand::StartQrLogin => self.request_qr_token(),
             ClientCommand::CancelQrLogin => {
+                self.pending_qr_login = false;
                 self.auth_stage = AuthStage::EnterPhone {
                     env: self.session.env,
                 };
@@ -596,8 +599,10 @@ impl TelegramClient {
 
     fn request_qr_token(&mut self) {
         if !self.session.has_api_credentials() || !self.link.is_ready() {
+            self.pending_qr_login = true;
             return;
         }
+        self.pending_qr_login = false;
         let req = functions::auth::ExportLoginToken {
             api_id: self.session.api_id,
             api_hash: self.session.api_hash.clone(),
@@ -1236,10 +1241,14 @@ impl TelegramClient {
                 let _ = save_session(&self.session);
                 self.media.reset_downloads_for_dc(dc_id.bare_id());
                 if matches!(self.auth_stage, AuthStage::Authorized) {
+                    self.pending_qr_login = false;
                     self.connection = ConnectionStatus::Syncing;
                     self.request_initial_sync();
                 } else {
                     self.connection = ConnectionStatus::Connected;
+                    if self.pending_qr_login {
+                        self.request_qr_token();
+                    }
                 }
                 self.mark_dirty();
             }
