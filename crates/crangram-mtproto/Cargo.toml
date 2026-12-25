@@ -1,0 +1,20 @@
+[package]
+name = "crangram-mtproto"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Sans-I/O pure-Rust MTProto 2.0 transport, auth key exchange, session, and RPC multiplexer"
+
+[lints]
+workspace = true
+
+[dependencies]
+crangram-crypto.workspace = true
+crangram-tl.workspace = true
+log.workspace = true
+miniz_oxide.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true

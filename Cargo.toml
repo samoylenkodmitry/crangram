@@ -1,0 +1,99 @@
+[workspace]
+members = [
+    "crates/crangram-tl",
+    "crates/crangram-crypto",
+    "crates/crangram-mtproto",
+    "crates/crangram-secret",
+    "crates/crangram-voip",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/samoylenkodmitry/crangram"
+authors = ["Dmitry Samoylenko"]
+keywords = ["telegram", "mtproto", "cranpose", "cranos", "messenger"]
+categories = ["network-programming", "gui"]
+
+[workspace.dependencies]
+crangram-tl = { path = "crates/crangram-tl", version = "0.1.0" }
+crangram-crypto = { path = "crates/crangram-crypto", version = "0.1.0" }
+crangram-mtproto = { path = "crates/crangram-mtproto", version = "0.1.0" }
+crangram-secret = { path = "crates/crangram-secret", version = "0.1.0" }
+crangram-voip = { path = "crates/crangram-voip", version = "0.1.0" }
+
+thiserror = "2.0"
+anyhow = "1.0"
+log = "0.4"
+miniz_oxide = "0.8"
+aes = "0.8"
+sha1 = "0.10"
+sha2 = "0.10"
+hmac = "0.12"
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+md-5 = "0.10"
+num-bigint = "0.4"
+num-integer = "0.1"
+num-traits = "0.2"
+zeroize = { version = "1.8", features = ["derive"] }
+opus-pure = "0.2.6"
+
+# Copied from Cranpose workspace lints to keep the codebase strictly safe, clean, and fast.
+[workspace.lints.rust]
+unsafe_code = "deny"
+unreachable_pub = "warn"
+unused_qualifications = "warn"
+linker_messages = "deny"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+todo = "deny"
+dbg_macro = "deny"
+clone_on_copy = "deny"
+redundant_locals = "deny"
+unwrap_used = "deny"
+allow_attributes_without_reason = "deny"
+clone_on_ref_ptr = "warn"
+use_self = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
+string_add = "warn"
+disallowed_types = "deny"
+disallowed_methods = "warn"
+redundant_clone = "warn"
+or_fun_call = "warn"
+cloned_instead_of_copied = "warn"
+assigning_clones = "warn"
+uninlined_format_args = "warn"
+redundant_closure_for_method_calls = "warn"
+map_unwrap_or = "warn"
+semicolon_if_nothing_returned = "warn"
+manual_let_else = "warn"
+unnested_or_patterns = "warn"
+explicit_iter_loop = "warn"
+ignored_unit_patterns = "warn"
+needless_raw_string_hashes = "warn"
+elidable_lifetime_names = "warn"
+manual_assert = "warn"
+multiple_inherent_impl = "deny"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.dev.build-override]
+debug = false
+opt-level = 3
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
+debug = 0

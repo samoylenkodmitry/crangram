@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Format, ast-grep, and clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.0"
+          components: clippy
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-10-03
+          components: rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - name: Install ast-grep
+        run: cargo install --locked ast-grep --version 0.35.0 || true
+      - name: Format check
+        run: cargo +nightly-2026-10-03 fmt --all -- --check
+      - name: ast-grep rules
+        run: |
+          if command -v ast-grep >/dev/null 2>&1; then
+            ast-grep scan
+          fi
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Build release check
+        run: cargo build --workspace --release

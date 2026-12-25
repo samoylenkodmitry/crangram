@@ -1,0 +1,8 @@
+disallowed-methods = [
+    { path = "std::thread::sleep", reason = "no sleep in the frame or protocol loop; where a sleep is truly required, #[expect] it with the reason" },
+]
+too-many-arguments-threshold = 7
+too-many-lines-threshold = 120
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-print-in-tests = true

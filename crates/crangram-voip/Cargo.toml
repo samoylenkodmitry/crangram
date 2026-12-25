@@ -1,0 +1,20 @@
+[package]
+name = "crangram-voip"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Pure-Rust Telegram VoIP engine (signaling, reflector UDP, Opus via opus-pure, DSP)"
+
+[lints]
+workspace = true
+
+[dependencies]
+crangram-crypto.workspace = true
+crangram-tl.workspace = true
+log.workspace = true
+opus-pure.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true

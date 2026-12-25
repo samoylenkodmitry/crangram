@@ -1,0 +1,16 @@
+[package]
+name = "crangram-tl"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "From-scratch Telegram TL parser, code generator (Layer 237, MTProto, E2E), and wire codec"
+
+[lints]
+workspace = true
+
+[dependencies]
+miniz_oxide.workspace = true
+thiserror.workspace = true

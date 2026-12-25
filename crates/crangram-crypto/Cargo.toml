@@ -1,0 +1,25 @@
+[package]
+name = "crangram-crypto"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Pure-Rust Telegram cryptography (AES-IGE, AES-CTR, RSA, DH, PQ, SRP-6a, KDFs, fingerprints)"
+
+[lints]
+workspace = true
+
+[dependencies]
+aes.workspace = true
+hmac.workspace = true
+md-5.workspace = true
+num-bigint.workspace = true
+num-integer.workspace = true
+num-traits.workspace = true
+pbkdf2.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true
