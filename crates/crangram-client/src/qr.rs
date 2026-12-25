@@ -132,7 +132,7 @@ fn build_codewords(data: &[u8], spec: &VersionSpec) -> Vec<u8> {
         bits.push(false);
     }
     let mut bytes = Vec::with_capacity(spec.data_codewords);
-    for chunk in bits.chunks_exact(8) {
+    for chunk in bits.as_chunks::<8>().0 {
         let mut b = 0u8;
         for &bit in chunk {
             b = (b << 1) | u8::from(bit);
@@ -148,10 +148,10 @@ fn build_codewords(data: &[u8], spec: &VersionSpec) -> Vec<u8> {
     let block_data_len = spec.data_codewords / spec.blocks;
     let mut data_blocks = Vec::with_capacity(spec.blocks);
     let mut ec_blocks = Vec::with_capacity(spec.blocks);
-    let gen = rs_generator(spec.ec_per_block);
+    let generator = rs_generator(spec.ec_per_block);
     for chunk in bytes.chunks_exact(block_data_len) {
         data_blocks.push(chunk);
-        ec_blocks.push(rs_remainder(chunk, &gen));
+        ec_blocks.push(rs_remainder(chunk, &generator));
     }
 
     let mut out = Vec::with_capacity(spec.data_codewords + spec.blocks * spec.ec_per_block);
@@ -205,8 +205,8 @@ fn rs_generator(degree: usize) -> Vec<u8> {
     poly
 }
 
-fn rs_remainder(data: &[u8], gen: &[u8]) -> Vec<u8> {
-    let ec_len = gen.len() - 1;
+fn rs_remainder(data: &[u8], generator: &[u8]) -> Vec<u8> {
+    let ec_len = generator.len() - 1;
     let mut rem = vec![0u8; ec_len];
     for &byte in data {
         let factor = byte ^ rem[0];
@@ -214,7 +214,7 @@ fn rs_remainder(data: &[u8], gen: &[u8]) -> Vec<u8> {
         if let Some(last) = rem.last_mut() {
             *last = 0;
         }
-        for (slot, &g) in rem.iter_mut().zip(gen.iter().skip(1)) {
+        for (slot, &g) in rem.iter_mut().zip(generator.iter().skip(1)) {
             *slot ^= gf_mul(g, factor);
         }
     }
@@ -283,7 +283,11 @@ impl BaseGrid {
         for dy in -2..=2isize {
             for dx in -2..=2isize {
                 let dark = dx.abs().max(dy.abs()) != 1;
-                self.set_fixed((cx as isize + dx) as usize, (cy as isize + dy) as usize, dark);
+                self.set_fixed(
+                    (cx as isize + dx) as usize,
+                    (cy as isize + dy) as usize,
+                    dark,
+                );
             }
         }
     }
@@ -427,13 +431,13 @@ impl BaseGrid {
 
 fn mask_bit(mask: u8, x: usize, y: usize) -> bool {
     match mask {
-        0 => (x + y) % 2 == 0,
-        1 => y % 2 == 0,
-        2 => x % 3 == 0,
-        3 => (x + y) % 3 == 0,
-        4 => ((y / 2) + (x / 3)) % 2 == 0,
+        0 => (x + y).is_multiple_of(2),
+        1 => y.is_multiple_of(2),
+        2 => x.is_multiple_of(3),
+        3 => (x + y).is_multiple_of(3),
+        4 => ((y / 2) + (x / 3)).is_multiple_of(2),
         5 => ((x * y) % 2) + ((x * y) % 3) == 0,
-        6 => (((x * y) % 2) + ((x * y) % 3)) % 2 == 0,
-        _ => (((x + y) % 2) + ((x * y) % 3)) % 2 == 0,
+        6 => (((x * y) % 2) + ((x * y) % 3)).is_multiple_of(2),
+        _ => (((x + y) % 2) + ((x * y) % 3)).is_multiple_of(2),
     }
 }

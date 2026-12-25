@@ -1,0 +1,64 @@
+[package]
+name = "crangram-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "CranGram cross-platform application shell (Linux, macOS, iOS, Android)"
+
+[lints]
+workspace = true
+
+[lib]
+crate-type = ["rlib", "cdylib", "staticlib"]
+path = "src/lib.rs"
+
+[[bin]]
+name = "crangram"
+path = "src/main.rs"
+required-features = ["desktop"]
+
+[[bin]]
+name = "crangram-ios"
+path = "src/ios_main.rs"
+required-features = ["ios"]
+
+[features]
+default = ["desktop"]
+desktop = [
+    "cranpose/desktop",
+    "cranpose/renderer-wgpu",
+    "cranpose/audio-desktop",
+    "cranpose/image-loading",
+    "cranpose/color-glyphs",
+    "cranpose-services/http-native",
+]
+ios = [
+    "cranpose/ios",
+    "cranpose/renderer-wgpu",
+    "cranpose/audio",
+    "cranpose/image-loading",
+    "cranpose/color-glyphs",
+    "cranpose-services/http-native",
+]
+android = [
+    "cranpose/android",
+    "cranpose/renderer-wgpu",
+    "cranpose/audio",
+    "cranpose/image-loading",
+    "cranpose/color-glyphs",
+    "cranpose-services/http-native",
+]
+renderer-pixels = ["cranpose/renderer-pixels"]
+
+[dependencies]
+anyhow.workspace = true
+crangram-client.workspace = true
+crangram-ui.workspace = true
+cranpose.workspace = true
+cranpose-services.workspace = true
+log.workspace = true

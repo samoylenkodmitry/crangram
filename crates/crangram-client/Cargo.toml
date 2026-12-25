@@ -1,0 +1,26 @@
+[package]
+name = "crangram-client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Cooperative pure-Rust Telegram client built strictly on Cranpose unified services"
+
+[lints]
+workspace = true
+
+[dependencies]
+crangram-crypto.workspace = true
+crangram-mtproto.workspace = true
+crangram-secret.workspace = true
+crangram-tl.workspace = true
+crangram-voip.workspace = true
+cranpose-audio.workspace = true
+cranpose-services.workspace = true
+log.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true

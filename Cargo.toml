@@ -5,6 +5,9 @@ members = [
     "crates/crangram-mtproto",
     "crates/crangram-secret",
     "crates/crangram-voip",
+    "crates/crangram-client",
+    "crates/crangram-ui",
+    "apps/crangram-app",
 ]
 resolver = "2"
 
@@ -24,6 +27,12 @@ crangram-crypto = { path = "crates/crangram-crypto", version = "0.1.0" }
 crangram-mtproto = { path = "crates/crangram-mtproto", version = "0.1.0" }
 crangram-secret = { path = "crates/crangram-secret", version = "0.1.0" }
 crangram-voip = { path = "crates/crangram-voip", version = "0.1.0" }
+crangram-client = { path = "crates/crangram-client", version = "0.1.0" }
+crangram-ui = { path = "crates/crangram-ui", version = "0.1.0" }
+
+cranpose = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "89c5a306b505351e902aa01e695632a29c87a05f", default-features = false }
+cranpose-services = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "89c5a306b505351e902aa01e695632a29c87a05f", default-features = false }
+cranpose-audio = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "89c5a306b505351e902aa01e695632a29c87a05f", default-features = false }
 
 thiserror = "2.0"
 anyhow = "1.0"
@@ -40,6 +49,11 @@ num-integer = "0.1"
 num-traits = "0.2"
 zeroize = { version = "1.8", features = ["derive"] }
 opus-pure = "0.2.6"
+
+[patch.crates-io]
+cranpose-wgpu = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "89c5a306b505351e902aa01e695632a29c87a05f" }
+cranpose-naga = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "89c5a306b505351e902aa01e695632a29c87a05f" }
+cranpose-tiny-skia = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "89c5a306b505351e902aa01e695632a29c87a05f" }
 
 # Copied from Cranpose workspace lints to keep the codebase strictly safe, clean, and fast.
 [workspace.lints.rust]

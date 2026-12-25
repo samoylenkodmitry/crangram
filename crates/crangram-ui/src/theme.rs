@@ -1,0 +1,167 @@
+// Telegram-inspired dark and light palettes driven by Cranpose's system theme service.
+
+use cranpose::{
+    prelude::{
+        Color, SpanStyle, SystemBarIcons, SystemTheme, TextStyle, ThemeSystemBarAppearance,
+        composable, local_system_theme,
+    },
+    text::{FontFamily, FontWeight, TextDecoration, TextUnit},
+};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct CrangramPalette {
+    pub(crate) is_dark: bool,
+    pub(crate) window_bg: Color,
+    pub(crate) sidebar_bg: Color,
+    pub(crate) surface: Color,
+    pub(crate) surface_elevated: Color,
+    pub(crate) divider: Color,
+    pub(crate) accent: Color,
+    pub(crate) accent_soft: Color,
+    pub(crate) bubble_in: Color,
+    pub(crate) bubble_out: Color,
+    pub(crate) bubble_out_meta: Color,
+    pub(crate) text_primary: Color,
+    pub(crate) text_secondary: Color,
+    pub(crate) text_muted: Color,
+    pub(crate) text_on_accent: Color,
+    pub(crate) secret_green: Color,
+    pub(crate) secret_soft: Color,
+    pub(crate) danger_red: Color,
+    pub(crate) warning_amber: Color,
+    pub(crate) code_bg: Color,
+    pub(crate) spoiler_cover: Color,
+    pub(crate) badge_muted: Color,
+    pub(crate) selected_chat: Color,
+    pub(crate) scrim: Color,
+}
+
+impl CrangramPalette {
+    pub(crate) const fn dark() -> Self {
+        Self {
+            is_dark: true,
+            window_bg: Color::from_rgb_u8(0x0E, 0x16, 0x21),
+            sidebar_bg: Color::from_rgb_u8(0x17, 0x21, 0x2B),
+            surface: Color::from_rgb_u8(0x1E, 0x2C, 0x3A),
+            surface_elevated: Color::from_rgb_u8(0x24, 0x34, 0x47),
+            divider: Color::from_rgb_u8(0x10, 0x19, 0x21),
+            accent: Color::from_rgb_u8(0x2A, 0xAB, 0xEE),
+            accent_soft: Color::from_rgba_u8(0x2A, 0xAB, 0xEE, 0x2E),
+            bubble_in: Color::from_rgb_u8(0x18, 0x25, 0x33),
+            bubble_out: Color::from_rgb_u8(0x2B, 0x52, 0x78),
+            bubble_out_meta: Color::from_rgb_u8(0x8C, 0xB3, 0xD9),
+            text_primary: Color::from_rgb_u8(0xF5, 0xF5, 0xF5),
+            text_secondary: Color::from_rgb_u8(0x89, 0x9C, 0xAF),
+            text_muted: Color::from_rgb_u8(0x63, 0x76, 0x89),
+            text_on_accent: Color::from_rgb_u8(0xFF, 0xFF, 0xFF),
+            secret_green: Color::from_rgb_u8(0x34, 0xC7, 0x59),
+            secret_soft: Color::from_rgba_u8(0x34, 0xC7, 0x59, 0x2A),
+            danger_red: Color::from_rgb_u8(0xEF, 0x53, 0x50),
+            warning_amber: Color::from_rgb_u8(0xF5, 0xA6, 0x23),
+            code_bg: Color::from_rgb_u8(0x0F, 0x19, 0x24),
+            spoiler_cover: Color::from_rgb_u8(0x3D, 0x4F, 0x61),
+            badge_muted: Color::from_rgb_u8(0x3D, 0x4F, 0x61),
+            selected_chat: Color::from_rgb_u8(0x2B, 0x52, 0x78),
+            scrim: Color::from_rgba_u8(0x00, 0x00, 0x00, 0x8C),
+        }
+    }
+
+    pub(crate) const fn light() -> Self {
+        Self {
+            is_dark: false,
+            window_bg: Color::from_rgb_u8(0xE6, 0xEB, 0xEF),
+            sidebar_bg: Color::from_rgb_u8(0xFF, 0xFF, 0xFF),
+            surface: Color::from_rgb_u8(0xF1, 0xF4, 0xF7),
+            surface_elevated: Color::from_rgb_u8(0xFF, 0xFF, 0xFF),
+            divider: Color::from_rgb_u8(0xE4, 0xE8, 0xEC),
+            accent: Color::from_rgb_u8(0x2A, 0xAB, 0xEE),
+            accent_soft: Color::from_rgba_u8(0x2A, 0xAB, 0xEE, 0x24),
+            bubble_in: Color::from_rgb_u8(0xFF, 0xFF, 0xFF),
+            bubble_out: Color::from_rgb_u8(0xEF, 0xFD, 0xDE),
+            bubble_out_meta: Color::from_rgb_u8(0x55, 0xA0, 0x52),
+            text_primary: Color::from_rgb_u8(0x11, 0x18, 0x20),
+            text_secondary: Color::from_rgb_u8(0x6D, 0x79, 0x85),
+            text_muted: Color::from_rgb_u8(0x8F, 0x9B, 0xA8),
+            text_on_accent: Color::from_rgb_u8(0xFF, 0xFF, 0xFF),
+            secret_green: Color::from_rgb_u8(0x28, 0xA7, 0x45),
+            secret_soft: Color::from_rgba_u8(0x28, 0xA7, 0x45, 0x24),
+            danger_red: Color::from_rgb_u8(0xE5, 0x39, 0x35),
+            warning_amber: Color::from_rgb_u8(0xE0, 0x91, 0x00),
+            code_bg: Color::from_rgb_u8(0xEB, 0xF0, 0xF5),
+            spoiler_cover: Color::from_rgb_u8(0xBA, 0xC4, 0xCE),
+            badge_muted: Color::from_rgb_u8(0xB9, 0xC3, 0xCC),
+            selected_chat: Color::from_rgb_u8(0x41, 0x9F, 0xD9),
+            scrim: Color::from_rgba_u8(0x00, 0x00, 0x00, 0x66),
+        }
+    }
+}
+
+pub(crate) fn palette(override_dark: Option<bool>) -> CrangramPalette {
+    let is_dark = override_dark
+        .unwrap_or_else(|| matches!(local_system_theme().current(), SystemTheme::Dark));
+    if is_dark {
+        CrangramPalette::dark()
+    } else {
+        CrangramPalette::light()
+    }
+}
+
+#[composable]
+pub(crate) fn ApplySystemBars(is_dark: bool) {
+    let icons = if is_dark {
+        SystemBarIcons::Light
+    } else {
+        SystemBarIcons::Dark
+    };
+    ThemeSystemBarAppearance(icons);
+}
+
+pub(crate) fn avatar_color(index: u8) -> Color {
+    const PALETTE: [Color; 8] = [
+        Color::from_rgb_u8(0xE1, 0x70, 0x76),
+        Color::from_rgb_u8(0xEE, 0xA5, 0x67),
+        Color::from_rgb_u8(0x8E, 0x7D, 0xD6),
+        Color::from_rgb_u8(0x65, 0xA8, 0x5B),
+        Color::from_rgb_u8(0x52, 0xB4, 0xC2),
+        Color::from_rgb_u8(0x5B, 0x9B, 0xD5),
+        Color::from_rgb_u8(0xDE, 0x6F, 0xA1),
+        Color::from_rgb_u8(0x6E, 0x89, 0xA4),
+    ];
+    PALETTE[usize::from(index) % PALETTE.len()]
+}
+
+pub(crate) fn identicon_shade(level: u8) -> Color {
+    match level & 3 {
+        0 => Color::from_rgb_u8(0xFF, 0xFF, 0xFF),
+        1 => Color::from_rgb_u8(0xD5, 0xE6, 0xF3),
+        2 => Color::from_rgb_u8(0x2D, 0x57, 0x75),
+        _ => Color::from_rgb_u8(0x2F, 0x28, 0x2F),
+    }
+}
+
+pub(crate) fn text_style(size: f32, weight: FontWeight, color: Color) -> TextStyle {
+    TextStyle::from_span_style(SpanStyle {
+        color: Some(color),
+        font_size: TextUnit::Sp(size),
+        font_weight: Some(weight),
+        ..SpanStyle::default()
+    })
+}
+
+pub(crate) fn mono_style(size: f32, color: Color) -> TextStyle {
+    TextStyle::from_span_style(SpanStyle {
+        color: Some(color),
+        font_size: TextUnit::Sp(size),
+        font_family: Some(FontFamily::Monospace),
+        ..SpanStyle::default()
+    })
+}
+
+pub(crate) fn link_style(size: f32, color: Color) -> TextStyle {
+    TextStyle::from_span_style(SpanStyle {
+        color: Some(color),
+        font_size: TextUnit::Sp(size),
+        text_decoration: Some(TextDecoration::UNDERLINE),
+        ..SpanStyle::default()
+    })
+}

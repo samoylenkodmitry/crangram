@@ -1,0 +1,24 @@
+[package]
+name = "crangram-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Responsive Cranpose composable UI for CranGram (desktop, mobile, and CranOS)"
+
+[lints]
+workspace = true
+
+[dependencies]
+crangram-client.workspace = true
+crangram-mtproto.workspace = true
+crangram-secret.workspace = true
+crangram-tl.workspace = true
+crangram-voip.workspace = true
+cranpose = { workspace = true, features = ["image-loading"] }
+cranpose-services = { workspace = true, features = ["image-loading"] }
+log.workspace = true

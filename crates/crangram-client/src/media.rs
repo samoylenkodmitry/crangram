@@ -1,0 +1,787 @@
+//! Chunked cloud/secret media transfers and `.ogg` Opus voice-note encoding/playback.
+
+use std::collections::VecDeque;
+
+use crangram_crypto::md5;
+use crangram_mtproto::RpcErrorInfo;
+use crangram_secret::{EncryptedMediaMeta, decrypt_secret_file, encrypt_secret_file};
+use crangram_tl::{
+    TlSerialize,
+    api::{enums, functions, types},
+};
+use crangram_voip::audio::{
+    OPUS_SAMPLE_RATE, VoiceNoteEncoded, decode_voice_note, encode_voice_note,
+};
+use cranpose_services::fill_random;
+
+use crate::{
+    audio_bridge::CallAudioBridge,
+    error::ClientError,
+    model::ChatId,
+    storage::{load_media, save_media},
+};
+
+/// Download chunk size requested from `upload.getFile` (128 KiB).
+pub const DOWNLOAD_PART_BYTES: i32 = 128 * 1024;
+
+/// Upload chunk size passed to `upload.saveFilePart` / `upload.saveBigFilePart` (128 KiB).
+pub const UPLOAD_PART_BYTES: usize = 128 * 1024;
+
+/// Files strictly larger than 10 MiB use Telegram's `saveBigFilePart` path.
+pub const BIG_FILE_THRESHOLD: usize = 10 * 1024 * 1024;
+
+/// Hard upper bound for in-memory file transfers (64 MiB).
+pub const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
+
+const VOICE_PLAYBACK_CHUNK: usize = OPUS_SAMPLE_RATE as usize / 2;
+
+/// Target descriptor for a queued cloud or secret-chat file download.
+#[derive(Clone, Debug)]
+pub enum DownloadTarget {
+    /// Cloud message photo (`InputPhotoFileLocation`).
+    CloudPhoto {
+        /// Owning chat.
+        chat: ChatId,
+        /// Owning message ID.
+        message_id: i64,
+        /// Telegram photo ID.
+        photo_id: i64,
+        /// Photo access hash.
+        access_hash: i64,
+        /// Current file reference bytes.
+        file_reference: Vec<u8>,
+        /// Photo size type code (e.g. `"m"`, `"x"`, `"y"`).
+        thumb_size: String,
+        /// Storage DC ID.
+        dc_id: i16,
+    },
+    /// Cloud document or voice note (`InputDocumentFileLocation`).
+    CloudDocument {
+        /// Owning chat.
+        chat: ChatId,
+        /// Owning message ID.
+        message_id: i64,
+        /// Telegram document ID.
+        doc_id: i64,
+        /// Document access hash.
+        access_hash: i64,
+        /// Current file reference bytes.
+        file_reference: Vec<u8>,
+        /// Storage DC ID.
+        dc_id: i16,
+        /// Whether this document is a voice note.
+        is_voice: bool,
+        /// Original filename.
+        file_name: String,
+        /// MIME type string.
+        mime_type: String,
+    },
+    /// End-to-end encrypted Secret Chat file (`InputEncryptedFileLocation`).
+    SecretFile {
+        /// Secret chat ID.
+        chat_id: i32,
+        /// Owning message `random_id`.
+        message_id: i64,
+        /// Encrypted file ID.
+        file_id: i64,
+        /// Encrypted file access hash.
+        access_hash: i64,
+        /// Storage DC ID.
+        dc_id: i16,
+        /// AES-256-IGE key, IV, fingerprint, and plaintext size.
+        meta: EncryptedMediaMeta,
+        /// Whether the decrypted blob is an inline photo.
+        is_photo: bool,
+        /// Whether the decrypted blob is a voice note.
+        is_voice: bool,
+    },
+}
+
+impl DownloadTarget {
+    /// Returns the storage DC ID advertised by the server.
+    #[must_use]
+    pub const fn dc_id(&self) -> i16 {
+        match self {
+            Self::CloudPhoto { dc_id, .. }
+            | Self::CloudDocument { dc_id, .. }
+            | Self::SecretFile { dc_id, .. } => *dc_id,
+        }
+    }
+
+    fn to_location(&self) -> enums::InputFileLocation {
+        match self {
+            Self::CloudPhoto {
+                photo_id,
+                access_hash,
+                file_reference,
+                thumb_size,
+                ..
+            } => enums::InputFileLocation::InputPhotoFileLocation(Box::new(
+                types::InputPhotoFileLocation {
+                    id: *photo_id,
+                    access_hash: *access_hash,
+                    file_reference: file_reference.clone(),
+                    thumb_size: thumb_size.clone(),
+                },
+            )),
+            Self::CloudDocument {
+                doc_id,
+                access_hash,
+                file_reference,
+                ..
+            } => enums::InputFileLocation::InputDocumentFileLocation(Box::new(
+                types::InputDocumentFileLocation {
+                    id: *doc_id,
+                    access_hash: *access_hash,
+                    file_reference: file_reference.clone(),
+                    thumb_size: String::new(),
+                },
+            )),
+            Self::SecretFile {
+                file_id,
+                access_hash,
+                ..
+            } => enums::InputFileLocation::InputEncryptedFileLocation(
+                types::InputEncryptedFileLocation {
+                    id: *file_id,
+                    access_hash: *access_hash,
+                },
+            ),
+        }
+    }
+}
+
+/// Completed download emitted after caching (and decrypting for Secret Chats).
+#[derive(Clone, Debug)]
+pub struct CompletedDownload {
+    /// Original download target.
+    pub target: DownloadTarget,
+    /// Cache key stored in `blob_store`.
+    pub cache_key: String,
+    /// Ready-to-render plaintext bytes.
+    pub bytes: Vec<u8>,
+}
+
+/// Semantic send operation queued once an upload finishes all parts.
+#[derive(Clone, Debug)]
+pub enum UploadPayload {
+    /// Cloud photo message.
+    CloudPhoto {
+        /// Target chat.
+        chat: ChatId,
+        /// Optional caption.
+        caption: String,
+        /// Optional replied message ID.
+        reply_to_id: Option<i64>,
+        /// Client random correlation ID.
+        random_id: i64,
+    },
+    /// Cloud generic document message.
+    CloudDocument {
+        /// Target chat.
+        chat: ChatId,
+        /// Original filename.
+        file_name: String,
+        /// MIME type.
+        mime_type: String,
+        /// Optional caption.
+        caption: String,
+        /// Optional replied message ID.
+        reply_to_id: Option<i64>,
+        /// Client random correlation ID.
+        random_id: i64,
+    },
+    /// Cloud `.ogg` Opus voice note.
+    CloudVoice {
+        /// Target chat.
+        chat: ChatId,
+        /// Rounded duration in seconds.
+        duration_secs: i32,
+        /// Packed 5-bit Telegram waveform.
+        waveform: Vec<u8>,
+        /// Client random correlation ID.
+        random_id: i64,
+    },
+    /// Secret Chat encrypted photo.
+    SecretPhoto {
+        /// Target secret chat ID.
+        chat_id: i32,
+        /// Encryption metadata.
+        meta: EncryptedMediaMeta,
+        /// Image width and height in pixels.
+        dims: (i32, i32),
+        /// Caption text.
+        caption: String,
+        /// Client random correlation ID.
+        random_id: i64,
+    },
+    /// Secret Chat encrypted document.
+    SecretDocument {
+        /// Target secret chat ID.
+        chat_id: i32,
+        /// Encryption metadata.
+        meta: EncryptedMediaMeta,
+        /// Original filename.
+        file_name: String,
+        /// MIME type.
+        mime_type: String,
+        /// Caption text.
+        caption: String,
+        /// Client random correlation ID.
+        random_id: i64,
+    },
+    /// Secret Chat encrypted voice note.
+    SecretVoice {
+        /// Target secret chat ID.
+        chat_id: i32,
+        /// Encryption metadata.
+        meta: EncryptedMediaMeta,
+        /// Rounded duration in seconds.
+        duration_secs: i32,
+        /// Packed 5-bit Telegram waveform.
+        waveform: Vec<u8>,
+        /// Client random correlation ID.
+        random_id: i64,
+    },
+}
+
+/// Completed upload descriptor ready to be sent via `messages.sendMedia` or `messages.sendEncryptedFile`.
+#[derive(Clone, Debug)]
+pub enum ReadyUpload {
+    /// Cloud file handle.
+    Cloud {
+        /// Uploaded `InputFile` descriptor.
+        input_file: enums::InputFile,
+        /// Pending send payload.
+        payload: UploadPayload,
+    },
+    /// Secret Chat encrypted file handle.
+    Secret {
+        /// Uploaded `InputEncryptedFile` descriptor.
+        input_file: enums::InputEncryptedFile,
+        /// Pending send payload.
+        payload: UploadPayload,
+    },
+}
+
+/// Pending upload specification accepted by [`MediaQueue::enqueue_upload`].
+pub struct NewUpload {
+    /// Filename passed to Telegram.
+    pub file_name: String,
+    /// Raw plaintext bytes to upload (encrypted automatically for Secret Chats).
+    pub bytes: Vec<u8>,
+    /// Follow-up send action once all parts are acknowledged.
+    pub payload: UploadPayload,
+}
+
+/// Server acknowledgment status for an `upload.saveFilePart` / `saveBigFilePart` request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UploadAck {
+    /// Server stored the uploaded chunk.
+    Accepted,
+    /// Server rejected the uploaded chunk.
+    Rejected,
+}
+
+/// Chunked upload request awaiting dispatch on the home DC.
+pub struct OutboundUploadPart {
+    /// Queue job identifier.
+    pub job_id: u64,
+    /// Pre-serialized `upload.saveFilePart` or `upload.saveBigFilePart` query bytes.
+    pub query: Vec<u8>,
+}
+
+/// Chunked download request targeting a specific DC.
+pub struct OutboundDownloadPart {
+    /// Queue job identifier.
+    pub job_id: u64,
+    /// DC to send `upload.getFile` to.
+    pub dc_id: i16,
+    /// Typed `upload.getFile` request.
+    pub request: functions::upload::GetFile,
+}
+
+struct DownloadJob {
+    id: u64,
+    cache_key: String,
+    target: DownloadTarget,
+    dc_id: i16,
+    offset: i64,
+    data: Vec<u8>,
+    in_flight: bool,
+    failed: bool,
+}
+
+struct UploadJob {
+    id: u64,
+    file_id: i64,
+    file_name: String,
+    is_big: bool,
+    total_parts: i32,
+    next_part: i32,
+    acked_parts: i32,
+    data: Vec<u8>,
+    md5_hex: String,
+    in_flight: bool,
+    payload: UploadPayload,
+}
+
+/// Cooperative multi-DC chunked download and upload queue backed by `blob_store()`.
+#[derive(Default)]
+pub struct MediaQueue {
+    next_job_id: u64,
+    downloads: Vec<DownloadJob>,
+    uploads: Vec<UploadJob>,
+    completed_downloads: VecDeque<CompletedDownload>,
+    ready_uploads: VecDeque<ReadyUpload>,
+}
+
+impl MediaQueue {
+    /// Creates an empty transfer queue.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Enqueues a file download, serving immediately from `blob_store` if already cached.
+    pub fn enqueue_download(&mut self, cache_key: String, target: DownloadTarget) {
+        if self.downloads.iter().any(|job| job.cache_key == cache_key) {
+            return;
+        }
+        if let Ok(Some(bytes)) = load_media(&cache_key) {
+            self.completed_downloads.push_back(CompletedDownload {
+                target,
+                cache_key,
+                bytes,
+            });
+            return;
+        }
+        let id = self.alloc_id();
+        let dc_id = target.dc_id().max(1);
+        self.downloads.push(DownloadJob {
+            id,
+            cache_key,
+            target,
+            dc_id,
+            offset: 0,
+            data: Vec::new(),
+            in_flight: false,
+            failed: false,
+        });
+    }
+
+    /// Enqueues a cloud or Secret Chat upload, encrypting Secret Chat files with AES-256-IGE.
+    pub fn enqueue_upload(&mut self, spec: NewUpload) -> Result<(), ClientError> {
+        if spec.bytes.len() > MAX_FILE_BYTES {
+            return Err(ClientError::Unsupported("file exceeds 64 MiB limit"));
+        }
+        let (data, payload) = match spec.payload {
+            UploadPayload::SecretPhoto {
+                chat_id,
+                dims,
+                caption,
+                random_id,
+                ..
+            } => {
+                let (ct, meta) = encrypt_for_secret(&spec.bytes)?;
+                (
+                    ct,
+                    UploadPayload::SecretPhoto {
+                        chat_id,
+                        meta,
+                        dims,
+                        caption,
+                        random_id,
+                    },
+                )
+            }
+            UploadPayload::SecretDocument {
+                chat_id,
+                file_name,
+                mime_type,
+                caption,
+                random_id,
+                ..
+            } => {
+                let (ct, meta) = encrypt_for_secret(&spec.bytes)?;
+                (
+                    ct,
+                    UploadPayload::SecretDocument {
+                        chat_id,
+                        meta,
+                        file_name,
+                        mime_type,
+                        caption,
+                        random_id,
+                    },
+                )
+            }
+            UploadPayload::SecretVoice {
+                chat_id,
+                duration_secs,
+                waveform,
+                random_id,
+                ..
+            } => {
+                let (ct, meta) = encrypt_for_secret(&spec.bytes)?;
+                (
+                    ct,
+                    UploadPayload::SecretVoice {
+                        chat_id,
+                        meta,
+                        duration_secs,
+                        waveform,
+                        random_id,
+                    },
+                )
+            }
+            other => (spec.bytes, other),
+        };
+
+        let mut id_bytes = [0u8; 8];
+        fill_random(&mut id_bytes).map_err(|err| ClientError::Entropy(err.to_string()))?;
+        let file_id = i64::from_le_bytes(id_bytes);
+        let is_big = data.len() > BIG_FILE_THRESHOLD;
+        let total_parts = data.len().div_ceil(UPLOAD_PART_BYTES).max(1) as i32;
+        let md5_hex = if is_big {
+            String::new()
+        } else {
+            hex_encode(&md5(&data))
+        };
+        let id = self.alloc_id();
+        self.uploads.push(UploadJob {
+            id,
+            file_id,
+            file_name: spec.file_name,
+            is_big,
+            total_parts,
+            next_part: 0,
+            acked_parts: 0,
+            data,
+            md5_hex,
+            in_flight: false,
+            payload,
+        });
+        Ok(())
+    }
+
+    /// Returns the next idle download chunk ready to dispatch.
+    pub fn next_download_part(&mut self) -> Option<OutboundDownloadPart> {
+        let job = self
+            .downloads
+            .iter_mut()
+            .find(|job| !job.in_flight && !job.failed)?;
+        job.in_flight = true;
+        Some(OutboundDownloadPart {
+            job_id: job.id,
+            dc_id: job.dc_id,
+            request: functions::upload::GetFile {
+                precise: false,
+                cdn_supported: false,
+                location: job.target.to_location(),
+                offset: job.offset,
+                limit: DOWNLOAD_PART_BYTES,
+            },
+        })
+    }
+
+    /// Applies an `upload.File` response chunk, caching once the final chunk arrives.
+    pub fn on_download_result(&mut self, job_id: u64, file: enums::upload::File) {
+        let Some(pos) = self.downloads.iter().position(|job| job.id == job_id) else {
+            return;
+        };
+        match file {
+            enums::upload::File::File(chunk) => {
+                let job = &mut self.downloads[pos];
+                job.in_flight = false;
+                let chunk_len = chunk.bytes.len();
+                if job.data.len().saturating_add(chunk_len) > MAX_FILE_BYTES {
+                    self.downloads.remove(pos);
+                    return;
+                }
+                job.data.extend_from_slice(&chunk.bytes);
+                job.offset = job.offset.saturating_add(chunk_len as i64);
+                if chunk_len < DOWNLOAD_PART_BYTES as usize {
+                    let finished = self.downloads.remove(pos);
+                    let final_bytes = match &finished.target {
+                        DownloadTarget::SecretFile { meta, .. } => {
+                            match decrypt_secret_file(&finished.data, meta) {
+                                Ok(plain) => plain,
+                                Err(_) => return,
+                            }
+                        }
+                        DownloadTarget::CloudPhoto { .. }
+                        | DownloadTarget::CloudDocument { .. } => finished.data,
+                    };
+                    let _ = save_media(&finished.cache_key, &final_bytes);
+                    self.completed_downloads.push_back(CompletedDownload {
+                        target: finished.target,
+                        cache_key: finished.cache_key,
+                        bytes: final_bytes,
+                    });
+                }
+            }
+            enums::upload::File::CdnRedirect(_) => {
+                self.downloads[pos].in_flight = false;
+                self.downloads[pos].failed = true;
+            }
+        }
+    }
+
+    /// Handles a download RPC error, automatically retargeting `FILE_MIGRATE_X` redirects.
+    pub fn on_download_error(&mut self, job_id: u64, error: &RpcErrorInfo) -> Option<i16> {
+        let pos = self.downloads.iter().position(|job| job.id == job_id)?;
+        self.downloads[pos].in_flight = false;
+        if let Some(target_dc) = error.migrate_dc() {
+            let bare = target_dc.bare_id();
+            self.downloads[pos].dc_id = bare;
+            return Some(bare);
+        }
+        self.downloads[pos].failed = true;
+        None
+    }
+
+    /// Returns the next idle upload part ready to send on the home DC.
+    pub fn next_upload_part(&mut self) -> Option<OutboundUploadPart> {
+        let job = self
+            .uploads
+            .iter_mut()
+            .find(|job| !job.in_flight && job.next_part < job.total_parts)?;
+        let part_idx = job.next_part;
+        let start = (part_idx as usize) * UPLOAD_PART_BYTES;
+        let end = (start + UPLOAD_PART_BYTES).min(job.data.len());
+        let bytes = job.data[start..end].to_vec();
+        let query = if job.is_big {
+            functions::upload::SaveBigFilePart {
+                file_id: job.file_id,
+                file_part: part_idx,
+                file_total_parts: job.total_parts,
+                bytes,
+            }
+            .to_bytes()
+        } else {
+            functions::upload::SaveFilePart {
+                file_id: job.file_id,
+                file_part: part_idx,
+                bytes,
+            }
+            .to_bytes()
+        };
+        job.next_part += 1;
+        job.in_flight = true;
+        Some(OutboundUploadPart {
+            job_id: job.id,
+            query,
+        })
+    }
+
+    /// Acknowledges an uploaded file part and emits a [`ReadyUpload`] once all parts finish.
+    pub fn on_upload_result(&mut self, job_id: u64, ack: UploadAck) {
+        let Some(pos) = self.uploads.iter().position(|job| job.id == job_id) else {
+            return;
+        };
+        if ack == UploadAck::Rejected {
+            self.uploads.remove(pos);
+            return;
+        }
+        let job = &mut self.uploads[pos];
+        job.in_flight = false;
+        job.acked_parts += 1;
+        if job.acked_parts < job.total_parts {
+            return;
+        }
+        let finished = self.uploads.remove(pos);
+        let ready = match &finished.payload {
+            UploadPayload::SecretPhoto { meta, .. }
+            | UploadPayload::SecretDocument { meta, .. }
+            | UploadPayload::SecretVoice { meta, .. } => {
+                let input_file = if finished.is_big {
+                    enums::InputEncryptedFile::BigUploaded(types::InputEncryptedFileBigUploaded {
+                        id: finished.file_id,
+                        parts: finished.total_parts,
+                        key_fingerprint: meta.key_fingerprint,
+                    })
+                } else {
+                    enums::InputEncryptedFile::Uploaded(Box::new(
+                        types::InputEncryptedFileUploaded {
+                            id: finished.file_id,
+                            parts: finished.total_parts,
+                            md5_checksum: finished.md5_hex,
+                            key_fingerprint: meta.key_fingerprint,
+                        },
+                    ))
+                };
+                ReadyUpload::Secret {
+                    input_file,
+                    payload: finished.payload,
+                }
+            }
+            UploadPayload::CloudPhoto { .. }
+            | UploadPayload::CloudDocument { .. }
+            | UploadPayload::CloudVoice { .. } => {
+                let input_file = if finished.is_big {
+                    enums::InputFile::Big(types::InputFileBig {
+                        id: finished.file_id,
+                        parts: finished.total_parts,
+                        name: finished.file_name,
+                    })
+                } else {
+                    enums::InputFile::InputFile(Box::new(types::InputFile {
+                        id: finished.file_id,
+                        parts: finished.total_parts,
+                        name: finished.file_name,
+                        md5_checksum: finished.md5_hex,
+                    }))
+                };
+                ReadyUpload::Cloud {
+                    input_file,
+                    payload: finished.payload,
+                }
+            }
+        };
+        self.ready_uploads.push_back(ready);
+    }
+
+    /// Drops a failed upload job.
+    pub fn on_upload_error(&mut self, job_id: u64) {
+        self.uploads.retain(|job| job.id != job_id);
+    }
+
+    /// Resets any `in_flight` download targeting `dc_id` after a link reconnect.
+    pub fn reset_downloads_for_dc(&mut self, dc_id: i16) {
+        for job in &mut self.downloads {
+            if job.dc_id == dc_id {
+                job.in_flight = false;
+            }
+        }
+    }
+
+    /// Pops the next completed download.
+    pub fn pop_completed_download(&mut self) -> Option<CompletedDownload> {
+        self.completed_downloads.pop_front()
+    }
+
+    /// Pops the next completed upload ready for sending.
+    pub fn pop_ready_upload(&mut self) -> Option<ReadyUpload> {
+        self.ready_uploads.pop_front()
+    }
+
+    /// Removes all queued downloads and uploads.
+    pub fn clear(&mut self) {
+        self.downloads.clear();
+        self.uploads.clear();
+        self.completed_downloads.clear();
+        self.ready_uploads.clear();
+    }
+
+    fn alloc_id(&mut self) -> u64 {
+        let id = self.next_job_id;
+        self.next_job_id = self.next_job_id.wrapping_add(1);
+        id
+    }
+}
+
+/// Live `.ogg` Opus voice-note playback controller writing progressively into [`CallAudioBridge`].
+#[derive(Default)]
+pub struct VoicePlayer {
+    active: Option<(ChatId, i64)>,
+    pcm_48k: Vec<f32>,
+    cursor: usize,
+}
+
+impl VoicePlayer {
+    /// Creates an idle voice player.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Starts, restarts, or stops playback of the given `.ogg` Opus voice note.
+    ///
+    /// Returns `Ok(true)` if playback is now active, or `Ok(false)` if toggled off.
+    pub fn toggle(
+        &mut self,
+        chat: ChatId,
+        message_id: i64,
+        ogg_bytes: &[u8],
+        bridge: &mut CallAudioBridge,
+    ) -> Result<bool, ClientError> {
+        if self.active == Some((chat, message_id)) {
+            self.stop(bridge);
+            return Ok(false);
+        }
+        let (pcm, _dur) = decode_voice_note(ogg_bytes)?;
+        self.active = Some((chat, message_id));
+        self.pcm_48k = pcm;
+        self.cursor = 0;
+        bridge.clear_playback();
+        bridge.start_playback()?;
+        self.pump(bridge);
+        Ok(true)
+    }
+
+    /// Feeds pending decoded samples into `bridge` and reports whether playback state changed.
+    pub fn pump(&mut self, bridge: &mut CallAudioBridge) -> bool {
+        let Some(_active) = self.active else {
+            return false;
+        };
+        if self.cursor < self.pcm_48k.len() {
+            let end = (self.cursor + VOICE_PLAYBACK_CHUNK).min(self.pcm_48k.len());
+            let written = bridge.push_playback(&self.pcm_48k[self.cursor..end]);
+            self.cursor += written;
+            return true;
+        }
+        if bridge.playback_queued() == 0 {
+            self.stop(bridge);
+            return true;
+        }
+        false
+    }
+
+    /// Stops playback immediately and clears queued samples.
+    pub fn stop(&mut self, bridge: &mut CallAudioBridge) {
+        if self.active.is_some() {
+            self.active = None;
+            self.pcm_48k.clear();
+            self.cursor = 0;
+            bridge.stop_playback();
+        }
+    }
+
+    /// Returns `(chat, message_id, progress)` while a voice note is playing.
+    #[must_use]
+    pub fn state(&self) -> Option<(ChatId, i64, f32)> {
+        let (chat, msg_id) = self.active?;
+        let progress = if self.pcm_48k.is_empty() {
+            0.0
+        } else {
+            (self.cursor as f32 / self.pcm_48k.len() as f32).clamp(0.0, 1.0)
+        };
+        Some((chat, msg_id, progress))
+    }
+}
+
+/// Encodes recorded mono PCM into an RFC 7845 `.ogg` Opus voice note with Telegram waveform.
+pub fn encode_ogg_voice(pcm: &[f32], sample_rate: f32) -> Result<VoiceNoteEncoded, ClientError> {
+    Ok(encode_voice_note(pcm, sample_rate)?)
+}
+
+/// Encodes raw bytes as lowercase hexadecimal.
+#[must_use]
+pub fn hex_encode(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(char::from(HEX[usize::from(b >> 4)]));
+        out.push(char::from(HEX[usize::from(b & 0x0f)]));
+    }
+    out
+}
+
+fn encrypt_for_secret(plaintext: &[u8]) -> Result<(Vec<u8>, EncryptedMediaMeta), ClientError> {
+    let mut key = [0u8; 32];
+    let mut iv = [0u8; 32];
+    fill_random(&mut key).map_err(|err| ClientError::Entropy(err.to_string()))?;
+    fill_random(&mut iv).map_err(|err| ClientError::Entropy(err.to_string()))?;
+    Ok(encrypt_secret_file(plaintext, key, iv))
+}

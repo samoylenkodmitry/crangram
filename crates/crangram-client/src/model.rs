@@ -1,0 +1,608 @@
+//! Shared reactive view-model types and commands between `crangram-client` and `crangram-ui`.
+
+use crangram_mtproto::Environment;
+use crangram_voip::protocol::{CallEndReason, CallMedia, CallState, EndpointKind};
+
+/// Unified identifier for cloud users, groups, channels, and E2E secret chats.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ChatId {
+    /// Direct cloud chat with a Telegram user.
+    User(i64),
+    /// Basic cloud group chat.
+    Group(i64),
+    /// Megagroup or broadcast channel.
+    Channel(i64),
+    /// End-to-end encrypted Telegram Secret Chat.
+    Secret(i32),
+}
+
+impl ChatId {
+    /// Whether this chat uses client-client end-to-end encryption.
+    pub const fn is_secret(self) -> bool {
+        matches!(self, Self::Secret(_))
+    }
+
+    /// Stable numeric key for UI list keys and maps.
+    pub const fn stable_key(self) -> i64 {
+        match self {
+            Self::User(id) => id,
+            Self::Group(id) => -id,
+            Self::Channel(id) => -(1_000_000_000_000 + id),
+            Self::Secret(id) => (1_i64 << 50) + id as i64,
+        }
+    }
+}
+
+/// Connection phase of the MTProto session pool.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConnectionStatus {
+    /// No socket open yet.
+    Disconnected,
+    /// Opening TCP transport and running Obfuscated2 / auth key handshake.
+    Connecting,
+    /// Handshake complete; fetching initial dialogs and updates state.
+    Syncing,
+    /// Live connected session.
+    Connected,
+    /// Recoverable error; client will retry automatically.
+    Error(String),
+}
+
+/// Authentication state shown by the onboarding flow.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AuthStage {
+    /// Waiting for user's `api_id` and `api_hash` from `my.telegram.org`.
+    NeedsApiCredentials {
+        /// Environment to connect to (production or Telegram test DCs).
+        env: Environment,
+    },
+    /// Ready to enter phone number or switch to QR login.
+    EnterPhone {
+        /// Active environment.
+        env: Environment,
+    },
+    /// Verification code was sent to Telegram app or SMS.
+    EnterCode {
+        /// Phone number the code was sent to.
+        phone: String,
+        /// `phone_code_hash` returned by `auth.sendCode`.
+        phone_code_hash: String,
+    },
+    /// Two-step verification cloud password required (SRP-6a).
+    EnterPassword {
+        /// Optional password hint configured by the user.
+        hint: String,
+    },
+    /// QR login token active; render `token_url` as a QR matrix.
+    QrLogin {
+        /// `tg://login?token=<base64url>` payload to encode in QR.
+        token_url: String,
+        /// Unix timestamp when the current QR token expires.
+        expires_at: i32,
+    },
+    /// Signed in and syncing chats.
+    Authorized,
+}
+
+/// Dialog list folder filter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FolderTab {
+    /// Folder ID (`0` = All Chats, `1` = Archived, custom filter IDs otherwise).
+    pub id: i32,
+    /// Display title.
+    pub title: String,
+    /// Unread chat count badge inside this folder.
+    pub unread_count: u32,
+}
+
+/// One row in the chat list pane.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DialogSummary {
+    /// Chat identifier.
+    pub id: ChatId,
+    /// Display title (user name, group title, or channel name).
+    pub title: String,
+    /// Username without `@`, if available.
+    pub username: Option<String>,
+    /// Short preview of the latest message.
+    pub preview: String,
+    /// Formatted timestamp string (e.g. `14:32` or `Mon`).
+    pub time_label: String,
+    /// Unix timestamp of the last message for sorting.
+    pub last_date: i32,
+    /// Unread message count.
+    pub unread_count: u32,
+    /// Whether this chat is pinned to the top.
+    pub pinned: bool,
+    /// Whether notifications are muted.
+    pub muted: bool,
+    /// Whether the peer is currently online.
+    pub online: bool,
+    /// Optional peer status or typing label (e.g. `"typing..."`).
+    pub activity_label: Option<String>,
+    /// Whether this is an E2E secret chat.
+    pub is_secret: bool,
+    /// Secret chat peer approval / active status label.
+    pub secret_status: Option<String>,
+    /// Local avatar color index (`0..=7`).
+    pub avatar_color: u8,
+    /// Cached avatar RGBA image bytes (optional).
+    pub avatar_bytes: Option<Vec<u8>>,
+    /// Folder IDs this chat belongs to.
+    pub folder_id: i32,
+    /// Whether the peer can receive a 1:1 VoIP call.
+    pub supports_calls: bool,
+    /// Access hash needed for RPC calls (0 for secret chats handled internally).
+    pub access_hash: i64,
+}
+
+/// Formatting kind for a UTF-16/UTF-8 text entity span.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TextStyleKind {
+    /// Bold text.
+    Bold,
+    /// Italic text.
+    Italic,
+    /// Underline text.
+    Underline,
+    /// Strikethrough text.
+    Strike,
+    /// Inline monospace code.
+    Code,
+    /// Fenced preformatted code block.
+    Pre {
+        /// Optional language tag.
+        language: String,
+    },
+    /// Spoiler hidden span.
+    Spoiler,
+    /// Hyperlink URL.
+    Link(String),
+    /// `@username` mention.
+    Mention,
+    /// `#hashtag`.
+    Hashtag,
+    /// Block quote.
+    Blockquote,
+}
+
+/// Styled range within a message body (byte offsets in UTF-8 `text`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextSpan {
+    /// Inclusive UTF-8 start byte offset.
+    pub start: usize,
+    /// Exclusive UTF-8 end byte offset.
+    pub end: usize,
+    /// Visual style.
+    pub kind: TextStyleKind,
+}
+
+/// Reaction pill shown below a message bubble.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MessageReaction {
+    /// Emoji glyph.
+    pub emoji: String,
+    /// Total reaction count.
+    pub count: u32,
+    /// Whether the current user reacted with this emoji.
+    pub chosen: bool,
+}
+
+/// Media attachment displayed inside a message bubble.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MessageAttachment {
+    /// Photo preview.
+    Photo {
+        /// Optional downloaded raw image bytes (JPEG/PNG/WebP).
+        bytes: Option<Vec<u8>>,
+        /// Image width in pixels if known.
+        width: i32,
+        /// Image height in pixels if known.
+        height: i32,
+        /// Optional caption.
+        caption: String,
+    },
+    /// Voice note (`.ogg` Opus with Telegram 5-bit waveform).
+    VoiceNote {
+        /// Duration in seconds.
+        duration_secs: i32,
+        /// Normalized waveform bars (`0.0..=1.0`).
+        waveform: Vec<f32>,
+        /// Whether this voice note is currently playing.
+        playing: bool,
+        /// Playback progress (`0.0..=1.0`).
+        progress: f32,
+        /// Cached raw `.ogg` bytes when downloaded.
+        ogg_bytes: Option<Vec<u8>>,
+    },
+    /// Generic document or file attachment.
+    Document {
+        /// Original filename.
+        file_name: String,
+        /// MIME type.
+        mime_type: String,
+        /// Size in bytes.
+        size_bytes: i64,
+        /// Optional downloaded bytes saved/cached.
+        downloaded: bool,
+    },
+    /// Sticker preview.
+    Sticker {
+        /// Fallback emoji glyph.
+        alt: String,
+        /// Whether the sticker is animated (TGS/WebM).
+        animated: bool,
+    },
+    /// Geographic location pin.
+    GeoPoint {
+        /// Latitude degrees.
+        lat: f64,
+        /// Longitude degrees.
+        lon: f64,
+    },
+}
+
+/// Delivery status indicator for outgoing messages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeliveryState {
+    /// Queued locally while offline or sending.
+    Pending,
+    /// Accepted by Telegram server or peer secret chat.
+    Sent,
+    /// Read by the peer.
+    Read,
+    /// Failed to send.
+    Failed,
+}
+
+/// One message rendered inside a conversation timeline.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChatMessage {
+    /// Server message ID (or `random_id` for secret chat / pending local messages).
+    pub id: i64,
+    /// Sender display name.
+    pub sender_name: String,
+    /// Whether sent by the logged-in user.
+    pub outgoing: bool,
+    /// Message text body.
+    pub text: String,
+    /// Rich text entities covering `text`.
+    pub entities: Vec<TextSpan>,
+    /// Unix timestamp in seconds.
+    pub date: i32,
+    /// Formatted time string (e.g. `14:32`).
+    pub time_label: String,
+    /// Whether the message has been edited.
+    pub edited: bool,
+    /// Whether this message is pinned in the chat.
+    pub pinned: bool,
+    /// Optional sender name if forwarded.
+    pub forwarded_from: Option<String>,
+    /// Optional quoted message ID being replied to.
+    pub reply_to_id: Option<i64>,
+    /// Optional short snippet of the replied message.
+    pub reply_preview: Option<String>,
+    /// Delivery state for outgoing messages.
+    pub delivery: DeliveryState,
+    /// Reactions attached to this message.
+    pub reactions: Vec<MessageReaction>,
+    /// Optional media attachment.
+    pub attachment: Option<MessageAttachment>,
+    /// Secret-chat self-destruct timer in seconds (`0` = disabled).
+    pub ttl_seconds: i32,
+    /// Remaining self-destruct seconds (`Some(0)` means expired and pending purge).
+    pub ttl_remaining_secs: Option<u32>,
+    /// Whether this is a centered service notice (e.g. `"TTL set to 30s"`).
+    pub is_service: bool,
+}
+
+/// Metadata shown in the Secret Chat verification & controls sheet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SecretChatInfo {
+    /// Secret chat ID.
+    pub chat_id: i32,
+    /// Peer display name.
+    pub peer_name: String,
+    /// Current state label (`"Active"`, `"Waiting for peer"`, `"Discarded"`).
+    pub state_label: String,
+    /// Active protocol layer.
+    pub layer: i32,
+    /// Peer's advertised layer.
+    pub peer_layer: i32,
+    /// Current self-destruct timer in seconds (`0` = off).
+    pub ttl_seconds: i32,
+    /// Messages encrypted since the last PFS key rotation.
+    pub messages_since_rekey: u32,
+    /// Formatted hex fingerprint of the shared DH key.
+    pub hex_fingerprint: String,
+    /// 12×12 identicon shade grid (`0..=3`).
+    pub identicon: Option<[[u8; 12]; 12]>,
+    /// Whether this secret chat has an active verified key.
+    pub is_active: bool,
+}
+
+/// Live VoIP call snapshot rendered by the Call overlay / full-screen view.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VoipCallView {
+    /// Peer display name.
+    pub peer_name: String,
+    /// Peer user ID.
+    pub peer_user_id: i64,
+    /// Current call state.
+    pub state: CallState,
+    /// Audio-only or video call.
+    pub media: CallMedia,
+    /// Elapsed active duration in seconds.
+    pub duration_secs: u32,
+    /// Smoothed round-trip time in milliseconds.
+    pub rtt_ms: f32,
+    /// Packet loss ratio (`0.0..=1.0`).
+    pub loss_rate: f32,
+    /// Jitter estimate in milliseconds.
+    pub jitter_ms: f32,
+    /// Current adaptive Opus bitrate in bits per second.
+    pub bitrate_bps: i32,
+    /// Local mic RMS level (`0.0..=1.0`).
+    pub mic_level: f32,
+    /// Whether local mic is muted.
+    pub muted: bool,
+    /// Whether speakerphone output is active.
+    pub speaker: bool,
+    /// Whether the remote peer muted their microphone.
+    pub peer_muted: bool,
+    /// 4-emoji MITM verification fingerprint once DH exchange completes.
+    pub emojis: Option<[&'static str; 4]>,
+    /// Active transport endpoint kind (`Reflector` or `PeerToPeer`).
+    pub active_endpoint: Option<EndpointKind>,
+    /// Last termination reason when ended.
+    pub end_reason: Option<CallEndReason>,
+}
+
+/// Logged-in account profile summary.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AccountProfile {
+    /// Telegram user ID.
+    pub user_id: i64,
+    /// First name.
+    pub first_name: String,
+    /// Last name.
+    pub last_name: String,
+    /// Username without `@`.
+    pub username: Option<String>,
+    /// Phone number.
+    pub phone: Option<String>,
+    /// Home DC ID.
+    pub dc_id: i16,
+    /// Current push notification platform description.
+    pub push_status: String,
+    /// Approximate cached blob count in `blob_store`.
+    pub cached_blobs: usize,
+    /// Number of active secret chats.
+    pub secret_chat_count: usize,
+    /// Environment name (`"Production"` or `"Test"`).
+    pub environment: String,
+}
+
+/// Contact entry shown in the New Chat / New Secret Chat picker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContactSummary {
+    /// Telegram user ID.
+    pub user_id: i64,
+    /// Access hash required for starting chats / calls.
+    pub access_hash: i64,
+    /// Full display name.
+    pub name: String,
+    /// Optional username.
+    pub username: Option<String>,
+    /// Optional phone number.
+    pub phone: Option<String>,
+    /// Whether online right now.
+    pub online: bool,
+}
+
+/// Complete immutable snapshot published to Cranpose UI after each client tick.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AppSnapshot {
+    /// Connection status badge.
+    pub connection: ConnectionStatus,
+    /// Current authentication stage.
+    pub auth: AuthStage,
+    /// Logged-in profile if authorized.
+    pub profile: Option<AccountProfile>,
+    /// Folder tabs.
+    pub folders: Vec<FolderTab>,
+    /// Active folder ID.
+    pub active_folder_id: i32,
+    /// Sorted list of dialogs.
+    pub dialogs: Vec<DialogSummary>,
+    /// Currently open chat ID.
+    pub active_chat: Option<ChatId>,
+    /// Messages in the active chat (oldest to newest).
+    pub active_messages: Vec<ChatMessage>,
+    /// Info for the active secret chat, if one is open.
+    pub active_secret_info: Option<SecretChatInfo>,
+    /// Active or incoming VoIP call, if any.
+    pub active_call: Option<VoipCallView>,
+    /// Contacts for starting new cloud/secret chats.
+    pub contacts: Vec<ContactSummary>,
+    /// Search results returned for the current search query.
+    pub search_results: Vec<DialogSummary>,
+    /// Whether a voice note is currently being recorded.
+    pub recording_voice: bool,
+    /// Elapsed voice-note recording duration in seconds.
+    pub recording_secs: u32,
+    /// Live mic level while recording (`0.0..=1.0`).
+    pub recording_level: f32,
+    /// Transient status / toast message.
+    pub status_banner: Option<String>,
+    /// Optional configured API ID (hash is never exposed back).
+    pub saved_api_id: Option<i32>,
+    /// Whether dark theme preference is enabled (`None` = follow OS).
+    pub dark_theme_override: Option<bool>,
+}
+
+/// User actions dispatched from `crangram-ui` into `TelegramClient`.
+#[derive(Clone, Debug)]
+pub enum ClientCommand {
+    /// Saves Telegram developer API credentials and connects to the initial DC.
+    SetApiCredentials {
+        /// Numeric `api_id` from `my.telegram.org`.
+        api_id: i32,
+        /// `api_hash` string from `my.telegram.org`.
+        api_hash: String,
+        /// Target Telegram environment.
+        env: Environment,
+    },
+    /// Requests a login code via SMS/Telegram.
+    SubmitPhone {
+        /// International phone number (e.g. `+15551234567`).
+        phone: String,
+    },
+    /// Submits the login verification code.
+    SubmitCode {
+        /// Verification code digits.
+        code: String,
+    },
+    /// Submits the 2FA cloud password for SRP-6a verification.
+    SubmitPassword {
+        /// Cloud password string.
+        password: String,
+    },
+    /// Starts or refreshes QR code login (`auth.exportLoginToken`).
+    StartQrLogin,
+    /// Returns to phone login from QR login.
+    CancelQrLogin,
+    /// Signs out and clears session credentials.
+    LogOut,
+    /// Selects a folder filter tab.
+    SelectFolder(i32),
+    /// Opens a chat (or closes with `None` on mobile back).
+    OpenChat(Option<ChatId>),
+    /// Refreshes dialogs and contacts.
+    RefreshDialogs,
+    /// Loads older messages for the active chat.
+    LoadOlderHistory,
+    /// Runs a local + global search.
+    Search(String),
+    /// Sends a text message (optionally replying to a message ID).
+    SendText {
+        /// Target chat.
+        chat: ChatId,
+        /// Plain text body.
+        text: String,
+        /// Optional message ID being replied to.
+        reply_to_id: Option<i64>,
+    },
+    /// Edits an existing outgoing cloud message.
+    EditMessage {
+        /// Target chat.
+        chat: ChatId,
+        /// Message ID.
+        message_id: i64,
+        /// Updated text.
+        text: String,
+    },
+    /// Deletes a message for everyone where supported.
+    DeleteMessage {
+        /// Target chat.
+        chat: ChatId,
+        /// Message ID.
+        message_id: i64,
+    },
+    /// Toggles an emoji reaction on a cloud message.
+    ToggleReaction {
+        /// Target chat.
+        chat: ChatId,
+        /// Message ID.
+        message_id: i64,
+        /// Emoji string.
+        emoji: String,
+    },
+    /// Sends a file or image attachment chosen via `cranpose_services` picker.
+    SendAttachment {
+        /// Target chat.
+        chat: ChatId,
+        /// Filename.
+        file_name: String,
+        /// MIME type.
+        mime_type: String,
+        /// Raw bytes.
+        bytes: Vec<u8>,
+        /// Caption text.
+        caption: String,
+    },
+    /// Starts recording a voice note through `cranpose_audio::open_microphone`.
+    StartVoiceRecording,
+    /// Stops recording and sends the `.ogg` Opus voice note.
+    StopAndSendVoiceRecording {
+        /// Target chat.
+        chat: ChatId,
+    },
+    /// Cancels an active voice-note recording.
+    CancelVoiceRecording,
+    /// Toggles playback of a voice note message.
+    ToggleVoicePlayback {
+        /// Target chat.
+        chat: ChatId,
+        /// Message ID.
+        message_id: i64,
+    },
+    /// Notifies server/peer that the user is typing.
+    SendTyping(ChatId),
+    /// Marks messages up to `max_id` as read.
+    MarkRead {
+        /// Target chat.
+        chat: ChatId,
+        /// Highest read message ID.
+        max_id: i64,
+    },
+    /// Requests a new E2E secret chat with a user.
+    StartSecretChat {
+        /// Target Telegram user ID.
+        user_id: i64,
+        /// Target user's access hash.
+        access_hash: i64,
+    },
+    /// Sets self-destruct TTL timer (`0` disables) on a secret chat.
+    SetSecretTtl {
+        /// Secret chat ID.
+        chat_id: i32,
+        /// Timer in seconds.
+        ttl_seconds: i32,
+    },
+    /// Triggers manual PFS key rotation on a secret chat.
+    RekeySecretChat {
+        /// Secret chat ID.
+        chat_id: i32,
+    },
+    /// Discards and zeroizes a secret chat.
+    DiscardSecretChat {
+        /// Secret chat ID.
+        chat_id: i32,
+    },
+    /// Places a 1:1 VoIP call.
+    StartCall {
+        /// Target Telegram user ID.
+        user_id: i64,
+        /// Target user's access hash.
+        access_hash: i64,
+        /// Display name of the peer.
+        peer_name: String,
+        /// Audio or video mode.
+        media: CallMedia,
+    },
+    /// Accepts an incoming VoIP call.
+    AcceptCall,
+    /// Ends/declines the active or incoming VoIP call.
+    HangupCall,
+    /// Toggles local call microphone mute.
+    ToggleCallMute,
+    /// Toggles call speakerphone route.
+    ToggleCallSpeaker,
+    /// Clears cached downloaded media blobs.
+    ClearCache,
+    /// Sets an explicit dark/light override (`None` = follow OS theme).
+    SetThemeOverride(Option<bool>),
+    /// Dismisses the current transient status banner.
+    DismissBanner,
+}
