@@ -4,7 +4,7 @@ use std::{rc::Rc, sync::Arc};
 
 use crangram_client::model::{ClientCommand, ConnectionStatus};
 use cranpose::{
-    AsyncImage,
+    AsyncImage, MutableState,
     prelude::{
         Alignment, BasicSecureTextField, BasicTextFieldDecorated, BasicTextFieldOptions, Box,
         BoxSpec, Brush, Color, ContentScale, FocusRequester, ImageRequest, ImeAction, Key,
@@ -17,7 +17,7 @@ use cranpose::{
 };
 
 use crate::{
-    icons::{IconKind, VectorIcon},
+    icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButton},
     theme::{CrangramPalette, avatar_color, text_style},
 };
 
@@ -703,6 +703,87 @@ pub(crate) fn StyledTextField(
     });
 }
 
+#[composable]
+pub(crate) fn StyledSearchField(
+    state: TextFieldState,
+    placeholder: String,
+    focus: Option<FocusRef>,
+    modifier: Modifier,
+    palette: CrangramPalette,
+    on_clear: Option<Callback>,
+) {
+    let options = BasicTextFieldOptions {
+        text_style: text_style(14.0, FontWeight::NORMAL, palette.text_primary),
+        cursor_color: palette.accent,
+        line_limits: TextFieldLineLimits::SingleLine,
+        keyboard_options: KeyboardOptions {
+            ime_action: ImeAction::Search,
+            ..KeyboardOptions::default()
+        },
+        ..BasicTextFieldOptions::default()
+    };
+    let field_mod = wire_key_handlers(
+        modifier
+            .height_in(38.0, f32::INFINITY)
+            .background(palette.surface)
+            .rounded_corners(12.0)
+            .border(
+                1.0,
+                Brush::solid(palette.divider),
+                RoundedCornerShape::uniform(12.0),
+            )
+            .padding_each(10.0, 6.0, 6.0, 6.0),
+        state,
+        None,
+        None,
+        focus.as_ref(),
+    );
+    BasicTextFieldDecorated(state, field_mod, options, move |scope| {
+        let placeholder_inner = placeholder.clone();
+        let clear_cb = on_clear.clone();
+        let scope_rc = Rc::new(scope);
+        Row(
+            Modifier::empty().fill_max_width(),
+            RowSpec::new()
+                .horizontal_arrangement(LinearArrangement::SpacedBy(7.0))
+                .vertical_alignment(VerticalAlignment::CenterVertically),
+            move || {
+                VectorIcon(IconKind::Search, palette.text_muted, 15.0);
+                let ph = placeholder_inner.clone();
+                let sc = Rc::clone(&scope_rc);
+                Box(
+                    Modifier::empty().weight(1.0),
+                    BoxSpec::new().content_alignment(Alignment::CENTER_START),
+                    move || {
+                        if state.with_text(str::is_empty) {
+                            TextWithOptions(
+                                ph.clone(),
+                                Modifier::empty(),
+                                text_style(14.0, FontWeight::NORMAL, palette.text_muted),
+                                single_line_options(),
+                            );
+                        }
+                        sc.inner_text_field();
+                    },
+                );
+                if let Some(clear) = clear_cb.clone()
+                    && !state.with_text(str::is_empty)
+                {
+                    VectorIconButton(
+                        IconKind::Close,
+                        IconButtonSpec::compact(
+                            Color::from_rgba_u8(0, 0, 0, 0),
+                            palette.text_secondary,
+                            26.0,
+                        ),
+                        move || clear.call(),
+                    );
+                }
+            },
+        );
+    });
+}
+
 #[derive(Clone, PartialEq)]
 pub(crate) struct SecureFieldSpec {
     pub(crate) placeholder: String,
@@ -710,6 +791,7 @@ pub(crate) struct SecureFieldSpec {
     pub(crate) ime_action: ImeAction,
     pub(crate) on_submit: Option<Callback>,
     pub(crate) focus_requester: Option<FocusRef>,
+    pub(crate) reveal_toggle: Option<MutableState<bool>>,
 }
 
 impl SecureFieldSpec {
@@ -723,6 +805,7 @@ impl SecureFieldSpec {
             ime_action: ImeAction::Done,
             on_submit: None,
             focus_requester: None,
+            reveal_toggle: None,
         }
     }
 
@@ -733,6 +816,11 @@ impl SecureFieldSpec {
 
     pub(crate) fn with_focus(mut self, focus: FocusRef) -> Self {
         self.focus_requester = Some(focus);
+        self
+    }
+
+    pub(crate) fn with_reveal_toggle(mut self, revealed: MutableState<bool>) -> Self {
+        self.reveal_toggle = Some(revealed);
         self
     }
 }
@@ -746,6 +834,7 @@ pub(crate) fn StyledSecureField(
 ) {
     let fallback_focus = remember(FocusRef::new).with(Clone::clone);
     let focus = spec.focus_requester.unwrap_or(fallback_focus);
+    let reveal_toggle = spec.reveal_toggle;
     let obfuscation_mode = spec.obfuscation_mode;
     let on_keyboard_action = spec.on_submit.clone().map(|cb| {
         KeyboardActionHandler::new(move |_| {
@@ -770,11 +859,9 @@ pub(crate) fn StyledSecureField(
     let tap_focus = focus.clone();
     let placeholder = spec.placeholder;
     let on_submit = spec.on_submit;
-    // Wrapping BasicSecureTextField preserves secure=true (no clipboard copy/cut or accessibility leak)
-    // because OutputTransformation is not re-exported from cranpose. Tapping padding delegates focus.
-    Box(
+    let box_pad = if reveal_toggle.is_some() {
         modifier
-            .height_in(44.0, f32::INFINITY)
+            .height_in(40.0, f32::INFINITY)
             .background(palette.surface)
             .rounded_corners(10.0)
             .border(
@@ -785,25 +872,98 @@ pub(crate) fn StyledSecureField(
             .clickable(move |_: Point| {
                 tap_focus.request_focus();
             })
-            .padding_symmetric(12.0, 10.0),
+            .padding_each(12.0, 4.0, 6.0, 4.0)
+    } else {
+        modifier
+            .height_in(40.0, f32::INFINITY)
+            .background(palette.surface)
+            .rounded_corners(10.0)
+            .border(
+                1.0,
+                Brush::solid(palette.divider),
+                RoundedCornerShape::uniform(10.0),
+            )
+            .clickable(move |_: Point| {
+                tap_focus.request_focus();
+            })
+            .padding_symmetric(12.0, 10.0)
+    };
+    // Wrapping BasicSecureTextField preserves secure=true (no clipboard copy/cut or accessibility leak)
+    // because OutputTransformation is not re-exported from cranpose. Tapping padding delegates focus.
+    Box(
+        box_pad,
         BoxSpec::new().content_alignment(Alignment::CENTER_START),
         move || {
-            if state.with_text(str::is_empty) {
-                TextWithOptions(
-                    placeholder.clone(),
-                    Modifier::empty(),
-                    text_style(14.0, FontWeight::NORMAL, palette.text_muted),
-                    single_line_options(),
+            let ph = placeholder.clone();
+            let sub = on_submit.clone();
+            let foc = focus.clone();
+            let opts = options.clone();
+            if let Some(toggle) = reveal_toggle {
+                Row(
+                    Modifier::empty().fill_max_width(),
+                    RowSpec::new()
+                        .horizontal_arrangement(LinearArrangement::SpacedBy(4.0))
+                        .vertical_alignment(VerticalAlignment::CenterVertically),
+                    move || {
+                        let ph_inner = ph.clone();
+                        let sub_inner = sub.clone();
+                        let foc_inner = foc.clone();
+                        let opts_inner = opts.clone();
+                        Box(
+                            Modifier::empty().weight(1.0),
+                            BoxSpec::new().content_alignment(Alignment::CENTER_START),
+                            move || {
+                                if state.with_text(str::is_empty) {
+                                    TextWithOptions(
+                                        ph_inner.clone(),
+                                        Modifier::empty(),
+                                        text_style(14.0, FontWeight::NORMAL, palette.text_muted),
+                                        single_line_options(),
+                                    );
+                                }
+                                let inner_mod = wire_key_handlers(
+                                    Modifier::empty().fill_max_width(),
+                                    state,
+                                    sub_inner.clone(),
+                                    None,
+                                    Some(&foc_inner),
+                                );
+                                BasicSecureTextField(state, inner_mod, opts_inner.clone());
+                            },
+                        );
+                        VectorIconButton(
+                            if toggle.get() {
+                                IconKind::EyeOff
+                            } else {
+                                IconKind::Eye
+                            },
+                            IconButtonSpec::compact(
+                                Color::from_rgba_u8(0, 0, 0, 0),
+                                palette.text_secondary,
+                                28.0,
+                            ),
+                            move || toggle.set(!toggle.get()),
+                        );
+                    },
                 );
+            } else {
+                if state.with_text(str::is_empty) {
+                    TextWithOptions(
+                        ph,
+                        Modifier::empty(),
+                        text_style(14.0, FontWeight::NORMAL, palette.text_muted),
+                        single_line_options(),
+                    );
+                }
+                let inner_mod = wire_key_handlers(
+                    Modifier::empty().fill_max_width(),
+                    state,
+                    sub,
+                    None,
+                    Some(&foc),
+                );
+                BasicSecureTextField(state, inner_mod, opts);
             }
-            let inner_mod = wire_key_handlers(
-                Modifier::empty().fill_max_width(),
-                state,
-                on_submit.clone(),
-                None,
-                Some(&focus),
-            );
-            BasicSecureTextField(state, inner_mod, options.clone());
         },
     );
 }

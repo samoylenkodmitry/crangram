@@ -10,9 +10,13 @@ mod dialog_list;
 mod icons;
 mod message_content;
 mod message_view;
+#[cfg(feature = "preview")]
+mod preview;
 mod secret_sheet;
 mod settings_view;
 mod theme;
 mod widgets;
 
 pub use app::CrangramApp;
+#[cfg(feature = "preview")]
+pub use preview::{CrangramPreview, PreviewOverlays};

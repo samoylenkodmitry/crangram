@@ -1,6 +1,6 @@
 // Secret Chat E2E verification modal with 12×12 identicon, fingerprint, PFS rotation, and TTL.
 
-use std::time::Duration;
+use std::{rc::Rc, time::Duration};
 
 use crangram_client::model::{ClientCommand, SecretChatInfo};
 use cranpose::{
@@ -10,7 +10,7 @@ use cranpose::{
     prelude::{
         Alignment, Box, BoxSpec, Brush, Canvas, Color, Column, ColumnSpec, HorizontalAlignment,
         LinearArrangement, Modifier, Point, Rect, RoundedCornerShape, Row, RowSpec, ScrollState,
-        Size, Text, VerticalAlignment, composable, mutableStateOf, remember,
+        Size, Text, TextWithOptions, VerticalAlignment, composable, mutableStateOf, remember,
     },
     text::FontWeight,
     widgets::{Dialog, DialogSpec},
@@ -21,11 +21,11 @@ use crate::{
     theme::{CrangramPalette, identicon_shade, mono_style, text_style},
     widgets::{
         Callback, ConfirmActionRow, Dispatch, PillButton, format_fingerprint_blocks, format_ttl,
+        single_line_options,
     },
 };
 
-const TTL_ROW_SHORT: [i32; 4] = [0, 5, 30, 60];
-const TTL_ROW_LONG: [i32; 3] = [3600, 86_400, 604_800];
+const TTL_PRESETS: [i32; 7] = [0, 5, 30, 60, 3600, 86_400, 604_800];
 
 #[composable]
 pub(crate) fn SecretChatSheet(
@@ -56,7 +56,7 @@ pub(crate) fn SecretChatSheet(
             Column(
                 Modifier::empty()
                     .width_in(300.0, 420.0)
-                    .height_in(0.0, 640.0)
+                    .height_in(0.0, 680.0)
                     .vertical_scroll(scroll, false)
                     .background(palette.sidebar_bg)
                     .rounded_corners(18.0)
@@ -65,18 +65,18 @@ pub(crate) fn SecretChatSheet(
                         Brush::solid(palette.divider),
                         RoundedCornerShape::uniform(18.0),
                     )
-                    .padding(20.0),
+                    .padding_symmetric(18.0, 14.0),
                 ColumnSpec::new()
-                    .vertical_arrangement(LinearArrangement::SpacedBy(12.0))
+                    .vertical_arrangement(LinearArrangement::SpacedBy(8.0))
                     .horizontal_alignment(HorizontalAlignment::CenterHorizontally),
                 move || {
                     SecretSheetHeader(info_inner.peer_name.clone(), palette, close.clone());
                     match info_inner.identicon {
-                        Some(grid) => IdenticonCanvas(grid, 168.0, palette),
+                        Some(grid) => IdenticonCanvas(grid, 140.0, palette),
                         None => {
                             Box(
                                 Modifier::empty()
-                                    .size_points(168.0, 168.0)
+                                    .size_points(140.0, 140.0)
                                     .background(palette.surface)
                                     .rounded_corners(12.0)
                                     .border(
@@ -225,18 +225,18 @@ fn FingerprintBlock(
                 Brush::solid(palette.divider),
                 RoundedCornerShape::uniform(10.0),
             )
-            .padding(12.0),
+            .padding_symmetric(12.0, 8.0),
         ColumnSpec::new()
-            .vertical_arrangement(LinearArrangement::SpacedBy(8.0))
+            .vertical_arrangement(LinearArrangement::SpacedBy(6.0))
             .horizontal_alignment(HorizontalAlignment::CenterHorizontally),
         move || {
             Text(
                 grouped.clone(),
                 Modifier::empty(),
-                mono_style(12.0, palette.text_primary),
+                mono_style(11.5, palette.text_primary),
             );
             let fp = fp_copy.clone();
-            PillButton(
+            CompactButton(
                 if copied.get() {
                     "Copied Fingerprint".to_string()
                 } else {
@@ -252,11 +252,32 @@ fn FingerprintBlock(
                 } else {
                     palette.accent_text
                 },
-                Modifier::empty(),
                 move || {
                     clipboard_write_text(&fp);
                     copied.set(true);
                 },
+            );
+        },
+    );
+}
+
+#[composable]
+fn CompactButton(label: String, bg: Color, fg: Color, on_click: impl Fn() + 'static) {
+    let click = Rc::new(on_click);
+    Box(
+        Modifier::empty()
+            .height_in(32.0, f32::INFINITY)
+            .background(bg)
+            .rounded_corners(9.0)
+            .clickable(move |_: Point| click())
+            .padding_symmetric(12.0, 6.0),
+        BoxSpec::new().content_alignment(Alignment::CENTER),
+        move || {
+            TextWithOptions(
+                label.clone(),
+                Modifier::empty(),
+                text_style(12.5, FontWeight::SEMI_BOLD, fg),
+                single_line_options(),
             );
         },
     );
@@ -271,8 +292,8 @@ fn SecretMetaCard(info: SecretChatInfo, palette: CrangramPalette, dispatch: Disp
             .fill_max_width()
             .background(palette.surface)
             .rounded_corners(12.0)
-            .padding(12.0),
-        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
+            .padding_symmetric(12.0, 9.0),
+        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(6.0)),
         move || {
             let state_label = info.state_label.clone();
             Row(
@@ -328,11 +349,10 @@ fn SecretMetaCard(info: SecretChatInfo, palette: CrangramPalette, dispatch: Disp
                         text_style(12.5, FontWeight::MEDIUM, palette.text_secondary),
                     );
                     let d = d_rekey.clone();
-                    PillButton(
+                    CompactButton(
                         "Rotate Key Now".to_string(),
                         palette.secret_soft,
                         palette.secret_text,
-                        Modifier::empty(),
                         move || d.send(ClientCommand::RekeySecretChat { chat_id }),
                     );
                 },
@@ -388,20 +408,7 @@ fn TtlChipsSection(chat_id: i32, active_ttl: i32, palette: CrangramPalette, disp
                     );
                 },
             );
-            TtlChipRow(
-                chat_id,
-                active_ttl,
-                &TTL_ROW_SHORT,
-                palette,
-                dispatch.clone(),
-            );
-            TtlChipRow(
-                chat_id,
-                active_ttl,
-                &TTL_ROW_LONG,
-                palette,
-                dispatch.clone(),
-            );
+            TtlChipRow(chat_id, active_ttl, &TTL_PRESETS, palette, dispatch.clone());
         },
     );
 }
@@ -416,7 +423,7 @@ fn TtlChipRow(
 ) {
     Row(
         Modifier::empty().fill_max_width(),
-        RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(6.0)),
+        RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(4.0)),
         move || {
             for &secs in presets {
                 let selected = active_ttl == secs;
@@ -424,27 +431,27 @@ fn TtlChipRow(
                 Box(
                     Modifier::empty()
                         .weight(1.0)
-                        .height_in(40.0, f32::INFINITY)
+                        .height_in(34.0, f32::INFINITY)
                         .background(if selected {
                             palette.accent
                         } else {
                             palette.surface
                         })
-                        .rounded_corners(10.0)
+                        .rounded_corners(9.0)
                         .clickable(move |_: Point| {
                             d.send(ClientCommand::SetSecretTtl {
                                 chat_id,
                                 ttl_seconds: secs,
                             });
                         })
-                        .padding_symmetric(6.0, 8.0),
+                        .padding_symmetric(2.0, 6.0),
                     BoxSpec::new().content_alignment(Alignment::CENTER),
                     move || {
                         Text(
                             format_ttl(secs),
                             Modifier::empty(),
                             text_style(
-                                12.5,
+                                11.5,
                                 FontWeight::SEMI_BOLD,
                                 if selected {
                                     palette.text_on_accent

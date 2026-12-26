@@ -7,6 +7,7 @@ mod sync;
 mod transfers;
 mod voip;
 
+use core::net::SocketAddr;
 use std::{
     collections::{HashMap, HashSet},
     sync::{
@@ -22,7 +23,10 @@ use crangram_tl::{
     API_LAYER, TlDeserialize, TlFunction,
     api::{enums, functions, types},
 };
-use crangram_voip::protocol::{CallEndReason, CallEndpoint, CallMedia, VoipCallSession};
+use crangram_voip::{
+    protocol::{CallEndReason, CallEndpoint, CallMedia, CallState, EndpointKind, VoipCallSession},
+    tgcalls::TgCallsSession,
+};
 use cranpose_services::{
     BackgroundWorkLease, InboxObserver, NotifyRequest, UdpSocketHandle, default_notifier,
     fill_random, observe_push_payloads, push_token, request_push_registration, unix_time_ms,
@@ -68,6 +72,7 @@ pub(crate) enum PendingRpc {
     ExportAuthorization {
         dc_id: i16,
     },
+    GetConfig,
     LogOut,
     GetState,
     GetDifference,
@@ -109,6 +114,12 @@ pub(crate) enum PendingRpc {
         random_id: i64,
     },
     DownloadPart {
+        job_id: u64,
+    },
+    GetCdnFileHashes {
+        job_id: u64,
+    },
+    ReuploadCdnFile {
         job_id: u64,
     },
     UploadPart {
@@ -155,6 +166,8 @@ pub(crate) enum PendingRpc {
 
 pub(crate) struct ActiveCall {
     pub(crate) session: VoipCallSession,
+    pub(crate) tgcalls: Option<TgCallsSession>,
+    pub(crate) tgcalls_connected_at_ms: Option<u64>,
     pub(crate) peer_name: String,
     pub(crate) media: CallMedia,
     pub(crate) call_id: Option<i64>,
@@ -171,6 +184,10 @@ pub struct TelegramClient {
     pub(crate) session: SessionRecord,
     pub(crate) link: DcLink,
     pub(crate) media_links: HashMap<i16, MediaDcLink>,
+    pub(crate) cdn_dc_endpoints: HashMap<i16, Vec<SocketAddr>>,
+    pub(crate) config_rpc_in_flight: bool,
+    pub(crate) config_loaded: bool,
+    pub(crate) config_failed: bool,
     pub(crate) media: MediaQueue,
     pub(crate) audio: CallAudioBridge,
     pub(crate) voice_player: VoicePlayer,
@@ -310,6 +327,10 @@ impl TelegramClient {
             session,
             link,
             media_links: HashMap::new(),
+            cdn_dc_endpoints: HashMap::new(),
+            config_rpc_in_flight: false,
+            config_loaded: false,
+            config_failed: false,
             media: MediaQueue::new(),
             audio: CallAudioBridge::new(),
             voice_player: VoicePlayer::new(),
@@ -637,7 +658,12 @@ impl TelegramClient {
                     log::warn!("failed to save session on ready: {err}");
                 }
                 self.media.reset_downloads_for_dc(dc_id.bare_id());
+                self.media.reset_cdn_home_requests();
                 self.media.reset_uploads();
+                self.config_rpc_in_flight = false;
+                self.config_loaded = false;
+                self.config_failed = false;
+                transfers::request_config_if_needed(self);
                 if matches!(self.auth_stage, AuthStage::Authorized) {
                     self.pending_qr_login = false;
                     self.pending_auth_retry = None;
@@ -674,8 +700,10 @@ impl TelegramClient {
                         entry.auth = transfers::MediaDcAuth::NeedsExport;
                     }
                 }
+                self.config_rpc_in_flight = false;
                 self.media
                     .reset_downloads_for_dc(self.session.home_dc.bare_id());
+                self.media.reset_cdn_home_requests();
                 self.media.reset_uploads();
                 self.mark_dirty();
             }
@@ -693,6 +721,7 @@ impl TelegramClient {
             PendingRpc::ExportAuthorization { dc_id } => {
                 transfers::on_exported_authorization(self, dc_id, body);
             }
+            PendingRpc::GetConfig => transfers::on_config(self, body),
             PendingRpc::LogOut => auth::clear_local_auth_state(self),
             PendingRpc::GetState => sync::on_updates_state(self, body),
             PendingRpc::GetDifference => sync::on_updates_difference(self, body, now_ms),
@@ -726,9 +755,29 @@ impl TelegramClient {
                 message_id,
                 emoji,
             } => messaging::apply_local_reaction(self, chat, message_id, emoji),
-            PendingRpc::DownloadPart { job_id } => {
-                if let Ok(file) = enums::upload::File::from_bytes(body) {
-                    self.media.on_download_result(job_id, file);
+            PendingRpc::DownloadPart { job_id } => match enums::upload::File::from_bytes(body) {
+                Ok(file) => self.media.on_download_result(job_id, file),
+                Err(err) => {
+                    log::warn!("failed to decode upload.File response: {err}");
+                    self.media.fail_download(job_id);
+                }
+            },
+            PendingRpc::GetCdnFileHashes { job_id } => {
+                match Vec::<types::FileHash>::from_bytes(body) {
+                    Ok(hashes) => self.media.on_cdn_hashes_result(job_id, hashes),
+                    Err(err) => {
+                        log::warn!("failed to decode upload.getCdnFileHashes response: {err}");
+                        self.media.fail_download(job_id);
+                    }
+                }
+            }
+            PendingRpc::ReuploadCdnFile { job_id } => {
+                match Vec::<types::FileHash>::from_bytes(body) {
+                    Ok(hashes) => self.media.on_cdn_reupload_result(job_id, hashes),
+                    Err(err) => {
+                        log::warn!("failed to decode upload.reuploadCdnFile response: {err}");
+                        self.media.fail_download(job_id);
+                    }
                 }
             }
             PendingRpc::UploadPart { job_id } => {
@@ -798,6 +847,15 @@ impl TelegramClient {
                 if let Some(target_dc) = self.media.on_download_error(job_id, &error) {
                     transfers::ensure_media_link(self, target_dc);
                 }
+                return;
+            }
+            PendingRpc::GetCdnFileHashes { job_id } | PendingRpc::ReuploadCdnFile { job_id } => {
+                log::warn!("CDN home-DC RPC failed for download {job_id}: {error}");
+                self.media.fail_download(job_id);
+                return;
+            }
+            PendingRpc::GetConfig => {
+                transfers::on_config_error(self, &error);
                 return;
             }
             PendingRpc::UploadPart { job_id } => {
@@ -1006,12 +1064,37 @@ impl TelegramClient {
         let now_ms = unix_time_ms();
         let active_call = self.active_call.as_ref().map(|call| {
             let m = call.session.metrics(now_ms);
+            let (state, duration_secs, peer_muted, active_endpoint) = match &call.tgcalls {
+                Some(tg) => {
+                    let connected = tg.is_connected();
+                    let st = if connected && !matches!(m.state, CallState::Ended(_)) {
+                        CallState::Active
+                    } else {
+                        m.state
+                    };
+                    let dur = call.tgcalls_connected_at_ms.map_or(m.duration_secs, |at| {
+                        (now_ms.saturating_sub(at) / 1_000) as u32
+                    });
+                    let ep = if connected {
+                        Some(EndpointKind::PeerToPeer)
+                    } else {
+                        m.active_endpoint
+                    };
+                    (st, dur, tg.is_peer_muted(), ep)
+                }
+                None => (
+                    m.state,
+                    m.duration_secs,
+                    call.session.is_peer_muted(),
+                    m.active_endpoint,
+                ),
+            };
             VoipCallView {
                 peer_name: call.peer_name.clone(),
                 peer_user_id: call.session.peer_id(),
-                state: m.state,
+                state,
                 media: call.media,
-                duration_secs: m.duration_secs,
+                duration_secs,
                 rtt_ms: m.rtt_ms,
                 loss_rate: m.loss_rate,
                 jitter_ms: m.jitter_ms,
@@ -1019,9 +1102,9 @@ impl TelegramClient {
                 mic_level: self.audio.mic_level(),
                 muted: m.muted,
                 speaker: m.speaker,
-                peer_muted: call.session.is_peer_muted(),
+                peer_muted,
                 emojis: m.emojis,
-                active_endpoint: m.active_endpoint,
+                active_endpoint,
                 end_reason: call.end_reason,
             }
         });

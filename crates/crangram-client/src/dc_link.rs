@@ -142,6 +142,7 @@ enum LinkState {
 /// Non-blocking single-DC MTProto link pumped from the host frame loop.
 pub struct DcLink {
     config: DcLinkConfig,
+    custom_addr: Option<SocketAddr>,
     saved_auth: Option<DcAuthState>,
     state: LinkState,
     backoff_attempt: u32,
@@ -151,12 +152,28 @@ impl DcLink {
     /// Creates an idle [`DcLink`] ready to connect on [`Self::connect_now`].
     #[must_use]
     pub const fn new(config: DcLinkConfig, saved_auth: Option<DcAuthState>) -> Self {
+        Self::new_with_addr(config, saved_auth, None)
+    }
+
+    /// Creates an idle [`DcLink`] using an optional explicit socket address instead of the built-in DC table.
+    #[must_use]
+    pub const fn new_with_addr(
+        config: DcLinkConfig,
+        saved_auth: Option<DcAuthState>,
+        custom_addr: Option<SocketAddr>,
+    ) -> Self {
         Self {
             config,
+            custom_addr,
             saved_auth,
             state: LinkState::Idle,
             backoff_attempt: 0,
         }
+    }
+
+    /// Overrides the socket address used on subsequent [`Self::connect_now`] calls.
+    pub const fn set_custom_addr(&mut self, addr: Option<SocketAddr>) {
+        self.custom_addr = addr;
     }
 
     /// Returns the currently targeted data center ID.
@@ -209,6 +226,7 @@ impl DcLink {
         self.disconnect();
         self.config.env = env;
         self.config.dc_id = dc_id;
+        self.custom_addr = None;
         self.saved_auth = saved_auth;
         self.backoff_attempt = 0;
     }
@@ -242,11 +260,16 @@ impl DcLink {
         if !matches!(self.state, LinkState::Idle | LinkState::Backoff { .. }) {
             return;
         }
-        let Some(endpoint) = dc_endpoint(self.config.env, self.config.dc_id) else {
-            self.schedule_backoff(now_ms);
-            return;
+        let addr = match self.custom_addr {
+            Some(addr) => addr,
+            None => {
+                let Some(endpoint) = dc_endpoint(self.config.env, self.config.dc_id) else {
+                    self.schedule_backoff(now_ms);
+                    return;
+                };
+                SocketAddr::from((endpoint.ipv4, endpoint.port))
+            }
         };
-        let addr = SocketAddr::from((endpoint.ipv4, endpoint.port));
         match sockets().connect_tcp(addr) {
             Ok(tcp) => {
                 self.state = LinkState::Connecting {

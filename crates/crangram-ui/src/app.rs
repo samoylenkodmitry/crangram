@@ -652,3 +652,154 @@ fn StatusBannerSlot(
         },
     );
 }
+
+#[cfg(feature = "preview")]
+#[composable]
+pub(crate) fn render_snapshot_preview(
+    snapshot: AppSnapshot,
+    overlays: crate::preview::PreviewOverlays,
+) {
+    let slices = remember(|| {
+        let init = split_snapshot(snapshot);
+        UiSlices {
+            auth: mutableStateOf(init.auth),
+            connection: mutableStateOf(init.connection),
+            profile: mutableStateOf(init.profile),
+            dialogs: mutableStateOf(init.dialogs),
+            active_chat: mutableStateOf(init.active_chat),
+            messages: mutableStateOf(init.messages),
+            call: mutableStateOf(init.call),
+            recording: mutableStateOf(init.recording),
+            banner: mutableStateOf(init.banner),
+            export: mutableStateOf(init.export),
+        }
+    })
+    .with(Clone::clone);
+
+    let show_settings = remember(|| mutableStateOf(overlays.show_settings)).with(|s| *s);
+    let show_secret_sheet = remember(|| mutableStateOf(overlays.show_secret_sheet)).with(|s| *s);
+    let call_minimized = remember(|| mutableStateOf(overlays.call_minimized)).with(|s| *s);
+    let selected_msg = remember(|| mutableStateOf(None::<ChatMessage>)).with(|s| *s);
+    let lightbox_photo = remember(|| mutableStateOf(None::<LightboxPhoto>)).with(|s| *s);
+    let search_state = remember(|| TextFieldState::new("")).with(|s| *s);
+    let search_focus = remember(FocusRef::new).with(Clone::clone);
+    let composer_state = remember(|| TextFieldState::new("")).with(|s| *s);
+    let composer_mode = remember(|| mutableStateOf(ComposerMode::Normal)).with(|s| *s);
+    let is_split_ref = remember(|| Rc::new(Cell::new(true))).with(Rc::clone);
+    let dispatch = remember(|| Dispatch::new(|_| {})).with(Clone::clone);
+
+    let auth_slice = slices.auth.get();
+    let colors = palette(auth_slice.dark_theme_override);
+    ApplySystemBars(colors.is_dark);
+
+    if !matches!(auth_slice.auth, AuthStage::Authorized) {
+        AuthView(
+            AuthViewState {
+                auth: auth_slice.auth,
+                connection: slices.connection.get(),
+                saved_api_id: auth_slice.saved_api_id,
+                auth_busy: auth_slice.auth_busy,
+                auth_error: auth_slice.auth_error,
+                status_banner: slices.banner.get(),
+            },
+            colors,
+            dispatch,
+        );
+        return;
+    }
+
+    let on_open_settings = Callback::new(move || show_settings.set(true));
+    let on_open_new_chat = FlagCallback::new(|_| {});
+    let on_open_secret_sheet = Callback::new(move || show_secret_sheet.set(true));
+    let on_back = Callback::new(|| {});
+    let on_toggle_call = Callback::new(move || call_minimized.set(!call_minimized.get()));
+
+    Box(
+        Modifier::empty()
+            .fill_max_size()
+            .background(colors.sidebar_bg),
+        BoxSpec::new(),
+        move || {
+            let sl_main = slices.clone();
+            let d_main = dispatch.clone();
+            let open_settings = on_open_settings.clone();
+            let open_new = on_open_new_chat.clone();
+            let open_secret = on_open_secret_sheet.clone();
+            let back_cb = on_back.clone();
+            let call_cb = on_toggle_call.clone();
+            let sf_main = search_focus.clone();
+            let split_main = Rc::clone(&is_split_ref);
+
+            Column(
+                Modifier::empty()
+                    .fill_max_size()
+                    .background(colors.window_bg),
+                ColumnSpec::new(),
+                move || {
+                    if call_minimized.get() {
+                        CallOverlaySlot(
+                            sl_main.call,
+                            CallPresentation::Minimized,
+                            colors,
+                            call_cb.clone(),
+                            d_main.clone(),
+                        );
+                    }
+                    StatusBannerSlot(sl_main.banner, colors, d_main.clone());
+                    AdaptiveWorkspace(WorkspaceContext {
+                        slices: sl_main.clone(),
+                        search_state,
+                        search_focus: sf_main.clone(),
+                        composer_state,
+                        composer_mode,
+                        selected_msg,
+                        lightbox_photo,
+                        is_split_ref: Rc::clone(&split_main),
+                        colors,
+                        on_open_settings: open_settings.clone(),
+                        on_open_new_chat: open_new.clone(),
+                        on_open_secret_sheet: open_secret.clone(),
+                        on_back: back_cb.clone(),
+                        dispatch: d_main.clone(),
+                    });
+                },
+            );
+
+            if !call_minimized.get() {
+                CallOverlaySlot(
+                    slices.call,
+                    CallPresentation::FullScreen,
+                    colors,
+                    on_toggle_call.clone(),
+                    dispatch.clone(),
+                );
+            }
+            if show_settings.get() {
+                let auth_cur = slices.auth.get();
+                SettingsDialog(
+                    SettingsViewData {
+                        profile: slices.profile.get(),
+                        connection: slices.connection.get(),
+                        active_dc_id: auth_cur.active_dc_id,
+                        active_layer: auth_cur.active_layer,
+                        saved_api_id: auth_cur.saved_api_id,
+                        dark_theme_override: auth_cur.dark_theme_override,
+                    },
+                    colors,
+                    Callback::new(move || show_settings.set(false)),
+                    dispatch.clone(),
+                );
+            }
+            if show_secret_sheet.get()
+                && let Some(info) = slices.messages.get().active_secret_info
+            {
+                SecretChatSheet(
+                    info,
+                    colors,
+                    Callback::new(move || show_secret_sheet.set(false)),
+                    dispatch.clone(),
+                );
+            }
+        },
+    );
+}

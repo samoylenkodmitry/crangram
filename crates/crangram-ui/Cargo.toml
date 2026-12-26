@@ -13,6 +13,10 @@ description = "Responsive Cranpose composable UI for CranGram (desktop, mobile, 
 [lints]
 workspace = true
 
+[features]
+default = []
+preview = []
+
 [dependencies]
 crangram-client.workspace = true
 crangram-mtproto.workspace = true

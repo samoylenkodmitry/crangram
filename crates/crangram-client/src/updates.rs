@@ -8,6 +8,7 @@ use crangram_tl::api::{enums, types};
 use crangram_voip::{
     audio::extract_waveform_bars,
     protocol::{CallEndReason, CallEndpoint, EndpointKind},
+    tgcalls::WebRtcIceServer,
 };
 
 use crate::{
@@ -988,6 +989,43 @@ pub fn extract_call_endpoints(connections: &[enums::PhoneConnection]) -> Vec<Cal
                 });
             }
             enums::PhoneConnection::Webrtc(_) => {}
+        }
+    }
+    out
+}
+
+/// Converts TL `PhoneConnection::Webrtc` descriptors into [`WebRtcIceServer`]s.
+#[must_use]
+pub fn extract_webrtc_servers(connections: &[enums::PhoneConnection]) -> Vec<WebRtcIceServer> {
+    let mut out = Vec::new();
+    for conn in connections {
+        let enums::PhoneConnection::Webrtc(c) = conn else {
+            continue;
+        };
+        let Ok(port) = u16::try_from(c.port) else {
+            continue;
+        };
+        let username = (!c.username.is_empty()).then(|| c.username.clone());
+        let password = (!c.password.is_empty()).then(|| c.password.clone());
+        if let Ok(ip) = c.ip.parse::<IpAddr>() {
+            out.push(WebRtcIceServer {
+                addr: SocketAddr::new(ip, port),
+                username: username.clone(),
+                password: password.clone(),
+                is_turn: c.turn,
+                is_stun: c.stun,
+            });
+        }
+        if !c.ipv6.is_empty()
+            && let Ok(ip6) = c.ipv6.parse::<IpAddr>()
+        {
+            out.push(WebRtcIceServer {
+                addr: SocketAddr::new(ip6, port),
+                username,
+                password,
+                is_turn: c.turn,
+                is_stun: c.stun,
+            });
         }
     }
     out

@@ -228,6 +228,12 @@ impl CallCrypto {
         self.shared_key.is_some()
     }
 
+    /// Returns the negotiated 256-byte Diffie-Hellman call key once established.
+    #[must_use]
+    pub fn shared_key(&self) -> Option<&[u8; DH_KEY_LEN]> {
+        self.shared_key.as_ref().map(AuthKey::as_bytes)
+    }
+
     fn tx_direction(&self) -> Direction {
         match self.role {
             CallRole::Caller => Direction::ClientToServer,

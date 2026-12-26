@@ -8,11 +8,11 @@ use crangram_client::model::{
 use cranpose::{
     LaunchedEffect, MutableState, delay,
     prelude::{
-        Alignment, Box, BoxSpec, Brush, Color, Column, ColumnSpec, ImeAction, LazyColumn,
-        LazyColumnSpec, LazyListScope, LazyRow, LazyRowSpec, LinearArrangement, Modifier,
-        PaddingValues, Point, RoundedCornerShape, Row, RowSpec, ScrollState, Text, TextFieldState,
-        TextWithOptions, VerticalAlignment, composable, mutableStateOf, remember,
-        rememberLazyListState, window_insets,
+        Alignment, Box, BoxSpec, Brush, Color, Column, ColumnSpec, LazyColumn, LazyColumnSpec,
+        LazyListScope, LazyRow, LazyRowSpec, LinearArrangement, Modifier, PaddingValues, Point,
+        RoundedCornerShape, Row, RowSpec, ScrollState, Text, TextFieldState, TextWithOptions,
+        VerticalAlignment, composable, mutableStateOf, remember, rememberLazyListState,
+        window_insets,
     },
     text::FontWeight,
     widgets::{CircularProgressIndicator, Dialog, DialogSpec},
@@ -22,8 +22,8 @@ use crate::{
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButton},
     theme::{CrangramPalette, text_style},
     widgets::{
-        Avatar, AvatarSpec, Callback, ConnectionDot, Dispatch, FlagCallback, FocusRef,
-        InputFieldSpec, PillButton, StyledTextField, single_line_options,
+        Avatar, AvatarSpec, Callback, ConnectionDot, Dispatch, FlagCallback, FocusRef, PillButton,
+        StyledSearchField, single_line_options,
     },
 };
 
@@ -252,34 +252,25 @@ fn DialogListHeader(
 
 #[composable]
 fn SearchBar(state: TextFieldState, focus: FocusRef, palette: CrangramPalette, dispatch: Dispatch) {
-    Row(
+    let d_clear = dispatch;
+    let on_clear = Callback::new(move || {
+        state.edit(|buf| buf.clear());
+        d_clear.send(ClientCommand::Search(String::new()));
+    });
+    Box(
         Modifier::empty()
             .fill_max_width()
             .padding_each(12.0, 2.0, 12.0, 8.0),
-        RowSpec::new()
-            .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
-            .vertical_alignment(VerticalAlignment::CenterVertically),
+        BoxSpec::new(),
         move || {
-            VectorIcon(IconKind::Search, palette.text_muted, 16.0);
-            StyledTextField(
+            StyledSearchField(
                 state,
-                InputFieldSpec::single_line("Search chats… (⌘K)")
-                    .with_ime_action(ImeAction::Search)
-                    .with_focus(focus.clone()),
-                Modifier::empty().weight(1.0),
+                "Search chats… (⌘K)".to_string(),
+                Some(focus.clone()),
+                Modifier::empty().fill_max_width(),
                 palette,
+                Some(on_clear.clone()),
             );
-            if !state.with_text(str::is_empty) {
-                let d = dispatch.clone();
-                VectorIconButton(
-                    IconKind::Close,
-                    IconButtonSpec::compact(palette.surface, palette.text_secondary, 32.0),
-                    move || {
-                        state.edit(|buf| buf.clear());
-                        d.send(ClientCommand::Search(String::new()));
-                    },
-                );
-            }
         },
     );
 }
@@ -295,11 +286,12 @@ fn FolderTabsRow(
     LazyRow(
         Modifier::empty()
             .fill_max_width()
+            .clip_to_bounds()
             .padding_each(0.0, 0.0, 0.0, 8.0),
         list_state,
         LazyRowSpec::new()
-            .content_padding(PaddingValues::symmetric(12.0, 0.0))
-            .horizontal_arrangement(LinearArrangement::SpacedBy(6.0)),
+            .content_padding(PaddingValues::symmetric(10.0, 0.0))
+            .horizontal_arrangement(LinearArrangement::SpacedBy(4.0)),
         move |scope| {
             let count = folders.len();
             scope.items(count, move |idx| {
@@ -308,7 +300,7 @@ fn FolderTabsRow(
                 let d = dispatch.clone();
                 Row(
                     Modifier::empty()
-                        .height_in(36.0, f32::INFINITY)
+                        .height_in(34.0, f32::INFINITY)
                         .background(if active {
                             palette.accent
                         } else {
@@ -316,16 +308,16 @@ fn FolderTabsRow(
                         })
                         .rounded_corners(14.0)
                         .clickable(move |_: Point| d.send(ClientCommand::SelectFolder(tab.id)))
-                        .padding_symmetric(12.0, 6.0),
+                        .padding_symmetric(9.0, 5.0),
                     RowSpec::new()
-                        .horizontal_arrangement(LinearArrangement::SpacedBy(5.0))
+                        .horizontal_arrangement(LinearArrangement::SpacedBy(4.0))
                         .vertical_alignment(VerticalAlignment::CenterVertically),
                     move || {
                         TextWithOptions(
                             tab.title.clone(),
                             Modifier::empty(),
                             text_style(
-                                12.5,
+                                12.0,
                                 FontWeight::SEMI_BOLD,
                                 if active {
                                     palette.text_on_accent
@@ -344,7 +336,7 @@ fn FolderTabsRow(
                                         palette.accent_soft
                                     })
                                     .rounded_corners(8.0)
-                                    .padding_symmetric(5.0, 1.0),
+                                    .padding_symmetric(4.5, 1.0),
                                 BoxSpec::new().content_alignment(Alignment::CENTER),
                                 move || {
                                     Text(
@@ -460,6 +452,12 @@ fn DialogRow(
     };
     let menu_cb = Rc::new(on_menu);
 
+    let more_color = Color(
+        meta_color.0,
+        meta_color.1,
+        meta_color.2,
+        meta_color.3 * 0.55,
+    );
     Row(
         Modifier::empty()
             .fill_max_width()
@@ -469,7 +467,7 @@ fn DialogRow(
             .clickable(move |_: Point| on_click(chat_id))
             .padding_each(10.0, 8.0, 4.0, 8.0),
         RowSpec::new()
-            .horizontal_arrangement(LinearArrangement::SpacedBy(10.0))
+            .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
             .vertical_alignment(VerticalAlignment::CenterVertically),
         move || {
             let dlg = dialog.clone();
@@ -551,11 +549,11 @@ fn DialogRow(
                                 Row(
                                     Modifier::empty().weight(1.0),
                                     RowSpec::new()
-                                        .horizontal_arrangement(LinearArrangement::SpacedBy(0.0))
+                                        .horizontal_arrangement(LinearArrangement::SpacedBy(4.0))
                                         .vertical_alignment(VerticalAlignment::CenterVertically),
                                     move || {
                                         Text(
-                                            "Draft: ",
+                                            "Draft:",
                                             Modifier::empty(),
                                             text_style(
                                                 13.0,
@@ -614,7 +612,7 @@ fn DialogRow(
             let mc = Rc::clone(&menu_cb);
             VectorIconButton(
                 IconKind::More,
-                IconButtonSpec::compact(Color::from_rgba_u8(0, 0, 0, 0), meta_color, 30.0),
+                IconButtonSpec::compact(Color::from_rgba_u8(0, 0, 0, 0), more_color, 18.0),
                 move || mc(),
             );
         },
@@ -844,21 +842,17 @@ pub(crate) fn NewChatDialog(
                             );
                         },
                     );
-                    Row(
+                    let d_clear = d_outer.clone();
+                    StyledSearchField(
+                        query_state,
+                        "Search @username or contact…".to_string(),
+                        None,
                         Modifier::empty().fill_max_width(),
-                        RowSpec::new()
-                            .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
-                            .vertical_alignment(VerticalAlignment::CenterVertically),
-                        move || {
-                            VectorIcon(IconKind::Search, palette.text_muted, 16.0);
-                            StyledTextField(
-                                query_state,
-                                InputFieldSpec::single_line("Search @username or contact…")
-                                    .with_ime_action(ImeAction::Search),
-                                Modifier::empty().weight(1.0),
-                                palette,
-                            );
-                        },
+                        palette,
+                        Some(Callback::new(move || {
+                            query_state.edit(|buf| buf.clear());
+                            d_clear.send(ClientCommand::SearchContacts(String::new()));
+                        })),
                     );
                     if searching_remote {
                         Text(

@@ -8,3 +8,6 @@ pub mod audio;
 
 /// Sans-I/O VoIP signaling, Diffie-Hellman call crypto, packet framing, endpoints, and session.
 pub mod protocol;
+
+/// Pure-Rust `tgcalls/v2` + WebRTC (ICE, DTLS-SRTP, RTP/Opus) interoperability session.
+pub mod tgcalls;

@@ -1,8 +1,9 @@
 //! Multi-DC media link pool with `auth.exportAuthorization`/`importAuthorization`, uploads, and downloads.
 
+use core::net::{IpAddr, SocketAddr};
 use std::collections::HashMap;
 
-use crangram_mtproto::DcId;
+use crangram_mtproto::{DcId, RpcErrorInfo};
 use crangram_tl::{
     TlDeserialize,
     api::{enums, functions, types},
@@ -17,7 +18,9 @@ use super::{
 };
 use crate::{
     dc_link::{DcEvent, DcLink, DcLinkConfig, LinkPurpose},
-    media::{CompletedDownload, DownloadTarget, NewUpload, ReadyUpload, UploadPayload},
+    media::{
+        CdnHomeRequest, CompletedDownload, DownloadTarget, NewUpload, ReadyUpload, UploadPayload,
+    },
     model::{ChatId, ChatMessage, DeliveryState, MessageAttachment},
     storage::{media_blob_key, save_media},
     updates::format_time_label,
@@ -29,13 +32,21 @@ pub(crate) enum MediaDcAuth {
     Exporting,
     Importing,
     Authorized,
+    CdnReady,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MediaRpcKind {
+    GetFile,
+    GetCdnFile,
 }
 
 pub(crate) struct MediaDcLink {
     pub(crate) link: DcLink,
     pub(crate) auth: MediaDcAuth,
+    pub(crate) addr_index: usize,
     pub(crate) import_rpc_id: Option<i64>,
-    pub(crate) pending_rpcs: HashMap<i64, u64>,
+    pub(crate) pending_rpcs: HashMap<i64, (u64, MediaRpcKind)>,
 }
 
 pub(crate) fn clear_pool(c: &mut TelegramClient) {
@@ -43,6 +54,77 @@ pub(crate) fn clear_pool(c: &mut TelegramClient) {
         entry.link.disconnect();
     }
     c.media_links.clear();
+    c.cdn_dc_endpoints.clear();
+    c.config_rpc_in_flight = false;
+    c.config_loaded = false;
+    c.config_failed = false;
+}
+
+pub(crate) fn request_config_if_needed(c: &mut TelegramClient) {
+    if !c.link.is_ready() || c.config_rpc_in_flight || c.config_loaded || c.config_failed {
+        return;
+    }
+    if let Ok(req_id) = c.link.send_rpc(&functions::help::GetConfig) {
+        c.config_rpc_in_flight = true;
+        c.pending_rpcs.insert(req_id, PendingRpc::GetConfig);
+    }
+}
+
+pub(crate) fn on_config(c: &mut TelegramClient, body: &[u8]) {
+    c.config_rpc_in_flight = false;
+    let config = match types::Config::from_bytes(body) {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            log::warn!("failed to decode help.getConfig response: {err}");
+            c.config_failed = true;
+            return;
+        }
+    };
+    let mut ranked: HashMap<i16, Vec<(u8, SocketAddr)>> = HashMap::new();
+    for opt in config.dc_options {
+        if opt.secret.is_some() || opt.id <= 0 || opt.port <= 0 {
+            continue;
+        }
+        let Ok(dc_id) = i16::try_from(opt.id) else {
+            continue;
+        };
+        let Ok(port) = u16::try_from(opt.port) else {
+            continue;
+        };
+        let Ok(ip) = opt.ip_address.parse::<IpAddr>() else {
+            continue;
+        };
+        let priority = match (opt.cdn, ip.is_ipv4()) {
+            (true, true) => 0,
+            (true, false) => 1,
+            (false, true) => 2,
+            (false, false) => 3,
+        };
+        ranked
+            .entry(dc_id)
+            .or_default()
+            .push((priority, SocketAddr::new(ip, port)));
+    }
+    let mut endpoints = HashMap::with_capacity(ranked.len());
+    for (dc_id, mut list) in ranked {
+        list.sort_by_key(|(priority, _)| *priority);
+        let mut addrs = Vec::with_capacity(list.len());
+        for (_, addr) in list {
+            if !addrs.contains(&addr) {
+                addrs.push(addr);
+            }
+        }
+        endpoints.insert(dc_id, addrs);
+    }
+    c.cdn_dc_endpoints = endpoints;
+    c.config_loaded = true;
+    c.config_failed = false;
+}
+
+pub(crate) fn on_config_error(c: &mut TelegramClient, error: &RpcErrorInfo) {
+    c.config_rpc_in_flight = false;
+    c.config_failed = true;
+    log::warn!("help.getConfig failed: {error}");
 }
 
 pub(crate) fn handle_send_attachment(
@@ -298,12 +380,59 @@ pub(crate) fn pump_media_transfers(c: &mut TelegramClient) {
         {
             match entry.link.send_rpc(&dl.request) {
                 Ok(req_id) => {
-                    entry.pending_rpcs.insert(req_id, dl.job_id);
+                    entry
+                        .pending_rpcs
+                        .insert(req_id, (dl.job_id, MediaRpcKind::GetFile));
                 }
                 Err(_) => {
                     c.media.reset_downloads_for_dc(dc_id);
                 }
             }
+        }
+    }
+    let cdn_dcs = c.media.idle_cdn_download_dcs();
+    for dc_id in cdn_dcs {
+        if c.media.has_in_flight_download_for_dc(dc_id) {
+            continue;
+        }
+        ensure_cdn_link(c, dc_id);
+        let ready_for_cdn = c.media_links.get(&dc_id).is_some_and(|m| {
+            m.link.is_ready() && matches!(m.auth, MediaDcAuth::CdnReady | MediaDcAuth::Authorized)
+        });
+        if !ready_for_cdn {
+            continue;
+        }
+        if let Some(dl) = c.media.next_cdn_download_part_for_dc(dc_id)
+            && let Some(entry) = c.media_links.get_mut(&dc_id)
+        {
+            match entry.link.send_rpc(&dl.request) {
+                Ok(req_id) => {
+                    entry
+                        .pending_rpcs
+                        .insert(req_id, (dl.job_id, MediaRpcKind::GetCdnFile));
+                }
+                Err(_) => {
+                    c.media.reset_downloads_for_dc(dc_id);
+                }
+            }
+        }
+    }
+    while let Some(ctrl) = c.media.next_cdn_home_request() {
+        match ctrl {
+            CdnHomeRequest::GetHashes { job_id, request } => match c.link.send_rpc(&request) {
+                Ok(req_id) => {
+                    c.pending_rpcs
+                        .insert(req_id, PendingRpc::GetCdnFileHashes { job_id });
+                }
+                Err(_) => c.media.fail_download(job_id),
+            },
+            CdnHomeRequest::Reupload { job_id, request } => match c.link.send_rpc(&request) {
+                Ok(req_id) => {
+                    c.pending_rpcs
+                        .insert(req_id, PendingRpc::ReuploadCdnFile { job_id });
+                }
+                Err(_) => c.media.fail_download(job_id),
+            },
         }
     }
     if let Some(ul) = c.media.next_upload_part() {
@@ -340,6 +469,55 @@ pub(crate) fn ensure_media_link(c: &mut TelegramClient, dc_id: i16) {
         MediaDcLink {
             link,
             auth: MediaDcAuth::NeedsExport,
+            addr_index: 0,
+            import_rpc_id: None,
+            pending_rpcs: HashMap::new(),
+        },
+    );
+}
+
+pub(crate) fn ensure_cdn_link(c: &mut TelegramClient, dc_id: i16) {
+    let bare = dc_id.max(1);
+    if let Some(entry) = c.media_links.get_mut(&bare) {
+        if !entry.link.is_ready() && !entry.link.is_connecting() {
+            if entry.auth == MediaDcAuth::CdnReady
+                && let Some(addrs) = c.cdn_dc_endpoints.get(&bare)
+                && !addrs.is_empty()
+            {
+                let addr = addrs[entry.addr_index % addrs.len()];
+                entry.link.set_custom_addr(Some(addr));
+            }
+            entry.link.connect_now(unix_time_ms());
+        }
+        return;
+    }
+    let custom_addr = c
+        .cdn_dc_endpoints
+        .get(&bare)
+        .and_then(|addrs| addrs.first().copied());
+    let has_builtin = crangram_mtproto::dc_endpoint(c.session.env, DcId(bare)).is_some();
+    if custom_addr.is_none() && !has_builtin {
+        request_config_if_needed(c);
+        if c.config_loaded || c.config_failed {
+            log::warn!("no endpoint found in Telegram config for CDN DC {bare}");
+            c.media.fail_cdn_downloads_for_dc(bare);
+        }
+        return;
+    }
+    let config = DcLinkConfig {
+        env: c.session.env,
+        dc_id: DcId(bare),
+        purpose: LinkPurpose::Media,
+        connection: build_connection_config(c.session.api_id),
+    };
+    let mut link = DcLink::new_with_addr(config, None, custom_addr);
+    link.connect_now(unix_time_ms());
+    c.media_links.insert(
+        bare,
+        MediaDcLink {
+            link,
+            auth: MediaDcAuth::CdnReady,
+            addr_index: 0,
             import_rpc_id: None,
             pending_rpcs: HashMap::new(),
         },
@@ -404,10 +582,27 @@ pub(crate) fn tick_media_links(c: &mut TelegramClient, now_ms: u64) {
                     if entry.import_rpc_id == Some(req_msg_id) {
                         entry.import_rpc_id = None;
                         entry.auth = MediaDcAuth::Authorized;
-                    } else if let Some(job_id) = entry.pending_rpcs.remove(&req_msg_id)
-                        && let Ok(file) = enums::upload::File::from_bytes(&body)
-                    {
-                        c.media.on_download_result(job_id, file);
+                    } else if let Some((job_id, kind)) = entry.pending_rpcs.remove(&req_msg_id) {
+                        match kind {
+                            MediaRpcKind::GetFile => match enums::upload::File::from_bytes(&body) {
+                                Ok(file) => c.media.on_download_result(job_id, file),
+                                Err(err) => {
+                                    log::warn!("failed to decode upload.File response: {err}");
+                                    c.media.fail_download(job_id);
+                                }
+                            },
+                            MediaRpcKind::GetCdnFile => {
+                                match enums::upload::CdnFile::from_bytes(&body) {
+                                    Ok(file) => c.media.on_cdn_download_result(job_id, file),
+                                    Err(err) => {
+                                        log::warn!(
+                                            "failed to decode upload.CdnFile response: {err}"
+                                        );
+                                        c.media.fail_download(job_id);
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 DcEvent::RpcError { req_msg_id, error } => {
@@ -415,16 +610,18 @@ pub(crate) fn tick_media_links(c: &mut TelegramClient, now_ms: u64) {
                         entry.import_rpc_id = None;
                         entry.auth = MediaDcAuth::NeedsExport;
                         log::warn!("importAuthorization failed on DC {dc_id}: {error}");
-                    } else if let Some(job_id) = entry.pending_rpcs.remove(&req_msg_id)
+                    } else if let Some((job_id, kind)) = entry.pending_rpcs.remove(&req_msg_id)
                         && let Some(next_dc) = c.media.on_download_error(job_id, &error)
                     {
-                        migrate_dcs.push(next_dc);
+                        migrate_dcs.push((next_dc, kind));
                     }
                 }
                 DcEvent::AuthKeyInvalid { .. } => {
                     entry.import_rpc_id = None;
                     entry.pending_rpcs.clear();
-                    entry.auth = MediaDcAuth::NeedsExport;
+                    if entry.auth != MediaDcAuth::CdnReady {
+                        entry.auth = MediaDcAuth::NeedsExport;
+                    }
                     c.media.reset_downloads_for_dc(dc_id);
                 }
                 DcEvent::Disconnected { .. } => {
@@ -432,6 +629,12 @@ pub(crate) fn tick_media_links(c: &mut TelegramClient, now_ms: u64) {
                     entry.pending_rpcs.clear();
                     if entry.auth == MediaDcAuth::Importing {
                         entry.auth = MediaDcAuth::NeedsExport;
+                    } else if entry.auth == MediaDcAuth::CdnReady
+                        && let Some(addrs) = c.cdn_dc_endpoints.get(&dc_id)
+                        && addrs.len() > 1
+                    {
+                        entry.addr_index = (entry.addr_index + 1) % addrs.len();
+                        entry.link.set_custom_addr(Some(addrs[entry.addr_index]));
                     }
                     c.media.reset_downloads_for_dc(dc_id);
                 }
@@ -456,8 +659,11 @@ pub(crate) fn tick_media_links(c: &mut TelegramClient, now_ms: u64) {
             }
         }
     }
-    for next_dc in migrate_dcs {
-        ensure_media_link(c, next_dc);
+    for (next_dc, kind) in migrate_dcs {
+        match kind {
+            MediaRpcKind::GetFile => ensure_media_link(c, next_dc),
+            MediaRpcKind::GetCdnFile => ensure_cdn_link(c, next_dc),
+        }
     }
 }
 

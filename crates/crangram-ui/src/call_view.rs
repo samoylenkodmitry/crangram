@@ -161,106 +161,106 @@ fn FullScreenCallView(
             .fill_max_size()
             .background(call_bg)
             .padding_each(
-                insets.safe_area.left + 20.0,
+                insets.safe_area.left + 24.0,
                 insets.safe_area.top + 20.0,
-                insets.safe_area.right + 20.0,
-                bottom_inset + 20.0,
+                insets.safe_area.right + 24.0,
+                bottom_inset + 24.0,
             ),
         BoxSpec::new().content_alignment(Alignment::CENTER),
         move || {
-            let call_inner = call.clone();
-            let status_inner = status.clone();
-            let min_outer = on_minimize.clone();
-            let d_outer = dispatch.clone();
-            Column(
+            let min_bar = on_minimize.clone();
+            Row(
                 Modifier::empty()
-                    .width_in(280.0, 440.0)
-                    .fill_max_width()
-                    .vertical_scroll(scroll, false),
-                ColumnSpec::new()
-                    .vertical_arrangement(LinearArrangement::SpacedBy(20.0))
-                    .horizontal_alignment(HorizontalAlignment::CenterHorizontally),
+                    .align(Alignment::TOP_CENTER)
+                    .fill_max_width(),
+                RowSpec::new()
+                    .horizontal_arrangement(LinearArrangement::SpaceBetween)
+                    .vertical_alignment(VerticalAlignment::CenterVertically),
                 move || {
-                    let min_row = min_outer.clone();
+                    let min = min_bar.clone();
+                    PillButton(
+                        "Minimize".to_string(),
+                        Color::from_rgba_u8(255, 255, 255, 28),
+                        Color::from_rgb_u8(240, 244, 248),
+                        Modifier::empty(),
+                        move || min.call(),
+                    );
                     Row(
-                        Modifier::empty().fill_max_width(),
+                        Modifier::empty(),
                         RowSpec::new()
-                            .horizontal_arrangement(LinearArrangement::SpaceBetween)
+                            .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
                             .vertical_alignment(VerticalAlignment::CenterVertically),
                         move || {
-                            let min = min_row.clone();
-                            PillButton(
-                                "Minimize".to_string(),
-                                Color::from_rgba_u8(255, 255, 255, 28),
-                                Color::from_rgb_u8(240, 244, 248),
-                                Modifier::empty(),
-                                move || min.call(),
+                            Box(
+                                Modifier::empty()
+                                    .background(Color::from_rgba_u8(0x2A, 0xAB, 0xEE, 0x38))
+                                    .rounded_corners(12.0)
+                                    .padding_symmetric(10.0, 5.0),
+                                BoxSpec::new(),
+                                move || {
+                                    Text(
+                                        endpoint_label,
+                                        Modifier::empty(),
+                                        text_style(
+                                            12.0,
+                                            FontWeight::SEMI_BOLD,
+                                            palette.accent_text,
+                                        ),
+                                    );
+                                },
                             );
                             Row(
-                                Modifier::empty(),
+                                Modifier::empty()
+                                    .height_in(36.0, f32::INFINITY)
+                                    .background(if show_stats.get() {
+                                        Color::from_rgba_u8(255, 255, 255, 48)
+                                    } else {
+                                        Color::from_rgba_u8(255, 255, 255, 20)
+                                    })
+                                    .rounded_corners(12.0)
+                                    .clickable(move |_: Point| {
+                                        show_stats.set(!show_stats.get());
+                                    })
+                                    .padding_symmetric(10.0, 5.0),
                                 RowSpec::new()
-                                    .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
+                                    .horizontal_arrangement(LinearArrangement::SpacedBy(5.0))
                                     .vertical_alignment(VerticalAlignment::CenterVertically),
                                 move || {
-                                    Box(
-                                        Modifier::empty()
-                                            .background(Color::from_rgba_u8(0x2A, 0xAB, 0xEE, 0x38))
-                                            .rounded_corners(12.0)
-                                            .padding_symmetric(10.0, 5.0),
-                                        BoxSpec::new(),
-                                        move || {
-                                            Text(
-                                                endpoint_label,
-                                                Modifier::empty(),
-                                                text_style(
-                                                    12.0,
-                                                    FontWeight::SEMI_BOLD,
-                                                    palette.accent_text,
-                                                ),
-                                            );
-                                        },
+                                    VectorIcon(
+                                        IconKind::Stats,
+                                        Color::from_rgb_u8(240, 244, 248),
+                                        14.0,
                                     );
-                                    Row(
-                                        Modifier::empty()
-                                            .height_in(36.0, f32::INFINITY)
-                                            .background(if show_stats.get() {
-                                                Color::from_rgba_u8(255, 255, 255, 48)
-                                            } else {
-                                                Color::from_rgba_u8(255, 255, 255, 20)
-                                            })
-                                            .rounded_corners(12.0)
-                                            .clickable(move |_: Point| {
-                                                show_stats.set(!show_stats.get());
-                                            })
-                                            .padding_symmetric(10.0, 5.0),
-                                        RowSpec::new()
-                                            .horizontal_arrangement(LinearArrangement::SpacedBy(
-                                                5.0,
-                                            ))
-                                            .vertical_alignment(
-                                                VerticalAlignment::CenterVertically,
-                                            ),
-                                        move || {
-                                            VectorIcon(
-                                                IconKind::Stats,
-                                                Color::from_rgb_u8(240, 244, 248),
-                                                14.0,
-                                            );
-                                            Text(
-                                                "Stats",
-                                                Modifier::empty(),
-                                                text_style(
-                                                    12.0,
-                                                    FontWeight::SEMI_BOLD,
-                                                    Color::from_rgb_u8(240, 244, 248),
-                                                ),
-                                            );
-                                        },
+                                    Text(
+                                        "Stats",
+                                        Modifier::empty(),
+                                        text_style(
+                                            12.0,
+                                            FontWeight::SEMI_BOLD,
+                                            Color::from_rgb_u8(240, 244, 248),
+                                        ),
                                     );
                                 },
                             );
                         },
                     );
+                },
+            );
+
+            let call_inner = call.clone();
+            let status_inner = status.clone();
+            let d_outer = dispatch.clone();
+            Column(
+                Modifier::empty()
+                    .align(Alignment::CENTER)
+                    .width_in(280.0, 440.0)
+                    .fill_max_width()
+                    .vertical_scroll(scroll, false)
+                    .padding_each(0.0, 56.0, 0.0, 16.0),
+                ColumnSpec::new()
+                    .vertical_arrangement(LinearArrangement::SpacedBy(20.0))
+                    .horizontal_alignment(HorizontalAlignment::CenterHorizontally),
+                move || {
                     CallAvatarWithPulse(
                         call_inner.peer_name.clone(),
                         color_idx,
@@ -336,39 +336,46 @@ fn CallAvatarWithPulse(
     });
     let current_phase = phase.get();
     Box(
-        Modifier::empty().size_points(148.0, 148.0),
+        Modifier::empty().size_points(164.0, 164.0),
         BoxSpec::new().content_alignment(Alignment::CENTER),
         move || {
-            if ringing {
-                let extra = match current_phase {
-                    0 => 0.0,
-                    1 => 10.0,
-                    _ => 20.0,
+            Canvas(Modifier::empty().fill_max_size(), move |scope| {
+                let center = Point {
+                    x: scope.size().width * 0.5,
+                    y: scope.size().height * 0.5,
                 };
-                let alpha = match current_phase {
-                    0 => 0x60,
-                    1 => 0x3D,
-                    _ => 0x1E,
-                };
-                let pulse_color = Color::from_rgba_u8(0x2E, 0xBD, 0x54, alpha);
-                Canvas(Modifier::empty().fill_max_size(), move |scope| {
-                    let center = Point {
-                        x: scope.size().width * 0.5,
-                        y: scope.size().height * 0.5,
+                if ringing {
+                    let extra = match current_phase {
+                        0 => 0.0,
+                        1 => 10.0,
+                        _ => 20.0,
                     };
+                    let alpha = match current_phase {
+                        0 => 0x60,
+                        1 => 0x3D,
+                        _ => 0x1E,
+                    };
+                    let pulse_color = Color::from_rgba_u8(0x2E, 0xBD, 0x54, alpha);
                     scope.draw_circle_stroked(
                         Brush::solid(pulse_color),
                         center,
-                        54.0 + extra,
+                        60.0 + extra,
                         Stroke::new(3.0),
                     );
-                });
-            }
+                } else {
+                    scope.draw_circle_stroked(
+                        Brush::solid(Color::from_rgba_u8(255, 255, 255, 28)),
+                        center,
+                        60.0,
+                        Stroke::new(2.0),
+                    );
+                }
+            });
             Avatar(
                 peer_name.clone(),
                 AvatarSpec {
                     color_index: color_idx,
-                    size: 96.0,
+                    size: 104.0,
                     online: false,
                     is_secret: false,
                     ring_color,
@@ -482,9 +489,9 @@ fn LabeledCallButton(
     let label_color = Color::from_rgb_u8(206, 222, 238);
     let click = Rc::new(on_click);
     Column(
-        Modifier::empty(),
+        Modifier::empty().width(76.0),
         ColumnSpec::new()
-            .vertical_arrangement(LinearArrangement::SpacedBy(6.0))
+            .vertical_arrangement(LinearArrangement::SpacedBy(8.0))
             .horizontal_alignment(HorizontalAlignment::CenterHorizontally),
         move || {
             let click_inner = Rc::clone(&click);
@@ -511,7 +518,7 @@ fn CallActionButtons(
     Row(
         Modifier::empty(),
         RowSpec::new()
-            .horizontal_arrangement(LinearArrangement::SpacedBy(22.0))
+            .horizontal_arrangement(LinearArrangement::SpacedBy(24.0))
             .vertical_alignment(VerticalAlignment::Top),
         move || {
             if state == CallState::IncomingRinging {
@@ -520,7 +527,7 @@ fn CallActionButtons(
                     IconKind::PhoneHangup,
                     "Decline",
                     palette.danger_red,
-                    62.0,
+                    60.0,
                     move || d1.send(ClientCommand::HangupCall),
                 );
                 let d2 = dispatch.clone();
@@ -528,7 +535,7 @@ fn CallActionButtons(
                     IconKind::Phone,
                     "Accept",
                     palette.secret_green,
-                    62.0,
+                    60.0,
                     move || d2.send(ClientCommand::AcceptCall),
                 );
             } else {
@@ -545,7 +552,7 @@ fn CallActionButtons(
                     } else {
                         Color::from_rgba_u8(255, 255, 255, 36)
                     },
-                    56.0,
+                    60.0,
                     move || d_mute.send(ClientCommand::ToggleCallMute),
                 );
                 let d_spk = dispatch.clone();
@@ -557,7 +564,7 @@ fn CallActionButtons(
                     } else {
                         Color::from_rgba_u8(255, 255, 255, 36)
                     },
-                    56.0,
+                    60.0,
                     move || d_spk.send(ClientCommand::ToggleCallSpeaker),
                 );
                 let d_end = dispatch.clone();
@@ -565,7 +572,7 @@ fn CallActionButtons(
                     IconKind::PhoneHangup,
                     "End",
                     palette.danger_red,
-                    62.0,
+                    60.0,
                     move || d_end.send(ClientCommand::HangupCall),
                 );
             }

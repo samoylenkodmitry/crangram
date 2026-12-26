@@ -56,9 +56,11 @@ android = [
 renderer-pixels = ["cranpose/renderer-pixels"]
 
 [dependencies]
-anyhow.workspace = true
 crangram-client.workspace = true
 crangram-ui.workspace = true
 cranpose.workspace = true
 cranpose-services.workspace = true
 log.workspace = true
+
+[target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
+anyhow.workspace = true

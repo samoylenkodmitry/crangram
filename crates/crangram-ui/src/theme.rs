@@ -5,7 +5,7 @@ use cranpose::{
         Color, SpanStyle, SystemBarIcons, SystemTheme, TextStyle, ThemeSystemBarAppearance,
         composable, local_system_theme,
     },
-    text::{FontFamily, FontWeight, TextDecoration, TextUnit},
+    text::{FontFamily, FontWeight, ParagraphStyle, TextAlign, TextDecoration, TextUnit},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -22,6 +22,15 @@ pub(crate) struct CrangramPalette {
     pub(crate) bubble_in: Color,
     pub(crate) bubble_out: Color,
     pub(crate) bubble_out_meta: Color,
+    pub(crate) bubble_out_link: Color,
+    pub(crate) bubble_out_forwarded: Color,
+    pub(crate) bubble_out_code_bg: Color,
+    pub(crate) bubble_out_reply_bg: Color,
+    pub(crate) bubble_out_reply_bar: Color,
+    pub(crate) bubble_out_doc_bg: Color,
+    pub(crate) bubble_out_doc_icon_bg: Color,
+    pub(crate) bubble_out_spoiler_cover: Color,
+    pub(crate) bubble_out_spoiler_dot: Color,
     pub(crate) text_primary: Color,
     pub(crate) text_secondary: Color,
     pub(crate) text_muted: Color,
@@ -34,6 +43,7 @@ pub(crate) struct CrangramPalette {
     pub(crate) warning_amber: Color,
     pub(crate) code_bg: Color,
     pub(crate) spoiler_cover: Color,
+    pub(crate) spoiler_dot: Color,
     pub(crate) badge_muted: Color,
     pub(crate) selected_chat: Color,
     pub(crate) scrim: Color,
@@ -54,6 +64,15 @@ impl CrangramPalette {
             bubble_in: Color::from_rgb_u8(0x18, 0x25, 0x33),
             bubble_out: Color::from_rgb_u8(0x2B, 0x52, 0x78),
             bubble_out_meta: Color::from_rgb_u8(0xB8, 0xD4, 0xF0),
+            bubble_out_link: Color::from_rgb_u8(0xD8, 0xEC, 0xFF),
+            bubble_out_forwarded: Color::from_rgb_u8(0xB8, 0xDB, 0xFF),
+            bubble_out_code_bg: Color::from_rgba_u8(0xFF, 0xFF, 0xFF, 0x22),
+            bubble_out_reply_bg: Color::from_rgba_u8(0xFF, 0xFF, 0xFF, 0x18),
+            bubble_out_reply_bar: Color::from_rgb_u8(0xB8, 0xDB, 0xFF),
+            bubble_out_doc_bg: Color::from_rgba_u8(0xFF, 0xFF, 0xFF, 0x16),
+            bubble_out_doc_icon_bg: Color::from_rgba_u8(0xFF, 0xFF, 0xFF, 0x24),
+            bubble_out_spoiler_cover: Color::from_rgba_u8(0xFF, 0xFF, 0xFF, 0x2E),
+            bubble_out_spoiler_dot: Color::from_rgba_u8(0xE8, 0xF3, 0xFF, 0x58),
             text_primary: Color::from_rgb_u8(0xF5, 0xF7, 0xFA),
             text_secondary: Color::from_rgb_u8(0xA3, 0xB6, 0xC8),
             text_muted: Color::from_rgb_u8(0x88, 0x9B, 0xB0),
@@ -66,6 +85,7 @@ impl CrangramPalette {
             warning_amber: Color::from_rgb_u8(0xF5, 0xA6, 0x23),
             code_bg: Color::from_rgb_u8(0x0F, 0x19, 0x24),
             spoiler_cover: Color::from_rgb_u8(0x3D, 0x4F, 0x61),
+            spoiler_dot: Color::from_rgba_u8(0xC8, 0xD8, 0xE8, 0x50),
             badge_muted: Color::from_rgb_u8(0x4A, 0x5F, 0x74),
             selected_chat: Color::from_rgb_u8(0x2B, 0x52, 0x78),
             scrim: Color::from_rgba_u8(0x00, 0x00, 0x00, 0xA8),
@@ -86,6 +106,15 @@ impl CrangramPalette {
             bubble_in: Color::from_rgb_u8(0xFF, 0xFF, 0xFF),
             bubble_out: Color::from_rgb_u8(0xEF, 0xFD, 0xDE),
             bubble_out_meta: Color::from_rgb_u8(0x2E, 0x74, 0x33),
+            bubble_out_link: Color::from_rgb_u8(0x1B, 0x5E, 0x20),
+            bubble_out_forwarded: Color::from_rgb_u8(0x26, 0x6A, 0x2B),
+            bubble_out_code_bg: Color::from_rgba_u8(0x2E, 0x74, 0x33, 0x1C),
+            bubble_out_reply_bg: Color::from_rgba_u8(0x2E, 0x74, 0x33, 0x16),
+            bubble_out_reply_bar: Color::from_rgb_u8(0x2E, 0x74, 0x33),
+            bubble_out_doc_bg: Color::from_rgba_u8(0x2E, 0x74, 0x33, 0x14),
+            bubble_out_doc_icon_bg: Color::from_rgba_u8(0x2E, 0x74, 0x33, 0x22),
+            bubble_out_spoiler_cover: Color::from_rgba_u8(0x2E, 0x74, 0x33, 0x2C),
+            bubble_out_spoiler_dot: Color::from_rgba_u8(0x1B, 0x5E, 0x20, 0x48),
             text_primary: Color::from_rgb_u8(0x11, 0x18, 0x20),
             text_secondary: Color::from_rgb_u8(0x4E, 0x5A, 0x67),
             text_muted: Color::from_rgb_u8(0x5F, 0x6C, 0x7A),
@@ -98,6 +127,7 @@ impl CrangramPalette {
             warning_amber: Color::from_rgb_u8(0xB8, 0x70, 0x00),
             code_bg: Color::from_rgb_u8(0xEB, 0xF0, 0xF5),
             spoiler_cover: Color::from_rgb_u8(0xBA, 0xC4, 0xCE),
+            spoiler_dot: Color::from_rgba_u8(0x4E, 0x5A, 0x67, 0x48),
             badge_muted: Color::from_rgb_u8(0x70, 0x7D, 0x8B),
             selected_chat: Color::from_rgb_u8(0x2D, 0x88, 0xC4),
             scrim: Color::from_rgba_u8(0x00, 0x00, 0x00, 0x7A),
@@ -155,6 +185,21 @@ pub(crate) fn text_style(size: f32, weight: FontWeight, color: Color) -> TextSty
         font_weight: Some(weight),
         ..SpanStyle::default()
     })
+}
+
+pub(crate) fn centered_text_style(size: f32, weight: FontWeight, color: Color) -> TextStyle {
+    TextStyle::new(
+        SpanStyle {
+            color: Some(color),
+            font_size: TextUnit::Sp(size),
+            font_weight: Some(weight),
+            ..SpanStyle::default()
+        },
+        ParagraphStyle {
+            text_align: TextAlign::Center,
+            ..ParagraphStyle::default()
+        },
+    )
 }
 
 pub(crate) fn mono_style(size: f32, color: Color) -> TextStyle {

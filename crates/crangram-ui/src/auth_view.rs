@@ -21,7 +21,7 @@ use cranpose::{
 
 use crate::{
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButton},
-    theme::{CrangramPalette, link_style, text_style},
+    theme::{CrangramPalette, centered_text_style, link_style, text_style},
     widgets::{
         Callback, ConnectionDot, Dispatch, FocusRef, InputFieldSpec, PillButton, PillButtonEnabled,
         SecureFieldSpec, StyledSecureField, StyledTextField, connection_label,
@@ -293,39 +293,21 @@ fn ApiCredentialsForm(
                 Modifier::empty().fill_max_width(),
                 palette,
             );
-            let submit_hash = submit.clone();
-            let hf = hash_focus.clone();
-            Row(
+            StyledSecureField(
+                api_hash_state,
+                SecureFieldSpec::new(
+                    "API Hash",
+                    if reveal_hash.get() {
+                        TextObfuscationMode::Visible
+                    } else {
+                        TextObfuscationMode::Hidden
+                    },
+                )
+                .with_focus(hash_focus.clone())
+                .with_submit(submit.clone())
+                .with_reveal_toggle(reveal_hash),
                 Modifier::empty().fill_max_width(),
-                RowSpec::new()
-                    .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
-                    .vertical_alignment(VerticalAlignment::CenterVertically),
-                move || {
-                    StyledSecureField(
-                        api_hash_state,
-                        SecureFieldSpec::new(
-                            "API Hash",
-                            if reveal_hash.get() {
-                                TextObfuscationMode::Visible
-                            } else {
-                                TextObfuscationMode::Hidden
-                            },
-                        )
-                        .with_focus(hf.clone())
-                        .with_submit(submit_hash.clone()),
-                        Modifier::empty().weight(1.0),
-                        palette,
-                    );
-                    VectorIconButton(
-                        if reveal_hash.get() {
-                            IconKind::EyeOff
-                        } else {
-                            IconKind::Eye
-                        },
-                        IconButtonSpec::round(palette.surface, palette.text_secondary, 40.0),
-                        move || reveal_hash.set(!reveal_hash.get()),
-                    );
-                },
+                palette,
             );
             EnvToggleRow(env_state.get(), palette, move |next| env_state.set(next));
             if env_state.get() == Environment::Test {
@@ -635,37 +617,20 @@ fn PasswordForm(hint: String, busy: bool, palette: CrangramPalette, dispatch: Di
                     text_style(12.5, FontWeight::MEDIUM, palette.accent_text),
                 );
             }
-            let submit_pw = submit.clone();
-            Row(
+            StyledSecureField(
+                pw_state,
+                SecureFieldSpec::new(
+                    "Cloud password",
+                    if revealed.get() {
+                        TextObfuscationMode::Visible
+                    } else {
+                        TextObfuscationMode::Hidden
+                    },
+                )
+                .with_submit(submit.clone())
+                .with_reveal_toggle(revealed),
                 Modifier::empty().fill_max_width(),
-                RowSpec::new()
-                    .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
-                    .vertical_alignment(VerticalAlignment::CenterVertically),
-                move || {
-                    StyledSecureField(
-                        pw_state,
-                        SecureFieldSpec::new(
-                            "Cloud password",
-                            if revealed.get() {
-                                TextObfuscationMode::Visible
-                            } else {
-                                TextObfuscationMode::Hidden
-                            },
-                        )
-                        .with_submit(submit_pw.clone()),
-                        Modifier::empty().weight(1.0),
-                        palette,
-                    );
-                    VectorIconButton(
-                        if revealed.get() {
-                            IconKind::EyeOff
-                        } else {
-                            IconKind::Eye
-                        },
-                        IconButtonSpec::round(palette.surface, palette.text_secondary, 40.0),
-                        move || revealed.set(!revealed.get()),
-                    );
-                },
+                palette,
             );
             if let Some(err) = error_msg.get() {
                 Text(
@@ -717,8 +682,8 @@ fn QrLoginForm(
         move || {
             Text(
                 "Scan with Telegram → Settings → Devices → Link Desktop Device.",
-                Modifier::empty(),
-                text_style(12.5, FontWeight::NORMAL, palette.text_secondary),
+                Modifier::empty().fill_max_width(),
+                centered_text_style(11.5, FontWeight::NORMAL, palette.text_secondary),
             );
             match matrix.clone() {
                 Some(qr) => QrCodeCanvas(qr, 224.0),

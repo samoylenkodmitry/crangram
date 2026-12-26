@@ -634,6 +634,12 @@ impl VoipCallSession {
         self.peer_muted
     }
 
+    /// Returns the negotiated 256-byte Diffie-Hellman call key once established.
+    #[must_use]
+    pub fn shared_key(&self) -> Option<&[u8; DH_KEY_LEN]> {
+        self.crypto.shared_key()
+    }
+
     fn build(
         peer_id: i64,
         call_id: Option<CallId>,

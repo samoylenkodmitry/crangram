@@ -3,7 +3,8 @@
 use std::{cell::Cell, collections::BTreeSet, rc::Rc, time::Duration};
 
 use crangram_client::model::{
-    ChatId, ChatMessage, ClientCommand, DeliveryState, DialogSummary, SecretChatInfo,
+    ChatId, ChatMessage, ClientCommand, DeliveryState, DialogSummary, MessageAttachment,
+    SecretChatInfo,
 };
 use crangram_voip::protocol::CallMedia;
 use cranpose::{
@@ -26,8 +27,8 @@ use crate::{
     dialog_list::DialogsSlice,
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButton},
     message_content::{
-        AttachmentContext, AttachmentView, LightboxPhoto, PhotoLightboxDialog, ReactionsStrip,
-        RichMessageBody,
+        AttachmentContext, AttachmentView, LightboxPhoto, MessageMetaRow, PhotoLightboxDialog,
+        ReactionsStrip, RichMessageBody, VoiceMeta,
     },
     theme::{CrangramPalette, text_style},
     widgets::{
@@ -305,7 +306,7 @@ pub(crate) fn MessagePane(
     let now_unix = unix_time_secs() as i64;
     let timeline = build_timeline(&messages, first_unread_id, now_unix);
     let total_items = timeline.len();
-    let bubble_max_w = (config.max_width_dp * 0.80).clamp(210.0, 520.0);
+    let bubble_max_w = (config.max_width_dp * 0.75).clamp(210.0, 500.0);
     let msgs_for_reply = messages.clone();
     let msgs_for_list = messages.clone();
     let messages_for_up = messages;
@@ -379,7 +380,10 @@ pub(crate) fn MessagePane(
                 .max(if scrolled_up { unread_count } else { 0 });
 
             Box(
-                Modifier::empty().fill_max_width().weight(1.0),
+                Modifier::empty()
+                    .fill_max_width()
+                    .weight(1.0)
+                    .clip_to_bounds(),
                 BoxSpec::new(),
                 move || {
                     let tl = timeline_view.clone();
@@ -391,7 +395,7 @@ pub(crate) fn MessagePane(
                         list_state,
                         LazyColumnSpec::new()
                             .reverse_layout(true)
-                            .content_padding(PaddingValues::symmetric(12.0, 10.0))
+                            .content_padding(PaddingValues::symmetric(16.0, 6.0))
                             .vertical_arrangement(LinearArrangement::SpacedBy(0.0)),
                         move |scope| {
                             scope.items(total_items, move |rev_idx| {
@@ -418,7 +422,7 @@ pub(crate) fn MessagePane(
                                         let Some(msg) = msgs_view.get(msg_index).cloned() else {
                                             return;
                                         };
-                                        let top_gap = if grouped_with_prev { 2.0 } else { 8.0 };
+                                        let top_gap = if grouped_with_prev { 2.0 } else { 6.0 };
                                         let is_highlighted = highlighted_msg.get() == Some(msg.id);
                                         let jump_msg = jump_inner.clone();
                                         let d_msg = d_item.clone();
@@ -502,7 +506,7 @@ pub(crate) fn MessagePane(
 #[composable]
 fn LoadOlderRow(loading: bool, palette: CrangramPalette, dispatch: Dispatch) {
     Box(
-        Modifier::empty().fill_max_width().padding_vertical(6.0),
+        Modifier::empty().fill_max_width().padding_vertical(4.0),
         BoxSpec::new().content_alignment(Alignment::CENTER),
         move || {
             if loading {
@@ -510,7 +514,7 @@ fn LoadOlderRow(loading: bool, palette: CrangramPalette, dispatch: Dispatch) {
                     Modifier::empty()
                         .background(palette.sidebar_bg)
                         .rounded_corners(12.0)
-                        .padding_symmetric(14.0, 7.0),
+                        .padding_symmetric(12.0, 5.0),
                     RowSpec::new()
                         .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
                         .vertical_alignment(VerticalAlignment::CenterVertically),
@@ -523,18 +527,27 @@ fn LoadOlderRow(loading: bool, palette: CrangramPalette, dispatch: Dispatch) {
                         Text(
                             "Loading older messages…",
                             Modifier::empty(),
-                            text_style(12.5, FontWeight::MEDIUM, palette.text_secondary),
+                            text_style(12.0, FontWeight::MEDIUM, palette.text_secondary),
                         );
                     },
                 );
             } else {
                 let d = dispatch.clone();
-                PillButton(
-                    "Load older messages".to_string(),
-                    palette.surface,
-                    palette.text_secondary,
-                    Modifier::empty(),
-                    move || d.send(ClientCommand::LoadOlderHistory),
+                Box(
+                    Modifier::empty()
+                        .height_in(30.0, f32::INFINITY)
+                        .background(palette.surface)
+                        .rounded_corners(10.0)
+                        .clickable(move |_: Point| d.send(ClientCommand::LoadOlderHistory))
+                        .padding_symmetric(12.0, 5.0),
+                    BoxSpec::new().content_alignment(Alignment::CENTER),
+                    move || {
+                        Text(
+                            "Load older messages",
+                            Modifier::empty(),
+                            text_style(12.0, FontWeight::SEMI_BOLD, palette.text_secondary),
+                        );
+                    },
                 );
             }
         },
@@ -544,7 +557,7 @@ fn LoadOlderRow(loading: bool, palette: CrangramPalette, dispatch: Dispatch) {
 #[composable]
 fn CenteredPillDivider(label: String, bg: Color, fg: Color) {
     Box(
-        Modifier::empty().fill_max_width().padding_vertical(8.0),
+        Modifier::empty().fill_max_width().padding_vertical(5.0),
         BoxSpec::new().content_alignment(Alignment::CENTER),
         move || {
             let label_box = label.clone();
@@ -552,7 +565,7 @@ fn CenteredPillDivider(label: String, bg: Color, fg: Color) {
                 Modifier::empty()
                     .background(bg)
                     .rounded_corners(12.0)
-                    .padding_symmetric(12.0, 4.0),
+                    .padding_symmetric(12.0, 3.0),
                 BoxSpec::new(),
                 move || {
                     Text(
@@ -568,21 +581,26 @@ fn CenteredPillDivider(label: String, bg: Color, fg: Color) {
 
 #[composable]
 fn UnreadDividerRow(palette: CrangramPalette) {
-    Row(
-        Modifier::empty()
-            .fill_max_width()
-            .padding_vertical(8.0)
-            .background(palette.accent_soft)
-            .rounded_corners(8.0)
-            .padding_symmetric(12.0, 5.0),
-        RowSpec::new()
-            .horizontal_arrangement(LinearArrangement::Center)
-            .vertical_alignment(VerticalAlignment::CenterVertically),
+    Box(
+        Modifier::empty().fill_max_width().padding_vertical(4.0),
+        BoxSpec::new(),
         move || {
-            Text(
-                "Unread messages",
-                Modifier::empty(),
-                text_style(11.5, FontWeight::SEMI_BOLD, palette.accent_text),
+            Row(
+                Modifier::empty()
+                    .fill_max_width()
+                    .background(palette.accent_soft)
+                    .rounded_corners(8.0)
+                    .padding_symmetric(12.0, 4.0),
+                RowSpec::new()
+                    .horizontal_arrangement(LinearArrangement::Center)
+                    .vertical_alignment(VerticalAlignment::CenterVertically),
+                move || {
+                    Text(
+                        "Unread messages",
+                        Modifier::empty(),
+                        text_style(11.5, FontWeight::SEMI_BOLD, palette.accent_text),
+                    );
+                },
             );
         },
     );
@@ -982,9 +1000,23 @@ fn MessageItemRow(
                             .clickable(move |_: Point| {
                                 selected_msg.set(Some(tap_msg.clone()));
                             })
-                            .padding_symmetric(12.0, 7.0),
+                            .padding_symmetric(12.0, 6.0),
                         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(4.0)),
                         move || {
+                            let meta = VoiceMeta {
+                                time_label: msg_body.time_label.clone(),
+                                edited: msg_body.edited,
+                                ttl_remaining_secs: msg_body.ttl_remaining_secs,
+                                outgoing,
+                                delivery_icon,
+                                delivery_color,
+                                meta_color,
+                            };
+                            let inline_voice_meta = msg_body.text.is_empty()
+                                && matches!(
+                                    msg_body.attachment,
+                                    Some(MessageAttachment::VoiceNote { .. })
+                                );
                             if !outgoing
                                 && is_group
                                 && !grouped_with_prev
@@ -1000,15 +1032,37 @@ fn MessageItemRow(
                                 Text(
                                     format!("Forwarded from {fwd}"),
                                     Modifier::empty(),
-                                    text_style(11.5, FontWeight::MEDIUM, palette.accent_text),
+                                    text_style(
+                                        11.5,
+                                        FontWeight::MEDIUM,
+                                        if outgoing {
+                                            palette.bubble_out_forwarded
+                                        } else {
+                                            palette.accent_text
+                                        },
+                                    ),
                                 );
                             }
                             if let Some(reply) = msg_body.reply_preview.clone() {
                                 let reply_id = msg_body.reply_to_id;
                                 let j = jump_reply.clone();
-                                let mut reply_mod = Modifier::empty()
-                                    .background(palette.code_bg)
-                                    .rounded_corners(6.0);
+                                let reply_bg = if outgoing {
+                                    palette.bubble_out_reply_bg
+                                } else {
+                                    palette.code_bg
+                                };
+                                let reply_bar = if outgoing {
+                                    palette.bubble_out_reply_bar
+                                } else {
+                                    palette.accent
+                                };
+                                let reply_fg = if outgoing {
+                                    palette.bubble_out_meta
+                                } else {
+                                    palette.text_secondary
+                                };
+                                let mut reply_mod =
+                                    Modifier::empty().background(reply_bg).rounded_corners(6.0);
                                 if let Some(target_id) = reply_id {
                                     reply_mod =
                                         reply_mod.clickable(move |_: Point| j.call(target_id));
@@ -1022,7 +1076,7 @@ fn MessageItemRow(
                                         Box(
                                             Modifier::empty()
                                                 .size_points(2.5, 20.0)
-                                                .background(palette.accent)
+                                                .background(reply_bar)
                                                 .rounded_corners(1.5),
                                             BoxSpec::new(),
                                             || {},
@@ -1030,11 +1084,7 @@ fn MessageItemRow(
                                         TextWithOptions(
                                             reply.clone(),
                                             Modifier::empty(),
-                                            text_style(
-                                                12.0,
-                                                FontWeight::NORMAL,
-                                                palette.text_secondary,
-                                            ),
+                                            text_style(12.0, FontWeight::NORMAL, reply_fg),
                                             single_line_options(),
                                         );
                                     },
@@ -1048,6 +1098,7 @@ fn MessageItemRow(
                                         outgoing,
                                         max_width: bubble_max_w,
                                         lightbox: lightbox_photo,
+                                        voice_meta: inline_voice_meta.then(|| meta.clone()),
                                     },
                                     attachment,
                                     palette,
@@ -1059,64 +1110,14 @@ fn MessageItemRow(
                                     msg_id,
                                     msg_body.text.clone(),
                                     msg_body.entities.clone(),
+                                    outgoing,
                                     revealed_spoilers,
                                     palette,
                                 );
                             }
-                            let meta_time = msg_body.time_label.clone();
-                            let meta_edited = msg_body.edited;
-                            let meta_ttl = msg_body.ttl_remaining_secs;
-                            Row(
-                                Modifier::empty(),
-                                RowSpec::new()
-                                    .horizontal_arrangement(LinearArrangement::SpacedBy(5.0))
-                                    .vertical_alignment(VerticalAlignment::CenterVertically),
-                                move || {
-                                    if let Some(rem) = meta_ttl {
-                                        Row(
-                                            Modifier::empty(),
-                                            RowSpec::new()
-                                                .horizontal_arrangement(
-                                                    LinearArrangement::SpacedBy(2.0),
-                                                )
-                                                .vertical_alignment(
-                                                    VerticalAlignment::CenterVertically,
-                                                ),
-                                            move || {
-                                                VectorIcon(
-                                                    IconKind::Flame,
-                                                    palette.warning_amber,
-                                                    10.0,
-                                                );
-                                                Text(
-                                                    format!("{rem}s"),
-                                                    Modifier::empty(),
-                                                    text_style(
-                                                        10.5,
-                                                        FontWeight::SEMI_BOLD,
-                                                        palette.warning_amber,
-                                                    ),
-                                                );
-                                            },
-                                        );
-                                    }
-                                    if meta_edited {
-                                        Text(
-                                            "edited",
-                                            Modifier::empty(),
-                                            text_style(10.5, FontWeight::NORMAL, meta_color),
-                                        );
-                                    }
-                                    Text(
-                                        meta_time.clone(),
-                                        Modifier::empty(),
-                                        text_style(10.5, FontWeight::NORMAL, meta_color),
-                                    );
-                                    if outgoing {
-                                        VectorIcon(delivery_icon, delivery_color, 12.0);
-                                    }
-                                },
-                            );
+                            if !inline_voice_meta {
+                                MessageMetaRow(meta, palette);
+                            }
                         },
                     );
                     if !msg_outer.reactions.is_empty() {

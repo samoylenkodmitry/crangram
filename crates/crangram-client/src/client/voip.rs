@@ -9,9 +9,10 @@ use crangram_tl::{
 use crangram_voip::{
     audio::FRAME_SAMPLES_20MS,
     protocol::{
-        CallAction, CallEndReason, CallEndpoint, CallMedia, CallState, DhParams, EndpointKind,
-        OutboundDatagram, VOIP_MAX_LAYER, VOIP_MIN_LAYER, VoipCallSession,
+        CallAction, CallEndReason, CallEndpoint, CallMedia, CallRole, CallState, DhParams,
+        EndpointKind, OutboundDatagram, VOIP_MAX_LAYER, VOIP_MIN_LAYER, VoipCallSession,
     },
+    tgcalls::{TgCallsConfig, TgCallsOutput, TgCallsSession, WebRtcIceServer},
 };
 use cranpose_services::{
     UdpSocketHandle, acquire_background_work, fill_random, sockets, unix_time_ms,
@@ -22,7 +23,7 @@ use super::{ActiveCall, PendingRpc, TelegramClient, random_i32, secret, sync};
 use crate::{
     audio_bridge::AudioMode,
     model::ChatId,
-    updates::{UserRecord, extract_call_endpoints, extract_discard_reason},
+    updates::{UserRecord, extract_call_endpoints, extract_discard_reason, extract_webrtc_servers},
 };
 
 const CALL_AUDIO_TARGET_BUFFER: usize = FRAME_SAMPLES_20MS * 5;
@@ -92,8 +93,11 @@ pub(crate) fn handle_hangup_call(c: &mut TelegramClient) {
 
 pub(crate) fn handle_toggle_call_mute(c: &mut TelegramClient) {
     if let Some(ref mut call) = c.active_call {
-        let muted = call.session.metrics(unix_time_ms()).muted;
-        call.session.set_muted(!muted);
+        let next_muted = !call.session.metrics(unix_time_ms()).muted;
+        call.session.set_muted(next_muted);
+        if let Some(ref mut tg) = call.tgcalls {
+            tg.set_muted(next_muted);
+        }
         c.mark_dirty();
     }
 }
@@ -153,6 +157,8 @@ fn begin_outgoing_call(
     c.call_ended_at_ms = None;
     c.active_call = Some(ActiveCall {
         session,
+        tgcalls: None,
+        tgcalls_connected_at_ms: None,
         peer_name,
         media,
         call_id: None,
@@ -204,6 +210,8 @@ fn begin_incoming_call(c: &mut TelegramClient, req: types::PhoneCallRequested, p
     c.call_ended_at_ms = None;
     c.active_call = Some(ActiveCall {
         session,
+        tgcalls: None,
+        tgcalls_connected_at_ms: None,
         peer_name,
         media,
         call_id: Some(req.id),
@@ -233,11 +241,28 @@ pub(crate) fn handle_signaling_data(
     data: &[u8],
     now_ms: u64,
 ) {
+    let mut out_signaling: Option<(i64, i64, Vec<Vec<u8>>)> = None;
     if let Some(ref mut call) = c.active_call
         && call.call_id == Some(phone_call_id)
-        && let Ok(packets) = call.session.on_signaling_data(data, now_ms)
     {
-        send_udp_datagrams(&mut call.udp, &packets);
+        if let Some(ref mut tg) = call.tgcalls {
+            if let Err(err) = tg.handle_signaling(data, now_ms) {
+                log::warn!("tgcalls signaling rejected: {err}");
+                return;
+            }
+            send_tgcalls_udp(&mut call.udp, &tg.drain_udp());
+            let sig = tg.drain_signaling();
+            if !sig.is_empty()
+                && let (Some(id), Some(hash)) = (call.call_id, call.access_hash)
+            {
+                out_signaling = Some((id, hash, sig));
+            }
+        } else if let Ok(packets) = call.session.on_signaling_data(data, now_ms) {
+            send_udp_datagrams(&mut call.udp, &packets);
+        }
+    }
+    if let Some((call_id, access_hash, payloads)) = out_signaling {
+        dispatch_tgcalls_signaling(c, call_id, access_hash, payloads);
     }
 }
 
@@ -277,6 +302,7 @@ pub(crate) fn handle_phone_call(
         }
         enums::PhoneCall::PhoneCall(pc) => {
             let endpoints = extract_call_endpoints(&pc.connections);
+            let webrtc_servers = extract_webrtc_servers(&pc.connections);
             let mut should_start_media = false;
             if let Some(ref mut call) = c.active_call {
                 call.call_id = Some(pc.id);
@@ -300,7 +326,7 @@ pub(crate) fn handle_phone_call(
                 }
             }
             if should_start_media {
-                start_call_media(c);
+                start_call_media(c, webrtc_servers);
             }
             c.mark_dirty();
         }
@@ -322,7 +348,7 @@ fn dispatch_call_action(c: &mut TelegramClient, action: CallAction) {
         udp_reflector: true,
         min_layer: VOIP_MIN_LAYER,
         max_layer: VOIP_MAX_LAYER,
-        library_versions: vec!["5.0.0".to_owned()],
+        library_versions: vec!["10.0.0".to_owned(), "9.0.0".to_owned(), "2.4.4".to_owned()],
     };
     match action {
         CallAction::RequestCall {
@@ -440,16 +466,62 @@ fn dispatch_call_action(c: &mut TelegramClient, action: CallAction) {
     }
 }
 
-fn start_call_media(c: &mut TelegramClient) {
+fn start_call_media(c: &mut TelegramClient, webrtc_servers: Vec<WebRtcIceServer>) {
     c.voice_player.stop(&mut c.audio);
-    let Some(ref mut call) = c.active_call else {
-        return;
-    };
-    if call.udp.is_none() {
-        call.udp = bind_call_udp(&call.endpoints);
+    let mut initial_signaling: Option<(i64, i64, Vec<Vec<u8>>)> = None;
+    {
+        let Some(ref mut call) = c.active_call else {
+            return;
+        };
+        if call.udp.is_none() {
+            call.udp = bind_call_udp(&call.endpoints, &webrtc_servers);
+        }
+        if call.tgcalls.is_none()
+            && !webrtc_servers.is_empty()
+            && let Some(call_key) = call.session.shared_key().copied()
+        {
+            let mut entropy = [0u8; 32];
+            if fill_random(&mut entropy).is_ok() {
+                let now_ms = unix_time_ms();
+                let mut key_copy = call_key;
+                let cfg = TgCallsConfig {
+                    is_outgoing: call.session.role() == CallRole::Caller,
+                    call_key: key_copy,
+                    entropy,
+                    now_unix_secs: now_ms / 1_000,
+                    now_ms,
+                    ice_servers: webrtc_servers,
+                };
+                key_copy.zeroize();
+                entropy.zeroize();
+                match TgCallsSession::new(cfg) {
+                    Ok(mut tg) => {
+                        if let Some(local) = call.udp.as_ref().and_then(UdpSocketHandle::local_addr)
+                        {
+                            tg.add_local_candidate(local);
+                        }
+                        tg.start_initial_setup(now_ms);
+                        send_tgcalls_udp(&mut call.udp, &tg.drain_udp());
+                        let sig = tg.drain_signaling();
+                        if !sig.is_empty()
+                            && let (Some(id), Some(hash)) = (call.call_id, call.access_hash)
+                        {
+                            initial_signaling = Some((id, hash, sig));
+                        }
+                        call.tgcalls = Some(tg);
+                    }
+                    Err(err) => {
+                        log::warn!("failed to start tgcalls WebRTC session, using fallback: {err}");
+                    }
+                }
+            }
+        }
+        if call.bg_lease.is_none() {
+            call.bg_lease = Some(acquire_background_work("Active Telegram call"));
+        }
     }
-    if call.bg_lease.is_none() {
-        call.bg_lease = Some(acquire_background_work("Active Telegram call"));
+    if let Some((call_id, access_hash, payloads)) = initial_signaling {
+        dispatch_tgcalls_signaling(c, call_id, access_hash, payloads);
     }
     if let Err(err) = c.audio.start_capture(AudioMode::Call) {
         log::warn!("failed to start call capture: {err}");
@@ -459,9 +531,14 @@ fn start_call_media(c: &mut TelegramClient) {
     }
 }
 
-fn bind_call_udp(endpoints: &[CallEndpoint]) -> Option<UdpSocketHandle> {
-    let has_v6 = endpoints.iter().any(|ep| ep.addr.is_ipv6());
-    let has_v4 = endpoints.iter().any(|ep| ep.addr.is_ipv4());
+fn bind_call_udp(
+    endpoints: &[CallEndpoint],
+    webrtc_servers: &[WebRtcIceServer],
+) -> Option<UdpSocketHandle> {
+    let has_v6 = endpoints.iter().any(|ep| ep.addr.is_ipv6())
+        || webrtc_servers.iter().any(|s| s.addr.is_ipv6());
+    let has_v4 = endpoints.iter().any(|ep| ep.addr.is_ipv4())
+        || webrtc_servers.iter().any(|s| s.addr.is_ipv4());
     let primary = if has_v6 && !has_v4 {
         SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0)
     } else {
@@ -483,6 +560,7 @@ fn end_call_with_reason(c: &mut TelegramClient, reason: CallEndReason, banner: O
     c.audio.stop_playback();
     if let Some(ref mut call) = c.active_call {
         call.udp = None;
+        call.tgcalls = None;
         call.bg_lease = None;
         call.end_reason = Some(reason);
         call.session.on_call_discarded(reason);
@@ -509,57 +587,187 @@ pub(crate) fn tick_active_call(c: &mut TelegramClient, now_ms: u64) {
         }
         return;
     }
-    let Some(ref mut call) = c.active_call else {
-        return;
-    };
-    if let Some(ref mut udp) = call.udp {
-        let mut buf = [0u8; 2048];
-        for _ in 0..MAX_UDP_READS_PER_TICK {
-            match udp.try_recv_from(&mut buf) {
-                Ok((n, from)) => {
-                    if let Ok(replies) = call.session.on_udp_datagram(from, &buf[..n], now_ms) {
-                        send_udp_datagrams_on(udp, &replies);
+    let mut out_signaling: Option<(i64, i64, Vec<Vec<u8>>)> = None;
+    let mut fatal_disconnect: Option<String> = None;
+    let mut mark_dirty = false;
+    {
+        let Some(ref mut call) = c.active_call else {
+            return;
+        };
+        if let Some(ref mut tg) = call.tgcalls {
+            let local_addr = call
+                .udp
+                .as_ref()
+                .and_then(UdpSocketHandle::local_addr)
+                .unwrap_or_else(|| SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0));
+            if let Some(ref mut udp) = call.udp {
+                let mut buf = [0u8; 2048];
+                for _ in 0..MAX_UDP_READS_PER_TICK {
+                    match udp.try_recv_from(&mut buf) {
+                        Ok((n, from)) => {
+                            if let Err(err) = tg.handle_udp(from, local_addr, &buf[..n], now_ms) {
+                                log::debug!("tgcalls UDP ignored/failed: {err}");
+                            }
+                        }
+                        Err(_) => break,
                     }
                 }
-                Err(_) => break,
+            }
+            let mut frame = [0.0_f32; FRAME_SAMPLES_20MS];
+            let mut pcm_i16 = [0_i16; FRAME_SAMPLES_20MS];
+            while c.audio.pop_capture_frame_20ms(&mut frame) {
+                for (dst, &src) in pcm_i16.iter_mut().zip(&frame) {
+                    *dst = (src.clamp(-1.0, 1.0) * 32_767.0).round() as i16;
+                }
+                if let Err(err) = tg.push_mic_pcm(&pcm_i16, now_ms) {
+                    log::debug!("tgcalls mic push failed: {err}");
+                }
+            }
+            while c.audio.playback_queued() < CALL_AUDIO_TARGET_BUFFER {
+                tg.pull_speaker_pcm(&mut pcm_i16, now_ms);
+                for (dst, &src) in frame.iter_mut().zip(&pcm_i16) {
+                    *dst = f32::from(src) / 32_768.0;
+                }
+                if c.audio.push_playback(&frame) == 0 {
+                    break;
+                }
+            }
+            tg.tick(now_ms);
+            send_tgcalls_udp(&mut call.udp, &tg.drain_udp());
+            let sig = tg.drain_signaling();
+            if !sig.is_empty()
+                && let (Some(id), Some(hash)) = (call.call_id, call.access_hash)
+            {
+                out_signaling = Some((id, hash, sig));
+            }
+            for ev in tg.drain_events() {
+                match ev {
+                    TgCallsOutput::Connected => {
+                        call.tgcalls_connected_at_ms.get_or_insert(now_ms);
+                    }
+                    TgCallsOutput::Disconnected(reason) => {
+                        fatal_disconnect = Some(reason);
+                    }
+                    TgCallsOutput::Signaling(_) | TgCallsOutput::Udp { .. } => {}
+                }
+            }
+            let metrics = call.session.metrics(now_ms);
+            let connected = tg.is_connected();
+            let ui_state = CallUiState {
+                state: if connected {
+                    CallState::Active
+                } else {
+                    metrics.state
+                },
+                emojis: metrics.emojis,
+                muted: metrics.muted,
+                peer_muted: tg.is_peer_muted(),
+                active_endpoint: if connected {
+                    Some(EndpointKind::PeerToPeer)
+                } else {
+                    metrics.active_endpoint
+                },
+            };
+            let state_changed = call.last_ui_state != Some(ui_state);
+            call.last_ui_state = Some(ui_state);
+            if state_changed
+                || now_ms.saturating_sub(c.last_call_ui_tick_ms) >= CALL_UI_TICK_INTERVAL_MS
+            {
+                c.last_call_ui_tick_ms = now_ms;
+                mark_dirty = true;
+            }
+        } else {
+            if let Some(ref mut udp) = call.udp {
+                let mut buf = [0u8; 2048];
+                for _ in 0..MAX_UDP_READS_PER_TICK {
+                    match udp.try_recv_from(&mut buf) {
+                        Ok((n, from)) => {
+                            if let Ok(replies) =
+                                call.session.on_udp_datagram(from, &buf[..n], now_ms)
+                            {
+                                send_udp_datagrams_on(udp, &replies);
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+            }
+            let mut frame = [0.0_f32; FRAME_SAMPLES_20MS];
+            while c.audio.pop_capture_frame_20ms(&mut frame) {
+                let mut entropy = [0u8; 32];
+                if fill_random(&mut entropy).is_ok()
+                    && let Ok(Some(pkt)) =
+                        call.session.push_capture_pcm_20ms(&frame, now_ms, &entropy)
+                {
+                    send_udp_datagrams(&mut call.udp, &[pkt]);
+                }
+            }
+            while c.audio.playback_queued() < CALL_AUDIO_TARGET_BUFFER {
+                let mut out = [0.0_f32; FRAME_SAMPLES_20MS];
+                call.session.pull_playback_pcm_20ms(&mut out, now_ms);
+                if c.audio.push_playback(&out) == 0 {
+                    break;
+                }
+            }
+            let mut entropy = [0u8; 32];
+            if fill_random(&mut entropy).is_ok() {
+                let outbound = call.session.tick(now_ms, &entropy);
+                send_udp_datagrams(&mut call.udp, &outbound);
+            }
+
+            let metrics = call.session.metrics(now_ms);
+            let ui_state = CallUiState {
+                state: metrics.state,
+                emojis: metrics.emojis,
+                muted: metrics.muted,
+                peer_muted: call.session.is_peer_muted(),
+                active_endpoint: metrics.active_endpoint,
+            };
+            let state_changed = call.last_ui_state != Some(ui_state);
+            call.last_ui_state = Some(ui_state);
+            if state_changed
+                || now_ms.saturating_sub(c.last_call_ui_tick_ms) >= CALL_UI_TICK_INTERVAL_MS
+            {
+                c.last_call_ui_tick_ms = now_ms;
+                mark_dirty = true;
             }
         }
     }
-    let mut frame = [0.0_f32; FRAME_SAMPLES_20MS];
-    while c.audio.pop_capture_frame_20ms(&mut frame) {
-        let mut entropy = [0u8; 32];
-        if fill_random(&mut entropy).is_ok()
-            && let Ok(Some(pkt)) = call.session.push_capture_pcm_20ms(&frame, now_ms, &entropy)
-        {
-            send_udp_datagrams(&mut call.udp, &[pkt]);
-        }
+    if let Some((call_id, access_hash, payloads)) = out_signaling {
+        dispatch_tgcalls_signaling(c, call_id, access_hash, payloads);
     }
-    while c.audio.playback_queued() < CALL_AUDIO_TARGET_BUFFER {
-        let mut out = [0.0_f32; FRAME_SAMPLES_20MS];
-        call.session.pull_playback_pcm_20ms(&mut out, now_ms);
-        if c.audio.push_playback(&out) == 0 {
-            break;
-        }
-    }
-    let mut entropy = [0u8; 32];
-    if fill_random(&mut entropy).is_ok() {
-        let outbound = call.session.tick(now_ms, &entropy);
-        send_udp_datagrams(&mut call.udp, &outbound);
-    }
-
-    let metrics = call.session.metrics(now_ms);
-    let ui_state = CallUiState {
-        state: metrics.state,
-        emojis: metrics.emojis,
-        muted: metrics.muted,
-        peer_muted: call.session.is_peer_muted(),
-        active_endpoint: metrics.active_endpoint,
-    };
-    let state_changed = call.last_ui_state != Some(ui_state);
-    call.last_ui_state = Some(ui_state);
-    if state_changed || now_ms.saturating_sub(c.last_call_ui_tick_ms) >= CALL_UI_TICK_INTERVAL_MS {
-        c.last_call_ui_tick_ms = now_ms;
+    if let Some(reason) = fatal_disconnect {
+        end_call_with_reason(c, CallEndReason::Disconnect, Some(reason));
+    } else if mark_dirty {
         c.mark_dirty();
+    }
+}
+
+fn dispatch_tgcalls_signaling(
+    c: &mut TelegramClient,
+    call_id: i64,
+    access_hash: i64,
+    payloads: Vec<Vec<u8>>,
+) {
+    for data in payloads {
+        dispatch_call_action(
+            c,
+            CallAction::SendSignalingData {
+                call_id,
+                access_hash,
+                data,
+            },
+        );
+    }
+}
+
+fn send_tgcalls_udp(slot: &mut Option<UdpSocketHandle>, packets: &[(SocketAddr, Vec<u8>)]) {
+    if let Some(ref mut udp) = *slot {
+        for (dest, data) in packets {
+            if let Err(err) = udp.try_send_to(data, *dest) {
+                log::debug!("tgcalls UDP send failed to {dest}: {err}");
+            }
+        }
     }
 }
 
