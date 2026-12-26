@@ -4,13 +4,14 @@ use coroflow::{MutableSharedFlow, SharedFlow};
 
 const EVENT_BUFFER: usize = 16;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AppEvent {
     OpenSettings,
     OpenNewChat { highlight_secret: bool },
     OpenSecretSheet,
     CloseActiveChat,
     FocusSearch,
+    SearchQuery(String),
 }
 
 pub(crate) struct AppMessages {

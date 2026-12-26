@@ -31,7 +31,6 @@ required-features = ["ios"]
 default = ["desktop"]
 desktop = [
     "cranpose/desktop",
-    "cranpose/embedded-default-font",
     "cranpose/renderer-wgpu",
     "cranpose/audio-desktop",
     "cranpose/image-loading",
@@ -40,7 +39,6 @@ desktop = [
 ]
 ios = [
     "cranpose/ios",
-    "cranpose/embedded-default-font",
     "cranpose/renderer-wgpu",
     "cranpose/audio",
     "cranpose/image-loading",
@@ -49,7 +47,6 @@ ios = [
 ]
 android = [
     "cranpose/android",
-    "cranpose/embedded-default-font",
     "cranpose/renderer-wgpu",
     "cranpose/audio",
     "cranpose/image-loading",
@@ -67,3 +64,4 @@ log.workspace = true
 
 [target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
 anyhow.workspace = true
+env_logger = { version = "0.11.13", default-features = false, features = ["auto-color", "humantime"] }

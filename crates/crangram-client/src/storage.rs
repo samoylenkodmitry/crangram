@@ -360,7 +360,26 @@ pub fn load_secret_messages(chat_id: i32) -> Result<Vec<StoredSecretMessage>, Cl
                         *downloading = false;
                     }
                 }
-                MessageAttachment::Sticker { .. } | MessageAttachment::GeoPoint { .. } => {}
+                MessageAttachment::Video {
+                    downloaded,
+                    downloading,
+                    ..
+                }
+                | MessageAttachment::Audio {
+                    downloaded,
+                    downloading,
+                    ..
+                } => {
+                    if matches!(load_media(&media_key), Ok(Some(_))) {
+                        *downloaded = true;
+                        *downloading = false;
+                    }
+                }
+                MessageAttachment::Sticker { .. }
+                | MessageAttachment::WebPage { .. }
+                | MessageAttachment::Poll { .. }
+                | MessageAttachment::Contact { .. }
+                | MessageAttachment::GeoPoint { .. } => {}
             }
         }
     }
@@ -707,6 +726,8 @@ fn decode_stored_secret_msg(r: &mut SliceReader<'_>) -> Result<StoredSecretMessa
             ttl_seconds,
             ttl_remaining_secs,
             is_service,
+            views: None,
+            post_author: None,
         },
         expires_at_ms,
     })
@@ -874,7 +895,7 @@ fn write_attachment(out: &mut Vec<u8>, attachment: Option<&MessageAttachment>) {
             out.extend_from_slice(&size_bytes.to_le_bytes());
             out.push(u8::from(*downloaded));
         }
-        Some(MessageAttachment::Sticker { alt, animated }) => {
+        Some(MessageAttachment::Sticker { alt, animated, .. }) => {
             out.push(4);
             write_string(out, alt);
             out.push(u8::from(*animated));
@@ -884,6 +905,13 @@ fn write_attachment(out: &mut Vec<u8>, attachment: Option<&MessageAttachment>) {
             out.extend_from_slice(&lat.to_le_bytes());
             out.extend_from_slice(&lon.to_le_bytes());
         }
+        Some(
+            MessageAttachment::Video { .. }
+            | MessageAttachment::Audio { .. }
+            | MessageAttachment::WebPage { .. }
+            | MessageAttachment::Poll { .. }
+            | MessageAttachment::Contact { .. },
+        ) => out.push(0),
     }
 }
 
@@ -922,6 +950,7 @@ fn read_attachment(r: &mut SliceReader<'_>) -> Result<Option<MessageAttachment>,
         4 => Ok(Some(MessageAttachment::Sticker {
             alt: r.string()?,
             animated: r.bool_u8()?,
+            bytes: None,
         })),
         5 => Ok(Some(MessageAttachment::GeoPoint {
             lat: f64::from_le_bytes(r.fixed::<8>()?),

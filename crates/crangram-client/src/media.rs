@@ -38,6 +38,21 @@ const VOICE_PLAYBACK_CHUNK: usize = OPUS_SAMPLE_RATE as usize / 2;
 const MAX_CDN_REUPLOAD_RETRIES: u8 = 3;
 const AES_BLOCK_BYTES: i64 = 16;
 
+/// Behavioral kind of a queued cloud document download.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloudDocKind {
+    /// Generic document attachment.
+    File,
+    /// `.ogg` Opus voice note.
+    Voice,
+    /// Static image sticker (`.webp`).
+    Sticker,
+    /// Video clip or looping GIF animation.
+    Video,
+    /// Audio/music track.
+    Audio,
+}
+
 /// Target descriptor for a queued cloud or secret-chat file download.
 #[derive(Clone, Debug)]
 pub enum DownloadTarget {
@@ -58,7 +73,7 @@ pub enum DownloadTarget {
         /// Storage DC ID.
         dc_id: i16,
     },
-    /// Cloud document or voice note (`InputDocumentFileLocation`).
+    /// Cloud document, voice note, sticker, video, or audio (`InputDocumentFileLocation`).
     CloudDocument {
         /// Owning chat.
         chat: ChatId,
@@ -72,8 +87,8 @@ pub enum DownloadTarget {
         file_reference: Vec<u8>,
         /// Storage DC ID.
         dc_id: i16,
-        /// Whether this document is a voice note.
-        is_voice: bool,
+        /// Classification of the document payload.
+        kind: CloudDocKind,
         /// Original filename.
         file_name: String,
         /// MIME type string.
@@ -710,12 +725,19 @@ impl MediaQueue {
         None
     }
 
+    /// Returns how many download requests are currently in flight on `dc_id`.
+    #[must_use]
+    pub fn in_flight_downloads_for_dc(&self, dc_id: i16) -> usize {
+        self.downloads
+            .iter()
+            .filter(|job| job.dc_id == dc_id && job.in_flight && !job.failed)
+            .count()
+    }
+
     /// Returns whether `dc_id` currently has a download request in flight.
     #[must_use]
     pub fn has_in_flight_download_for_dc(&self, dc_id: i16) -> bool {
-        self.downloads
-            .iter()
-            .any(|job| job.dc_id == dc_id && job.in_flight && !job.failed)
+        self.in_flight_downloads_for_dc(dc_id) > 0
     }
 
     /// Returns the next idle non-CDN download chunk ready to dispatch.
@@ -891,12 +913,22 @@ impl MediaQueue {
         self.downloads[pos].in_flight = false;
         if let Some(target_dc) = error.migrate_dc() {
             let bare = target_dc.bare_id();
+            log::debug!(
+                "migrating download {} from DC {} to DC {bare}",
+                self.downloads[pos].cache_key,
+                self.downloads[pos].dc_id
+            );
             self.downloads[pos].dc_id = bare;
             if let Some(cdn) = self.downloads[pos].cdn.as_mut() {
                 cdn.dc_id = bare;
             }
             return Some(bare);
         }
+        log::debug!(
+            "download {} failed on DC {}: {error}",
+            self.downloads[pos].cache_key,
+            self.downloads[pos].dc_id
+        );
         self.fail_download_at(pos);
         None
     }

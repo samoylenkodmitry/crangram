@@ -190,8 +190,8 @@ fn ProfileCard(
                     online: true,
                     is_secret: false,
                     ring_color: palette.surface,
-                    cache_key: None,
-                    image_bytes: None,
+                    cache_key: Some(format!("avatar-self-{}", profile.user_id)),
+                    image_bytes: profile.avatar_bytes.clone(),
                 },
                 palette,
             );

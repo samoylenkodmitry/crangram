@@ -35,7 +35,12 @@ fn build_chat_state(
     dialogs: &DialogsSlice,
     recording: &RecordingSlice,
 ) -> ChatUiState {
-    let dialog = dialogs.dialogs.iter().find(|d| d.id == chat_id).cloned();
+    let dialog = dialogs
+        .dialogs
+        .iter()
+        .chain(dialogs.search_results.iter())
+        .find(|d| d.id == chat_id)
+        .cloned();
     ChatUiState {
         active_chat: *active_chat,
         dialog,
@@ -222,6 +227,31 @@ impl ChatViewModel {
             message_id,
             emoji,
         });
+    }
+
+    pub(crate) fn on_vote_poll(&self, chat: ChatId, message_id: i64, options: Vec<Vec<u8>>) {
+        self.telegram.dispatch(ClientCommand::VotePoll {
+            chat,
+            message_id,
+            options,
+        });
+    }
+
+    pub(crate) fn on_toggle_mute(&self, chat: ChatId) {
+        let currently_muted = self
+            .ui_state
+            .value()
+            .dialog
+            .as_ref()
+            .is_some_and(|d| d.muted);
+        self.telegram.dispatch(ClientCommand::MuteDialog {
+            chat,
+            muted: !currently_muted,
+        });
+    }
+
+    pub(crate) fn on_search_hashtag(&self, hashtag: String) {
+        self.messages.send(AppEvent::SearchQuery(hashtag));
     }
 
     pub(crate) fn on_load_older(&self) {

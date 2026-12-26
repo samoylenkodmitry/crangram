@@ -39,6 +39,8 @@ pub(crate) struct DialogsSlice {
     pub(crate) search_results: Vec<DialogSummary>,
     pub(crate) contacts: Vec<ContactSummary>,
     pub(crate) contact_search_results: Vec<ContactSummary>,
+    pub(crate) has_more_dialogs: bool,
+    pub(crate) dialogs_loading: bool,
 }
 
 #[derive(Clone, PartialEq)]
@@ -89,6 +91,8 @@ fn split_snapshot(snap: AppSnapshot) -> SnapshotSlices {
             search_results: snap.search_results,
             contacts: snap.contacts,
             contact_search_results: snap.contact_search_results,
+            has_more_dialogs: snap.has_more_dialogs,
+            dialogs_loading: snap.dialogs_loading,
         },
         active_chat: snap.active_chat,
         messages: MessagesSlice {

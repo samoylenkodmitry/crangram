@@ -82,6 +82,28 @@ impl PartialEq for FocusRef {
     }
 }
 
+pub(crate) fn content_image_key(prefix: &str, bytes: &[u8]) -> String {
+    // Include length and an FNV-1a content fingerprint so HD upgrades invalidate stripped-thumb caches.
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{prefix}-{}-{hash:016x}", bytes.len())
+}
+
+pub(crate) fn format_compact_u32(count: u32) -> String {
+    if count >= 1_000_000 {
+        format!("{:.1}M", f64::from(count) / 1_000_000.0)
+    } else if count >= 10_000 {
+        format!("{}K", count / 1_000)
+    } else if count >= 1_000 {
+        format!("{:.1}K", f64::from(count) / 1_000.0)
+    } else {
+        count.to_string()
+    }
+}
+
 pub(crate) fn single_line_options() -> TextOptions {
     TextOptions {
         overflow: TextOverflow::Ellipsis,
@@ -258,9 +280,8 @@ pub(crate) fn Avatar(title: String, spec: AvatarSpec, palette: CrangramPalette) 
             let label_inner = label.clone();
             let raw_opt = image_bytes.clone().filter(|b| !b.is_empty());
             if let Some(raw) = raw_opt {
-                let key = cache_key
-                    .clone()
-                    .unwrap_or_else(|| format!("avatar-{}-{}", spec.color_index, raw.len()));
+                let prefix = cache_key.as_deref().unwrap_or("avatar");
+                let key = content_image_key(prefix, &raw);
                 let request = ImageRequest::bytes(key, Arc::<[u8]>::from(raw.as_slice()));
                 let fallback_label = label_inner.clone();
                 let error_label = label_inner;

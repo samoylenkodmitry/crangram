@@ -304,9 +304,8 @@ impl DcLink {
         let (msg_id, packet) = if session.is_initialized() {
             session.queue_rpc_raw(query, now_secs, &entropy)?
         } else {
-            let res = session.queue_rpc_init(&self.config.connection, query, now_secs, &entropy)?;
-            session.mark_initialized();
-            res
+            // Keep wrapping outbound RPCs until the server confirms session initialization.
+            session.queue_rpc_init(&self.config.connection, query, now_secs, &entropy)?
         };
         let framed = codec.encode_packet(&packet);
         tx_buf.extend(framed);

@@ -138,6 +138,14 @@ pub struct DialogSummary {
     pub supports_calls: bool,
     /// Access hash needed for RPC calls (0 for secret chats handled internally).
     pub access_hash: i64,
+    /// Whether this dialog is a broadcast channel (as opposed to a group or user chat).
+    pub is_channel: bool,
+    /// Whether the logged-in user can post messages into this dialog.
+    pub can_post: bool,
+    /// Whether Telegram marked this channel/bot/user as verified.
+    pub verified: bool,
+    /// Human-readable peer status subtitle (e.g. `"12.4K subscribers"`, `"last seen recently"`).
+    pub status_subtitle: String,
 }
 
 /// Formatting kind for a UTF-16/UTF-8 text entity span.
@@ -192,6 +200,21 @@ pub struct MessageReaction {
     pub chosen: bool,
 }
 
+/// One selectable option inside a Telegram poll message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PollOptionView {
+    /// Display option label.
+    pub text: String,
+    /// Opaque option bytes passed to `messages.sendVote`.
+    pub option: Vec<u8>,
+    /// Number of votes cast for this option, if results are visible.
+    pub voters: Option<i32>,
+    /// Whether the logged-in user voted for this option.
+    pub chosen: bool,
+    /// Whether this option is the correct answer in a quiz poll.
+    pub correct: bool,
+}
+
 /// Media attachment displayed inside a message bubble.
 #[derive(Clone, Debug, PartialEq)]
 pub enum MessageAttachment {
@@ -206,6 +229,42 @@ pub enum MessageAttachment {
         /// Optional caption.
         caption: String,
         /// Whether the full image is currently downloading.
+        downloading: bool,
+    },
+    /// Video clip or looping GIF animation preview.
+    Video {
+        /// Original filename or synthesized label.
+        file_name: String,
+        /// Duration in seconds.
+        duration_secs: i32,
+        /// Video width in pixels if known.
+        width: i32,
+        /// Video height in pixels if known.
+        height: i32,
+        /// Whether this video is an animated GIF/looping clip.
+        is_gif: bool,
+        /// Size in bytes.
+        size_bytes: i64,
+        /// Inline preview thumbnail bytes (stripped JPEG or downloaded thumb).
+        thumb_bytes: Option<Vec<u8>>,
+        /// Whether the full video file is cached locally.
+        downloaded: bool,
+        /// Whether the full video file is currently downloading.
+        downloading: bool,
+    },
+    /// Music or audio file attachment (distinct from voice notes).
+    Audio {
+        /// Track title or filename.
+        title: String,
+        /// Optional artist/performer name.
+        performer: Option<String>,
+        /// Duration in seconds.
+        duration_secs: i32,
+        /// Size in bytes.
+        size_bytes: i64,
+        /// Whether the full audio file is cached locally.
+        downloaded: bool,
+        /// Whether the full audio file is currently downloading.
         downloading: bool,
     },
     /// Voice note (`.ogg` Opus with Telegram 5-bit waveform).
@@ -240,6 +299,45 @@ pub enum MessageAttachment {
         alt: String,
         /// Whether the sticker is animated (TGS/WebM).
         animated: bool,
+        /// Optional decoded static WebP/PNG sticker bytes when downloaded.
+        bytes: Option<Vec<u8>>,
+    },
+    /// Rich web page link preview card attached to a message.
+    WebPage {
+        /// Canonical target URL.
+        url: String,
+        /// Site name (e.g. `"GitHub"`, `"Telegram"`).
+        site_name: Option<String>,
+        /// Preview headline.
+        title: Option<String>,
+        /// Preview excerpt.
+        description: Option<String>,
+        /// Optional preview thumbnail bytes.
+        photo_bytes: Option<Vec<u8>>,
+    },
+    /// Interactive Telegram poll or quiz.
+    Poll {
+        /// Telegram poll identifier.
+        poll_id: i64,
+        /// Poll question prompt.
+        question: String,
+        /// Available voting choices and tallies.
+        options: Vec<PollOptionView>,
+        /// Total voters across all options.
+        total_voters: i32,
+        /// Whether voting is closed.
+        closed: bool,
+        /// Whether this poll is a quiz with a single correct answer.
+        quiz: bool,
+        /// Whether multiple options may be chosen.
+        multiple_choice: bool,
+    },
+    /// Shared contact card.
+    Contact {
+        /// Contact full display name.
+        name: String,
+        /// Contact phone number.
+        phone: String,
     },
     /// Geographic location pin.
     GeoPoint {
@@ -302,6 +400,10 @@ pub struct ChatMessage {
     pub ttl_remaining_secs: Option<u32>,
     /// Whether this is a centered service notice (e.g. `"TTL set to 30s"`).
     pub is_service: bool,
+    /// Optional broadcast channel view counter.
+    pub views: Option<i32>,
+    /// Optional broadcast channel post author signature.
+    pub post_author: Option<String>,
 }
 
 /// Metadata shown in the Secret Chat verification & controls sheet.
@@ -389,6 +491,8 @@ pub struct AccountProfile {
     pub secret_chat_count: usize,
     /// Environment name (`"Production"` or `"Test"`).
     pub environment: String,
+    /// Cached avatar image bytes for the logged-in user, if available.
+    pub avatar_bytes: Option<Vec<u8>>,
 }
 
 /// Contact entry shown in the New Chat / New Secret Chat picker.
@@ -463,6 +567,10 @@ pub struct AppSnapshot {
     pub pending_export: Option<(String, Vec<u8>)>,
     /// Whether dark theme preference is enabled (`None` = follow OS).
     pub dark_theme_override: Option<bool>,
+    /// Whether more dialogs are available on the server past the loaded slice.
+    pub has_more_dialogs: bool,
+    /// Whether an additional page of dialogs is currently loading.
+    pub dialogs_loading: bool,
 }
 
 /// User actions dispatched from `crangram-ui` into `TelegramClient`.
@@ -504,6 +612,8 @@ pub enum ClientCommand {
     OpenChat(Option<ChatId>),
     /// Refreshes dialogs and contacts.
     RefreshDialogs,
+    /// Fetches the next page of dialogs when scrolling near the end of the chat list.
+    LoadMoreDialogs,
     /// Loads older messages for the active chat.
     LoadOlderHistory,
     /// Runs a local + global search.
@@ -698,4 +808,13 @@ pub enum ClientCommand {
     SetThemeOverride(Option<bool>),
     /// Dismisses the current transient status banner.
     DismissBanner,
+    /// Submits a vote for one or more options in a Telegram poll.
+    VotePoll {
+        /// Owning chat.
+        chat: ChatId,
+        /// Message ID containing the poll.
+        message_id: i64,
+        /// Selected opaque option byte vectors (empty retracts vote).
+        options: Vec<Vec<u8>>,
+    },
 }

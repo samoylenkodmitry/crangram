@@ -610,6 +610,8 @@ fn ingest_decrypted_secret_message(
         ttl_seconds: ttl,
         ttl_remaining_secs: (ttl > 0).then_some(ttl as u32),
         is_service: false,
+        views: None,
+        post_author: None,
     };
     c.maybe_notify(&peer_name, "Encrypted message", ChatId::Secret(chat_id));
     c.secret_messages.entry(chat_id).or_default().push(chat_msg);
@@ -680,6 +682,8 @@ pub(crate) fn send_secret_text(
         ttl_seconds: ttl,
         ttl_remaining_secs: (ttl > 0).then_some(ttl as u32),
         is_service: false,
+        views: None,
+        post_author: None,
     };
     c.secret_messages.entry(chat_id).or_default().push(local);
     persist_secret_messages(c, chat_id);
@@ -906,6 +910,8 @@ fn push_secret_service_notice(c: &mut TelegramClient, chat_id: i32, text: String
         ttl_seconds: 0,
         ttl_remaining_secs: None,
         is_service: true,
+        views: None,
+        post_author: None,
     };
     c.secret_messages.entry(chat_id).or_default().push(msg);
 }
@@ -985,6 +991,10 @@ pub(crate) fn seed_secret_dialogs(c: &mut TelegramClient) {
                 folder_id: 0,
                 supports_calls: false,
                 access_hash: req.access_hash,
+                is_channel: false,
+                can_post: false,
+                verified: false,
+                status_subtitle: "End-to-end encrypted".to_owned(),
             },
         );
     }
@@ -1035,6 +1045,10 @@ pub(crate) fn seed_secret_dialogs(c: &mut TelegramClient) {
                 folder_id: 0,
                 supports_calls: false,
                 access_hash: chat.access_hash(),
+                is_channel: false,
+                can_post: matches!(chat.state(), SecretChatState::Active),
+                verified: false,
+                status_subtitle: "End-to-end encrypted".to_owned(),
             },
         );
     }

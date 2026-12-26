@@ -12,10 +12,10 @@ use crangram_voip::{
 };
 
 use crate::{
-    media::DownloadTarget,
+    media::{CloudDocKind, DownloadTarget},
     model::{
         AccountProfile, ChatId, ChatMessage, ContactSummary, DeliveryState, DialogSummary,
-        FolderTab, MessageAttachment, MessageReaction, TextSpan, TextStyleKind,
+        FolderTab, MessageAttachment, MessageReaction, PollOptionView, TextSpan, TextStyleKind,
     },
 };
 
@@ -79,6 +79,10 @@ pub struct UserRecord {
     pub phone: Option<String>,
     /// Whether the user is currently online.
     pub online: bool,
+    /// Human-readable user presence subtitle (e.g. `"online"`, `"last seen recently"`).
+    pub status_label: String,
+    /// Whether Telegram verified this user/bot.
+    pub verified: bool,
     /// Whether this record describes the logged-in user.
     pub is_self: bool,
     /// Whether the user is a bot.
@@ -132,6 +136,12 @@ pub struct ChatRecord {
     pub is_broadcast: bool,
     /// Whether this channel is a megagroup.
     pub is_megagroup: bool,
+    /// Whether the logged-in user can post messages into this group or channel.
+    pub can_post: bool,
+    /// Whether Telegram marked this channel/group as verified.
+    pub verified: bool,
+    /// Member or subscriber count, if advertised by Telegram.
+    pub participants_count: Option<i32>,
     /// Group/channel photo ID if set.
     pub photo_id: Option<i64>,
     /// Storage DC ID for the group/channel photo.
@@ -358,13 +368,85 @@ pub fn self_display_name(users: &HashMap<i64, UserRecord>) -> String {
         .map_or_else(|| "You".to_owned(), UserRecord::display_name)
 }
 
+/// Whether a user account is a human or a Telegram bot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountKind {
+    /// Regular Telegram user account.
+    Human,
+    /// Telegram bot account.
+    Bot,
+}
+
+/// Formats a Telegram `UserStatus` into a human-readable presence subtitle.
+#[must_use]
+pub fn format_user_status(
+    status: Option<&enums::UserStatus>,
+    kind: AccountKind,
+    now_secs: i32,
+) -> String {
+    if kind == AccountKind::Bot {
+        return "bot".to_owned();
+    }
+    match status {
+        Some(enums::UserStatus::Online(_)) => "online".to_owned(),
+        Some(enums::UserStatus::Offline(o)) => {
+            if o.was_online > 0 {
+                format!("last seen {}", format_time_label(o.was_online, now_secs))
+            } else {
+                "offline".to_owned()
+            }
+        }
+        Some(enums::UserStatus::Recently(_)) => "last seen recently".to_owned(),
+        Some(enums::UserStatus::LastWeek(_)) => "last seen within a week".to_owned(),
+        Some(enums::UserStatus::LastMonth(_)) => "last seen within a month".to_owned(),
+        Some(enums::UserStatus::Empty(_)) | None => "last seen a long time ago".to_owned(),
+    }
+}
+
+/// Formats a member/subscriber/view count compactly (e.g. `12.4K`, `1.2M`).
+#[must_use]
+pub fn format_compact_count(count: i32) -> String {
+    let n = count.max(0);
+    if n >= 1_000_000 {
+        format!("{:.1}M", f64::from(n) / 1_000_000.0)
+    } else if n >= 10_000 {
+        format!("{}K", n / 1_000)
+    } else if n >= 1_000 {
+        format!("{:.1}K", f64::from(n) / 1_000.0)
+    } else {
+        n.to_string()
+    }
+}
+
+/// Formats a channel/group subtitle using member/subscriber count when available.
+#[must_use]
+pub fn format_chat_subtitle(rec: &ChatRecord) -> String {
+    if rec.is_broadcast {
+        rec.participants_count.filter(|&c| c > 0).map_or_else(
+            || "channel".to_owned(),
+            |c| format!("{} subscribers", format_compact_count(c)),
+        )
+    } else {
+        rec.participants_count.filter(|&c| c > 0).map_or_else(
+            || "group".to_owned(),
+            |c| format!("{} members", format_compact_count(c)),
+        )
+    }
+}
+
 /// Extracts a [`UserRecord`] from a TL `User`.
 #[must_use]
-pub fn extract_user_record(user: &enums::User) -> Option<UserRecord> {
+pub fn extract_user_record(user: &enums::User, now_secs: i32) -> Option<UserRecord> {
     let enums::User::User(u) = user else {
         return None;
     };
     let online = matches!(u.status, Some(enums::UserStatus::Online(_)));
+    let kind = if u.bot {
+        AccountKind::Bot
+    } else {
+        AccountKind::Human
+    };
+    let status_label = format_user_status(u.status.as_ref(), kind, now_secs);
     let (photo_id, photo_dc_id, stripped_thumb) = match u.photo.as_ref() {
         Some(enums::UserProfilePhoto::UserProfilePhoto(p)) => (
             Some(p.photo_id),
@@ -381,6 +463,8 @@ pub fn extract_user_record(user: &enums::User) -> Option<UserRecord> {
         username: u.username.clone(),
         phone: u.phone.clone(),
         online,
+        status_label,
+        verified: u.verified,
         is_self: u.self_,
         is_bot: u.bot,
         is_contact: u.contact || u.mutual_contact,
@@ -404,6 +488,9 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 is_channel: false,
                 is_broadcast: false,
                 is_megagroup: false,
+                can_post: !c.left && !c.deactivated,
+                verified: false,
+                participants_count: Some(c.participants_count),
                 photo_id,
                 photo_dc_id,
                 stripped_thumb,
@@ -411,6 +498,11 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
         }
         enums::Chat::Channel(c) => {
             let (photo_id, photo_dc_id, stripped_thumb) = extract_chat_photo(&c.photo);
+            let can_post = if c.broadcast {
+                c.creator || c.admin_rights.as_ref().is_some_and(|r| r.post_messages)
+            } else {
+                !c.left
+            };
             Some(ChatRecord {
                 id: c.id,
                 access_hash: c.access_hash.unwrap_or(0),
@@ -419,6 +511,9 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 is_channel: true,
                 is_broadcast: c.broadcast,
                 is_megagroup: c.megagroup,
+                can_post,
+                verified: c.verified,
+                participants_count: c.participants_count,
                 photo_id,
                 photo_dc_id,
                 stripped_thumb,
@@ -432,6 +527,9 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             is_channel: false,
             is_broadcast: false,
             is_megagroup: false,
+            can_post: false,
+            verified: false,
+            participants_count: None,
             photo_id: None,
             photo_dc_id: None,
             stripped_thumb: None,
@@ -442,8 +540,11 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             title: c.title.clone(),
             username: None,
             is_channel: true,
-            is_broadcast: false,
-            is_megagroup: false,
+            is_broadcast: c.broadcast,
+            is_megagroup: c.megagroup,
+            can_post: false,
+            verified: false,
+            participants_count: None,
             photo_id: None,
             photo_dc_id: None,
             stripped_thumb: None,
@@ -468,6 +569,10 @@ pub fn extract_contact_summary(user: &UserRecord) -> ContactSummary {
 }
 
 /// Builds an [`AccountProfile`] from the logged-in user and session state.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "maps independent session fields into the immutable AccountProfile view"
+)]
 #[must_use]
 pub fn extract_account_profile(
     self_user: Option<&UserRecord>,
@@ -477,12 +582,18 @@ pub fn extract_account_profile(
     push_status: String,
     cached_blobs: usize,
     secret_chat_count: usize,
+    avatar_bytes: Option<Vec<u8>>,
 ) -> AccountProfile {
     let environment = match env {
         Environment::Production => "Production".to_owned(),
         Environment::Test => "Test".to_owned(),
     };
     if let Some(user) = self_user {
+        let avatar = avatar_bytes.or_else(|| {
+            user.stripped_thumb
+                .as_deref()
+                .and_then(expand_stripped_jpeg)
+        });
         AccountProfile {
             user_id: user.id,
             first_name: user.first_name.clone(),
@@ -494,6 +605,7 @@ pub fn extract_account_profile(
             cached_blobs,
             secret_chat_count,
             environment,
+            avatar_bytes: avatar,
         }
     } else {
         AccountProfile {
@@ -504,6 +616,7 @@ pub fn extract_account_profile(
             cached_blobs,
             secret_chat_count,
             environment,
+            avatar_bytes,
             ..AccountProfile::default()
         }
     }
@@ -758,34 +871,109 @@ pub fn extract_dialog_summary(
     };
     let id = peer_to_chat_id(&d.peer);
     let title = peer_display_name(users, chats, &d.peer);
-    let (username, online, supports_calls, access_hash, avatar_bytes) = match &d.peer {
-        enums::Peer::User(u) => users
-            .get(&u.user_id)
-            .map_or((None, false, false, 0, None), |r| {
+    let (
+        username,
+        online,
+        supports_calls,
+        access_hash,
+        avatar_bytes,
+        is_channel,
+        can_post,
+        verified,
+        status_subtitle,
+    ) = match &d.peer {
+        enums::Peer::User(u) => users.get(&u.user_id).map_or_else(
+            || {
+                (
+                    None,
+                    false,
+                    false,
+                    0,
+                    None,
+                    false,
+                    true,
+                    false,
+                    "cloud chat".to_owned(),
+                )
+            },
+            |r| {
                 let thumb = r.stripped_thumb.as_deref().and_then(expand_stripped_jpeg);
+                let subtitle = if r.is_self {
+                    "Saved Messages".to_owned()
+                } else {
+                    r.status_label.clone()
+                };
                 (
                     r.username.clone(),
                     r.online,
                     !r.is_bot && !r.is_self,
                     r.access_hash,
                     thumb,
+                    false,
+                    true,
+                    r.verified,
+                    subtitle,
                 )
-            }),
-        enums::Peer::Chat(c) => {
-            let thumb = chats
-                .get(&c.chat_id)
-                .and_then(|r| r.stripped_thumb.as_deref())
-                .and_then(expand_stripped_jpeg);
-            (None, false, false, 0, thumb)
-        }
-        enums::Peer::Channel(c) => {
-            chats
-                .get(&c.channel_id)
-                .map_or((None, false, false, 0, None), |r| {
-                    let thumb = r.stripped_thumb.as_deref().and_then(expand_stripped_jpeg);
-                    (r.username.clone(), false, false, r.access_hash, thumb)
-                })
-        }
+            },
+        ),
+        enums::Peer::Chat(c) => chats.get(&c.chat_id).map_or_else(
+            || {
+                (
+                    None,
+                    false,
+                    false,
+                    0,
+                    None,
+                    false,
+                    true,
+                    false,
+                    "group".to_owned(),
+                )
+            },
+            |r| {
+                let thumb = r.stripped_thumb.as_deref().and_then(expand_stripped_jpeg);
+                (
+                    None,
+                    false,
+                    false,
+                    0,
+                    thumb,
+                    false,
+                    r.can_post,
+                    r.verified,
+                    format_chat_subtitle(r),
+                )
+            },
+        ),
+        enums::Peer::Channel(c) => chats.get(&c.channel_id).map_or_else(
+            || {
+                (
+                    None,
+                    false,
+                    false,
+                    0,
+                    None,
+                    true,
+                    false,
+                    false,
+                    "channel".to_owned(),
+                )
+            },
+            |r| {
+                let thumb = r.stripped_thumb.as_deref().and_then(expand_stripped_jpeg);
+                (
+                    r.username.clone(),
+                    false,
+                    false,
+                    r.access_hash,
+                    thumb,
+                    r.is_broadcast,
+                    r.can_post,
+                    r.verified,
+                    format_chat_subtitle(r),
+                )
+            },
+        ),
     };
     let (preview, last_date) = top_message.map_or_else(
         || (String::new(), 0),
@@ -825,6 +1013,10 @@ pub fn extract_dialog_summary(
         folder_id: d.folder_id.unwrap_or(0),
         supports_calls,
         access_hash,
+        is_channel,
+        can_post,
+        verified,
+        status_subtitle,
     })
 }
 
@@ -909,6 +1101,8 @@ pub fn extract_chat_message(
                 ttl_seconds: m.ttl_period.unwrap_or(0),
                 ttl_remaining_secs: None,
                 is_service: false,
+                views: m.views,
+                post_author: m.post_author.clone(),
             };
             Some(ExtractedMessage {
                 chat,
@@ -943,6 +1137,8 @@ pub fn extract_chat_message(
                 ttl_seconds: 0,
                 ttl_remaining_secs: None,
                 is_service: true,
+                views: None,
+                post_author: None,
             };
             Some(ExtractedMessage {
                 chat,
@@ -1084,9 +1280,28 @@ pub fn message_preview(msg: &ChatMessage) -> String {
                 caption.clone()
             }
         }
+        Some(MessageAttachment::Video { is_gif, .. }) => {
+            if *is_gif {
+                "GIF".to_owned()
+            } else {
+                "Video".to_owned()
+            }
+        }
+        Some(MessageAttachment::Audio {
+            title, performer, ..
+        }) => match performer.as_deref() {
+            Some(artist) if !artist.is_empty() => format!("Audio: {artist} - {title}"),
+            _ => format!("Audio: {title}"),
+        },
         Some(MessageAttachment::VoiceNote { .. }) => "Voice message".to_owned(),
         Some(MessageAttachment::Document { file_name, .. }) => file_name.clone(),
         Some(MessageAttachment::Sticker { alt, .. }) => format!("{alt} Sticker"),
+        Some(MessageAttachment::WebPage { title, url, .. }) => title
+            .clone()
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| url.clone()),
+        Some(MessageAttachment::Poll { question, .. }) => format!("Poll: {question}"),
+        Some(MessageAttachment::Contact { name, .. }) => format!("Contact: {name}"),
         Some(MessageAttachment::GeoPoint { .. }) => "Location".to_owned(),
         None => String::new(),
     }
@@ -1276,6 +1491,34 @@ fn extract_media(
             (Some(attachment), download, None)
         }
         enums::MessageMedia::Document(d) => extract_document_media(chat, message_id, d),
+        enums::MessageMedia::WebPage(wp) => extract_webpage_media(chat, message_id, wp),
+        enums::MessageMedia::Poll(poll) => (Some(extract_poll_attachment(poll)), None, None),
+        enums::MessageMedia::Contact(ct) => {
+            let name = format!("{} {}", ct.first_name, ct.last_name)
+                .trim()
+                .to_owned();
+            (
+                Some(MessageAttachment::Contact {
+                    name: if name.is_empty() {
+                        ct.phone_number.clone()
+                    } else {
+                        name
+                    },
+                    phone: ct.phone_number.clone(),
+                }),
+                None,
+                None,
+            )
+        }
+        enums::MessageMedia::Dice(dice) => (
+            Some(MessageAttachment::Sticker {
+                alt: format!("{} {}", dice.emoticon, dice.value),
+                animated: false,
+                bytes: None,
+            }),
+            None,
+            None,
+        ),
         enums::MessageMedia::Geo(g) => match &g.geo {
             enums::GeoPoint::GeoPoint(pt) => (
                 Some(MessageAttachment::GeoPoint {
@@ -1291,6 +1534,87 @@ fn extract_media(
     }
 }
 
+fn extract_webpage_media(
+    chat: ChatId,
+    message_id: i64,
+    media: &types::MessageMediaWebPage,
+) -> (
+    Option<MessageAttachment>,
+    Option<DownloadTarget>,
+    Option<DownloadTarget>,
+) {
+    let enums::WebPage::WebPage(page) = &media.webpage else {
+        return (None, None, None);
+    };
+    let (photo_bytes, auto_dl) = match page.photo.as_ref() {
+        Some(enums::Photo::Photo(photo)) => {
+            let (thumb_size, _, _) = pick_photo_size(&photo.sizes);
+            let stripped = photo.sizes.iter().find_map(|s| match s {
+                enums::PhotoSize::PhotoStrippedSize(st) => expand_stripped_jpeg(&st.bytes),
+                _ => None,
+            });
+            let dl = Some(DownloadTarget::CloudPhoto {
+                chat,
+                message_id,
+                photo_id: photo.id,
+                access_hash: photo.access_hash,
+                file_reference: photo.file_reference.clone(),
+                thumb_size,
+                dc_id: photo.dc_id as i16,
+            });
+            (stripped, dl)
+        }
+        _ => (None, None),
+    };
+    let attachment = MessageAttachment::WebPage {
+        url: page.url.clone(),
+        site_name: page.site_name.clone().filter(|s| !s.is_empty()),
+        title: page.title.clone().filter(|s| !s.is_empty()),
+        description: page.description.clone().filter(|s| !s.is_empty()),
+        photo_bytes,
+    };
+    (Some(attachment), auto_dl, None)
+}
+
+/// Converts a TL `MessageMediaPoll` (or poll + results pair) into a [`MessageAttachment::Poll`].
+#[must_use]
+pub fn build_poll_attachment(
+    poll: &types::Poll,
+    results: &types::PollResults,
+) -> MessageAttachment {
+    let voters_list = results.results.as_deref().unwrap_or(&[]);
+    let options = poll
+        .answers
+        .iter()
+        .filter_map(|ans| match ans {
+            enums::PollAnswer::PollAnswer(a) => {
+                let tally = voters_list.iter().find(|v| v.option == a.option);
+                Some(PollOptionView {
+                    text: a.text.text.clone(),
+                    option: a.option.clone(),
+                    voters: tally.and_then(|v| v.voters),
+                    chosen: tally.is_some_and(|v| v.chosen),
+                    correct: tally.is_some_and(|v| v.correct),
+                })
+            }
+            enums::PollAnswer::InputPollAnswer(_) => None,
+        })
+        .collect();
+    MessageAttachment::Poll {
+        poll_id: poll.id,
+        question: poll.question.text.clone(),
+        options,
+        total_voters: results.total_voters.unwrap_or(0),
+        closed: poll.closed,
+        quiz: poll.quiz,
+        multiple_choice: poll.multiple_choice,
+    }
+}
+
+fn extract_poll_attachment(media: &types::MessageMediaPoll) -> MessageAttachment {
+    build_poll_attachment(&media.poll, &media.results)
+}
+
 fn extract_document_media(
     chat: ChatId,
     message_id: i64,
@@ -1303,8 +1627,10 @@ fn extract_document_media(
     let Some(enums::Document::Document(doc)) = media.document.as_ref() else {
         return (None, None, None);
     };
-    let mut file_name = "file".to_owned();
+    let mut file_name = String::new();
     let mut voice_info: Option<(i32, Vec<f32>)> = None;
+    let mut audio_info: Option<(Option<String>, Option<String>, i32)> = None;
+    let mut video_info: Option<(i32, i32, i32)> = None;
     let mut sticker_alt: Option<String> = None;
     let mut animated = false;
     for attr in &doc.attributes {
@@ -1319,6 +1645,17 @@ fn extract_document_media(
                     .map_or_else(|| vec![0.2; 32], |raw| extract_waveform_bars(raw, 32));
                 voice_info = Some((a.duration, bars));
             }
+            enums::DocumentAttribute::Audio(a) => {
+                audio_info = Some((a.title.clone(), a.performer.clone(), a.duration));
+            }
+            enums::DocumentAttribute::Video(v) => {
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "video duration in seconds fits cleanly in i32"
+                )]
+                let dur = v.duration.max(0.0).round() as i32;
+                video_info = Some((dur, v.w, v.h));
+            }
             enums::DocumentAttribute::Sticker(s) => {
                 sticker_alt = Some(s.alt.clone());
             }
@@ -1328,6 +1665,12 @@ fn extract_document_media(
             _ => {}
         }
     }
+    let thumb_bytes = doc.thumbs.as_deref().and_then(|thumbs| {
+        thumbs.iter().find_map(|t| match t {
+            enums::PhotoSize::PhotoStrippedSize(st) => expand_stripped_jpeg(&st.bytes),
+            _ => None,
+        })
+    });
     if let Some((duration_secs, waveform)) = voice_info {
         let attachment = MessageAttachment::VoiceNote {
             duration_secs,
@@ -1343,21 +1686,116 @@ fn extract_document_media(
             access_hash: doc.access_hash,
             file_reference: doc.file_reference.clone(),
             dc_id: doc.dc_id as i16,
-            is_voice: true,
-            file_name,
+            kind: CloudDocKind::Voice,
+            file_name: if file_name.is_empty() {
+                "voice.ogg".to_owned()
+            } else {
+                file_name
+            },
             mime_type: doc.mime_type.clone(),
         });
         return (Some(attachment), download, None);
     }
     if let Some(alt) = sticker_alt {
+        let is_static_image =
+            !animated && (doc.mime_type == "image/webp" || doc.mime_type == "image/png");
+        let auto_dl =
+            (is_static_image && doc.size <= 512 * 1024).then(|| DownloadTarget::CloudDocument {
+                chat,
+                message_id,
+                doc_id: doc.id,
+                access_hash: doc.access_hash,
+                file_reference: doc.file_reference.clone(),
+                dc_id: doc.dc_id as i16,
+                kind: CloudDocKind::Sticker,
+                file_name: if file_name.is_empty() {
+                    "sticker.webp".to_owned()
+                } else {
+                    file_name
+                },
+                mime_type: doc.mime_type.clone(),
+            });
         return (
-            Some(MessageAttachment::Sticker { alt, animated }),
-            None,
+            Some(MessageAttachment::Sticker {
+                alt,
+                animated,
+                bytes: thumb_bytes,
+            }),
+            auto_dl,
             None,
         );
     }
+    if let Some((duration_secs, width, height)) = video_info {
+        let display_name = if file_name.is_empty() {
+            if animated {
+                "animation.mp4".to_owned()
+            } else {
+                "video.mp4".to_owned()
+            }
+        } else {
+            file_name
+        };
+        let attachment = MessageAttachment::Video {
+            file_name: display_name.clone(),
+            duration_secs,
+            width,
+            height,
+            is_gif: animated,
+            size_bytes: doc.size,
+            thumb_bytes,
+            downloaded: false,
+            downloading: false,
+        };
+        let deferred = (doc.size <= 64 * 1024 * 1024).then(|| DownloadTarget::CloudDocument {
+            chat,
+            message_id,
+            doc_id: doc.id,
+            access_hash: doc.access_hash,
+            file_reference: doc.file_reference.clone(),
+            dc_id: doc.dc_id as i16,
+            kind: CloudDocKind::Video,
+            file_name: display_name,
+            mime_type: doc.mime_type.clone(),
+        });
+        return (Some(attachment), None, deferred);
+    }
+    if let Some((title_opt, performer, duration_secs)) = audio_info {
+        let fallback_name = if file_name.is_empty() {
+            "audio.mp3".to_owned()
+        } else {
+            file_name
+        };
+        let title = title_opt
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| fallback_name.clone());
+        let attachment = MessageAttachment::Audio {
+            title,
+            performer: performer.filter(|p| !p.is_empty()),
+            duration_secs,
+            size_bytes: doc.size,
+            downloaded: false,
+            downloading: false,
+        };
+        let deferred = (doc.size <= 64 * 1024 * 1024).then(|| DownloadTarget::CloudDocument {
+            chat,
+            message_id,
+            doc_id: doc.id,
+            access_hash: doc.access_hash,
+            file_reference: doc.file_reference.clone(),
+            dc_id: doc.dc_id as i16,
+            kind: CloudDocKind::Audio,
+            file_name: fallback_name,
+            mime_type: doc.mime_type.clone(),
+        });
+        return (Some(attachment), None, deferred);
+    }
+    let resolved_name = if file_name.is_empty() {
+        "file".to_owned()
+    } else {
+        file_name
+    };
     let attachment = MessageAttachment::Document {
-        file_name: file_name.clone(),
+        file_name: resolved_name.clone(),
         mime_type: doc.mime_type.clone(),
         size_bytes: doc.size,
         downloaded: false,
@@ -1370,8 +1808,8 @@ fn extract_document_media(
         access_hash: doc.access_hash,
         file_reference: doc.file_reference.clone(),
         dc_id: doc.dc_id as i16,
-        is_voice: false,
-        file_name,
+        kind: CloudDocKind::File,
+        file_name: resolved_name,
         mime_type: doc.mime_type.clone(),
     });
     (Some(attachment), None, deferred)

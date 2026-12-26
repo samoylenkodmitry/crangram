@@ -19,7 +19,8 @@ use super::{
 use crate::{
     dc_link::{DcEvent, DcLink, DcLinkConfig, LinkPurpose},
     media::{
-        CdnHomeRequest, CompletedDownload, DownloadTarget, NewUpload, ReadyUpload, UploadPayload,
+        CdnHomeRequest, CloudDocKind, CompletedDownload, DownloadTarget, NewUpload, ReadyUpload,
+        UploadPayload,
     },
     model::{ChatId, ChatMessage, DeliveryState, MessageAttachment},
     storage::{media_blob_key, save_media},
@@ -298,6 +299,8 @@ fn push_optimistic_media(
         ttl_seconds,
         ttl_remaining_secs: (ttl_seconds > 0).then_some(ttl_seconds as u32),
         is_service: false,
+        views: None,
+        post_author: None,
     };
     match chat {
         ChatId::Secret(sid) => {
@@ -354,15 +357,17 @@ fn mark_upload_failed(c: &mut TelegramClient, chat: ChatId, random_id: i64) {
     }
 }
 
+const MAX_CONCURRENT_DOWNLOADS_PER_DC: usize = 4;
+
 pub(crate) fn pump_media_transfers(c: &mut TelegramClient) {
     let home_dc = c.session.home_dc.bare_id();
     let dcs = c.media.idle_download_dcs();
     for dc_id in dcs {
-        if c.media.has_in_flight_download_for_dc(dc_id) {
-            continue;
-        }
         if dc_id == home_dc {
-            if let Some(dl) = c.media.next_download_part_for_dc(dc_id) {
+            while c.media.in_flight_downloads_for_dc(dc_id) < MAX_CONCURRENT_DOWNLOADS_PER_DC {
+                let Some(dl) = c.media.next_download_part_for_dc(dc_id) else {
+                    break;
+                };
                 c.send_rpc_tracked(&dl.request, PendingRpc::DownloadPart { job_id: dl.job_id });
             }
             continue;
@@ -375,26 +380,27 @@ pub(crate) fn pump_media_transfers(c: &mut TelegramClient) {
         if !ready_for_rpc {
             continue;
         }
-        if let Some(dl) = c.media.next_download_part_for_dc(dc_id)
-            && let Some(entry) = c.media_links.get_mut(&dc_id)
-        {
-            match entry.link.send_rpc(&dl.request) {
-                Ok(req_id) => {
-                    entry
-                        .pending_rpcs
-                        .insert(req_id, (dl.job_id, MediaRpcKind::GetFile));
-                }
-                Err(_) => {
-                    c.media.reset_downloads_for_dc(dc_id);
+        while c.media.in_flight_downloads_for_dc(dc_id) < MAX_CONCURRENT_DOWNLOADS_PER_DC {
+            let Some(dl) = c.media.next_download_part_for_dc(dc_id) else {
+                break;
+            };
+            if let Some(entry) = c.media_links.get_mut(&dc_id) {
+                match entry.link.send_rpc(&dl.request) {
+                    Ok(req_id) => {
+                        entry
+                            .pending_rpcs
+                            .insert(req_id, (dl.job_id, MediaRpcKind::GetFile));
+                    }
+                    Err(_) => {
+                        c.media.reset_downloads_for_dc(dc_id);
+                        break;
+                    }
                 }
             }
         }
     }
     let cdn_dcs = c.media.idle_cdn_download_dcs();
     for dc_id in cdn_dcs {
-        if c.media.has_in_flight_download_for_dc(dc_id) {
-            continue;
-        }
         ensure_cdn_link(c, dc_id);
         let ready_for_cdn = c.media_links.get(&dc_id).is_some_and(|m| {
             m.link.is_ready() && matches!(m.auth, MediaDcAuth::CdnReady | MediaDcAuth::Authorized)
@@ -402,17 +408,21 @@ pub(crate) fn pump_media_transfers(c: &mut TelegramClient) {
         if !ready_for_cdn {
             continue;
         }
-        if let Some(dl) = c.media.next_cdn_download_part_for_dc(dc_id)
-            && let Some(entry) = c.media_links.get_mut(&dc_id)
-        {
-            match entry.link.send_rpc(&dl.request) {
-                Ok(req_id) => {
-                    entry
-                        .pending_rpcs
-                        .insert(req_id, (dl.job_id, MediaRpcKind::GetCdnFile));
-                }
-                Err(_) => {
-                    c.media.reset_downloads_for_dc(dc_id);
+        while c.media.in_flight_downloads_for_dc(dc_id) < MAX_CONCURRENT_DOWNLOADS_PER_DC {
+            let Some(dl) = c.media.next_cdn_download_part_for_dc(dc_id) else {
+                break;
+            };
+            if let Some(entry) = c.media_links.get_mut(&dc_id) {
+                match entry.link.send_rpc(&dl.request) {
+                    Ok(req_id) => {
+                        entry
+                            .pending_rpcs
+                            .insert(req_id, (dl.job_id, MediaRpcKind::GetCdnFile));
+                    }
+                    Err(_) => {
+                        c.media.reset_downloads_for_dc(dc_id);
+                        break;
+                    }
                 }
             }
         }
@@ -693,28 +703,41 @@ fn apply_completed_download(c: &mut TelegramClient, done: CompletedDownload) {
         } => {
             if let Some(list) = c.messages.get_mut(&chat.stable_key())
                 && let Some(msg) = list.iter_mut().find(|m| m.id == message_id)
-                && let Some(MessageAttachment::Photo {
-                    ref mut bytes,
-                    ref mut downloading,
-                    ..
-                }) = msg.attachment
             {
-                *bytes = Some(done.bytes);
-                *downloading = false;
+                match msg.attachment {
+                    Some(MessageAttachment::Photo {
+                        ref mut bytes,
+                        ref mut downloading,
+                        ..
+                    }) => {
+                        *bytes = Some(done.bytes);
+                        *downloading = false;
+                    }
+                    Some(MessageAttachment::WebPage {
+                        ref mut photo_bytes,
+                        ..
+                    }) => {
+                        *photo_bytes = Some(done.bytes);
+                    }
+                    _ => {}
+                }
             }
         }
         DownloadTarget::CloudDocument {
             chat,
             message_id,
-            is_voice,
+            kind,
             ..
         } => {
             if let Some(list) = c.messages.get_mut(&chat.stable_key())
                 && let Some(msg) = list.iter_mut().find(|m| m.id == message_id)
             {
-                match (&mut msg.attachment, is_voice) {
-                    (Some(MessageAttachment::VoiceNote { ogg_bytes, .. }), true) => {
+                match (&mut msg.attachment, kind) {
+                    (Some(MessageAttachment::VoiceNote { ogg_bytes, .. }), CloudDocKind::Voice) => {
                         *ogg_bytes = Some(done.bytes);
+                    }
+                    (Some(MessageAttachment::Sticker { bytes, .. }), CloudDocKind::Sticker) => {
+                        *bytes = Some(done.bytes);
                     }
                     (
                         Some(MessageAttachment::Document {
@@ -722,7 +745,23 @@ fn apply_completed_download(c: &mut TelegramClient, done: CompletedDownload) {
                             downloading,
                             ..
                         }),
-                        false,
+                        CloudDocKind::File,
+                    )
+                    | (
+                        Some(MessageAttachment::Video {
+                            downloaded,
+                            downloading,
+                            ..
+                        }),
+                        CloudDocKind::Video,
+                    )
+                    | (
+                        Some(MessageAttachment::Audio {
+                            downloaded,
+                            downloading,
+                            ..
+                        }),
+                        CloudDocKind::Audio,
                     ) => {
                         *downloaded = true;
                         *downloading = false;
@@ -790,12 +829,16 @@ fn clear_downloading_flag(c: &mut TelegramClient, target: DownloadTarget) {
         DownloadTarget::CloudDocument {
             chat,
             message_id,
-            is_voice: false,
+            kind: CloudDocKind::File | CloudDocKind::Video | CloudDocKind::Audio,
             ..
         } => {
             if let Some(list) = c.messages.get_mut(&chat.stable_key())
                 && let Some(msg) = list.iter_mut().find(|m| m.id == message_id)
-                && let Some(MessageAttachment::Document { downloading, .. }) = &mut msg.attachment
+                && let Some(
+                    MessageAttachment::Document { downloading, .. }
+                    | MessageAttachment::Video { downloading, .. }
+                    | MessageAttachment::Audio { downloading, .. },
+                ) = &mut msg.attachment
             {
                 *downloading = false;
             }
@@ -815,7 +858,10 @@ fn clear_downloading_flag(c: &mut TelegramClient, target: DownloadTarget) {
                 *downloading = false;
             }
         }
-        DownloadTarget::CloudDocument { is_voice: true, .. }
+        DownloadTarget::CloudDocument {
+            kind: CloudDocKind::Voice | CloudDocKind::Sticker,
+            ..
+        }
         | DownloadTarget::PeerAvatar { .. } => {}
     }
 }

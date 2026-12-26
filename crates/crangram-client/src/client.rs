@@ -31,7 +31,7 @@ use cranpose_services::{
     BackgroundWorkLease, InboxObserver, NotifyRequest, UdpSocketHandle, default_notifier,
     fill_random, observe_push_payloads, push_token, request_push_registration, unix_time_ms,
 };
-use sync::{ArchiveState, MuteState, PinState};
+use sync::{ArchiveState, DialogPageMode, MuteState, PinState};
 use transfers::MediaDcLink;
 use voip::CallUiState;
 
@@ -79,7 +79,9 @@ pub(crate) enum PendingRpc {
     GetChannelDifference {
         channel_id: i64,
     },
-    GetDialogs,
+    GetDialogs {
+        mode: DialogPageMode,
+    },
     GetDialogFilters,
     GetContacts,
     SearchContacts,
@@ -109,6 +111,7 @@ pub(crate) enum PendingRpc {
         message_id: i64,
         emoji: String,
     },
+    VotePoll,
     SendMedia {
         chat: ChatId,
         random_id: i64,
@@ -209,6 +212,11 @@ pub struct TelegramClient {
     pub(crate) chats: HashMap<i64, ChatRecord>,
     pub(crate) dialogs: HashMap<i64, DialogSummary>,
     pub(crate) dialog_read_inbox_max_id: HashMap<i64, i32>,
+    pub(crate) has_more_dialogs: bool,
+    pub(crate) dialogs_loading: bool,
+    pub(crate) dialogs_offset_date: i32,
+    pub(crate) dialogs_offset_id: i32,
+    pub(crate) dialogs_offset_peer: enums::InputPeer,
     pub(crate) messages: HashMap<i64, Vec<ChatMessage>>,
     pub(crate) history_loaded: HashSet<i64>,
     pub(crate) history_loading: Option<ChatId>,
@@ -352,6 +360,11 @@ impl TelegramClient {
             chats: HashMap::new(),
             dialogs: HashMap::new(),
             dialog_read_inbox_max_id: HashMap::new(),
+            has_more_dialogs: false,
+            dialogs_loading: false,
+            dialogs_offset_date: 0,
+            dialogs_offset_id: 0,
+            dialogs_offset_peer: enums::InputPeer::Empty(types::InputPeerEmpty),
             messages: HashMap::new(),
             history_loaded: HashSet::new(),
             history_loading: None,
@@ -425,6 +438,7 @@ impl TelegramClient {
             }
             ClientCommand::OpenChat(chat) => sync::handle_open_chat(self, chat),
             ClientCommand::RefreshDialogs => sync::request_initial_sync(self),
+            ClientCommand::LoadMoreDialogs => sync::handle_load_more_dialogs(self),
             ClientCommand::LoadOlderHistory => sync::handle_load_older_history(self),
             ClientCommand::Search(query) => sync::handle_search(self, query),
             ClientCommand::SearchContacts(query) => sync::handle_search_contacts(self, query),
@@ -565,6 +579,11 @@ impl TelegramClient {
                 self.status_banner = None;
                 self.mark_dirty();
             }
+            ClientCommand::VotePoll {
+                chat,
+                message_id,
+                options,
+            } => messaging::handle_vote_poll(self, chat, message_id, options),
         }
     }
 
@@ -695,6 +714,7 @@ impl TelegramClient {
                 self.connection = ConnectionStatus::Error(reason);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
+                self.dialogs_loading = false;
                 for entry in self.media_links.values_mut() {
                     if entry.auth == transfers::MediaDcAuth::Exporting {
                         entry.auth = transfers::MediaDcAuth::NeedsExport;
@@ -728,7 +748,7 @@ impl TelegramClient {
             PendingRpc::GetChannelDifference { channel_id } => {
                 sync::on_channel_difference(self, channel_id, body, now_ms);
             }
-            PendingRpc::GetDialogs => sync::on_dialogs(self, body),
+            PendingRpc::GetDialogs { mode } => sync::on_dialogs(self, body, mode),
             PendingRpc::GetDialogFilters => sync::on_dialog_filters(self, body),
             PendingRpc::GetContacts => sync::on_contacts(self, body),
             PendingRpc::SearchContacts => sync::on_contact_search(self, body),
@@ -755,6 +775,7 @@ impl TelegramClient {
                 message_id,
                 emoji,
             } => messaging::apply_local_reaction(self, chat, message_id, emoji),
+            PendingRpc::VotePoll => sync::handle_updates_bytes(self, body, now_ms),
             PendingRpc::DownloadPart { job_id } => match enums::upload::File::from_bytes(body) {
                 Ok(file) => self.media.on_download_result(job_id, file),
                 Err(err) => {
@@ -868,6 +889,13 @@ impl TelegramClient {
             }
             PendingRpc::ExportAuthorization { dc_id } => {
                 transfers::on_export_auth_error(self, dc_id);
+                return;
+            }
+            PendingRpc::GetDialogs { .. } => {
+                self.dialogs_loading = false;
+                log::warn!("messages.getDialogs failed: {error}");
+                self.status_banner = Some(format_rpc_error(&error));
+                self.mark_dirty();
                 return;
             }
             PendingRpc::GetHistory { chat } => {
@@ -1114,6 +1142,10 @@ impl TelegramClient {
                 Some(tok) => format!("{:?} registered", tok.platform),
                 None => "Local only".to_owned(),
             };
+            let self_avatar = self
+                .avatar_cache
+                .get(&ChatId::User(uid).stable_key())
+                .cloned();
             extract_account_profile(
                 self.users.get(&uid),
                 uid,
@@ -1122,6 +1154,7 @@ impl TelegramClient {
                 push_status,
                 cached_blob_count(),
                 self.secret_chats.len(),
+                self_avatar,
             )
         });
 
@@ -1163,6 +1196,8 @@ impl TelegramClient {
             contact_search_results: self.contact_search_results.clone(),
             pending_export: self.pending_export.clone(),
             dark_theme_override: self.dark_theme_override,
+            has_more_dialogs: self.has_more_dialogs,
+            dialogs_loading: self.dialogs_loading,
         };
     }
 }
@@ -1209,6 +1244,8 @@ fn empty_snapshot() -> AppSnapshot {
         contact_search_results: Vec::new(),
         pending_export: None,
         dark_theme_override: None,
+        has_more_dialogs: false,
+        dialogs_loading: false,
     }
 }
 

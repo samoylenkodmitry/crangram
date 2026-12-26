@@ -20,9 +20,17 @@ use cranpose_coroflow::Handle;
 
 use crate::{
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButton},
+    media_cards::{
+        AudioAttachment, AudioViewData, ContactAttachment, GeoPointAttachment, PollAttachment,
+        PollViewData, StickerAttachment, VideoAttachment, VideoViewData, WebPageAttachment,
+        WebPageViewData,
+    },
     presentation::ChatViewModel,
-    theme::{CrangramPalette, link_style, text_style},
-    widgets::{Callback, PillButton, format_bytes, format_duration, single_line_options},
+    theme::{CrangramPalette, text_style},
+    widgets::{
+        Callback, PillButton, content_image_key, format_bytes, format_compact_u32, format_duration,
+        single_line_options,
+    },
 };
 
 #[derive(Clone, PartialEq)]
@@ -38,6 +46,8 @@ pub(crate) struct VoiceMeta {
     pub(crate) time_label: String,
     pub(crate) edited: bool,
     pub(crate) ttl_remaining_secs: Option<u32>,
+    pub(crate) views: Option<i32>,
+    pub(crate) post_author: Option<String>,
     pub(crate) outgoing: bool,
     pub(crate) delivery_icon: IconKind,
     pub(crate) delivery_color: Color,
@@ -66,6 +76,29 @@ pub(crate) fn MessageMetaRow(meta: VoiceMeta, palette: CrangramPalette) {
                             text_style(10.5, FontWeight::SEMI_BOLD, palette.warning_amber),
                         );
                     },
+                );
+            }
+            if let Some(views) = meta.views.filter(|&v| v > 0) {
+                Row(
+                    Modifier::empty(),
+                    RowSpec::new()
+                        .horizontal_arrangement(LinearArrangement::SpacedBy(3.0))
+                        .vertical_alignment(VerticalAlignment::CenterVertically),
+                    move || {
+                        VectorIcon(IconKind::Eye, meta.meta_color, 11.0);
+                        Text(
+                            format_compact_u32(views as u32),
+                            Modifier::empty(),
+                            text_style(10.5, FontWeight::NORMAL, meta.meta_color),
+                        );
+                    },
+                );
+            }
+            if let Some(author) = meta.post_author.as_deref().filter(|a| !a.is_empty()) {
+                Text(
+                    author.to_string(),
+                    Modifier::empty(),
+                    text_style(10.5, FontWeight::MEDIUM, meta.meta_color),
                 );
             }
             if meta.edited {
@@ -179,6 +212,7 @@ enum InlineRun {
         text: String,
         style: InlineStyle,
         url: Option<String>,
+        hashtag: Option<String>,
         space_after: bool,
     },
     CodePill {
@@ -201,43 +235,61 @@ impl InlineRun {
     }
 }
 
-fn push_words(runs: &mut Vec<InlineRun>, slice: &str, style: InlineStyle, url: Option<String>) {
+fn push_words(
+    lines: &mut Vec<Vec<InlineRun>>,
+    slice: &str,
+    style: InlineStyle,
+    url: Option<String>,
+    hashtag: Option<String>,
+) {
     if slice.is_empty() {
         return;
     }
-    let bytes = slice.as_bytes();
-    let mut i = 0usize;
-    if bytes[0].is_ascii_whitespace()
-        && let Some(prev) = runs.last_mut()
-    {
-        prev.set_space_after();
-    }
-    while i < bytes.len() {
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
+    for (seg_idx, segment) in slice.split('\n').enumerate() {
+        if seg_idx > 0 {
+            lines.push(Vec::new());
         }
-        let start = i;
-        while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
-            i += 1;
+        let Some(runs) = lines.last_mut() else {
+            continue;
+        };
+        let bytes = segment.as_bytes();
+        if bytes.is_empty() {
+            continue;
         }
-        if start < i {
-            let word = slice[start..i].to_string();
-            let space_after = i < bytes.len();
-            runs.push(InlineRun::Styled {
-                text: word,
-                style,
-                url: url.clone(),
-                space_after,
-            });
+        let mut i = 0usize;
+        if bytes[0].is_ascii_whitespace()
+            && let Some(prev) = runs.last_mut()
+        {
+            prev.set_space_after();
+        }
+        while i < bytes.len() {
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            let start = i;
+            while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if start < i {
+                let word = segment[start..i].to_string();
+                let space_after = i < bytes.len();
+                runs.push(InlineRun::Styled {
+                    text: word,
+                    style,
+                    url: url.clone(),
+                    hashtag: hashtag.clone(),
+                    space_after,
+                });
+            }
         }
     }
 }
 
-fn build_inline_runs(text: &str, entities: &[TextSpan], revealed: bool) -> Vec<InlineRun> {
+fn build_inline_lines(text: &str, entities: &[TextSpan], revealed: bool) -> Vec<Vec<InlineRun>> {
     let mut ordered: Vec<&TextSpan> = entities.iter().collect();
     ordered.sort_by_key(|span| span.start);
 
-    let mut runs = Vec::new();
+    let mut lines: Vec<Vec<InlineRun>> = vec![Vec::new()];
     let mut cursor = 0usize;
     for span in ordered {
         let end = span.end.min(text.len());
@@ -250,46 +302,95 @@ fn build_inline_runs(text: &str, entities: &[TextSpan], revealed: bool) -> Vec<I
             continue;
         }
         if start > cursor {
-            push_words(&mut runs, &text[cursor..start], InlineStyle::Plain, None);
+            push_words(
+                &mut lines,
+                &text[cursor..start],
+                InlineStyle::Plain,
+                None,
+                None,
+            );
         }
         let slice = &text[start..end];
         match &span.kind {
             TextStyleKind::Code => {
-                runs.push(InlineRun::CodePill {
-                    text: slice.to_string(),
-                    space_after: false,
-                });
+                for (idx, part) in slice.split('\n').enumerate() {
+                    if idx > 0 {
+                        lines.push(Vec::new());
+                    }
+                    if !part.is_empty()
+                        && let Some(runs) = lines.last_mut()
+                    {
+                        runs.push(InlineRun::CodePill {
+                            text: part.to_string(),
+                            space_after: false,
+                        });
+                    }
+                }
             }
             TextStyleKind::Spoiler if !revealed => {
-                runs.push(InlineRun::SpoilerPill {
-                    text: slice.to_string(),
-                    space_after: false,
-                });
+                for (idx, part) in slice.split('\n').enumerate() {
+                    if idx > 0 {
+                        lines.push(Vec::new());
+                    }
+                    if !part.is_empty()
+                        && let Some(runs) = lines.last_mut()
+                    {
+                        runs.push(InlineRun::SpoilerPill {
+                            text: part.to_string(),
+                            space_after: false,
+                        });
+                    }
+                }
             }
             TextStyleKind::Link(url) => {
-                push_words(&mut runs, slice, InlineStyle::Link, Some(url.clone()));
+                push_words(
+                    &mut lines,
+                    slice,
+                    InlineStyle::Link,
+                    Some(url.clone()),
+                    None,
+                );
             }
-            TextStyleKind::Bold => push_words(&mut runs, slice, InlineStyle::Bold, None),
-            TextStyleKind::Italic => push_words(&mut runs, slice, InlineStyle::Italic, None),
-            TextStyleKind::Underline => push_words(&mut runs, slice, InlineStyle::Underline, None),
-            TextStyleKind::Strike => push_words(&mut runs, slice, InlineStyle::Strike, None),
-            TextStyleKind::Pre { .. } => push_words(&mut runs, slice, InlineStyle::Pre, None),
-            TextStyleKind::Spoiler => push_words(&mut runs, slice, InlineStyle::SpoilerOpen, None),
-            TextStyleKind::Mention | TextStyleKind::Hashtag => {
-                push_words(&mut runs, slice, InlineStyle::Mention, None);
+            TextStyleKind::Hashtag => {
+                push_words(
+                    &mut lines,
+                    slice,
+                    InlineStyle::Mention,
+                    None,
+                    Some(slice.to_string()),
+                );
+            }
+            TextStyleKind::Bold => push_words(&mut lines, slice, InlineStyle::Bold, None, None),
+            TextStyleKind::Italic => push_words(&mut lines, slice, InlineStyle::Italic, None, None),
+            TextStyleKind::Underline => {
+                push_words(&mut lines, slice, InlineStyle::Underline, None, None);
+            }
+            TextStyleKind::Strike => push_words(&mut lines, slice, InlineStyle::Strike, None, None),
+            TextStyleKind::Pre { .. } => {
+                push_words(&mut lines, slice, InlineStyle::Pre, None, None);
+            }
+            TextStyleKind::Spoiler => {
+                push_words(&mut lines, slice, InlineStyle::SpoilerOpen, None, None);
+            }
+            TextStyleKind::Mention => {
+                push_words(&mut lines, slice, InlineStyle::Mention, None, None);
             }
             TextStyleKind::Blockquote => {
-                push_words(&mut runs, slice, InlineStyle::Blockquote, None);
+                push_words(&mut lines, slice, InlineStyle::Blockquote, None, None);
             }
         }
         cursor = end;
     }
     if cursor < text.len() {
-        push_words(&mut runs, &text[cursor..], InlineStyle::Plain, None);
+        push_words(&mut lines, &text[cursor..], InlineStyle::Plain, None, None);
     }
-    runs
+    lines
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "constructs annotated spans with spoiler/hashtag interactive callbacks"
+)]
 fn build_rich_text(
     text: &str,
     entities: &[TextSpan],
@@ -298,9 +399,11 @@ fn build_rich_text(
     outgoing: bool,
     revealed_spoilers: MutableState<BTreeSet<i64>>,
     palette: CrangramPalette,
+    vm: Handle<ChatViewModel>,
 ) -> AnnotatedString {
     enum InteractiveSpan<'a> {
         Url(&'a str),
+        Hashtag(&'a str),
         Spoiler,
     }
 
@@ -314,6 +417,9 @@ fn build_rich_text(
             }
             match &span.kind {
                 TextStyleKind::Link(url) => Some((start, end, InteractiveSpan::Url(url.as_str()))),
+                TextStyleKind::Hashtag => {
+                    Some((start, end, InteractiveSpan::Hashtag(&text[start..end])))
+                }
                 TextStyleKind::Spoiler if !revealed => Some((start, end, InteractiveSpan::Spoiler)),
                 _ => None,
             }
@@ -333,6 +439,15 @@ fn build_rich_text(
         let slice = &text[start..end];
         let annotation = match kind {
             InteractiveSpan::Url(url) => LinkAnnotation::Url(url.to_string()),
+            InteractiveSpan::Hashtag(tag) => {
+                let tag_owned = tag.to_string();
+                LinkAnnotation::Clickable {
+                    tag: format!("hashtag-{message_id}-{start}"),
+                    handler: Rc::new(move || {
+                        vm.get().on_search_hashtag(tag_owned.clone());
+                    }),
+                }
+            }
             InteractiveSpan::Spoiler => LinkAnnotation::Clickable {
                 tag: format!("spoiler-{message_id}"),
                 handler: Rc::new(move || {
@@ -436,6 +551,7 @@ pub(crate) fn RichMessageBody(
     outgoing: bool,
     revealed_spoilers: MutableState<BTreeSet<i64>>,
     palette: CrangramPalette,
+    vm: Handle<ChatViewModel>,
 ) {
     let has_spoiler = entities
         .iter()
@@ -448,7 +564,7 @@ pub(crate) fn RichMessageBody(
     let uri = local_uri_handler().current();
 
     if has_inline_pills {
-        let runs = build_inline_runs(&text, &entities, is_revealed);
+        let lines = build_inline_lines(&text, &entities, is_revealed);
         let code_bg = if outgoing {
             palette.bubble_out_code_bg
         } else {
@@ -465,143 +581,170 @@ pub(crate) fn RichMessageBody(
             palette.spoiler_dot
         };
         SelectionContainer(Modifier::empty(), move || {
-            let runs_inner = runs.clone();
-            let uri_inner = Rc::clone(&uri);
-            FlowRow(
+            let lines_inner = lines.clone();
+            let uri_outer = Rc::clone(&uri);
+            Column(
                 Modifier::empty(),
-                FlowSpec::new()
-                    .main_axis_spacing(0.0)
-                    .cross_axis_spacing(2.0),
+                ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(2.0)),
                 move || {
-                    for run in &runs_inner {
-                        match run {
-                            InlineRun::Styled {
-                                text: word,
-                                style,
-                                url,
-                                space_after,
-                            } => {
-                                let mut m = Modifier::empty();
-                                if *space_after {
-                                    m = m.padding_each(0.0, 0.0, 3.8, 0.0);
-                                }
-                                if let Some(target_url) = url.clone() {
-                                    let u = Rc::clone(&uri_inner);
-                                    m = m.clickable(move |_: Point| {
-                                        if let Err(err) = u.open_uri(&target_url) {
-                                            log::warn!(
-                                                "failed to open message link {target_url}: {err}"
+                    for line_runs in &lines_inner {
+                        if line_runs.is_empty() {
+                            Box(Modifier::empty().height(8.0), BoxSpec::new(), || {});
+                            continue;
+                        }
+                        let runs_inner = line_runs.clone();
+                        let uri_inner = Rc::clone(&uri_outer);
+                        FlowRow(
+                            Modifier::empty(),
+                            FlowSpec::new()
+                                .main_axis_spacing(0.0)
+                                .cross_axis_spacing(2.0),
+                            move || {
+                                for run in &runs_inner {
+                                    match run {
+                                        InlineRun::Styled {
+                                            text: word,
+                                            style,
+                                            url,
+                                            hashtag,
+                                            space_after,
+                                        } => {
+                                            let mut m = Modifier::empty();
+                                            if *space_after {
+                                                m = m.padding_each(0.0, 0.0, 3.8, 0.0);
+                                            }
+                                            if let Some(target_url) = url.clone() {
+                                                let u = Rc::clone(&uri_inner);
+                                                m = m.clickable(move |_: Point| {
+                                                    if let Err(err) = u.open_uri(&target_url) {
+                                                        log::warn!(
+                                                            "failed to open message link {target_url}: {err}"
+                                                        );
+                                                    }
+                                                });
+                                            } else if let Some(tag) = hashtag.clone() {
+                                                m = m.clickable(move |_: Point| {
+                                                    vm.get().on_search_hashtag(tag.clone());
+                                                });
+                                            }
+                                            Text(
+                                                word.clone(),
+                                                m,
+                                                cranpose::prelude::TextStyle::from_span_style(
+                                                    style.span_style(outgoing, palette),
+                                                ),
                                             );
                                         }
-                                    });
-                                }
-                                Text(
-                                    word.clone(),
-                                    m,
-                                    cranpose::prelude::TextStyle::from_span_style(
-                                        style.span_style(outgoing, palette),
-                                    ),
-                                );
-                            }
-                            InlineRun::CodePill {
-                                text: code_text,
-                                space_after,
-                            } => {
-                                let outer = if *space_after {
-                                    Modifier::empty().padding_each(0.0, 0.0, 3.8, 0.0)
-                                } else {
-                                    Modifier::empty()
-                                };
-                                let code_owned = code_text.clone();
-                                Box(outer, BoxSpec::new(), move || {
-                                    let code_inner = code_owned.clone();
-                                    Box(
-                                        Modifier::empty()
-                                            .background(code_bg)
-                                            .rounded_corners(5.0)
-                                            .padding_symmetric(5.0, 0.5),
-                                        BoxSpec::new().content_alignment(Alignment::CENTER),
-                                        move || {
-                                            Text(
-                                                code_inner.clone(),
-                                                Modifier::empty(),
-                                                cranpose::prelude::TextStyle::from_span_style(
-                                                    SpanStyle {
-                                                        color: Some(palette.text_primary),
-                                                        font_size: cranpose::text::TextUnit::Sp(
-                                                            13.0,
-                                                        ),
-                                                        font_family: Some(FontFamily::Monospace),
-                                                        ..SpanStyle::default()
-                                                    },
-                                                ),
-                                            );
-                                        },
-                                    );
-                                });
-                            }
-                            InlineRun::SpoilerPill {
-                                text: spoiler_text,
-                                space_after,
-                            } => {
-                                let outer = if *space_after {
-                                    Modifier::empty().padding_each(0.0, 0.0, 3.8, 0.0)
-                                } else {
-                                    Modifier::empty()
-                                };
-                                let sp_owned = spoiler_text.clone();
-                                Box(outer, BoxSpec::new(), move || {
-                                    let sp_inner = sp_owned.clone();
-                                    Box(
-                                        Modifier::empty()
-                                            .background(spoiler_bg)
-                                            .rounded_corners(6.0)
-                                            .draw_behind(move |scope| {
-                                                let size = scope.size();
-                                                let brush = Brush::solid(dot_color);
-                                                let mut row = 0usize;
-                                                let mut y = 4.0_f32;
-                                                while y < size.height - 2.5 {
-                                                    let start_x = if row.is_multiple_of(2) {
-                                                        5.0
-                                                    } else {
-                                                        8.5
-                                                    };
-                                                    let mut x = start_x;
-                                                    while x < size.width - 3.5 {
-                                                        scope.draw_circle(
-                                                            brush.clone(),
-                                                            Point { x, y },
-                                                            1.05,
+                                        InlineRun::CodePill {
+                                            text: code_text,
+                                            space_after,
+                                        } => {
+                                            let outer = if *space_after {
+                                                Modifier::empty().padding_each(0.0, 0.0, 3.8, 0.0)
+                                            } else {
+                                                Modifier::empty()
+                                            };
+                                            let code_owned = code_text.clone();
+                                            Box(outer, BoxSpec::new(), move || {
+                                                let code_inner = code_owned.clone();
+                                                Box(
+                                                    Modifier::empty()
+                                                        .background(code_bg)
+                                                        .rounded_corners(5.0)
+                                                        .padding_symmetric(5.0, 0.5),
+                                                    BoxSpec::new()
+                                                        .content_alignment(Alignment::CENTER),
+                                                    move || {
+                                                        Text(
+                                                            code_inner.clone(),
+                                                            Modifier::empty(),
+                                                            cranpose::prelude::TextStyle::from_span_style(
+                                                                SpanStyle {
+                                                                    color: Some(
+                                                                        palette.text_primary,
+                                                                    ),
+                                                                    font_size:
+                                                                        cranpose::text::TextUnit::Sp(
+                                                                            13.0,
+                                                                        ),
+                                                                    font_family: Some(
+                                                                        FontFamily::Monospace,
+                                                                    ),
+                                                                    ..SpanStyle::default()
+                                                                },
+                                                            ),
                                                         );
-                                                        x += 7.0;
-                                                    }
-                                                    y += 5.5;
-                                                    row += 1;
-                                                }
-                                            })
-                                            .clickable(move |_: Point| {
-                                                let mut set = revealed_spoilers.get();
-                                                set.insert(message_id);
-                                                revealed_spoilers.set(set);
-                                            })
-                                            .padding_symmetric(5.0, 0.5),
-                                        BoxSpec::new().content_alignment(Alignment::CENTER),
-                                        move || {
-                                            Text(
-                                                sp_inner.clone(),
-                                                Modifier::empty(),
-                                                text_style(
-                                                    14.0,
-                                                    FontWeight::NORMAL,
-                                                    Color::from_rgba_u8(0, 0, 0, 0),
-                                                ),
-                                            );
-                                        },
-                                    );
-                                });
-                            }
-                        }
+                                                    },
+                                                );
+                                            });
+                                        }
+                                        InlineRun::SpoilerPill {
+                                            text: spoiler_text,
+                                            space_after,
+                                        } => {
+                                            let outer = if *space_after {
+                                                Modifier::empty().padding_each(0.0, 0.0, 3.8, 0.0)
+                                            } else {
+                                                Modifier::empty()
+                                            };
+                                            let sp_owned = spoiler_text.clone();
+                                            Box(outer, BoxSpec::new(), move || {
+                                                let sp_inner = sp_owned.clone();
+                                                Box(
+                                                    Modifier::empty()
+                                                        .background(spoiler_bg)
+                                                        .rounded_corners(6.0)
+                                                        .draw_behind(move |scope| {
+                                                            let size = scope.size();
+                                                            let brush = Brush::solid(dot_color);
+                                                            let mut row = 0usize;
+                                                            let mut y = 4.0_f32;
+                                                            while y < size.height - 2.5 {
+                                                                let start_x =
+                                                                    if row.is_multiple_of(2) {
+                                                                        5.0
+                                                                    } else {
+                                                                        8.5
+                                                                    };
+                                                                let mut x = start_x;
+                                                                while x < size.width - 3.5 {
+                                                                    scope.draw_circle(
+                                                                        brush.clone(),
+                                                                        Point { x, y },
+                                                                        1.05,
+                                                                    );
+                                                                    x += 7.0;
+                                                                }
+                                                                y += 5.5;
+                                                                row += 1;
+                                                            }
+                                                        })
+                                                        .clickable(move |_: Point| {
+                                                            let mut set = revealed_spoilers.get();
+                                                            set.insert(message_id);
+                                                            revealed_spoilers.set(set);
+                                                        })
+                                                        .padding_symmetric(5.0, 0.5),
+                                                    BoxSpec::new()
+                                                        .content_alignment(Alignment::CENTER),
+                                                    move || {
+                                                        Text(
+                                                            sp_inner.clone(),
+                                                            Modifier::empty(),
+                                                            text_style(
+                                                                14.0,
+                                                                FontWeight::NORMAL,
+                                                                Color::from_rgba_u8(0, 0, 0, 0),
+                                                            ),
+                                                        );
+                                                    },
+                                                );
+                                            });
+                                        }
+                                    }
+                                }
+                            },
+                        );
                     }
                 },
             );
@@ -617,6 +760,7 @@ pub(crate) fn RichMessageBody(
         outgoing,
         revealed_spoilers,
         palette,
+        vm,
     );
     let style = text_style(14.0, FontWeight::NORMAL, palette.text_primary);
     SelectionContainer(Modifier::empty(), move || {
@@ -639,6 +783,7 @@ pub(crate) struct AttachmentContext {
     pub(crate) max_width: f32,
     pub(crate) lightbox: MutableState<Option<LightboxPhoto>>,
     pub(crate) voice_meta: Option<VoiceMeta>,
+    pub(crate) caption_fallback: String,
 }
 
 #[composable]
@@ -663,11 +808,62 @@ pub(crate) fn AttachmentView(
                 width,
                 height,
                 caption,
+                lightbox_caption: ctx.caption_fallback,
                 downloading,
                 max_width: ctx.max_width,
             },
             ctx.lightbox,
             palette,
+        ),
+        MessageAttachment::Video {
+            file_name,
+            duration_secs,
+            width,
+            height,
+            is_gif,
+            size_bytes,
+            thumb_bytes,
+            downloaded,
+            downloading,
+        } => VideoAttachment(
+            VideoViewData {
+                chat: ctx.chat,
+                message_id: ctx.message_id,
+                file_name,
+                duration_secs,
+                width,
+                height,
+                is_gif,
+                size_bytes,
+                thumb_bytes,
+                downloaded,
+                downloading,
+                max_width: ctx.max_width,
+            },
+            palette,
+            vm,
+        ),
+        MessageAttachment::Audio {
+            title,
+            performer,
+            duration_secs,
+            size_bytes,
+            downloaded,
+            downloading,
+        } => AudioAttachment(
+            AudioViewData {
+                chat: ctx.chat,
+                message_id: ctx.message_id,
+                title,
+                performer,
+                duration_secs,
+                size_bytes,
+                downloaded,
+                downloading,
+                outgoing: ctx.outgoing,
+            },
+            palette,
+            vm,
         ),
         MessageAttachment::VoiceNote {
             duration_secs,
@@ -709,8 +905,56 @@ pub(crate) fn AttachmentView(
             palette,
             vm,
         ),
-        MessageAttachment::Sticker { alt, animated } => {
-            StickerAttachment(alt, animated, palette);
+        MessageAttachment::Sticker {
+            alt,
+            animated,
+            bytes,
+        } => {
+            StickerAttachment(ctx.chat, ctx.message_id, alt, animated, bytes, palette);
+        }
+        MessageAttachment::WebPage {
+            url,
+            site_name,
+            title,
+            description,
+            photo_bytes,
+        } => WebPageAttachment(
+            WebPageViewData {
+                chat: ctx.chat,
+                message_id: ctx.message_id,
+                url,
+                site_name,
+                title,
+                description,
+                photo_bytes,
+                outgoing: ctx.outgoing,
+                max_width: ctx.max_width,
+            },
+            palette,
+        ),
+        MessageAttachment::Poll {
+            question,
+            options,
+            total_voters,
+            closed,
+            quiz,
+            ..
+        } => PollAttachment(
+            PollViewData {
+                chat: ctx.chat,
+                message_id: ctx.message_id,
+                question,
+                options,
+                total_voters,
+                closed,
+                quiz,
+                outgoing: ctx.outgoing,
+            },
+            palette,
+            vm,
+        ),
+        MessageAttachment::Contact { name, phone } => {
+            ContactAttachment(name, phone, ctx.outgoing, palette);
         }
         MessageAttachment::GeoPoint { lat, lon } => GeoPointAttachment(lat, lon, palette),
     }
@@ -724,6 +968,7 @@ struct PhotoViewData {
     width: i32,
     height: i32,
     caption: String,
+    lightbox_caption: String,
     downloading: bool,
     max_width: f32,
 }
@@ -744,6 +989,11 @@ fn PhotoAttachment(
     let chat = data.chat;
     let message_id = data.message_id;
     let caption = data.caption;
+    let lb_caption = if caption.is_empty() {
+        data.lightbox_caption
+    } else {
+        caption.clone()
+    };
 
     Column(
         Modifier::empty(),
@@ -751,9 +1001,10 @@ fn PhotoAttachment(
         move || {
             match data.bytes.clone() {
                 Some(raw) if !raw.is_empty() => {
-                    let key = format!("photo-{}-{message_id}", chat.stable_key());
+                    let prefix = format!("photo-{}-{message_id}", chat.stable_key());
+                    let key = content_image_key(&prefix, &raw);
                     let request = ImageRequest::bytes(key, Arc::<[u8]>::from(raw.as_slice()));
-                    let caption_lb = caption.clone();
+                    let caption_lb = lb_caption.clone();
                     Box(
                         Modifier::empty()
                             .size_points(box_w, box_h)
@@ -943,7 +1194,8 @@ pub(crate) fn PhotoLightboxDialog(
                             );
                         },
                     );
-                    let key = format!("lightbox-{}-{}", p.chat.stable_key(), p.message_id);
+                    let prefix = format!("lightbox-{}-{}", p.chat.stable_key(), p.message_id);
+                    let key = content_image_key(&prefix, &p.bytes);
                     let request = ImageRequest::bytes(key, Arc::<[u8]>::from(p.bytes.as_slice()));
                     Box(
                         Modifier::empty().fill_max_width().weight(1.0),
@@ -1122,19 +1374,23 @@ fn VoiceNoteAttachment(data: VoiceViewData, palette: CrangramPalette, vm: Handle
 }
 
 #[derive(Clone, PartialEq)]
-struct DocumentViewData {
-    chat: ChatId,
-    message_id: i64,
-    file_name: String,
-    mime_type: String,
-    size_bytes: i64,
-    downloaded: bool,
-    downloading: bool,
-    outgoing: bool,
+pub(crate) struct DocumentViewData {
+    pub(crate) chat: ChatId,
+    pub(crate) message_id: i64,
+    pub(crate) file_name: String,
+    pub(crate) mime_type: String,
+    pub(crate) size_bytes: i64,
+    pub(crate) downloaded: bool,
+    pub(crate) downloading: bool,
+    pub(crate) outgoing: bool,
 }
 
 #[composable]
-fn DocumentAttachment(data: DocumentViewData, palette: CrangramPalette, vm: Handle<ChatViewModel>) {
+pub(crate) fn DocumentAttachment(
+    data: DocumentViewData,
+    palette: CrangramPalette,
+    vm: Handle<ChatViewModel>,
+) {
     let status = if data.downloading {
         "Downloading…"
     } else if data.downloaded {
@@ -1246,73 +1502,6 @@ fn DocumentAttachment(data: DocumentViewData, palette: CrangramPalette, vm: Hand
                         },
                     );
                 },
-            );
-        },
-    );
-}
-
-#[composable]
-fn StickerAttachment(alt: String, animated: bool, palette: CrangramPalette) {
-    Column(
-        Modifier::empty().padding(4.0),
-        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(2.0)),
-        move || {
-            Text(
-                alt.clone(),
-                Modifier::empty(),
-                text_style(52.0, FontWeight::NORMAL, palette.text_primary),
-            );
-            if animated {
-                Text(
-                    "ANIMATED",
-                    Modifier::empty()
-                        .background(palette.accent_soft)
-                        .rounded_corners(6.0)
-                        .padding_symmetric(6.0, 1.0),
-                    text_style(9.5, FontWeight::BOLD, palette.accent_text),
-                );
-            }
-        },
-    );
-}
-
-#[composable]
-fn GeoPointAttachment(lat: f64, lon: f64, palette: CrangramPalette) {
-    let uri = local_uri_handler().current();
-    let maps_url = format!("https://maps.google.com/?q={lat:.5},{lon:.5}");
-    Column(
-        Modifier::empty()
-            .background(palette.code_bg)
-            .rounded_corners(10.0)
-            .padding(10.0),
-        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(4.0)),
-        move || {
-            Row(
-                Modifier::empty(),
-                RowSpec::new()
-                    .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
-                    .vertical_alignment(VerticalAlignment::CenterVertically),
-                move || {
-                    VectorIcon(IconKind::Location, palette.accent_text, 15.0);
-                    Text(
-                        format!("{lat:.5}, {lon:.5}"),
-                        Modifier::empty(),
-                        text_style(13.0, FontWeight::SEMI_BOLD, palette.text_primary),
-                    );
-                },
-            );
-            let url = maps_url.clone();
-            let u = Rc::clone(&uri);
-            Text(
-                "Open in Maps",
-                Modifier::empty()
-                    .clickable(move |_: Point| {
-                        if let Err(err) = u.open_uri(&url) {
-                            log::warn!("failed to open geo URL: {err}");
-                        }
-                    })
-                    .padding_vertical(2.0),
-                link_style(12.0, palette.accent_text),
             );
         },
     );

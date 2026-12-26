@@ -19,6 +19,8 @@ pub(crate) struct DialogListUiState {
     pub(crate) showing_search: bool,
     pub(crate) active_chat: Option<ChatId>,
     pub(crate) connection: ConnectionStatus,
+    pub(crate) has_more_dialogs: bool,
+    pub(crate) dialogs_loading: bool,
 }
 
 fn build_dialog_list_state(
@@ -28,17 +30,11 @@ fn build_dialog_list_state(
     query: &str,
 ) -> DialogListUiState {
     let showing_search = !query.trim().is_empty();
+    // TelegramClient::rebuild_snapshot already filters dialogs by active_folder_id (including custom filter rules).
     let visible_dialogs = if showing_search {
         dialogs.search_results.clone()
-    } else if dialogs.active_folder_id == 0 {
-        dialogs.dialogs.clone()
     } else {
-        dialogs
-            .dialogs
-            .iter()
-            .filter(|d| d.folder_id == dialogs.active_folder_id)
-            .cloned()
-            .collect()
+        dialogs.dialogs.clone()
     };
     DialogListUiState {
         folders: dialogs.folders.clone(),
@@ -47,6 +43,8 @@ fn build_dialog_list_state(
         showing_search,
         active_chat: *active_chat,
         connection: connection.clone(),
+        has_more_dialogs: !showing_search && dialogs.has_more_dialogs,
+        dialogs_loading: dialogs.dialogs_loading,
     }
 }
 
@@ -147,6 +145,10 @@ impl DialogListViewModel {
         self.telegram.dispatch(ClientCommand::OpenChat(Some(chat)));
     }
 
+    pub(crate) fn on_load_more_dialogs(&self) {
+        self.telegram.dispatch(ClientCommand::LoadMoreDialogs);
+    }
+
     fn find_dialog(&self, chat: ChatId) -> Option<DialogSummary> {
         let slice = self.telegram.dialogs().value();
         slice
@@ -181,10 +183,8 @@ impl DialogListViewModel {
     }
 
     pub(crate) fn on_mark_read(&self, chat: ChatId) {
-        self.telegram.dispatch(ClientCommand::MarkRead {
-            chat,
-            max_id: i64::MAX,
-        });
+        self.telegram
+            .dispatch(ClientCommand::MarkRead { chat, max_id: 0 });
     }
 
     pub(crate) fn on_accept_secret(&self, chat_id: i32) {

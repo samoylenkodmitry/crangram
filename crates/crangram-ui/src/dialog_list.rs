@@ -24,7 +24,7 @@ use crate::{
     theme::{CrangramPalette, text_style},
     widgets::{
         Avatar, AvatarSpec, Callback, ConnectionDot, FocusRef, PillButton, StyledSearchField,
-        single_line_options,
+        format_compact_u32, single_line_options,
     },
 };
 
@@ -38,7 +38,7 @@ pub(crate) enum SidebarEdgeMode {
 pub(crate) fn DialogListPane(
     services: Handle<AppServices>,
     messages: Handle<AppMessages>,
-    pending_search_focus: MutableState<bool>,
+    pending_search: MutableState<Option<String>>,
     edge_mode: SidebarEdgeMode,
     modifier: Modifier,
     palette: CrangramPalette,
@@ -55,18 +55,26 @@ pub(crate) fn DialogListPane(
         vm.get().on_query_changed(text);
     });
 
-    let should_focus = pending_search_focus.get();
+    let pending_req = pending_search.get();
     let sf_effect = search_focus.clone();
     CollectFlow(
-        should_focus,
+        pending_req.clone(),
         coroflow::flow(async move |emitter| {
-            if should_focus {
-                emitter.emit(()).await;
+            if let Some(req) = pending_req {
+                emitter.emit(req).await;
             }
         }),
-        move |()| {
+        move |req| {
+            if !req.is_empty() {
+                search_state.edit(|buf| {
+                    buf.clear();
+                    buf.insert(&req);
+                    buf.place_cursor_at_end();
+                });
+                vm.get().on_query_changed(req);
+            }
             sf_effect.request_focus();
-            pending_search_focus.set(false);
+            pending_search.set(None);
         },
     );
 
@@ -96,6 +104,24 @@ pub(crate) fn DialogListPane(
     let folders = state.folders;
     let visible_dialogs = state.visible_dialogs;
     let connection = state.connection;
+    let has_more_dialogs = state.has_more_dialogs;
+    let dialogs_loading = state.dialogs_loading;
+
+    let total_rows = visible_dialogs.len();
+    let first_vis = dialog_list_state.first_visible_item_index();
+    let near_end = has_more_dialogs
+        && !dialogs_loading
+        && total_rows > 0
+        && first_vis.saturating_add(16) >= total_rows;
+    CollectFlow(
+        (near_end, total_rows),
+        coroflow::flow(async move |emitter| {
+            if near_end {
+                emitter.emit(()).await;
+            }
+        }),
+        move |()| vm.get().on_load_more_dialogs(),
+    );
 
     Column(
         modifier
@@ -127,13 +153,19 @@ pub(crate) fn DialogListPane(
                 EmptyDialogsState(showing_search, &connection, palette);
             } else {
                 let rows = visible_dialogs.clone();
+                let show_footer = has_more_dialogs || dialogs_loading;
                 LazyColumn(
                     Modifier::empty().fill_max_width().weight(1.0),
                     dialog_list_state,
                     LazyColumnSpec::new().content_padding(PaddingValues::symmetric(0.0, 4.0)),
                     move |scope| {
                         let count = rows.len();
-                        scope.items(count, move |idx| {
+                        let total = count + usize::from(show_footer);
+                        scope.items(total, move |idx| {
+                            if idx == count {
+                                LoadMoreDialogsFooter(dialogs_loading, palette, vm);
+                                return;
+                            }
                             let item = rows[idx].clone();
                             let item_menu = item.clone();
                             let selected = active_chat == Some(item.id);
@@ -303,7 +335,7 @@ fn FolderTabsRow(
                                 BoxSpec::new().content_alignment(Alignment::CENTER),
                                 move || {
                                     Text(
-                                        tab.unread_count.to_string(),
+                                        format_compact_u32(tab.unread_count),
                                         Modifier::empty(),
                                         text_style(
                                             11.0,
@@ -561,7 +593,7 @@ fn DialogRow(
                                     BoxSpec::new().content_alignment(Alignment::CENTER),
                                     move || {
                                         Text(
-                                            dlg_bot.unread_count.to_string(),
+                                            format_compact_u32(dlg_bot.unread_count),
                                             Modifier::empty(),
                                             text_style(11.0, FontWeight::BOLD, badge_fg),
                                         );
@@ -578,6 +610,55 @@ fn DialogRow(
                 IconButtonSpec::compact(Color::from_rgba_u8(0, 0, 0, 0), more_color, 18.0),
                 move || mc(),
             );
+        },
+    );
+}
+
+#[composable]
+fn LoadMoreDialogsFooter(loading: bool, palette: CrangramPalette, vm: Handle<DialogListViewModel>) {
+    Box(
+        Modifier::empty()
+            .fill_max_width()
+            .padding_symmetric(12.0, 10.0),
+        BoxSpec::new().content_alignment(Alignment::CENTER),
+        move || {
+            if loading {
+                Row(
+                    Modifier::empty(),
+                    RowSpec::new()
+                        .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
+                        .vertical_alignment(VerticalAlignment::CenterVertically),
+                    move || {
+                        CircularProgressIndicator(
+                            Modifier::empty().size_points(14.0, 14.0),
+                            palette.accent,
+                            2.0,
+                        );
+                        Text(
+                            "Loading more chats…",
+                            Modifier::empty(),
+                            text_style(12.0, FontWeight::MEDIUM, palette.text_muted),
+                        );
+                    },
+                );
+            } else {
+                Box(
+                    Modifier::empty()
+                        .height_in(32.0, f32::INFINITY)
+                        .background(palette.surface)
+                        .rounded_corners(10.0)
+                        .clickable(move |_: Point| vm.get().on_load_more_dialogs())
+                        .padding_symmetric(14.0, 6.0),
+                    BoxSpec::new().content_alignment(Alignment::CENTER),
+                    move || {
+                        Text(
+                            "Load more chats",
+                            Modifier::empty(),
+                            text_style(12.0, FontWeight::SEMI_BOLD, palette.text_secondary),
+                        );
+                    },
+                );
+            }
         },
     );
 }

@@ -164,6 +164,7 @@ pub enum SessionEvent {
 
 struct PendingRequest {
     origin_msg_id: i64,
+    raw_query: Vec<u8>,
     body: Vec<u8>,
     padding_seed: [u8; 32],
     retry_count: u8,
@@ -171,6 +172,7 @@ struct PendingRequest {
 
 impl Drop for PendingRequest {
     fn drop(&mut self) {
+        self.raw_query.zeroize();
         self.body.zeroize();
         self.padding_seed.zeroize();
     }
@@ -185,6 +187,7 @@ pub struct MtprotoSession {
     msg_ids: MsgIdGenerator,
     content_related_sent: i32,
     initialized: bool,
+    init_config: Option<ConnectionConfig>,
     pending_acks: VecDeque<i64>,
     pending_sent: HashMap<i64, PendingRequest>,
     pending_order: VecDeque<i64>,
@@ -208,6 +211,7 @@ impl MtprotoSession {
             msg_ids: MsgIdGenerator::new(),
             content_related_sent: 0,
             initialized: false,
+            init_config: None,
             pending_acks: VecDeque::new(),
             pending_sent: HashMap::new(),
             pending_order: VecDeque::new(),
@@ -222,22 +226,7 @@ impl MtprotoSession {
         now_unix_secs: f64,
         padding_entropy: &[u8],
     ) -> Result<(i64, Vec<u8>), MtprotoError> {
-        let msg_id = self
-            .msg_ids
-            .next(now_unix_secs + self.time_offset_secs)
-            .as_i64();
-        let seqno = self.next_content_seqno();
-        let packet = self.encrypt_message(msg_id, seqno, query, padding_entropy)?;
-        self.track_pending(
-            PendingRequest {
-                origin_msg_id: msg_id,
-                body: query.to_vec(),
-                padding_seed: sha256(padding_entropy),
-                retry_count: 0,
-            },
-            msg_id,
-        );
-        Ok((msg_id, packet))
+        self.queue_rpc_inner(query, query, now_unix_secs, padding_entropy)
     }
 
     /// Wraps `query` in `invokeWithLayer(API_LAYER, initConnection(..., query))` and encrypts it.
@@ -248,23 +237,35 @@ impl MtprotoSession {
         now_unix_secs: f64,
         padding_entropy: &[u8],
     ) -> Result<(i64, Vec<u8>), MtprotoError> {
-        let wrapped = InvokeWithLayer {
-            layer: API_LAYER,
-            query: InitConnection {
-                api_id: config.api_id,
-                device_model: config.device_model.clone(),
-                system_version: config.system_version.clone(),
-                app_version: config.app_version.clone(),
-                system_lang_code: config.system_lang_code.clone(),
-                lang_pack: config.lang_pack.clone(),
-                lang_code: config.lang_code.clone(),
-                proxy: None,
-                params: None,
-                query: RawQuery(query.to_vec()),
+        self.init_config = Some(config.clone());
+        let encoded = wrap_with_init(config, query);
+        self.queue_rpc_inner(query, &encoded, now_unix_secs, padding_entropy)
+    }
+
+    fn queue_rpc_inner(
+        &mut self,
+        raw_query: &[u8],
+        wire_body: &[u8],
+        now_unix_secs: f64,
+        padding_entropy: &[u8],
+    ) -> Result<(i64, Vec<u8>), MtprotoError> {
+        let msg_id = self
+            .msg_ids
+            .next(now_unix_secs + self.time_offset_secs)
+            .as_i64();
+        let seqno = self.next_content_seqno();
+        let packet = self.encrypt_message(msg_id, seqno, wire_body, padding_entropy)?;
+        self.track_pending(
+            PendingRequest {
+                origin_msg_id: msg_id,
+                raw_query: raw_query.to_vec(),
+                body: wire_body.to_vec(),
+                padding_seed: sha256(padding_entropy),
+                retry_count: 0,
             },
-        };
-        let encoded = wrapped.to_bytes();
-        self.queue_rpc_raw(&encoded, now_unix_secs, padding_entropy)
+            msg_id,
+        );
+        Ok((msg_id, packet))
     }
 
     /// Serializes a typed [`TlFunction`] and queues it as an encrypted RPC request.
@@ -559,7 +560,7 @@ impl MtprotoSession {
                 Ok(())
             }
             RpcResult::CONSTRUCTOR_ID => {
-                self.handle_rpc_result(body, events)?;
+                self.handle_rpc_result(body, now_unix_secs, events)?;
                 Ok(())
             }
             BadServerSalt::CONSTRUCTOR_ID => {
@@ -630,7 +631,22 @@ impl MtprotoSession {
             }
             MsgResendReq::CONSTRUCTOR_ID => {
                 let req = MsgResendReq::from_bytes(body)?;
-                events.push(SessionEvent::NeedResend(req.msg_ids));
+                let mut unresolved = Vec::new();
+                for msg_id in req.msg_ids {
+                    let (origin_id, resend_msg) = self.prepare_resend(msg_id, now_unix_secs);
+                    if let Some(pkt) = resend_msg {
+                        events.push(SessionEvent::BadMsg {
+                            bad_msg_id: origin_id,
+                            error_code: 0,
+                            resend_msg: Some(pkt),
+                        });
+                    } else {
+                        unresolved.push(msg_id);
+                    }
+                }
+                if !unresolved.is_empty() {
+                    events.push(SessionEvent::NeedResend(unresolved));
+                }
                 Ok(())
             }
             _ => {
@@ -643,11 +659,13 @@ impl MtprotoSession {
     fn handle_rpc_result(
         &mut self,
         body: &[u8],
+        now_unix_secs: f64,
         events: &mut Vec<SessionEvent>,
     ) -> Result<(), MtprotoError> {
         let rpc = RpcResult::from_bytes(body)?;
-        let origin_id = self
-            .take_pending(rpc.req_msg_id)
+        let pending_entry = self.take_pending(rpc.req_msg_id);
+        let origin_id = pending_entry
+            .as_ref()
             .map_or(rpc.req_msg_id, |entry| entry.origin_msg_id);
         let unpacked = unwrap_gzip_layers(rpc.result)?;
         if unpacked.len() >= 4
@@ -659,6 +677,25 @@ impl MtprotoSession {
                 code: err.error_code,
                 message: err.error_message,
             };
+            if info.code == 400 && info.message == "CONNECTION_NOT_INITED" {
+                self.initialized = false;
+                if let Some(mut entry) = pending_entry
+                    && entry.retry_count < MAX_AUTO_RETRIES
+                    && let Some(config) = self.init_config.as_ref()
+                {
+                    entry.body = wrap_with_init(config, &entry.raw_query);
+                    if let Some(packet) = self.resend_entry(entry, now_unix_secs) {
+                        events.push(SessionEvent::BadMsg {
+                            bad_msg_id: origin_id,
+                            error_code: 400,
+                            resend_msg: Some(packet),
+                        });
+                        return Ok(());
+                    }
+                }
+            } else {
+                self.initialized = true;
+            }
             let invalid = info.is_auth_key_invalid();
             events.push(SessionEvent::RpcError {
                 req_msg_id: origin_id,
@@ -668,6 +705,7 @@ impl MtprotoSession {
                 events.push(SessionEvent::AuthKeyInvalid);
             }
         } else {
+            self.initialized = true;
             events.push(SessionEvent::RpcResult {
                 req_msg_id: origin_id,
                 body: unpacked,
@@ -715,13 +753,18 @@ impl MtprotoSession {
     }
 
     fn prepare_resend(&mut self, bad_msg_id: i64, now_unix_secs: f64) -> (i64, Option<Vec<u8>>) {
-        let Some(mut entry) = self.take_pending(bad_msg_id) else {
+        let Some(entry) = self.take_pending(bad_msg_id) else {
             return (bad_msg_id, None);
         };
         let origin_id = entry.origin_msg_id;
         if entry.retry_count >= MAX_AUTO_RETRIES {
             return (origin_id, None);
         }
+        let packet = self.resend_entry(entry, now_unix_secs);
+        (origin_id, packet)
+    }
+
+    fn resend_entry(&mut self, mut entry: PendingRequest, now_unix_secs: f64) -> Option<Vec<u8>> {
         entry.retry_count += 1;
         let new_msg_id = self
             .msg_ids
@@ -742,7 +785,7 @@ impl MtprotoSession {
         if packet.is_some() {
             self.track_pending(entry, new_msg_id);
         }
-        (origin_id, packet)
+        packet
     }
 
     fn encrypt_message(
@@ -829,6 +872,25 @@ impl MtprotoSession {
         }
         Some(entry)
     }
+}
+
+fn wrap_with_init(config: &ConnectionConfig, query: &[u8]) -> Vec<u8> {
+    InvokeWithLayer {
+        layer: API_LAYER,
+        query: InitConnection {
+            api_id: config.api_id,
+            device_model: config.device_model.clone(),
+            system_version: config.system_version.clone(),
+            app_version: config.app_version.clone(),
+            system_lang_code: config.system_lang_code.clone(),
+            lang_pack: config.lang_pack.clone(),
+            lang_code: config.lang_code.clone(),
+            proxy: None,
+            params: None,
+            query: RawQuery(query.to_vec()),
+        },
+    }
+    .to_bytes()
 }
 
 fn unwrap_gzip_layers(mut payload: Vec<u8>) -> Result<Vec<u8>, MtprotoError> {

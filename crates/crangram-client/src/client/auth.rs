@@ -6,7 +6,7 @@ use crangram_tl::{
     TlDeserialize,
     api::{enums, functions, types},
 };
-use cranpose_services::{fill_random, unix_time_ms};
+use cranpose_services::{fill_random, unix_time_ms, unix_time_secs};
 use zeroize::Zeroize;
 
 use super::{PendingRpc, TelegramClient, sync, transfers};
@@ -267,6 +267,11 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     c.chats.clear();
     c.dialogs.clear();
     c.dialog_read_inbox_max_id.clear();
+    c.has_more_dialogs = false;
+    c.dialogs_loading = false;
+    c.dialogs_offset_date = 0;
+    c.dialogs_offset_id = 0;
+    c.dialogs_offset_peer = enums::InputPeer::Empty(types::InputPeerEmpty);
     c.messages.clear();
     c.history_loaded.clear();
     c.history_loading = None;
@@ -539,7 +544,7 @@ pub(crate) fn on_login_token(c: &mut TelegramClient, body: &[u8]) {
 
 pub(crate) fn finish_authorization(c: &mut TelegramClient, auth: enums::auth::Authorization) {
     if let enums::auth::Authorization::Authorization(inner) = auth
-        && let Some(rec) = extract_user_record(&inner.user)
+        && let Some(rec) = extract_user_record(&inner.user, unix_time_secs() as i32)
     {
         c.session.user_id = Some(rec.id);
         c.users.insert(rec.id, rec);

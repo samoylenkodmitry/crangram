@@ -145,7 +145,7 @@ struct ShellContext {
     services: Handle<AppServices>,
     messages: Handle<AppMessages>,
     nav: NavController<Route>,
-    pending_search_focus: MutableState<bool>,
+    pending_search: MutableState<Option<String>>,
     width_dp: f32,
     colors: CrangramPalette,
 }
@@ -169,7 +169,7 @@ fn AuthorizedShell(
     let show_settings = rememberMutableStateOf(|| initial_overlays.show_settings);
     let show_new_chat = rememberMutableStateOf(|| None::<bool>);
     let show_secret_sheet = rememberMutableStateOf(|| initial_overlays.show_secret_sheet);
-    let pending_search_focus = rememberMutableStateOf(|| false);
+    let pending_search = rememberMutableStateOf(|| None::<String>);
     let shell_size = rememberMutableStateOf(|| Size {
         width: 0.0,
         height: 0.0,
@@ -268,7 +268,18 @@ fn AuthorizedShell(
                     .telegram
                     .dispatch(ClientCommand::OpenChat(None));
             }
-            pending_search_focus.set(true);
+            pending_search.set(Some(String::new()));
+        }
+        AppEvent::SearchQuery(query) => {
+            let is_split = shell_size.get_non_reactive().width >= SPLIT_BREAKPOINT_DP;
+            if !is_split && nav.current_route() != Some(Route::List) {
+                nav.pop_back_stack_to(&Route::List, false);
+                services
+                    .get()
+                    .telegram
+                    .dispatch(ClientCommand::OpenChat(None));
+            }
+            pending_search.set(Some(query));
         }
     });
 
@@ -310,7 +321,7 @@ fn AuthorizedShell(
         services,
         messages,
         nav,
-        pending_search_focus,
+        pending_search,
         width_dp,
         colors,
     };
@@ -412,7 +423,7 @@ fn SplitShell(ctx: ShellContext) {
                         DialogListPane(
                             ctx.services,
                             ctx.messages,
-                            ctx.pending_search_focus,
+                            ctx.pending_search,
                             SidebarEdgeMode::Split,
                             Modifier::empty().fill_max_size(),
                             ctx.colors,
@@ -470,7 +481,7 @@ fn StackedShell(ctx: ShellContext) {
         Route::List => DialogListPane(
             ctx.services,
             ctx.messages,
-            ctx.pending_search_focus,
+            ctx.pending_search,
             SidebarEdgeMode::FullScreen,
             Modifier::empty().fill_max_size(),
             ctx.colors,

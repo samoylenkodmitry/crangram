@@ -15,10 +15,10 @@ use crate::{
     model::{AuthStage, ChatId, ConnectionStatus, DeliveryState, DialogSummary, FolderTab},
     storage::load_media,
     updates::{
-        SyncState, extract_chat_message, extract_chat_record, extract_contact_summary,
-        extract_dialog_filter_rule, extract_dialog_summary, extract_peer_avatar_target,
-        extract_reactions, extract_typing_label, extract_user_record, message_preview,
-        peer_to_chat_id,
+        AccountKind, SyncState, build_poll_attachment, extract_chat_message, extract_chat_record,
+        extract_contact_summary, extract_dialog_filter_rule, extract_dialog_summary,
+        extract_peer_avatar_target, extract_reactions, extract_typing_label, extract_user_record,
+        format_user_status, message_preview, peer_to_chat_id,
     },
 };
 
@@ -33,10 +33,21 @@ pub(crate) enum SyncNotify {
     Silent,
 }
 
+/// Whether a `messages.getDialogs` response replaces the first page or appends a later page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DialogPageMode {
+    Initial,
+    Append,
+}
+
 pub(crate) fn request_initial_sync(c: &mut TelegramClient) {
     if !c.link.is_ready() || !matches!(c.auth_stage, AuthStage::Authorized) {
         return;
     }
+    c.dialogs_loading = true;
+    c.dialogs_offset_date = 0;
+    c.dialogs_offset_id = 0;
+    c.dialogs_offset_peer = enums::InputPeer::Empty(types::InputPeerEmpty);
     c.send_rpc_tracked(&functions::updates::GetState, PendingRpc::GetState);
     let dialogs_req = functions::messages::GetDialogs {
         exclude_pinned: false,
@@ -47,7 +58,12 @@ pub(crate) fn request_initial_sync(c: &mut TelegramClient) {
         limit: DIALOGS_LIMIT,
         hash: 0,
     };
-    c.send_rpc_tracked(&dialogs_req, PendingRpc::GetDialogs);
+    c.send_rpc_tracked(
+        &dialogs_req,
+        PendingRpc::GetDialogs {
+            mode: DialogPageMode::Initial,
+        },
+    );
     c.send_rpc_tracked(
         &functions::messages::GetDialogFilters,
         PendingRpc::GetDialogFilters,
@@ -56,6 +72,33 @@ pub(crate) fn request_initial_sync(c: &mut TelegramClient) {
         &functions::contacts::GetContacts { hash: 0 },
         PendingRpc::GetContacts,
     );
+}
+
+pub(crate) fn handle_load_more_dialogs(c: &mut TelegramClient) {
+    if !c.link.is_ready()
+        || !matches!(c.auth_stage, AuthStage::Authorized)
+        || c.dialogs_loading
+        || !c.has_more_dialogs
+    {
+        return;
+    }
+    c.dialogs_loading = true;
+    let req = functions::messages::GetDialogs {
+        exclude_pinned: true,
+        folder_id: None,
+        offset_date: c.dialogs_offset_date,
+        offset_id: c.dialogs_offset_id,
+        offset_peer: c.dialogs_offset_peer.clone(),
+        limit: DIALOGS_LIMIT,
+        hash: 0,
+    };
+    c.send_rpc_tracked(
+        &req,
+        PendingRpc::GetDialogs {
+            mode: DialogPageMode::Append,
+        },
+    );
+    c.mark_dirty();
 }
 
 pub(crate) fn handle_open_chat(c: &mut TelegramClient, chat: Option<ChatId>) {
@@ -290,20 +333,29 @@ fn record_channel_pts(c: &mut TelegramClient, channel_id: i64, pts: i32) {
     }
 }
 
-pub(crate) fn on_dialogs(c: &mut TelegramClient, body: &[u8]) {
+pub(crate) fn on_dialogs(c: &mut TelegramClient, body: &[u8], mode: DialogPageMode) {
+    c.dialogs_loading = false;
     let Ok(dialogs_enum) = enums::messages::Dialogs::from_bytes(body) else {
+        c.mark_dirty();
         return;
     };
-    let (dialogs, messages, chats, users) = match dialogs_enum {
-        enums::messages::Dialogs::Dialogs(d) => (d.dialogs, d.messages, d.chats, d.users),
-        enums::messages::Dialogs::Slice(d) => (d.dialogs, d.messages, d.chats, d.users),
-        enums::messages::Dialogs::NotModified(_) => return,
+    let (dialogs, messages, chats, users, total_count_opt) = match dialogs_enum {
+        enums::messages::Dialogs::Dialogs(d) => (d.dialogs, d.messages, d.chats, d.users, None),
+        enums::messages::Dialogs::Slice(d) => {
+            (d.dialogs, d.messages, d.chats, d.users, Some(d.count))
+        }
+        enums::messages::Dialogs::NotModified(_) => {
+            c.mark_dirty();
+            return;
+        }
     };
+    let page_len = dialogs.len();
     ingest_users_chats(c, &users, &chats);
     let now_secs = unix_time_secs() as i32;
     for msg in &messages {
         ingest_message(c, msg, now_secs, SyncNotify::Silent, MessageOrigin::History);
     }
+    let mut last_cursor: Option<(i32, i32, enums::InputPeer)> = None;
     for dialog in &dialogs {
         let enums::Dialog::Dialog(raw) = dialog else {
             continue;
@@ -329,11 +381,29 @@ pub(crate) fn on_dialogs(c: &mut TelegramClient, body: &[u8]) {
             if let Some(local_draft) = c.drafts.get(&key) {
                 summary.draft = Some(local_draft.clone());
             }
+            if !summary.pinned
+                && summary.last_date > 0
+                && let Some(peer) = c.input_peer_for(chat_id)
+            {
+                last_cursor = Some((summary.last_date, raw.top_message, peer));
+            }
             c.dialogs.insert(key, summary);
             queue_peer_avatar(c, chat_id);
         }
     }
-    secret::seed_secret_dialogs(c);
+    if let Some((offset_date, offset_id, offset_peer)) = last_cursor {
+        c.dialogs_offset_date = offset_date;
+        c.dialogs_offset_id = offset_id;
+        c.dialogs_offset_peer = offset_peer;
+    }
+    let loaded_cloud = c.dialogs.values().filter(|d| !d.is_secret).count();
+    c.has_more_dialogs = match total_count_opt {
+        Some(total) => page_len > 0 && (loaded_cloud < usize::try_from(total.max(0)).unwrap_or(0)),
+        None => false,
+    };
+    if mode == DialogPageMode::Initial {
+        secret::seed_secret_dialogs(c);
+    }
     recompute_folder_unreads(c);
     c.connection = ConnectionStatus::Connected;
     c.mark_dirty();
@@ -370,12 +440,12 @@ pub(crate) fn recompute_folder_unreads(c: &mut TelegramClient) {
     let all_unread = c
         .dialogs
         .values()
-        .filter(|d| d.folder_id != 1 && d.unread_count > 0)
+        .filter(|d| d.folder_id != 1 && !d.muted && d.unread_count > 0)
         .count() as u32;
     let archived_unread = c
         .dialogs
         .values()
-        .filter(|d| d.folder_id == 1 && d.unread_count > 0)
+        .filter(|d| d.folder_id == 1 && !d.muted && d.unread_count > 0)
         .count() as u32;
     let has_archived = c.dialogs.values().any(|d| d.folder_id == 1);
 
@@ -395,7 +465,7 @@ pub(crate) fn recompute_folder_unreads(c: &mut TelegramClient) {
         let unread_count = c
             .dialogs
             .values()
-            .filter(|d| d.unread_count > 0 && dialog_matches_rule(c, d, rule))
+            .filter(|d| !d.muted && d.unread_count > 0 && dialog_matches_rule(c, d, rule))
             .count() as u32;
         tabs.push(FolderTab {
             id: rule.id(),
@@ -574,7 +644,7 @@ pub(crate) fn on_profile_updated(
     body: &[u8],
 ) {
     if let Ok(user) = enums::User::from_bytes(body)
-        && let Some(rec) = extract_user_record(&user)
+        && let Some(rec) = extract_user_record(&user, unix_time_secs() as i32)
     {
         c.users.insert(rec.id, rec);
     } else if let Some(uid) = c.session.user_id
@@ -648,6 +718,7 @@ pub(crate) fn handle_mute_dialog(c: &mut TelegramClient, chat: ChatId, state: Mu
             log::debug!("failed to update notify settings: {err}");
         }
     }
+    recompute_folder_unreads(c);
     c.mark_dirty();
 }
 
@@ -747,6 +818,29 @@ pub(crate) fn on_search_global(c: &mut TelegramClient, body: &[u8]) {
                 folder_id: 0,
                 supports_calls: matches!(chat_id, ChatId::User(_)),
                 access_hash: c.access_hash_for(chat_id),
+                is_channel: matches!(chat_id, ChatId::Channel(cid) if c.chats.get(&cid).is_some_and(|r| r.is_broadcast)),
+                can_post: match chat_id {
+                    ChatId::Channel(cid) => c.chats.get(&cid).is_some_and(|r| r.can_post),
+                    _ => true,
+                },
+                verified: match chat_id {
+                    ChatId::User(uid) => c.users.get(&uid).is_some_and(|u| u.verified),
+                    ChatId::Channel(cid) | ChatId::Group(cid) => {
+                        c.chats.get(&cid).is_some_and(|r| r.verified)
+                    }
+                    ChatId::Secret(_) => false,
+                },
+                status_subtitle: match chat_id {
+                    ChatId::User(uid) => c
+                        .users
+                        .get(&uid)
+                        .map_or_else(|| "cloud chat".to_owned(), |u| u.status_label.clone()),
+                    ChatId::Channel(cid) | ChatId::Group(cid) => c.chats.get(&cid).map_or_else(
+                        || "channel".to_owned(),
+                        crate::updates::format_chat_subtitle,
+                    ),
+                    ChatId::Secret(_) => "End-to-end encrypted".to_owned(),
+                },
             });
         }
     }
@@ -970,16 +1064,67 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
         }
         enums::Update::UserStatus(u) => {
             let online = matches!(u.status, enums::UserStatus::Online(_));
+            let kind = if c.users.get(&u.user_id).is_some_and(|usr| usr.is_bot) {
+                AccountKind::Bot
+            } else {
+                AccountKind::Human
+            };
+            let status_label = format_user_status(Some(&u.status), kind, now_secs);
             if let Some(user) = c.users.get_mut(&u.user_id) {
                 user.online = online;
+                user.status_label.clone_from(&status_label);
             }
             if let Some(dialog) = c.dialogs.get_mut(&ChatId::User(u.user_id).stable_key()) {
                 dialog.online = online;
+                dialog.status_subtitle = status_label;
             }
             if let Some(contact) = c.contacts.iter_mut().find(|ct| ct.user_id == u.user_id) {
                 contact.online = online;
             }
             c.mark_dirty();
+        }
+        enums::Update::MessagePoll(u) => {
+            let mut updated = false;
+            for list in c.messages.values_mut() {
+                for msg in list.iter_mut() {
+                    let is_match = matches!(
+                        msg.attachment,
+                        Some(crate::model::MessageAttachment::Poll { poll_id, .. })
+                            if poll_id == u.poll_id
+                    );
+                    if !is_match {
+                        continue;
+                    }
+                    if let Some(ref poll) = u.poll {
+                        msg.attachment = Some(build_poll_attachment(poll, &u.results));
+                        updated = true;
+                    } else if let Some(crate::model::MessageAttachment::Poll {
+                        ref mut options,
+                        ref mut total_voters,
+                        ..
+                    }) = msg.attachment
+                    {
+                        if let Some(total) = u.results.total_voters {
+                            *total_voters = total;
+                        }
+                        if let Some(ref res_list) = u.results.results {
+                            for opt in options.iter_mut() {
+                                if let Some(tally) =
+                                    res_list.iter().find(|v| v.option == opt.option)
+                                {
+                                    opt.voters = tally.voters;
+                                    opt.chosen = tally.chosen;
+                                    opt.correct = tally.correct;
+                                }
+                            }
+                        }
+                        updated = true;
+                    }
+                }
+            }
+            if updated {
+                c.mark_dirty();
+            }
         }
         enums::Update::MessageReactions(u) => {
             let chat = peer_to_chat_id(&u.peer);
@@ -1024,8 +1169,9 @@ pub(crate) fn ingest_users_chats(
     users: &[enums::User],
     chats: &[enums::Chat],
 ) {
+    let now_secs = unix_time_secs() as i32;
     for user in users {
-        if let Some(rec) = extract_user_record(user) {
+        if let Some(rec) = extract_user_record(user, now_secs) {
             let uid = rec.id;
             c.users.insert(uid, rec);
             queue_peer_avatar(c, ChatId::User(uid));

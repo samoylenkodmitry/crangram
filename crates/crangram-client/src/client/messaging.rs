@@ -74,6 +74,8 @@ pub(crate) fn handle_send_text(
         ttl_seconds: 0,
         ttl_remaining_secs: None,
         is_service: false,
+        views: None,
+        post_author: None,
     };
     c.pending_random_ids.insert(random_id, (chat, random_id));
     append_message(c, chat, local_msg, MessageOrigin::Live);
@@ -248,6 +250,26 @@ pub(crate) fn handle_toggle_reaction(
     );
 }
 
+pub(crate) fn handle_vote_poll(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    message_id: i64,
+    options: Vec<Vec<u8>>,
+) {
+    if chat.is_secret() {
+        return;
+    }
+    let Some(peer) = c.input_peer_for(chat) else {
+        return;
+    };
+    let req = functions::messages::SendVote {
+        peer,
+        msg_id: message_id as i32,
+        options,
+    };
+    c.send_rpc_tracked(&req, PendingRpc::VotePoll);
+}
+
 pub(crate) fn handle_start_voice_recording(c: &mut TelegramClient) {
     if c.active_call.is_some() && c.call_ended_at_ms.is_none() {
         c.status_banner = Some("Cannot record a voice note during a call".to_owned());
@@ -341,10 +363,20 @@ pub(crate) fn handle_download_document(c: &mut TelegramClient, chat: ChatId, mes
     let cache_key = format!("cloud_{}_{}", chat.stable_key(), message_id);
     if let Some(list) = c.messages.get_mut(&chat.stable_key())
         && let Some(msg) = list.iter_mut().find(|m| m.id == message_id)
-        && let Some(MessageAttachment::Document {
-            ref mut downloading,
-            ..
-        }) = msg.attachment
+        && let Some(
+            MessageAttachment::Document {
+                ref mut downloading,
+                ..
+            }
+            | MessageAttachment::Video {
+                ref mut downloading,
+                ..
+            }
+            | MessageAttachment::Audio {
+                ref mut downloading,
+                ..
+            },
+        ) = msg.attachment
     {
         *downloading = true;
     }
@@ -411,15 +443,25 @@ pub(crate) fn handle_mark_read(c: &mut TelegramClient, chat: ChatId, max_id: i64
     if c.active_chat == Some(chat) {
         c.first_unread_id = None;
     }
+    // Telegram interprets max_id == 0 as "mark all messages read"; clamp out-of-range sentinel IDs.
+    let tl_max_id = if max_id <= 0 || max_id > i64::from(i32::MAX) {
+        0
+    } else {
+        max_id as i32
+    };
     match chat {
         ChatId::Channel(id) => {
+            if tl_max_id > 0 {
+                c.dialog_read_inbox_max_id
+                    .insert(chat.stable_key(), tl_max_id);
+            }
             if let Some(rec) = c.chats.get(&id) {
                 let req = functions::channels::ReadHistory {
                     channel: enums::InputChannel::InputChannel(types::InputChannel {
                         channel_id: id,
                         access_hash: rec.access_hash,
                     }),
-                    max_id: max_id as i32,
+                    max_id: tl_max_id,
                 };
                 if let Err(err) = c.link.send_rpc(&req) {
                     log::debug!("failed to mark channel read: {err}");
@@ -427,12 +469,14 @@ pub(crate) fn handle_mark_read(c: &mut TelegramClient, chat: ChatId, max_id: i64
             }
         }
         ChatId::User(_) | ChatId::Group(_) => {
-            c.dialog_read_inbox_max_id
-                .insert(chat.stable_key(), max_id as i32);
+            if tl_max_id > 0 {
+                c.dialog_read_inbox_max_id
+                    .insert(chat.stable_key(), tl_max_id);
+            }
             if let Some(peer) = c.input_peer_for(chat) {
                 let req = functions::messages::ReadHistory {
                     peer,
-                    max_id: max_id as i32,
+                    max_id: tl_max_id,
                 };
                 if let Err(err) = c.link.send_rpc(&req) {
                     log::debug!("failed to mark history read: {err}");
@@ -653,6 +697,8 @@ pub(crate) fn ingest_short_user_message(
         ttl_seconds: m.ttl_period.unwrap_or(0),
         ttl_remaining_secs: None,
         is_service: false,
+        views: None,
+        post_author: None,
     };
     if !m.out {
         c.maybe_notify(&sender_name, &chat_msg.text, chat);
@@ -704,6 +750,8 @@ pub(crate) fn ingest_short_chat_message(
         ttl_seconds: m.ttl_period.unwrap_or(0),
         ttl_remaining_secs: None,
         is_service: false,
+        views: None,
+        post_author: None,
     };
     if !m.out {
         c.maybe_notify(&sender_name, &chat_msg.text, chat);
@@ -777,6 +825,29 @@ pub(crate) fn append_message(
                 folder_id: 0,
                 supports_calls: matches!(chat, ChatId::User(_)),
                 access_hash: c.access_hash_for(chat),
+                is_channel: matches!(chat, ChatId::Channel(cid) if c.chats.get(&cid).is_some_and(|r| r.is_broadcast)),
+                can_post: match chat {
+                    ChatId::Channel(cid) => c.chats.get(&cid).is_some_and(|r| r.can_post),
+                    _ => true,
+                },
+                verified: match chat {
+                    ChatId::User(uid) => c.users.get(&uid).is_some_and(|u| u.verified),
+                    ChatId::Channel(cid) | ChatId::Group(cid) => {
+                        c.chats.get(&cid).is_some_and(|r| r.verified)
+                    }
+                    ChatId::Secret(_) => false,
+                },
+                status_subtitle: match chat {
+                    ChatId::User(uid) => c
+                        .users
+                        .get(&uid)
+                        .map_or_else(|| "cloud chat".to_owned(), |u| u.status_label.clone()),
+                    ChatId::Channel(cid) | ChatId::Group(cid) => c.chats.get(&cid).map_or_else(
+                        || "channel".to_owned(),
+                        crate::updates::format_chat_subtitle,
+                    ),
+                    ChatId::Secret(_) => "End-to-end encrypted".to_owned(),
+                },
             },
         );
     }
@@ -960,16 +1031,76 @@ fn preserve_local_bytes(
             *downloaded = true;
             *downloading = old_dl;
         }
+        (
+            MessageAttachment::Video {
+                downloaded,
+                downloading,
+                thumb_bytes,
+                ..
+            },
+            MessageAttachment::Video {
+                downloaded: old_done,
+                downloading: old_dl,
+                thumb_bytes: old_thumb,
+                ..
+            },
+        ) => {
+            if !*downloaded && old_done {
+                *downloaded = true;
+                *downloading = old_dl;
+            }
+            if thumb_bytes.is_none() && old_thumb.is_some() {
+                *thumb_bytes = old_thumb;
+            }
+        }
+        (
+            MessageAttachment::Audio {
+                downloaded,
+                downloading,
+                ..
+            },
+            MessageAttachment::Audio {
+                downloaded: old_done,
+                downloading: old_dl,
+                ..
+            },
+        ) if !*downloaded && old_done => {
+            *downloaded = true;
+            *downloading = old_dl;
+        }
+        (
+            MessageAttachment::Sticker { bytes, .. },
+            MessageAttachment::Sticker {
+                bytes: old_bytes, ..
+            },
+        ) if bytes.is_none() && old_bytes.is_some() => {
+            *bytes = old_bytes;
+        }
+        (
+            MessageAttachment::WebPage { photo_bytes, .. },
+            MessageAttachment::WebPage {
+                photo_bytes: old_bytes,
+                ..
+            },
+        ) if photo_bytes.is_none() && old_bytes.is_some() => {
+            *photo_bytes = old_bytes;
+        }
         _ => {}
     }
 }
 
 fn export_name_for(msg_id: i64, attachment: Option<&MessageAttachment>) -> Option<String> {
     match attachment? {
-        MessageAttachment::Document { file_name, .. } => Some(file_name.clone()),
+        MessageAttachment::Document { file_name, .. }
+        | MessageAttachment::Video { file_name, .. } => Some(file_name.clone()),
+        MessageAttachment::Audio { title, .. } => Some(format!("{title}.mp3")),
         MessageAttachment::Photo { .. } => Some(format!("photo_{msg_id}.jpg")),
         MessageAttachment::VoiceNote { .. } => Some(format!("voice_{msg_id}.ogg")),
-        MessageAttachment::Sticker { .. } | MessageAttachment::GeoPoint { .. } => None,
+        MessageAttachment::Sticker { .. }
+        | MessageAttachment::WebPage { .. }
+        | MessageAttachment::Poll { .. }
+        | MessageAttachment::Contact { .. }
+        | MessageAttachment::GeoPoint { .. } => None,
     }
 }
 
@@ -982,11 +1113,23 @@ pub(crate) fn mark_media_downloaded_from_cache(
     if !c.cached_media_keys.contains(&blob_key) {
         return false;
     }
-    if let Some(MessageAttachment::Document {
-        downloaded,
-        downloading,
-        ..
-    }) = attachment
+    if let Some(
+        MessageAttachment::Document {
+            downloaded,
+            downloading,
+            ..
+        }
+        | MessageAttachment::Video {
+            downloaded,
+            downloading,
+            ..
+        }
+        | MessageAttachment::Audio {
+            downloaded,
+            downloading,
+            ..
+        },
+    ) = attachment
     {
         *downloaded = true;
         *downloading = false;

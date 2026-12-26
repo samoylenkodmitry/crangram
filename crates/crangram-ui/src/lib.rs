@@ -9,6 +9,7 @@ mod call_view;
 mod data;
 mod dialog_list;
 mod icons;
+mod media_cards;
 mod message_content;
 mod message_view;
 mod presentation;
