@@ -13,6 +13,7 @@ mod icons;
 mod media_cards;
 mod message_content;
 mod message_view;
+mod paste_handler;
 mod presentation;
 #[cfg(feature = "preview")]
 mod preview;

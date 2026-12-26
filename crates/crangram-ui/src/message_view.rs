@@ -11,13 +11,14 @@ use cranpose::{
     DisposableEffect, LaunchedEffect, MutableState,
     clipboard_session::clipboard_write_text,
     prelude::{
-        Alignment, AnimateScroll, Box, BoxSpec, Brush, Canvas, Color, Column, ColumnSpec,
-        CornerRadii, DragAndDropTarget, DragHover, DroppedData, FileFilter, FilePickerOptions,
-        HorizontalAlignment, ImeAction, Key, KeyEventType, LazyColumn, LazyColumnSpec,
-        LazyListScope, LinearArrangement, Modifier, PaddingValues, Point, Rect, RoundedCornerShape,
-        Row, RowSpec, Size, Text, TextFieldState, TextWithOptions, UnhandledKeyEvents,
-        VerticalAlignment, composable, remember, rememberDragAndDropHover, rememberLazyListState,
-        rememberMutableStateOf, rememberOpenFileLauncher, unix_time_secs, window_insets,
+        Alignment, AnimateScroll, Box, BoxSpec, Brush, Canvas, CollectEvents, Color, Column,
+        ColumnSpec, CornerRadii, DragAndDropTarget, DragHover, DroppedData, FileFilter,
+        FilePickerOptions, HorizontalAlignment, ImeAction, Key, KeyEventType, LazyColumn,
+        LazyColumnSpec, LazyListScope, LinearArrangement, Modifier, PaddingValues, Point, Rect,
+        RoundedCornerShape, Row, RowSpec, Size, Text, TextFieldState, TextWithOptions,
+        UnhandledKeyEvents, VerticalAlignment, composable, remember, rememberClipboardPastes,
+        rememberDragAndDropHover, rememberLazyListState, rememberMutableStateOf,
+        rememberOpenFileLauncher, rich_clipboard_supported, unix_time_secs, window_insets,
     },
     text::FontWeight,
     widgets::{CircularProgressIndicator, Dialog, DialogSpec, FlowRow, FlowSpec},
@@ -36,6 +37,10 @@ use crate::{
     message_content::{
         AttachmentContext, AttachmentView, LightboxPhoto, MessageMetaRow, PhotoLightboxDialog,
         ReactionsStrip, RichMessageBody, VoiceMeta,
+    },
+    paste_handler::{
+        PasteContext, PasteOrigin, ShortcutKind, handle_clipboard_payload, trigger_menu_paste,
+        try_shortcut_paste,
     },
     presentation::{AppMessages, ChatViewModel, ComposerMode},
     theme::{CrangramPalette, text_style},
@@ -258,7 +263,38 @@ pub(crate) fn MessagePane(
         },
     );
 
+    let can_post_for_keys = dialog.as_ref().is_none_or(|d| d.can_post);
+    let paste_ctx = PasteContext {
+        chat_id,
+        scope: drop_scope,
+        composer_state,
+        composer_focus: composer_focus.clone(),
+        vm,
+    };
+
+    let paste_events_ctx = paste_ctx.clone();
+    CollectEvents(
+        rememberClipboardPastes(),
+        (chat_id, can_post_for_keys),
+        move |data| {
+            if can_post_for_keys {
+                let _ = handle_clipboard_payload(
+                    data,
+                    PasteOrigin::PlatformEvent,
+                    ShortcutKind::NonNative,
+                    &paste_events_ctx,
+                );
+            }
+        },
+    );
+
+    let unhandled_paste_ctx = paste_ctx.clone();
     UnhandledKeyEvents(move |event| {
+        if can_post_for_keys
+            && try_shortcut_paste(event, PasteOrigin::PaneShortcut, &unhandled_paste_ctx)
+        {
+            return true;
+        }
         if event.type_() != KeyEventType::KeyDown || event.key() != Key::Escape {
             return false;
         }
@@ -420,6 +456,9 @@ pub(crate) fn MessagePane(
 
     let mut root_modifier = modifier.fill_max_height().background(palette.window_bg);
     if can_post {
+        root_modifier = root_modifier.on_preview_key_event(move |event| {
+            try_shortcut_paste(event, PasteOrigin::FocusedComposer, &paste_ctx)
+        });
         let cf_drop = composer_focus.clone();
         let drop_gate = drop.gate;
         let target = DragAndDropTarget::new()
@@ -1625,6 +1664,13 @@ fn ComposerArea(bindings: ComposerBindings, palette: CrangramPalette, vm: Handle
             if show_attach.get() {
                 let of = open_file.clone();
                 let op = open_photo.clone();
+                let paste_menu_ctx = PasteContext {
+                    chat_id,
+                    scope,
+                    composer_state,
+                    composer_focus: composer_focus.clone(),
+                    vm,
+                };
                 FlowRow(
                     Modifier::empty()
                         .fill_max_width()
@@ -1660,6 +1706,19 @@ fn ComposerArea(bindings: ComposerBindings, palette: CrangramPalette, vm: Handle
                                     .launch(FilePickerOptions::default().with_title("Choose file"));
                             },
                         );
+                        if rich_clipboard_supported() {
+                            let paste_click = paste_menu_ctx.clone();
+                            ActionChip(
+                                IconKind::Copy,
+                                "Paste",
+                                palette.text_primary,
+                                palette,
+                                move || {
+                                    show_attach.set(false);
+                                    trigger_menu_paste(&paste_click);
+                                },
+                            );
+                        }
                     },
                 );
             }

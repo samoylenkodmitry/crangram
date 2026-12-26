@@ -463,8 +463,9 @@ impl TelegramClient {
             ClientCommand::SendText {
                 chat,
                 text,
+                entities,
                 reply_to_id,
-            } => messaging::handle_send_text(self, chat, text, reply_to_id),
+            } => messaging::handle_send_text(self, chat, text, entities, reply_to_id),
             ClientCommand::EditMessage {
                 chat,
                 message_id,

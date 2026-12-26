@@ -136,7 +136,13 @@ pub(crate) fn handle_send_attachment(
     bytes: Vec<u8>,
     caption: String,
 ) {
-    let is_image = mime_type.starts_with("image/");
+    let is_image = matches!(
+        mime_type.as_str(),
+        "image/jpeg" | "image/png" | "image/webp"
+    );
+    let is_gif = mime_type == "image/gif";
+    let is_video = mime_type.starts_with("video/");
+    let is_audio = mime_type.starts_with("audio/");
     let random_id = random_i64();
     let local_attachment = if is_image {
         MessageAttachment::Photo {
@@ -144,6 +150,28 @@ pub(crate) fn handle_send_attachment(
             width: 0,
             height: 0,
             caption: caption.clone(),
+            downloading: false,
+        }
+    } else if is_video || is_gif {
+        MessageAttachment::Video {
+            file_name: file_name.clone(),
+            duration_secs: 0,
+            width: 0,
+            height: 0,
+            is_gif,
+            is_round: false,
+            size_bytes: bytes.len() as i64,
+            thumb_bytes: None,
+            downloaded: true,
+            downloading: false,
+        }
+    } else if is_audio {
+        MessageAttachment::Audio {
+            title: file_name.clone(),
+            performer: None,
+            duration_secs: 0,
+            size_bytes: bytes.len() as i64,
+            downloaded: true,
             downloading: false,
         }
     } else {
@@ -937,26 +965,60 @@ fn send_uploaded_cloud_media(
             caption,
             random_id,
             ..
-        } => (
-            chat,
-            enums::InputMedia::UploadedDocument(Box::new(types::InputMediaUploadedDocument {
-                nosound_video: false,
-                force_file: false,
-                spoiler: false,
-                file: input_file,
-                thumb: None,
-                mime_type,
-                attributes: vec![enums::DocumentAttribute::Filename(
-                    types::DocumentAttributeFilename { file_name },
-                )],
-                stickers: None,
-                video_cover: None,
-                video_timestamp: None,
-                ttl_seconds: None,
-            })),
-            caption,
-            random_id,
-        ),
+        } => {
+            let mut attributes = vec![enums::DocumentAttribute::Filename(
+                types::DocumentAttributeFilename {
+                    file_name: file_name.clone(),
+                },
+            )];
+            if mime_type == "image/gif" {
+                attributes.push(enums::DocumentAttribute::Animated(
+                    types::DocumentAttributeAnimated,
+                ));
+            } else if mime_type.starts_with("video/") {
+                attributes.push(enums::DocumentAttribute::Video(Box::new(
+                    types::DocumentAttributeVideo {
+                        round_message: false,
+                        supports_streaming: mime_type == "video/mp4",
+                        nosound: false,
+                        duration: 0.0,
+                        w: 0,
+                        h: 0,
+                        preload_prefix_size: None,
+                        video_start_ts: None,
+                        video_codec: None,
+                    },
+                )));
+            } else if mime_type.starts_with("audio/") {
+                attributes.push(enums::DocumentAttribute::Audio(Box::new(
+                    types::DocumentAttributeAudio {
+                        voice: false,
+                        duration: 0,
+                        title: Some(file_name),
+                        performer: None,
+                        waveform: None,
+                    },
+                )));
+            }
+            (
+                chat,
+                enums::InputMedia::UploadedDocument(Box::new(types::InputMediaUploadedDocument {
+                    nosound_video: false,
+                    force_file: false,
+                    spoiler: false,
+                    file: input_file,
+                    thumb: None,
+                    mime_type,
+                    attributes,
+                    stickers: None,
+                    video_cover: None,
+                    video_timestamp: None,
+                    ttl_seconds: None,
+                })),
+                caption,
+                random_id,
+            )
+        }
         UploadPayload::CloudVoice {
             chat,
             duration_secs,

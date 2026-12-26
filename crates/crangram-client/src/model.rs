@@ -692,12 +692,14 @@ pub enum ClientCommand {
     LoadOlderHistory,
     /// Runs a local + global search.
     Search(String),
-    /// Sends a text message (optionally replying to a message ID).
+    /// Sends a text message (optionally with rich formatting entities and reply target).
     SendText {
         /// Target chat.
         chat: ChatId,
         /// Plain text body.
         text: String,
+        /// Optional rich formatting spans indexed by UTF-8 byte offsets into `text`.
+        entities: Vec<TextSpan>,
         /// Optional message ID being replied to.
         reply_to_id: Option<i64>,
     },
