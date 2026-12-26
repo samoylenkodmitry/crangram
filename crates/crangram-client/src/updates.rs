@@ -3,7 +3,7 @@
 use core::net::{IpAddr, SocketAddr};
 use std::collections::HashMap;
 
-use crangram_mtproto::{DcId, Environment};
+use crangram_mtproto::{DcId, Environment, RpcErrorInfo};
 use crangram_tl::api::{enums, types};
 use crangram_voip::{
     audio::extract_waveform_bars,
@@ -82,6 +82,14 @@ pub struct UserRecord {
     pub is_self: bool,
     /// Whether the user is a bot.
     pub is_bot: bool,
+    /// Whether the user is in the logged-in user's contacts list.
+    pub is_contact: bool,
+    /// Profile photo ID if set.
+    pub photo_id: Option<i64>,
+    /// Storage DC ID for the profile photo.
+    pub photo_dc_id: Option<i16>,
+    /// Stripped inline JPEG thumbnail bytes from Telegram.
+    pub stripped_thumb: Option<Vec<u8>>,
 }
 
 impl UserRecord {
@@ -119,6 +127,195 @@ pub struct ChatRecord {
     pub username: Option<String>,
     /// Whether this record represents a channel or megagroup.
     pub is_channel: bool,
+    /// Whether this channel is a broadcast channel (not a megagroup).
+    pub is_broadcast: bool,
+    /// Whether this channel is a megagroup.
+    pub is_megagroup: bool,
+    /// Group/channel photo ID if set.
+    pub photo_id: Option<i64>,
+    /// Storage DC ID for the group/channel photo.
+    pub photo_dc_id: Option<i16>,
+    /// Stripped inline JPEG thumbnail bytes from Telegram.
+    pub stripped_thumb: Option<Vec<u8>>,
+}
+
+/// Parsed Telegram folder filter rule used to classify dialogs into custom tabs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DialogFilterRule {
+    /// Standard user-defined dialog filter (`dialogFilter`).
+    Filter {
+        /// Folder filter ID.
+        id: i32,
+        /// Display tab title.
+        title: String,
+        /// Include contacts.
+        contacts: bool,
+        /// Include non-contacts.
+        non_contacts: bool,
+        /// Include basic groups and megagroups.
+        groups: bool,
+        /// Include broadcast channels.
+        broadcasts: bool,
+        /// Include bots.
+        bots: bool,
+        /// Exclude muted dialogs.
+        exclude_muted: bool,
+        /// Exclude read dialogs.
+        exclude_read: bool,
+        /// Exclude archived dialogs (`folder_id == 1`).
+        exclude_archived: bool,
+        /// Explicitly pinned peer IDs.
+        pinned_peers: Vec<ChatId>,
+        /// Explicitly included peer IDs.
+        include_peers: Vec<ChatId>,
+        /// Explicitly excluded peer IDs.
+        exclude_peers: Vec<ChatId>,
+    },
+    /// Shared chat folder (`dialogFilterChatlist`).
+    Chatlist {
+        /// Folder filter ID.
+        id: i32,
+        /// Display tab title.
+        title: String,
+        /// Explicitly pinned peer IDs.
+        pinned_peers: Vec<ChatId>,
+        /// Explicitly included peer IDs.
+        include_peers: Vec<ChatId>,
+    },
+}
+
+impl DialogFilterRule {
+    /// Returns the folder filter identifier.
+    #[must_use]
+    pub const fn id(&self) -> i32 {
+        match self {
+            Self::Filter { id, .. } | Self::Chatlist { id, .. } => *id,
+        }
+    }
+
+    /// Returns the display title of the folder tab.
+    #[must_use]
+    pub fn title(&self) -> &str {
+        match self {
+            Self::Filter { title, .. } | Self::Chatlist { title, .. } => title,
+        }
+    }
+
+    /// Reports whether `dialog` belongs inside this folder filter.
+    #[must_use]
+    pub fn matches(
+        &self,
+        dialog: &DialogSummary,
+        users: &HashMap<i64, UserRecord>,
+        chats: &HashMap<i64, ChatRecord>,
+        secret_peer_user: Option<i64>,
+    ) -> bool {
+        match self {
+            Self::Chatlist {
+                pinned_peers,
+                include_peers,
+                ..
+            } => pinned_peers.contains(&dialog.id) || include_peers.contains(&dialog.id),
+            Self::Filter {
+                contacts,
+                non_contacts,
+                groups,
+                broadcasts,
+                bots,
+                exclude_muted,
+                exclude_read,
+                exclude_archived,
+                pinned_peers,
+                include_peers,
+                exclude_peers,
+                ..
+            } => {
+                if exclude_peers.contains(&dialog.id) {
+                    return false;
+                }
+                if pinned_peers.contains(&dialog.id) || include_peers.contains(&dialog.id) {
+                    return true;
+                }
+                if *exclude_muted && dialog.muted {
+                    return false;
+                }
+                if *exclude_read && dialog.unread_count == 0 {
+                    return false;
+                }
+                if *exclude_archived && dialog.folder_id == 1 {
+                    return false;
+                }
+                match dialog.id {
+                    ChatId::User(uid) => users.get(&uid).is_some_and(|u| {
+                        if u.is_bot {
+                            *bots
+                        } else if u.is_contact {
+                            *contacts
+                        } else {
+                            *non_contacts
+                        }
+                    }),
+                    ChatId::Secret(_) => secret_peer_user.is_some_and(|uid| {
+                        users.get(&uid).is_some_and(|u| {
+                            if u.is_bot {
+                                *bots
+                            } else if u.is_contact {
+                                *contacts
+                            } else {
+                                *non_contacts
+                            }
+                        })
+                    }),
+                    ChatId::Group(_) => *groups,
+                    ChatId::Channel(cid) => chats
+                        .get(&cid)
+                        .is_some_and(|c| if c.is_broadcast { *broadcasts } else { *groups }),
+                }
+            }
+        }
+    }
+}
+
+/// Output of parsing one TL `Message` into UI state and download descriptors.
+pub struct ExtractedMessage {
+    /// Owning chat identifier.
+    pub chat: ChatId,
+    /// UI message model.
+    pub message: ChatMessage,
+    /// Small/inline media that downloads automatically (photos, voice notes).
+    pub auto_download: Option<DownloadTarget>,
+    /// Larger generic documents deferred until `ClientCommand::DownloadDocument`.
+    pub deferred_download: Option<DownloadTarget>,
+}
+
+/// Converts a TL `InputPeer` into [`ChatId`], returning `None` for empty/self placeholders.
+#[must_use]
+pub fn input_peer_to_chat_id(peer: &enums::InputPeer, self_user_id: Option<i64>) -> Option<ChatId> {
+    match peer {
+        enums::InputPeer::User(u) => Some(ChatId::User(u.user_id)),
+        enums::InputPeer::Chat(c) => Some(ChatId::Group(c.chat_id)),
+        enums::InputPeer::Channel(c) => Some(ChatId::Channel(c.channel_id)),
+        enums::InputPeer::Self_(_) => self_user_id.map(ChatId::User),
+        enums::InputPeer::UserFromMessage(u) => Some(ChatId::User(u.user_id)),
+        enums::InputPeer::ChannelFromMessage(c) => Some(ChatId::Channel(c.channel_id)),
+        enums::InputPeer::Empty(_) => None,
+    }
+}
+
+/// Formats an [`RpcErrorInfo`] into a user-friendly string (handling `FLOOD_WAIT_X`).
+#[must_use]
+pub fn format_rpc_error(error: &RpcErrorInfo) -> String {
+    if let Some(wait_secs) = error.flood_wait_secs() {
+        return format!("Too many attempts — wait {wait_secs}s");
+    }
+    match error.message.as_str() {
+        "PHONE_NUMBER_INVALID" => "Invalid phone number".to_owned(),
+        "PHONE_CODE_INVALID" => "Invalid verification code".to_owned(),
+        "PHONE_CODE_EXPIRED" => "Verification code expired — request a new one".to_owned(),
+        "PASSWORD_HASH_INVALID" => "Incorrect 2FA password".to_owned(),
+        "AUTH_TOKEN_EXPIRED" => "QR code expired — refreshing…".to_owned(),
+        _ => error.to_string(),
+    }
 }
 
 /// Converts a TL `Peer` enum into [`ChatId`].
@@ -151,6 +348,15 @@ pub fn peer_display_name(
     }
 }
 
+/// Resolves the logged-in user's display name, defaulting to `"You"`.
+#[must_use]
+pub fn self_display_name(users: &HashMap<i64, UserRecord>) -> String {
+    users
+        .values()
+        .find(|u| u.is_self)
+        .map_or_else(|| "You".to_owned(), UserRecord::display_name)
+}
+
 /// Extracts a [`UserRecord`] from a TL `User`.
 #[must_use]
 pub fn extract_user_record(user: &enums::User) -> Option<UserRecord> {
@@ -158,6 +364,14 @@ pub fn extract_user_record(user: &enums::User) -> Option<UserRecord> {
         return None;
     };
     let online = matches!(u.status, Some(enums::UserStatus::Online(_)));
+    let (photo_id, photo_dc_id, stripped_thumb) = match u.photo.as_ref() {
+        Some(enums::UserProfilePhoto::UserProfilePhoto(p)) => (
+            Some(p.photo_id),
+            Some(p.dc_id as i16),
+            p.stripped_thumb.clone(),
+        ),
+        _ => (None, None, None),
+    };
     Some(UserRecord {
         id: u.id,
         access_hash: u.access_hash.unwrap_or(0),
@@ -168,6 +382,10 @@ pub fn extract_user_record(user: &enums::User) -> Option<UserRecord> {
         online,
         is_self: u.self_,
         is_bot: u.bot,
+        is_contact: u.contact || u.mutual_contact,
+        photo_id,
+        photo_dc_id,
+        stripped_thumb,
     })
 }
 
@@ -175,26 +393,47 @@ pub fn extract_user_record(user: &enums::User) -> Option<UserRecord> {
 #[must_use]
 pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
     match chat {
-        enums::Chat::Chat(c) => Some(ChatRecord {
-            id: c.id,
-            access_hash: 0,
-            title: c.title.clone(),
-            username: None,
-            is_channel: false,
-        }),
-        enums::Chat::Channel(c) => Some(ChatRecord {
-            id: c.id,
-            access_hash: c.access_hash.unwrap_or(0),
-            title: c.title.clone(),
-            username: c.username.clone(),
-            is_channel: true,
-        }),
+        enums::Chat::Chat(c) => {
+            let (photo_id, photo_dc_id, stripped_thumb) = extract_chat_photo(&c.photo);
+            Some(ChatRecord {
+                id: c.id,
+                access_hash: 0,
+                title: c.title.clone(),
+                username: None,
+                is_channel: false,
+                is_broadcast: false,
+                is_megagroup: false,
+                photo_id,
+                photo_dc_id,
+                stripped_thumb,
+            })
+        }
+        enums::Chat::Channel(c) => {
+            let (photo_id, photo_dc_id, stripped_thumb) = extract_chat_photo(&c.photo);
+            Some(ChatRecord {
+                id: c.id,
+                access_hash: c.access_hash.unwrap_or(0),
+                title: c.title.clone(),
+                username: c.username.clone(),
+                is_channel: true,
+                is_broadcast: c.broadcast,
+                is_megagroup: c.megagroup,
+                photo_id,
+                photo_dc_id,
+                stripped_thumb,
+            })
+        }
         enums::Chat::Forbidden(c) => Some(ChatRecord {
             id: c.id,
             access_hash: 0,
             title: c.title.clone(),
             username: None,
             is_channel: false,
+            is_broadcast: false,
+            is_megagroup: false,
+            photo_id: None,
+            photo_dc_id: None,
+            stripped_thumb: None,
         }),
         enums::Chat::ChannelForbidden(c) => Some(ChatRecord {
             id: c.id,
@@ -202,6 +441,11 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             title: c.title.clone(),
             username: None,
             is_channel: true,
+            is_broadcast: false,
+            is_megagroup: false,
+            photo_id: None,
+            photo_dc_id: None,
+            stripped_thumb: None,
         }),
         enums::Chat::Empty(_) | enums::Chat::CommunityForbidden(_) | enums::Chat::Community(_) => {
             None
@@ -284,6 +528,125 @@ pub fn extract_folder_tab(filter: &enums::DialogFilter) -> Option<FolderTab> {
             unread_count: 0,
         }),
     }
+}
+
+/// Converts a TL `DialogFilter` into a structured [`DialogFilterRule`].
+#[must_use]
+pub fn extract_dialog_filter_rule(
+    filter: &enums::DialogFilter,
+    self_user_id: Option<i64>,
+) -> Option<DialogFilterRule> {
+    match filter {
+        enums::DialogFilter::DialogFilter(f) => Some(DialogFilterRule::Filter {
+            id: f.id,
+            title: f.title.text.clone(),
+            contacts: f.contacts,
+            non_contacts: f.non_contacts,
+            groups: f.groups,
+            broadcasts: f.broadcasts,
+            bots: f.bots,
+            exclude_muted: f.exclude_muted,
+            exclude_read: f.exclude_read,
+            exclude_archived: f.exclude_archived,
+            pinned_peers: f
+                .pinned_peers
+                .iter()
+                .filter_map(|p| input_peer_to_chat_id(p, self_user_id))
+                .collect(),
+            include_peers: f
+                .include_peers
+                .iter()
+                .filter_map(|p| input_peer_to_chat_id(p, self_user_id))
+                .collect(),
+            exclude_peers: f
+                .exclude_peers
+                .iter()
+                .filter_map(|p| input_peer_to_chat_id(p, self_user_id))
+                .collect(),
+        }),
+        enums::DialogFilter::Chatlist(f) => Some(DialogFilterRule::Chatlist {
+            id: f.id,
+            title: f.title.text.clone(),
+            pinned_peers: f
+                .pinned_peers
+                .iter()
+                .filter_map(|p| input_peer_to_chat_id(p, self_user_id))
+                .collect(),
+            include_peers: f
+                .include_peers
+                .iter()
+                .filter_map(|p| input_peer_to_chat_id(p, self_user_id))
+                .collect(),
+        }),
+        enums::DialogFilter::Default(_) => None,
+    }
+}
+
+/// Extracts an optional avatar download descriptor `(cache_key, target)` for a peer.
+#[must_use]
+pub fn extract_peer_avatar_target(
+    chat: ChatId,
+    users: &HashMap<i64, UserRecord>,
+    chats: &HashMap<i64, ChatRecord>,
+) -> Option<(String, DownloadTarget)> {
+    let (photo_id, dc_id, peer) = match chat {
+        ChatId::User(uid) => {
+            let rec = users.get(&uid)?;
+            (
+                rec.photo_id?,
+                rec.photo_dc_id.unwrap_or(2),
+                enums::InputPeer::User(types::InputPeerUser {
+                    user_id: uid,
+                    access_hash: rec.access_hash,
+                }),
+            )
+        }
+        ChatId::Group(cid) => {
+            let rec = chats.get(&cid)?;
+            (
+                rec.photo_id?,
+                rec.photo_dc_id.unwrap_or(2),
+                enums::InputPeer::Chat(types::InputPeerChat { chat_id: cid }),
+            )
+        }
+        ChatId::Channel(cid) => {
+            let rec = chats.get(&cid)?;
+            (
+                rec.photo_id?,
+                rec.photo_dc_id.unwrap_or(2),
+                enums::InputPeer::Channel(types::InputPeerChannel {
+                    channel_id: cid,
+                    access_hash: rec.access_hash,
+                }),
+            )
+        }
+        ChatId::Secret(_) => return None,
+    };
+    let cache_key = format!("avatar_{}_{}", chat.stable_key(), photo_id);
+    Some((
+        cache_key,
+        DownloadTarget::PeerAvatar {
+            chat,
+            photo_id,
+            dc_id,
+            peer,
+        },
+    ))
+}
+
+/// Expands Telegram's stripped JPEG thumbnail payload (`photoStrippedSize`) into a valid JPEG.
+#[must_use]
+pub fn expand_stripped_jpeg(bytes: &[u8]) -> Option<Vec<u8>> {
+    if bytes.len() < 3 || bytes[0] != 0x01 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(STRIPPED_JPEG_HEADER.len() + bytes.len() - 3 + 2);
+    out.extend_from_slice(&STRIPPED_JPEG_HEADER);
+    out[164] = bytes[1];
+    out[166] = bytes[2];
+    out.extend_from_slice(&bytes[3..]);
+    out.extend_from_slice(&[0xff, 0xd9]);
+    Some(out)
 }
 
 /// Converts Telegram UTF-16 message entity spans accurately into UTF-8 byte-offset [`TextSpan`]s.
@@ -394,21 +757,34 @@ pub fn extract_dialog_summary(
     };
     let id = peer_to_chat_id(&d.peer);
     let title = peer_display_name(users, chats, &d.peer);
-    let (username, online, supports_calls, access_hash) = match &d.peer {
-        enums::Peer::User(u) => users.get(&u.user_id).map_or((None, false, false, 0), |r| {
-            (
-                r.username.clone(),
-                r.online,
-                !r.is_bot && !r.is_self,
-                r.access_hash,
-            )
-        }),
-        enums::Peer::Chat(_) => (None, false, false, 0),
-        enums::Peer::Channel(c) => chats
-            .get(&c.channel_id)
-            .map_or((None, false, false, 0), |r| {
-                (r.username.clone(), false, false, r.access_hash)
+    let (username, online, supports_calls, access_hash, avatar_bytes) = match &d.peer {
+        enums::Peer::User(u) => users
+            .get(&u.user_id)
+            .map_or((None, false, false, 0, None), |r| {
+                let thumb = r.stripped_thumb.as_deref().and_then(expand_stripped_jpeg);
+                (
+                    r.username.clone(),
+                    r.online,
+                    !r.is_bot && !r.is_self,
+                    r.access_hash,
+                    thumb,
+                )
             }),
+        enums::Peer::Chat(c) => {
+            let thumb = chats
+                .get(&c.chat_id)
+                .and_then(|r| r.stripped_thumb.as_deref())
+                .and_then(expand_stripped_jpeg);
+            (None, false, false, 0, thumb)
+        }
+        enums::Peer::Channel(c) => {
+            chats
+                .get(&c.channel_id)
+                .map_or((None, false, false, 0, None), |r| {
+                    let thumb = r.stripped_thumb.as_deref().and_then(expand_stripped_jpeg);
+                    (r.username.clone(), false, false, r.access_hash, thumb)
+                })
+        }
     };
     let (preview, last_date) = top_message.map_or_else(
         || (String::new(), 0),
@@ -420,6 +796,12 @@ pub fn extract_dialog_summary(
         .notify_settings
         .mute_until
         .is_some_and(|until| until > now_secs);
+    let draft = match d.draft.as_ref() {
+        Some(enums::DraftMessage::DraftMessage(dm)) if !dm.message.is_empty() => {
+            Some(dm.message.clone())
+        }
+        _ => None,
+    };
 
     Some(DialogSummary {
         id,
@@ -435,53 +817,73 @@ pub fn extract_dialog_summary(
         activity_label: None,
         is_secret: false,
         secret_status: None,
+        pending_secret_request: false,
+        draft,
         avatar_color,
-        avatar_bytes: None,
+        avatar_bytes,
         folder_id: d.folder_id.unwrap_or(0),
         supports_calls,
         access_hash,
     })
 }
 
-/// Converts a TL `Message` into `(chat_id, ChatMessage, optional_download_target)`.
+/// Extracts an optional `reply_to_msg_id` from a TL `MessageReplyHeader`.
+#[must_use]
+pub fn extract_reply_to_id(reply_to: Option<&enums::MessageReplyHeader>) -> Option<i64> {
+    reply_to.and_then(|reply| match reply {
+        enums::MessageReplyHeader::MessageReplyHeader(h) => h.reply_to_msg_id.map(i64::from),
+        enums::MessageReplyHeader::MessageReplyStoryHeader(_) => None,
+    })
+}
+
+/// Extracts an optional sender display label from a TL `MessageFwdHeader`.
+#[must_use]
+pub fn extract_forwarded_from(
+    fwd_from: Option<&types::MessageFwdHeader>,
+    users: &HashMap<i64, UserRecord>,
+    chats: &HashMap<i64, ChatRecord>,
+) -> Option<String> {
+    fwd_from.and_then(|fwd| {
+        fwd.from_name.clone().or_else(|| {
+            fwd.from_id
+                .as_ref()
+                .map(|peer| peer_display_name(users, chats, peer))
+        })
+    })
+}
+
+/// Converts a TL `Message` into an [`ExtractedMessage`].
 #[must_use]
 pub fn extract_chat_message(
     msg: &enums::Message,
     users: &HashMap<i64, UserRecord>,
     chats: &HashMap<i64, ChatRecord>,
     now_secs: i32,
-) -> Option<(ChatId, ChatMessage, Option<DownloadTarget>)> {
+) -> Option<ExtractedMessage> {
     match msg {
         enums::Message::Message(m) => {
             let chat = peer_to_chat_id(&m.peer_id);
-            let sender_name = m.from_id.as_ref().map_or_else(
-                || peer_display_name(users, chats, &m.peer_id),
-                |peer| peer_display_name(users, chats, peer),
-            );
+            let sender_name = if let Some(peer) = m.from_id.as_ref() {
+                peer_display_name(users, chats, peer)
+            } else if m.out {
+                self_display_name(users)
+            } else {
+                peer_display_name(users, chats, &m.peer_id)
+            };
             let entities = m
                 .entities
                 .as_deref()
                 .map_or_else(Vec::new, |list| parse_entities(&m.message, list));
-            let (attachment, download) = m.media.as_ref().map_or((None, None), |media| {
-                extract_media(chat, i64::from(m.id), media)
-            });
+            let (attachment, auto_download, deferred_download) =
+                m.media.as_ref().map_or((None, None, None), |media| {
+                    extract_media(chat, i64::from(m.id), media)
+                });
             let reactions = m
                 .reactions
                 .as_ref()
                 .map_or_else(Vec::new, extract_reactions);
-            let forwarded_from = m.fwd_from.as_ref().and_then(|fwd| {
-                fwd.from_name.clone().or_else(|| {
-                    fwd.from_id
-                        .as_ref()
-                        .map(|peer| peer_display_name(users, chats, peer))
-                })
-            });
-            let reply_to_id = m.reply_to.as_ref().and_then(|reply| match reply {
-                enums::MessageReplyHeader::MessageReplyHeader(h) => {
-                    h.reply_to_msg_id.map(i64::from)
-                }
-                enums::MessageReplyHeader::MessageReplyStoryHeader(_) => None,
-            });
+            let forwarded_from = extract_forwarded_from(m.fwd_from.as_ref(), users, chats);
+            let reply_to_id = extract_reply_to_id(m.reply_to.as_ref());
             let delivery = if m.out {
                 DeliveryState::Sent
             } else {
@@ -507,7 +909,12 @@ pub fn extract_chat_message(
                 ttl_remaining_secs: None,
                 is_service: false,
             };
-            Some((chat, chat_msg, download))
+            Some(ExtractedMessage {
+                chat,
+                message: chat_msg,
+                auto_download,
+                deferred_download,
+            })
         }
         enums::Message::Service(s) => {
             let chat = peer_to_chat_id(&s.peer_id);
@@ -515,11 +922,12 @@ pub fn extract_chat_message(
                 .from_id
                 .as_ref()
                 .map_or_else(String::new, |peer| peer_display_name(users, chats, peer));
+            let text = format_message_action(&s.action, users, chats);
             let chat_msg = ChatMessage {
                 id: i64::from(s.id),
                 sender_name,
                 outgoing: s.out,
-                text: "Service message".to_owned(),
+                text,
                 entities: Vec::new(),
                 date: s.date,
                 time_label: format_time_label(s.date, now_secs),
@@ -535,7 +943,12 @@ pub fn extract_chat_message(
                 ttl_remaining_secs: None,
                 is_service: true,
             };
-            Some((chat, chat_msg, None))
+            Some(ExtractedMessage {
+                chat,
+                message: chat_msg,
+                auto_download: None,
+                deferred_download: None,
+            })
         }
         enums::Message::Empty(_) => None,
     }
@@ -671,7 +1084,9 @@ pub fn base64url_encode(data: &[u8]) -> String {
     out
 }
 
-fn extract_reactions(reactions: &types::MessageReactions) -> Vec<MessageReaction> {
+/// Converts a TL `MessageReactions` payload into UI reaction pills.
+#[must_use]
+pub fn extract_reactions(reactions: &types::MessageReactions) -> Vec<MessageReaction> {
     let mut out = Vec::with_capacity(reactions.results.len());
     for item in &reactions.results {
         if let enums::Reaction::Emoji(e) = &item.reaction {
@@ -685,22 +1100,131 @@ fn extract_reactions(reactions: &types::MessageReactions) -> Vec<MessageReaction
     out
 }
 
+fn extract_chat_photo(photo: &enums::ChatPhoto) -> (Option<i64>, Option<i16>, Option<Vec<u8>>) {
+    match photo {
+        enums::ChatPhoto::ChatPhoto(p) => (
+            Some(p.photo_id),
+            Some(p.dc_id as i16),
+            p.stripped_thumb.clone(),
+        ),
+        enums::ChatPhoto::Empty(_) => (None, None, None),
+    }
+}
+
+fn format_message_action(
+    action: &enums::MessageAction,
+    users: &HashMap<i64, UserRecord>,
+    _chats: &HashMap<i64, ChatRecord>,
+) -> String {
+    match action {
+        enums::MessageAction::PhoneCall(call) => {
+            let kind = if call.video {
+                "Video call"
+            } else {
+                "Voice call"
+            };
+            match call.reason.as_ref() {
+                Some(enums::PhoneCallDiscardReason::Missed(_)) => {
+                    format!("Missed {}", kind.to_lowercase())
+                }
+                Some(enums::PhoneCallDiscardReason::Busy(_)) => {
+                    format!("Busy {}", kind.to_lowercase())
+                }
+                Some(enums::PhoneCallDiscardReason::Disconnect(_)) => {
+                    format!("{kind} disconnected")
+                }
+                Some(
+                    enums::PhoneCallDiscardReason::Hangup(_)
+                    | enums::PhoneCallDiscardReason::MigrateConferenceCall(_),
+                )
+                | None => {
+                    if let Some(secs) = call.duration.filter(|&d| d > 0) {
+                        format!("{kind} ({}:{:02})", secs / 60, secs % 60)
+                    } else {
+                        kind.to_owned()
+                    }
+                }
+            }
+        }
+        enums::MessageAction::PinMessage(_) => "Pinned a message".to_owned(),
+        enums::MessageAction::ChatCreate(c) => format!("Created group \"{}\"", c.title),
+        enums::MessageAction::ChannelCreate(c) => format!("Created channel \"{}\"", c.title),
+        enums::MessageAction::ChatEditTitle(c) => format!("Changed title to \"{}\"", c.title),
+        enums::MessageAction::ChatEditPhoto(_) => "Changed group photo".to_owned(),
+        enums::MessageAction::ChatDeletePhoto(_) => "Removed group photo".to_owned(),
+        enums::MessageAction::ChatAddUser(c) => {
+            let names: Vec<String> = c
+                .users
+                .iter()
+                .map(|uid| {
+                    users
+                        .get(uid)
+                        .map_or_else(|| format!("User {uid}"), UserRecord::display_name)
+                })
+                .collect();
+            if names.is_empty() {
+                "Joined the group".to_owned()
+            } else {
+                format!("Added {}", names.join(", "))
+            }
+        }
+        enums::MessageAction::ChatDeleteUser(c) => {
+            let name = users
+                .get(&c.user_id)
+                .map_or_else(|| format!("User {}", c.user_id), UserRecord::display_name);
+            format!("{name} left the group")
+        }
+        enums::MessageAction::ChatJoinedByLink(_) => "Joined via invite link".to_owned(),
+        enums::MessageAction::ChatJoinedByRequest(_) => "Joined the group".to_owned(),
+        enums::MessageAction::ChatMigrateTo(_) => "Upgraded to supergroup".to_owned(),
+        enums::MessageAction::ChannelMigrateFrom(c) => format!("Upgraded from \"{}\"", c.title),
+        enums::MessageAction::HistoryClear(_) => "History cleared".to_owned(),
+        enums::MessageAction::ScreenshotTaken(_) => "Took a screenshot".to_owned(),
+        enums::MessageAction::SetMessagesTtl(t) => {
+            if t.period > 0 {
+                format!("Auto-delete set to {}s", t.period)
+            } else {
+                "Auto-delete disabled".to_owned()
+            }
+        }
+        enums::MessageAction::GroupCall(g) => {
+            if let Some(secs) = g.duration.filter(|&d| d > 0) {
+                format!("Voice chat ended ({}:{:02})", secs / 60, secs % 60)
+            } else {
+                "Started a voice chat".to_owned()
+            }
+        }
+        enums::MessageAction::CustomAction(a) => a.message.clone(),
+        enums::MessageAction::ContactSignUp(_) => "Joined Telegram".to_owned(),
+        _ => "Service message".to_owned(),
+    }
+}
+
 fn extract_media(
     chat: ChatId,
     message_id: i64,
     media: &enums::MessageMedia,
-) -> (Option<MessageAttachment>, Option<DownloadTarget>) {
+) -> (
+    Option<MessageAttachment>,
+    Option<DownloadTarget>,
+    Option<DownloadTarget>,
+) {
     match media {
         enums::MessageMedia::Photo(p) => {
             let Some(enums::Photo::Photo(photo)) = p.photo.as_ref() else {
-                return (None, None);
+                return (None, None, None);
             };
             let (thumb_size, width, height) = pick_photo_size(&photo.sizes);
+            let stripped = photo.sizes.iter().find_map(|s| match s {
+                enums::PhotoSize::PhotoStrippedSize(st) => expand_stripped_jpeg(&st.bytes),
+                _ => None,
+            });
             let attachment = MessageAttachment::Photo {
-                bytes: None,
+                bytes: stripped,
                 width,
                 height,
                 caption: String::new(),
+                downloading: true,
             };
             let download = Some(DownloadTarget::CloudPhoto {
                 chat,
@@ -711,7 +1235,7 @@ fn extract_media(
                 thumb_size,
                 dc_id: photo.dc_id as i16,
             });
-            (Some(attachment), download)
+            (Some(attachment), download, None)
         }
         enums::MessageMedia::Document(d) => extract_document_media(chat, message_id, d),
         enums::MessageMedia::Geo(g) => match &g.geo {
@@ -721,10 +1245,11 @@ fn extract_media(
                     lon: pt.long,
                 }),
                 None,
+                None,
             ),
-            enums::GeoPoint::Empty(_) => (None, None),
+            enums::GeoPoint::Empty(_) => (None, None, None),
         },
-        _ => (None, None),
+        _ => (None, None, None),
     }
 }
 
@@ -732,9 +1257,13 @@ fn extract_document_media(
     chat: ChatId,
     message_id: i64,
     media: &types::MessageMediaDocument,
-) -> (Option<MessageAttachment>, Option<DownloadTarget>) {
+) -> (
+    Option<MessageAttachment>,
+    Option<DownloadTarget>,
+    Option<DownloadTarget>,
+) {
     let Some(enums::Document::Document(doc)) = media.document.as_ref() else {
-        return (None, None);
+        return (None, None, None);
     };
     let mut file_name = "file".to_owned();
     let mut voice_info: Option<(i32, Vec<f32>)> = None;
@@ -780,18 +1309,23 @@ fn extract_document_media(
             file_name,
             mime_type: doc.mime_type.clone(),
         });
-        return (Some(attachment), download);
+        return (Some(attachment), download, None);
     }
     if let Some(alt) = sticker_alt {
-        return (Some(MessageAttachment::Sticker { alt, animated }), None);
+        return (
+            Some(MessageAttachment::Sticker { alt, animated }),
+            None,
+            None,
+        );
     }
     let attachment = MessageAttachment::Document {
         file_name: file_name.clone(),
         mime_type: doc.mime_type.clone(),
         size_bytes: doc.size,
         downloaded: false,
+        downloading: false,
     };
-    let download = (doc.size <= 16 * 1024 * 1024).then(|| DownloadTarget::CloudDocument {
+    let deferred = (doc.size <= 64 * 1024 * 1024).then(|| DownloadTarget::CloudDocument {
         chat,
         message_id,
         doc_id: doc.id,
@@ -802,7 +1336,7 @@ fn extract_document_media(
         file_name,
         mime_type: doc.mime_type.clone(),
     });
-    (Some(attachment), download)
+    (Some(attachment), None, deferred)
 }
 
 fn pick_photo_size(sizes: &[enums::PhotoSize]) -> (String, i32, i32) {
@@ -828,6 +1362,49 @@ fn pick_photo_size(sizes: &[enums::PhotoSize]) -> (String, i32, i32) {
     }
     best
 }
+
+// Official Telegram stripped thumbnail JFIF/JPEG header template (SOF0 height=byte[164], width=byte[166]).
+const STRIPPED_JPEG_HEADER: [u8; 623] = [
+    0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01,
+    0x00, 0x01, 0x00, 0x00, 0xff, 0xdb, 0x00, 0x43, 0x00, 0x28, 0x1c, 0x1e, 0x23, 0x1e, 0x19, 0x28,
+    0x23, 0x21, 0x23, 0x2d, 0x2b, 0x28, 0x30, 0x3c, 0x64, 0x41, 0x3c, 0x37, 0x37, 0x3c, 0x7b, 0x58,
+    0x5d, 0x49, 0x64, 0x91, 0x80, 0x99, 0x96, 0x8f, 0x80, 0x8c, 0x8a, 0xa0, 0xb4, 0xe6, 0xc3, 0xa0,
+    0xaa, 0xda, 0xad, 0x8a, 0x8c, 0xc8, 0xff, 0xcb, 0xda, 0xee, 0xf5, 0xff, 0xff, 0xff, 0x9b, 0xc1,
+    0xff, 0xff, 0xff, 0xfa, 0xff, 0xe6, 0xfd, 0xff, 0xf8, 0xff, 0xdb, 0x00, 0x43, 0x01, 0x2b, 0x2d,
+    0x2d, 0x3c, 0x35, 0x3c, 0x76, 0x41, 0x41, 0x76, 0xf8, 0xa5, 0x8c, 0xa5, 0xf8, 0xf8, 0xf8, 0xf8,
+    0xf8, 0xf8, 0xf8, 0xf8, 0xf8, 0xf8, 0xf8, 0xf8, 0xf8, 0xf8, 0xf8, 0xf8, 0xf8, 0xf8, 0xf8, 0xf8,
+    0xf8, 0xf8, 0xf8, 0xf8, 0xf8, 0xf8, 0xf8, 0xf8, 0xf8, 0xf8, 0xf8, 0xf8, 0xf8, 0xf8, 0xf8, 0xf8,
+    0xf8, 0xf8, 0xf8, 0xf8, 0xf8, 0xf8, 0xf8, 0xf8, 0xf8, 0xf8, 0xf8, 0xf8, 0xf8, 0xf8, 0xff, 0xc0,
+    0x00, 0x11, 0x08, 0x00, 0x00, 0x00, 0x00, 0x03, 0x01, 0x22, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11,
+    0x01, 0xff, 0xc4, 0x00, 0x1f, 0x00, 0x00, 0x01, 0x05, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09,
+    0x0a, 0x0b, 0xff, 0xc4, 0x00, 0xb5, 0x10, 0x00, 0x02, 0x01, 0x03, 0x03, 0x02, 0x04, 0x03, 0x05,
+    0x05, 0x04, 0x04, 0x00, 0x00, 0x01, 0x7d, 0x01, 0x02, 0x03, 0x00, 0x04, 0x11, 0x05, 0x12, 0x21,
+    0x31, 0x41, 0x06, 0x13, 0x51, 0x61, 0x07, 0x22, 0x71, 0x14, 0x32, 0x81, 0x91, 0xa1, 0x08, 0x23,
+    0x42, 0xb1, 0xc1, 0x15, 0x52, 0xd1, 0xf0, 0x24, 0x33, 0x62, 0x72, 0x82, 0x09, 0x0a, 0x16, 0x17,
+    0x18, 0x19, 0x1a, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3a,
+    0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5a,
+    0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6a, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7a,
+    0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8a, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99,
+    0x9a, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9, 0xaa, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7,
+    0xb8, 0xb9, 0xba, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7, 0xc8, 0xc9, 0xca, 0xd2, 0xd3, 0xd4, 0xd5,
+    0xd6, 0xd7, 0xd8, 0xd9, 0xda, 0xe1, 0xe2, 0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea, 0xf1,
+    0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9, 0xfa, 0xff, 0xc4, 0x00, 0x1f, 0x01, 0x00, 0x03,
+    0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
+    0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0xff, 0xc4, 0x00, 0xb5, 0x11, 0x00,
+    0x02, 0x01, 0x02, 0x04, 0x04, 0x03, 0x04, 0x07, 0x05, 0x04, 0x04, 0x00, 0x01, 0x02, 0x77, 0x00,
+    0x01, 0x02, 0x03, 0x11, 0x04, 0x05, 0x21, 0x31, 0x06, 0x12, 0x41, 0x51, 0x07, 0x61, 0x71, 0x13,
+    0x22, 0x32, 0x81, 0x08, 0x14, 0x42, 0x91, 0xa1, 0xb1, 0xc1, 0x09, 0x23, 0x33, 0x52, 0xf0, 0x15,
+    0x62, 0x72, 0xd1, 0x0a, 0x16, 0x24, 0x34, 0xe1, 0x25, 0xf1, 0x17, 0x18, 0x19, 0x1a, 0x26, 0x27,
+    0x28, 0x29, 0x2a, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3a, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49,
+    0x4a, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5a, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69,
+    0x6a, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7a, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88,
+    0x89, 0x8a, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9a, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6,
+    0xa7, 0xa8, 0xa9, 0xaa, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7, 0xb8, 0xb9, 0xba, 0xc2, 0xc3, 0xc4,
+    0xc5, 0xc6, 0xc7, 0xc8, 0xc9, 0xca, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6, 0xd7, 0xd8, 0xd9, 0xda, 0xe2,
+    0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9,
+    0xfa, 0xff, 0xda, 0x00, 0x0c, 0x03, 0x01, 0x00, 0x02, 0x11, 0x03, 0x11, 0x00, 0x3f, 0x00,
+];
 
 // Howard Hinnant's civil-from-days algorithm returning (year, month, day) in UTC.
 fn civil_from_days(z: i64) -> (i64, u32, u32) {

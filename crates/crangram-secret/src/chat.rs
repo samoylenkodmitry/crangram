@@ -217,6 +217,7 @@ pub struct SecretChat {
     messages_since_rekey: u32,
     key_created_at: i32,
     awaiting_local_commit: bool,
+    pending_commit_at: Option<i32>,
     dh_g: u32,
     dh_p: Vec<u8>,
     g_a: Option<Vec<u8>>,
@@ -275,6 +276,7 @@ impl SecretChat {
             messages_since_rekey: 0,
             key_created_at: now_unix_secs,
             awaiting_local_commit: false,
+            pending_commit_at: None,
             dh_g: dh.g,
             dh_p: dh.p.to_vec(),
             g_a: Some(g_a.clone()),
@@ -319,6 +321,7 @@ impl SecretChat {
             messages_since_rekey: 0,
             key_created_at: now_unix_secs,
             awaiting_local_commit: false,
+            pending_commit_at: None,
             dh_g: dh.g,
             dh_p: dh.p.to_vec(),
             g_a: Some(peer_g_a.to_vec()),
@@ -392,6 +395,9 @@ impl SecretChat {
     ///
     /// When sending the initiator's `CommitKey`, the action is encrypted with the
     /// previous key before promoting the newly negotiated key to active.
+    /// Callers that need to wait for RPC confirmation before rotating should use
+    /// [`Self::encrypt_commit_key`], [`Self::confirm_rekey_commit`], and
+    /// [`Self::abort_rekey_commit`].
     pub fn encrypt_action(
         &mut self,
         action: DecryptedMessageAction,
@@ -402,16 +408,7 @@ impl SecretChat {
         self.ensure_active()?;
         let pending_commit = match &action {
             DecryptedMessageAction::CommitKey(commit) => {
-                let matches_accepted = self.awaiting_local_commit
-                    && matches!(
-                        self.rekey,
-                        RekeyState::Accepted {
-                            exchange_id,
-                            fingerprint,
-                            ..
-                        } if exchange_id == commit.exchange_id && fingerprint == commit.key_fingerprint
-                    );
-                if !matches_accepted {
+                if !self.matches_pending_commit(commit.exchange_id, commit.key_fingerprint) {
                     return Err(SecretError::RekeyConflict);
                 }
                 Some((commit.exchange_id, commit.key_fingerprint))
@@ -422,27 +419,69 @@ impl SecretChat {
             DecryptedMessageAction::AbortKey(abort) => Some(abort.exchange_id),
             _ => None,
         };
-        let (random_bytes, pad_entropy) = split_entropy(entropy)?;
-        let effective_layer = self.effective_layer();
-        let tl_msg = if effective_layer >= LAYER_V17 {
-            DecryptedMessage::ServiceV17(DecryptedMessageServiceV17 { random_id, action })
-        } else {
-            DecryptedMessage::ServiceV8(DecryptedMessageServiceV8 {
-                random_id,
-                random_bytes: random_bytes.to_vec(),
-                action,
-            })
-        };
-        let encrypted = self.encrypt_inner(tl_msg, effective_layer, random_bytes, pad_entropy)?;
+        let encrypted = self.encrypt_service_action(action, random_id, entropy)?;
         if let Some((exchange_id, key_fingerprint)) = pending_commit {
             self.promote_after_local_commit(exchange_id, key_fingerprint, now_unix_secs)?;
         } else if let Some(exchange_id) = abort_id
             && self.rekey.exchange_id() == Some(exchange_id)
         {
+            self.clear_pending_rekey();
+        }
+        Ok(encrypted)
+    }
+
+    /// Encrypts `decryptedMessageActionCommitKey` under the current active key
+    /// without promoting the staged key until [`Self::confirm_rekey_commit`] is called.
+    pub fn encrypt_commit_key(
+        &mut self,
+        exchange_id: i64,
+        key_fingerprint: i64,
+        random_id: i64,
+        entropy: &[u8],
+        now_unix_secs: i32,
+    ) -> Result<Vec<u8>, SecretError> {
+        self.ensure_active()?;
+        if !self.matches_pending_commit(exchange_id, key_fingerprint) {
+            return Err(SecretError::RekeyConflict);
+        }
+        let action = DecryptedMessageAction::CommitKey(DecryptedMessageActionCommitKey {
+            exchange_id,
+            key_fingerprint,
+        });
+        let encrypted = self.encrypt_service_action(action, random_id, entropy)?;
+        self.pending_commit_at = Some(now_unix_secs);
+        Ok(encrypted)
+    }
+
+    /// Promotes the staged `RekeyState::Accepted` key after `CommitKey` RPC succeeds.
+    ///
+    /// Retains `previous_key` until the first valid packet encrypted under the new key arrives,
+    /// resets `messages_since_rekey` to zero, and returns the new key fingerprint.
+    pub fn confirm_rekey_commit(&mut self) -> Option<i64> {
+        if !matches!(self.state, SecretChatState::Active) || !self.awaiting_local_commit {
+            return None;
+        }
+        let (exchange_id, key_fingerprint) = match self.rekey {
+            RekeyState::Accepted {
+                exchange_id,
+                fingerprint,
+                ..
+            } => (exchange_id, fingerprint),
+            RekeyState::Idle | RekeyState::Requested { .. } => return None,
+        };
+        let now_unix_secs = self.pending_commit_at.take().unwrap_or(self.key_created_at);
+        self.promote_after_local_commit(exchange_id, key_fingerprint, now_unix_secs)
+            .ok()?;
+        Some(key_fingerprint)
+    }
+
+    /// Clears a failed `CommitKey` attempt cleanly without losing the current active key.
+    pub fn abort_rekey_commit(&mut self) {
+        self.pending_commit_at = None;
+        if self.awaiting_local_commit {
             self.rekey.reset();
             self.awaiting_local_commit = false;
         }
-        Ok(encrypted)
     }
 
     /// Encrypts a `decryptedMessageActionNotifyLayer` advertising [`Self::layer`].
@@ -617,8 +656,7 @@ impl SecretChat {
         self.previous_key = None;
         self.previous_fingerprint = None;
         self.private_a = None;
-        self.awaiting_local_commit = false;
-        self.rekey.reset();
+        self.clear_pending_rekey();
         if let Some(mut g_a) = self.g_a.take() {
             g_a.zeroize();
         }
@@ -762,6 +800,7 @@ impl SecretChat {
             messages_since_rekey: record.messages_since_rekey,
             key_created_at: record.key_created_at,
             awaiting_local_commit: record.awaiting_local_commit,
+            pending_commit_at: None,
             dh_g: record.dh_g,
             dh_p: record.dh_p,
             g_a: record.g_a,
@@ -846,6 +885,44 @@ impl SecretChat {
         Ok(envelope)
     }
 
+    fn matches_pending_commit(&self, exchange_id: i64, key_fingerprint: i64) -> bool {
+        self.awaiting_local_commit
+            && matches!(
+                self.rekey,
+                RekeyState::Accepted {
+                    exchange_id: cur_id,
+                    fingerprint,
+                    ..
+                } if cur_id == exchange_id && fingerprint == key_fingerprint
+            )
+    }
+
+    fn clear_pending_rekey(&mut self) {
+        self.rekey.reset();
+        self.awaiting_local_commit = false;
+        self.pending_commit_at = None;
+    }
+
+    fn encrypt_service_action(
+        &mut self,
+        action: DecryptedMessageAction,
+        random_id: i64,
+        entropy: &[u8],
+    ) -> Result<Vec<u8>, SecretError> {
+        let (random_bytes, pad_entropy) = split_entropy(entropy)?;
+        let effective_layer = self.effective_layer();
+        let tl_msg = if effective_layer >= LAYER_V17 {
+            DecryptedMessage::ServiceV17(DecryptedMessageServiceV17 { random_id, action })
+        } else {
+            DecryptedMessage::ServiceV8(DecryptedMessageServiceV8 {
+                random_id,
+                random_bytes: random_bytes.to_vec(),
+                action,
+            })
+        };
+        self.encrypt_inner(tl_msg, effective_layer, random_bytes, pad_entropy)
+    }
+
     fn promote_after_local_commit(
         &mut self,
         exchange_id: i64,
@@ -860,6 +937,7 @@ impl SecretChat {
         self.auth_key = Some(new_key);
         self.key_fingerprint = Some(new_fp);
         self.awaiting_local_commit = false;
+        self.pending_commit_at = None;
         self.messages_since_rekey = 0;
         self.key_created_at = now_unix_secs;
         debug!("secret chat {}: key rotated via local commit", self.id.0);
@@ -1062,8 +1140,7 @@ impl SecretChat {
             DecryptedMessageAction::RequestKey(req) => match &self.rekey {
                 RekeyState::Requested { exchange_id, .. } if req.exchange_id > *exchange_id => {
                     let aborted_id = *exchange_id;
-                    self.rekey.reset();
-                    self.awaiting_local_commit = false;
+                    self.clear_pending_rekey();
                     events.push(IncomingSecretEvent::RekeyEvent(RekeyOutcome::Aborted {
                         exchange_id: aborted_id,
                     }));
@@ -1076,8 +1153,7 @@ impl SecretChat {
                 }
                 RekeyState::Requested { exchange_id, .. } => {
                     let aborted_id = *exchange_id;
-                    self.rekey.reset();
-                    self.awaiting_local_commit = false;
+                    self.clear_pending_rekey();
                     events.push(IncomingSecretEvent::RekeyEvent(RekeyOutcome::Aborted {
                         exchange_id: aborted_id,
                     }));
@@ -1118,6 +1194,7 @@ impl SecretChat {
                     Ok(None) => events.push(IncomingSecretEvent::RekeyEvent(RekeyOutcome::None)),
                     Err(_) => {
                         self.awaiting_local_commit = false;
+                        self.pending_commit_at = None;
                         events.push(IncomingSecretEvent::RekeyEvent(RekeyOutcome::Aborted {
                             exchange_id: acc.exchange_id,
                         }));
@@ -1162,6 +1239,7 @@ impl SecretChat {
                 let outcome = self.rekey.handle_abort(abort.exchange_id);
                 if matches!(outcome, RekeyOutcome::Aborted { .. }) {
                     self.awaiting_local_commit = false;
+                    self.pending_commit_at = None;
                 }
                 events.push(IncomingSecretEvent::RekeyEvent(outcome));
             }

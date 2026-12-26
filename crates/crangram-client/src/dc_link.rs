@@ -226,7 +226,12 @@ impl DcLink {
             LinkState::Connecting { mut tcp, .. }
             | LinkState::Handshaking { mut tcp, .. }
             | LinkState::Active { mut tcp, .. } => {
-                let _ = tcp.shutdown();
+                if let Err(err) = tcp.shutdown() {
+                    log::debug!(
+                        "socket shutdown error on DC {}: {err}",
+                        self.config.dc_id.as_i16()
+                    );
+                }
             }
             LinkState::Idle | LinkState::Backoff { .. } => {}
         }
@@ -508,7 +513,10 @@ impl DcLink {
                     };
                     self.saved_auth = Some(auth_state);
                     let mut sid_bytes = [0u8; 8];
-                    let _ = fill_random(&mut sid_bytes);
+                    if let Err(err) = fill_random(&mut sid_bytes) {
+                        self.fail_link(Some(&mut tcp), now_ms, &err.to_string(), events);
+                        return;
+                    }
                     let session = MtprotoSession::new(
                         result.auth_key,
                         i64::from_le_bytes(sid_bytes),
@@ -609,8 +617,14 @@ impl DcLink {
                             SessionEvent::AuthKeyInvalid => {
                                 auth_invalid = true;
                             }
+                            SessionEvent::NeedResend(msg_ids) => {
+                                log::debug!(
+                                    "server requested resend of {} message(s) on DC {}",
+                                    msg_ids.len(),
+                                    self.config.dc_id.as_i16(),
+                                );
+                            }
                             SessionEvent::Pong { .. }
-                            | SessionEvent::NeedResend(_)
                             | SessionEvent::BadMsg {
                                 resend_msg: None, ..
                             } => {}

@@ -698,18 +698,12 @@ impl MtprotoSession {
             BAD_MSG_SEQNO_TOO_LOW => {
                 let half = bad.bad_msg_seqno.saturating_div(2).max(0);
                 self.content_related_sent = self.content_related_sent.max(half).saturating_add(16);
-                let origin_id = self
-                    .take_pending(bad.bad_msg_id)
-                    .map_or(bad.bad_msg_id, |entry| entry.origin_msg_id);
-                (origin_id, None)
+                self.prepare_resend(bad.bad_msg_id, now_unix_secs)
             }
             BAD_MSG_SEQNO_TOO_HIGH => {
                 let half = bad.bad_msg_seqno.saturating_div(2).max(0);
                 self.content_related_sent = half.saturating_sub(1);
-                let origin_id = self
-                    .take_pending(bad.bad_msg_id)
-                    .map_or(bad.bad_msg_id, |entry| entry.origin_msg_id);
-                (origin_id, None)
+                self.prepare_resend(bad.bad_msg_id, now_unix_secs)
             }
             _ => {
                 let origin_id = self

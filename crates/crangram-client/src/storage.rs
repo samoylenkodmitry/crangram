@@ -1,13 +1,19 @@
 //! Durable session, Secret Chat, and media cache persistence via `cranpose_services::blob_store`.
 
 use core::fmt;
+use std::collections::{HashMap, HashSet};
 
 use crangram_mtproto::{DcId, Environment};
 use crangram_secret::{SecretChat, decode_chats, encode_chats};
 use cranpose_services::blob_store;
 use zeroize::Zeroize;
 
-use crate::error::ClientError;
+use crate::{
+    error::ClientError,
+    model::{
+        ChatMessage, DeliveryState, MessageAttachment, MessageReaction, TextSpan, TextStyleKind,
+    },
+};
 
 /// Blob store namespace owning all CranGram persisted records.
 pub const STORE_NAMESPACE: &str = "crangram";
@@ -18,17 +24,55 @@ pub const SESSION_KEY: &str = "session";
 /// Blob key for encoded Secret Chat sessions (`CGSC` v1).
 pub const SECRETS_KEY: &str = "secrets";
 
+/// Key prefix for persisted decrypted Secret Chat message logs (`CGSM` v1).
+pub const SECRET_MSGS_KEY_PREFIX: &str = "secret_msgs_";
+
+/// Blob key for persisted unsent message drafts (`CGDR` v1).
+pub const DRAFTS_KEY: &str = "drafts";
+
+/// Blob key for persisted client UI preferences (`CGPR` v1).
+pub const PREFS_KEY: &str = "prefs";
+
 /// Key prefix for cached downloaded media blobs.
 pub const MEDIA_KEY_PREFIX: &str = "media_";
 
 /// Four-byte header magic identifying encoded [`SessionRecord`] blobs.
 pub const SESSION_MAGIC: [u8; 4] = *b"CGSN";
 
+/// Four-byte header magic identifying persisted Secret Chat message blobs.
+pub const SECRET_MSGS_MAGIC: [u8; 4] = *b"CGSM";
+
+/// Four-byte header magic identifying persisted draft maps.
+pub const DRAFTS_MAGIC: [u8; 4] = *b"CGDR";
+
+/// Four-byte header magic identifying persisted preference blobs.
+pub const PREFS_MAGIC: [u8; 4] = *b"CGPR";
+
 /// Current binary format version for [`SessionRecord`].
 pub const SESSION_VERSION: u8 = 1;
 
+/// Current binary format version for `CGSM` Secret Chat message logs.
+pub const SECRET_MSGS_VERSION: u8 = 1;
+
+/// Current binary format version for `CGDR` drafts.
+pub const DRAFTS_VERSION: u8 = 1;
+
+/// Current binary format version for `CGPR` preferences.
+pub const PREFS_VERSION: u8 = 1;
+
 const AUTH_KEY_LEN: usize = 256;
 const MAX_API_HASH_LEN: usize = 256;
+const MAX_STORED_ITEMS: usize = 100_000;
+const MAX_STORED_BYTES: usize = 16 * 1024 * 1024;
+
+/// Persisted decrypted Secret Chat message paired with its optional absolute expiry timestamp.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StoredSecretMessage {
+    /// Decrypted message view model (media bytes live under `media_sec_<chat_id>_<msg_id>`).
+    pub message: ChatMessage,
+    /// Absolute Unix expiry timestamp in milliseconds once the TTL countdown has started.
+    pub expires_at_ms: Option<u64>,
+}
 
 /// Persisted MTProto session credentials, home DC, clock offset, and updates cursor.
 ///
@@ -245,16 +289,14 @@ pub fn load_session() -> Result<Option<SessionRecord>, ClientError> {
 /// Persists `record` atomically in the platform blob store and zeroizes the temporary buffer.
 pub fn save_session(record: &SessionRecord) -> Result<(), ClientError> {
     let mut encoded = record.encode();
-    let res = blob_store().write(STORE_NAMESPACE, SESSION_KEY, &encoded);
+    let res = write_and_flush(SESSION_KEY, &encoded);
     encoded.zeroize();
-    res?;
-    Ok(())
+    res
 }
 
 /// Removes the stored session record.
 pub fn clear_session() -> Result<(), ClientError> {
-    blob_store().remove(STORE_NAMESPACE, SESSION_KEY)?;
-    Ok(())
+    remove_and_flush(SESSION_KEY)
 }
 
 /// Loads persisted Secret Chats (`CGSC` v1), returning an empty list when absent.
@@ -270,15 +312,152 @@ pub fn load_secrets() -> Result<Vec<SecretChat>, ClientError> {
 /// Persists all Secret Chats atomically and zeroizes the temporary serialized buffer.
 pub fn save_secrets(chats: &[SecretChat]) -> Result<(), ClientError> {
     let mut encoded = encode_chats(chats);
-    let res = blob_store().write(STORE_NAMESPACE, SECRETS_KEY, &encoded);
+    let res = write_and_flush(SECRETS_KEY, &encoded);
     encoded.zeroize();
-    res?;
-    Ok(())
+    res
 }
 
 /// Removes all persisted Secret Chat sessions.
 pub fn clear_secrets() -> Result<(), ClientError> {
-    blob_store().remove(STORE_NAMESPACE, SECRETS_KEY)?;
+    remove_and_flush(SECRETS_KEY)
+}
+
+/// Loads persisted decrypted messages for one Secret Chat (`CGSM` v1).
+pub fn load_secret_messages(chat_id: i32) -> Result<Vec<StoredSecretMessage>, ClientError> {
+    let key = secret_msgs_key(chat_id);
+    let Some(mut bytes) = blob_store().read(STORE_NAMESPACE, &key)? else {
+        return Ok(Vec::new());
+    };
+    let decoded = decode_secret_messages(&bytes);
+    bytes.zeroize();
+    let mut items = decoded?;
+    for item in &mut items {
+        let media_key = format!("sec_{chat_id}_{}", item.message.id);
+        if let Some(ref mut attachment) = item.message.attachment {
+            match attachment {
+                MessageAttachment::Photo {
+                    bytes: slot,
+                    downloading,
+                    ..
+                } => {
+                    if let Ok(Some(cached)) = load_media(&media_key) {
+                        *slot = Some(cached);
+                        *downloading = false;
+                    }
+                }
+                MessageAttachment::VoiceNote { ogg_bytes, .. } => {
+                    if let Ok(Some(cached)) = load_media(&media_key) {
+                        *ogg_bytes = Some(cached);
+                    }
+                }
+                MessageAttachment::Document {
+                    downloaded,
+                    downloading,
+                    ..
+                } => {
+                    if matches!(load_media(&media_key), Ok(Some(_))) {
+                        *downloaded = true;
+                        *downloading = false;
+                    }
+                }
+                MessageAttachment::Sticker { .. } | MessageAttachment::GeoPoint { .. } => {}
+            }
+        }
+    }
+    Ok(items)
+}
+
+/// Persists decrypted messages for one Secret Chat (`CGSM` v1) and flushes durable storage.
+pub fn save_secret_messages(
+    chat_id: i32,
+    messages: &[StoredSecretMessage],
+) -> Result<(), ClientError> {
+    let key = secret_msgs_key(chat_id);
+    let mut encoded = encode_secret_messages(messages);
+    let res = write_and_flush(&key, &encoded);
+    encoded.zeroize();
+    res
+}
+
+/// Removes persisted decrypted messages for one Secret Chat.
+pub fn clear_secret_messages(chat_id: i32) -> Result<(), ClientError> {
+    remove_and_flush(&secret_msgs_key(chat_id))
+}
+
+/// Removes every persisted `secret_msgs_*` record across all Secret Chats.
+pub fn clear_all_secret_messages() -> Result<(), ClientError> {
+    let store = blob_store();
+    let keys = store.list_keys(STORE_NAMESPACE)?;
+    let mut removed = false;
+    for key in keys {
+        if key.starts_with(SECRET_MSGS_KEY_PREFIX) {
+            store.remove(STORE_NAMESPACE, &key)?;
+            removed = true;
+        }
+    }
+    if removed {
+        store.flush()?;
+    }
+    Ok(())
+}
+
+/// Loads persisted unsent message drafts (`CGDR` v1).
+pub fn load_drafts() -> Result<HashMap<i64, String>, ClientError> {
+    let Some(bytes) = blob_store().read(STORE_NAMESPACE, DRAFTS_KEY)? else {
+        return Ok(HashMap::new());
+    };
+    decode_drafts(&bytes)
+}
+
+/// Persists unsent message drafts (`CGDR` v1) and flushes durable storage.
+pub fn save_drafts(drafts: &HashMap<i64, String>) -> Result<(), ClientError> {
+    if drafts.is_empty() {
+        return remove_and_flush(DRAFTS_KEY);
+    }
+    let encoded = encode_drafts(drafts);
+    write_and_flush(DRAFTS_KEY, &encoded)
+}
+
+/// Removes persisted drafts.
+pub fn clear_drafts() -> Result<(), ClientError> {
+    remove_and_flush(DRAFTS_KEY)
+}
+
+/// Loads the persisted dark theme override (`CGPR` v1).
+pub fn load_theme_override() -> Result<Option<bool>, ClientError> {
+    let Some(bytes) = blob_store().read(STORE_NAMESPACE, PREFS_KEY)? else {
+        return Ok(None);
+    };
+    let mut r = SliceReader::new(&bytes);
+    if r.fixed::<4>()? != PREFS_MAGIC || r.u8()? != PREFS_VERSION {
+        return Err(ClientError::InvalidState("invalid prefs record"));
+    }
+    let value = match r.u8()? {
+        0 => None,
+        1 => Some(false),
+        2 => Some(true),
+        _ => return Err(ClientError::InvalidState("invalid theme override flag")),
+    };
+    Ok(value)
+}
+
+/// Persists the dark theme override (`CGPR` v1) and flushes durable storage.
+pub fn save_theme_override(value: Option<bool>) -> Result<(), ClientError> {
+    let flag = match value {
+        None => 0u8,
+        Some(false) => 1u8,
+        Some(true) => 2u8,
+    };
+    let mut out = Vec::with_capacity(6);
+    out.extend_from_slice(&PREFS_MAGIC);
+    out.push(PREFS_VERSION);
+    out.push(flag);
+    write_and_flush(PREFS_KEY, &out)
+}
+
+/// Flushes pending writes to durable storage.
+pub fn flush_store() -> Result<(), ClientError> {
+    blob_store().flush()?;
     Ok(())
 }
 
@@ -288,11 +467,23 @@ pub fn load_media(key: &str) -> Result<Option<Vec<u8>>, ClientError> {
     Ok(blob_store().read(STORE_NAMESPACE, &blob_key)?)
 }
 
-/// Stores downloaded media bytes under `media_<key>`.
+/// Stores downloaded media bytes under `media_<key>` and flushes durable storage.
 pub fn save_media(key: &str, bytes: &[u8]) -> Result<(), ClientError> {
     let blob_key = media_blob_key(key);
-    blob_store().write(STORE_NAMESPACE, &blob_key, bytes)?;
-    Ok(())
+    write_and_flush(&blob_key, bytes)
+}
+
+/// Returns the set of sanitized `media_*` blob keys currently present in `blob_store`.
+#[must_use]
+pub fn list_media_keys() -> HashSet<String> {
+    blob_store().list_keys(STORE_NAMESPACE).map_or_else(
+        |_| HashSet::new(),
+        |keys| {
+            keys.into_iter()
+                .filter(|key| key.starts_with(MEDIA_KEY_PREFIX))
+                .collect()
+        },
+    )
 }
 
 /// Counts cached `media_*` blobs currently persisted in the store.
@@ -309,15 +500,22 @@ pub fn cached_blob_count() -> usize {
 pub fn clear_media_cache() -> Result<(), ClientError> {
     let store = blob_store();
     let keys = store.list_keys(STORE_NAMESPACE)?;
+    let mut removed = false;
     for key in keys {
         if key.starts_with(MEDIA_KEY_PREFIX) {
             store.remove(STORE_NAMESPACE, &key)?;
+            removed = true;
         }
+    }
+    if removed {
+        store.flush()?;
     }
     Ok(())
 }
 
-fn media_blob_key(raw: &str) -> String {
+/// Returns the sanitized `media_*` storage key for `raw`.
+#[must_use]
+pub fn media_blob_key(raw: &str) -> String {
     let mut out = String::with_capacity(MEDIA_KEY_PREFIX.len() + raw.len());
     out.push_str(MEDIA_KEY_PREFIX);
     for ch in raw.chars() {
@@ -328,6 +526,409 @@ fn media_blob_key(raw: &str) -> String {
         }
     }
     out
+}
+
+fn secret_msgs_key(chat_id: i32) -> String {
+    format!("{SECRET_MSGS_KEY_PREFIX}{chat_id}")
+}
+
+fn write_and_flush(key: &str, bytes: &[u8]) -> Result<(), ClientError> {
+    let store = blob_store();
+    store.write(STORE_NAMESPACE, key, bytes)?;
+    store.flush()?;
+    Ok(())
+}
+
+fn remove_and_flush(key: &str) -> Result<(), ClientError> {
+    let store = blob_store();
+    store.remove(STORE_NAMESPACE, key)?;
+    store.flush()?;
+    Ok(())
+}
+
+fn encode_drafts(drafts: &HashMap<i64, String>) -> Vec<u8> {
+    let mut out = Vec::with_capacity(9 + drafts.len() * 24);
+    out.extend_from_slice(&DRAFTS_MAGIC);
+    out.push(DRAFTS_VERSION);
+    let count = drafts.len().min(MAX_STORED_ITEMS);
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "capped at MAX_STORED_ITEMS"
+    )]
+    out.extend_from_slice(&(count as u32).to_le_bytes());
+    for (&chat_key, text) in drafts.iter().take(count) {
+        out.extend_from_slice(&chat_key.to_le_bytes());
+        write_string(&mut out, text);
+    }
+    out
+}
+
+fn decode_drafts(bytes: &[u8]) -> Result<HashMap<i64, String>, ClientError> {
+    let mut r = SliceReader::new(bytes);
+    if r.fixed::<4>()? != DRAFTS_MAGIC || r.u8()? != DRAFTS_VERSION {
+        return Err(ClientError::InvalidState("invalid drafts record"));
+    }
+    let count = usize::try_from(r.u32()?)
+        .map_err(|_| ClientError::InvalidState("draft count overflow"))?
+        .min(MAX_STORED_ITEMS);
+    let mut map = HashMap::with_capacity(count);
+    for _ in 0..count {
+        let key = r.i64()?;
+        let text = r.string()?;
+        if !text.is_empty() {
+            map.insert(key, text);
+        }
+    }
+    Ok(map)
+}
+
+fn encode_secret_messages(items: &[StoredSecretMessage]) -> Vec<u8> {
+    let count = items.len().min(MAX_STORED_ITEMS);
+    let mut out = Vec::with_capacity(9 + count * 96);
+    out.extend_from_slice(&SECRET_MSGS_MAGIC);
+    out.push(SECRET_MSGS_VERSION);
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "capped at MAX_STORED_ITEMS"
+    )]
+    out.extend_from_slice(&(count as u32).to_le_bytes());
+    for item in items.iter().take(count) {
+        encode_stored_secret_msg(&mut out, item);
+    }
+    out
+}
+
+fn encode_stored_secret_msg(out: &mut Vec<u8>, item: &StoredSecretMessage) {
+    let m = &item.message;
+    out.extend_from_slice(&m.id.to_le_bytes());
+    write_string(out, &m.sender_name);
+    out.push(u8::from(m.outgoing));
+    write_string(out, &m.text);
+    write_entities(out, &m.entities);
+    out.extend_from_slice(&m.date.to_le_bytes());
+    write_string(out, &m.time_label);
+    out.push(u8::from(m.edited));
+    out.push(u8::from(m.pinned));
+    write_opt_string(out, m.forwarded_from.as_deref());
+    write_opt_i64(out, m.reply_to_id);
+    write_opt_string(out, m.reply_preview.as_deref());
+    out.push(match m.delivery {
+        DeliveryState::Pending => 0,
+        DeliveryState::Sent => 1,
+        DeliveryState::Read => 2,
+        DeliveryState::Failed => 3,
+    });
+    write_reactions(out, &m.reactions);
+    write_attachment(out, m.attachment.as_ref());
+    out.extend_from_slice(&m.ttl_seconds.to_le_bytes());
+    match m.ttl_remaining_secs {
+        Some(secs) => {
+            out.push(1);
+            out.extend_from_slice(&secs.to_le_bytes());
+        }
+        None => out.push(0),
+    }
+    out.push(u8::from(m.is_service));
+    match item.expires_at_ms {
+        Some(ms) => {
+            out.push(1);
+            out.extend_from_slice(&ms.to_le_bytes());
+        }
+        None => out.push(0),
+    }
+}
+
+fn decode_secret_messages(bytes: &[u8]) -> Result<Vec<StoredSecretMessage>, ClientError> {
+    let mut r = SliceReader::new(bytes);
+    if r.fixed::<4>()? != SECRET_MSGS_MAGIC || r.u8()? != SECRET_MSGS_VERSION {
+        return Err(ClientError::InvalidState("invalid secret messages record"));
+    }
+    let count = usize::try_from(r.u32()?)
+        .map_err(|_| ClientError::InvalidState("secret message count overflow"))?
+        .min(MAX_STORED_ITEMS);
+    let mut items = Vec::with_capacity(count);
+    for _ in 0..count {
+        items.push(decode_stored_secret_msg(&mut r)?);
+    }
+    Ok(items)
+}
+
+fn decode_stored_secret_msg(r: &mut SliceReader<'_>) -> Result<StoredSecretMessage, ClientError> {
+    let id = r.i64()?;
+    let sender_name = r.string()?;
+    let outgoing = r.bool_u8()?;
+    let text = r.string()?;
+    let entities = read_entities(r)?;
+    let date = r.i32()?;
+    let time_label = r.string()?;
+    let edited = r.bool_u8()?;
+    let pinned = r.bool_u8()?;
+    let forwarded_from = r.opt_string()?;
+    let reply_to_id = r.opt_i64()?;
+    let reply_preview = r.opt_string()?;
+    let delivery = match r.u8()? {
+        0 => DeliveryState::Pending,
+        1 => DeliveryState::Sent,
+        2 => DeliveryState::Read,
+        3 => DeliveryState::Failed,
+        _ => return Err(ClientError::InvalidState("invalid delivery state")),
+    };
+    let reactions = read_reactions(r)?;
+    let attachment = read_attachment(r)?;
+    let ttl_seconds = r.i32()?;
+    let ttl_remaining_secs = match r.u8()? {
+        0 => None,
+        1 => Some(r.u32()?),
+        _ => return Err(ClientError::InvalidState("invalid ttl flag")),
+    };
+    let is_service = r.bool_u8()?;
+    let expires_at_ms = match r.u8()? {
+        0 => None,
+        1 => Some(r.u64()?),
+        _ => return Err(ClientError::InvalidState("invalid expiry flag")),
+    };
+    Ok(StoredSecretMessage {
+        message: ChatMessage {
+            id,
+            sender_name,
+            outgoing,
+            text,
+            entities,
+            date,
+            time_label,
+            edited,
+            pinned,
+            forwarded_from,
+            reply_to_id,
+            reply_preview,
+            delivery,
+            reactions,
+            attachment,
+            ttl_seconds,
+            ttl_remaining_secs,
+            is_service,
+        },
+        expires_at_ms,
+    })
+}
+
+fn write_string(out: &mut Vec<u8>, s: &str) {
+    let bytes = s.as_bytes();
+    let len = bytes.len().min(MAX_STORED_BYTES);
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "capped at MAX_STORED_BYTES"
+    )]
+    out.extend_from_slice(&(len as u32).to_le_bytes());
+    out.extend_from_slice(&bytes[..len]);
+}
+
+fn write_opt_string(out: &mut Vec<u8>, s: Option<&str>) {
+    match s {
+        Some(val) => {
+            out.push(1);
+            write_string(out, val);
+        }
+        None => out.push(0),
+    }
+}
+
+fn write_opt_i64(out: &mut Vec<u8>, val: Option<i64>) {
+    match val {
+        Some(v) => {
+            out.push(1);
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        None => out.push(0),
+    }
+}
+
+fn write_entities(out: &mut Vec<u8>, entities: &[TextSpan]) {
+    let count = entities.len().min(MAX_STORED_ITEMS);
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "capped at MAX_STORED_ITEMS"
+    )]
+    out.extend_from_slice(&(count as u32).to_le_bytes());
+    for span in entities.iter().take(count) {
+        out.extend_from_slice(&(span.start as u32).to_le_bytes());
+        out.extend_from_slice(&(span.end as u32).to_le_bytes());
+        match &span.kind {
+            TextStyleKind::Bold => out.push(0),
+            TextStyleKind::Italic => out.push(1),
+            TextStyleKind::Underline => out.push(2),
+            TextStyleKind::Strike => out.push(3),
+            TextStyleKind::Code => out.push(4),
+            TextStyleKind::Pre { language } => {
+                out.push(5);
+                write_string(out, language);
+            }
+            TextStyleKind::Spoiler => out.push(6),
+            TextStyleKind::Link(url) => {
+                out.push(7);
+                write_string(out, url);
+            }
+            TextStyleKind::Mention => out.push(8),
+            TextStyleKind::Hashtag => out.push(9),
+            TextStyleKind::Blockquote => out.push(10),
+        }
+    }
+}
+
+fn read_entities(r: &mut SliceReader<'_>) -> Result<Vec<TextSpan>, ClientError> {
+    let count = usize::try_from(r.u32()?)
+        .map_err(|_| ClientError::InvalidState("entity count overflow"))?
+        .min(MAX_STORED_ITEMS);
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        let start = r.u32()? as usize;
+        let end = r.u32()? as usize;
+        let kind = match r.u8()? {
+            0 => TextStyleKind::Bold,
+            1 => TextStyleKind::Italic,
+            2 => TextStyleKind::Underline,
+            3 => TextStyleKind::Strike,
+            4 => TextStyleKind::Code,
+            5 => TextStyleKind::Pre {
+                language: r.string()?,
+            },
+            6 => TextStyleKind::Spoiler,
+            7 => TextStyleKind::Link(r.string()?),
+            8 => TextStyleKind::Mention,
+            9 => TextStyleKind::Hashtag,
+            10 => TextStyleKind::Blockquote,
+            _ => return Err(ClientError::InvalidState("invalid text style kind")),
+        };
+        out.push(TextSpan { start, end, kind });
+    }
+    Ok(out)
+}
+
+fn write_reactions(out: &mut Vec<u8>, reactions: &[MessageReaction]) {
+    let count = reactions.len().min(MAX_STORED_ITEMS);
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "capped at MAX_STORED_ITEMS"
+    )]
+    out.extend_from_slice(&(count as u32).to_le_bytes());
+    for rx in reactions.iter().take(count) {
+        write_string(out, &rx.emoji);
+        out.extend_from_slice(&rx.count.to_le_bytes());
+        out.push(u8::from(rx.chosen));
+    }
+}
+
+fn read_reactions(r: &mut SliceReader<'_>) -> Result<Vec<MessageReaction>, ClientError> {
+    let count = usize::try_from(r.u32()?)
+        .map_err(|_| ClientError::InvalidState("reaction count overflow"))?
+        .min(MAX_STORED_ITEMS);
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        out.push(MessageReaction {
+            emoji: r.string()?,
+            count: r.u32()?,
+            chosen: r.bool_u8()?,
+        });
+    }
+    Ok(out)
+}
+
+fn write_attachment(out: &mut Vec<u8>, attachment: Option<&MessageAttachment>) {
+    match attachment {
+        None => out.push(0),
+        Some(MessageAttachment::Photo {
+            width,
+            height,
+            caption,
+            ..
+        }) => {
+            out.push(1);
+            out.extend_from_slice(&width.to_le_bytes());
+            out.extend_from_slice(&height.to_le_bytes());
+            write_string(out, caption);
+        }
+        Some(MessageAttachment::VoiceNote {
+            duration_secs,
+            waveform,
+            ..
+        }) => {
+            out.push(2);
+            out.extend_from_slice(&duration_secs.to_le_bytes());
+            let wf_len = waveform.len().min(256);
+            #[expect(clippy::cast_possible_truncation, reason = "capped at 256")]
+            out.extend_from_slice(&(wf_len as u16).to_le_bytes());
+            for &bar in waveform.iter().take(wf_len) {
+                out.extend_from_slice(&bar.to_le_bytes());
+            }
+        }
+        Some(MessageAttachment::Document {
+            file_name,
+            mime_type,
+            size_bytes,
+            downloaded,
+            ..
+        }) => {
+            out.push(3);
+            write_string(out, file_name);
+            write_string(out, mime_type);
+            out.extend_from_slice(&size_bytes.to_le_bytes());
+            out.push(u8::from(*downloaded));
+        }
+        Some(MessageAttachment::Sticker { alt, animated }) => {
+            out.push(4);
+            write_string(out, alt);
+            out.push(u8::from(*animated));
+        }
+        Some(MessageAttachment::GeoPoint { lat, lon }) => {
+            out.push(5);
+            out.extend_from_slice(&lat.to_le_bytes());
+            out.extend_from_slice(&lon.to_le_bytes());
+        }
+    }
+}
+
+fn read_attachment(r: &mut SliceReader<'_>) -> Result<Option<MessageAttachment>, ClientError> {
+    match r.u8()? {
+        0 => Ok(None),
+        1 => Ok(Some(MessageAttachment::Photo {
+            bytes: None,
+            width: r.i32()?,
+            height: r.i32()?,
+            caption: r.string()?,
+            downloading: false,
+        })),
+        2 => {
+            let duration_secs = r.i32()?;
+            let wf_len = usize::from(r.u16()?).min(256);
+            let mut waveform = Vec::with_capacity(wf_len);
+            for _ in 0..wf_len {
+                waveform.push(f32::from_le_bytes(r.fixed::<4>()?));
+            }
+            Ok(Some(MessageAttachment::VoiceNote {
+                duration_secs,
+                waveform,
+                playing: false,
+                progress: 0.0,
+                ogg_bytes: None,
+            }))
+        }
+        3 => Ok(Some(MessageAttachment::Document {
+            file_name: r.string()?,
+            mime_type: r.string()?,
+            size_bytes: r.i64()?,
+            downloaded: r.bool_u8()?,
+            downloading: false,
+        })),
+        4 => Ok(Some(MessageAttachment::Sticker {
+            alt: r.string()?,
+            animated: r.bool_u8()?,
+        })),
+        5 => Ok(Some(MessageAttachment::GeoPoint {
+            lat: f64::from_le_bytes(r.fixed::<8>()?),
+            lon: f64::from_le_bytes(r.fixed::<8>()?),
+        })),
+        _ => Err(ClientError::InvalidState("invalid attachment tag")),
+    }
 }
 
 struct SliceReader<'a> {
@@ -381,5 +982,49 @@ impl<'a> SliceReader<'a> {
 
     fn i64(&mut self) -> Result<i64, ClientError> {
         Ok(i64::from_le_bytes(self.fixed::<8>()?))
+    }
+
+    fn u32(&mut self) -> Result<u32, ClientError> {
+        Ok(u32::from_le_bytes(self.fixed::<4>()?))
+    }
+
+    fn u64(&mut self) -> Result<u64, ClientError> {
+        Ok(u64::from_le_bytes(self.fixed::<8>()?))
+    }
+
+    fn bool_u8(&mut self) -> Result<bool, ClientError> {
+        match self.u8()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(ClientError::InvalidState("invalid boolean flag in record")),
+        }
+    }
+
+    fn string(&mut self) -> Result<String, ClientError> {
+        let len = usize::try_from(self.u32()?)
+            .map_err(|_| ClientError::InvalidState("string length overflow"))?;
+        if len > MAX_STORED_BYTES {
+            return Err(ClientError::InvalidState("stored string exceeds limit"));
+        }
+        let slice = self.slice(len)?;
+        core::str::from_utf8(slice)
+            .map(str::to_owned)
+            .map_err(|_| ClientError::InvalidState("stored string is not valid UTF-8"))
+    }
+
+    fn opt_string(&mut self) -> Result<Option<String>, ClientError> {
+        if self.bool_u8()? {
+            Ok(Some(self.string()?))
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn opt_i64(&mut self) -> Result<Option<i64>, ClientError> {
+        if self.bool_u8()? {
+            Ok(Some(self.i64()?))
+        } else {
+            Ok(None)
+        }
     }
 }

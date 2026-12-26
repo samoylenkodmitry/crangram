@@ -159,6 +159,26 @@ pub fn build_voice_note_attribute(
     }))
 }
 
+/// Builds a Layer 46 voice-note `DocumentAttribute::AudioV46` from already-packed 5-bit waveform bytes.
+#[must_use]
+pub fn build_voice_note_attribute_packed(
+    duration_secs: i32,
+    packed_waveform: Vec<u8>,
+) -> DocumentAttribute {
+    let waveform = if packed_waveform.is_empty() {
+        None
+    } else {
+        Some(packed_waveform)
+    };
+    DocumentAttribute::AudioV46(Box::new(DocumentAttributeAudioV46 {
+        voice: true,
+        duration: duration_secs,
+        title: None,
+        performer: None,
+        waveform,
+    }))
+}
+
 /// Packs normalized 5-bit amplitude samples (`0..=31`) into Telegram's LSB-first waveform bytes.
 #[must_use]
 pub fn encode_voice_waveform(samples: &[u8]) -> Vec<u8> {

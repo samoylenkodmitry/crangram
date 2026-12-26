@@ -1,19 +1,25 @@
 // Shared composable primitives and formatting utilities for CranGram screens.
 
-use std::rc::Rc;
+use std::{rc::Rc, sync::Arc};
 
 use crangram_client::model::{ClientCommand, ConnectionStatus};
 use cranpose::{
+    AsyncImage,
     prelude::{
         Alignment, BasicSecureTextField, BasicTextFieldDecorated, BasicTextFieldOptions, Box,
-        BoxSpec, Brush, Color, KeyboardOptions, Modifier, Point, RoundedCornerShape,
-        SecureTextFieldOptions, Text, TextFieldLineLimits, TextFieldState, TextObfuscationMode,
-        TextOptions, TextOverflow, TextWithOptions, composable,
+        BoxSpec, Brush, Color, ContentScale, FocusRequester, ImageRequest, ImeAction, Key,
+        KeyEventType, KeyboardActionHandler, KeyboardOptions, LinearArrangement, Modifier, Point,
+        RoundedCornerShape, Row, RowSpec, SecureTextFieldOptions, Text, TextFieldLineLimits,
+        TextFieldState, TextObfuscationMode, TextOptions, TextOverflow, TextWithOptions,
+        VerticalAlignment, composable, remember,
     },
     text::FontWeight,
 };
 
-use crate::theme::{CrangramPalette, avatar_color, text_style};
+use crate::{
+    icons::{IconKind, VectorIcon},
+    theme::{CrangramPalette, avatar_color, text_style},
+};
 
 #[derive(Clone)]
 pub(crate) struct Dispatch(Rc<dyn Fn(ClientCommand)>);
@@ -67,6 +73,48 @@ impl FlagCallback {
 }
 
 impl PartialEq for FlagCallback {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct IdCallback(Rc<dyn Fn(i64)>);
+
+impl IdCallback {
+    pub(crate) fn new(handler: impl Fn(i64) + 'static) -> Self {
+        Self(Rc::new(handler))
+    }
+
+    pub(crate) fn call(&self, id: i64) {
+        (self.0)(id);
+    }
+}
+
+impl PartialEq for IdCallback {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct FocusRef(Rc<FocusRequester>);
+
+impl FocusRef {
+    pub(crate) fn new() -> Self {
+        Self(Rc::new(FocusRequester::new()))
+    }
+
+    pub(crate) fn request_focus(&self) {
+        let _ = self.0.request_focus();
+    }
+
+    pub(crate) fn as_requester(&self) -> &FocusRequester {
+        &self.0
+    }
+}
+
+impl PartialEq for FocusRef {
     fn eq(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.0, &other.0)
     }
@@ -132,12 +180,100 @@ pub(crate) fn format_ttl(secs: i32) -> String {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
+pub(crate) fn format_fingerprint_blocks(raw: &str) -> String {
+    let hex: Vec<char> = raw.chars().filter(char::is_ascii_alphanumeric).collect();
+    if hex.is_empty() {
+        return raw.to_string();
+    }
+    let mut out = String::with_capacity(hex.len() + hex.len() / 4 + 4);
+    for (idx, chunk) in hex.chunks(4).enumerate() {
+        if idx > 0 {
+            if idx.is_multiple_of(4) {
+                out.push('\n');
+            } else {
+                out.push(' ');
+            }
+        }
+        for &ch in chunk {
+            out.push(ch.to_ascii_uppercase());
+        }
+    }
+    out
+}
+
+pub(crate) fn day_bucket(unix_secs: i32) -> i64 {
+    i64::from(unix_secs).div_euclid(86_400)
+}
+
+// Howard Hinnant's civil_from_days: converts days since 1970-01-01 to (year, month 1..=12, day 1..=31).
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    let year = if m <= 2 { y + 1 } else { y };
+    (year, m, d)
+}
+
+pub(crate) fn format_date_divider(msg_unix: i32, now_unix: i64) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let msg_day = day_bucket(msg_unix);
+    let today = now_unix.div_euclid(86_400);
+    if msg_day == today {
+        return "Today".to_string();
+    }
+    if msg_day == today - 1 {
+        return "Yesterday".to_string();
+    }
+    let (year, month, day) = civil_from_days(msg_day);
+    let (now_year, _, _) = civil_from_days(today);
+    let month_name = MONTHS[(month.saturating_sub(1) as usize) % MONTHS.len()];
+    if year == now_year {
+        format!("{month_name} {day}")
+    } else {
+        format!("{month_name} {day}, {year}")
+    }
+}
+
+pub(crate) fn mime_from_file_name(name: &str) -> &'static str {
+    let ext = name.rsplit('.').next().unwrap_or("");
+    if ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg") {
+        "image/jpeg"
+    } else if ext.eq_ignore_ascii_case("png") {
+        "image/png"
+    } else if ext.eq_ignore_ascii_case("webp") {
+        "image/webp"
+    } else if ext.eq_ignore_ascii_case("gif") {
+        "image/gif"
+    } else if ext.eq_ignore_ascii_case("ogg") || ext.eq_ignore_ascii_case("opus") {
+        "audio/ogg"
+    } else if ext.eq_ignore_ascii_case("mp4") {
+        "video/mp4"
+    } else if ext.eq_ignore_ascii_case("pdf") {
+        "application/pdf"
+    } else if ext.eq_ignore_ascii_case("txt") {
+        "text/plain"
+    } else {
+        "application/octet-stream"
+    }
+}
+
+#[derive(Clone, PartialEq)]
 pub(crate) struct AvatarSpec {
     pub(crate) color_index: u8,
     pub(crate) size: f32,
     pub(crate) online: bool,
     pub(crate) is_secret: bool,
+    pub(crate) ring_color: Color,
+    pub(crate) cache_key: Option<String>,
+    pub(crate) image_bytes: Option<Vec<u8>>,
 }
 
 #[composable]
@@ -146,51 +282,64 @@ pub(crate) fn Avatar(title: String, spec: AvatarSpec, palette: CrangramPalette) 
     let label = initials(&title);
     let font_size = (spec.size * 0.38).max(11.0);
     let dot_size = (spec.size * 0.28).clamp(9.0, 14.0);
+    let ring = spec.ring_color;
+    let size = spec.size;
+    let is_secret = spec.is_secret;
+    let online = spec.online;
+    let image_bytes = spec.image_bytes;
+    let cache_key = spec.cache_key;
+
     Box(
-        Modifier::empty().size_points(spec.size, spec.size),
+        Modifier::empty().size_points(size, size),
         BoxSpec::new().content_alignment(Alignment::CENTER),
         move || {
             let label_inner = label.clone();
-            Box(
-                Modifier::empty()
-                    .size_points(spec.size, spec.size)
-                    .background(bg)
-                    .rounded_corners(spec.size * 0.5),
-                BoxSpec::new().content_alignment(Alignment::CENTER),
-                move || {
-                    Text(
-                        label_inner.clone(),
-                        Modifier::empty(),
-                        text_style(
-                            font_size,
-                            FontWeight::SEMI_BOLD,
-                            Color::from_rgb_u8(255, 255, 255),
-                        ),
-                    );
-                },
-            );
-            if spec.is_secret {
+            let raw_opt = image_bytes.clone().filter(|b| !b.is_empty());
+            if let Some(raw) = raw_opt {
+                let key = cache_key
+                    .clone()
+                    .unwrap_or_else(|| format!("avatar-{}-{}", spec.color_index, raw.len()));
+                let request = ImageRequest::bytes(key, Arc::<[u8]>::from(raw.as_slice()));
+                let fallback_label = label_inner.clone();
+                let error_label = label_inner;
+                AsyncImage(
+                    request,
+                    Some(title.clone()),
+                    Modifier::empty()
+                        .size_points(size, size)
+                        .rounded_corners(size * 0.5)
+                        .clip_to_bounds(),
+                    ContentScale::Crop,
+                    move || AvatarInitials(fallback_label.clone(), size, font_size, bg),
+                    move |_| AvatarInitials(error_label.clone(), size, font_size, bg),
+                );
+            } else {
+                AvatarInitials(label_inner, size, font_size, bg);
+            }
+
+            if is_secret {
+                let badge = dot_size + 5.0;
                 Box(
                     Modifier::empty()
                         .align(Alignment::BOTTOM_END)
-                        .size_points(dot_size + 4.0, dot_size + 4.0)
+                        .size_points(badge, badge)
                         .background(palette.secret_green)
-                        .rounded_corners((dot_size + 4.0) * 0.5)
+                        .rounded_corners(badge * 0.5)
                         .border(
                             1.5,
-                            Brush::solid(palette.sidebar_bg),
-                            RoundedCornerShape::uniform((dot_size + 4.0) * 0.5),
+                            Brush::solid(ring),
+                            RoundedCornerShape::uniform(badge * 0.5),
                         ),
                     BoxSpec::new().content_alignment(Alignment::CENTER),
                     move || {
-                        Text(
-                            "L",
-                            Modifier::empty(),
-                            text_style(8.0, FontWeight::BOLD, Color::from_rgb_u8(255, 255, 255)),
+                        VectorIcon(
+                            IconKind::Lock,
+                            palette.text_on_accent,
+                            (dot_size * 0.72).max(7.0),
                         );
                     },
                 );
-            } else if spec.online {
+            } else if online {
                 Box(
                     Modifier::empty()
                         .align(Alignment::BOTTOM_END)
@@ -199,13 +348,35 @@ pub(crate) fn Avatar(title: String, spec: AvatarSpec, palette: CrangramPalette) 
                         .rounded_corners(dot_size * 0.5)
                         .border(
                             1.5,
-                            Brush::solid(palette.sidebar_bg),
+                            Brush::solid(ring),
                             RoundedCornerShape::uniform(dot_size * 0.5),
                         ),
                     BoxSpec::new(),
                     || {},
                 );
             }
+        },
+    );
+}
+
+#[composable]
+fn AvatarInitials(label: String, size: f32, font_size: f32, bg: Color) {
+    Box(
+        Modifier::empty()
+            .size_points(size, size)
+            .background(bg)
+            .rounded_corners(size * 0.5),
+        BoxSpec::new().content_alignment(Alignment::CENTER),
+        move || {
+            Text(
+                label.clone(),
+                Modifier::empty(),
+                text_style(
+                    font_size,
+                    FontWeight::SEMI_BOLD,
+                    Color::from_rgb_u8(255, 255, 255),
+                ),
+            );
         },
     );
 }
@@ -221,6 +392,7 @@ pub(crate) fn PillButton(
     let click = Rc::new(on_click);
     Box(
         modifier
+            .height_in(40.0, f32::INFINITY)
             .background(bg)
             .rounded_corners(10.0)
             .clickable(move |_: Point| click())
@@ -238,26 +410,91 @@ pub(crate) fn PillButton(
 }
 
 #[composable]
-pub(crate) fn IconChip(
-    glyph: String,
+pub(crate) fn PillButtonEnabled(
+    label: String,
     bg: Color,
     fg: Color,
-    size: f32,
+    enabled: bool,
+    modifier: Modifier,
     on_click: impl Fn() + 'static,
 ) {
     let click = Rc::new(on_click);
+    let eff_bg = if enabled {
+        bg
+    } else {
+        Color(bg.0, bg.1, bg.2, bg.3 * 0.55)
+    };
+    let eff_fg = if enabled {
+        fg
+    } else {
+        Color(fg.0, fg.1, fg.2, fg.3 * 0.72)
+    };
+    let mut mod_chain = modifier
+        .height_in(44.0, f32::INFINITY)
+        .background(eff_bg)
+        .rounded_corners(10.0);
+    if enabled {
+        mod_chain = mod_chain.clickable(move |_: Point| click());
+    }
     Box(
-        Modifier::empty()
-            .size_points(size, size)
-            .background(bg)
-            .rounded_corners(size * 0.5)
-            .clickable(move |_: Point| click()),
+        mod_chain.padding_symmetric(14.0, 10.0),
         BoxSpec::new().content_alignment(Alignment::CENTER),
         move || {
-            Text(
-                glyph.clone(),
+            TextWithOptions(
+                label.clone(),
                 Modifier::empty(),
-                text_style((size * 0.46).max(12.0), FontWeight::MEDIUM, fg),
+                text_style(13.5, FontWeight::SEMI_BOLD, eff_fg),
+                single_line_options(),
+            );
+        },
+    );
+}
+
+#[composable]
+pub(crate) fn ConfirmActionRow(
+    prompt: &'static str,
+    confirm_label: &'static str,
+    palette: CrangramPalette,
+    on_confirm: impl Fn() + 'static,
+    on_cancel: impl Fn() + 'static,
+) {
+    let confirm = Rc::new(on_confirm);
+    let cancel = Rc::new(on_cancel);
+    Row(
+        Modifier::empty()
+            .fill_max_width()
+            .background(palette.danger_soft)
+            .rounded_corners(10.0)
+            .border(
+                1.0,
+                Brush::solid(palette.danger_red),
+                RoundedCornerShape::uniform(10.0),
+            )
+            .padding_symmetric(10.0, 8.0),
+        RowSpec::new()
+            .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
+            .vertical_alignment(VerticalAlignment::CenterVertically),
+        move || {
+            Text(
+                prompt,
+                Modifier::empty().weight(1.0),
+                text_style(12.5, FontWeight::MEDIUM, palette.text_primary),
+            );
+            let c1 = Rc::clone(&cancel);
+            PillButton(
+                "Cancel".to_string(),
+                palette.surface_elevated,
+                palette.text_secondary,
+                Modifier::empty(),
+                move || c1(),
+            );
+            let c2 = Rc::clone(&confirm);
+            PillButton(
+                confirm_label.to_string(),
+                palette.danger_red,
+                palette.text_on_accent,
+                Modifier::empty(),
+                move || c2(),
             );
         },
     );
@@ -300,6 +537,9 @@ pub(crate) struct InputFieldSpec {
     pub(crate) radius: f32,
     pub(crate) pad_h: f32,
     pub(crate) pad_v: f32,
+    pub(crate) on_submit: Option<Callback>,
+    pub(crate) on_up_when_empty: Option<Callback>,
+    pub(crate) focus_requester: Option<FocusRef>,
 }
 
 impl InputFieldSpec {
@@ -312,11 +552,34 @@ impl InputFieldSpec {
             radius: 10.0,
             pad_h: 12.0,
             pad_v: 10.0,
+            on_submit: None,
+            on_up_when_empty: None,
+            focus_requester: None,
         }
     }
 
     pub(crate) fn with_keyboard(mut self, keyboard: KeyboardOptions) -> Self {
         self.keyboard = keyboard;
+        self
+    }
+
+    pub(crate) fn with_ime_action(mut self, ime_action: ImeAction) -> Self {
+        self.keyboard.ime_action = ime_action;
+        self
+    }
+
+    pub(crate) fn with_submit(mut self, on_submit: Callback) -> Self {
+        self.on_submit = Some(on_submit);
+        self
+    }
+
+    pub(crate) fn with_up_when_empty(mut self, on_up: Callback) -> Self {
+        self.on_up_when_empty = Some(on_up);
+        self
+    }
+
+    pub(crate) fn with_focus(mut self, focus: FocusRef) -> Self {
+        self.focus_requester = Some(focus);
         self
     }
 
@@ -332,8 +595,51 @@ impl InputFieldSpec {
             radius: 18.0,
             pad_h: 14.0,
             pad_v: 9.0,
+            on_submit: None,
+            on_up_when_empty: None,
+            focus_requester: None,
         }
     }
+}
+
+fn wire_key_handlers(
+    mut modifier: Modifier,
+    state: TextFieldState,
+    on_submit: Option<Callback>,
+    on_up_when_empty: Option<Callback>,
+    focus_requester: Option<&FocusRef>,
+) -> Modifier {
+    if let Some(requester) = focus_requester {
+        modifier = modifier.focus_requester(requester.as_requester());
+    }
+    if on_submit.is_some() || on_up_when_empty.is_some() {
+        modifier = modifier.on_preview_key_event(move |event| {
+            if event.type_() != KeyEventType::KeyDown {
+                return false;
+            }
+            let no_mods =
+                !event.is_ctrl_pressed() && !event.is_alt_pressed() && !event.is_meta_pressed();
+            if let Some(submit) = &on_submit
+                && matches!(event.key(), Key::Enter | Key::NumPadEnter)
+                && no_mods
+                && !event.is_shift_pressed()
+            {
+                submit.call();
+                return true;
+            }
+            if let Some(up) = &on_up_when_empty
+                && event.key() == Key::DirectionUp
+                && no_mods
+                && !event.is_shift_pressed()
+                && state.with_text(str::is_empty)
+            {
+                up.call();
+                return true;
+            }
+            false
+        });
+    }
+    modifier
 }
 
 #[composable]
@@ -343,11 +649,17 @@ pub(crate) fn StyledTextField(
     modifier: Modifier,
     palette: CrangramPalette,
 ) {
+    let on_keyboard_action = spec.on_submit.clone().map(|cb| {
+        KeyboardActionHandler::new(move |_| {
+            cb.call();
+        })
+    });
     let options = BasicTextFieldOptions {
         text_style: text_style(spec.font_size, FontWeight::NORMAL, palette.text_primary),
         cursor_color: palette.accent,
         line_limits: spec.line_limits,
         keyboard_options: spec.keyboard,
+        on_keyboard_action,
         ..BasicTextFieldOptions::default()
     };
     let placeholder = spec.placeholder;
@@ -355,9 +667,9 @@ pub(crate) fn StyledTextField(
     let radius = spec.radius;
     let pad_h = spec.pad_h;
     let pad_v = spec.pad_v;
-    BasicTextFieldDecorated(
-        state,
+    let field_mod = wire_key_handlers(
         modifier
+            .height_in(40.0, f32::INFINITY)
             .background(palette.surface)
             .rounded_corners(radius)
             .border(
@@ -366,52 +678,103 @@ pub(crate) fn StyledTextField(
                 RoundedCornerShape::uniform(radius),
             )
             .padding_symmetric(pad_h, pad_v),
-        options,
-        move |scope| {
-            let placeholder_inner = placeholder.clone();
-            Box(
-                Modifier::empty().fill_max_width(),
-                BoxSpec::new().content_alignment(Alignment::CENTER_START),
-                move || {
-                    if state.with_text(str::is_empty) {
-                        TextWithOptions(
-                            placeholder_inner.clone(),
-                            Modifier::empty(),
-                            text_style(font_size, FontWeight::NORMAL, palette.text_muted),
-                            single_line_options(),
-                        );
-                    }
-                    scope.inner_text_field();
-                },
-            );
-        },
+        state,
+        spec.on_submit,
+        spec.on_up_when_empty,
+        spec.focus_requester.as_ref(),
     );
+    BasicTextFieldDecorated(state, field_mod, options, move |scope| {
+        let placeholder_inner = placeholder.clone();
+        Box(
+            Modifier::empty().fill_max_width(),
+            BoxSpec::new().content_alignment(Alignment::CENTER_START),
+            move || {
+                if state.with_text(str::is_empty) {
+                    TextWithOptions(
+                        placeholder_inner.clone(),
+                        Modifier::empty(),
+                        text_style(font_size, FontWeight::NORMAL, palette.text_muted),
+                        single_line_options(),
+                    );
+                }
+                scope.inner_text_field();
+            },
+        );
+    });
+}
+
+#[derive(Clone, PartialEq)]
+pub(crate) struct SecureFieldSpec {
+    pub(crate) placeholder: String,
+    pub(crate) obfuscation_mode: TextObfuscationMode,
+    pub(crate) ime_action: ImeAction,
+    pub(crate) on_submit: Option<Callback>,
+    pub(crate) focus_requester: Option<FocusRef>,
+}
+
+impl SecureFieldSpec {
+    pub(crate) fn new(
+        placeholder: impl Into<String>,
+        obfuscation_mode: TextObfuscationMode,
+    ) -> Self {
+        Self {
+            placeholder: placeholder.into(),
+            obfuscation_mode,
+            ime_action: ImeAction::Done,
+            on_submit: None,
+            focus_requester: None,
+        }
+    }
+
+    pub(crate) fn with_submit(mut self, on_submit: Callback) -> Self {
+        self.on_submit = Some(on_submit);
+        self
+    }
+
+    pub(crate) fn with_focus(mut self, focus: FocusRef) -> Self {
+        self.focus_requester = Some(focus);
+        self
+    }
 }
 
 #[composable]
 pub(crate) fn StyledSecureField(
     state: TextFieldState,
-    placeholder: String,
-    revealed: bool,
+    spec: SecureFieldSpec,
     modifier: Modifier,
     palette: CrangramPalette,
 ) {
-    let obfuscation_mode = if revealed {
-        TextObfuscationMode::Visible
-    } else {
-        TextObfuscationMode::Hidden
-    };
+    let fallback_focus = remember(FocusRef::new).with(Clone::clone);
+    let focus = spec.focus_requester.unwrap_or(fallback_focus);
+    let obfuscation_mode = spec.obfuscation_mode;
+    let on_keyboard_action = spec.on_submit.clone().map(|cb| {
+        KeyboardActionHandler::new(move |_| {
+            cb.call();
+        })
+    });
     let options = SecureTextFieldOptions {
         field: BasicTextFieldOptions {
             text_style: text_style(14.0, FontWeight::NORMAL, palette.text_primary),
             cursor_color: palette.accent,
+            keyboard_options: KeyboardOptions {
+                ime_action: spec.ime_action,
+                auto_correct: false,
+                ..KeyboardOptions::default()
+            },
+            on_keyboard_action,
             ..BasicTextFieldOptions::default()
         },
         obfuscation_mode,
         obfuscation_character: '•',
     };
+    let tap_focus = focus.clone();
+    let placeholder = spec.placeholder;
+    let on_submit = spec.on_submit;
+    // Wrapping BasicSecureTextField preserves secure=true (no clipboard copy/cut or accessibility leak)
+    // because OutputTransformation is not re-exported from cranpose. Tapping padding delegates focus.
     Box(
         modifier
+            .height_in(44.0, f32::INFINITY)
             .background(palette.surface)
             .rounded_corners(10.0)
             .border(
@@ -419,6 +782,9 @@ pub(crate) fn StyledSecureField(
                 Brush::solid(palette.divider),
                 RoundedCornerShape::uniform(10.0),
             )
+            .clickable(move |_: Point| {
+                tap_focus.request_focus();
+            })
             .padding_symmetric(12.0, 10.0),
         BoxSpec::new().content_alignment(Alignment::CENTER_START),
         move || {
@@ -430,7 +796,14 @@ pub(crate) fn StyledSecureField(
                     single_line_options(),
                 );
             }
-            BasicSecureTextField(state, Modifier::empty().fill_max_width(), options.clone());
+            let inner_mod = wire_key_handlers(
+                Modifier::empty().fill_max_width(),
+                state,
+                on_submit.clone(),
+                None,
+                Some(&focus),
+            );
+            BasicSecureTextField(state, inner_mod, options.clone());
         },
     );
 }

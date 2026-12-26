@@ -1,0 +1,1128 @@
+//! Initial sync, updates dispatch, history pagination, folder filtering, dialogs, and search.
+
+use crangram_tl::{
+    TlDeserialize,
+    api::{enums, functions, types},
+};
+use cranpose_services::{PushPlatform, push_token, unix_time_secs};
+
+use super::{
+    PendingRpc, TelegramClient, auth,
+    messaging::{self, MessageOrigin},
+    secret, voip,
+};
+use crate::{
+    model::{AuthStage, ChatId, ConnectionStatus, DeliveryState, DialogSummary, FolderTab},
+    storage::load_media,
+    updates::{
+        SyncState, extract_chat_message, extract_chat_record, extract_contact_summary,
+        extract_dialog_filter_rule, extract_dialog_summary, extract_peer_avatar_target,
+        extract_reactions, extract_typing_label, extract_user_record, message_preview,
+        peer_to_chat_id,
+    },
+};
+
+const INITIAL_HISTORY_LIMIT: i32 = 40;
+const DIALOGS_LIMIT: i32 = 60;
+const CHANNEL_DIFF_LIMIT: i32 = 100;
+
+/// Controls whether ingested messages may emit OS notifications.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SyncNotify {
+    Notify,
+    Silent,
+}
+
+pub(crate) fn request_initial_sync(c: &mut TelegramClient) {
+    if !c.link.is_ready() || !matches!(c.auth_stage, AuthStage::Authorized) {
+        return;
+    }
+    c.send_rpc_tracked(&functions::updates::GetState, PendingRpc::GetState);
+    let dialogs_req = functions::messages::GetDialogs {
+        exclude_pinned: false,
+        folder_id: None,
+        offset_date: 0,
+        offset_id: 0,
+        offset_peer: enums::InputPeer::Empty(types::InputPeerEmpty),
+        limit: DIALOGS_LIMIT,
+        hash: 0,
+    };
+    c.send_rpc_tracked(&dialogs_req, PendingRpc::GetDialogs);
+    c.send_rpc_tracked(
+        &functions::messages::GetDialogFilters,
+        PendingRpc::GetDialogFilters,
+    );
+    c.send_rpc_tracked(
+        &functions::contacts::GetContacts { hash: 0 },
+        PendingRpc::GetContacts,
+    );
+}
+
+pub(crate) fn handle_open_chat(c: &mut TelegramClient, chat: Option<ChatId>) {
+    c.active_chat = chat;
+    c.first_unread_id = None;
+    if let Some(chat_id) = chat {
+        let key = chat_id.stable_key();
+        if let ChatId::Secret(secret_id) = chat_id {
+            messaging::mark_secret_chat_read(c, secret_id);
+            if let Some(dialog) = c.dialogs.get_mut(&key) {
+                dialog.unread_count = 0;
+            }
+            recompute_folder_unreads(c);
+            c.mark_dirty();
+            return;
+        }
+        compute_first_unread_id(c, chat_id);
+        if !c.history_loaded.contains(&key) && c.history_loading != Some(chat_id) {
+            fetch_history(c, chat_id, 0);
+        }
+    }
+    c.mark_dirty();
+}
+
+pub(crate) fn handle_load_older_history(c: &mut TelegramClient) {
+    let Some(chat) = c.active_chat else {
+        return;
+    };
+    if chat.is_secret() || c.history_loading == Some(chat) {
+        return;
+    }
+    let oldest_id = c
+        .messages
+        .get(&chat.stable_key())
+        .and_then(|list| list.first())
+        .map_or(0, |msg| msg.id as i32);
+    fetch_history(c, chat, oldest_id);
+}
+
+fn fetch_history(c: &mut TelegramClient, chat: ChatId, offset_id: i32) {
+    let Some(peer) = c.input_peer_for(chat) else {
+        return;
+    };
+    c.history_loading = Some(chat);
+    let req = functions::messages::GetHistory {
+        peer,
+        offset_id,
+        offset_date: 0,
+        add_offset: 0,
+        limit: INITIAL_HISTORY_LIMIT,
+        max_id: 0,
+        min_id: 0,
+        hash: 0,
+    };
+    c.send_rpc_tracked(&req, PendingRpc::GetHistory { chat });
+}
+
+fn compute_first_unread_id(c: &mut TelegramClient, chat: ChatId) {
+    let key = chat.stable_key();
+    let has_unread = c.dialogs.get(&key).is_some_and(|d| d.unread_count > 0);
+    if !has_unread {
+        c.first_unread_id = None;
+        return;
+    }
+    let Some(&read_max) = c.dialog_read_inbox_max_id.get(&key) else {
+        return;
+    };
+    c.first_unread_id = c.messages.get(&key).and_then(|list| {
+        list.iter()
+            .find(|m| !m.outgoing && m.id > i64::from(read_max))
+            .map(|m| m.id)
+    });
+}
+
+pub(crate) fn on_updates_state(c: &mut TelegramClient, body: &[u8]) {
+    let Ok(state) = types::updates::State::from_bytes(body) else {
+        return;
+    };
+    let has_cursor = c.sync.pts > 0 || c.sync.qts > 0 || c.sync.seq > 0;
+    let behind = (c.sync.pts > 0 && state.pts > c.sync.pts)
+        || (c.sync.qts > 0 && state.qts > c.sync.qts)
+        || (c.sync.seq > 0 && state.seq > c.sync.seq);
+    if has_cursor && behind {
+        let diff_req = functions::updates::GetDifference {
+            pts: c.sync.pts,
+            pts_limit: None,
+            pts_total_limit: None,
+            date: c.sync.date.max(1),
+            qts: c.sync.qts,
+            qts_limit: None,
+        };
+        c.send_rpc_tracked(&diff_req, PendingRpc::GetDifference);
+    } else {
+        c.sync = SyncState {
+            pts: state.pts,
+            qts: state.qts,
+            seq: state.seq,
+            date: state.date,
+        };
+        c.persist_sync();
+    }
+    c.connection = ConnectionStatus::Connected;
+    c.mark_dirty();
+}
+
+pub(crate) fn on_updates_difference(c: &mut TelegramClient, body: &[u8], now_ms: u64) {
+    let Ok(diff) = enums::updates::Difference::from_bytes(body) else {
+        return;
+    };
+    let now_secs = unix_time_secs() as i32;
+    match diff {
+        enums::updates::Difference::Difference(d) => {
+            ingest_users_chats(c, &d.users, &d.chats);
+            for msg in &d.new_messages {
+                ingest_message(c, msg, now_secs, SyncNotify::Notify, MessageOrigin::Live);
+            }
+            for enc in &d.new_encrypted_messages {
+                let _ = secret::handle_incoming_encrypted_message(c, enc, now_ms);
+            }
+            for upd in &d.other_updates {
+                handle_single_update(c, upd, now_ms);
+            }
+            c.sync = SyncState {
+                pts: d.state.pts,
+                qts: d.state.qts,
+                seq: d.state.seq,
+                date: d.state.date,
+            };
+            c.persist_sync();
+        }
+        enums::updates::Difference::Slice(s) => {
+            ingest_users_chats(c, &s.users, &s.chats);
+            for msg in &s.new_messages {
+                ingest_message(c, msg, now_secs, SyncNotify::Notify, MessageOrigin::Live);
+            }
+            for enc in &s.new_encrypted_messages {
+                let _ = secret::handle_incoming_encrypted_message(c, enc, now_ms);
+            }
+            for upd in &s.other_updates {
+                handle_single_update(c, upd, now_ms);
+            }
+            c.sync = SyncState {
+                pts: s.intermediate_state.pts,
+                qts: s.intermediate_state.qts,
+                seq: s.intermediate_state.seq,
+                date: s.intermediate_state.date,
+            };
+            c.persist_sync();
+            let next = functions::updates::GetDifference {
+                pts: c.sync.pts,
+                pts_limit: None,
+                pts_total_limit: None,
+                date: c.sync.date.max(1),
+                qts: c.sync.qts,
+                qts_limit: None,
+            };
+            c.send_rpc_tracked(&next, PendingRpc::GetDifference);
+        }
+        enums::updates::Difference::TooLong(t) => {
+            c.sync.pts = t.pts;
+            c.persist_sync();
+            request_initial_sync(c);
+        }
+        enums::updates::Difference::Empty(_) => {}
+    }
+    c.mark_dirty();
+}
+
+pub(crate) fn on_channel_difference(
+    c: &mut TelegramClient,
+    channel_id: i64,
+    body: &[u8],
+    now_ms: u64,
+) {
+    let Ok(diff) = enums::updates::ChannelDifference::from_bytes(body) else {
+        return;
+    };
+    let now_secs = unix_time_secs() as i32;
+    match diff {
+        enums::updates::ChannelDifference::Empty(e) => {
+            record_channel_pts(c, channel_id, e.pts);
+        }
+        enums::updates::ChannelDifference::ChannelDifference(d) => {
+            ingest_users_chats(c, &d.users, &d.chats);
+            for msg in &d.new_messages {
+                ingest_message(c, msg, now_secs, SyncNotify::Notify, MessageOrigin::Live);
+            }
+            for upd in &d.other_updates {
+                handle_single_update(c, upd, now_ms);
+            }
+            record_channel_pts(c, channel_id, d.pts);
+            if !d.r#final {
+                request_channel_difference(c, channel_id, d.pts);
+            }
+        }
+        enums::updates::ChannelDifference::TooLong(t) => {
+            ingest_users_chats(c, &t.users, &t.chats);
+            for msg in &t.messages {
+                ingest_message(c, msg, now_secs, SyncNotify::Silent, MessageOrigin::History);
+            }
+            if let enums::Dialog::Dialog(ref d) = t.dialog
+                && let Some(pts) = d.pts
+            {
+                record_channel_pts(c, channel_id, pts);
+            }
+        }
+    }
+    c.mark_dirty();
+}
+
+fn request_channel_difference(c: &mut TelegramClient, channel_id: i64, pts: i32) {
+    let Some(rec) = c.chats.get(&channel_id) else {
+        return;
+    };
+    let req = functions::updates::GetChannelDifference {
+        force: false,
+        channel: enums::InputChannel::InputChannel(types::InputChannel {
+            channel_id,
+            access_hash: rec.access_hash,
+        }),
+        filter: enums::ChannelMessagesFilter::Empty(types::ChannelMessagesFilterEmpty),
+        pts: pts.max(1),
+        limit: CHANNEL_DIFF_LIMIT,
+    };
+    c.send_rpc_tracked(&req, PendingRpc::GetChannelDifference { channel_id });
+}
+
+fn record_channel_pts(c: &mut TelegramClient, channel_id: i64, pts: i32) {
+    let slot = c.channel_pts.entry(channel_id).or_insert(0);
+    if pts > *slot {
+        *slot = pts;
+    }
+}
+
+pub(crate) fn on_dialogs(c: &mut TelegramClient, body: &[u8]) {
+    let Ok(dialogs_enum) = enums::messages::Dialogs::from_bytes(body) else {
+        return;
+    };
+    let (dialogs, messages, chats, users) = match dialogs_enum {
+        enums::messages::Dialogs::Dialogs(d) => (d.dialogs, d.messages, d.chats, d.users),
+        enums::messages::Dialogs::Slice(d) => (d.dialogs, d.messages, d.chats, d.users),
+        enums::messages::Dialogs::NotModified(_) => return,
+    };
+    ingest_users_chats(c, &users, &chats);
+    let now_secs = unix_time_secs() as i32;
+    for msg in &messages {
+        ingest_message(c, msg, now_secs, SyncNotify::Silent, MessageOrigin::History);
+    }
+    for dialog in &dialogs {
+        let enums::Dialog::Dialog(raw) = dialog else {
+            continue;
+        };
+        let chat_id = peer_to_chat_id(&raw.peer);
+        let key = chat_id.stable_key();
+        c.dialog_read_inbox_max_id
+            .insert(key, raw.read_inbox_max_id);
+        if let ChatId::Channel(cid) = chat_id
+            && let Some(pts) = raw.pts
+        {
+            record_channel_pts(c, cid, pts);
+        }
+        let top = c
+            .messages
+            .get(&key)
+            .and_then(|list| list.iter().find(|m| m.id == i64::from(raw.top_message)));
+        if let Some(mut summary) = extract_dialog_summary(dialog, top, &c.users, &c.chats, now_secs)
+        {
+            if let Some(cached) = c.avatar_cache.get(&key) {
+                summary.avatar_bytes = Some(cached.clone());
+            }
+            if let Some(local_draft) = c.drafts.get(&key) {
+                summary.draft = Some(local_draft.clone());
+            }
+            c.dialogs.insert(key, summary);
+            queue_peer_avatar(c, chat_id);
+        }
+    }
+    secret::seed_secret_dialogs(c);
+    recompute_folder_unreads(c);
+    c.connection = ConnectionStatus::Connected;
+    c.mark_dirty();
+}
+
+pub(crate) fn on_dialog_filters(c: &mut TelegramClient, body: &[u8]) {
+    let Ok(resp) = types::messages::DialogFilters::from_bytes(body) else {
+        return;
+    };
+    c.dialog_filters.clear();
+    let mut tabs = vec![FolderTab {
+        id: 0,
+        title: "All Chats".to_owned(),
+        unread_count: 0,
+    }];
+    for filter in &resp.filters {
+        if let Some(rule) = extract_dialog_filter_rule(filter, c.session.user_id)
+            && rule.id() != 0
+        {
+            tabs.push(FolderTab {
+                id: rule.id(),
+                title: rule.title().to_owned(),
+                unread_count: 0,
+            });
+            c.dialog_filters.push(rule);
+        }
+    }
+    c.folders = tabs;
+    recompute_folder_unreads(c);
+    c.mark_dirty();
+}
+
+pub(crate) fn recompute_folder_unreads(c: &mut TelegramClient) {
+    let all_unread = c
+        .dialogs
+        .values()
+        .filter(|d| d.folder_id != 1 && d.unread_count > 0)
+        .count() as u32;
+    let archived_unread = c
+        .dialogs
+        .values()
+        .filter(|d| d.folder_id == 1 && d.unread_count > 0)
+        .count() as u32;
+    let has_archived = c.dialogs.values().any(|d| d.folder_id == 1);
+
+    let mut tabs = vec![FolderTab {
+        id: 0,
+        title: "All Chats".to_owned(),
+        unread_count: all_unread,
+    }];
+    if has_archived {
+        tabs.push(FolderTab {
+            id: 1,
+            title: "Archived".to_owned(),
+            unread_count: archived_unread,
+        });
+    }
+    for rule in &c.dialog_filters {
+        let unread_count = c
+            .dialogs
+            .values()
+            .filter(|d| d.unread_count > 0 && dialog_matches_rule(c, d, rule))
+            .count() as u32;
+        tabs.push(FolderTab {
+            id: rule.id(),
+            title: rule.title().to_owned(),
+            unread_count,
+        });
+    }
+    c.folders = tabs;
+}
+
+pub(crate) fn dialog_matches_active_folder(c: &TelegramClient, dialog: &DialogSummary) -> bool {
+    match c.active_folder_id {
+        0 => dialog.folder_id != 1,
+        1 => dialog.folder_id == 1,
+        custom_id => c
+            .dialog_filters
+            .iter()
+            .find(|r| r.id() == custom_id)
+            .is_some_and(|rule| dialog_matches_rule(c, dialog, rule)),
+    }
+}
+
+fn dialog_matches_rule(
+    c: &TelegramClient,
+    dialog: &DialogSummary,
+    rule: &crate::updates::DialogFilterRule,
+) -> bool {
+    let secret_peer = match dialog.id {
+        ChatId::Secret(sid) => c
+            .secret_chats
+            .iter()
+            .find(|s| s.id().0 == sid)
+            .map(crangram_secret::SecretChat::peer_user_id),
+        _ => None,
+    };
+    rule.matches(dialog, &c.users, &c.chats, secret_peer)
+}
+
+pub(crate) fn on_contacts(c: &mut TelegramClient, body: &[u8]) {
+    let Ok(enums::contacts::Contacts::Contacts(data)) = enums::contacts::Contacts::from_bytes(body)
+    else {
+        return;
+    };
+    ingest_users_chats(c, &data.users, &[]);
+    c.contacts = data
+        .contacts
+        .iter()
+        .filter_map(|entry| c.users.get(&entry.user_id).map(extract_contact_summary))
+        .collect();
+    c.mark_dirty();
+}
+
+pub(crate) fn handle_search(c: &mut TelegramClient, query: String) {
+    let trimmed = query.trim().to_owned();
+    c.last_search_query.clone_from(&trimmed);
+    if trimmed.is_empty() {
+        c.search_results.clear();
+        c.mark_dirty();
+        return;
+    }
+    let lower = trimmed.to_lowercase();
+    c.search_results = c
+        .dialogs
+        .values()
+        .filter(|d| {
+            d.title.to_lowercase().contains(&lower)
+                || d.preview.to_lowercase().contains(&lower)
+                || d.username
+                    .as_deref()
+                    .is_some_and(|u| u.to_lowercase().contains(&lower))
+        })
+        .cloned()
+        .collect();
+    if c.link.is_ready() && matches!(c.auth_stage, AuthStage::Authorized) {
+        let req = functions::messages::SearchGlobal {
+            broadcasts_only: false,
+            groups_only: false,
+            users_only: false,
+            folder_id: None,
+            community: None,
+            q: trimmed,
+            filter: enums::MessagesFilter::InputMessagesFilterEmpty(
+                types::InputMessagesFilterEmpty,
+            ),
+            min_date: 0,
+            max_date: 0,
+            offset_rate: 0,
+            offset_peer: enums::InputPeer::Empty(types::InputPeerEmpty),
+            offset_id: 0,
+            limit: 20,
+        };
+        c.send_rpc_tracked(&req, PendingRpc::SearchGlobal);
+    }
+    c.mark_dirty();
+}
+
+pub(crate) fn handle_search_contacts(c: &mut TelegramClient, query: String) {
+    let trimmed = query.trim().trim_start_matches('@').to_owned();
+    if trimmed.is_empty() {
+        c.contact_search_results.clear();
+        c.mark_dirty();
+        return;
+    }
+    let lower = trimmed.to_lowercase();
+    c.contact_search_results = c
+        .contacts
+        .iter()
+        .filter(|ct| {
+            ct.name.to_lowercase().contains(&lower)
+                || ct
+                    .username
+                    .as_deref()
+                    .is_some_and(|u| u.to_lowercase().contains(&lower))
+        })
+        .cloned()
+        .collect();
+    if c.link.is_ready() && matches!(c.auth_stage, AuthStage::Authorized) {
+        let req = functions::contacts::Search {
+            broadcasts: false,
+            bots: false,
+            q: trimmed,
+            limit: 20,
+        };
+        c.send_rpc_tracked(&req, PendingRpc::SearchContacts);
+    }
+    c.mark_dirty();
+}
+
+pub(crate) fn on_contact_search(c: &mut TelegramClient, body: &[u8]) {
+    let Ok(found) = types::contacts::Found::from_bytes(body) else {
+        return;
+    };
+    ingest_users_chats(c, &found.users, &found.chats);
+    let mut results = Vec::new();
+    for peer in found.my_results.iter().chain(found.results.iter()) {
+        if let enums::Peer::User(u) = peer
+            && !results
+                .iter()
+                .any(|ct: &crate::model::ContactSummary| ct.user_id == u.user_id)
+            && let Some(rec) = c.users.get(&u.user_id)
+        {
+            results.push(extract_contact_summary(rec));
+        }
+    }
+    c.contact_search_results = results;
+    c.mark_dirty();
+}
+
+pub(crate) fn handle_update_profile(
+    c: &mut TelegramClient,
+    first_name: String,
+    last_name: String,
+    about: String,
+) {
+    let first = first_name.trim().to_owned();
+    let last = last_name.trim().to_owned();
+    let bio = about.trim().to_owned();
+    let req = functions::account::UpdateProfile {
+        first_name: Some(first.clone()),
+        last_name: Some(last.clone()),
+        about: Some(bio),
+    };
+    c.send_rpc_tracked(
+        &req,
+        PendingRpc::UpdateProfile {
+            first_name: first,
+            last_name: last,
+        },
+    );
+}
+
+pub(crate) fn on_profile_updated(
+    c: &mut TelegramClient,
+    first_name: String,
+    last_name: String,
+    body: &[u8],
+) {
+    if let Ok(user) = enums::User::from_bytes(body)
+        && let Some(rec) = extract_user_record(&user)
+    {
+        c.users.insert(rec.id, rec);
+    } else if let Some(uid) = c.session.user_id
+        && let Some(rec) = c.users.get_mut(&uid)
+    {
+        rec.first_name = first_name;
+        rec.last_name = last_name;
+    }
+    c.status_banner = Some("Profile updated".to_owned());
+    c.mark_dirty();
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PinState {
+    Pinned,
+    Unpinned,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MuteState {
+    Muted,
+    Unmuted,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ArchiveState {
+    Archived,
+    Active,
+}
+
+pub(crate) fn handle_pin_dialog(c: &mut TelegramClient, chat: ChatId, state: PinState) {
+    let pinned = state == PinState::Pinned;
+    if let Some(dialog) = c.dialogs.get_mut(&chat.stable_key()) {
+        dialog.pinned = pinned;
+    }
+    if !chat.is_secret()
+        && let Some(peer) = c.input_peer_for(chat)
+    {
+        let req = functions::messages::ToggleDialogPin {
+            pinned,
+            peer: enums::InputDialogPeer::InputDialogPeer(types::InputDialogPeer { peer }),
+        };
+        if let Err(err) = c.link.send_rpc(&req) {
+            log::debug!("failed to toggle dialog pin: {err}");
+        }
+    }
+    c.mark_dirty();
+}
+
+pub(crate) fn handle_mute_dialog(c: &mut TelegramClient, chat: ChatId, state: MuteState) {
+    let muted = state == MuteState::Muted;
+    if let Some(dialog) = c.dialogs.get_mut(&chat.stable_key()) {
+        dialog.muted = muted;
+    }
+    if !chat.is_secret()
+        && let Some(peer) = c.input_peer_for(chat)
+    {
+        let req = functions::account::UpdateNotifySettings {
+            peer: enums::InputNotifyPeer::InputNotifyPeer(types::InputNotifyPeer { peer }),
+            settings: types::InputPeerNotifySettings {
+                show_previews: None,
+                silent: None,
+                mute_until: Some(if muted { i32::MAX } else { 0 }),
+                sound: None,
+                stories_muted: None,
+                stories_hide_sender: None,
+                stories_sound: None,
+            },
+        };
+        if let Err(err) = c.link.send_rpc(&req) {
+            log::debug!("failed to update notify settings: {err}");
+        }
+    }
+    c.mark_dirty();
+}
+
+pub(crate) fn handle_archive_dialog(c: &mut TelegramClient, chat: ChatId, state: ArchiveState) {
+    let folder_id = i32::from(state == ArchiveState::Archived);
+    if let Some(dialog) = c.dialogs.get_mut(&chat.stable_key()) {
+        dialog.folder_id = folder_id;
+    }
+    if !chat.is_secret()
+        && let Some(peer) = c.input_peer_for(chat)
+    {
+        let req = functions::folders::EditPeerFolders {
+            folder_peers: vec![types::InputFolderPeer { peer, folder_id }],
+        };
+        if let Err(err) = c.link.send_rpc(&req) {
+            log::debug!("failed to archive dialog: {err}");
+        }
+    }
+    recompute_folder_unreads(c);
+    c.mark_dirty();
+}
+
+pub(crate) fn on_history(c: &mut TelegramClient, chat: ChatId, body: &[u8]) {
+    if c.history_loading == Some(chat) {
+        c.history_loading = None;
+    }
+    c.history_loaded.insert(chat.stable_key());
+    let Ok(resp) = enums::messages::Messages::from_bytes(body) else {
+        c.mark_dirty();
+        return;
+    };
+    let (messages, chats, users) = match resp {
+        enums::messages::Messages::Messages(m) => (m.messages, m.chats, m.users),
+        enums::messages::Messages::Slice(m) => (m.messages, m.chats, m.users),
+        enums::messages::Messages::ChannelMessages(m) => {
+            if let ChatId::Channel(cid) = chat {
+                record_channel_pts(c, cid, m.pts);
+            }
+            (m.messages, m.chats, m.users)
+        }
+        enums::messages::Messages::NotModified(_) => {
+            c.mark_dirty();
+            return;
+        }
+    };
+    ingest_users_chats(c, &users, &chats);
+    let now_secs = unix_time_secs() as i32;
+    for msg in &messages {
+        ingest_message(c, msg, now_secs, SyncNotify::Silent, MessageOrigin::History);
+    }
+    if c.active_chat == Some(chat) {
+        compute_first_unread_id(c, chat);
+    }
+    c.mark_dirty();
+}
+
+pub(crate) fn on_search_global(c: &mut TelegramClient, body: &[u8]) {
+    let Ok(resp) = enums::messages::Messages::from_bytes(body) else {
+        return;
+    };
+    let (messages, chats, users) = match resp {
+        enums::messages::Messages::Messages(m) => (m.messages, m.chats, m.users),
+        enums::messages::Messages::Slice(m) => (m.messages, m.chats, m.users),
+        enums::messages::Messages::ChannelMessages(m) => (m.messages, m.chats, m.users),
+        enums::messages::Messages::NotModified(_) => return,
+    };
+    ingest_users_chats(c, &users, &chats);
+    let now_secs = unix_time_secs() as i32;
+    for msg in &messages {
+        if let Some(extracted) = extract_chat_message(msg, &c.users, &c.chats, now_secs)
+            && !c.search_results.iter().any(|d| d.id == extracted.chat)
+        {
+            let chat_id = extracted.chat;
+            let chat_msg = extracted.message;
+            let title = c
+                .dialogs
+                .get(&chat_id.stable_key())
+                .map_or_else(|| chat_msg.sender_name.clone(), |d| d.title.clone());
+            c.search_results.push(DialogSummary {
+                id: chat_id,
+                title,
+                username: None,
+                preview: message_preview(&chat_msg),
+                time_label: chat_msg.time_label,
+                last_date: chat_msg.date,
+                unread_count: 0,
+                pinned: false,
+                muted: false,
+                online: false,
+                activity_label: None,
+                is_secret: false,
+                secret_status: None,
+                pending_secret_request: false,
+                draft: None,
+                avatar_color: (chat_id.stable_key().unsigned_abs() % 8) as u8,
+                avatar_bytes: c.avatar_cache.get(&chat_id.stable_key()).cloned(),
+                folder_id: 0,
+                supports_calls: matches!(chat_id, ChatId::User(_)),
+                access_hash: c.access_hash_for(chat_id),
+            });
+        }
+    }
+    c.mark_dirty();
+}
+
+pub(crate) fn handle_updates_bytes(c: &mut TelegramClient, bytes: &[u8], now_ms: u64) {
+    if let Ok(updates) = enums::Updates::from_bytes(bytes) {
+        process_updates(c, updates, now_ms);
+    }
+}
+
+pub(crate) fn process_updates(c: &mut TelegramClient, updates: enums::Updates, now_ms: u64) {
+    let now_secs = unix_time_secs() as i32;
+    match updates {
+        enums::Updates::Updates(u) => {
+            ingest_users_chats(c, &u.users, &u.chats);
+            c.sync.apply_seq(u.seq);
+            c.sync.apply_date(u.date);
+            for upd in &u.updates {
+                handle_single_update(c, upd, now_ms);
+            }
+            c.persist_sync();
+        }
+        enums::Updates::Combined(u) => {
+            ingest_users_chats(c, &u.users, &u.chats);
+            c.sync.apply_seq(u.seq);
+            c.sync.apply_date(u.date);
+            for upd in &u.updates {
+                handle_single_update(c, upd, now_ms);
+            }
+            c.persist_sync();
+        }
+        enums::Updates::UpdateShort(s) => {
+            c.sync.apply_date(s.date);
+            handle_single_update(c, &s.update, now_ms);
+            c.persist_sync();
+        }
+        enums::Updates::UpdateShortMessage(m) => {
+            messaging::ingest_short_user_message(c, *m, now_secs);
+        }
+        enums::Updates::UpdateShortChatMessage(m) => {
+            messaging::ingest_short_chat_message(c, *m, now_secs);
+        }
+        enums::Updates::TooLong(_) => {
+            c.send_rpc_tracked(&functions::updates::GetState, PendingRpc::GetState);
+        }
+        enums::Updates::UpdateShortSentMessage(_) => {}
+    }
+}
+
+pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, now_ms: u64) {
+    let now_secs = unix_time_secs() as i32;
+    match upd {
+        enums::Update::MessageId(u) => {
+            messaging::on_message_id(c, u.random_id, i64::from(u.id));
+        }
+        enums::Update::LoginToken(_) => {
+            auth::handle_update_login_token(c);
+        }
+        enums::Update::NewMessage(u) => {
+            ingest_message(
+                c,
+                &u.message,
+                now_secs,
+                SyncNotify::Notify,
+                MessageOrigin::Live,
+            );
+            c.sync.apply_pts(u.pts);
+        }
+        enums::Update::NewChannelMessage(u) => {
+            if let enums::Message::Message(ref m) = u.message
+                && let enums::Peer::Channel(ref ch) = m.peer_id
+            {
+                record_channel_pts(c, ch.channel_id, u.pts);
+            }
+            ingest_message(
+                c,
+                &u.message,
+                now_secs,
+                SyncNotify::Notify,
+                MessageOrigin::Live,
+            );
+        }
+        enums::Update::EditMessage(u) => {
+            ingest_message(
+                c,
+                &u.message,
+                now_secs,
+                SyncNotify::Silent,
+                MessageOrigin::History,
+            );
+            c.sync.apply_pts(u.pts);
+        }
+        enums::Update::EditChannelMessage(u) => {
+            if let enums::Message::Message(ref m) = u.message
+                && let enums::Peer::Channel(ref ch) = m.peer_id
+            {
+                record_channel_pts(c, ch.channel_id, u.pts);
+            }
+            ingest_message(
+                c,
+                &u.message,
+                now_secs,
+                SyncNotify::Silent,
+                MessageOrigin::History,
+            );
+        }
+        enums::Update::DeleteMessages(u) => {
+            for list in c.messages.values_mut() {
+                list.retain(|msg| !u.messages.contains(&(msg.id as i32)));
+            }
+            c.sync.apply_pts(u.pts);
+            c.mark_dirty();
+        }
+        enums::Update::DeleteChannelMessages(u) => {
+            record_channel_pts(c, u.channel_id, u.pts);
+            let key = ChatId::Channel(u.channel_id).stable_key();
+            if let Some(list) = c.messages.get_mut(&key) {
+                list.retain(|msg| !u.messages.contains(&(msg.id as i32)));
+            }
+            c.mark_dirty();
+        }
+        enums::Update::ReadHistoryInbox(u) => {
+            let key = peer_to_chat_id(&u.peer).stable_key();
+            c.dialog_read_inbox_max_id.insert(key, u.max_id);
+            if let Some(d) = c.dialogs.get_mut(&key) {
+                d.unread_count = u32::try_from(u.still_unread_count.max(0)).unwrap_or(0);
+            }
+            c.sync.apply_pts(u.pts);
+            recompute_folder_unreads(c);
+            c.mark_dirty();
+        }
+        enums::Update::ReadHistoryOutbox(u) => {
+            let key = peer_to_chat_id(&u.peer).stable_key();
+            mark_outgoing_read(c, key, i64::from(u.max_id));
+            c.sync.apply_pts(u.pts);
+        }
+        enums::Update::ReadChannelInbox(u) => {
+            let key = ChatId::Channel(u.channel_id).stable_key();
+            c.dialog_read_inbox_max_id.insert(key, u.max_id);
+            if let Some(d) = c.dialogs.get_mut(&key) {
+                d.unread_count = u32::try_from(u.still_unread_count.max(0)).unwrap_or(0);
+            }
+            record_channel_pts(c, u.channel_id, u.pts);
+            recompute_folder_unreads(c);
+            c.mark_dirty();
+        }
+        enums::Update::ReadChannelOutbox(u) => {
+            mark_outgoing_read(
+                c,
+                ChatId::Channel(u.channel_id).stable_key(),
+                i64::from(u.max_id),
+            );
+        }
+        enums::Update::ReadMessagesContents(u) => {
+            c.sync.apply_pts(u.pts);
+        }
+        enums::Update::DialogPinned(u) => {
+            if let enums::DialogPeer::DialogPeer(dp) = &u.peer {
+                let key = peer_to_chat_id(&dp.peer).stable_key();
+                if let Some(d) = c.dialogs.get_mut(&key) {
+                    d.pinned = u.pinned;
+                    c.mark_dirty();
+                }
+            }
+        }
+        enums::Update::PinnedDialogs(u) => {
+            let folder_id = u.folder_id.unwrap_or(0);
+            let pinned_keys: Vec<i64> = u
+                .order
+                .as_deref()
+                .unwrap_or(&[])
+                .iter()
+                .filter_map(|dp| match dp {
+                    enums::DialogPeer::DialogPeer(inner) => {
+                        Some(peer_to_chat_id(&inner.peer).stable_key())
+                    }
+                    _ => None,
+                })
+                .collect();
+            for (&key, dialog) in &mut c.dialogs {
+                if dialog.folder_id == folder_id {
+                    dialog.pinned = pinned_keys.contains(&key);
+                }
+            }
+            c.mark_dirty();
+        }
+        enums::Update::ChannelTooLong(u) => {
+            let local_pts = c
+                .channel_pts
+                .get(&u.channel_id)
+                .copied()
+                .or(u.pts)
+                .unwrap_or(1);
+            request_channel_difference(c, u.channel_id, local_pts);
+        }
+        enums::Update::UserTyping(u) => {
+            messaging::update_typing(
+                c,
+                ChatId::User(u.user_id).stable_key(),
+                extract_typing_label(&u.action),
+                now_ms,
+            );
+        }
+        enums::Update::ChatUserTyping(u) => {
+            messaging::update_typing(
+                c,
+                ChatId::Group(u.chat_id).stable_key(),
+                extract_typing_label(&u.action),
+                now_ms,
+            );
+        }
+        enums::Update::ChannelUserTyping(u) => {
+            messaging::update_typing(
+                c,
+                ChatId::Channel(u.channel_id).stable_key(),
+                extract_typing_label(&u.action),
+                now_ms,
+            );
+        }
+        enums::Update::UserStatus(u) => {
+            let online = matches!(u.status, enums::UserStatus::Online(_));
+            if let Some(user) = c.users.get_mut(&u.user_id) {
+                user.online = online;
+            }
+            if let Some(dialog) = c.dialogs.get_mut(&ChatId::User(u.user_id).stable_key()) {
+                dialog.online = online;
+            }
+            if let Some(contact) = c.contacts.iter_mut().find(|ct| ct.user_id == u.user_id) {
+                contact.online = online;
+            }
+            c.mark_dirty();
+        }
+        enums::Update::MessageReactions(u) => {
+            let chat = peer_to_chat_id(&u.peer);
+            if let Some(list) = c.messages.get_mut(&chat.stable_key())
+                && let Some(msg) = list.iter_mut().find(|m| m.id == i64::from(u.msg_id))
+            {
+                msg.reactions = extract_reactions(&u.reactions);
+                c.mark_dirty();
+            }
+        }
+        enums::Update::Encryption(u) => secret::handle_update_encryption(c, &u.chat),
+        enums::Update::NewEncryptedMessage(u) => {
+            if secret::handle_incoming_encrypted_message(c, &u.message, now_ms) {
+                c.sync.apply_qts(u.qts);
+            }
+        }
+        enums::Update::PhoneCall(u) => voip::handle_phone_call(c, &u.phone_call, now_ms),
+        enums::Update::PhoneCallSignalingData(u) => {
+            voip::handle_signaling_data(c, u.phone_call_id, &u.data, now_ms);
+        }
+        _ => {}
+    }
+}
+
+fn mark_outgoing_read(c: &mut TelegramClient, chat_key: i64, max_id: i64) {
+    let mut changed = false;
+    if let Some(list) = c.messages.get_mut(&chat_key) {
+        for msg in list {
+            if msg.outgoing && msg.id <= max_id && msg.delivery != DeliveryState::Read {
+                msg.delivery = DeliveryState::Read;
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        c.mark_dirty();
+    }
+}
+
+pub(crate) fn ingest_users_chats(
+    c: &mut TelegramClient,
+    users: &[enums::User],
+    chats: &[enums::Chat],
+) {
+    for user in users {
+        if let Some(rec) = extract_user_record(user) {
+            let uid = rec.id;
+            c.users.insert(uid, rec);
+            queue_peer_avatar(c, ChatId::User(uid));
+        }
+    }
+    for chat in chats {
+        if let Some(rec) = extract_chat_record(chat) {
+            let cid = if rec.is_channel {
+                ChatId::Channel(rec.id)
+            } else {
+                ChatId::Group(rec.id)
+            };
+            c.chats.insert(rec.id, rec);
+            queue_peer_avatar(c, cid);
+        }
+    }
+}
+
+fn queue_peer_avatar(c: &mut TelegramClient, chat: ChatId) {
+    let Some((cache_key, target)) = extract_peer_avatar_target(chat, &c.users, &c.chats) else {
+        return;
+    };
+    if c.queued_avatars.contains(&cache_key) {
+        return;
+    }
+    c.queued_avatars.insert(cache_key.clone());
+    if let Ok(Some(bytes)) = load_media(&cache_key) {
+        let key = chat.stable_key();
+        c.avatar_cache.insert(key, bytes.clone());
+        if let Some(d) = c.dialogs.get_mut(&key) {
+            d.avatar_bytes = Some(bytes);
+        }
+        return;
+    }
+    c.media.enqueue_download(cache_key, target);
+}
+
+pub(crate) fn ingest_message(
+    c: &mut TelegramClient,
+    msg: &enums::Message,
+    now_secs: i32,
+    notify: SyncNotify,
+    origin: MessageOrigin,
+) {
+    let Some(mut extracted) = extract_chat_message(msg, &c.users, &c.chats, now_secs) else {
+        return;
+    };
+    let cache_key = format!(
+        "cloud_{}_{}",
+        extracted.chat.stable_key(),
+        extracted.message.id
+    );
+    if let Some(target) = extracted.auto_download {
+        c.media.enqueue_download(cache_key, target);
+    } else if let Some(target) = extracted.deferred_download {
+        let doc_key = (extracted.chat.stable_key(), extracted.message.id);
+        c.pending_doc_downloads.insert(doc_key, target);
+        messaging::mark_media_downloaded_from_cache(
+            c,
+            &cache_key,
+            &mut extracted.message.attachment,
+        );
+    }
+    if notify == SyncNotify::Notify && !extracted.message.outgoing {
+        c.maybe_notify(
+            &extracted.message.sender_name,
+            &message_preview(&extracted.message),
+            extracted.chat,
+        );
+    }
+    messaging::append_message(c, extracted.chat, extracted.message, origin);
+}
+
+pub(crate) fn maybe_register_push(c: &mut TelegramClient) {
+    if !matches!(c.auth_stage, AuthStage::Authorized) || !c.link.is_ready() {
+        return;
+    }
+    let Some(tok) = push_token() else {
+        return;
+    };
+    if c.registered_push_token.as_deref() == Some(tok.token.as_str()) {
+        return;
+    }
+    let token_type = match tok.platform {
+        PushPlatform::Apns => 1,
+        PushPlatform::Fcm => 2,
+        PushPlatform::ApnsVoip => 9,
+        PushPlatform::WebPush => 10,
+        PushPlatform::LocalOnly => return,
+    };
+    let req = functions::account::RegisterDevice {
+        no_muted: false,
+        token_type,
+        token: tok.token.clone(),
+        app_sandbox: false,
+        secret: Vec::new(),
+        other_uids: Vec::new(),
+    };
+    c.send_rpc_tracked(&req, PendingRpc::RegisterDevice { token: tok.token });
+}

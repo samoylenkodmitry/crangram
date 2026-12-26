@@ -2,7 +2,7 @@
 
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, AtomicU32, Ordering},
+    atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
 };
 
 use crangram_voip::audio::{FRAME_SAMPLES_20MS, MonoResampler, OPUS_SAMPLE_RATE, SampleRing};
@@ -36,6 +36,7 @@ pub struct CallAudioBridge {
     mic_level_bits: Arc<AtomicU32>,
     capture_active: Arc<AtomicBool>,
     playback_active: Arc<AtomicBool>,
+    played_samples: Arc<AtomicU64>,
     source: Option<Box<dyn AudioSource>>,
     sink: Option<Box<dyn AudioSink>>,
     capture_scratch: Vec<f32>,
@@ -57,6 +58,7 @@ impl CallAudioBridge {
             mic_level_bits: Arc::new(AtomicU32::new(0)),
             capture_active: Arc::new(AtomicBool::new(false)),
             playback_active: Arc::new(AtomicBool::new(false)),
+            played_samples: Arc::new(AtomicU64::new(0)),
             source: None,
             sink: None,
             capture_scratch: Vec::with_capacity(FRAME_SAMPLES_20MS * 4),
@@ -141,10 +143,12 @@ impl CallAudioBridge {
         }
         self.stop_playback();
         self.playback_ring.clear();
+        self.played_samples.store(0, Ordering::Relaxed);
         self.playback_active.store(true, Ordering::Release);
         let renderer = RingRenderer::new(
             Arc::clone(&self.playback_ring),
             Arc::clone(&self.playback_active),
+            Arc::clone(&self.played_samples),
         );
         match open(Box::new(renderer)) {
             Ok(sink) => {
@@ -163,11 +167,19 @@ impl CallAudioBridge {
         self.playback_active.store(false, Ordering::Release);
         self.sink = None;
         self.playback_ring.clear();
+        self.played_samples.store(0, Ordering::Relaxed);
     }
 
     /// Discards queued playback samples without closing the output stream.
     pub fn clear_playback(&self) {
         self.playback_ring.clear();
+        self.played_samples.store(0, Ordering::Relaxed);
+    }
+
+    /// Returns the number of 48 kHz mono samples consumed by the output renderer since start/clear.
+    #[must_use]
+    pub fn playback_played_samples(&self) -> u64 {
+        self.played_samples.load(Ordering::Relaxed)
     }
 
     /// Returns `true` while the output stream is open and running.
@@ -275,6 +287,7 @@ impl Recorder for RingRecorder {
 struct RingRenderer {
     ring: Arc<SampleRing>,
     active: Arc<AtomicBool>,
+    played_samples: Arc<AtomicU64>,
     sample_rate: f32,
     channels: usize,
     resampler: Option<MonoResampler>,
@@ -284,11 +297,12 @@ struct RingRenderer {
 }
 
 impl RingRenderer {
-    fn new(ring: Arc<SampleRing>, active: Arc<AtomicBool>) -> Self {
+    fn new(ring: Arc<SampleRing>, active: Arc<AtomicBool>, played_samples: Arc<AtomicU64>) -> Self {
         let nominal = OPUS_SAMPLE_RATE as f32;
         Self {
             ring,
             active,
+            played_samples,
             sample_rate: nominal,
             channels: 2,
             resampler: MonoResampler::with_rates(nominal, 1, nominal).ok(),
@@ -315,6 +329,8 @@ impl RingRenderer {
                 }
             }
             written += popped;
+            self.played_samples
+                .fetch_add(popped as u64, Ordering::Relaxed);
         }
     }
 
@@ -340,6 +356,8 @@ impl RingRenderer {
             if popped == 0 {
                 break;
             }
+            self.played_samples
+                .fetch_add(popped as u64, Ordering::Relaxed);
             resampler.resample_mono_to_interleaved(
                 &self.mono_chunk[..popped],
                 self.channels,

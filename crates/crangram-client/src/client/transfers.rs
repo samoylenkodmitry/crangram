@@ -1,0 +1,756 @@
+//! Multi-DC media link pool with `auth.exportAuthorization`/`importAuthorization`, uploads, and downloads.
+
+use std::collections::HashMap;
+
+use crangram_mtproto::DcId;
+use crangram_tl::{
+    TlDeserialize,
+    api::{enums, functions, types},
+};
+use crangram_voip::audio::extract_waveform_bars;
+use cranpose_services::{unix_time_ms, unix_time_secs};
+
+use super::{
+    PendingRpc, TelegramClient, build_connection_config,
+    messaging::{self, MessageOrigin},
+    random_i64, secret,
+};
+use crate::{
+    dc_link::{DcEvent, DcLink, DcLinkConfig, LinkPurpose},
+    media::{CompletedDownload, DownloadTarget, NewUpload, ReadyUpload, UploadPayload},
+    model::{ChatId, ChatMessage, DeliveryState, MessageAttachment},
+    storage::{media_blob_key, save_media},
+    updates::format_time_label,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MediaDcAuth {
+    NeedsExport,
+    Exporting,
+    Importing,
+    Authorized,
+}
+
+pub(crate) struct MediaDcLink {
+    pub(crate) link: DcLink,
+    pub(crate) auth: MediaDcAuth,
+    pub(crate) import_rpc_id: Option<i64>,
+    pub(crate) pending_rpcs: HashMap<i64, u64>,
+}
+
+pub(crate) fn clear_pool(c: &mut TelegramClient) {
+    for entry in c.media_links.values_mut() {
+        entry.link.disconnect();
+    }
+    c.media_links.clear();
+}
+
+pub(crate) fn handle_send_attachment(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    file_name: String,
+    mime_type: String,
+    bytes: Vec<u8>,
+    caption: String,
+) {
+    let is_image = mime_type.starts_with("image/");
+    let random_id = random_i64();
+    let local_attachment = if is_image {
+        MessageAttachment::Photo {
+            bytes: Some(bytes.clone()),
+            width: 0,
+            height: 0,
+            caption: caption.clone(),
+            downloading: false,
+        }
+    } else {
+        MessageAttachment::Document {
+            file_name: file_name.clone(),
+            mime_type: mime_type.clone(),
+            size_bytes: bytes.len() as i64,
+            downloaded: true,
+            downloading: false,
+        }
+    };
+    push_optimistic_media(
+        c,
+        chat,
+        random_id,
+        local_attachment,
+        caption.clone(),
+        &bytes,
+    );
+
+    let payload = match chat {
+        ChatId::Secret(chat_id) if is_image => UploadPayload::SecretPhoto {
+            chat_id,
+            meta: empty_media_meta(),
+            dims: (0, 0),
+            caption,
+            random_id,
+        },
+        ChatId::Secret(chat_id) => UploadPayload::SecretDocument {
+            chat_id,
+            meta: empty_media_meta(),
+            file_name: file_name.clone(),
+            mime_type,
+            caption,
+            random_id,
+        },
+        other if is_image => UploadPayload::CloudPhoto {
+            chat: other,
+            caption,
+            reply_to_id: None,
+            random_id,
+        },
+        other => UploadPayload::CloudDocument {
+            chat: other,
+            file_name: file_name.clone(),
+            mime_type,
+            caption,
+            reply_to_id: None,
+            random_id,
+        },
+    };
+    if let Err(err) = c.media.enqueue_upload(NewUpload {
+        file_name,
+        bytes,
+        payload,
+    }) {
+        mark_upload_failed(c, chat, random_id);
+        c.status_banner = Some(err.to_string());
+        c.mark_dirty();
+    }
+}
+
+pub(crate) fn enqueue_voice_upload(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    encoded: crangram_voip::audio::VoiceNoteEncoded,
+) {
+    let random_id = random_i64();
+    let waveform_bars = extract_waveform_bars(&encoded.waveform, 32);
+    let local_attachment = MessageAttachment::VoiceNote {
+        duration_secs: encoded.duration_secs,
+        waveform: waveform_bars,
+        playing: false,
+        progress: 0.0,
+        ogg_bytes: Some(encoded.ogg_bytes.clone()),
+    };
+    push_optimistic_media(
+        c,
+        chat,
+        random_id,
+        local_attachment,
+        String::new(),
+        &encoded.ogg_bytes,
+    );
+
+    let payload = match chat {
+        ChatId::Secret(chat_id) => UploadPayload::SecretVoice {
+            chat_id,
+            meta: empty_media_meta(),
+            duration_secs: encoded.duration_secs,
+            waveform: encoded.waveform,
+            random_id,
+        },
+        other => UploadPayload::CloudVoice {
+            chat: other,
+            duration_secs: encoded.duration_secs,
+            waveform: encoded.waveform,
+            random_id,
+        },
+    };
+    if let Err(err) = c.media.enqueue_upload(NewUpload {
+        file_name: "voice.ogg".to_owned(),
+        bytes: encoded.ogg_bytes,
+        payload,
+    }) {
+        mark_upload_failed(c, chat, random_id);
+        c.status_banner = Some(err.to_string());
+    }
+}
+
+fn push_optimistic_media(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    random_id: i64,
+    attachment: MessageAttachment,
+    text: String,
+    raw_bytes: &[u8],
+) {
+    let now_secs = unix_time_secs() as i32;
+    let ttl_seconds = match chat {
+        ChatId::Secret(sid) => c
+            .secret_chats
+            .iter()
+            .find(|s| s.id().0 == sid)
+            .map_or(0, crangram_secret::SecretChat::ttl_seconds),
+        _ => 0,
+    };
+    let cache_key = match chat {
+        ChatId::Secret(sid) => format!("sec_{sid}_{random_id}"),
+        other => format!("cloud_{}_{random_id}", other.stable_key()),
+    };
+    if let Err(err) = save_media(&cache_key, raw_bytes) {
+        log::warn!("failed to cache outgoing media {cache_key}: {err}");
+    } else {
+        c.cached_media_keys.insert(media_blob_key(&cache_key));
+    }
+    let msg = ChatMessage {
+        id: random_id,
+        sender_name: "You".to_owned(),
+        outgoing: true,
+        text,
+        entities: Vec::new(),
+        date: now_secs,
+        time_label: format_time_label(now_secs, now_secs),
+        edited: false,
+        pinned: false,
+        forwarded_from: None,
+        reply_to_id: None,
+        reply_preview: None,
+        delivery: DeliveryState::Pending,
+        reactions: Vec::new(),
+        attachment: Some(attachment),
+        ttl_seconds,
+        ttl_remaining_secs: (ttl_seconds > 0).then_some(ttl_seconds as u32),
+        is_service: false,
+    };
+    match chat {
+        ChatId::Secret(sid) => {
+            c.secret_messages.entry(sid).or_default().push(msg);
+            secret::persist_secret_messages(c, sid);
+            secret::seed_secret_dialogs(c);
+            c.mark_dirty();
+        }
+        other => {
+            c.pending_random_ids.insert(random_id, (other, random_id));
+            messaging::append_message(c, other, msg, MessageOrigin::Live);
+        }
+    }
+}
+
+pub(crate) fn on_upload_payload_error(c: &mut TelegramClient, payload: UploadPayload) {
+    let (chat, random_id) = match payload {
+        UploadPayload::CloudPhoto {
+            chat, random_id, ..
+        }
+        | UploadPayload::CloudDocument {
+            chat, random_id, ..
+        }
+        | UploadPayload::CloudVoice {
+            chat, random_id, ..
+        } => (chat, random_id),
+        UploadPayload::SecretPhoto {
+            chat_id, random_id, ..
+        }
+        | UploadPayload::SecretDocument {
+            chat_id, random_id, ..
+        }
+        | UploadPayload::SecretVoice {
+            chat_id, random_id, ..
+        } => (ChatId::Secret(chat_id), random_id),
+    };
+    mark_upload_failed(c, chat, random_id);
+}
+
+fn mark_upload_failed(c: &mut TelegramClient, chat: ChatId, random_id: i64) {
+    match chat {
+        ChatId::Secret(sid) => {
+            secret::on_secret_send_error(c, sid, random_id);
+        }
+        other => {
+            c.pending_random_ids.remove(&random_id);
+            if let Some(list) = c.messages.get_mut(&other.stable_key())
+                && let Some(msg) = list.iter_mut().find(|m| m.id == random_id)
+            {
+                msg.delivery = DeliveryState::Failed;
+                c.mark_dirty();
+            }
+        }
+    }
+}
+
+pub(crate) fn pump_media_transfers(c: &mut TelegramClient) {
+    let home_dc = c.session.home_dc.bare_id();
+    let dcs = c.media.idle_download_dcs();
+    for dc_id in dcs {
+        if c.media.has_in_flight_download_for_dc(dc_id) {
+            continue;
+        }
+        if dc_id == home_dc {
+            if let Some(dl) = c.media.next_download_part_for_dc(dc_id) {
+                c.send_rpc_tracked(&dl.request, PendingRpc::DownloadPart { job_id: dl.job_id });
+            }
+            continue;
+        }
+        ensure_media_link(c, dc_id);
+        let ready_for_rpc = c
+            .media_links
+            .get(&dc_id)
+            .is_some_and(|m| m.link.is_ready() && m.auth == MediaDcAuth::Authorized);
+        if !ready_for_rpc {
+            continue;
+        }
+        if let Some(dl) = c.media.next_download_part_for_dc(dc_id)
+            && let Some(entry) = c.media_links.get_mut(&dc_id)
+        {
+            match entry.link.send_rpc(&dl.request) {
+                Ok(req_id) => {
+                    entry.pending_rpcs.insert(req_id, dl.job_id);
+                }
+                Err(_) => {
+                    c.media.reset_downloads_for_dc(dc_id);
+                }
+            }
+        }
+    }
+    if let Some(ul) = c.media.next_upload_part() {
+        if let Ok(req_id) = c.link.send_rpc_raw(&ul.query) {
+            c.pending_rpcs
+                .insert(req_id, PendingRpc::UploadPart { job_id: ul.job_id });
+        } else if let Some(payload) = c.media.on_upload_error(ul.job_id) {
+            on_upload_payload_error(c, payload);
+        }
+    }
+}
+
+pub(crate) fn ensure_media_link(c: &mut TelegramClient, dc_id: i16) {
+    let bare = dc_id.max(1);
+    if bare == c.session.home_dc.bare_id() {
+        return;
+    }
+    if let Some(entry) = c.media_links.get_mut(&bare) {
+        if !entry.link.is_ready() && !entry.link.is_connecting() {
+            entry.link.connect_now(unix_time_ms());
+        }
+        return;
+    }
+    let config = DcLinkConfig {
+        env: c.session.env,
+        dc_id: DcId(bare),
+        purpose: LinkPurpose::Media,
+        connection: build_connection_config(c.session.api_id),
+    };
+    let mut link = DcLink::new(config, None);
+    link.connect_now(unix_time_ms());
+    c.media_links.insert(
+        bare,
+        MediaDcLink {
+            link,
+            auth: MediaDcAuth::NeedsExport,
+            import_rpc_id: None,
+            pending_rpcs: HashMap::new(),
+        },
+    );
+}
+
+pub(crate) fn on_exported_authorization(c: &mut TelegramClient, dc_id: i16, body: &[u8]) {
+    let Ok(exported) = types::auth::ExportedAuthorization::from_bytes(body) else {
+        if let Some(entry) = c.media_links.get_mut(&dc_id) {
+            entry.auth = MediaDcAuth::NeedsExport;
+        }
+        return;
+    };
+    let Some(entry) = c.media_links.get_mut(&dc_id) else {
+        return;
+    };
+    if !entry.link.is_ready() {
+        entry.auth = MediaDcAuth::NeedsExport;
+        return;
+    }
+    let req = functions::auth::ImportAuthorization {
+        id: exported.id,
+        bytes: exported.bytes,
+    };
+    match entry.link.send_rpc(&req) {
+        Ok(req_id) => {
+            entry.auth = MediaDcAuth::Importing;
+            entry.import_rpc_id = Some(req_id);
+        }
+        Err(err) => {
+            log::warn!("failed to send importAuthorization to DC {dc_id}: {err}");
+            entry.auth = MediaDcAuth::NeedsExport;
+        }
+    }
+}
+
+pub(crate) fn on_export_auth_error(c: &mut TelegramClient, dc_id: i16) {
+    if let Some(entry) = c.media_links.get_mut(&dc_id) {
+        entry.auth = MediaDcAuth::NeedsExport;
+    }
+}
+
+pub(crate) fn tick_media_links(c: &mut TelegramClient, now_ms: u64) {
+    let dcs: Vec<i16> = c.media_links.keys().copied().collect();
+    let mut need_export_dcs = Vec::new();
+    let mut migrate_dcs = Vec::new();
+
+    for dc_id in dcs {
+        let Some(entry) = c.media_links.get_mut(&dc_id) else {
+            continue;
+        };
+        let events = entry.link.tick(now_ms);
+        for event in events {
+            match event {
+                DcEvent::Ready { .. } => {
+                    if entry.auth == MediaDcAuth::NeedsExport {
+                        need_export_dcs.push(dc_id);
+                    }
+                    c.media.reset_downloads_for_dc(dc_id);
+                }
+                DcEvent::RpcResult { req_msg_id, body } => {
+                    if entry.import_rpc_id == Some(req_msg_id) {
+                        entry.import_rpc_id = None;
+                        entry.auth = MediaDcAuth::Authorized;
+                    } else if let Some(job_id) = entry.pending_rpcs.remove(&req_msg_id)
+                        && let Ok(file) = enums::upload::File::from_bytes(&body)
+                    {
+                        c.media.on_download_result(job_id, file);
+                    }
+                }
+                DcEvent::RpcError { req_msg_id, error } => {
+                    if entry.import_rpc_id == Some(req_msg_id) {
+                        entry.import_rpc_id = None;
+                        entry.auth = MediaDcAuth::NeedsExport;
+                        log::warn!("importAuthorization failed on DC {dc_id}: {error}");
+                    } else if let Some(job_id) = entry.pending_rpcs.remove(&req_msg_id)
+                        && let Some(next_dc) = c.media.on_download_error(job_id, &error)
+                    {
+                        migrate_dcs.push(next_dc);
+                    }
+                }
+                DcEvent::AuthKeyInvalid { .. } => {
+                    entry.import_rpc_id = None;
+                    entry.pending_rpcs.clear();
+                    entry.auth = MediaDcAuth::NeedsExport;
+                    c.media.reset_downloads_for_dc(dc_id);
+                }
+                DcEvent::Disconnected { .. } => {
+                    entry.import_rpc_id = None;
+                    entry.pending_rpcs.clear();
+                    if entry.auth == MediaDcAuth::Importing {
+                        entry.auth = MediaDcAuth::NeedsExport;
+                    }
+                    c.media.reset_downloads_for_dc(dc_id);
+                }
+                DcEvent::Update(_) => {}
+            }
+        }
+        if entry.link.is_ready() && entry.auth == MediaDcAuth::NeedsExport {
+            need_export_dcs.push(dc_id);
+        }
+    }
+
+    if c.link.is_ready() {
+        for dc_id in need_export_dcs {
+            if let Some(entry) = c.media_links.get_mut(&dc_id)
+                && entry.auth == MediaDcAuth::NeedsExport
+            {
+                entry.auth = MediaDcAuth::Exporting;
+                let req = functions::auth::ExportAuthorization {
+                    dc_id: i32::from(dc_id),
+                };
+                c.send_rpc_tracked(&req, PendingRpc::ExportAuthorization { dc_id });
+            }
+        }
+    }
+    for next_dc in migrate_dcs {
+        ensure_media_link(c, next_dc);
+    }
+}
+
+pub(crate) fn drain_completed_downloads(c: &mut TelegramClient) {
+    while let Some(done) = c.media.pop_completed_download() {
+        c.cached_media_keys.insert(media_blob_key(&done.cache_key));
+        apply_completed_download(c, done);
+        c.mark_dirty();
+    }
+    while let Some(failed) = c.media.pop_failed_download() {
+        clear_downloading_flag(c, failed);
+        c.mark_dirty();
+    }
+}
+
+fn apply_completed_download(c: &mut TelegramClient, done: CompletedDownload) {
+    match done.target {
+        DownloadTarget::PeerAvatar { chat, .. } => {
+            let key = chat.stable_key();
+            c.avatar_cache.insert(key, done.bytes.clone());
+            if let Some(dialog) = c.dialogs.get_mut(&key) {
+                dialog.avatar_bytes = Some(done.bytes);
+            }
+        }
+        DownloadTarget::CloudPhoto {
+            chat, message_id, ..
+        } => {
+            if let Some(list) = c.messages.get_mut(&chat.stable_key())
+                && let Some(msg) = list.iter_mut().find(|m| m.id == message_id)
+                && let Some(MessageAttachment::Photo {
+                    ref mut bytes,
+                    ref mut downloading,
+                    ..
+                }) = msg.attachment
+            {
+                *bytes = Some(done.bytes);
+                *downloading = false;
+            }
+        }
+        DownloadTarget::CloudDocument {
+            chat,
+            message_id,
+            is_voice,
+            ..
+        } => {
+            if let Some(list) = c.messages.get_mut(&chat.stable_key())
+                && let Some(msg) = list.iter_mut().find(|m| m.id == message_id)
+            {
+                match (&mut msg.attachment, is_voice) {
+                    (Some(MessageAttachment::VoiceNote { ogg_bytes, .. }), true) => {
+                        *ogg_bytes = Some(done.bytes);
+                    }
+                    (
+                        Some(MessageAttachment::Document {
+                            downloaded,
+                            downloading,
+                            ..
+                        }),
+                        false,
+                    ) => {
+                        *downloaded = true;
+                        *downloading = false;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        DownloadTarget::SecretFile {
+            chat_id,
+            message_id,
+            is_photo,
+            is_voice,
+            ..
+        } => {
+            if let Some(list) = c.secret_messages.get_mut(&chat_id)
+                && let Some(msg) = list.iter_mut().find(|m| m.id == message_id)
+            {
+                match (&mut msg.attachment, is_photo, is_voice) {
+                    (
+                        Some(MessageAttachment::Photo {
+                            bytes, downloading, ..
+                        }),
+                        true,
+                        _,
+                    ) => {
+                        *bytes = Some(done.bytes);
+                        *downloading = false;
+                    }
+                    (Some(MessageAttachment::VoiceNote { ogg_bytes, .. }), _, true) => {
+                        *ogg_bytes = Some(done.bytes);
+                    }
+                    (
+                        Some(MessageAttachment::Document {
+                            downloaded,
+                            downloading,
+                            ..
+                        }),
+                        false,
+                        false,
+                    ) => {
+                        *downloaded = true;
+                        *downloading = false;
+                    }
+                    _ => {}
+                }
+            }
+            secret::persist_secret_messages(c, chat_id);
+        }
+    }
+}
+
+fn clear_downloading_flag(c: &mut TelegramClient, target: DownloadTarget) {
+    match target {
+        DownloadTarget::CloudPhoto {
+            chat, message_id, ..
+        } => {
+            if let Some(list) = c.messages.get_mut(&chat.stable_key())
+                && let Some(msg) = list.iter_mut().find(|m| m.id == message_id)
+                && let Some(MessageAttachment::Photo { downloading, .. }) = &mut msg.attachment
+            {
+                *downloading = false;
+            }
+        }
+        DownloadTarget::CloudDocument {
+            chat,
+            message_id,
+            is_voice: false,
+            ..
+        } => {
+            if let Some(list) = c.messages.get_mut(&chat.stable_key())
+                && let Some(msg) = list.iter_mut().find(|m| m.id == message_id)
+                && let Some(MessageAttachment::Document { downloading, .. }) = &mut msg.attachment
+            {
+                *downloading = false;
+            }
+        }
+        DownloadTarget::SecretFile {
+            chat_id,
+            message_id,
+            ..
+        } => {
+            if let Some(list) = c.secret_messages.get_mut(&chat_id)
+                && let Some(msg) = list.iter_mut().find(|m| m.id == message_id)
+                && let Some(
+                    MessageAttachment::Photo { downloading, .. }
+                    | MessageAttachment::Document { downloading, .. },
+                ) = &mut msg.attachment
+            {
+                *downloading = false;
+            }
+        }
+        DownloadTarget::CloudDocument { is_voice: true, .. }
+        | DownloadTarget::PeerAvatar { .. } => {}
+    }
+}
+
+pub(crate) fn drain_ready_uploads(c: &mut TelegramClient) {
+    while let Some(ready) = c.media.pop_ready_upload() {
+        match ready {
+            ReadyUpload::Cloud {
+                input_file,
+                payload,
+            } => {
+                send_uploaded_cloud_media(c, input_file, payload);
+            }
+            ReadyUpload::Secret {
+                input_file,
+                payload,
+            } => {
+                secret::send_uploaded_secret_media(c, input_file, payload);
+            }
+        }
+    }
+}
+
+fn send_uploaded_cloud_media(
+    c: &mut TelegramClient,
+    input_file: enums::InputFile,
+    payload: UploadPayload,
+) {
+    let (chat, media, caption, random_id) = match payload {
+        UploadPayload::CloudPhoto {
+            chat,
+            caption,
+            random_id,
+            ..
+        } => (
+            chat,
+            enums::InputMedia::UploadedPhoto(Box::new(types::InputMediaUploadedPhoto {
+                spoiler: false,
+                live_photo: false,
+                file: input_file,
+                stickers: None,
+                ttl_seconds: None,
+                video: None,
+            })),
+            caption,
+            random_id,
+        ),
+        UploadPayload::CloudDocument {
+            chat,
+            file_name,
+            mime_type,
+            caption,
+            random_id,
+            ..
+        } => (
+            chat,
+            enums::InputMedia::UploadedDocument(Box::new(types::InputMediaUploadedDocument {
+                nosound_video: false,
+                force_file: false,
+                spoiler: false,
+                file: input_file,
+                thumb: None,
+                mime_type,
+                attributes: vec![enums::DocumentAttribute::Filename(
+                    types::DocumentAttributeFilename { file_name },
+                )],
+                stickers: None,
+                video_cover: None,
+                video_timestamp: None,
+                ttl_seconds: None,
+            })),
+            caption,
+            random_id,
+        ),
+        UploadPayload::CloudVoice {
+            chat,
+            duration_secs,
+            waveform,
+            random_id,
+        } => (
+            chat,
+            enums::InputMedia::UploadedDocument(Box::new(types::InputMediaUploadedDocument {
+                nosound_video: false,
+                force_file: false,
+                spoiler: false,
+                file: input_file,
+                thumb: None,
+                mime_type: "audio/ogg".to_owned(),
+                attributes: vec![enums::DocumentAttribute::Audio(Box::new(
+                    types::DocumentAttributeAudio {
+                        voice: true,
+                        duration: duration_secs,
+                        title: None,
+                        performer: None,
+                        waveform: Some(waveform),
+                    },
+                ))],
+                stickers: None,
+                video_cover: None,
+                video_timestamp: None,
+                ttl_seconds: None,
+            })),
+            String::new(),
+            random_id,
+        ),
+        _ => return,
+    };
+    let Some(peer) = c.input_peer_for(chat) else {
+        return;
+    };
+    let req = functions::messages::SendMedia {
+        silent: false,
+        background: false,
+        clear_draft: true,
+        noforwards: false,
+        update_stickersets_order: false,
+        invert_media: false,
+        allow_paid_floodskip: false,
+        peer,
+        reply_to: None,
+        media,
+        message: caption,
+        random_id,
+        reply_markup: None,
+        entities: None,
+        schedule_date: None,
+        schedule_repeat_period: None,
+        send_as: None,
+        quick_reply_shortcut: None,
+        effect: None,
+        allow_paid_stars: None,
+        suggested_post: None,
+    };
+    c.send_rpc_tracked(&req, PendingRpc::SendMedia { chat, random_id });
+}
+
+fn empty_media_meta() -> crangram_secret::EncryptedMediaMeta {
+    crangram_secret::EncryptedMediaMeta {
+        key: [0u8; 32],
+        iv: [0u8; 32],
+        key_fingerprint: 0,
+        original_size: 0,
+    }
+}

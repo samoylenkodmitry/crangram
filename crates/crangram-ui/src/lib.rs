@@ -7,6 +7,7 @@ mod app;
 mod auth_view;
 mod call_view;
 mod dialog_list;
+mod icons;
 mod message_content;
 mod message_view;
 mod secret_sheet;

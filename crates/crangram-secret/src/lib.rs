@@ -17,8 +17,8 @@ pub use chat::{
 pub use error::SecretError;
 pub use media::{
     DocumentDescriptor, EncryptedMediaMeta, PhotoDimensions, build_document_media,
-    build_photo_media, build_voice_note_attribute, decode_voice_waveform, decrypt_secret_file,
-    encode_voice_waveform, encrypt_secret_file,
+    build_photo_media, build_voice_note_attribute, build_voice_note_attribute_packed,
+    decode_voice_waveform, decrypt_secret_file, encode_voice_waveform, encrypt_secret_file,
 };
 pub use rekey::{RekeyOutcome, RekeyState};
 pub use store::{STORE_MAGIC, STORE_VERSION, decode_chats, encode_chats};

@@ -539,13 +539,13 @@ fn build_enums(
 }
 
 fn strip_enum_prefix(struct_name: &str, enum_name: &str) -> String {
-    let s_bytes = struct_name.as_bytes();
-    let e_bytes = enum_name.as_bytes();
-    if s_bytes.len() > e_bytes.len() && s_bytes[..e_bytes.len()].eq_ignore_ascii_case(e_bytes) {
-        let rest = &struct_name[e_bytes.len()..];
-        if !rest.is_empty() && !rest.as_bytes()[0].is_ascii_digit() {
-            return rest.to_owned();
-        }
+    if let Some(rest) = struct_name.strip_prefix(enum_name)
+        && rest
+            .as_bytes()
+            .first()
+            .is_some_and(|&b| b.is_ascii_uppercase() || b == b'_')
+    {
+        return rest.to_owned();
     }
     struct_name.to_owned()
 }

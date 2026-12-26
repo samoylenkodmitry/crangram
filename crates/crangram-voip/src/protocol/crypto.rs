@@ -305,11 +305,12 @@ impl CallCrypto {
         let mut len_bytes = [0u8; LENGTH_PREFIX_LEN];
         len_bytes.copy_from_slice(&plaintext[..LENGTH_PREFIX_LEN]);
         let body_len = u32::from_le_bytes(len_bytes) as usize;
-        let end = LENGTH_PREFIX_LEN
-            .checked_add(body_len)
-            .ok_or(CallError::InvalidPacket(
+        let Some(end) = LENGTH_PREFIX_LEN.checked_add(body_len) else {
+            plaintext.zeroize();
+            return Err(CallError::InvalidPacket(
                 "decrypted payload length overflow",
-            ))?;
+            ));
+        };
         if end > plaintext.len() || body_len > MAX_PAYLOAD_LEN {
             plaintext.zeroize();
             return Err(CallError::InvalidPacket(

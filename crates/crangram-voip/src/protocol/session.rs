@@ -263,6 +263,14 @@ impl VoipCallSession {
         self.access_hash = Some(access_hash);
     }
 
+    /// Replaces the UDP reflector and P2P endpoint list (for example from `phone.confirmCall`).
+    pub fn set_endpoints(&mut self, endpoints: Vec<CallEndpoint>) {
+        if matches!(self.state, CallState::Ended(_)) {
+            return;
+        }
+        self.endpoints.replace(endpoints);
+    }
+
     /// Accepts an incoming ringing call and emits [`CallAction::AcceptCall`].
     pub fn accept(&mut self) -> Result<CallAction, CallError> {
         if self.state != CallState::IncomingRinging {
@@ -335,6 +343,9 @@ impl VoipCallSession {
 
     /// Handles `phoneCallDiscarded` received from Telegram signaling.
     pub fn on_call_discarded(&mut self, reason: CallEndReason) {
+        if matches!(self.state, CallState::Ended(_)) {
+            return;
+        }
         self.finish_session(reason, None);
     }
 
@@ -520,7 +531,7 @@ impl VoipCallSession {
             None => true,
             Some(prev) => now_ms.saturating_sub(prev) >= ping_interval,
         };
-        if should_ping {
+        if should_ping && !self.endpoints.is_empty() {
             self.last_ping_ms = Some(now_ms);
             let targets: Vec<CallEndpoint> = self.endpoints.iter().copied().collect();
             for ep in targets {

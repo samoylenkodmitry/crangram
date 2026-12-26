@@ -124,6 +124,10 @@ pub struct DialogSummary {
     pub is_secret: bool,
     /// Secret chat peer approval / active status label.
     pub secret_status: Option<String>,
+    /// Whether this secret chat is an incoming request awaiting user Accept/Decline.
+    pub pending_secret_request: bool,
+    /// Unsent draft text saved for this chat, if any.
+    pub draft: Option<String>,
     /// Local avatar color index (`0..=7`).
     pub avatar_color: u8,
     /// Cached avatar RGBA image bytes (optional).
@@ -201,6 +205,8 @@ pub enum MessageAttachment {
         height: i32,
         /// Optional caption.
         caption: String,
+        /// Whether the full image is currently downloading.
+        downloading: bool,
     },
     /// Voice note (`.ogg` Opus with Telegram 5-bit waveform).
     VoiceNote {
@@ -225,6 +231,8 @@ pub enum MessageAttachment {
         size_bytes: i64,
         /// Optional downloaded bytes saved/cached.
         downloaded: bool,
+        /// Whether the document is currently downloading.
+        downloading: bool,
     },
     /// Sticker preview.
     Sticker {
@@ -437,6 +445,22 @@ pub struct AppSnapshot {
     pub status_banner: Option<String>,
     /// Optional configured API ID (hash is never exposed back).
     pub saved_api_id: Option<i32>,
+    /// Whether an auth RPC (`SendCode`, `SignIn`, `CheckPassword`, QR fetch) is in flight.
+    pub auth_busy: bool,
+    /// Inline authentication error message displayed on the active auth form.
+    pub auth_error: Option<String>,
+    /// Active MTProto data center ID.
+    pub active_dc_id: i16,
+    /// Active Telegram API layer number.
+    pub active_layer: i32,
+    /// Whether older history is currently loading for the active chat.
+    pub history_loading: bool,
+    /// ID of the first unread message when opening the active chat (for the unread divider).
+    pub first_unread_id: Option<i64>,
+    /// Remote `@username` / contact search results for `NewChatDialog`.
+    pub contact_search_results: Vec<ContactSummary>,
+    /// Document/photo ready to export via the platform Save dialog (`(file_name, bytes)`).
+    pub pending_export: Option<(String, Vec<u8>)>,
     /// Whether dark theme preference is enabled (`None` = follow OS).
     pub dark_theme_override: Option<bool>,
 }
@@ -601,6 +625,75 @@ pub enum ClientCommand {
     ToggleCallSpeaker,
     /// Clears cached downloaded media blobs.
     ClearCache,
+    /// Saves or clears an unsent draft for a chat.
+    SaveDraft {
+        /// Target chat.
+        chat: ChatId,
+        /// Draft text (`empty` clears the draft).
+        text: String,
+    },
+    /// Pins or unpins a dialog in the chat list.
+    PinDialog {
+        /// Target chat.
+        chat: ChatId,
+        /// Whether to pin.
+        pinned: bool,
+    },
+    /// Mutes or unmutes notifications for a dialog.
+    MuteDialog {
+        /// Target chat.
+        chat: ChatId,
+        /// Whether to mute.
+        muted: bool,
+    },
+    /// Moves a dialog to or from the Archive folder.
+    ArchiveDialog {
+        /// Target chat.
+        chat: ChatId,
+        /// Whether to archive.
+        archived: bool,
+    },
+    /// Searches users globally by `@username` or name for `NewChatDialog`.
+    SearchContacts(String),
+    /// Starts downloading a document attachment.
+    DownloadDocument {
+        /// Target chat.
+        chat: ChatId,
+        /// Message ID.
+        message_id: i64,
+    },
+    /// Requests the cached bytes of a downloaded document or photo for saving to disk.
+    RequestExportMedia {
+        /// Target chat.
+        chat: ChatId,
+        /// Message ID.
+        message_id: i64,
+    },
+    /// Clears `pending_export` after the platform Save dialog handled it.
+    ClearPendingExport,
+    /// Seeks playback of the currently active voice note (`0.0..=1.0`).
+    SeekVoicePlayback {
+        /// Target chat.
+        chat: ChatId,
+        /// Message ID.
+        message_id: i64,
+        /// Normalized target position (`0.0..=1.0`).
+        fraction: f32,
+    },
+    /// Accepts a pending incoming Secret Chat request.
+    AcceptSecretChat {
+        /// Secret chat ID.
+        chat_id: i32,
+    },
+    /// Updates the logged-in user's profile name and bio.
+    UpdateProfile {
+        /// New first name.
+        first_name: String,
+        /// New last name.
+        last_name: String,
+        /// New bio / about text.
+        about: String,
+    },
     /// Sets an explicit dark/light override (`None` = follow OS theme).
     SetThemeOverride(Option<bool>),
     /// Dismisses the current transient status banner.

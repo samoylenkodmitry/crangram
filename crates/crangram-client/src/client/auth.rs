@@ -1,0 +1,564 @@
+//! Authentication, QR login migration, DC redirection retry, and logout lifecycle.
+
+use crangram_crypto::{SrpParams, compute_srp_proof};
+use crangram_mtproto::{DcId, Environment, RpcErrorInfo};
+use crangram_tl::{
+    TlDeserialize,
+    api::{enums, functions, types},
+};
+use cranpose_services::{fill_random, unix_time_ms};
+use zeroize::Zeroize;
+
+use super::{PendingRpc, TelegramClient, sync, transfers};
+use crate::{
+    model::{AuthStage, ConnectionStatus},
+    storage::{clear_all_secret_messages, clear_drafts, clear_secrets, save_session},
+    updates::{SyncState, base64url_encode, extract_user_record, format_rpc_error},
+};
+
+pub(crate) const QR_REFRESH_MS: u64 = 20_000;
+
+pub(crate) enum PendingAuthRetry {
+    SendCode {
+        phone: String,
+    },
+    SignIn {
+        phone: String,
+        phone_code_hash: String,
+        code: String,
+    },
+    ExportLoginToken,
+}
+
+pub(crate) fn handle_set_api_credentials(
+    c: &mut TelegramClient,
+    api_id: i32,
+    api_hash: String,
+    env: Environment,
+) {
+    if api_id <= 0 || api_hash.trim().is_empty() {
+        c.auth_error = Some("Enter a valid numeric api_id and api_hash".to_owned());
+        c.status_banner = c.auth_error.clone();
+        c.mark_dirty();
+        return;
+    }
+    c.session.api_id = api_id;
+    api_hash.trim().clone_into(&mut c.session.api_hash);
+    c.session.env = env;
+    c.session.home_dc = DcId(2);
+    c.session.clear_auth();
+    c.pending_auth_retry = None;
+    c.pending_import_login_token = None;
+    c.auth_busy = false;
+    c.auth_error = None;
+    transfers::clear_pool(c);
+    c.link.set_api_id(api_id);
+    c.link.switch_target(env, c.session.home_dc, None);
+    c.link.connect_now(unix_time_ms());
+    c.auth_stage = AuthStage::EnterPhone { env };
+    c.connection = ConnectionStatus::Connecting;
+    if let Err(err) = save_session(&c.session) {
+        log::warn!("failed to save session credentials: {err}");
+    }
+    c.mark_dirty();
+}
+
+pub(crate) fn handle_submit_phone(c: &mut TelegramClient, phone: String) {
+    let trimmed = phone.trim().to_owned();
+    if trimmed.is_empty() {
+        return;
+    }
+    c.auth_error = None;
+    c.pending_phone = Some(trimmed.clone());
+    if !c.link.is_ready() {
+        c.pending_auth_retry = Some(PendingAuthRetry::SendCode { phone: trimmed });
+        c.auth_busy = true;
+        c.status_banner = Some("Connecting to Telegram…".to_owned());
+        c.mark_dirty();
+        return;
+    }
+    send_code_rpc(c, trimmed);
+}
+
+fn send_code_rpc(c: &mut TelegramClient, phone: String) {
+    c.auth_busy = true;
+    c.auth_error = None;
+    c.pending_auth_retry = Some(PendingAuthRetry::SendCode {
+        phone: phone.clone(),
+    });
+    let req = functions::auth::SendCode {
+        phone_number: phone.clone(),
+        api_id: c.session.api_id,
+        api_hash: c.session.api_hash.clone(),
+        settings: types::CodeSettings {
+            allow_flashcall: false,
+            current_number: false,
+            allow_app_hash: false,
+            allow_missed_call: false,
+            allow_firebase: false,
+            unknown_number: false,
+            logout_tokens: None,
+            token: None,
+            app_sandbox: None,
+        },
+    };
+    c.send_rpc_tracked(&req, PendingRpc::SendCode { phone });
+    c.mark_dirty();
+}
+
+pub(crate) fn handle_submit_code(c: &mut TelegramClient, code: String) {
+    let AuthStage::EnterCode {
+        ref phone,
+        ref phone_code_hash,
+    } = c.auth_stage
+    else {
+        return;
+    };
+    let phone = phone.clone();
+    let phone_code_hash = phone_code_hash.clone();
+    let code = code.trim().to_owned();
+    if code.is_empty() {
+        return;
+    }
+    c.auth_error = None;
+    if !c.link.is_ready() {
+        c.pending_auth_retry = Some(PendingAuthRetry::SignIn {
+            phone,
+            phone_code_hash,
+            code,
+        });
+        c.auth_busy = true;
+        c.mark_dirty();
+        return;
+    }
+    send_sign_in_rpc(c, phone, phone_code_hash, code);
+}
+
+fn send_sign_in_rpc(c: &mut TelegramClient, phone: String, phone_code_hash: String, code: String) {
+    c.auth_busy = true;
+    c.auth_error = None;
+    c.pending_auth_retry = Some(PendingAuthRetry::SignIn {
+        phone: phone.clone(),
+        phone_code_hash: phone_code_hash.clone(),
+        code: code.clone(),
+    });
+    let req = functions::auth::SignIn {
+        phone_number: phone.clone(),
+        phone_code_hash: phone_code_hash.clone(),
+        phone_code: Some(code.clone()),
+        email_verification: None,
+    };
+    c.send_rpc_tracked(
+        &req,
+        PendingRpc::SignIn {
+            phone,
+            phone_code_hash,
+            code,
+        },
+    );
+    c.mark_dirty();
+}
+
+pub(crate) fn handle_submit_password(c: &mut TelegramClient, password: String) {
+    c.auth_busy = true;
+    c.auth_error = None;
+    c.pending_password = Some(password);
+    c.send_rpc_tracked(
+        &functions::account::GetPassword,
+        PendingRpc::GetPasswordForLogin,
+    );
+    c.mark_dirty();
+}
+
+pub(crate) fn request_qr_token(c: &mut TelegramClient) {
+    if !c.session.has_api_credentials() || !c.link.is_ready() {
+        c.pending_qr_login = true;
+        c.auth_busy = true;
+        c.mark_dirty();
+        return;
+    }
+    c.pending_qr_login = false;
+    c.auth_error = None;
+    c.auth_busy = true;
+    let req = functions::auth::ExportLoginToken {
+        api_id: c.session.api_id,
+        api_hash: c.session.api_hash.clone(),
+        except_ids: Vec::new(),
+    };
+    c.qr_refresh_at_ms = unix_time_ms().saturating_add(QR_REFRESH_MS);
+    c.send_rpc_tracked(&req, PendingRpc::ExportLoginToken);
+    c.mark_dirty();
+}
+
+pub(crate) fn cancel_qr_login(c: &mut TelegramClient) {
+    c.pending_qr_login = false;
+    c.pending_import_login_token = None;
+    c.pending_auth_retry = None;
+    c.auth_busy = false;
+    c.auth_error = None;
+    c.auth_stage = AuthStage::EnterPhone { env: c.session.env };
+    c.qr_refresh_at_ms = 0;
+    c.mark_dirty();
+}
+
+pub(crate) fn on_ready_auth(c: &mut TelegramClient) {
+    if let Some(token) = c.pending_import_login_token.take() {
+        c.auth_busy = true;
+        let req = functions::auth::ImportLoginToken { token };
+        c.send_rpc_tracked(&req, PendingRpc::ImportLoginToken);
+        return;
+    }
+    if let Some(retry) = c.pending_auth_retry.take() {
+        match retry {
+            PendingAuthRetry::SendCode { phone } => send_code_rpc(c, phone),
+            PendingAuthRetry::SignIn {
+                phone,
+                phone_code_hash,
+                code,
+            } => send_sign_in_rpc(c, phone, phone_code_hash, code),
+            PendingAuthRetry::ExportLoginToken => request_qr_token(c),
+        }
+        return;
+    }
+    if c.pending_qr_login {
+        request_qr_token(c);
+    }
+}
+
+pub(crate) fn handle_update_login_token(c: &mut TelegramClient) {
+    if matches!(c.auth_stage, AuthStage::QrLogin { .. }) || c.pending_qr_login {
+        request_qr_token(c);
+    }
+}
+
+pub(crate) fn handle_log_out(c: &mut TelegramClient) {
+    if c.link.is_ready() {
+        c.send_rpc_tracked(&functions::auth::LogOut, PendingRpc::LogOut);
+    }
+    clear_local_auth_state(c);
+}
+
+pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
+    super::voip::handle_hangup_call(c);
+    c.active_call = None;
+    c.call_ended_at_ms = None;
+    c.call_config_json = None;
+    c.voice_player.stop(&mut c.audio);
+    c.audio.stop_capture();
+    c.recording_voice = false;
+    c.recording_pcm.clear();
+    c.media.clear();
+    transfers::clear_pool(c);
+    c.pending_rpcs.clear();
+    c.pending_auth_retry = None;
+    c.pending_import_login_token = None;
+    c.pending_qr_login = false;
+    c.qr_refresh_at_ms = 0;
+    c.auth_busy = false;
+    c.auth_error = None;
+    c.pending_phone = None;
+    if let Some(ref mut pwd) = c.pending_password {
+        pwd.zeroize();
+    }
+    c.pending_password = None;
+    c.session.clear_auth();
+    c.sync = SyncState::default();
+    c.users.clear();
+    c.chats.clear();
+    c.dialogs.clear();
+    c.dialog_read_inbox_max_id.clear();
+    c.messages.clear();
+    c.history_loaded.clear();
+    c.history_loading = None;
+    c.first_unread_id = None;
+    c.channel_pts.clear();
+    c.pending_random_ids.clear();
+    c.pending_doc_downloads.clear();
+    c.queued_avatars.clear();
+    c.avatar_cache.clear();
+    c.drafts.clear();
+    c.contacts.clear();
+    c.contact_search_results.clear();
+    c.dialog_filters.clear();
+    c.search_results.clear();
+    c.last_search_query.clear();
+    c.pending_export = None;
+    for chat in &mut c.secret_chats {
+        chat.discard();
+    }
+    c.secret_chats.clear();
+    c.secret_messages.clear();
+    c.secret_expiry_ms.clear();
+    c.pending_secret_requests.clear();
+    c.pending_secret_accepts.clear();
+    c.accepted_secret_queue.clear();
+    c.registered_push_token = None;
+    c.active_chat = None;
+    if let Err(err) = clear_secrets() {
+        log::warn!("failed to clear secret chats: {err}");
+    }
+    if let Err(err) = clear_all_secret_messages() {
+        log::warn!("failed to clear secret messages: {err}");
+    }
+    if let Err(err) = clear_drafts() {
+        log::warn!("failed to clear drafts: {err}");
+    }
+    // Preserve developer api_id/api_hash across logout so users do not re-enter them.
+    if let Err(err) = save_session(&c.session) {
+        log::warn!("failed to persist cleared session: {err}");
+    }
+    c.link.reset_auth();
+    c.auth_stage = if c.session.has_api_credentials() {
+        AuthStage::EnterPhone { env: c.session.env }
+    } else {
+        AuthStage::NeedsApiCredentials { env: c.session.env }
+    };
+    c.connection = ConnectionStatus::Disconnected;
+    c.mark_dirty();
+}
+
+pub(crate) fn migrate_home_dc(c: &mut TelegramClient, target_dc: DcId) {
+    let bare = DcId(target_dc.bare_id());
+    if bare == c.session.home_dc {
+        return;
+    }
+    c.session.home_dc = bare;
+    c.session.auth_key = None;
+    c.session.server_salt = 0;
+    c.link.switch_target(c.session.env, bare, None);
+    c.link.connect_now(unix_time_ms());
+    c.pending_rpcs.clear();
+    c.connection = ConnectionStatus::Connecting;
+    if let Err(err) = save_session(&c.session) {
+        log::warn!("failed to persist migrated DC: {err}");
+    }
+    c.mark_dirty();
+}
+
+pub(crate) fn handle_migration_error(
+    c: &mut TelegramClient,
+    pending: &PendingRpc,
+    target_dc: DcId,
+) {
+    match pending {
+        PendingRpc::SendCode { phone } => {
+            c.pending_auth_retry = Some(PendingAuthRetry::SendCode {
+                phone: phone.clone(),
+            });
+            c.auth_busy = true;
+        }
+        PendingRpc::SignIn {
+            phone,
+            phone_code_hash,
+            code,
+        } => {
+            c.pending_auth_retry = Some(PendingAuthRetry::SignIn {
+                phone: phone.clone(),
+                phone_code_hash: phone_code_hash.clone(),
+                code: code.clone(),
+            });
+            c.auth_busy = true;
+        }
+        PendingRpc::ExportLoginToken => {
+            c.pending_auth_retry = Some(PendingAuthRetry::ExportLoginToken);
+            c.qr_refresh_at_ms = unix_time_ms().saturating_add(1_500);
+            c.auth_busy = true;
+        }
+        _ => {}
+    }
+    migrate_home_dc(c, target_dc);
+}
+
+pub(crate) fn on_auth_error(c: &mut TelegramClient, error: &RpcErrorInfo) {
+    let msg = format_rpc_error(error);
+    c.auth_busy = false;
+    c.pending_auth_retry = None;
+    c.auth_error = Some(msg.clone());
+    c.status_banner = Some(msg);
+    c.mark_dirty();
+}
+
+pub(crate) fn on_send_code(c: &mut TelegramClient, phone: String, body: &[u8]) {
+    c.auth_busy = false;
+    c.pending_auth_retry = None;
+    match enums::auth::SentCode::from_bytes(body) {
+        Ok(enums::auth::SentCode::SentCode(sent)) => {
+            c.auth_error = None;
+            c.auth_stage = AuthStage::EnterCode {
+                phone,
+                phone_code_hash: sent.phone_code_hash,
+            };
+        }
+        Ok(enums::auth::SentCode::Success(success)) => {
+            finish_authorization(c, success.authorization);
+            return;
+        }
+        _ => {
+            c.auth_error = Some("Unexpected sendCode response".to_owned());
+            c.status_banner = c.auth_error.clone();
+        }
+    }
+    c.mark_dirty();
+}
+
+pub(crate) fn on_sign_in(c: &mut TelegramClient, body: &[u8]) {
+    c.auth_busy = false;
+    c.pending_auth_retry = None;
+    match enums::auth::Authorization::from_bytes(body) {
+        Ok(enums::auth::Authorization::Authorization(auth)) => {
+            finish_authorization(c, enums::auth::Authorization::Authorization(auth));
+        }
+        Ok(enums::auth::Authorization::SignUpRequired(_)) => {
+            let msg = "This phone number is not registered on Telegram yet".to_owned();
+            c.auth_error = Some(msg.clone());
+            c.status_banner = Some(msg);
+            c.mark_dirty();
+        }
+        Err(err) => {
+            let msg = err.to_string();
+            c.auth_error = Some(msg.clone());
+            c.status_banner = Some(msg);
+            c.mark_dirty();
+        }
+    }
+}
+
+pub(crate) fn on_get_password(c: &mut TelegramClient, body: &[u8]) {
+    let Ok(pwd) = types::account::Password::from_bytes(body) else {
+        c.auth_busy = false;
+        c.mark_dirty();
+        return;
+    };
+    let hint = pwd.hint.unwrap_or_default();
+    let Some(mut password) = c.pending_password.take() else {
+        c.auth_busy = false;
+        c.auth_error = None;
+        c.auth_stage = AuthStage::EnterPassword { hint };
+        c.mark_dirty();
+        return;
+    };
+    let Some(enums::PasswordKdfAlgo::Sha256Sha256Pbkdf2Hmacsha512iter100000Sha256ModPow(algo)) =
+        pwd.current_algo
+    else {
+        password.zeroize();
+        c.auth_busy = false;
+        c.auth_error = Some("Unsupported 2FA KDF algorithm".to_owned());
+        c.status_banner = c.auth_error.clone();
+        c.mark_dirty();
+        return;
+    };
+    let (Some(srp_b), Some(srp_id)) = (pwd.srp_b, pwd.srp_id) else {
+        password.zeroize();
+        c.auth_busy = false;
+        c.auth_error = Some("Missing SRP challenge parameters".to_owned());
+        c.status_banner = c.auth_error.clone();
+        c.mark_dirty();
+        return;
+    };
+    let mut random_a = [0u8; 256];
+    if fill_random(&mut random_a).is_err() {
+        password.zeroize();
+        c.auth_busy = false;
+        c.mark_dirty();
+        return;
+    }
+    let params = SrpParams {
+        salt1: algo.salt1,
+        salt2: algo.salt2,
+        g: algo.g,
+        p: algo.p,
+        srp_b,
+        srp_id,
+    };
+    let proof_res = compute_srp_proof(&params, password.as_bytes(), &random_a);
+    password.zeroize();
+    random_a.zeroize();
+    match proof_res {
+        Ok(proof) => {
+            let req = functions::auth::CheckPassword {
+                password: enums::InputCheckPasswordSrp::InputCheckPasswordSrp(
+                    types::InputCheckPasswordSrp {
+                        srp_id,
+                        a: proof.a.to_vec(),
+                        m1: proof.m1.to_vec(),
+                    },
+                ),
+            };
+            c.send_rpc_tracked(&req, PendingRpc::CheckPassword);
+        }
+        Err(err) => {
+            c.auth_busy = false;
+            c.auth_stage = AuthStage::EnterPassword { hint };
+            c.auth_error = Some(err.to_string());
+            c.status_banner = c.auth_error.clone();
+            c.mark_dirty();
+        }
+    }
+}
+
+pub(crate) fn on_login_token(c: &mut TelegramClient, body: &[u8]) {
+    c.auth_busy = false;
+    c.pending_auth_retry = None;
+    match enums::auth::LoginToken::from_bytes(body) {
+        Ok(enums::auth::LoginToken::LoginToken(tok)) => {
+            let url = format!("tg://login?token={}", base64url_encode(&tok.token));
+            c.auth_stage = AuthStage::QrLogin {
+                token_url: url,
+                expires_at: tok.expires,
+            };
+            c.qr_refresh_at_ms = unix_time_ms().saturating_add(QR_REFRESH_MS);
+            c.mark_dirty();
+        }
+        Ok(enums::auth::LoginToken::MigrateTo(mig)) => {
+            if let Some(dc) = DcId::new(mig.dc_id as i16) {
+                c.pending_import_login_token = Some(mig.token);
+                c.auth_busy = true;
+                c.qr_refresh_at_ms = 0;
+                if dc.bare_id() == c.session.home_dc.bare_id() && c.link.is_ready() {
+                    let token = c.pending_import_login_token.take().unwrap_or_default();
+                    c.send_rpc_tracked(
+                        &functions::auth::ImportLoginToken { token },
+                        PendingRpc::ImportLoginToken,
+                    );
+                } else {
+                    migrate_home_dc(c, dc);
+                }
+            }
+        }
+        Ok(enums::auth::LoginToken::Success(ok)) => {
+            finish_authorization(c, ok.authorization);
+        }
+        Err(err) => {
+            let msg = err.to_string();
+            c.auth_error = Some(msg.clone());
+            c.status_banner = Some(msg);
+            c.mark_dirty();
+        }
+    }
+}
+
+pub(crate) fn finish_authorization(c: &mut TelegramClient, auth: enums::auth::Authorization) {
+    if let enums::auth::Authorization::Authorization(inner) = auth
+        && let Some(rec) = extract_user_record(&inner.user)
+    {
+        c.session.user_id = Some(rec.id);
+        c.users.insert(rec.id, rec);
+    }
+    c.pending_phone = None;
+    if let Some(ref mut pwd) = c.pending_password {
+        pwd.zeroize();
+    }
+    c.pending_password = None;
+    c.pending_auth_retry = None;
+    c.pending_import_login_token = None;
+    c.pending_qr_login = false;
+    c.auth_busy = false;
+    c.auth_error = None;
+    c.auth_stage = AuthStage::Authorized;
+    c.connection = ConnectionStatus::Syncing;
+    if let Err(err) = save_session(&c.session) {
+        log::warn!("failed to persist authorized session: {err}");
+    }
+    sync::request_initial_sync(c);
+    c.mark_dirty();
+}

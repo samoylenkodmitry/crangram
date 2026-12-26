@@ -76,7 +76,7 @@ pub enum DownloadTarget {
         /// MIME type string.
         mime_type: String,
     },
-    /// End-to-end encrypted Secret Chat file (`InputEncryptedFileLocation`).
+    /// Encrypted file handle for Secret Chat files.
     SecretFile {
         /// Secret chat ID.
         chat_id: i32,
@@ -95,6 +95,17 @@ pub enum DownloadTarget {
         /// Whether the decrypted blob is a voice note.
         is_voice: bool,
     },
+    /// Small dialog/profile avatar (`InputPeerPhotoFileLocation`).
+    PeerAvatar {
+        /// Owning chat.
+        chat: ChatId,
+        /// Telegram profile/chat photo ID.
+        photo_id: i64,
+        /// Storage DC ID.
+        dc_id: i16,
+        /// Peer descriptor owning this avatar.
+        peer: enums::InputPeer,
+    },
 }
 
 impl DownloadTarget {
@@ -104,7 +115,8 @@ impl DownloadTarget {
         match self {
             Self::CloudPhoto { dc_id, .. }
             | Self::CloudDocument { dc_id, .. }
-            | Self::SecretFile { dc_id, .. } => *dc_id,
+            | Self::SecretFile { dc_id, .. }
+            | Self::PeerAvatar { dc_id, .. } => *dc_id,
         }
     }
 
@@ -147,6 +159,15 @@ impl DownloadTarget {
                     access_hash: *access_hash,
                 },
             ),
+            Self::PeerAvatar { photo_id, peer, .. } => {
+                enums::InputFileLocation::InputPeerPhotoFileLocation(
+                    types::InputPeerPhotoFileLocation {
+                        big: false,
+                        peer: peer.clone(),
+                        photo_id: *photo_id,
+                    },
+                )
+            }
         }
     }
 }
@@ -333,6 +354,7 @@ pub struct MediaQueue {
     downloads: Vec<DownloadJob>,
     uploads: Vec<UploadJob>,
     completed_downloads: VecDeque<CompletedDownload>,
+    failed_downloads: VecDeque<DownloadTarget>,
     ready_uploads: VecDeque<ReadyUpload>,
 }
 
@@ -345,8 +367,16 @@ impl MediaQueue {
 
     /// Enqueues a file download, serving immediately from `blob_store` if already cached.
     pub fn enqueue_download(&mut self, cache_key: String, target: DownloadTarget) {
-        if self.downloads.iter().any(|job| job.cache_key == cache_key) {
-            return;
+        if let Some(pos) = self
+            .downloads
+            .iter()
+            .position(|job| job.cache_key == cache_key)
+        {
+            if self.downloads[pos].failed {
+                self.downloads.remove(pos);
+            } else {
+                return;
+            }
         }
         if let Ok(Some(bytes)) = load_media(&cache_key) {
             self.completed_downloads.push_back(CompletedDownload {
@@ -465,6 +495,46 @@ impl MediaQueue {
         Ok(())
     }
 
+    /// Returns the distinct DC IDs that currently have an idle download waiting to dispatch.
+    #[must_use]
+    pub fn idle_download_dcs(&self) -> Vec<i16> {
+        let mut dcs = Vec::new();
+        for job in &self.downloads {
+            if !job.in_flight && !job.failed && !dcs.contains(&job.dc_id) {
+                dcs.push(job.dc_id);
+            }
+        }
+        dcs
+    }
+
+    /// Returns the next idle download chunk targeting `dc_id`, if none is already in flight on it.
+    pub fn next_download_part_for_dc(&mut self, dc_id: i16) -> Option<OutboundDownloadPart> {
+        let job = self
+            .downloads
+            .iter_mut()
+            .find(|job| job.dc_id == dc_id && !job.in_flight && !job.failed)?;
+        job.in_flight = true;
+        Some(OutboundDownloadPart {
+            job_id: job.id,
+            dc_id: job.dc_id,
+            request: functions::upload::GetFile {
+                precise: false,
+                cdn_supported: false,
+                location: job.target.to_location(),
+                offset: job.offset,
+                limit: DOWNLOAD_PART_BYTES,
+            },
+        })
+    }
+
+    /// Returns whether `dc_id` currently has a download request in flight.
+    #[must_use]
+    pub fn has_in_flight_download_for_dc(&self, dc_id: i16) -> bool {
+        self.downloads
+            .iter()
+            .any(|job| job.dc_id == dc_id && job.in_flight && !job.failed)
+    }
+
     /// Returns the next idle download chunk ready to dispatch.
     pub fn next_download_part(&mut self) -> Option<OutboundDownloadPart> {
         let job = self
@@ -496,7 +566,8 @@ impl MediaQueue {
                 job.in_flight = false;
                 let chunk_len = chunk.bytes.len();
                 if job.data.len().saturating_add(chunk_len) > MAX_FILE_BYTES {
-                    self.downloads.remove(pos);
+                    let removed = self.downloads.remove(pos);
+                    self.failed_downloads.push_back(removed.target);
                     return;
                 }
                 job.data.extend_from_slice(&chunk.bytes);
@@ -507,13 +578,23 @@ impl MediaQueue {
                         DownloadTarget::SecretFile { meta, .. } => {
                             match decrypt_secret_file(&finished.data, meta) {
                                 Ok(plain) => plain,
-                                Err(_) => return,
+                                Err(err) => {
+                                    log::warn!(
+                                        "failed to decrypt secret file {}: {err}",
+                                        finished.cache_key
+                                    );
+                                    self.failed_downloads.push_back(finished.target);
+                                    return;
+                                }
                             }
                         }
                         DownloadTarget::CloudPhoto { .. }
-                        | DownloadTarget::CloudDocument { .. } => finished.data,
+                        | DownloadTarget::CloudDocument { .. }
+                        | DownloadTarget::PeerAvatar { .. } => finished.data,
                     };
-                    let _ = save_media(&finished.cache_key, &final_bytes);
+                    if let Err(err) = save_media(&finished.cache_key, &final_bytes) {
+                        log::warn!("failed to cache media {}: {err}", finished.cache_key);
+                    }
                     self.completed_downloads.push_back(CompletedDownload {
                         target: finished.target,
                         cache_key: finished.cache_key,
@@ -522,8 +603,10 @@ impl MediaQueue {
                 }
             }
             enums::upload::File::CdnRedirect(_) => {
+                let target = self.downloads[pos].target.clone();
                 self.downloads[pos].in_flight = false;
                 self.downloads[pos].failed = true;
+                self.failed_downloads.push_back(target);
             }
         }
     }
@@ -537,7 +620,9 @@ impl MediaQueue {
             self.downloads[pos].dc_id = bare;
             return Some(bare);
         }
+        let target = self.downloads[pos].target.clone();
         self.downloads[pos].failed = true;
+        self.failed_downloads.push_back(target);
         None
     }
 
@@ -642,9 +727,10 @@ impl MediaQueue {
         self.ready_uploads.push_back(ready);
     }
 
-    /// Drops a failed upload job.
-    pub fn on_upload_error(&mut self, job_id: u64) {
-        self.uploads.retain(|job| job.id != job_id);
+    /// Drops a failed upload job and returns its payload so optimistic UI entries can be marked failed.
+    pub fn on_upload_error(&mut self, job_id: u64) -> Option<UploadPayload> {
+        let pos = self.uploads.iter().position(|job| job.id == job_id)?;
+        Some(self.uploads.remove(pos).payload)
     }
 
     /// Resets any `in_flight` download targeting `dc_id` after a link reconnect.
@@ -656,9 +742,24 @@ impl MediaQueue {
         }
     }
 
+    /// Resets every in-flight upload after the main DC disconnects so dropped parts resend.
+    pub fn reset_uploads(&mut self) {
+        for job in &mut self.uploads {
+            if job.in_flight {
+                job.in_flight = false;
+                job.next_part = job.acked_parts;
+            }
+        }
+    }
+
     /// Pops the next completed download.
     pub fn pop_completed_download(&mut self) -> Option<CompletedDownload> {
         self.completed_downloads.pop_front()
+    }
+
+    /// Pops the next failed download target so UI spinners can clear.
+    pub fn pop_failed_download(&mut self) -> Option<DownloadTarget> {
+        self.failed_downloads.pop_front()
     }
 
     /// Pops the next completed upload ready for sending.
@@ -671,6 +772,7 @@ impl MediaQueue {
         self.downloads.clear();
         self.uploads.clear();
         self.completed_downloads.clear();
+        self.failed_downloads.clear();
         self.ready_uploads.clear();
     }
 
@@ -681,12 +783,17 @@ impl MediaQueue {
     }
 }
 
+const VOICE_PROGRESS_STEP_SAMPLES: u64 = OPUS_SAMPLE_RATE as u64 / 10;
+
 /// Live `.ogg` Opus voice-note playback controller writing progressively into [`CallAudioBridge`].
 #[derive(Default)]
 pub struct VoicePlayer {
     active: Option<(ChatId, i64)>,
     pcm_48k: Vec<f32>,
+    base_cursor: usize,
     cursor: usize,
+    played_samples: u64,
+    last_reported_samples: u64,
 }
 
 impl VoicePlayer {
@@ -713,11 +820,44 @@ impl VoicePlayer {
         let (pcm, _dur) = decode_voice_note(ogg_bytes)?;
         self.active = Some((chat, message_id));
         self.pcm_48k = pcm;
+        self.base_cursor = 0;
         self.cursor = 0;
+        self.played_samples = 0;
+        self.last_reported_samples = 0;
         bridge.clear_playback();
         bridge.start_playback()?;
         self.pump(bridge);
         Ok(true)
+    }
+
+    /// Seeks the currently playing voice note to `fraction` (`0.0..=1.0`).
+    pub fn seek(
+        &mut self,
+        chat: ChatId,
+        message_id: i64,
+        fraction: f32,
+        bridge: &mut CallAudioBridge,
+    ) -> bool {
+        if self.active != Some((chat, message_id)) || self.pcm_48k.is_empty() {
+            return false;
+        }
+        let clamped = if fraction.is_finite() {
+            fraction.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let target = ((clamped * self.pcm_48k.len() as f32).round() as usize)
+            .min(self.pcm_48k.len().saturating_sub(1));
+        self.base_cursor = target;
+        self.cursor = target;
+        self.played_samples = 0;
+        self.last_reported_samples = 0;
+        bridge.clear_playback();
+        if let Err(err) = bridge.start_playback() {
+            log::warn!("failed to restart playback after seek: {err}");
+        }
+        self.pump(bridge);
+        true
     }
 
     /// Feeds pending decoded samples into `bridge` and reports whether playback state changed.
@@ -725,17 +865,26 @@ impl VoicePlayer {
         let Some(_active) = self.active else {
             return false;
         };
+        let mut written = 0usize;
         if self.cursor < self.pcm_48k.len() {
             let end = (self.cursor + VOICE_PLAYBACK_CHUNK).min(self.pcm_48k.len());
-            let written = bridge.push_playback(&self.pcm_48k[self.cursor..end]);
+            written = bridge.push_playback(&self.pcm_48k[self.cursor..end]);
             self.cursor += written;
-            return true;
-        }
-        if bridge.playback_queued() == 0 {
+        } else if bridge.playback_queued() == 0 {
             self.stop(bridge);
             return true;
         }
-        false
+        self.played_samples = bridge.playback_played_samples();
+        let progress_moved = self
+            .played_samples
+            .saturating_sub(self.last_reported_samples)
+            >= VOICE_PROGRESS_STEP_SAMPLES;
+        if progress_moved {
+            self.last_reported_samples = self.played_samples;
+            return true;
+        }
+        // Only mark dirty on buffer writes while the ring accepts new audio without stalling.
+        written > 0 && self.played_samples == self.last_reported_samples
     }
 
     /// Stops playback immediately and clears queued samples.
@@ -743,7 +892,10 @@ impl VoicePlayer {
         if self.active.is_some() {
             self.active = None;
             self.pcm_48k.clear();
+            self.base_cursor = 0;
             self.cursor = 0;
+            self.played_samples = 0;
+            self.last_reported_samples = 0;
             bridge.stop_playback();
         }
     }
@@ -755,7 +907,11 @@ impl VoicePlayer {
         let progress = if self.pcm_48k.is_empty() {
             0.0
         } else {
-            (self.cursor as f32 / self.pcm_48k.len() as f32).clamp(0.0, 1.0)
+            let rendered = self
+                .base_cursor
+                .saturating_add(self.played_samples as usize)
+                .min(self.pcm_48k.len());
+            (rendered as f32 / self.pcm_48k.len() as f32).clamp(0.0, 1.0)
         };
         Some((chat, msg_id, progress))
     }

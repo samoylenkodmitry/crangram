@@ -1,0 +1,996 @@
+//! Cloud message send/edit/delete/react, optimistic correlation, drafts, typing, and voice notes.
+
+use crangram_tl::{
+    TlDeserialize,
+    api::{enums, functions, types},
+    secret::{
+        enums::DecryptedMessageAction,
+        types::{DecryptedMessageActionDeleteMessages, DecryptedMessageActionReadMessages},
+    },
+};
+use crangram_voip::audio::OPUS_SAMPLE_RATE;
+use cranpose_services::{fill_random, unix_time_ms, unix_time_secs};
+
+use super::{PendingRpc, TelegramClient, random_i64, secret, sync};
+use crate::{
+    audio_bridge::AudioMode,
+    media::encode_ogg_voice,
+    model::{
+        ChatId, ChatMessage, DeliveryState, DialogSummary, MessageAttachment, MessageReaction,
+    },
+    storage::{load_media, media_blob_key, save_drafts, save_secrets},
+    updates::{
+        UserRecord, extract_forwarded_from, extract_reply_to_id, format_time_label,
+        message_preview, parse_entities,
+    },
+};
+
+pub(crate) const TYPING_EXPIRY_MS: u64 = 6_000;
+
+/// Whether a message entered the cache from live updates or historical fetches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MessageOrigin {
+    Live,
+    History,
+}
+
+pub(crate) fn handle_send_text(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    text: String,
+    reply_to_id: Option<i64>,
+) {
+    let body = text.trim().to_owned();
+    if body.is_empty() {
+        return;
+    }
+    let random_id = random_i64();
+    let now_secs = unix_time_secs() as i32;
+    clear_local_draft(c, chat);
+    if let ChatId::Secret(secret_id) = chat {
+        secret::send_secret_text(c, secret_id, body, reply_to_id, random_id, now_secs);
+        return;
+    }
+    let Some(peer) = c.input_peer_for(chat) else {
+        return;
+    };
+    let reply_preview = reply_to_id.and_then(|id| resolve_reply_preview(c, chat, id));
+    let local_msg = ChatMessage {
+        id: random_id,
+        sender_name: "You".to_owned(),
+        outgoing: true,
+        text: body.clone(),
+        entities: Vec::new(),
+        date: now_secs,
+        time_label: format_time_label(now_secs, now_secs),
+        edited: false,
+        pinned: false,
+        forwarded_from: None,
+        reply_to_id,
+        reply_preview,
+        delivery: DeliveryState::Pending,
+        reactions: Vec::new(),
+        attachment: None,
+        ttl_seconds: 0,
+        ttl_remaining_secs: None,
+        is_service: false,
+    };
+    c.pending_random_ids.insert(random_id, (chat, random_id));
+    append_message(c, chat, local_msg, MessageOrigin::Live);
+    let reply_to = reply_to_id.map(|id| {
+        enums::InputReplyTo::Message(Box::new(types::InputReplyToMessage {
+            reply_to_msg_id: id as i32,
+            top_msg_id: None,
+            reply_to_peer_id: None,
+            quote_text: None,
+            quote_entities: None,
+            quote_offset: None,
+            monoforum_peer_id: None,
+            todo_item_id: None,
+            poll_option: None,
+            quote_rich: None,
+        }))
+    });
+    let req = functions::messages::SendMessage {
+        no_webpage: false,
+        silent: false,
+        background: false,
+        clear_draft: true,
+        noforwards: false,
+        update_stickersets_order: false,
+        invert_media: false,
+        allow_paid_floodskip: false,
+        peer,
+        reply_to,
+        message: body,
+        random_id,
+        reply_markup: None,
+        entities: None,
+        schedule_date: None,
+        schedule_repeat_period: None,
+        send_as: None,
+        quick_reply_shortcut: None,
+        effect: None,
+        allow_paid_stars: None,
+        suggested_post: None,
+        rich_message: None,
+    };
+    c.send_rpc_tracked(&req, PendingRpc::SendText { chat, random_id });
+}
+
+pub(crate) fn handle_edit_message(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    message_id: i64,
+    text: String,
+) {
+    if chat.is_secret() {
+        return;
+    }
+    let Some(peer) = c.input_peer_for(chat) else {
+        return;
+    };
+    let req = functions::messages::EditMessage {
+        no_webpage: false,
+        invert_media: false,
+        peer,
+        id: message_id as i32,
+        message: Some(text.clone()),
+        media: None,
+        reply_markup: None,
+        entities: None,
+        schedule_date: None,
+        schedule_repeat_period: None,
+        quick_reply_shortcut_id: None,
+        rich_message: None,
+    };
+    c.send_rpc_tracked(
+        &req,
+        PendingRpc::EditMessage {
+            chat,
+            message_id,
+            text,
+        },
+    );
+}
+
+pub(crate) fn handle_delete_message(c: &mut TelegramClient, chat: ChatId, message_id: i64) {
+    if let ChatId::Secret(secret_id) = chat {
+        if let Some(list) = c.secret_messages.get_mut(&secret_id) {
+            list.retain(|msg| msg.id != message_id);
+        }
+        c.secret_expiry_ms.remove(&(secret_id, message_id));
+        if let Some(sc) = c.secret_chats.iter_mut().find(|s| s.id().0 == secret_id) {
+            let mut entropy = [0u8; 64];
+            if fill_random(&mut entropy).is_ok() {
+                let act_id = random_i64();
+                let action =
+                    DecryptedMessageAction::DeleteMessages(DecryptedMessageActionDeleteMessages {
+                        random_ids: vec![message_id],
+                    });
+                let now_secs = unix_time_secs() as i32;
+                if let Ok(data) = sc.encrypt_action(action, act_id, &entropy, now_secs) {
+                    let access_hash = sc.access_hash();
+                    secret::send_encrypted_service(c, secret_id, access_hash, act_id, data);
+                    if let Err(err) = save_secrets(&c.secret_chats) {
+                        log::warn!("failed to save secret chats after delete: {err}");
+                    }
+                }
+            }
+        }
+        secret::persist_secret_messages(c, secret_id);
+        secret::seed_secret_dialogs(c);
+        c.mark_dirty();
+        return;
+    }
+    match chat {
+        ChatId::Channel(id) => {
+            if let Some(rec) = c.chats.get(&id) {
+                let req = functions::channels::DeleteMessages {
+                    channel: enums::InputChannel::InputChannel(types::InputChannel {
+                        channel_id: id,
+                        access_hash: rec.access_hash,
+                    }),
+                    id: vec![message_id as i32],
+                };
+                c.send_rpc_tracked(&req, PendingRpc::DeleteMessage { chat, message_id });
+            }
+        }
+        ChatId::User(_) | ChatId::Group(_) => {
+            let req = functions::messages::DeleteMessages {
+                revoke: true,
+                id: vec![message_id as i32],
+            };
+            c.send_rpc_tracked(&req, PendingRpc::DeleteMessage { chat, message_id });
+        }
+        ChatId::Secret(_) => {}
+    }
+}
+
+pub(crate) fn handle_toggle_reaction(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    message_id: i64,
+    emoji: String,
+) {
+    if chat.is_secret() {
+        return;
+    }
+    let Some(peer) = c.input_peer_for(chat) else {
+        return;
+    };
+    let already_chosen = c
+        .messages
+        .get(&chat.stable_key())
+        .and_then(|list| list.iter().find(|msg| msg.id == message_id))
+        .is_some_and(|msg| msg.reactions.iter().any(|r| r.emoji == emoji && r.chosen));
+    let reaction = if already_chosen {
+        Some(Vec::new())
+    } else {
+        Some(vec![enums::Reaction::Emoji(types::ReactionEmoji {
+            emoticon: emoji.clone(),
+        })])
+    };
+    let req = functions::messages::SendReaction {
+        big: false,
+        add_to_recent: true,
+        peer,
+        msg_id: message_id as i32,
+        reaction,
+    };
+    c.send_rpc_tracked(
+        &req,
+        PendingRpc::SendReaction {
+            chat,
+            message_id,
+            emoji,
+        },
+    );
+}
+
+pub(crate) fn handle_start_voice_recording(c: &mut TelegramClient) {
+    if c.active_call.is_some() && c.call_ended_at_ms.is_none() {
+        c.status_banner = Some("Cannot record a voice note during a call".to_owned());
+        c.mark_dirty();
+        return;
+    }
+    c.voice_player.stop(&mut c.audio);
+    c.recording_pcm.clear();
+    match c.audio.start_capture(AudioMode::VoiceNote) {
+        Ok(()) => {
+            c.recording_voice = true;
+            c.recording_started_ms = unix_time_ms();
+            c.mark_dirty();
+        }
+        Err(err) => {
+            c.status_banner = Some(err.to_string());
+            c.mark_dirty();
+        }
+    }
+}
+
+pub(crate) fn handle_stop_voice_recording(c: &mut TelegramClient, chat: ChatId) {
+    if !c.recording_voice {
+        return;
+    }
+    c.audio.drain_capture(&mut c.recording_pcm);
+    c.audio.stop_capture();
+    c.recording_voice = false;
+    let pcm = core::mem::take(&mut c.recording_pcm);
+    if pcm.is_empty() {
+        c.mark_dirty();
+        return;
+    }
+    let encoded = match encode_ogg_voice(&pcm, OPUS_SAMPLE_RATE as f32) {
+        Ok(enc) => enc,
+        Err(err) => {
+            c.status_banner = Some(err.to_string());
+            c.mark_dirty();
+            return;
+        }
+    };
+    super::transfers::enqueue_voice_upload(c, chat, encoded);
+    c.mark_dirty();
+}
+
+pub(crate) fn handle_toggle_voice_playback(c: &mut TelegramClient, chat: ChatId, message_id: i64) {
+    let ogg_opt = if let ChatId::Secret(secret_id) = chat {
+        c.secret_messages
+            .get(&secret_id)
+            .and_then(|list| list.iter().find(|msg| msg.id == message_id))
+    } else {
+        c.messages
+            .get(&chat.stable_key())
+            .and_then(|list| list.iter().find(|msg| msg.id == message_id))
+    }
+    .and_then(|msg| match &msg.attachment {
+        Some(MessageAttachment::VoiceNote { ogg_bytes, .. }) => ogg_bytes.clone(),
+        _ => None,
+    });
+    let Some(ogg) = ogg_opt else {
+        c.status_banner = Some("Voice note is still downloading".to_owned());
+        c.mark_dirty();
+        return;
+    };
+    if let Err(err) = c.voice_player.toggle(chat, message_id, &ogg, &mut c.audio) {
+        c.status_banner = Some(err.to_string());
+    }
+    c.mark_dirty();
+}
+
+pub(crate) fn handle_seek_voice_playback(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    message_id: i64,
+    fraction: f32,
+) {
+    if c.voice_player
+        .seek(chat, message_id, fraction, &mut c.audio)
+    {
+        c.mark_dirty();
+    }
+}
+
+pub(crate) fn handle_download_document(c: &mut TelegramClient, chat: ChatId, message_id: i64) {
+    let key = (chat.stable_key(), message_id);
+    let Some(target) = c.pending_doc_downloads.get(&key).cloned() else {
+        c.status_banner = Some("Document download unavailable".to_owned());
+        c.mark_dirty();
+        return;
+    };
+    let cache_key = format!("cloud_{}_{}", chat.stable_key(), message_id);
+    if let Some(list) = c.messages.get_mut(&chat.stable_key())
+        && let Some(msg) = list.iter_mut().find(|m| m.id == message_id)
+        && let Some(MessageAttachment::Document {
+            ref mut downloading,
+            ..
+        }) = msg.attachment
+    {
+        *downloading = true;
+    }
+    c.media.enqueue_download(cache_key, target);
+    c.mark_dirty();
+}
+
+pub(crate) fn handle_request_export_media(c: &mut TelegramClient, chat: ChatId, message_id: i64) {
+    let (cache_key, fallback_name) = match chat {
+        ChatId::Secret(chat_id) => {
+            let name = c
+                .secret_messages
+                .get(&chat_id)
+                .and_then(|list| list.iter().find(|m| m.id == message_id))
+                .and_then(|m| export_name_for(m.id, m.attachment.as_ref()))
+                .unwrap_or_else(|| format!("secret_{message_id}.bin"));
+            (format!("sec_{chat_id}_{message_id}"), name)
+        }
+        other => {
+            let name = c
+                .messages
+                .get(&other.stable_key())
+                .and_then(|list| list.iter().find(|m| m.id == message_id))
+                .and_then(|m| export_name_for(m.id, m.attachment.as_ref()))
+                .unwrap_or_else(|| format!("media_{message_id}.bin"));
+            (format!("cloud_{}_{}", other.stable_key(), message_id), name)
+        }
+    };
+    match load_media(&cache_key) {
+        Ok(Some(bytes)) => {
+            c.pending_export = Some((fallback_name, bytes));
+        }
+        Ok(None) => {
+            c.status_banner = Some("Media is not downloaded yet".to_owned());
+        }
+        Err(err) => {
+            c.status_banner = Some(err.to_string());
+        }
+    }
+    c.mark_dirty();
+}
+
+pub(crate) fn handle_send_typing(c: &mut TelegramClient, chat: ChatId) {
+    if chat.is_secret() {
+        return;
+    }
+    let Some(peer) = c.input_peer_for(chat) else {
+        return;
+    };
+    let req = functions::messages::SetTyping {
+        peer,
+        top_msg_id: None,
+        action: enums::SendMessageAction::SendMessageTypingAction(types::SendMessageTypingAction),
+    };
+    if let Err(err) = c.link.send_rpc(&req) {
+        log::debug!("failed to send typing indicator: {err}");
+    }
+}
+
+pub(crate) fn handle_mark_read(c: &mut TelegramClient, chat: ChatId, max_id: i64) {
+    if let Some(dialog) = c.dialogs.get_mut(&chat.stable_key()) {
+        dialog.unread_count = 0;
+    }
+    if c.active_chat == Some(chat) {
+        c.first_unread_id = None;
+    }
+    match chat {
+        ChatId::Channel(id) => {
+            if let Some(rec) = c.chats.get(&id) {
+                let req = functions::channels::ReadHistory {
+                    channel: enums::InputChannel::InputChannel(types::InputChannel {
+                        channel_id: id,
+                        access_hash: rec.access_hash,
+                    }),
+                    max_id: max_id as i32,
+                };
+                if let Err(err) = c.link.send_rpc(&req) {
+                    log::debug!("failed to mark channel read: {err}");
+                }
+            }
+        }
+        ChatId::User(_) | ChatId::Group(_) => {
+            c.dialog_read_inbox_max_id
+                .insert(chat.stable_key(), max_id as i32);
+            if let Some(peer) = c.input_peer_for(chat) {
+                let req = functions::messages::ReadHistory {
+                    peer,
+                    max_id: max_id as i32,
+                };
+                if let Err(err) = c.link.send_rpc(&req) {
+                    log::debug!("failed to mark history read: {err}");
+                }
+            }
+        }
+        ChatId::Secret(secret_id) => {
+            mark_secret_chat_read(c, secret_id);
+        }
+    }
+    sync::recompute_folder_unreads(c);
+    c.mark_dirty();
+}
+
+pub(crate) fn mark_secret_chat_read(c: &mut TelegramClient, secret_id: i32) {
+    let now_ms = unix_time_ms();
+    let mut read_ids = Vec::new();
+    let mut started_ttl = false;
+    if let Some(list) = c.secret_messages.get_mut(&secret_id) {
+        for msg in list.iter_mut() {
+            if !msg.outgoing && !msg.is_service {
+                if msg.ttl_seconds > 0 && !c.secret_expiry_ms.contains_key(&(secret_id, msg.id)) {
+                    let deadline = now_ms.saturating_add(msg.ttl_seconds as u64 * 1_000);
+                    c.secret_expiry_ms.insert((secret_id, msg.id), deadline);
+                    msg.ttl_remaining_secs = Some(msg.ttl_seconds as u32);
+                    started_ttl = true;
+                }
+                read_ids.push(msg.id);
+            }
+        }
+    }
+    if started_ttl {
+        secret::persist_secret_messages(c, secret_id);
+    }
+    if read_ids.is_empty() {
+        return;
+    }
+    if let Some(sc) = c.secret_chats.iter_mut().find(|s| s.id().0 == secret_id) {
+        let mut entropy = [0u8; 64];
+        if fill_random(&mut entropy).is_ok() {
+            let act_id = random_i64();
+            let action = DecryptedMessageAction::ReadMessages(DecryptedMessageActionReadMessages {
+                random_ids: read_ids,
+            });
+            let now_secs = unix_time_secs() as i32;
+            if let Ok(data) = sc.encrypt_action(action, act_id, &entropy, now_secs) {
+                let access_hash = sc.access_hash();
+                secret::send_encrypted_service(c, secret_id, access_hash, act_id, data);
+                if let Err(err) = save_secrets(&c.secret_chats) {
+                    log::warn!("failed to save secret chats after read ack: {err}");
+                }
+            }
+        }
+    }
+}
+
+pub(crate) fn handle_save_draft(c: &mut TelegramClient, chat: ChatId, text: String) {
+    let key = chat.stable_key();
+    let trimmed = text.trim_end().to_owned();
+    let draft_opt = if trimmed.is_empty() {
+        c.drafts.remove(&key);
+        None
+    } else {
+        c.drafts.insert(key, trimmed.clone());
+        Some(trimmed.clone())
+    };
+    if let Some(dialog) = c.dialogs.get_mut(&key) {
+        dialog.draft = draft_opt;
+    }
+    if let Err(err) = save_drafts(&c.drafts) {
+        log::warn!("failed to persist drafts: {err}");
+    }
+    if !chat.is_secret()
+        && let Some(peer) = c.input_peer_for(chat)
+    {
+        let req = functions::messages::SaveDraft {
+            no_webpage: false,
+            invert_media: false,
+            reply_to: None,
+            peer,
+            message: trimmed,
+            entities: None,
+            media: None,
+            effect: None,
+            suggested_post: None,
+            rich_message: None,
+        };
+        if let Err(err) = c.link.send_rpc(&req) {
+            log::debug!("failed to sync draft to server: {err}");
+        }
+    }
+    c.mark_dirty();
+}
+
+pub(crate) fn on_sent_message(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    random_id: i64,
+    body: &[u8],
+    now_ms: u64,
+) {
+    c.pending_random_ids.remove(&random_id);
+    if let Ok(updates) = enums::Updates::from_bytes(body) {
+        match updates {
+            enums::Updates::UpdateShortSentMessage(short) => {
+                promote_optimistic_message(c, chat, random_id, i64::from(short.id), short.date);
+                c.sync.apply_pts(short.pts);
+                c.persist_sync();
+            }
+            other => sync::process_updates(c, other, now_ms),
+        }
+    }
+    c.mark_dirty();
+}
+
+pub(crate) fn on_message_id(c: &mut TelegramClient, random_id: i64, real_id: i64) {
+    let Some((chat, temp_id)) = c.pending_random_ids.remove(&random_id) else {
+        return;
+    };
+    promote_optimistic_message(c, chat, temp_id, real_id, unix_time_secs() as i32);
+    c.mark_dirty();
+}
+
+fn promote_optimistic_message(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    temp_id: i64,
+    real_id: i64,
+    date: i32,
+) {
+    let key = chat.stable_key();
+    let Some(list) = c.messages.get_mut(&key) else {
+        return;
+    };
+    let Some(temp_pos) = list.iter().position(|m| m.id == temp_id) else {
+        return;
+    };
+    if let Some(real_pos) = list.iter().position(|m| m.id == real_id) {
+        // Server NewMessage arrived before MessageId; preserve local media bytes if still downloading.
+        let temp = list.remove(temp_pos);
+        let adjusted_real = if temp_pos < real_pos {
+            real_pos - 1
+        } else {
+            real_pos
+        };
+        if let Some(ref mut real_msg) = list.get_mut(adjusted_real) {
+            preserve_local_bytes(&mut real_msg.attachment, temp.attachment);
+            if real_msg.outgoing {
+                real_msg.delivery = DeliveryState::Sent;
+            }
+        }
+    } else {
+        let msg = &mut list[temp_pos];
+        msg.id = real_id;
+        msg.delivery = DeliveryState::Sent;
+        if date > 0 {
+            msg.date = date;
+            msg.time_label = format_time_label(date, unix_time_secs() as i32);
+        }
+        list.sort_by_key(|m| (m.date, m.id));
+    }
+}
+
+pub(crate) fn on_edited_message(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    message_id: i64,
+    text: String,
+) {
+    if let Some(list) = c.messages.get_mut(&chat.stable_key())
+        && let Some(msg) = list.iter_mut().find(|m| m.id == message_id)
+    {
+        msg.text = text;
+        msg.edited = true;
+        c.mark_dirty();
+    }
+}
+
+pub(crate) fn ingest_short_user_message(
+    c: &mut TelegramClient,
+    m: types::UpdateShortMessage,
+    now_secs: i32,
+) {
+    let chat = ChatId::User(m.user_id);
+    let sender_name = if m.out {
+        "You".to_owned()
+    } else {
+        c.users
+            .get(&m.user_id)
+            .map_or_else(|| format!("User {}", m.user_id), UserRecord::display_name)
+    };
+    let entities = m
+        .entities
+        .as_deref()
+        .map_or_else(Vec::new, |list| parse_entities(&m.message, list));
+    let forwarded_from = extract_forwarded_from(m.fwd_from.as_ref(), &c.users, &c.chats);
+    let reply_to_id = extract_reply_to_id(m.reply_to.as_ref());
+    let chat_msg = ChatMessage {
+        id: i64::from(m.id),
+        sender_name: sender_name.clone(),
+        outgoing: m.out,
+        text: m.message,
+        entities,
+        date: m.date,
+        time_label: format_time_label(m.date, now_secs),
+        edited: false,
+        pinned: false,
+        forwarded_from,
+        reply_to_id,
+        reply_preview: None,
+        delivery: if m.out {
+            DeliveryState::Sent
+        } else {
+            DeliveryState::Read
+        },
+        reactions: Vec::new(),
+        attachment: None,
+        ttl_seconds: m.ttl_period.unwrap_or(0),
+        ttl_remaining_secs: None,
+        is_service: false,
+    };
+    if !m.out {
+        c.maybe_notify(&sender_name, &chat_msg.text, chat);
+    }
+    append_message(c, chat, chat_msg, MessageOrigin::Live);
+    c.sync.apply_pts(m.pts);
+    c.persist_sync();
+}
+
+pub(crate) fn ingest_short_chat_message(
+    c: &mut TelegramClient,
+    m: types::UpdateShortChatMessage,
+    now_secs: i32,
+) {
+    let chat = ChatId::Group(m.chat_id);
+    let sender_name = if m.out {
+        "You".to_owned()
+    } else {
+        c.users
+            .get(&m.from_id)
+            .map_or_else(|| format!("User {}", m.from_id), UserRecord::display_name)
+    };
+    let entities = m
+        .entities
+        .as_deref()
+        .map_or_else(Vec::new, |list| parse_entities(&m.message, list));
+    let forwarded_from = extract_forwarded_from(m.fwd_from.as_ref(), &c.users, &c.chats);
+    let reply_to_id = extract_reply_to_id(m.reply_to.as_ref());
+    let chat_msg = ChatMessage {
+        id: i64::from(m.id),
+        sender_name: sender_name.clone(),
+        outgoing: m.out,
+        text: m.message,
+        entities,
+        date: m.date,
+        time_label: format_time_label(m.date, now_secs),
+        edited: false,
+        pinned: false,
+        forwarded_from,
+        reply_to_id,
+        reply_preview: None,
+        delivery: if m.out {
+            DeliveryState::Sent
+        } else {
+            DeliveryState::Read
+        },
+        reactions: Vec::new(),
+        attachment: None,
+        ttl_seconds: m.ttl_period.unwrap_or(0),
+        ttl_remaining_secs: None,
+        is_service: false,
+    };
+    if !m.out {
+        c.maybe_notify(&sender_name, &chat_msg.text, chat);
+    }
+    append_message(c, chat, chat_msg, MessageOrigin::Live);
+    c.sync.apply_pts(m.pts);
+    c.persist_sync();
+}
+
+pub(crate) fn append_message(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    mut msg: ChatMessage,
+    origin: MessageOrigin,
+) {
+    let key = chat.stable_key();
+    if let Some(reply_id) = msg.reply_to_id
+        && msg.reply_preview.is_none()
+    {
+        msg.reply_preview = resolve_reply_preview(c, chat, reply_id);
+    }
+    let preview = message_preview(&msg);
+    let date = msg.date;
+    let time_label = msg.time_label.clone();
+    let is_incoming = !msg.outgoing;
+    let list = c.messages.entry(key).or_default();
+    let inserted_new = if let Some(existing) = list.iter_mut().find(|m| m.id == msg.id) {
+        preserve_local_bytes(&mut msg.attachment, existing.attachment.take());
+        *existing = msg;
+        false
+    } else {
+        list.push(msg);
+        list.sort_by_key(|m| (m.date, m.id));
+        true
+    };
+    let should_bump_unread =
+        inserted_new && is_incoming && origin == MessageOrigin::Live && c.active_chat != Some(chat);
+    if let Some(dialog) = c.dialogs.get_mut(&key) {
+        if date >= dialog.last_date {
+            dialog.preview = preview;
+            dialog.last_date = date;
+            dialog.time_label = time_label;
+        }
+        if should_bump_unread {
+            dialog.unread_count = dialog.unread_count.saturating_add(1);
+        }
+    } else if !chat.is_secret() {
+        let title = dialog_title_for(c, chat);
+        let avatar_bytes = c.avatar_cache.get(&key).cloned();
+        let draft = c.drafts.get(&key).cloned();
+        c.dialogs.insert(
+            key,
+            DialogSummary {
+                id: chat,
+                title,
+                username: None,
+                preview,
+                time_label,
+                last_date: date,
+                unread_count: u32::from(should_bump_unread),
+                pinned: false,
+                muted: false,
+                online: false,
+                activity_label: None,
+                is_secret: false,
+                secret_status: None,
+                pending_secret_request: false,
+                draft,
+                avatar_color: (key.unsigned_abs() % 8) as u8,
+                avatar_bytes,
+                folder_id: 0,
+                supports_calls: matches!(chat, ChatId::User(_)),
+                access_hash: c.access_hash_for(chat),
+            },
+        );
+    }
+    if should_bump_unread {
+        sync::recompute_folder_unreads(c);
+    }
+    c.mark_dirty();
+}
+
+pub(crate) fn remove_cloud_message(c: &mut TelegramClient, chat: ChatId, message_id: i64) {
+    if let Some(list) = c.messages.get_mut(&chat.stable_key()) {
+        list.retain(|m| m.id != message_id);
+        c.pending_doc_downloads
+            .remove(&(chat.stable_key(), message_id));
+        c.mark_dirty();
+    }
+}
+
+pub(crate) fn apply_local_reaction(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    message_id: i64,
+    emoji: String,
+) {
+    if let Some(list) = c.messages.get_mut(&chat.stable_key())
+        && let Some(msg) = list.iter_mut().find(|m| m.id == message_id)
+    {
+        if let Some(pos) = msg.reactions.iter().position(|r| r.emoji == emoji) {
+            if msg.reactions[pos].chosen {
+                msg.reactions[pos].chosen = false;
+                msg.reactions[pos].count = msg.reactions[pos].count.saturating_sub(1);
+                if msg.reactions[pos].count == 0 {
+                    msg.reactions.remove(pos);
+                }
+            } else {
+                msg.reactions[pos].chosen = true;
+                msg.reactions[pos].count += 1;
+            }
+        } else {
+            msg.reactions.push(MessageReaction {
+                emoji,
+                count: 1,
+                chosen: true,
+            });
+        }
+        c.mark_dirty();
+    }
+}
+
+pub(crate) fn resolve_reply_preview(
+    c: &TelegramClient,
+    chat: ChatId,
+    reply_id: i64,
+) -> Option<String> {
+    let target = match chat {
+        ChatId::Secret(sid) => c
+            .secret_messages
+            .get(&sid)?
+            .iter()
+            .find(|m| m.id == reply_id),
+        other => c
+            .messages
+            .get(&other.stable_key())?
+            .iter()
+            .find(|m| m.id == reply_id),
+    }?;
+    let snippet = message_preview(target);
+    (!snippet.is_empty()).then_some(snippet)
+}
+
+pub(crate) fn update_typing(
+    c: &mut TelegramClient,
+    chat_key: i64,
+    label: Option<String>,
+    now_ms: u64,
+) {
+    if let Some(text) = label {
+        c.typing_labels.insert(
+            chat_key,
+            (text.clone(), now_ms.saturating_add(TYPING_EXPIRY_MS)),
+        );
+        if let Some(d) = c.dialogs.get_mut(&chat_key) {
+            d.activity_label = Some(text);
+        }
+    } else {
+        c.typing_labels.remove(&chat_key);
+        if let Some(d) = c.dialogs.get_mut(&chat_key) {
+            d.activity_label = None;
+        }
+    }
+    c.mark_dirty();
+}
+
+pub(crate) fn prune_typing(c: &mut TelegramClient, now_ms: u64) {
+    let expired: Vec<i64> = c
+        .typing_labels
+        .iter()
+        .filter(|(_, (_, deadline))| now_ms >= *deadline)
+        .map(|(&key, _)| key)
+        .collect();
+    for key in expired {
+        c.typing_labels.remove(&key);
+        if let Some(d) = c.dialogs.get_mut(&key) {
+            d.activity_label = None;
+        }
+        c.mark_dirty();
+    }
+}
+
+fn clear_local_draft(c: &mut TelegramClient, chat: ChatId) {
+    let key = chat.stable_key();
+    if c.drafts.remove(&key).is_some() {
+        if let Some(dialog) = c.dialogs.get_mut(&key) {
+            dialog.draft = None;
+        }
+        if let Err(err) = save_drafts(&c.drafts) {
+            log::warn!("failed to clear draft after send: {err}");
+        }
+    }
+}
+
+fn dialog_title_for(c: &TelegramClient, chat: ChatId) -> String {
+    match chat {
+        ChatId::User(id) => c
+            .users
+            .get(&id)
+            .map_or_else(|| format!("User {id}"), UserRecord::display_name),
+        ChatId::Group(id) => c
+            .chats
+            .get(&id)
+            .map_or_else(|| format!("Group {id}"), |r| r.title.clone()),
+        ChatId::Channel(id) => c
+            .chats
+            .get(&id)
+            .map_or_else(|| format!("Channel {id}"), |r| r.title.clone()),
+        ChatId::Secret(id) => format!("Secret #{id}"),
+    }
+}
+
+fn preserve_local_bytes(
+    target: &mut Option<MessageAttachment>,
+    previous: Option<MessageAttachment>,
+) {
+    let (Some(new_att), Some(old_att)) = (target.as_mut(), previous) else {
+        return;
+    };
+    match (new_att, old_att) {
+        (
+            MessageAttachment::Photo {
+                bytes, downloading, ..
+            },
+            MessageAttachment::Photo {
+                bytes: old_bytes,
+                downloading: old_dl,
+                ..
+            },
+        ) if bytes.is_none() && old_bytes.is_some() => {
+            *bytes = old_bytes;
+            *downloading = old_dl;
+        }
+        (
+            MessageAttachment::VoiceNote { ogg_bytes, .. },
+            MessageAttachment::VoiceNote {
+                ogg_bytes: old_ogg, ..
+            },
+        ) if ogg_bytes.is_none() && old_ogg.is_some() => {
+            *ogg_bytes = old_ogg;
+        }
+        (
+            MessageAttachment::Document {
+                downloaded,
+                downloading,
+                ..
+            },
+            MessageAttachment::Document {
+                downloaded: old_done,
+                downloading: old_dl,
+                ..
+            },
+        ) if !*downloaded && old_done => {
+            *downloaded = true;
+            *downloading = old_dl;
+        }
+        _ => {}
+    }
+}
+
+fn export_name_for(msg_id: i64, attachment: Option<&MessageAttachment>) -> Option<String> {
+    match attachment? {
+        MessageAttachment::Document { file_name, .. } => Some(file_name.clone()),
+        MessageAttachment::Photo { .. } => Some(format!("photo_{msg_id}.jpg")),
+        MessageAttachment::VoiceNote { .. } => Some(format!("voice_{msg_id}.ogg")),
+        MessageAttachment::Sticker { .. } | MessageAttachment::GeoPoint { .. } => None,
+    }
+}
+
+pub(crate) fn mark_media_downloaded_from_cache(
+    c: &TelegramClient,
+    cache_key: &str,
+    attachment: &mut Option<MessageAttachment>,
+) -> bool {
+    let blob_key = media_blob_key(cache_key);
+    if !c.cached_media_keys.contains(&blob_key) {
+        return false;
+    }
+    if let Some(MessageAttachment::Document {
+        downloaded,
+        downloading,
+        ..
+    }) = attachment
+    {
+        *downloaded = true;
+        *downloading = false;
+        return true;
+    }
+    false
+}

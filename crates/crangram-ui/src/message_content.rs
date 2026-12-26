@@ -1,6 +1,6 @@
-// Rich text entity rendering, media attachments, waveform canvas, and reaction pills.
+// Rich text entity rendering, media attachments, lightbox, waveform scrub, and wrapped reactions.
 
-use std::{collections::BTreeSet, rc::Rc, sync::Arc};
+use std::{cell::Cell, collections::BTreeSet, rc::Rc, sync::Arc};
 
 use crangram_client::model::{
     ChatId, ClientCommand, MessageAttachment, MessageReaction, TextSpan, TextStyleKind,
@@ -9,41 +9,63 @@ use cranpose::{
     AsyncImage, MutableState,
     prelude::{
         Alignment, Box, BoxSpec, Brush, Canvas, Color, Column, ColumnSpec, ContentScale,
-        ImageRequest, LinearArrangement, LinkAnnotation, LinkedText, Modifier, Point, Rect,
-        RoundedCornerShape, Row, RowSpec, Size, SpanStyle, Text, TextOptions, TextOverflow,
-        TextWithOptions, VerticalAlignment, composable, local_uri_handler,
+        CornerRadii, ImageRequest, LinearArrangement, LinkAnnotation, LinkedText, Modifier, Point,
+        Rect, RoundedCornerShape, Row, RowSpec, Size, SpanStyle, Text, TextOptions, TextOverflow,
+        TextWithOptions, VerticalAlignment, composable, local_uri_handler, remember,
     },
     text::{AnnotatedString, FontFamily, FontStyle, FontWeight, TextDecoration},
+    widgets::{
+        CircularProgressIndicator, Dialog, DialogSpec, FlowRow, FlowSpec, SelectionContainer,
+    },
 };
 
 use crate::{
+    icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButton},
     theme::{CrangramPalette, link_style, text_style},
-    widgets::{Dispatch, IconChip, format_bytes, format_duration, single_line_options},
+    widgets::{Callback, Dispatch, PillButton, format_bytes, format_duration, single_line_options},
 };
+
+#[derive(Clone, PartialEq)]
+pub(crate) struct LightboxPhoto {
+    pub(crate) chat: ChatId,
+    pub(crate) message_id: i64,
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) caption: String,
+}
 
 fn build_rich_text(
     text: &str,
     entities: &[TextSpan],
+    message_id: i64,
     revealed: bool,
+    revealed_spoilers: MutableState<BTreeSet<i64>>,
     palette: CrangramPalette,
 ) -> AnnotatedString {
-    let mut links: Vec<(usize, usize, &str)> = entities
+    enum InteractiveSpan<'a> {
+        Url(&'a str),
+        Spoiler,
+    }
+
+    let mut interactive: Vec<(usize, usize, InteractiveSpan<'_>)> = entities
         .iter()
-        .filter_map(|span| match &span.kind {
-            TextStyleKind::Link(url) => {
-                let end = span.end.min(text.len());
-                let start = span.start.min(end);
-                (start < end && text.is_char_boundary(start) && text.is_char_boundary(end))
-                    .then_some((start, end, url.as_str()))
+        .filter_map(|span| {
+            let end = span.end.min(text.len());
+            let start = span.start.min(end);
+            if start >= end || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+                return None;
             }
-            _ => None,
+            match &span.kind {
+                TextStyleKind::Link(url) => Some((start, end, InteractiveSpan::Url(url.as_str()))),
+                TextStyleKind::Spoiler if !revealed => Some((start, end, InteractiveSpan::Spoiler)),
+                _ => None,
+            }
         })
         .collect();
-    links.sort_by_key(|&(start, _, _)| start);
+    interactive.sort_by_key(|&(start, _, _)| start);
 
     let mut builder = AnnotatedString::builder();
     let mut cursor = 0usize;
-    for (start, end, url) in links {
+    for (start, end, kind) in interactive {
         if start < cursor {
             continue;
         }
@@ -51,7 +73,18 @@ fn build_rich_text(
             builder = builder.append(&text[cursor..start]);
         }
         let slice = &text[start..end];
-        builder = builder.with_link(LinkAnnotation::Url(url.to_string()), |b| b.append(slice));
+        let annotation = match kind {
+            InteractiveSpan::Url(url) => LinkAnnotation::Url(url.to_string()),
+            InteractiveSpan::Spoiler => LinkAnnotation::Clickable {
+                tag: format!("spoiler-{message_id}"),
+                handler: Rc::new(move || {
+                    let mut set = revealed_spoilers.get();
+                    set.insert(message_id);
+                    revealed_spoilers.set(set);
+                }),
+            },
+        };
+        builder = builder.with_link(annotation, |b| b.append(slice));
         cursor = end;
     }
     if cursor < text.len() {
@@ -88,7 +121,7 @@ fn build_rich_text(
                 ..SpanStyle::default()
             },
             TextStyleKind::Spoiler if !revealed => SpanStyle {
-                color: Some(Color::from_rgba_u8(0, 0, 0, 0)),
+                color: Some(palette.spoiler_cover),
                 background: Some(palette.spoiler_cover),
                 ..SpanStyle::default()
             },
@@ -97,12 +130,12 @@ fn build_rich_text(
                 ..SpanStyle::default()
             },
             TextStyleKind::Link(_) => SpanStyle {
-                color: Some(palette.accent),
+                color: Some(palette.accent_text),
                 text_decoration: Some(TextDecoration::UNDERLINE),
                 ..SpanStyle::default()
             },
             TextStyleKind::Mention | TextStyleKind::Hashtag => SpanStyle {
-                color: Some(palette.accent),
+                color: Some(palette.accent_text),
                 ..SpanStyle::default()
             },
             TextStyleKind::Blockquote => SpanStyle {
@@ -128,50 +161,53 @@ pub(crate) fn RichMessageBody(
         .iter()
         .any(|span| matches!(span.kind, TextStyleKind::Spoiler));
     let is_revealed = has_spoiler && revealed_spoilers.get().contains(&message_id);
-    let annotated = build_rich_text(&text, &entities, is_revealed, palette);
+    let annotated = build_rich_text(
+        &text,
+        &entities,
+        message_id,
+        is_revealed,
+        revealed_spoilers,
+        palette,
+    );
     let uri = local_uri_handler().current();
     let style = text_style(14.0, FontWeight::NORMAL, palette.text_primary);
+    let container_mod = if has_spoiler && !is_revealed {
+        Modifier::empty()
+            .background(palette.accent_soft)
+            .rounded_corners(8.0)
+            .padding_symmetric(4.0, 2.0)
+    } else {
+        Modifier::empty()
+    };
 
-    Column(
-        Modifier::empty(),
-        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(4.0)),
-        move || {
-            let uri_click = Rc::clone(&uri);
-            LinkedText(
-                annotated.clone(),
-                Modifier::empty(),
-                style.clone(),
-                move |url| {
-                    if let Err(err) = uri_click.open_uri(url) {
-                        log::warn!("failed to open message link {url}: {err}");
-                    }
-                },
-            );
-            if has_spoiler && !is_revealed {
-                Text(
-                    "Reveal spoiler",
-                    Modifier::empty()
-                        .background(palette.spoiler_cover)
-                        .rounded_corners(6.0)
-                        .clickable(move |_: Point| {
-                            let mut set = revealed_spoilers.get();
-                            set.insert(message_id);
-                            revealed_spoilers.set(set);
-                        })
-                        .padding_symmetric(8.0, 2.0),
-                    text_style(11.0, FontWeight::SEMI_BOLD, palette.text_primary),
-                );
-            }
-        },
-    );
+    Box(container_mod, BoxSpec::new(), move || {
+        let ann = annotated.clone();
+        let st = style.clone();
+        let uri_click = Rc::clone(&uri);
+        SelectionContainer(Modifier::empty(), move || {
+            let uri_inner = Rc::clone(&uri_click);
+            LinkedText(ann.clone(), Modifier::empty(), st.clone(), move |url| {
+                if let Err(err) = uri_inner.open_uri(url) {
+                    log::warn!("failed to open message link {url}: {err}");
+                }
+            });
+        });
+    });
+}
+
+#[derive(Clone, PartialEq)]
+pub(crate) struct AttachmentContext {
+    pub(crate) chat: ChatId,
+    pub(crate) message_id: i64,
+    pub(crate) outgoing: bool,
+    pub(crate) max_width: f32,
+    pub(crate) lightbox: MutableState<Option<LightboxPhoto>>,
 }
 
 #[composable]
 pub(crate) fn AttachmentView(
-    chat: ChatId,
-    message_id: i64,
+    ctx: AttachmentContext,
     attachment: MessageAttachment,
-    outgoing: bool,
     palette: CrangramPalette,
     dispatch: Dispatch,
 ) {
@@ -181,7 +217,21 @@ pub(crate) fn AttachmentView(
             width,
             height,
             caption,
-        } => PhotoAttachment(chat, message_id, bytes, width, height, caption, palette),
+            downloading,
+        } => PhotoAttachment(
+            PhotoViewData {
+                chat: ctx.chat,
+                message_id: ctx.message_id,
+                bytes,
+                width,
+                height,
+                caption,
+                downloading,
+                max_width: ctx.max_width,
+            },
+            ctx.lightbox,
+            palette,
+        ),
         MessageAttachment::VoiceNote {
             duration_secs,
             waveform,
@@ -189,13 +239,15 @@ pub(crate) fn AttachmentView(
             progress,
             ..
         } => VoiceNoteAttachment(
-            chat,
-            message_id,
-            duration_secs,
-            waveform,
-            playing,
-            progress,
-            outgoing,
+            VoiceViewData {
+                chat: ctx.chat,
+                message_id: ctx.message_id,
+                duration_secs,
+                waveform,
+                playing,
+                progress,
+                outgoing: ctx.outgoing,
+            },
             palette,
             dispatch,
         ),
@@ -204,7 +256,20 @@ pub(crate) fn AttachmentView(
             mime_type,
             size_bytes,
             downloaded,
-        } => DocumentAttachment(file_name, mime_type, size_bytes, downloaded, palette),
+            downloading,
+        } => DocumentAttachment(
+            DocumentViewData {
+                chat: ctx.chat,
+                message_id: ctx.message_id,
+                file_name,
+                mime_type,
+                size_bytes,
+                downloaded,
+                downloading,
+            },
+            palette,
+            dispatch,
+        ),
         MessageAttachment::Sticker { alt, animated } => {
             StickerAttachment(alt, animated, palette);
         }
@@ -212,48 +277,93 @@ pub(crate) fn AttachmentView(
     }
 }
 
-#[composable]
-fn PhotoAttachment(
+#[derive(Clone, PartialEq)]
+struct PhotoViewData {
     chat: ChatId,
     message_id: i64,
     bytes: Option<Vec<u8>>,
     width: i32,
     height: i32,
     caption: String,
+    downloading: bool,
+    max_width: f32,
+}
+
+#[composable]
+fn PhotoAttachment(
+    data: PhotoViewData,
+    lightbox: MutableState<Option<LightboxPhoto>>,
     palette: CrangramPalette,
 ) {
-    let ratio = if width > 0 && height > 0 {
-        (width as f32 / height as f32).clamp(0.65, 2.2)
+    let ratio = if data.width > 0 && data.height > 0 {
+        (data.width as f32 / data.height as f32).clamp(0.65, 2.2)
     } else {
         1.45
     };
-    let box_w = 240.0;
+    let box_w = (data.max_width - 28.0).clamp(160.0, 260.0);
     let box_h = (box_w / ratio).clamp(110.0, 280.0);
+    let chat = data.chat;
+    let message_id = data.message_id;
+    let caption = data.caption;
+
     Column(
         Modifier::empty(),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(5.0)),
         move || {
-            match bytes.clone() {
+            match data.bytes.clone() {
                 Some(raw) if !raw.is_empty() => {
                     let key = format!("photo-{}-{message_id}", chat.stable_key());
                     let request = ImageRequest::bytes(key, Arc::<[u8]>::from(raw.as_slice()));
-                    AsyncImage(
-                        request,
-                        Some("Photo attachment".to_string()),
+                    let caption_lb = caption.clone();
+                    Box(
                         Modifier::empty()
                             .size_points(box_w, box_h)
                             .rounded_corners(10.0)
-                            .clip_to_bounds(),
-                        ContentScale::Crop,
-                        move || PhotoPlaceholder("Loading photo…", box_w, box_h, palette),
-                        move |_| PhotoPlaceholder("Photo unavailable", box_w, box_h, palette),
+                            .clip_to_bounds()
+                            .clickable(move |_: Point| {
+                                lightbox.set(Some(LightboxPhoto {
+                                    chat,
+                                    message_id,
+                                    bytes: raw.clone(),
+                                    caption: caption_lb.clone(),
+                                }));
+                            }),
+                        BoxSpec::new(),
+                        move || {
+                            AsyncImage(
+                                request.clone(),
+                                Some("Photo attachment".to_string()),
+                                Modifier::empty().fill_max_size(),
+                                ContentScale::Crop,
+                                move || {
+                                    PhotoPlaceholder(
+                                        "Loading photo…",
+                                        false,
+                                        box_w,
+                                        box_h,
+                                        palette,
+                                    );
+                                },
+                                move |_| {
+                                    PhotoPlaceholder(
+                                        "Photo unavailable",
+                                        false,
+                                        box_w,
+                                        box_h,
+                                        palette,
+                                    );
+                                },
+                            );
+                        },
                     );
                 }
                 _ => {
-                    let dim = if width > 0 && height > 0 {
-                        format!("🖼 Photo · {width}×{height}")
+                    let dim = if data.downloading {
+                        "Downloading…".to_string()
+                    } else if data.width > 0 && data.height > 0 {
+                        format!("Photo · {}×{}", data.width, data.height)
                     } else {
-                        "🖼 Photo".to_string()
+                        "Photo".to_string()
                     };
                     Box(
                         Modifier::empty()
@@ -262,10 +372,32 @@ fn PhotoAttachment(
                             .rounded_corners(10.0),
                         BoxSpec::new().content_alignment(Alignment::CENTER),
                         move || {
-                            Text(
-                                dim.clone(),
+                            let dim_row = dim.clone();
+                            Row(
                                 Modifier::empty(),
-                                text_style(12.5, FontWeight::MEDIUM, palette.text_secondary),
+                                RowSpec::new()
+                                    .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
+                                    .vertical_alignment(VerticalAlignment::CenterVertically),
+                                move || {
+                                    if data.downloading {
+                                        CircularProgressIndicator(
+                                            Modifier::empty().size_points(16.0, 16.0),
+                                            palette.accent,
+                                            2.0,
+                                        );
+                                    } else {
+                                        VectorIcon(IconKind::Photo, palette.text_secondary, 18.0);
+                                    }
+                                    Text(
+                                        dim_row.clone(),
+                                        Modifier::empty(),
+                                        text_style(
+                                            12.5,
+                                            FontWeight::MEDIUM,
+                                            palette.text_secondary,
+                                        ),
+                                    );
+                                },
                             );
                         },
                     );
@@ -283,7 +415,13 @@ fn PhotoAttachment(
 }
 
 #[composable]
-fn PhotoPlaceholder(label: &'static str, width: f32, height: f32, palette: CrangramPalette) {
+fn PhotoPlaceholder(
+    label: &'static str,
+    busy: bool,
+    width: f32,
+    height: f32,
+    palette: CrangramPalette,
+) {
     Box(
         Modifier::empty()
             .size_points(width, height)
@@ -291,21 +429,128 @@ fn PhotoPlaceholder(label: &'static str, width: f32, height: f32, palette: Crang
             .rounded_corners(10.0),
         BoxSpec::new().content_alignment(Alignment::CENTER),
         move || {
-            Text(
-                label,
+            Row(
                 Modifier::empty(),
-                text_style(12.0, FontWeight::MEDIUM, palette.text_muted),
+                RowSpec::new()
+                    .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
+                    .vertical_alignment(VerticalAlignment::CenterVertically),
+                move || {
+                    if busy {
+                        CircularProgressIndicator(
+                            Modifier::empty().size_points(16.0, 16.0),
+                            palette.accent,
+                            2.0,
+                        );
+                    }
+                    Text(
+                        label,
+                        Modifier::empty(),
+                        text_style(12.0, FontWeight::MEDIUM, palette.text_muted),
+                    );
+                },
             );
         },
     );
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "voice note view receives chat id, message id, playback state, waveform, and palette"
-)]
 #[composable]
-fn VoiceNoteAttachment(
+pub(crate) fn PhotoLightboxDialog(
+    photo: LightboxPhoto,
+    palette: CrangramPalette,
+    on_dismiss: Callback,
+    dispatch: Dispatch,
+) {
+    let dismiss_bg = on_dismiss.clone();
+    Dialog(
+        DialogSpec::default()
+            .with_alignment(Alignment::CENTER)
+            .with_window_insets(true),
+        move |_| dismiss_bg.call(),
+        move || {
+            let p = photo.clone();
+            let close = on_dismiss.clone();
+            let d = dispatch.clone();
+            Column(
+                Modifier::empty()
+                    .fill_max_size()
+                    .background(Color::from_rgba_u8(0x06, 0x0A, 0x0F, 0xF2))
+                    .padding(16.0),
+                ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(12.0)),
+                move || {
+                    let close_btn = close.clone();
+                    let d_save = d.clone();
+                    Row(
+                        Modifier::empty().fill_max_width(),
+                        RowSpec::new()
+                            .horizontal_arrangement(LinearArrangement::SpaceBetween)
+                            .vertical_alignment(VerticalAlignment::CenterVertically),
+                        move || {
+                            let d_save_btn = d_save.clone();
+                            let p_chat = p.chat;
+                            let p_msg = p.message_id;
+                            PillButton(
+                                "Save".to_string(),
+                                Color::from_rgba_u8(255, 255, 255, 36),
+                                Color::from_rgb_u8(255, 255, 255),
+                                Modifier::empty(),
+                                move || {
+                                    d_save_btn.send(ClientCommand::RequestExportMedia {
+                                        chat: p_chat,
+                                        message_id: p_msg,
+                                    });
+                                },
+                            );
+                            let close_click = close_btn.clone();
+                            VectorIconButton(
+                                IconKind::Close,
+                                IconButtonSpec::round(
+                                    Color::from_rgba_u8(255, 255, 255, 36),
+                                    Color::from_rgb_u8(255, 255, 255),
+                                    38.0,
+                                ),
+                                move || close_click.call(),
+                            );
+                        },
+                    );
+                    let key = format!("lightbox-{}-{}", p.chat.stable_key(), p.message_id);
+                    let request = ImageRequest::bytes(key, Arc::<[u8]>::from(p.bytes.as_slice()));
+                    Box(
+                        Modifier::empty().fill_max_width().weight(1.0),
+                        BoxSpec::new().content_alignment(Alignment::CENTER),
+                        move || {
+                            AsyncImage(
+                                request.clone(),
+                                Some("Full-screen photo".to_string()),
+                                Modifier::empty().fill_max_size(),
+                                ContentScale::Fit,
+                                move || PhotoPlaceholder("Loading…", true, 180.0, 120.0, palette),
+                                move |_| {
+                                    PhotoPlaceholder(
+                                        "Unable to display photo",
+                                        false,
+                                        180.0,
+                                        120.0,
+                                        palette,
+                                    );
+                                },
+                            );
+                        },
+                    );
+                    if !p.caption.is_empty() {
+                        Text(
+                            p.caption.clone(),
+                            Modifier::empty().fill_max_width().padding_horizontal(8.0),
+                            text_style(14.0, FontWeight::NORMAL, Color::from_rgb_u8(240, 244, 248)),
+                        );
+                    }
+                },
+            );
+        },
+    );
+}
+
+#[derive(Clone, PartialEq)]
+struct VoiceViewData {
     chat: ChatId,
     message_id: i64,
     duration_secs: i32,
@@ -313,46 +558,81 @@ fn VoiceNoteAttachment(
     playing: bool,
     progress: f32,
     outgoing: bool,
-    palette: CrangramPalette,
-    dispatch: Dispatch,
-) {
-    let active_bar = if outgoing {
+}
+
+#[composable]
+fn VoiceNoteAttachment(data: VoiceViewData, palette: CrangramPalette, dispatch: Dispatch) {
+    let active_bar = if data.outgoing {
         palette.text_primary
     } else {
         palette.accent
     };
-    let idle_bar = if outgoing {
+    let idle_bar = if data.outgoing {
         palette.bubble_out_meta
     } else {
         palette.text_muted
     };
-    let clamped_progress = progress.clamp(0.0, 1.0);
-    let dur_label = format_duration(duration_secs.max(0) as u32);
+    let clamped_progress = data.progress.clamp(0.0, 1.0);
+    let total_secs = data.duration_secs.max(0) as u32;
+    let time_label = if data.playing || clamped_progress > 0.0 {
+        let elapsed = (total_secs as f32 * clamped_progress).round() as u32;
+        format!(
+            "{} / {}",
+            format_duration(elapsed),
+            format_duration(total_secs)
+        )
+    } else {
+        format_duration(total_secs)
+    };
+    let chat = data.chat;
+    let message_id = data.message_id;
+    let waveform_size = remember(|| Rc::new(Cell::new(Size::default()))).with(Rc::clone);
+
     Row(
         Modifier::empty().width_in(190.0, 250.0),
         RowSpec::new()
-            .horizontal_arrangement(LinearArrangement::SpacedBy(10.0))
+            .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
             .vertical_alignment(VerticalAlignment::CenterVertically),
         move || {
             let d = dispatch.clone();
-            IconChip(
-                if playing { "❚❚" } else { "▶" }.to_string(),
-                palette.accent,
-                palette.text_on_accent,
-                38.0,
+            VectorIconButton(
+                if data.playing {
+                    IconKind::Pause
+                } else {
+                    IconKind::Play
+                },
+                IconButtonSpec::round(palette.accent, palette.text_on_accent, 38.0),
                 move || {
                     d.send(ClientCommand::ToggleVoicePlayback { chat, message_id });
                 },
             );
-            let bars_col = waveform.clone();
-            let dur_col = dur_label.clone();
+            let bars_col = data.waveform.clone();
+            let dur_col = time_label.clone();
+            let d_seek = dispatch.clone();
+            let wf_size = Rc::clone(&waveform_size);
             Column(
                 Modifier::empty().weight(1.0),
                 ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(3.0)),
                 move || {
                     let bars = bars_col.clone();
+                    let d_tap = d_seek.clone();
+                    let sz_report = Rc::clone(&wf_size);
+                    let sz_read = Rc::clone(&wf_size);
                     Canvas(
-                        Modifier::empty().fill_max_width().height(24.0),
+                        Modifier::empty()
+                            .fill_max_width()
+                            .height(28.0)
+                            .report_size(sz_report)
+                            .clickable(move |pt: Point| {
+                                let w = sz_read.get().width;
+                                if w > 0.0 {
+                                    d_tap.send(ClientCommand::SeekVoicePlayback {
+                                        chat,
+                                        message_id,
+                                        fraction: (pt.x / w).clamp(0.0, 1.0),
+                                    });
+                                }
+                            }),
                         move |scope| {
                             let size = scope.size();
                             let count = if bars.is_empty() {
@@ -383,7 +663,7 @@ fn VoiceNoteAttachment(
                                 scope.draw_round_rect_at(
                                     rect,
                                     Brush::solid(if played { active_bar } else { idle_bar }),
-                                    cranpose::prelude::CornerRadii::uniform(bar_w * 0.5),
+                                    CornerRadii::uniform(bar_w * 0.5),
                                 );
                             }
                         },
@@ -399,29 +679,56 @@ fn VoiceNoteAttachment(
     );
 }
 
-#[composable]
-fn DocumentAttachment(
+#[derive(Clone, PartialEq)]
+struct DocumentViewData {
+    chat: ChatId,
+    message_id: i64,
     file_name: String,
     mime_type: String,
     size_bytes: i64,
     downloaded: bool,
-    palette: CrangramPalette,
-) {
+    downloading: bool,
+}
+
+#[composable]
+fn DocumentAttachment(data: DocumentViewData, palette: CrangramPalette, dispatch: Dispatch) {
+    let status = if data.downloading {
+        "Downloading…"
+    } else if data.downloaded {
+        "Save copy"
+    } else {
+        "Download"
+    };
     let meta = format!(
-        "{} · {} · {}",
-        format_bytes(size_bytes),
-        if mime_type.is_empty() {
+        "{} · {} · {status}",
+        format_bytes(data.size_bytes),
+        if data.mime_type.is_empty() {
             "file"
         } else {
-            mime_type.as_str()
-        },
-        if downloaded { "Saved" } else { "Download" }
+            data.mime_type.as_str()
+        }
     );
+    let chat = data.chat;
+    let message_id = data.message_id;
+    let downloaded = data.downloaded;
+    let downloading = data.downloading;
+    let d_click = dispatch;
+
     Row(
         Modifier::empty()
             .width_in(200.0, 280.0)
             .background(palette.code_bg)
             .rounded_corners(10.0)
+            .clickable(move |_: Point| {
+                if downloading {
+                    return;
+                }
+                if downloaded {
+                    d_click.send(ClientCommand::RequestExportMedia { chat, message_id });
+                } else {
+                    d_click.send(ClientCommand::DownloadDocument { chat, message_id });
+                }
+            })
             .padding(10.0),
         RowSpec::new()
             .horizontal_arrangement(LinearArrangement::SpacedBy(10.0))
@@ -429,19 +736,31 @@ fn DocumentAttachment(
         move || {
             Box(
                 Modifier::empty()
-                    .size_points(40.0, 40.0)
+                    .size_points(42.0, 42.0)
                     .background(palette.accent_soft)
-                    .rounded_corners(20.0),
+                    .rounded_corners(21.0),
                 BoxSpec::new().content_alignment(Alignment::CENTER),
                 move || {
-                    Text(
-                        if downloaded { "✓" } else { "📄" },
-                        Modifier::empty(),
-                        text_style(17.0, FontWeight::BOLD, palette.accent),
-                    );
+                    if downloading {
+                        CircularProgressIndicator(
+                            Modifier::empty().size_points(20.0, 20.0),
+                            palette.accent,
+                            2.5,
+                        );
+                    } else {
+                        VectorIcon(
+                            if downloaded {
+                                IconKind::Check
+                            } else {
+                                IconKind::Download
+                            },
+                            palette.accent_text,
+                            20.0,
+                        );
+                    }
                 },
             );
-            let name_col = file_name.clone();
+            let name_col = data.file_name.clone();
             let meta_col = meta.clone();
             Column(
                 Modifier::empty().weight(1.0),
@@ -488,7 +807,7 @@ fn StickerAttachment(alt: String, animated: bool, palette: CrangramPalette) {
                         .background(palette.accent_soft)
                         .rounded_corners(6.0)
                         .padding_symmetric(6.0, 1.0),
-                    text_style(9.5, FontWeight::BOLD, palette.accent),
+                    text_style(9.5, FontWeight::BOLD, palette.accent_text),
                 );
             }
         },
@@ -506,21 +825,32 @@ fn GeoPointAttachment(lat: f64, lon: f64, palette: CrangramPalette) {
             .padding(10.0),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(4.0)),
         move || {
-            Text(
-                format!("📍 {lat:.5}, {lon:.5}"),
+            Row(
                 Modifier::empty(),
-                text_style(13.0, FontWeight::SEMI_BOLD, palette.text_primary),
+                RowSpec::new()
+                    .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
+                    .vertical_alignment(VerticalAlignment::CenterVertically),
+                move || {
+                    VectorIcon(IconKind::Location, palette.accent_text, 15.0);
+                    Text(
+                        format!("{lat:.5}, {lon:.5}"),
+                        Modifier::empty(),
+                        text_style(13.0, FontWeight::SEMI_BOLD, palette.text_primary),
+                    );
+                },
             );
             let url = maps_url.clone();
             let u = Rc::clone(&uri);
             Text(
                 "Open in Maps",
-                Modifier::empty().clickable(move |_: Point| {
-                    if let Err(err) = u.open_uri(&url) {
-                        log::warn!("failed to open geo URL: {err}");
-                    }
-                }),
-                link_style(12.0, palette.accent),
+                Modifier::empty()
+                    .clickable(move |_: Point| {
+                        if let Err(err) = u.open_uri(&url) {
+                            log::warn!("failed to open geo URL: {err}");
+                        }
+                    })
+                    .padding_vertical(2.0),
+                link_style(12.0, palette.accent_text),
             );
         },
     );
@@ -537,9 +867,11 @@ pub(crate) fn ReactionsStrip(
     if reactions.is_empty() {
         return;
     }
-    Row(
+    FlowRow(
         Modifier::empty(),
-        RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(4.0)),
+        FlowSpec::new()
+            .main_axis_spacing(4.0)
+            .cross_axis_spacing(4.0),
         move || {
             for reaction in &reactions {
                 let emoji = reaction.emoji.clone();
@@ -549,6 +881,7 @@ pub(crate) fn ReactionsStrip(
                 let d = dispatch.clone();
                 Row(
                     Modifier::empty()
+                        .height_in(26.0, f32::INFINITY)
                         .background(if chosen {
                             palette.accent_soft
                         } else {
@@ -571,7 +904,7 @@ pub(crate) fn ReactionsStrip(
                                 emoji: emoji_click.clone(),
                             });
                         })
-                        .padding_symmetric(7.0, 2.0),
+                        .padding_symmetric(8.0, 2.0),
                     RowSpec::new()
                         .horizontal_arrangement(LinearArrangement::SpacedBy(4.0))
                         .vertical_alignment(VerticalAlignment::CenterVertically),
@@ -583,7 +916,7 @@ pub(crate) fn ReactionsStrip(
                                 11.5,
                                 FontWeight::SEMI_BOLD,
                                 if chosen {
-                                    palette.accent
+                                    palette.accent_text
                                 } else {
                                     palette.text_secondary
                                 },
