@@ -9,10 +9,10 @@ use crangram_client::model::{AuthStage, ChatId, ClientCommand};
 use cranpose::{
     MutableState,
     prelude::{
-        BackHandler, Box, BoxSpec, Color, Column, ColumnSpec, Key, KeyEvent, KeyEventType,
-        LinearArrangement, Modifier, Row, RowSpec, SaveDocumentRequest, Size, Text,
-        UnhandledKeyEvents, VerticalAlignment, composable, key, rememberMutableStateOf,
-        rememberSaveDocumentLauncher, window_insets, write_all,
+        BackHandler, Box, BoxSpec, CollectEvents, Color, Column, ColumnSpec, Key, KeyEvent,
+        KeyEventType, LinearArrangement, Modifier, Row, RowSpec, SaveDocumentRequest, Size, Text,
+        UnhandledKeyEvents, VerticalAlignment, composable, key, rememberDragAndDropDrops,
+        rememberMutableStateOf, rememberSaveDocumentLauncher, window_insets, write_all,
     },
     text::FontWeight,
 };
@@ -27,8 +27,9 @@ use crate::{
     call_view::CallOverlaySlot,
     data::{AppServices, TelegramRepository},
     dialog_list::{DialogListPane, NewChatDialog, SidebarEdgeMode},
+    drop_handler::{DropDispatchGate, dropped_text_payload, send_dropped_items},
     icons::{IconButtonSpec, IconKind, VectorIconButton},
-    message_view::{EmptyChatPlaceholder, MessagePane, MessagePaneLayout},
+    message_view::{EmptyChatPlaceholder, MessagePane, MessagePaneDrop, MessagePaneLayout},
     presentation::{AppEvent, AppMessages, CallPresentation, CallViewModel},
     secret_sheet::SecretChatSheet,
     settings_view::SettingsDialog,
@@ -144,8 +145,10 @@ fn CrangramRoot(services: Handle<AppServices>, initial_overlays: InitialOverlays
 struct ShellContext {
     services: Handle<AppServices>,
     messages: Handle<AppMessages>,
+    drop_gate: Handle<DropDispatchGate>,
     nav: NavController<Route>,
     pending_search: MutableState<Option<String>>,
+    pending_dropped_text: MutableState<Option<(ChatId, String)>>,
     width_dp: f32,
     colors: CrangramPalette,
 }
@@ -170,6 +173,8 @@ fn AuthorizedShell(
     let show_new_chat = rememberMutableStateOf(|| None::<bool>);
     let show_secret_sheet = rememberMutableStateOf(|| initial_overlays.show_secret_sheet);
     let pending_search = rememberMutableStateOf(|| None::<String>);
+    let pending_dropped_text = rememberMutableStateOf(|| None::<(ChatId, String)>);
+    let drop_gate = rememberHandle(DropDispatchGate::default);
     let shell_size = rememberMutableStateOf(|| Size {
         width: 0.0,
         height: 0.0,
@@ -230,6 +235,43 @@ fn AuthorizedShell(
 
     let export_buffer = rememberHandle(ExportBuffer::default);
     let export_scope = rememberCoroutineScope();
+    CollectEvents(rememberDragAndDropDrops(), (), move |dropped| {
+        if drop_gate.get().take_handled() {
+            return;
+        }
+        let Some(chat_id) = services.get().telegram.active_chat().value() else {
+            return;
+        };
+        let dialogs_slice = services.get().telegram.dialogs().value();
+        let can_post = dialogs_slice
+            .dialogs
+            .iter()
+            .chain(dialogs_slice.search_results.iter())
+            .find(|d| d.id == chat_id)
+            .is_none_or(|d| d.can_post);
+        if !can_post {
+            return;
+        }
+        if !dropped.items.is_empty() {
+            let repo = services.get().telegram.clone();
+            send_dropped_items(
+                export_scope,
+                chat_id,
+                dropped.items,
+                move |chat, file_name, mime_type, bytes| {
+                    repo.dispatch(ClientCommand::SendAttachment {
+                        chat,
+                        file_name,
+                        mime_type,
+                        bytes,
+                        caption: String::new(),
+                    });
+                },
+            );
+        } else if let Some(text) = dropped_text_payload(&dropped) {
+            pending_dropped_text.set(Some((chat_id, text)));
+        }
+    });
     let save_launcher = rememberSaveDocumentLauncher("crangram.export-media", move |result| {
         let bytes = export_buffer.get().take();
         let (Ok(Some(sink)), Some(payload)) = (result, bytes) else {
@@ -320,8 +362,10 @@ fn AuthorizedShell(
     let ctx = ShellContext {
         services,
         messages,
+        drop_gate,
         nav,
         pending_search,
+        pending_dropped_text,
         width_dp,
         colors,
     };
@@ -423,6 +467,10 @@ fn SplitShell(ctx: ShellContext) {
                         DialogListPane(
                             ctx.services,
                             ctx.messages,
+                            MessagePaneDrop {
+                                gate: ctx.drop_gate,
+                                pending_text: ctx.pending_dropped_text,
+                            },
                             ctx.pending_search,
                             SidebarEdgeMode::Split,
                             Modifier::empty().fill_max_size(),
@@ -453,6 +501,10 @@ fn SplitShell(ctx: ShellContext) {
                                     chat_id,
                                     ctx.services,
                                     ctx.messages,
+                                    MessagePaneDrop {
+                                        gate: ctx.drop_gate,
+                                        pending_text: ctx.pending_dropped_text,
+                                    },
                                     MessagePaneLayout {
                                         show_back: false,
                                         auto_focus_composer: true,
@@ -481,6 +533,10 @@ fn StackedShell(ctx: ShellContext) {
         Route::List => DialogListPane(
             ctx.services,
             ctx.messages,
+            MessagePaneDrop {
+                gate: ctx.drop_gate,
+                pending_text: ctx.pending_dropped_text,
+            },
             ctx.pending_search,
             SidebarEdgeMode::FullScreen,
             Modifier::empty().fill_max_size(),
@@ -490,6 +546,10 @@ fn StackedShell(ctx: ShellContext) {
             chat_id,
             ctx.services,
             ctx.messages,
+            MessagePaneDrop {
+                gate: ctx.drop_gate,
+                pending_text: ctx.pending_dropped_text,
+            },
             MessagePaneLayout {
                 show_back: true,
                 auto_focus_composer: false,
