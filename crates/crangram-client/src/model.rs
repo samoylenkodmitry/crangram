@@ -1,7 +1,10 @@
 //! Shared reactive view-model types and commands between `crangram-client` and `crangram-ui`.
 
+use core::fmt;
+
 use crangram_mtproto::Environment;
 use crangram_voip::protocol::{CallEndReason, CallMedia, CallState, EndpointKind};
+use cranpose_services::DecodedFrames;
 
 /// Unified identifier for cloud users, groups, channels, and E2E secret chats.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -231,7 +234,7 @@ pub enum MessageAttachment {
         /// Whether the full image is currently downloading.
         downloading: bool,
     },
-    /// Video clip or looping GIF animation preview.
+    /// Video clip, round video note, or looping GIF animation preview.
     Video {
         /// Original filename or synthesized label.
         file_name: String,
@@ -243,6 +246,8 @@ pub enum MessageAttachment {
         height: i32,
         /// Whether this video is an animated GIF/looping clip.
         is_gif: bool,
+        /// Whether this video is a circular Telegram video note (`round_message`).
+        is_round: bool,
         /// Size in bytes.
         size_bytes: i64,
         /// Inline preview thumbnail bytes (stripped JPEG or downloaded thumb).
@@ -346,6 +351,35 @@ pub enum MessageAttachment {
         /// Longitude degrees.
         lon: f64,
     },
+    /// Named venue pin with street address and coordinates.
+    Venue {
+        /// Venue display name.
+        title: String,
+        /// Venue street address.
+        address: String,
+        /// Latitude degrees.
+        lat: f64,
+        /// Longitude degrees.
+        lon: f64,
+    },
+    /// Live-updating geographic location share.
+    GeoLive {
+        /// Latitude degrees.
+        lat: f64,
+        /// Longitude degrees.
+        lon: f64,
+        /// Live sharing period in seconds.
+        period_secs: i32,
+    },
+    /// Structured summary card for specialized Telegram media (ToDo, Story, Giveaway, Game, Invoice, PaidMedia).
+    InfoCard {
+        /// Short category badge label (e.g. `"TODO"`, `"STORY"`, `"GIVEAWAY"`).
+        badge: String,
+        /// Primary card headline.
+        title: String,
+        /// Optional supporting detail text.
+        subtitle: String,
+    },
 }
 
 /// Delivery status indicator for outgoing messages.
@@ -431,6 +465,38 @@ pub struct SecretChatInfo {
     pub is_active: bool,
 }
 
+/// Handle to decoded remote GPU video frames for an active VoIP video call.
+#[derive(Clone, PartialEq)]
+pub struct RemoteVideoStream {
+    frames: DecodedFrames,
+}
+
+impl RemoteVideoStream {
+    /// Wraps a Cranpose [`DecodedFrames`] queue for UI presentation.
+    #[must_use]
+    pub const fn new(frames: DecodedFrames) -> Self {
+        Self { frames }
+    }
+
+    /// Returns the underlying [`DecodedFrames`] queue for `cranpose::PlayerSurface`.
+    #[must_use]
+    pub fn into_frames(self) -> DecodedFrames {
+        self.frames
+    }
+
+    /// Clones the underlying [`DecodedFrames`] queue handle.
+    #[must_use]
+    pub fn frames(&self) -> DecodedFrames {
+        self.frames.clone()
+    }
+}
+
+impl fmt::Debug for RemoteVideoStream {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RemoteVideoStream(..)")
+    }
+}
+
 /// Live VoIP call snapshot rendered by the Call overlay / full-screen view.
 #[derive(Clone, Debug, PartialEq)]
 pub struct VoipCallView {
@@ -460,6 +526,12 @@ pub struct VoipCallView {
     pub speaker: bool,
     /// Whether the remote peer muted their microphone.
     pub peer_muted: bool,
+    /// Whether local camera capture and H.264 transmission are active.
+    pub local_video_active: bool,
+    /// Whether the remote peer signaled an active video stream.
+    pub peer_video_active: bool,
+    /// Decoded remote H.264 video frame stream when hardware decoding is available.
+    pub remote_video: Option<RemoteVideoStream>,
     /// 4-emoji MITM verification fingerprint once DH exchange completes.
     pub emojis: Option<[&'static str; 4]>,
     /// Active transport endpoint kind (`Reflector` or `PeerToPeer`).
@@ -559,6 +631,8 @@ pub struct AppSnapshot {
     pub active_layer: i32,
     /// Whether older history is currently loading for the active chat.
     pub history_loading: bool,
+    /// Whether older cloud history may still exist on the server for the active chat.
+    pub has_more_history: bool,
     /// ID of the first unread message when opening the active chat (for the unread divider).
     pub first_unread_id: Option<i64>,
     /// Remote `@username` / contact search results for `NewChatDialog`.
@@ -733,6 +807,8 @@ pub enum ClientCommand {
     ToggleCallMute,
     /// Toggles call speakerphone route.
     ToggleCallSpeaker,
+    /// Toggles local camera video transmission during an active call.
+    ToggleCallVideo,
     /// Clears cached downloaded media blobs.
     ClearCache,
     /// Saves or clears an unsent draft for a chat.

@@ -75,16 +75,25 @@ fn can_group(prev: &ChatMessage, next: &ChatMessage) -> bool {
         && (next.date - prev.date).abs() <= GROUP_WINDOW_SECS
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HistoryAvailability {
+    HasMore,
+    Exhausted,
+}
+
 fn build_timeline(
     messages: &[ChatMessage],
     first_unread_id: Option<i64>,
+    history: HistoryAvailability,
     now_unix: i64,
 ) -> Vec<TimelineItem> {
     if messages.is_empty() {
         return Vec::new();
     }
     let mut items = Vec::with_capacity(messages.len() + 4);
-    items.push(TimelineItem::LoadOlder);
+    if history == HistoryAvailability::HasMore {
+        items.push(TimelineItem::LoadOlder);
+    }
     let mut prev_day: Option<i64> = None;
     let mut unread_inserted = false;
 
@@ -247,6 +256,7 @@ pub(crate) fn MessagePane(
     let is_secret = chat_id.is_secret();
     let secret_info = msgs_slice.active_secret_info;
     let history_loading = msgs_slice.history_loading;
+    let has_more_history = msgs_slice.has_more_history;
     let first_unread_id = msgs_slice.first_unread_id;
     let unread_count = dialog.as_ref().map_or(0, |d| d.unread_count);
     let max_msg_id = messages_vec.last().map_or(0, |m| m.id);
@@ -301,11 +311,17 @@ pub(crate) fn MessagePane(
     );
 
     let now_unix = unix_time_secs() as i64;
-    let timeline = build_timeline(&messages_vec, first_unread_id, now_unix);
+    let history_avail = if has_more_history || history_loading {
+        HistoryAvailability::HasMore
+    } else {
+        HistoryAvailability::Exhausted
+    };
+    let timeline = build_timeline(&messages_vec, first_unread_id, history_avail, now_unix);
     let total_items = timeline.len();
 
     // Auto-fetch older messages when scrolling close to the top of the reversed timeline.
-    let near_top = !is_secret
+    let near_top = has_more_history
+        && !is_secret
         && !history_loading
         && total_items > 4
         && first_visible.saturating_add(4) >= total_items;
@@ -405,8 +421,7 @@ pub(crate) fn MessagePane(
                         list_state,
                         LazyColumnSpec::new()
                             .reverse_layout(true)
-                            .content_padding(PaddingValues::symmetric(16.0, 6.0))
-                            .vertical_arrangement(LinearArrangement::SpacedBy(0.0)),
+                            .content_padding(PaddingValues::symmetric(16.0, 6.0)),
                         move |scope| {
                             scope.items(total_items, move |rev_idx| {
                                 let item = tl[total_items - 1 - rev_idx].clone();

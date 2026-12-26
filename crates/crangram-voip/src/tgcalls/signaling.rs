@@ -8,9 +8,16 @@ use crate::tgcalls::TgCallsError;
 
 const MSG_KEY_LEN: usize = 16;
 const SEQ_LEN: usize = 4;
+const SINGLE_MESSAGE_SEQ_BIT: u32 = 1 << 31;
+const REQUIRES_ACK_SEQ_BIT: u32 = 1 << 30;
 const SEQ_MASK: u32 = 0x3FFF_FFFF;
+const CUSTOM_FRAME_ID: u8 = 127;
+const EMPTY_FRAME_ID: u8 = 254;
+const ACK_FRAME_ID: u8 = 255;
 const REPLAY_RING_LEN: usize = 64;
 const MAX_JSON_DEPTH: usize = 32;
+const MAX_SIGNALING_PACKET_LEN: usize = 16 * 1024;
+const RESEND_DELAY_MS: u64 = 3_000;
 
 /// Call direction selecting Telegram `tgcalls/v2` signaling key schedule offsets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,19 +39,46 @@ pub struct DtlsFingerprint {
     pub fingerprint: String,
 }
 
+/// RTCP feedback entry inside [`PayloadType`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FeedbackType {
+    /// Feedback type identifier (for example `"transport-cc"`, `"nack"`, `"ccm"`).
+    pub kind: String,
+    /// Optional feedback subtype (for example `"pli"`, `"fir"`, or `""`).
+    pub subtype: String,
+}
+
+/// SSRC grouping entry inside [`MediaContent`] (for example `FID` RTX groups).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SsrcGroup {
+    /// Group semantics string (for example `"FID"`).
+    pub semantics: String,
+    /// Member synchronization source identifiers.
+    pub ssrcs: Vec<u32>,
+}
+
+/// Media stream kind inside [`MediaContent`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaKind {
+    /// Opus audio channel.
+    Audio,
+    /// Video channel (H.264 / VP8 / VP9 / AV1).
+    Video,
+}
+
 /// RTP payload type negotiation entry inside [`MediaContent`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PayloadType {
-    /// Numeric RTP payload type ID (for example `111` for Opus).
+    /// Numeric RTP payload type ID (for example `111` for Opus or `102` for H.264).
     pub id: u8,
-    /// Encoding name (for example `"opus"`).
+    /// Encoding name (for example `"opus"` or `"H264"`).
     pub name: String,
-    /// RTP clock rate in Hz (for example `48_000`).
+    /// RTP clock rate in Hz (for example `48_000` or `90_000`).
     pub clockrate: u32,
-    /// Channel count advertised in SDP (for example `2` for Opus).
+    /// Channel count advertised in SDP (for example `2` for Opus, `0` for video).
     pub channels: u32,
     /// RTCP feedback mechanisms advertised for this payload type.
-    pub feedback_types: Vec<String>,
+    pub feedback_types: Vec<FeedbackType>,
     /// Format parameters (`fmtp` key/value pairs).
     pub parameters: Vec<(String, String)>,
 }
@@ -58,11 +92,15 @@ pub struct RtpExtension {
     pub uri: String,
 }
 
-/// Audio media description carried inside [`InitialSetup`].
+/// Audio or video media description carried inside [`NegotiateChannels`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MediaContent {
+    /// Media kind (`"audio"` or `"video"`).
+    pub kind: MediaKind,
     /// Primary RTP synchronization source identifier.
     pub ssrc: u32,
+    /// Optional SSRC groupings (`FID`, etc.).
+    pub ssrc_groups: Vec<SsrcGroup>,
     /// Offered or accepted RTP payload types.
     pub payload_types: Vec<PayloadType>,
     /// Offered or accepted RTP header extensions.
@@ -76,10 +114,19 @@ pub struct InitialSetup {
     pub ufrag: String,
     /// ICE password (`a=ice-pwd`).
     pub pwd: String,
+    /// Whether ICE renomination is supported.
+    pub renomination: bool,
     /// Local DTLS certificate fingerprints and setup roles.
     pub fingerprints: Vec<DtlsFingerprint>,
-    /// Optional audio media parameters.
-    pub audio: Option<MediaContent>,
+}
+
+/// `tgcalls/v2` `NegotiateChannels` signaling message payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NegotiateChannels {
+    /// Correlation exchange ID echoed in the peer's answer.
+    pub exchange_id: u32,
+    /// Negotiated audio and video media descriptions.
+    pub contents: Vec<MediaContent>,
 }
 
 /// `tgcalls/v2` `MediaState` signaling message payload.
@@ -91,7 +138,7 @@ pub struct MediaState {
     pub video_state: String,
     /// Video rotation in degrees (`0`, `90`, `180`, `270`).
     pub video_rotation: i32,
-    /// Screencast state (`"inactive"` or `"active"`).
+    /// Screencast state (`"inactive"`, `"suspended"`, or `"active"`).
     pub screencast_state: String,
     /// Whether the sender reports low battery state.
     pub is_battery_low: bool,
@@ -100,8 +147,10 @@ pub struct MediaState {
 /// Decoded `tgcalls/v2` signaling JSON message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SignalingMessage {
-    /// Initial ICE credentials, DTLS fingerprint, and optional audio parameters.
+    /// Initial ICE credentials and DTLS fingerprint setup.
     InitialSetup(InitialSetup),
+    /// Channel codec, SSRC, and RTP header extension negotiation.
+    NegotiateChannels(NegotiateChannels),
     /// Trickled ICE candidate `sdpString` entries.
     Candidates(Vec<String>),
     /// Sender mute, video, rotation, screencast, and battery state update.
@@ -110,22 +159,32 @@ pub enum SignalingMessage {
     Unknown,
 }
 
-/// `tgcalls/v2` `EncryptedConnection(Type::Signaling)` AES-256-CTR cipher with replay protection.
+struct UnackedFrame {
+    seq: u32,
+    frame_bytes: Vec<u8>,
+    last_sent_ms: u64,
+}
+
+/// `tgcalls/v2` `EncryptedConnection(Type::Signaling)` reliable AES-256-CTR transport (version `8.0.0`/`9.0.0`).
 pub struct SignalingCrypto {
     call_key: Zeroizing<[u8; 256]>,
     direction: CallDirection,
-    next_seq: u32,
-    seen_seqs: [u32; REPLAY_RING_LEN],
-    seen_count: usize,
-    seen_write_idx: usize,
+    tx_counter: u32,
+    seen_packet_counters: [u32; REPLAY_RING_LEN],
+    seen_packet_count: usize,
+    seen_packet_write: usize,
+    acked_incoming_counters: Vec<u32>,
+    pending_acks_to_send: Vec<u32>,
+    unacked_outgoing: Vec<UnackedFrame>,
+    need_immediate_ack: bool,
 }
 
 impl fmt::Debug for SignalingCrypto {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SignalingCrypto")
             .field("direction", &self.direction)
-            .field("next_seq", &self.next_seq)
-            .field("seen_count", &self.seen_count)
+            .field("tx_counter", &self.tx_counter)
+            .field("unacked_outgoing", &self.unacked_outgoing.len())
             .finish_non_exhaustive()
     }
 }
@@ -139,39 +198,55 @@ impl SignalingCrypto {
         Self {
             call_key: Zeroizing::new(call_key),
             direction,
-            next_seq: 1,
-            seen_seqs: [0; REPLAY_RING_LEN],
-            seen_count: 0,
-            seen_write_idx: 0,
+            tx_counter: 0,
+            seen_packet_counters: [0; REPLAY_RING_LEN],
+            seen_packet_count: 0,
+            seen_packet_write: 0,
+            acked_incoming_counters: Vec::with_capacity(32),
+            pending_acks_to_send: Vec::with_capacity(16),
+            unacked_outgoing: Vec::with_capacity(16),
+            need_immediate_ack: false,
         }
     }
 
-    /// Encrypts a UTF-8 JSON signaling payload without length prefix or padding.
+    /// Encrypts a reliable `kCustomId` JSON signaling message per `tgcalls/v2` `EncryptedConnection` V2.
+    pub fn encrypt_reliable(&mut self, json_utf8: &[u8], now_ms: u64) -> Vec<u8> {
+        let seq = self.alloc_seq_reliable();
+        let mut frame = Vec::with_capacity(SEQ_LEN + 1 + 4 + json_utf8.len());
+        frame.extend_from_slice(&seq.to_be_bytes());
+        frame.push(CUSTOM_FRAME_ID);
+        frame.extend_from_slice(&(json_utf8.len() as u32).to_be_bytes());
+        frame.extend_from_slice(json_utf8);
+
+        let send_enqueued = !self.unacked_outgoing.is_empty();
+        self.unacked_outgoing.push(UnackedFrame {
+            seq,
+            frame_bytes: frame.clone(),
+            last_sent_ms: if send_enqueued { 0 } else { now_ms },
+        });
+        if send_enqueued {
+            for item in &mut self.unacked_outgoing {
+                item.last_sent_ms = 0;
+            }
+            return self.build_service_packet(now_ms);
+        }
+        let mut plaintext = Zeroizing::new(frame);
+        self.append_acks_and_resends(&mut plaintext, now_ms);
+        self.encrypt_prepared(&plaintext)
+    }
+
+    /// Encrypts a raw unframed packet (`seq || payload`) for compatibility tests.
     pub fn encrypt(&mut self, json_utf8: &[u8]) -> Vec<u8> {
-        let seq = self.alloc_seq();
-        let x = self.encrypt_offset();
+        let seq = self.alloc_seq_plain();
         let mut plaintext = Zeroizing::new(Vec::with_capacity(SEQ_LEN + json_utf8.len()));
         plaintext.extend_from_slice(&seq.to_be_bytes());
         plaintext.extend_from_slice(json_utf8);
-
-        let msg_key = signaling_msg_key(&self.call_key, &plaintext, x);
-        let (mut aes_key, mut aes_iv) = derive_signaling_aes(&self.call_key, &msg_key, x);
-        let mut ctr = Aes256Ctr::new(&aes_key, &aes_iv);
-        ctr.apply_keystream(&mut plaintext);
-        aes_key.zeroize();
-        aes_iv.zeroize();
-
-        let mut wire = Vec::with_capacity(MSG_KEY_LEN + plaintext.len());
-        wire.extend_from_slice(&msg_key);
-        wire.extend_from_slice(&plaintext);
-        wire
+        self.encrypt_prepared(&plaintext)
     }
 
-    /// Decrypts, authenticates, and replay-checks a `tgcalls/v2` signaling datagram.
-    ///
-    /// Returns `(seq_masked_30bit, json_utf8_bytes)` on success.
-    pub fn decrypt(&mut self, wire: &[u8]) -> Result<(u32, Vec<u8>), TgCallsError> {
-        if wire.len() < MSG_KEY_LEN + SEQ_LEN {
+    /// Decrypts, authenticates, processes ACKs, and extracts all JSON payloads from a V2 packet.
+    pub fn decrypt_v2(&mut self, wire: &[u8]) -> Result<Vec<Vec<u8>>, TgCallsError> {
+        if wire.len() < MSG_KEY_LEN + SEQ_LEN + 1 {
             return Err(TgCallsError::SignalingTooShort);
         }
         let mut msg_key = [0u8; MSG_KEY_LEN];
@@ -190,26 +265,203 @@ impl SignalingCrypto {
             return Err(TgCallsError::MsgKeyMismatch);
         }
 
-        let seq_bytes: [u8; SEQ_LEN] = plaintext[..SEQ_LEN]
-            .try_into()
-            .map_err(|_| TgCallsError::SignalingTooShort)?;
-        let seq = u32::from_be_bytes(seq_bytes) & SEQ_MASK;
-        if self.seen_seqs[..self.seen_count].contains(&seq) {
-            return Err(TgCallsError::ReplayedSignalingPacket(seq));
+        let first_seq =
+            u32::from_be_bytes([plaintext[0], plaintext[1], plaintext[2], plaintext[3]]);
+        let first_counter = first_seq & SEQ_MASK;
+        if !self.register_packet_counter(first_counter) {
+            return Err(TgCallsError::ReplayedSignalingPacket(first_counter));
         }
-        self.seen_seqs[self.seen_write_idx] = seq;
-        self.seen_write_idx = (self.seen_write_idx + 1) % REPLAY_RING_LEN;
-        if self.seen_count < REPLAY_RING_LEN {
-            self.seen_count += 1;
+
+        let mut messages = Vec::new();
+        let mut pos = SEQ_LEN;
+        let mut current_seq = first_seq;
+        let mut additional = false;
+        let mut first_requiring_ack = true;
+
+        while pos < plaintext.len() {
+            let frame_type = plaintext[pos];
+            pos += 1;
+            let single_msg = (current_seq & SINGLE_MESSAGE_SEQ_BIT) != 0;
+            let requires_ack = (current_seq & REQUIRES_ACK_SEQ_BIT) != 0;
+            let counter = current_seq & SEQ_MASK;
+
+            match frame_type {
+                EMPTY_FRAME_ID => {}
+                ACK_FRAME_ID => {
+                    self.ack_outgoing(current_seq);
+                }
+                CUSTOM_FRAME_ID => {
+                    if pos + 4 > plaintext.len() {
+                        break;
+                    }
+                    let len = usize::try_from(u32::from_be_bytes([
+                        plaintext[pos],
+                        plaintext[pos + 1],
+                        plaintext[pos + 2],
+                        plaintext[pos + 3],
+                    ]))
+                    .unwrap_or(usize::MAX);
+                    pos += 4;
+                    if pos.checked_add(len).is_none_or(|end| end > plaintext.len()) {
+                        break;
+                    }
+                    let payload = plaintext[pos..pos + len].to_vec();
+                    pos += len;
+
+                    let skip = if requires_ack {
+                        let is_new = self.register_acked_incoming(counter, first_requiring_ack);
+                        first_requiring_ack = false;
+                        if is_new {
+                            self.need_immediate_ack = true;
+                        }
+                        if !self.pending_acks_to_send.contains(&current_seq) {
+                            self.pending_acks_to_send.push(current_seq);
+                        }
+                        !is_new
+                    } else {
+                        additional && !self.register_packet_counter(counter)
+                    };
+                    if !skip {
+                        messages.push(payload);
+                    }
+                }
+                _ => {
+                    // Fallback if peer sent raw JSON without V2 framing.
+                    if !additional && (frame_type == b'{' || frame_type == b'[') {
+                        messages.push(plaintext[SEQ_LEN..].to_vec());
+                    }
+                    break;
+                }
+            }
+
+            if pos >= plaintext.len() || single_msg {
+                break;
+            }
+            if pos + SEQ_LEN + 1 > plaintext.len() {
+                break;
+            }
+            current_seq = u32::from_be_bytes([
+                plaintext[pos],
+                plaintext[pos + 1],
+                plaintext[pos + 2],
+                plaintext[pos + 3],
+            ]);
+            pos += SEQ_LEN;
+            additional = true;
         }
-        Ok((seq, plaintext[SEQ_LEN..].to_vec()))
+        Ok(messages)
     }
 
-    fn alloc_seq(&mut self) -> u32 {
-        let seq = self.next_seq;
-        let next = self.next_seq.wrapping_add(1) & SEQ_MASK;
-        self.next_seq = if next == 0 { 1 } else { next };
-        seq
+    /// Emits ACK or retransmission service packets when due at `now_ms`.
+    pub fn poll_service_packets(&mut self, now_ms: u64) -> Vec<Vec<u8>> {
+        let has_due_resend = self
+            .unacked_outgoing
+            .iter()
+            .any(|item| now_ms.saturating_sub(item.last_sent_ms) >= RESEND_DELAY_MS);
+        if self.need_immediate_ack || has_due_resend || !self.pending_acks_to_send.is_empty() {
+            self.need_immediate_ack = false;
+            vec![self.build_service_packet(now_ms)]
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn build_service_packet(&mut self, now_ms: u64) -> Vec<u8> {
+        let seq = self.alloc_seq_plain();
+        let mut plaintext = Zeroizing::new(Vec::with_capacity(256));
+        plaintext.extend_from_slice(&seq.to_be_bytes());
+        plaintext.push(EMPTY_FRAME_ID);
+        self.append_acks_and_resends(&mut plaintext, now_ms);
+        self.encrypt_prepared(&plaintext)
+    }
+
+    fn append_acks_and_resends(&mut self, buf: &mut Vec<u8>, now_ms: u64) {
+        let mut consumed_acks = 0usize;
+        for &ack_seq in &self.pending_acks_to_send {
+            if MSG_KEY_LEN + buf.len() + 5 > MAX_SIGNALING_PACKET_LEN {
+                break;
+            }
+            buf.extend_from_slice(&ack_seq.to_be_bytes());
+            buf.push(ACK_FRAME_ID);
+            consumed_acks += 1;
+        }
+        if consumed_acks > 0 {
+            self.pending_acks_to_send.drain(..consumed_acks);
+        }
+        for item in &mut self.unacked_outgoing {
+            let due = item.last_sent_ms == 0
+                || now_ms.saturating_sub(item.last_sent_ms) >= RESEND_DELAY_MS;
+            if !due {
+                break;
+            }
+            if MSG_KEY_LEN + buf.len() + item.frame_bytes.len() > MAX_SIGNALING_PACKET_LEN {
+                break;
+            }
+            buf.extend_from_slice(&item.frame_bytes);
+            item.last_sent_ms = now_ms;
+        }
+    }
+
+    fn encrypt_prepared(&self, plaintext: &[u8]) -> Vec<u8> {
+        let x = self.encrypt_offset();
+        let msg_key = signaling_msg_key(&self.call_key, plaintext, x);
+        let (mut aes_key, mut aes_iv) = derive_signaling_aes(&self.call_key, &msg_key, x);
+        let mut body = Zeroizing::new(plaintext.to_vec());
+        let mut ctr = Aes256Ctr::new(&aes_key, &aes_iv);
+        ctr.apply_keystream(&mut body);
+        aes_key.zeroize();
+        aes_iv.zeroize();
+
+        let mut wire = Vec::with_capacity(MSG_KEY_LEN + body.len());
+        wire.extend_from_slice(&msg_key);
+        wire.extend_from_slice(&body);
+        wire
+    }
+
+    fn alloc_seq_plain(&mut self) -> u32 {
+        self.tx_counter = self.tx_counter.wrapping_add(1) & SEQ_MASK;
+        if self.tx_counter == 0 {
+            self.tx_counter = 1;
+        }
+        self.tx_counter
+    }
+
+    fn alloc_seq_reliable(&mut self) -> u32 {
+        self.alloc_seq_plain() | REQUIRES_ACK_SEQ_BIT
+    }
+
+    fn register_packet_counter(&mut self, counter: u32) -> bool {
+        if self.seen_packet_counters[..self.seen_packet_count].contains(&counter) {
+            return false;
+        }
+        self.seen_packet_counters[self.seen_packet_write] = counter;
+        self.seen_packet_write = (self.seen_packet_write + 1) % REPLAY_RING_LEN;
+        if self.seen_packet_count < REPLAY_RING_LEN {
+            self.seen_packet_count += 1;
+        }
+        true
+    }
+
+    fn register_acked_incoming(&mut self, counter: u32, first_in_packet: bool) -> bool {
+        let pos = self
+            .acked_incoming_counters
+            .partition_point(|&c| c < counter);
+        let already = self.acked_incoming_counters.get(pos) == Some(&counter);
+        if first_in_packet {
+            self.acked_incoming_counters.drain(..pos);
+            if !already {
+                self.acked_incoming_counters.insert(0, counter);
+            }
+        } else if !already {
+            self.acked_incoming_counters.insert(pos, counter);
+        }
+        !already
+    }
+
+    fn ack_outgoing(&mut self, seq: u32) {
+        if let Some(pos) = self.unacked_outgoing.iter().position(|f| f.seq == seq) {
+            self.unacked_outgoing.remove(pos);
+        }
     }
 
     const fn encrypt_offset(&self) -> usize {
@@ -267,12 +519,13 @@ fn derive_signaling_aes(
     (aes_key, aes_iv)
 }
 
-/// Encodes a [`SignalingMessage`] as compact UTF-8 JSON bytes for `tgcalls/v2`.
+/// Encodes a [`SignalingMessage`] as compact UTF-8 JSON bytes matching official `tgcalls/v2`.
 #[must_use]
 pub fn encode_signaling_message(msg: &SignalingMessage) -> Vec<u8> {
-    let mut out = String::with_capacity(256);
+    let mut out = String::with_capacity(384);
     match msg {
         SignalingMessage::InitialSetup(setup) => write_initial_setup(&mut out, setup),
+        SignalingMessage::NegotiateChannels(neg) => write_negotiate_channels(&mut out, neg),
         SignalingMessage::Candidates(candidates) => write_candidates(&mut out, candidates),
         SignalingMessage::MediaState(state) => write_media_state(&mut out, state),
         SignalingMessage::Unknown => out.push_str(r#"{"@type":"Unknown"}"#),
@@ -300,6 +553,9 @@ pub fn decode_signaling_message(bytes: &[u8]) -> Result<SignalingMessage, TgCall
     let msg_type = find_str(&fields, "@type").unwrap_or("");
     match msg_type {
         "InitialSetup" => parse_initial_setup(&fields).map(SignalingMessage::InitialSetup),
+        "NegotiateChannels" => {
+            parse_negotiate_channels(&fields).map(SignalingMessage::NegotiateChannels)
+        }
         "Candidates" => parse_candidates(&fields).map(SignalingMessage::Candidates),
         "MediaState" => parse_media_state(&fields).map(SignalingMessage::MediaState),
         _ => Ok(SignalingMessage::Unknown),
@@ -311,6 +567,8 @@ fn write_initial_setup(out: &mut String, setup: &InitialSetup) {
     push_json_string(out, &setup.ufrag);
     out.push_str(r#","pwd":"#);
     push_json_string(out, &setup.pwd);
+    out.push_str(r#","renomination":"#);
+    out.push_str(if setup.renomination { "true" } else { "false" });
     out.push_str(r#","fingerprints":["#);
     for (idx, fp) in setup.fingerprints.iter().enumerate() {
         if idx > 0 {
@@ -324,26 +582,62 @@ fn write_initial_setup(out: &mut String, setup: &InitialSetup) {
         push_json_string(out, &fp.fingerprint);
         out.push('}');
     }
-    out.push(']');
-    if let Some(audio) = &setup.audio {
-        out.push_str(r#","audio":"#);
-        write_media_content(out, audio);
-    }
-    out.push('}');
+    out.push_str("]}");
 }
 
-fn write_media_content(out: &mut String, audio: &MediaContent) {
-    out.push_str(r#"{"ssrc":"#);
-    out.push_str(&audio.ssrc.to_string());
-    out.push_str(r#","payloadTypes":["#);
-    for (idx, pt) in audio.payload_types.iter().enumerate() {
+fn write_negotiate_channels(out: &mut String, neg: &NegotiateChannels) {
+    out.push_str(r#"{"@type":"NegotiateChannels","exchangeId":"#);
+    push_json_string(out, &neg.exchange_id.to_string());
+    out.push_str(r#","contents":["#);
+    for (idx, content) in neg.contents.iter().enumerate() {
         if idx > 0 {
             out.push(',');
         }
-        write_payload_type(out, pt);
+        write_media_content(out, content);
     }
-    out.push_str(r#"],"rtpExtensions":["#);
-    for (idx, ext) in audio.rtp_extensions.iter().enumerate() {
+    out.push_str("]}");
+}
+
+fn write_media_content(out: &mut String, content: &MediaContent) {
+    let kind_str = match content.kind {
+        MediaKind::Audio => "audio",
+        MediaKind::Video => "video",
+    };
+    out.push_str(r#"{"type":"#);
+    push_json_string(out, kind_str);
+    out.push_str(r#","ssrc":"#);
+    push_json_string(out, &content.ssrc.to_string());
+    if !content.ssrc_groups.is_empty() {
+        out.push_str(r#","ssrcGroups":["#);
+        for (idx, grp) in content.ssrc_groups.iter().enumerate() {
+            if idx > 0 {
+                out.push(',');
+            }
+            out.push_str(r#"{"semantics":"#);
+            push_json_string(out, &grp.semantics);
+            out.push_str(r#","ssrcs":["#);
+            for (s_idx, ssrc) in grp.ssrcs.iter().enumerate() {
+                if s_idx > 0 {
+                    out.push(',');
+                }
+                push_json_string(out, &ssrc.to_string());
+            }
+            out.push_str("]}");
+        }
+        out.push(']');
+    }
+    if !content.payload_types.is_empty() {
+        out.push_str(r#","payloadTypes":["#);
+        for (idx, pt) in content.payload_types.iter().enumerate() {
+            if idx > 0 {
+                out.push(',');
+            }
+            write_payload_type(out, pt);
+        }
+        out.push(']');
+    }
+    out.push_str(r#","rtpExtensions":["#);
+    for (idx, ext) in content.rtp_extensions.iter().enumerate() {
         if idx > 0 {
             out.push(',');
         }
@@ -370,7 +664,11 @@ fn write_payload_type(out: &mut String, pt: &PayloadType) {
         if idx > 0 {
             out.push(',');
         }
-        push_json_string(out, fb);
+        out.push_str(r#"{"type":"#);
+        push_json_string(out, &fb.kind);
+        out.push_str(r#","subtype":"#);
+        push_json_string(out, &fb.subtype);
+        out.push('}');
     }
     out.push_str(r#"],"parameters":{"#);
     for (idx, (k, v)) in pt.parameters.iter().enumerate() {
@@ -385,7 +683,7 @@ fn write_payload_type(out: &mut String, pt: &PayloadType) {
 }
 
 fn write_candidates(out: &mut String, candidates: &[String]) {
-    out.push_str(r#"{"@type":"Candidates","iceCandidates":["#);
+    out.push_str(r#"{"@type":"Candidates","candidates":["#);
     for (idx, sdp) in candidates.iter().enumerate() {
         if idx > 0 {
             out.push(',');
@@ -398,20 +696,20 @@ fn write_candidates(out: &mut String, candidates: &[String]) {
 }
 
 fn write_media_state(out: &mut String, state: &MediaState) {
-    out.push_str(r#"{"@type":"MediaState","isMuted":"#);
+    out.push_str(r#"{"@type":"MediaState","muted":"#);
     out.push_str(if state.is_muted { "true" } else { "false" });
+    out.push_str(r#","lowBattery":"#);
+    out.push_str(if state.is_battery_low {
+        "true"
+    } else {
+        "false"
+    });
     out.push_str(r#","videoState":"#);
     push_json_string(out, &state.video_state);
     out.push_str(r#","videoRotation":"#);
     out.push_str(&state.video_rotation.to_string());
     out.push_str(r#","screencastState":"#);
     push_json_string(out, &state.screencast_state);
-    out.push_str(r#","isBatteryLow":"#);
-    out.push_str(if state.is_battery_low {
-        "true"
-    } else {
-        "false"
-    });
     out.push('}');
 }
 
@@ -442,6 +740,7 @@ fn parse_initial_setup(fields: &[(String, JsonValue)]) -> Result<InitialSetup, T
     let pwd = find_str(fields, "pwd")
         .ok_or_else(|| TgCallsError::InvalidJson("InitialSetup missing pwd".to_owned()))?
         .to_owned();
+    let renomination = find_bool(fields, "renomination").unwrap_or(false);
     let fp_arr = find_array(fields, "fingerprints").unwrap_or(&[]);
     let mut fingerprints = Vec::with_capacity(fp_arr.len());
     for entry in fp_arr {
@@ -461,26 +760,62 @@ fn parse_initial_setup(fields: &[(String, JsonValue)]) -> Result<InitialSetup, T
             fingerprint: fingerprint.to_owned(),
         });
     }
-    let audio = match find_field(fields, "audio") {
-        Some(JsonValue::Object(audio_obj)) => Some(parse_media_content(audio_obj)?),
-        Some(JsonValue::Null) | None => None,
-        Some(_) => {
-            return Err(TgCallsError::InvalidJson(
-                "InitialSetup audio must be an object".to_owned(),
-            ));
-        }
-    };
     Ok(InitialSetup {
         ufrag,
         pwd,
+        renomination,
         fingerprints,
-        audio,
+    })
+}
+
+fn parse_negotiate_channels(
+    fields: &[(String, JsonValue)],
+) -> Result<NegotiateChannels, TgCallsError> {
+    let exchange_id = find_u32_or_str(fields, "exchangeId").ok_or_else(|| {
+        TgCallsError::InvalidJson("NegotiateChannels missing exchangeId".to_owned())
+    })?;
+    let mut contents = Vec::new();
+    if let Some(arr) = find_array(fields, "contents") {
+        for item in arr {
+            if let JsonValue::Object(obj) = item {
+                contents.push(parse_media_content(obj)?);
+            }
+        }
+    }
+    Ok(NegotiateChannels {
+        exchange_id,
+        contents,
     })
 }
 
 fn parse_media_content(fields: &[(String, JsonValue)]) -> Result<MediaContent, TgCallsError> {
+    let kind = match find_str(fields, "type") {
+        Some("video") => MediaKind::Video,
+        _ => MediaKind::Audio,
+    };
     let ssrc = find_u32_or_str(fields, "ssrc")
-        .ok_or_else(|| TgCallsError::InvalidJson("audio missing valid ssrc".to_owned()))?;
+        .ok_or_else(|| TgCallsError::InvalidJson("media content missing valid ssrc".to_owned()))?;
+    let mut ssrc_groups = Vec::new();
+    if let Some(arr) = find_array(fields, "ssrcGroups") {
+        for item in arr {
+            if let JsonValue::Object(obj) = item
+                && let Some(semantics) = find_str(obj, "semantics")
+            {
+                let ssrcs = find_array(obj, "ssrcs").map_or_default(|list| {
+                    list.iter()
+                        .filter_map(|v| match v {
+                            JsonValue::String(s) | JsonValue::Number(s) => s.parse::<u32>().ok(),
+                            _ => None,
+                        })
+                        .collect()
+                });
+                ssrc_groups.push(SsrcGroup {
+                    semantics: semantics.to_owned(),
+                    ssrcs,
+                });
+            }
+        }
+    }
     let mut payload_types = Vec::new();
     if let Some(arr) = find_array(fields, "payloadTypes") {
         for item in arr {
@@ -506,7 +841,9 @@ fn parse_media_content(fields: &[(String, JsonValue)]) -> Result<MediaContent, T
         }
     }
     Ok(MediaContent {
+        kind,
         ssrc,
+        ssrc_groups,
         payload_types,
         rtp_extensions,
     })
@@ -520,11 +857,18 @@ fn parse_payload_type(fields: &[(String, JsonValue)]) -> Result<PayloadType, TgC
         .ok_or_else(|| TgCallsError::InvalidJson("payloadType missing name".to_owned()))?
         .to_owned();
     let clockrate = find_u32_or_str(fields, "clockrate").unwrap_or(0);
-    let channels = find_u32_or_str(fields, "channels").unwrap_or(1);
+    let channels = find_u32_or_str(fields, "channels").unwrap_or(0);
     let feedback_types = find_array(fields, "feedbackTypes").map_or_default(|arr| {
         arr.iter()
             .filter_map(|v| match v {
-                JsonValue::String(s) => Some(s.clone()),
+                JsonValue::Object(obj) => Some(FeedbackType {
+                    kind: find_str(obj, "type")?.to_owned(),
+                    subtype: find_str(obj, "subtype").unwrap_or("").to_owned(),
+                }),
+                JsonValue::String(s) => Some(FeedbackType {
+                    kind: s.clone(),
+                    subtype: String::new(),
+                }),
                 _ => None,
             })
             .collect()
@@ -552,8 +896,9 @@ fn parse_payload_type(fields: &[(String, JsonValue)]) -> Result<PayloadType, TgC
 }
 
 fn parse_candidates(fields: &[(String, JsonValue)]) -> Result<Vec<String>, TgCallsError> {
-    let arr = find_array(fields, "iceCandidates")
-        .ok_or_else(|| TgCallsError::InvalidJson("Candidates missing iceCandidates".to_owned()))?;
+    let arr = find_array(fields, "candidates")
+        .or_else(|| find_array(fields, "iceCandidates"))
+        .ok_or_else(|| TgCallsError::InvalidJson("Candidates missing candidates".to_owned()))?;
     let mut out = Vec::with_capacity(arr.len());
     for entry in arr {
         if let JsonValue::Object(obj) = entry
@@ -566,7 +911,9 @@ fn parse_candidates(fields: &[(String, JsonValue)]) -> Result<Vec<String>, TgCal
 }
 
 fn parse_media_state(fields: &[(String, JsonValue)]) -> Result<MediaState, TgCallsError> {
-    let is_muted = find_bool(fields, "isMuted").unwrap_or(false);
+    let is_muted = find_bool(fields, "muted")
+        .or_else(|| find_bool(fields, "isMuted"))
+        .unwrap_or(false);
     let video_state = find_str(fields, "videoState")
         .unwrap_or("inactive")
         .to_owned();
@@ -574,7 +921,9 @@ fn parse_media_state(fields: &[(String, JsonValue)]) -> Result<MediaState, TgCal
     let screencast_state = find_str(fields, "screencastState")
         .unwrap_or("inactive")
         .to_owned();
-    let is_battery_low = find_bool(fields, "isBatteryLow").unwrap_or(false);
+    let is_battery_low = find_bool(fields, "lowBattery")
+        .or_else(|| find_bool(fields, "isBatteryLow"))
+        .unwrap_or(false);
     Ok(MediaState {
         is_muted,
         video_state,

@@ -5,6 +5,8 @@
 
 use cranpose::{AppFonts, AppLauncher};
 
+cranpose::app_capabilities!();
+
 /// Application identifier used for Cranpose durable directories and preferences.
 pub const APP_ID: &str = "dev.cranpose.crangram";
 
@@ -24,6 +26,7 @@ static CRANGRAM_FONTS: &[&[u8]] = &[
 #[must_use]
 pub fn build_launcher() -> AppLauncher<AppFonts> {
     AppLauncher::new()
+        .with_capabilities(&CAPABILITIES)
         .with_title("CranGram")
         .with_application_id(APP_ID)
         .with_size(INITIAL_WIDTH, INITIAL_HEIGHT)

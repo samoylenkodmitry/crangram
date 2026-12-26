@@ -18,7 +18,8 @@ use crate::{
         AccountKind, SyncState, build_poll_attachment, extract_chat_message, extract_chat_record,
         extract_contact_summary, extract_dialog_filter_rule, extract_dialog_summary,
         extract_peer_avatar_target, extract_reactions, extract_typing_label, extract_user_record,
-        format_user_status, message_preview, peer_to_chat_id,
+        extract_webpage_from_page, format_user_status, message_preview, peer_to_chat_id,
+        pending_webpage_id,
     },
 };
 
@@ -26,14 +27,12 @@ const INITIAL_HISTORY_LIMIT: i32 = 40;
 const DIALOGS_LIMIT: i32 = 60;
 const CHANNEL_DIFF_LIMIT: i32 = 100;
 
-/// Controls whether ingested messages may emit OS notifications.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SyncNotify {
     Notify,
     Silent,
 }
 
-/// Whether a `messages.getDialogs` response replaces the first page or appends a later page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DialogPageMode {
     Initial,
@@ -127,7 +126,10 @@ pub(crate) fn handle_load_older_history(c: &mut TelegramClient) {
     let Some(chat) = c.active_chat else {
         return;
     };
-    if chat.is_secret() || c.history_loading == Some(chat) {
+    if chat.is_secret()
+        || c.history_loading == Some(chat)
+        || c.history_exhausted.contains(&chat.stable_key())
+    {
         return;
     }
     let oldest_id = c
@@ -313,6 +315,9 @@ fn request_channel_difference(c: &mut TelegramClient, channel_id: i64, pts: i32)
     let Some(rec) = c.chats.get(&channel_id) else {
         return;
     };
+    if rec.access_hash == 0 {
+        return;
+    }
     let req = functions::updates::GetChannelDifference {
         force: false,
         channel: enums::InputChannel::InputChannel(types::InputChannel {
@@ -750,6 +755,7 @@ pub(crate) fn on_history(c: &mut TelegramClient, chat: ChatId, body: &[u8]) {
         c.mark_dirty();
         return;
     };
+    let is_complete_variant = matches!(resp, enums::messages::Messages::Messages(_));
     let (messages, chats, users) = match resp {
         enums::messages::Messages::Messages(m) => (m.messages, m.chats, m.users),
         enums::messages::Messages::Slice(m) => (m.messages, m.chats, m.users),
@@ -764,6 +770,9 @@ pub(crate) fn on_history(c: &mut TelegramClient, chat: ChatId, body: &[u8]) {
             return;
         }
     };
+    if is_complete_variant || messages.len() < INITIAL_HISTORY_LIMIT as usize {
+        c.history_exhausted.insert(chat.stable_key());
+    }
     ingest_users_chats(c, &users, &chats);
     let now_secs = unix_time_secs() as i32;
     for msg in &messages {
@@ -1135,6 +1144,17 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
                 c.mark_dirty();
             }
         }
+        enums::Update::WebPage(u) => {
+            c.sync.apply_pts(u.pts);
+            match &u.webpage {
+                enums::WebPage::WebPage(page) => apply_resolved_webpage(c, page),
+                enums::WebPage::Empty(empty) => {
+                    c.pending_webpages.remove(&empty.id);
+                }
+                enums::WebPage::Pending(_) | enums::WebPage::NotModified(_) => {}
+            }
+            c.persist_sync();
+        }
         enums::Update::Encryption(u) => secret::handle_update_encryption(c, &u.chat),
         enums::Update::NewEncryptedMessage(u) => {
             if secret::handle_incoming_encrypted_message(c, &u.message, now_ms) {
@@ -1146,6 +1166,50 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
             voip::handle_signaling_data(c, u.phone_call_id, &u.data, now_ms);
         }
         _ => {}
+    }
+}
+
+fn apply_resolved_webpage(c: &mut TelegramClient, page: &types::WebPage) {
+    let mut targets = c.pending_webpages.remove(&page.id).unwrap_or_default();
+    if targets.is_empty() {
+        let url_trim = page.url.trim_end_matches('/');
+        let disp_trim = page.display_url.trim_end_matches('/');
+        for (&chat_key, list) in &c.messages {
+            let Some(chat) = c.dialogs.get(&chat_key).map(|d| d.id).or_else(|| {
+                c.active_chat
+                    .filter(|active| active.stable_key() == chat_key)
+            }) else {
+                continue;
+            };
+            for msg in list {
+                if msg.attachment.is_none()
+                    && ((!url_trim.is_empty() && msg.text.contains(url_trim))
+                        || (!disp_trim.is_empty() && msg.text.contains(disp_trim)))
+                {
+                    targets.push((chat, msg.id));
+                }
+            }
+        }
+    }
+    let mut updated = false;
+    for (chat, msg_id) in targets {
+        let key = chat.stable_key();
+        let Some(list) = c.messages.get_mut(&key) else {
+            continue;
+        };
+        let Some(msg) = list.iter_mut().find(|m| m.id == msg_id) else {
+            continue;
+        };
+        let (attachment, auto_dl) = extract_webpage_from_page(chat, msg_id, page);
+        msg.attachment = Some(attachment);
+        if let Some(target) = auto_dl {
+            let cache_key = format!("cloud_{key}_{msg_id}");
+            c.media.enqueue_download(cache_key, target);
+        }
+        updated = true;
+    }
+    if updated {
+        c.mark_dirty();
     }
 }
 
@@ -1219,14 +1283,33 @@ pub(crate) fn ingest_message(
     let Some(mut extracted) = extract_chat_message(msg, &c.users, &c.chats, now_secs) else {
         return;
     };
+    if let enums::Message::Message(m) = msg
+        && let Some(wp_id) = pending_webpage_id(m.media.as_ref())
+    {
+        c.pending_webpages
+            .entry(wp_id)
+            .or_default()
+            .push((extracted.chat, extracted.message.id));
+    }
     let cache_key = format!(
         "cloud_{}_{}",
         extracted.chat.stable_key(),
         extracted.message.id
     );
     if let Some(target) = extracted.auto_download {
-        c.media.enqueue_download(cache_key, target);
-    } else if let Some(target) = extracted.deferred_download {
+        let dl_key = match target {
+            crate::media::DownloadTarget::CloudDocumentThumb { .. } => {
+                format!(
+                    "cloud_thumb_{}_{}",
+                    extracted.chat.stable_key(),
+                    extracted.message.id
+                )
+            }
+            _ => cache_key.clone(),
+        };
+        c.media.enqueue_download(dl_key, target);
+    }
+    if let Some(target) = extracted.deferred_download {
         let doc_key = (extracted.chat.stable_key(), extracted.message.id);
         c.pending_doc_downloads.insert(doc_key, target);
         messaging::mark_media_downloaded_from_cache(

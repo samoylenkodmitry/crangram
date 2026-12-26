@@ -78,4 +78,8 @@ impl CallViewModel {
     pub(crate) fn on_toggle_speaker(&self) {
         self.telegram.dispatch(ClientCommand::ToggleCallSpeaker);
     }
+
+    pub(crate) fn on_toggle_video(&self) {
+        self.telegram.dispatch(ClientCommand::ToggleCallVideo);
+    }
 }

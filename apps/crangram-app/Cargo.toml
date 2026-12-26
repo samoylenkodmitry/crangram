@@ -33,27 +33,37 @@ desktop = [
     "cranpose/desktop",
     "cranpose/renderer-wgpu",
     "cranpose/audio-desktop",
+    "cranpose/camera-desktop",
+    "cranpose/video",
     "cranpose/image-loading",
     "cranpose/color-glyphs",
     "cranpose-services/http-native",
+    "crangram-ui/video",
 ]
 ios = [
     "cranpose/ios",
     "cranpose/renderer-wgpu",
     "cranpose/audio",
+    "cranpose/video",
     "cranpose/image-loading",
     "cranpose/color-glyphs",
     "cranpose-services/http-native",
+    "crangram-ui/video",
 ]
 android = [
     "cranpose/android",
     "cranpose/renderer-wgpu",
     "cranpose/audio",
+    "cranpose/video",
     "cranpose/image-loading",
     "cranpose/color-glyphs",
     "cranpose-services/http-native",
+    "crangram-ui/video",
 ]
 renderer-pixels = ["cranpose/renderer-pixels"]
+
+[build-dependencies]
+cranpose-capabilities.workspace = true
 
 [dependencies]
 crangram-client.workspace = true

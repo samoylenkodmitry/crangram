@@ -21,8 +21,9 @@ use cranpose_coroflow::Handle;
 use crate::{
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButton},
     media_cards::{
-        AudioAttachment, AudioViewData, ContactAttachment, GeoPointAttachment, PollAttachment,
-        PollViewData, StickerAttachment, VideoAttachment, VideoViewData, WebPageAttachment,
+        AudioAttachment, AudioViewData, ContactAttachment, GeoLiveAttachment, GeoPointAttachment,
+        InfoCardAttachment, InfoCardViewData, PollAttachment, PollViewData, StickerAttachment,
+        VenueAttachment, VenueViewData, VideoAttachment, VideoViewData, WebPageAttachment,
         WebPageViewData,
     },
     presentation::ChatViewModel,
@@ -821,6 +822,7 @@ pub(crate) fn AttachmentView(
             width,
             height,
             is_gif,
+            is_round,
             size_bytes,
             thumb_bytes,
             downloaded,
@@ -834,6 +836,7 @@ pub(crate) fn AttachmentView(
                 width,
                 height,
                 is_gif,
+                is_round,
                 size_bytes,
                 thumb_bytes,
                 downloaded,
@@ -928,7 +931,6 @@ pub(crate) fn AttachmentView(
                 description,
                 photo_bytes,
                 outgoing: ctx.outgoing,
-                max_width: ctx.max_width,
             },
             palette,
         ),
@@ -957,6 +959,38 @@ pub(crate) fn AttachmentView(
             ContactAttachment(name, phone, ctx.outgoing, palette);
         }
         MessageAttachment::GeoPoint { lat, lon } => GeoPointAttachment(lat, lon, palette),
+        MessageAttachment::Venue {
+            title,
+            address,
+            lat,
+            lon,
+        } => VenueAttachment(
+            VenueViewData {
+                title,
+                address,
+                lat,
+                lon,
+            },
+            palette,
+        ),
+        MessageAttachment::GeoLive {
+            lat,
+            lon,
+            period_secs,
+        } => GeoLiveAttachment(lat, lon, period_secs, palette),
+        MessageAttachment::InfoCard {
+            badge,
+            title,
+            subtitle,
+        } => InfoCardAttachment(
+            InfoCardViewData {
+                badge,
+                title,
+                subtitle,
+                outgoing: ctx.outgoing,
+            },
+            palette,
+        ),
     }
 }
 

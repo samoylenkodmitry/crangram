@@ -1,8 +1,4 @@
-use core::{
-    fmt, mem,
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
-    time::Duration,
-};
+use core::{fmt, mem, net::SocketAddr, time::Duration};
 use std::{sync::Arc, time::Instant};
 
 use crangram_crypto::sha256;
@@ -23,12 +19,15 @@ use crate::{
         VoiceEncoder,
     },
     tgcalls::{
-        DtlsFingerprint, InitialSetup, MediaContent, MediaState, OPUS_CLOCK_RATE,
+        DtlsFingerprint, FeedbackType, H264_CLOCK_RATE, H264_PAYLOAD_TYPE, H264Depacketizer,
+        InitialSetup, MediaContent, MediaKind, MediaState, NegotiateChannels, OPUS_CLOCK_RATE,
         OPUS_FRAME_SAMPLES, OPUS_PAYLOAD_TYPE, PayloadType, RtpExtension, RtpMarker,
-        SignalingCrypto, SignalingMessage, SrtpContext, SrtpRole, TgCallsError, UnprotectOutcome,
+        SignalingCrypto, SignalingMessage, SrtpContext, SrtpRole, SsrcGroup, TgCallsError,
+        UnprotectOutcome, VideoAccessUnit, VideoRxCodec, Vp9Depacketizer, build_rtcp_pli,
         cert::{generate_self_signed_cert, sha256_fingerprint_colon_hex, verify_cert_fingerprint},
-        decode_signaling_message, encode_signaling_message,
+        decode_signaling_message, encode_signaling_message, packetize_h264_annex_b,
         signaling::CallDirection,
+        turn::{TurnClient, TurnEvent, decode_plain_addr, decode_xor_addr},
     },
 };
 
@@ -38,6 +37,8 @@ const STUN_ATTR_XOR_MAPPED_ADDRESS: u16 = 0x0020;
 const DTLS_POLL_BUFFER_LEN: usize = 2048;
 const DEFAULT_OPUS_BITRATE_BPS: i32 = 32_000;
 const MAX_STUN_PROBES: usize = 16;
+const MAX_TURN_CLIENTS: usize = 4;
+const PLI_MIN_INTERVAL_MS: u64 = 1_000;
 
 /// STUN or TURN ICE server entry matching Telegram's `PhoneConnection::Webrtc`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,6 +60,10 @@ pub struct WebRtcIceServer {
 pub struct TgCallsConfig {
     /// `true` for the caller (ICE controlling by default), `false` for the callee.
     pub is_outgoing: bool,
+    /// Whether video negotiation and H.264 receive/send channels are enabled.
+    pub video_enabled: bool,
+    /// Video codecs the local platform decoder can accept from the remote peer.
+    pub rx_video_codecs: Vec<VideoRxCodec>,
     /// Shared 256-byte Diffie-Hellman call key from MTProto call negotiation.
     pub call_key: [u8; 256],
     /// Caller-supplied entropy used for P-256 key, certificate serial, ICE credentials, and SSRC.
@@ -75,6 +80,7 @@ impl fmt::Debug for TgCallsConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("TgCallsConfig")
             .field("is_outgoing", &self.is_outgoing)
+            .field("video_enabled", &self.video_enabled)
             .field("now_unix_secs", &self.now_unix_secs)
             .field("now_ms", &self.now_ms)
             .field("ice_servers", &self.ice_servers.len())
@@ -87,7 +93,7 @@ impl fmt::Debug for TgCallsConfig {
 pub enum TgCallsOutput {
     /// Encrypted `tgcalls/v2` signaling payload to forward via `phone.sendSignalingData`.
     Signaling(Vec<u8>),
-    /// UDP datagram (STUN, DTLS, or SRTP) to send to `dest`.
+    /// UDP datagram (STUN, TURN, DTLS, or SRTP) to send to `dest`.
     Udp {
         /// Destination socket address.
         dest: SocketAddr,
@@ -123,9 +129,10 @@ struct PendingStunProbe {
     server_addr: SocketAddr,
 }
 
-/// Sans-I/O `tgcalls/v2` + WebRTC audio session combining ICE, DTLS-SRTP, RTP, Opus, and DSP.
+/// Sans-I/O `tgcalls/v2` (`9.0.0`/`8.0.0`) WebRTC voice + H.264 video session over ICE/TURN/DTLS/SRTP.
 pub struct TgCallsSession {
     is_outgoing: bool,
+    video_enabled: bool,
     entropy: [u8; 32],
     base_instant: Instant,
     base_ms: u64,
@@ -133,9 +140,12 @@ pub struct TgCallsSession {
     ice: IceAgent,
     ice_state: IceConnectionState,
     ice_servers: Vec<WebRtcIceServer>,
-    local_addrs: Vec<SocketAddr>,
+    bound_sockets: Vec<SocketAddr>,
+    direct_host_addr: Option<SocketAddr>,
+    turn_clients: Vec<TurnClient>,
+    pending_remote_candidates: Vec<String>,
     nominated_pair: Option<(SocketAddr, SocketAddr)>,
-    last_dtls_peer: Option<SocketAddr>,
+    last_dtls_peer: Option<(SocketAddr, Option<SocketAddr>)>,
     dtls: Dtls,
     dtls_started: bool,
     dtls_connected: bool,
@@ -148,10 +158,29 @@ pub struct TgCallsSession {
     srtp_decrypt_buf: Vec<u8>,
     signaling: SignalingCrypto,
     initial_setup_sent: bool,
-    local_ssrc: u32,
-    opus_pt: u8,
-    tx_timestamp: u32,
-    tx_first_packet: bool,
+    handshake_completed: bool,
+    channels_negotiated: bool,
+    local_offer_sent: bool,
+    exchange_id: u32,
+    local_audio_ssrc: u32,
+    local_video_ssrc: u32,
+    local_video_rtx_ssrc: u32,
+    remote_video_ssrc: Option<u32>,
+    rx_video_codecs: Vec<VideoRxCodec>,
+    tx_opus_pt: u8,
+    rx_opus_pt: u8,
+    tx_h264_pt: u8,
+    rx_h264_pts: Vec<u8>,
+    rx_vp9_pts: Vec<u8>,
+    tx_audio_ts: u32,
+    tx_audio_first: bool,
+    tx_audio_packets: u64,
+    rx_audio_packets: u64,
+    tx_video_frames: u64,
+    rx_video_frames: u64,
+    rx_video_packets: u64,
+    srtp_err_logged: u8,
+    seen_rx_streams: Vec<(u32, u8)>,
     probe_counter: u32,
     pending_probes: Vec<PendingStunProbe>,
     encoder: VoiceEncoder,
@@ -162,9 +191,17 @@ pub struct TgCallsSession {
     mic_accum: Vec<f32>,
     speaker_frame: [f32; FRAME_SAMPLES_20MS],
     speaker_pos: usize,
+    mic_level: f32,
     muted: bool,
     peer_muted: bool,
+    local_video_active: bool,
+    peer_video_active: bool,
+    peer_video_rotation: i32,
     pending_media_state: bool,
+    h264_depacketizer: H264Depacketizer,
+    vp9_depacketizer: Vp9Depacketizer,
+    rx_video_units: Vec<VideoAccessUnit>,
+    last_pli_ms: u64,
     connected_emitted: bool,
     closed: bool,
     out_signaling: Vec<Vec<u8>>,
@@ -176,6 +213,7 @@ impl fmt::Debug for TgCallsSession {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("TgCallsSession")
             .field("is_outgoing", &self.is_outgoing)
+            .field("video_enabled", &self.video_enabled)
             .field("ice_state", &self.ice_state)
             .field("dtls_started", &self.dtls_started)
             .field("dtls_connected", &self.dtls_connected)
@@ -187,7 +225,7 @@ impl fmt::Debug for TgCallsSession {
 }
 
 impl TgCallsSession {
-    /// Initializes a new sans-I/O `tgcalls/v2` + WebRTC session from `config`.
+    /// Initializes a new sans-I/O `tgcalls/v2` (`9.0.0`) WebRTC session from `config`.
     pub fn new(config: TgCallsConfig) -> Result<Self, TgCallsError> {
         let cert: DtlsCertificate =
             generate_self_signed_cert(config.entropy, config.now_unix_secs)?;
@@ -225,8 +263,11 @@ impl TgCallsSession {
         let decoder = VoiceDecoder::new()?;
         let dsp = VoiceDsp::new(OPUS_CLOCK_RATE as f32)?;
 
+        let turn_clients = build_turn_clients(&config.ice_servers, config.entropy);
+
         Ok(Self {
             is_outgoing: config.is_outgoing,
+            video_enabled: config.video_enabled,
             entropy: config.entropy,
             base_instant,
             base_ms: config.now_ms,
@@ -234,7 +275,10 @@ impl TgCallsSession {
             ice,
             ice_state: IceConnectionState::New,
             ice_servers: config.ice_servers,
-            local_addrs: Vec::new(),
+            bound_sockets: Vec::new(),
+            direct_host_addr: None,
+            turn_clients,
+            pending_remote_candidates: Vec::new(),
             nominated_pair: None,
             last_dtls_peer: None,
             dtls,
@@ -249,10 +293,33 @@ impl TgCallsSession {
             srtp_decrypt_buf: Vec::with_capacity(1500),
             signaling,
             initial_setup_sent: false,
-            local_ssrc: derive_ssrc(&config.entropy),
-            opus_pt: OPUS_PAYLOAD_TYPE,
-            tx_timestamp: 0,
-            tx_first_packet: true,
+            handshake_completed: false,
+            channels_negotiated: false,
+            local_offer_sent: false,
+            exchange_id: derive_u32(&config.entropy, b"crangram-exch-id!"),
+            local_audio_ssrc: derive_u32(&config.entropy, b"crangram-rtp-ssrc"),
+            local_video_ssrc: derive_u32(&config.entropy, b"crangram-vid-ssrc"),
+            local_video_rtx_ssrc: derive_u32(&config.entropy, b"crangram-vrtx-ss!"),
+            remote_video_ssrc: None,
+            rx_video_codecs: if config.rx_video_codecs.is_empty() {
+                vec![VideoRxCodec::H264]
+            } else {
+                config.rx_video_codecs
+            },
+            tx_opus_pt: OPUS_PAYLOAD_TYPE,
+            rx_opus_pt: OPUS_PAYLOAD_TYPE,
+            tx_h264_pt: H264_PAYLOAD_TYPE,
+            rx_h264_pts: vec![H264_PAYLOAD_TYPE, 100, 104, 126],
+            rx_vp9_pts: Vec::new(),
+            tx_audio_ts: 0,
+            tx_audio_first: true,
+            tx_audio_packets: 0,
+            rx_audio_packets: 0,
+            tx_video_frames: 0,
+            rx_video_frames: 0,
+            rx_video_packets: 0,
+            srtp_err_logged: 0,
+            seen_rx_streams: Vec::new(),
             probe_counter: 0,
             pending_probes: Vec::new(),
             encoder,
@@ -263,9 +330,17 @@ impl TgCallsSession {
             mic_accum: Vec::with_capacity(FRAME_SAMPLES_20MS * 2),
             speaker_frame: [0.0; FRAME_SAMPLES_20MS],
             speaker_pos: FRAME_SAMPLES_20MS,
+            mic_level: 0.0,
             muted: false,
             peer_muted: false,
+            local_video_active: config.video_enabled,
+            peer_video_active: false,
+            peer_video_rotation: 0,
             pending_media_state: false,
+            h264_depacketizer: H264Depacketizer::new(),
+            vp9_depacketizer: Vp9Depacketizer::new(),
+            rx_video_units: Vec::new(),
+            last_pli_ms: 0,
             connected_emitted: false,
             closed: false,
             out_signaling: Vec::new(),
@@ -274,102 +349,118 @@ impl TgCallsSession {
         })
     }
 
-    /// Registers a local UDP socket address as a host ICE candidate.
+    /// Registers a bound local UDP socket (including `0.0.0.0:port`) for STUN, TURN, and host gathering.
     pub fn add_local_candidate(&mut self, addr: SocketAddr) {
         if self.closed {
             return;
         }
-        let Ok(candidate) = Candidate::host(addr, Protocol::Udp) else {
-            return;
-        };
-        if let Some(added) = self.ice.add_local_candidate(candidate) {
-            let sdp = added.to_sdp_string();
-            if !self.local_addrs.contains(&addr) {
-                self.local_addrs.push(addr);
+        if !self.bound_sockets.contains(&addr) {
+            self.bound_sockets.push(addr);
+        }
+        if !addr.ip().is_unspecified()
+            && !addr.ip().is_loopback()
+            && let Ok(candidate) = Candidate::host(addr, Protocol::Udp)
+            && let Some(added) = self.ice.add_local_candidate(candidate)
+        {
+            if self.direct_host_addr.is_none() {
+                self.direct_host_addr = Some(addr);
             }
+            let sdp = added.to_sdp_string();
             if self.initial_setup_sent {
                 self.queue_signaling(&SignalingMessage::Candidates(vec![sdp]));
             }
-            self.schedule_stun_probes_for_local(addr);
+        }
+        self.schedule_stun_probes_for_local(addr);
+        let now_ms = self.last_now_ms;
+        for turn in &mut self.turn_clients {
+            if turn.server_addr().is_ipv4() == addr.is_ipv4() {
+                turn.start_allocate(now_ms, &mut self.out_udp);
+            }
         }
     }
 
-    /// Replaces the STUN/TURN server list and probes any STUN servers for server-reflexive candidates.
-    ///
-    /// Note: STUN binding discovery emits `srflx` candidates; full TURN relay allocation is not implemented.
+    /// Replaces the STUN/TURN server list and begins STUN + TURN gathering.
     pub fn set_ice_servers(&mut self, servers: Vec<WebRtcIceServer>) {
         if self.closed {
             return;
         }
+        self.turn_clients = build_turn_clients(&servers, self.entropy);
         self.ice_servers = servers;
-        let locals = self.local_addrs.clone();
+        let locals = self.bound_sockets.clone();
+        let now_ms = self.last_now_ms;
         for addr in locals {
             self.schedule_stun_probes_for_local(addr);
+            for turn in &mut self.turn_clients {
+                if turn.server_addr().is_ipv4() == addr.is_ipv4() {
+                    turn.start_allocate(now_ms, &mut self.out_udp);
+                }
+            }
         }
     }
 
-    /// Emits the initial `InitialSetup` signaling message along with any registered local candidates.
+    /// Starts the `tgcalls/v2` handshake (`InitialSetup` + `NegotiateChannels` on caller, gathering on both).
     pub fn start_initial_setup(&mut self, now_ms: u64) {
         if self.closed {
             return;
         }
         self.advance_clock(now_ms);
-        if !self.initial_setup_sent {
-            let setup_role = if self.is_outgoing {
-                "actpass"
-            } else {
-                "passive"
-            };
-            let msg = SignalingMessage::InitialSetup(InitialSetup {
-                ufrag: self.ice.local_credentials().ufrag.clone(),
-                pwd: self.ice.local_credentials().pass.clone(),
-                fingerprints: vec![DtlsFingerprint {
-                    hash: "sha-256".to_owned(),
-                    setup: setup_role.to_owned(),
-                    fingerprint: self.local_cert_fingerprint.clone(),
-                }],
-                audio: Some(default_audio_content(self.local_ssrc)),
-            });
-            self.queue_signaling(&msg);
-            self.initial_setup_sent = true;
-
-            let locals: Vec<String> = self
-                .ice
-                .local_candidates()
-                .map(|cand| cand.to_sdp_string())
-                .collect();
-            if !locals.is_empty() {
-                self.queue_signaling(&SignalingMessage::Candidates(locals));
+        let addrs = self.bound_sockets.clone();
+        for addr in addrs {
+            self.schedule_stun_probes_for_local(addr);
+            for turn in &mut self.turn_clients {
+                if turn.server_addr().is_ipv4() == addr.is_ipv4() {
+                    turn.start_allocate(now_ms, &mut self.out_udp);
+                }
             }
-            let addrs = self.local_addrs.clone();
-            for addr in addrs {
-                self.schedule_stun_probes_for_local(addr);
-            }
+        }
+        if self.is_outgoing && !self.initial_setup_sent {
+            self.send_initial_setup_and_candidates();
+            self.send_local_offer_if_needed();
         }
         let now = self.instant_at(self.last_now_ms);
         self.ice.handle_timeout(now);
         self.drain_ice();
     }
 
-    /// Decrypts, authenticates, and applies an incoming `phone.sendSignalingData` payload.
+    /// Decrypts, authenticates, ACKs, and applies an incoming `phone.sendSignalingData` payload.
     pub fn handle_signaling(&mut self, bytes: &[u8], now_ms: u64) -> Result<(), TgCallsError> {
         if self.closed {
             return Err(TgCallsError::Closed);
         }
         self.advance_clock(now_ms);
-        let (_seq, json) = self.signaling.decrypt(bytes)?;
-        let msg = decode_signaling_message(&json)?;
-        match msg {
-            SignalingMessage::InitialSetup(setup) => self.apply_initial_setup(setup),
-            SignalingMessage::Candidates(candidates) => self.apply_remote_candidates(&candidates),
-            SignalingMessage::MediaState(state) => self.peer_muted = state.is_muted,
-            SignalingMessage::Unknown => {}
+        let payloads = self.signaling.decrypt_v2(bytes)?;
+        for json in payloads {
+            if let Ok(text) = core::str::from_utf8(&json) {
+                log::debug!("tgcalls rx signaling: {text}");
+            }
+            let msg = decode_signaling_message(&json)?;
+            match msg {
+                SignalingMessage::InitialSetup(setup) => self.apply_initial_setup(setup),
+                SignalingMessage::NegotiateChannels(neg) => self.apply_negotiate_channels(neg),
+                SignalingMessage::Candidates(candidates) => {
+                    if self.handshake_completed {
+                        self.apply_remote_candidates(&candidates);
+                    } else {
+                        self.pending_remote_candidates.extend(candidates);
+                    }
+                }
+                SignalingMessage::MediaState(state) => {
+                    self.peer_muted = state.is_muted;
+                    self.peer_video_active =
+                        state.video_state == "active" || state.screencast_state == "active";
+                    self.peer_video_rotation = state.video_rotation;
+                    if self.peer_video_active {
+                        self.maybe_send_pli(now_ms);
+                    }
+                }
+                SignalingMessage::Unknown => {}
+            }
         }
         self.tick(now_ms);
         Ok(())
     }
 
-    /// Demultiplexes and processes an incoming UDP datagram per RFC 5764/7983.
+    /// Demultiplexes and processes an incoming UDP datagram (TURN, STUN, DTLS, SRTP).
     pub fn handle_udp(
         &mut self,
         from: SocketAddr,
@@ -381,17 +472,50 @@ impl TgCallsSession {
             return Err(TgCallsError::Closed);
         }
         self.advance_clock(now_ms);
-        let Some(&first) = data.first() else {
+        if data.is_empty() {
             return Ok(());
-        };
-        let now = self.instant_at(self.last_now_ms);
-        match first {
-            0..=3 => self.handle_stun_udp(from, to, data, now),
-            20..=63 => self.handle_dtls_udp(from, data, now)?,
-            128..=191 => self.handle_srtp_udp(data),
-            _ => {}
         }
-        Ok(())
+
+        // First check if this datagram is a TURN response or Data Indication from one of our servers.
+        let mut turn_event = None;
+        for turn in &mut self.turn_clients {
+            if let Some(ev) = turn.handle_udp(from, data, now_ms, &mut self.out_udp) {
+                turn_event = Some(ev);
+                break;
+            }
+        }
+        if let Some(ev) = turn_event {
+            match ev {
+                TurnEvent::Allocated {
+                    server_addr,
+                    relayed_addr,
+                    mapped_addr,
+                } => {
+                    log::info!(
+                        "tgcalls TURN allocated relay={relayed_addr} mapped={mapped_addr:?} via {server_addr}"
+                    );
+                    if let Some(mapped) = mapped_addr {
+                        self.register_srflx_address(mapped, to);
+                    }
+                    self.register_relayed_address(relayed_addr, to);
+                }
+                TurnEvent::DataIndication {
+                    relayed_addr,
+                    peer_addr,
+                    data: inner,
+                } => {
+                    self.dispatch_inner_udp(peer_addr, relayed_addr, Some(relayed_addr), &inner)?;
+                }
+            }
+            return Ok(());
+        }
+
+        let effective_to = if to.ip().is_unspecified() {
+            self.direct_host_addr.unwrap_or(to)
+        } else {
+            to
+        };
+        self.dispatch_inner_udp(from, effective_to, None, data)
     }
 
     /// Buffers capture PCM samples (`i16` mono at 48 kHz), encodes 20 ms frames, and queues SRTP packets.
@@ -402,40 +526,109 @@ impl TgCallsSession {
         self.advance_clock(now_ms);
         if self.muted || !self.is_connected() {
             self.mic_accum.clear();
+            self.mic_level = 0.0;
             return Ok(());
         }
         self.mic_accum
             .extend(pcm.iter().map(|&s| f32::from(s) / 32_768.0));
 
-        let Some((_src, dest)) = self.nominated_pair else {
+        let Some((src, dest)) = self.nominated_pair else {
             return Ok(());
         };
         let mut frame = [0.0_f32; FRAME_SAMPLES_20MS];
         while self.mic_accum.len() >= FRAME_SAMPLES_20MS {
             frame.copy_from_slice(&self.mic_accum[..FRAME_SAMPLES_20MS]);
             self.mic_accum.drain(..FRAME_SAMPLES_20MS);
-            let _level = self.dsp.process_capture(&mut frame);
+            self.mic_level = self.dsp.process_capture(&mut frame);
             let encoded_len = self.encoder.encode_frame(&frame, &mut self.encode_buf)?;
             let Some(srtp) = &mut self.srtp else {
                 break;
             };
-            let marker = if self.tx_first_packet {
+            let marker = if self.tx_audio_first {
                 RtpMarker::Set
             } else {
                 RtpMarker::Clear
             };
-            self.tx_first_packet = false;
+            self.tx_audio_first = false;
             let srtp_packet = srtp.protect_rtp(
-                self.local_ssrc,
-                self.opus_pt,
-                self.tx_timestamp,
+                self.local_audio_ssrc,
+                self.tx_opus_pt,
+                self.tx_audio_ts,
                 marker,
                 &self.encode_buf[..encoded_len],
             )?;
-            self.tx_timestamp = self.tx_timestamp.wrapping_add(OPUS_FRAME_SAMPLES);
-            self.out_udp.push((dest, srtp_packet));
+            self.tx_audio_ts = self.tx_audio_ts.wrapping_add(OPUS_FRAME_SAMPLES);
+            self.tx_audio_packets += 1;
+            if self.tx_audio_packets == 1 {
+                log::info!(
+                    "tgcalls first TX Opus SRTP packet sent (ssrc={} pt={})",
+                    self.local_audio_ssrc,
+                    self.tx_opus_pt
+                );
+            }
+            self.send_via_pair(src, dest, srtp_packet);
         }
         Ok(())
+    }
+
+    /// Packetizes and sends an Annex-B H.264 access unit over SRTP using the negotiated video payload type.
+    pub fn push_video_annex_b(
+        &mut self,
+        annex_b: &[u8],
+        rtp_timestamp_90khz: u32,
+        now_ms: u64,
+    ) -> Result<(), TgCallsError> {
+        if self.closed || !self.is_connected() || !self.local_video_active {
+            return Ok(());
+        }
+        self.advance_clock(now_ms);
+        let Some((src, dest)) = self.nominated_pair else {
+            return Ok(());
+        };
+        let packets = packetize_h264_annex_b(annex_b);
+        let mut sent_any = false;
+        for (payload, is_last) in packets {
+            let Some(srtp) = &mut self.srtp else {
+                break;
+            };
+            let marker = if is_last {
+                RtpMarker::Set
+            } else {
+                RtpMarker::Clear
+            };
+            let srtp_packet = srtp.protect_rtp(
+                self.local_video_ssrc,
+                self.tx_h264_pt,
+                rtp_timestamp_90khz,
+                marker,
+                &payload,
+            )?;
+            self.send_via_pair(src, dest, srtp_packet);
+            sent_any = true;
+        }
+        if sent_any {
+            self.tx_video_frames += 1;
+            if self.tx_video_frames == 1 || self.tx_video_frames.is_multiple_of(30) {
+                log::info!(
+                    "tgcalls TX H.264 frame #{} ({} bytes, pt={})",
+                    self.tx_video_frames,
+                    annex_b.len(),
+                    self.tx_h264_pt
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Drains all reassembled remote H.264 Annex-B video access units received since the last call.
+    pub fn drain_video_access_units(&mut self) -> Vec<VideoAccessUnit> {
+        mem::take(&mut self.rx_video_units)
+    }
+
+    /// Requests an H.264 IDR keyframe from the remote peer via RTCP PLI (rate-limited).
+    pub fn request_keyframe(&mut self, now_ms: u64) {
+        self.advance_clock(now_ms);
+        self.maybe_send_pli(self.last_now_ms);
     }
 
     /// Fills `out` with decoded mono 48 kHz speaker PCM and updates the echo-cancellation reference.
@@ -462,11 +655,20 @@ impl TgCallsSession {
             self.pending_media_state = true;
             if muted {
                 self.mic_accum.clear();
+                self.mic_level = 0.0;
             }
         }
     }
 
-    /// Advances ICE and DTLS timers and emits any queued state updates or retransmissions.
+    /// Updates local outgoing video active state and queues a `MediaState` signaling update.
+    pub fn set_local_video_active(&mut self, active: bool) {
+        if self.local_video_active != active {
+            self.local_video_active = active;
+            self.pending_media_state = true;
+        }
+    }
+
+    /// Advances ICE, TURN, signaling resend/ACK, and DTLS timers.
     pub fn tick(&mut self, now_ms: u64) {
         if self.closed {
             return;
@@ -476,13 +678,23 @@ impl TgCallsSession {
 
         if self.pending_media_state && self.initial_setup_sent {
             self.pending_media_state = false;
-            self.queue_signaling(&SignalingMessage::MediaState(MediaState {
-                is_muted: self.muted,
-                video_state: "inactive".to_owned(),
-                video_rotation: 0,
-                screencast_state: "inactive".to_owned(),
-                is_battery_low: false,
-            }));
+            self.queue_media_state();
+        }
+
+        let service_pkts = self.signaling.poll_service_packets(now_ms);
+        self.out_signaling.extend(service_pkts);
+
+        let has_v4 = self.bound_sockets.iter().any(SocketAddr::is_ipv4);
+        let has_v6 = self.bound_sockets.iter().any(SocketAddr::is_ipv6);
+        for turn in &mut self.turn_clients {
+            let matches_family = if turn.server_addr().is_ipv4() {
+                has_v4
+            } else {
+                has_v6
+            };
+            if matches_family {
+                turn.tick(now_ms, &mut self.out_udp);
+            }
         }
 
         self.ice.handle_timeout(now);
@@ -497,6 +709,12 @@ impl TgCallsSession {
             if let Err(err) = self.drain_dtls() {
                 self.fail_session(err.to_string());
             }
+        }
+
+        if self.h264_depacketizer.take_needs_keyframe()
+            || self.vp9_depacketizer.take_needs_keyframe()
+        {
+            self.maybe_send_pli(now_ms);
         }
     }
 
@@ -525,16 +743,45 @@ impl TgCallsSession {
             && self.srtp.is_some()
     }
 
+    /// Returns `true` when the active nominated path flows through a TURN relay.
+    #[must_use]
+    pub fn is_relayed(&self) -> bool {
+        let Some((src, _)) = self.nominated_pair else {
+            return false;
+        };
+        self.turn_clients
+            .iter()
+            .any(|t| t.relayed_addr() == Some(src))
+    }
+
+    /// Returns the most recent normalized microphone capture RMS level (`0.0..=1.0`).
+    #[must_use]
+    pub const fn mic_level(&self) -> f32 {
+        self.mic_level
+    }
+
     /// Returns `true` when local microphone capture is muted.
     #[must_use]
     pub const fn is_muted(&self) -> bool {
         self.muted
     }
 
-    /// Returns `true` when the remote peer signaled `isMuted: true`.
+    /// Returns `true` when the remote peer signaled `muted: true`.
     #[must_use]
     pub const fn is_peer_muted(&self) -> bool {
         self.peer_muted
+    }
+
+    /// Returns `true` when the remote peer signaled active camera or screencast video.
+    #[must_use]
+    pub const fn is_peer_video_active(&self) -> bool {
+        self.peer_video_active
+    }
+
+    /// Returns the peer's reported clockwise video rotation in degrees (`0`, `90`, `180`, `270`).
+    #[must_use]
+    pub const fn peer_video_rotation(&self) -> i32 {
+        self.peer_video_rotation
     }
 
     fn advance_clock(&mut self, now_ms: u64) {
@@ -549,8 +796,83 @@ impl TgCallsSession {
 
     fn queue_signaling(&mut self, msg: &SignalingMessage) {
         let json = encode_signaling_message(msg);
-        let wire = self.signaling.encrypt(&json);
+        if let Ok(text) = core::str::from_utf8(&json) {
+            log::debug!("tgcalls tx signaling: {text}");
+        }
+        let wire = self.signaling.encrypt_reliable(&json, self.last_now_ms);
         self.out_signaling.push(wire);
+    }
+
+    fn queue_media_state(&mut self) {
+        self.queue_signaling(&SignalingMessage::MediaState(MediaState {
+            is_muted: self.muted,
+            video_state: if self.local_video_active {
+                "active".to_owned()
+            } else {
+                "inactive".to_owned()
+            },
+            video_rotation: 0,
+            screencast_state: "inactive".to_owned(),
+            is_battery_low: false,
+        }));
+    }
+
+    fn send_initial_setup_and_candidates(&mut self) {
+        if self.initial_setup_sent {
+            return;
+        }
+        let setup_role = if self.is_outgoing {
+            "actpass"
+        } else {
+            "passive"
+        };
+        let msg = SignalingMessage::InitialSetup(InitialSetup {
+            ufrag: self.ice.local_credentials().ufrag.clone(),
+            pwd: self.ice.local_credentials().pass.clone(),
+            renomination: false,
+            fingerprints: vec![DtlsFingerprint {
+                hash: "sha-256".to_owned(),
+                setup: setup_role.to_owned(),
+                fingerprint: self.local_cert_fingerprint.clone(),
+            }],
+        });
+        self.queue_signaling(&msg);
+        self.initial_setup_sent = true;
+
+        let locals: Vec<String> = self
+            .ice
+            .local_candidates()
+            .map(|cand| cand.to_sdp_string())
+            .collect();
+        if !locals.is_empty() {
+            self.queue_signaling(&SignalingMessage::Candidates(locals));
+        }
+    }
+
+    fn send_local_offer_if_needed(&mut self) {
+        if self.local_offer_sent {
+            return;
+        }
+        self.local_offer_sent = true;
+        let offer = SignalingMessage::NegotiateChannels(NegotiateChannels {
+            exchange_id: self.exchange_id,
+            contents: self.local_media_contents(),
+        });
+        self.queue_signaling(&offer);
+    }
+
+    fn local_media_contents(&self) -> Vec<MediaContent> {
+        let mut contents = vec![default_audio_content(
+            self.local_audio_ssrc,
+            self.tx_opus_pt,
+        )];
+        if self.video_enabled {
+            contents.push(default_video_content(
+                self.local_video_ssrc,
+                self.local_video_rtx_ssrc,
+            ));
+        }
+        contents
     }
 
     fn apply_initial_setup(&mut self, setup: InitialSetup) {
@@ -558,14 +880,6 @@ impl TgCallsSession {
             ufrag: setup.ufrag,
             pass: setup.pwd,
         });
-        if let Some(audio) = setup.audio
-            && let Some(opus) = audio
-                .payload_types
-                .iter()
-                .find(|pt| pt.name.eq_ignore_ascii_case("opus"))
-        {
-            self.opus_pt = opus.id;
-        }
         let remote_setup = setup.fingerprints.first().map(|fp| fp.setup.as_str());
         if !self.dtls_started {
             let active = match remote_setup {
@@ -576,15 +890,217 @@ impl TgCallsSession {
             self.dtls.set_active(active);
         }
         self.remote_fingerprints = setup.fingerprints;
+        self.handshake_completed = true;
+
+        if !self.is_outgoing && !self.initial_setup_sent {
+            self.send_initial_setup_and_candidates();
+            self.send_local_offer_if_needed();
+        }
+        let pending = mem::take(&mut self.pending_remote_candidates);
+        if !pending.is_empty() {
+            self.apply_remote_candidates(&pending);
+        }
+    }
+
+    fn apply_negotiate_channels(&mut self, neg: NegotiateChannels) {
+        if neg.exchange_id == self.exchange_id {
+            // Answer to our outgoing offer: update our TX payload types to what peer accepted.
+            for content in &neg.contents {
+                match content.kind {
+                    MediaKind::Audio => {
+                        if let Some(opus) = content
+                            .payload_types
+                            .iter()
+                            .find(|pt| pt.name.eq_ignore_ascii_case("opus"))
+                        {
+                            self.tx_opus_pt = opus.id;
+                        }
+                    }
+                    MediaKind::Video => {
+                        if let Some(h264) = content
+                            .payload_types
+                            .iter()
+                            .find(|pt| pt.name.eq_ignore_ascii_case("h264"))
+                        {
+                            self.tx_h264_pt = h264.id;
+                        }
+                    }
+                }
+            }
+            log::info!(
+                "tgcalls outgoing channels negotiated: tx_opus_pt={} tx_h264_pt={}",
+                self.tx_opus_pt,
+                self.tx_h264_pt
+            );
+        } else {
+            // Incoming offer describing the peer's outgoing channels:
+            // tgcalls/v2 requires echoing the offerer's exact SSRCs, groups, extensions,
+            // and the matched subset of the offerer's payloadTypes under the same exchangeId.
+            let mut answer_contents = Vec::with_capacity(neg.contents.len());
+            for content in &neg.contents {
+                match content.kind {
+                    MediaKind::Audio => {
+                        let matched: Vec<PayloadType> = content
+                            .payload_types
+                            .iter()
+                            .filter(|pt| pt.name.eq_ignore_ascii_case("opus"))
+                            .cloned()
+                            .collect();
+                        if let Some(first) = matched.first() {
+                            self.rx_opus_pt = first.id;
+                            answer_contents.push(MediaContent {
+                                kind: MediaKind::Audio,
+                                ssrc: content.ssrc,
+                                ssrc_groups: content.ssrc_groups.clone(),
+                                payload_types: matched,
+                                rtp_extensions: content.rtp_extensions.clone(),
+                            });
+                        }
+                    }
+                    MediaKind::Video => {
+                        let accept_h264 = self.rx_video_codecs.contains(&VideoRxCodec::H264);
+                        let accept_vp9 = self.rx_video_codecs.contains(&VideoRxCodec::Vp9);
+                        let mut matched: Vec<PayloadType> = Vec::new();
+                        let mut h264_ids = Vec::new();
+                        let mut vp9_ids = Vec::new();
+                        for pt in &content.payload_types {
+                            if accept_h264 && pt.name.eq_ignore_ascii_case("h264") {
+                                h264_ids.push(pt.id);
+                                matched.push(pt.clone());
+                            } else if accept_vp9 && pt.name.eq_ignore_ascii_case("vp9") {
+                                vp9_ids.push(pt.id);
+                                matched.push(pt.clone());
+                            }
+                        }
+                        if !matched.is_empty() {
+                            self.remote_video_ssrc = Some(content.ssrc);
+                            self.rx_h264_pts.clone_from(&h264_ids);
+                            self.rx_vp9_pts.clone_from(&vp9_ids);
+                            let mut has_rtx = false;
+                            for pt in &content.payload_types {
+                                if pt.name.eq_ignore_ascii_case("rtx")
+                                    && pt.parameters.iter().any(|(k, v)| {
+                                        k == "apt"
+                                            && v.parse::<u8>().ok().is_some_and(|apt| {
+                                                h264_ids.contains(&apt) || vp9_ids.contains(&apt)
+                                            })
+                                    })
+                                {
+                                    matched.push(pt.clone());
+                                    has_rtx = true;
+                                }
+                            }
+                            let ssrc_groups = if has_rtx {
+                                content.ssrc_groups.clone()
+                            } else {
+                                Vec::new()
+                            };
+                            answer_contents.push(MediaContent {
+                                kind: MediaKind::Video,
+                                ssrc: content.ssrc,
+                                ssrc_groups,
+                                payload_types: matched,
+                                rtp_extensions: content.rtp_extensions.clone(),
+                            });
+                        }
+                    }
+                }
+            }
+            log::info!(
+                "tgcalls incoming channels negotiated: peer_video_ssrc={:?} rx_opus_pt={} rx_h264_pts={:?} rx_vp9_pts={:?}",
+                self.remote_video_ssrc,
+                self.rx_opus_pt,
+                self.rx_h264_pts,
+                self.rx_vp9_pts
+            );
+            self.queue_signaling(&SignalingMessage::NegotiateChannels(NegotiateChannels {
+                exchange_id: neg.exchange_id,
+                contents: answer_contents,
+            }));
+            self.send_local_offer_if_needed();
+        }
+
+        if !self.channels_negotiated {
+            self.channels_negotiated = true;
+            self.queue_media_state();
+        }
+        if self.remote_video_ssrc.is_some() {
+            self.maybe_send_pli(self.last_now_ms);
+        }
     }
 
     fn apply_remote_candidates(&mut self, candidates: &[String]) {
+        let now_ms = self.last_now_ms;
         for sdp in candidates {
             let trimmed = sdp.strip_prefix("a=").unwrap_or(sdp).trim();
             if let Ok(candidate) = Candidate::from_sdp_string(trimmed) {
+                let remote_ip = candidate.addr().ip();
+                for turn in &mut self.turn_clients {
+                    if turn.server_addr().is_ipv4() == remote_ip.is_ipv4() {
+                        turn.ensure_permission(remote_ip, now_ms, &mut self.out_udp);
+                    }
+                }
                 self.ice.add_remote_candidate(candidate);
             }
         }
+    }
+
+    fn register_srflx_address(&mut self, mapped: SocketAddr, base_socket: SocketAddr) {
+        if let Some(host_addr) = self.direct_host_addr {
+            if let Ok(srflx) = Candidate::server_reflexive(mapped, host_addr, Protocol::Udp)
+                && let Some(sdp) = self
+                    .ice
+                    .add_local_candidate(srflx)
+                    .map(Candidate::to_sdp_string)
+                && self.initial_setup_sent
+            {
+                self.queue_signaling(&SignalingMessage::Candidates(vec![sdp]));
+            }
+        } else if let Ok(host) = Candidate::host(mapped, Protocol::Udp)
+            && let Some(sdp) = self
+                .ice
+                .add_local_candidate(host)
+                .map(Candidate::to_sdp_string)
+        {
+            let _ = base_socket;
+            self.direct_host_addr = Some(mapped);
+            if self.initial_setup_sent {
+                self.queue_signaling(&SignalingMessage::Candidates(vec![sdp]));
+            }
+        }
+    }
+
+    fn register_relayed_address(&mut self, relayed: SocketAddr, local_socket: SocketAddr) {
+        let local_base = self.direct_host_addr.unwrap_or(local_socket);
+        if let Ok(cand) = Candidate::relayed(relayed, local_base, Protocol::Udp)
+            && let Some(sdp) = self
+                .ice
+                .add_local_candidate(cand)
+                .map(Candidate::to_sdp_string)
+            && self.initial_setup_sent
+        {
+            self.queue_signaling(&SignalingMessage::Candidates(vec![sdp]));
+        }
+    }
+
+    fn dispatch_inner_udp(
+        &mut self,
+        from: SocketAddr,
+        to: SocketAddr,
+        via_relay: Option<SocketAddr>,
+        data: &[u8],
+    ) -> Result<(), TgCallsError> {
+        let Some(&first) = data.first() else {
+            return Ok(());
+        };
+        let now = self.instant_at(self.last_now_ms);
+        match first {
+            0..=3 => self.handle_stun_udp(from, to, data, now),
+            20..=63 => self.handle_dtls_udp(from, via_relay, data, now)?,
+            128..=191 => self.handle_srtp_udp(data),
+            _ => {}
+        }
+        Ok(())
     }
 
     fn handle_stun_udp(&mut self, from: SocketAddr, to: SocketAddr, data: &[u8], now: Instant) {
@@ -607,13 +1123,14 @@ impl TgCallsSession {
     fn handle_dtls_udp(
         &mut self,
         from: SocketAddr,
+        via_relay: Option<SocketAddr>,
         data: &[u8],
         now: Instant,
     ) -> Result<(), TgCallsError> {
         if self.remote_fingerprints.is_empty() {
             return Ok(());
         }
-        self.last_dtls_peer = Some(from);
+        self.last_dtls_peer = Some((from, via_relay));
         self.dtls_started = true;
         if let Err(err) = self.dtls.handle_timeout(now) {
             let reason = format!("DTLS clock update failed: {err}");
@@ -636,12 +1153,116 @@ impl TgCallsSession {
         let Some(srtp) = &mut self.srtp else {
             return;
         };
-        if let Ok(UnprotectOutcome::Rtp(rtp)) = srtp.unprotect_rtp(data, &mut self.srtp_decrypt_buf)
-            && rtp.payload_type == self.opus_pt
-        {
+        let rtp = match srtp.unprotect_rtp(data, &mut self.srtp_decrypt_buf) {
+            Ok(UnprotectOutcome::Rtp(rtp)) => rtp,
+            Ok(UnprotectOutcome::RtcpIgnored) => return,
+            Err(err) => {
+                if self.srtp_err_logged < 5 {
+                    self.srtp_err_logged += 1;
+                    let pt = data.get(1).map_or(0, |b| b & 0x7F);
+                    let ssrc = if data.len() >= 12 {
+                        u32::from_be_bytes([data[8], data[9], data[10], data[11]])
+                    } else {
+                        0
+                    };
+                    log::debug!(
+                        "tgcalls SRTP unprotect failed: {err} (len={} pt={pt} ssrc={ssrc})",
+                        data.len()
+                    );
+                }
+                return;
+            }
+        };
+        let stream_key = (rtp.ssrc, rtp.payload_type);
+        if !self.seen_rx_streams.contains(&stream_key) && self.seen_rx_streams.len() < 16 {
+            self.seen_rx_streams.push(stream_key);
+            log::debug!(
+                "tgcalls RX RTP stream discovered: ssrc={} pt={} marker={} len={} first_byte={:#04x}",
+                rtp.ssrc,
+                rtp.payload_type,
+                rtp.marker,
+                rtp.payload.len(),
+                rtp.payload.first().copied().unwrap_or(0)
+            );
+        }
+        if rtp.payload_type == self.rx_opus_pt {
+            self.rx_audio_packets += 1;
+            if self.rx_audio_packets == 1 {
+                log::info!(
+                    "tgcalls first RX Opus SRTP packet (ssrc={} pt={} len={})",
+                    rtp.ssrc,
+                    rtp.payload_type,
+                    rtp.payload.len()
+                );
+            }
             let _ = self
                 .jitter
                 .push(u32::from(rtp.seq), rtp.payload, self.last_now_ms as f64);
+        } else if self.rx_h264_pts.contains(&rtp.payload_type) {
+            self.remote_video_ssrc = Some(rtp.ssrc);
+            self.rx_video_packets += 1;
+            let marker = if rtp.marker {
+                RtpMarker::Set
+            } else {
+                RtpMarker::Clear
+            };
+            if let Some(au) =
+                self.h264_depacketizer
+                    .push_rtp(rtp.seq, rtp.timestamp, marker, rtp.payload)
+            {
+                self.on_rx_video_unit(au);
+            }
+        } else if self.rx_vp9_pts.contains(&rtp.payload_type) {
+            self.remote_video_ssrc = Some(rtp.ssrc);
+            self.rx_video_packets += 1;
+            let marker = if rtp.marker {
+                RtpMarker::Set
+            } else {
+                RtpMarker::Clear
+            };
+            if let Some(au) =
+                self.vp9_depacketizer
+                    .push_rtp(rtp.seq, rtp.timestamp, marker, rtp.payload)
+            {
+                self.on_rx_video_unit(au);
+            }
+        }
+    }
+
+    fn on_rx_video_unit(&mut self, au: VideoAccessUnit) {
+        self.rx_video_frames += 1;
+        if !self.peer_video_active {
+            self.peer_video_active = true;
+        }
+        if self.rx_video_frames == 1 || self.rx_video_frames.is_multiple_of(30) {
+            log::info!(
+                "tgcalls RX {:?} frame #{} ({} bytes, keyframe={})",
+                au.codec,
+                self.rx_video_frames,
+                au.data.len(),
+                au.is_keyframe
+            );
+        }
+        self.rx_video_units.push(au);
+    }
+
+    fn maybe_send_pli(&mut self, now_ms: u64) {
+        if !self.is_connected() || now_ms.saturating_sub(self.last_pli_ms) < PLI_MIN_INTERVAL_MS {
+            return;
+        }
+        let Some(media_ssrc) = self.remote_video_ssrc else {
+            return;
+        };
+        let Some((src, dest)) = self.nominated_pair else {
+            return;
+        };
+        let Some(srtp) = &mut self.srtp else {
+            return;
+        };
+        let pli = build_rtcp_pli(self.local_video_ssrc, media_ssrc);
+        if let Ok(srtcp) = srtp.protect_rtcp(&pli) {
+            self.last_pli_ms = now_ms;
+            self.send_via_pair(src, dest, srtcp);
         }
     }
 
@@ -662,13 +1283,25 @@ impl TgCallsSession {
         }
     }
 
+    fn send_via_pair(&mut self, src: SocketAddr, dest: SocketAddr, data: Vec<u8>) {
+        let now_ms = self.last_now_ms;
+        for turn in &mut self.turn_clients {
+            if turn.relayed_addr() == Some(src) {
+                turn.wrap_send_indication(dest, &data, now_ms, &mut self.out_udp);
+                return;
+            }
+        }
+        self.out_udp.push((dest, data));
+    }
+
     fn drain_ice(&mut self) {
         while let Some(tx) = self.ice.poll_transmit() {
-            self.out_udp.push((tx.destination, tx.contents.into()));
+            self.send_via_pair(tx.source, tx.destination, tx.contents.into());
         }
         while let Some(event) = self.ice.poll_event() {
             match event {
                 IceAgentEvent::IceConnectionStateChange(state) => {
+                    log::info!("tgcalls ICE state -> {state:?}");
                     self.ice_state = state;
                     self.maybe_emit_connected();
                 }
@@ -677,6 +1310,7 @@ impl TgCallsSession {
                     destination,
                     ..
                 } => {
+                    log::info!("tgcalls ICE nominated pair: {source} -> {destination}");
                     self.nominated_pair = Some((source, destination));
                 }
                 IceAgentEvent::IceRestart(_) | IceAgentEvent::DiscoveredRecv { .. } => {}
@@ -690,9 +1324,15 @@ impl TgCallsSession {
         loop {
             match self.dtls.poll_output(&mut self.dtls_poll_buf) {
                 Output::Packet(bytes) => {
-                    if let Some(dest) = self.nominated_pair.map(|(_, d)| d).or(self.last_dtls_peer)
-                    {
-                        self.out_udp.push((dest, bytes.to_vec()));
+                    let pkt = bytes.to_vec();
+                    if let Some((src, dest)) = self.nominated_pair {
+                        self.send_via_pair(src, dest, pkt);
+                    } else if let Some((peer, via_relay)) = self.last_dtls_peer {
+                        if let Some(relay_src) = via_relay {
+                            self.send_via_pair(relay_src, peer, pkt);
+                        } else {
+                            self.out_udp.push((peer, pkt));
+                        }
                     }
                 }
                 Output::BufferTooSmall { needed } => {
@@ -705,6 +1345,7 @@ impl TgCallsSession {
                     self.pending_keying = Some((km, profile));
                 }
                 Output::Connected => {
+                    log::info!("tgcalls DTLS handshake connected");
                     self.dtls_connected = true;
                 }
                 Output::ApplicationData(_) => {}
@@ -750,8 +1391,10 @@ impl TgCallsSession {
 
     fn maybe_emit_connected(&mut self) {
         if !self.connected_emitted && self.is_connected() {
+            log::info!("tgcalls MEDIA CONNECTED (relayed={})", self.is_relayed());
             self.connected_emitted = true;
             self.out_events.push(TgCallsOutput::Connected);
+            self.maybe_send_pli(self.last_now_ms);
         }
     }
 
@@ -759,6 +1402,7 @@ impl TgCallsSession {
         if self.closed {
             return;
         }
+        log::warn!("tgcalls session failed: {reason}");
         self.closed = true;
         let _ = self.dtls.close();
         self.srtp = None;
@@ -843,14 +1487,9 @@ impl TgCallsSession {
             return false;
         };
         let probe = self.pending_probes.swap_remove(pos);
-        if let Some(mapped) = parse_stun_mapped_address(data)
-            && let Ok(srflx) = Candidate::server_reflexive(mapped, probe.local_addr, Protocol::Udp)
-            && let Some(added) = self.ice.add_local_candidate(srflx)
-        {
-            let sdp = added.to_sdp_string();
-            if self.initial_setup_sent {
-                self.queue_signaling(&SignalingMessage::Candidates(vec![sdp]));
-            }
+        if let Some(mapped) = parse_stun_mapped_address(data) {
+            log::info!("tgcalls STUN mapped={mapped} via {from}");
+            self.register_srflx_address(mapped, probe.local_addr);
         }
         true
     }
@@ -868,15 +1507,33 @@ impl TgCallsSession {
     }
 }
 
-fn default_audio_content(ssrc: u32) -> MediaContent {
+fn build_turn_clients(servers: &[WebRtcIceServer], entropy: [u8; 32]) -> Vec<TurnClient> {
+    let mut clients = Vec::new();
+    for server in servers {
+        if !server.is_turn || clients.len() >= MAX_TURN_CLIENTS {
+            continue;
+        }
+        if let (Some(user), Some(pass)) = (server.username.clone(), server.password.clone()) {
+            clients.push(TurnClient::new(server.addr, user, pass, entropy));
+        }
+    }
+    clients
+}
+
+fn default_audio_content(ssrc: u32, opus_pt: u8) -> MediaContent {
     MediaContent {
+        kind: MediaKind::Audio,
         ssrc,
+        ssrc_groups: Vec::new(),
         payload_types: vec![PayloadType {
-            id: OPUS_PAYLOAD_TYPE,
+            id: opus_pt,
             name: "opus".to_owned(),
             clockrate: OPUS_CLOCK_RATE,
             channels: 2,
-            feedback_types: vec!["transport-cc".to_owned()],
+            feedback_types: vec![FeedbackType {
+                kind: "transport-cc".to_owned(),
+                subtype: String::new(),
+            }],
             parameters: vec![
                 ("minptime".to_owned(), "10".to_owned()),
                 ("useinbandfec".to_owned(), "1".to_owned()),
@@ -885,6 +1542,85 @@ fn default_audio_content(ssrc: u32) -> MediaContent {
         rtp_extensions: vec![RtpExtension {
             id: 1,
             uri: "urn:ietf:params:rtp-hdrext:ssrc-audio-level".to_owned(),
+        }],
+    }
+}
+
+fn default_video_content(ssrc: u32, rtx_ssrc: u32) -> MediaContent {
+    let feedback = vec![
+        FeedbackType {
+            kind: "goog-remb".to_owned(),
+            subtype: String::new(),
+        },
+        FeedbackType {
+            kind: "transport-cc".to_owned(),
+            subtype: String::new(),
+        },
+        FeedbackType {
+            kind: "ccm".to_owned(),
+            subtype: "fir".to_owned(),
+        },
+        FeedbackType {
+            kind: "nack".to_owned(),
+            subtype: String::new(),
+        },
+        FeedbackType {
+            kind: "nack".to_owned(),
+            subtype: "pli".to_owned(),
+        },
+    ];
+    MediaContent {
+        kind: MediaKind::Video,
+        ssrc,
+        ssrc_groups: vec![SsrcGroup {
+            semantics: "FID".to_owned(),
+            ssrcs: vec![ssrc, rtx_ssrc],
+        }],
+        payload_types: vec![
+            PayloadType {
+                id: H264_PAYLOAD_TYPE,
+                name: "H264".to_owned(),
+                clockrate: H264_CLOCK_RATE,
+                channels: 0,
+                feedback_types: feedback.clone(),
+                parameters: vec![
+                    ("level-asymmetry-allowed".to_owned(), "1".to_owned()),
+                    ("packetization-mode".to_owned(), "1".to_owned()),
+                    ("profile-level-id".to_owned(), "42e01f".to_owned()),
+                ],
+            },
+            PayloadType {
+                id: 103,
+                name: "rtx".to_owned(),
+                clockrate: H264_CLOCK_RATE,
+                channels: 0,
+                feedback_types: Vec::new(),
+                parameters: vec![("apt".to_owned(), H264_PAYLOAD_TYPE.to_string())],
+            },
+            PayloadType {
+                id: 104,
+                name: "H264".to_owned(),
+                clockrate: H264_CLOCK_RATE,
+                channels: 0,
+                feedback_types: feedback,
+                parameters: vec![
+                    ("level-asymmetry-allowed".to_owned(), "1".to_owned()),
+                    ("packetization-mode".to_owned(), "1".to_owned()),
+                    ("profile-level-id".to_owned(), "42001f".to_owned()),
+                ],
+            },
+            PayloadType {
+                id: 105,
+                name: "rtx".to_owned(),
+                clockrate: H264_CLOCK_RATE,
+                channels: 0,
+                feedback_types: Vec::new(),
+                parameters: vec![("apt".to_owned(), "104".to_owned())],
+            },
+        ],
+        rtp_extensions: vec![RtpExtension {
+            id: 4,
+            uri: "urn:3gpp:video-orientation".to_owned(),
         }],
     }
 }
@@ -905,63 +1641,16 @@ fn parse_stun_mapped_address(data: &[u8]) -> Option<SocketAddr> {
         }
         let val = &data[pos..pos + attr_len];
         if attr_type == STUN_ATTR_XOR_MAPPED_ADDRESS
-            && let Some(addr) = decode_xor_address(val, trans_id)
+            && let Some(addr) = decode_xor_addr(val, trans_id)
         {
             return Some(addr);
         }
         if attr_type == STUN_ATTR_MAPPED_ADDRESS && fallback.is_none() {
-            fallback = decode_plain_address(val);
+            fallback = decode_plain_addr(val);
         }
         pos += (attr_len + 3) & !3;
     }
     fallback
-}
-
-fn decode_xor_address(val: &[u8], trans_id: &[u8]) -> Option<SocketAddr> {
-    if val.len() < 8 {
-        return None;
-    }
-    let port = u16::from_be_bytes([val[2] ^ STUN_MAGIC[0], val[3] ^ STUN_MAGIC[1]]);
-    match val[1] {
-        0x01 => {
-            let ip = Ipv4Addr::new(
-                val[4] ^ STUN_MAGIC[0],
-                val[5] ^ STUN_MAGIC[1],
-                val[6] ^ STUN_MAGIC[2],
-                val[7] ^ STUN_MAGIC[3],
-            );
-            Some(SocketAddr::new(IpAddr::V4(ip), port))
-        }
-        0x02 if val.len() >= 20 => {
-            let mut octets = [0u8; 16];
-            for (idx, dst) in octets[..4].iter_mut().enumerate() {
-                *dst = val[4 + idx] ^ STUN_MAGIC[idx];
-            }
-            for (idx, dst) in octets[4..16].iter_mut().enumerate() {
-                *dst = val[8 + idx] ^ trans_id[idx];
-            }
-            Some(SocketAddr::new(IpAddr::V6(Ipv6Addr::from(octets)), port))
-        }
-        _ => None,
-    }
-}
-
-fn decode_plain_address(val: &[u8]) -> Option<SocketAddr> {
-    if val.len() < 8 {
-        return None;
-    }
-    let port = u16::from_be_bytes([val[2], val[3]]);
-    match val[1] {
-        0x01 => Some(SocketAddr::new(
-            IpAddr::V4(Ipv4Addr::new(val[4], val[5], val[6], val[7])),
-            port,
-        )),
-        0x02 if val.len() >= 20 => {
-            let octets: [u8; 16] = val[4..20].try_into().ok()?;
-            Some(SocketAddr::new(IpAddr::V6(Ipv6Addr::from(octets)), port))
-        }
-        _ => None,
-    }
 }
 
 fn derive_ice_token(entropy: &[u8; 32], domain: &[u8], len: usize) -> String {
@@ -987,9 +1676,9 @@ fn derive_tie_breaker(entropy: &[u8; 32]) -> u64 {
     ])
 }
 
-fn derive_ssrc(entropy: &[u8; 32]) -> u32 {
+fn derive_u32(entropy: &[u8; 32], domain: &[u8; 17]) -> u32 {
     let mut input = [0u8; 17 + 32];
-    input[..17].copy_from_slice(b"crangram-rtp-ssrc");
+    input[..17].copy_from_slice(domain);
     input[17..].copy_from_slice(entropy);
     let digest = sha256(&input);
     u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]).max(1)

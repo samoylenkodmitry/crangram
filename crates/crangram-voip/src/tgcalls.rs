@@ -1,17 +1,27 @@
 mod cert;
 mod error;
+mod h264_enc;
 mod rtp_srtp;
 mod session;
 mod signaling;
+mod turn;
+mod video_rtp;
 
 pub use cert::{generate_self_signed_cert, sha256_fingerprint_colon_hex, verify_cert_fingerprint};
 pub use error::TgCallsError;
+pub use h264_enc::BaselineH264Encoder;
 pub use rtp_srtp::{
-    OPUS_CLOCK_RATE, OPUS_FRAME_SAMPLES, OPUS_PAYLOAD_TYPE, RtpMarker, RtpPacket, SrtpContext,
-    SrtpRole, UnprotectOutcome, encode_rtp, is_rtcp_packet, parse_rtp,
+    H264_CLOCK_RATE, H264_PAYLOAD_TYPE, OPUS_CLOCK_RATE, OPUS_FRAME_SAMPLES, OPUS_PAYLOAD_TYPE,
+    RtpMarker, RtpPacket, SrtpContext, SrtpRole, UnprotectOutcome, encode_rtp, is_rtcp_packet,
+    parse_rtp,
 };
 pub use session::{TgCallsConfig, TgCallsOutput, TgCallsSession, WebRtcIceServer};
 pub use signaling::{
-    DtlsFingerprint, InitialSetup, MediaContent, MediaState, PayloadType, RtpExtension,
-    SignalingCrypto, SignalingMessage, decode_signaling_message, encode_signaling_message,
+    DtlsFingerprint, FeedbackType, InitialSetup, MediaContent, MediaKind, MediaState,
+    NegotiateChannels, PayloadType, RtpExtension, SignalingCrypto, SignalingMessage, SsrcGroup,
+    decode_signaling_message, encode_signaling_message,
+};
+pub use video_rtp::{
+    H264Depacketizer, VideoAccessUnit, VideoRxCodec, Vp9Depacketizer, build_rtcp_pli,
+    packetize_h264_annex_b,
 };

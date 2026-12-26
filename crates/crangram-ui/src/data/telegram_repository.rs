@@ -48,6 +48,7 @@ pub(crate) struct MessagesSlice {
     pub(crate) active_messages: Vec<ChatMessage>,
     pub(crate) active_secret_info: Option<SecretChatInfo>,
     pub(crate) history_loading: bool,
+    pub(crate) has_more_history: bool,
     pub(crate) first_unread_id: Option<i64>,
 }
 
@@ -99,6 +100,7 @@ fn split_snapshot(snap: AppSnapshot) -> SnapshotSlices {
             active_messages: snap.active_messages,
             active_secret_info: snap.active_secret_info,
             history_loading: snap.history_loading,
+            has_more_history: snap.has_more_history,
             first_unread_id: snap.first_unread_id,
         },
         call: snap.active_call,

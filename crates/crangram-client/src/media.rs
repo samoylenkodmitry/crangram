@@ -94,6 +94,23 @@ pub enum DownloadTarget {
         /// MIME type string.
         mime_type: String,
     },
+    /// Cloud document thumbnail (`InputDocumentFileLocation` with non-empty `thumb_size`).
+    CloudDocumentThumb {
+        /// Owning chat.
+        chat: ChatId,
+        /// Owning message ID.
+        message_id: i64,
+        /// Telegram document ID.
+        doc_id: i64,
+        /// Document access hash.
+        access_hash: i64,
+        /// Current file reference bytes.
+        file_reference: Vec<u8>,
+        /// Thumbnail size type code (e.g. `"m"`, `"s"`).
+        thumb_size: String,
+        /// Storage DC ID.
+        dc_id: i16,
+    },
     /// Encrypted file handle for Secret Chat files.
     SecretFile {
         /// Secret chat ID.
@@ -133,6 +150,7 @@ impl DownloadTarget {
         match self {
             Self::CloudPhoto { dc_id, .. }
             | Self::CloudDocument { dc_id, .. }
+            | Self::CloudDocumentThumb { dc_id, .. }
             | Self::SecretFile { dc_id, .. }
             | Self::PeerAvatar { dc_id, .. } => *dc_id,
         }
@@ -165,6 +183,20 @@ impl DownloadTarget {
                     access_hash: *access_hash,
                     file_reference: file_reference.clone(),
                     thumb_size: String::new(),
+                },
+            )),
+            Self::CloudDocumentThumb {
+                doc_id,
+                access_hash,
+                file_reference,
+                thumb_size,
+                ..
+            } => enums::InputFileLocation::InputDocumentFileLocation(Box::new(
+                types::InputDocumentFileLocation {
+                    id: *doc_id,
+                    access_hash: *access_hash,
+                    file_reference: file_reference.clone(),
+                    thumb_size: thumb_size.clone(),
                 },
             )),
             Self::SecretFile {
@@ -987,6 +1019,7 @@ impl MediaQueue {
             }
             DownloadTarget::CloudPhoto { .. }
             | DownloadTarget::CloudDocument { .. }
+            | DownloadTarget::CloudDocumentThumb { .. }
             | DownloadTarget::PeerAvatar { .. } => finished.data,
         };
         if let Err(err) = save_media(&finished.cache_key, &final_bytes) {

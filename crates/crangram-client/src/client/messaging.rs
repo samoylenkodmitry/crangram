@@ -20,14 +20,13 @@ use crate::{
     },
     storage::{load_media, media_blob_key, save_drafts, save_secrets},
     updates::{
-        UserRecord, extract_forwarded_from, extract_reply_to_id, format_time_label,
-        message_preview, parse_entities,
+        UserRecord, extract_forwarded_from, extract_media, extract_reply_to_id, format_time_label,
+        message_preview, parse_entities, pending_webpage_id,
     },
 };
 
 pub(crate) const TYPING_EXPIRY_MS: u64 = 6_000;
 
-/// Whether a message entered the cache from live updates or historical fetches.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MessageOrigin {
     Live,
@@ -578,16 +577,66 @@ pub(crate) fn on_sent_message(
     body: &[u8],
     now_ms: u64,
 ) {
-    c.pending_random_ids.remove(&random_id);
     if let Ok(updates) = enums::Updates::from_bytes(body) {
         match updates {
             enums::Updates::UpdateShortSentMessage(short) => {
-                promote_optimistic_message(c, chat, random_id, i64::from(short.id), short.date);
+                c.pending_random_ids.remove(&random_id);
+                let real_id = i64::from(short.id);
+                promote_optimistic_message(c, chat, random_id, real_id, short.date);
+                if let Some(wp_id) = pending_webpage_id(short.media.as_ref()) {
+                    c.pending_webpages
+                        .entry(wp_id)
+                        .or_default()
+                        .push((chat, real_id));
+                }
+                let media_extracted = short
+                    .media
+                    .as_ref()
+                    .map(|media| extract_media(chat, real_id, media));
+                if let Some(list) = c.messages.get_mut(&chat.stable_key())
+                    && let Some(msg) = list.iter_mut().find(|m| m.id == real_id)
+                {
+                    if let Some(ref ents) = short.entities {
+                        msg.entities = parse_entities(&msg.text, ents);
+                    }
+                    if let Some(ttl) = short.ttl_period {
+                        msg.ttl_seconds = ttl;
+                    }
+                    if let Some((Some(att), _, _)) = &media_extracted {
+                        msg.attachment = Some(att.clone());
+                    }
+                }
+                if let Some((_, auto_dl, deferred_dl)) = media_extracted {
+                    if let Some(target) = auto_dl {
+                        let dl_key = match target {
+                            crate::media::DownloadTarget::CloudDocumentThumb { .. } => {
+                                format!("cloud_thumb_{}_{}", chat.stable_key(), real_id)
+                            }
+                            _ => format!("cloud_{}_{}", chat.stable_key(), real_id),
+                        };
+                        c.media.enqueue_download(dl_key, target);
+                    }
+                    if let Some(target) = deferred_dl {
+                        c.pending_doc_downloads
+                            .insert((chat.stable_key(), real_id), target);
+                    }
+                }
                 c.sync.apply_pts(short.pts);
                 c.persist_sync();
             }
-            other => sync::process_updates(c, other, now_ms),
+            other => {
+                // Keep random_id registered so Update::MessageId inside `other` merges the optimistic bubble.
+                sync::process_updates(c, other, now_ms);
+                if let Some((pending_chat, temp_id)) = c.pending_random_ids.remove(&random_id)
+                    && let Some(list) = c.messages.get_mut(&pending_chat.stable_key())
+                    && let Some(msg) = list.iter_mut().find(|m| m.id == temp_id)
+                {
+                    msg.delivery = DeliveryState::Sent;
+                }
+            }
         }
+    } else {
+        c.pending_random_ids.remove(&random_id);
     }
     c.mark_dirty();
 }
@@ -1100,7 +1149,10 @@ fn export_name_for(msg_id: i64, attachment: Option<&MessageAttachment>) -> Optio
         | MessageAttachment::WebPage { .. }
         | MessageAttachment::Poll { .. }
         | MessageAttachment::Contact { .. }
-        | MessageAttachment::GeoPoint { .. } => None,
+        | MessageAttachment::GeoPoint { .. }
+        | MessageAttachment::Venue { .. }
+        | MessageAttachment::GeoLive { .. }
+        | MessageAttachment::InfoCard { .. } => None,
     }
 }
 
