@@ -1,0 +1,21 @@
+# Used by Cranpose Build for local packaging, device launch, and GitHub Apple builds.
+[app]
+name = "CranGram"
+identifier = "dev.cranpose.crangram"
+
+[targets.macos]
+bin = "crangram"
+
+[targets.linux]
+bin = "crangram"
+
+[targets.windows]
+bin = "crangram"
+
+[targets.ios]
+bin = "crangram-ios"
+features = ["ios"]
+no_default_features = true
+
+[ios]
+plist = "../../ios/Info.plist"

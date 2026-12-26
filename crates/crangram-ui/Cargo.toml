@@ -18,11 +18,14 @@ default = []
 preview = []
 
 [dependencies]
+coroflow.workspace = true
 crangram-client.workspace = true
 crangram-mtproto.workspace = true
 crangram-secret.workspace = true
 crangram-tl.workspace = true
 crangram-voip.workspace = true
 cranpose = { workspace = true, features = ["image-loading"] }
+cranpose-coroflow.workspace = true
+cranpose-navigation.workspace = true
 cranpose-services = { workspace = true, features = ["image-loading"] }
 log.workspace = true

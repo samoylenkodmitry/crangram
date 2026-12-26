@@ -1,0 +1,208 @@
+// ViewModel for the dialog list sidebar with debounced search and folder filtering.
+
+use std::{cell::RefCell, rc::Rc, time::Duration};
+
+use coroflow::{FlowExt, MainScope, MutableStateFlow, SharingStarted, StateFlow, combine4};
+use crangram_client::model::{ChatId, ClientCommand, ConnectionStatus, DialogSummary, FolderTab};
+
+use super::app_messages::{AppEvent, AppMessages};
+use crate::data::{DialogsSlice, TelegramRepository};
+
+const STOP_TIMEOUT: Duration = Duration::from_secs(5);
+const SEARCH_DEBOUNCE: Duration = Duration::from_millis(250);
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct DialogListUiState {
+    pub(crate) folders: Vec<FolderTab>,
+    pub(crate) active_folder_id: i32,
+    pub(crate) visible_dialogs: Vec<DialogSummary>,
+    pub(crate) showing_search: bool,
+    pub(crate) active_chat: Option<ChatId>,
+    pub(crate) connection: ConnectionStatus,
+}
+
+fn build_dialog_list_state(
+    dialogs: &DialogsSlice,
+    active_chat: &Option<ChatId>,
+    connection: &ConnectionStatus,
+    query: &str,
+) -> DialogListUiState {
+    let showing_search = !query.trim().is_empty();
+    let visible_dialogs = if showing_search {
+        dialogs.search_results.clone()
+    } else if dialogs.active_folder_id == 0 {
+        dialogs.dialogs.clone()
+    } else {
+        dialogs
+            .dialogs
+            .iter()
+            .filter(|d| d.folder_id == dialogs.active_folder_id)
+            .cloned()
+            .collect()
+    };
+    DialogListUiState {
+        folders: dialogs.folders.clone(),
+        active_folder_id: dialogs.active_folder_id,
+        visible_dialogs,
+        showing_search,
+        active_chat: *active_chat,
+        connection: connection.clone(),
+    }
+}
+
+pub(crate) struct DialogListViewModel {
+    telegram: TelegramRepository,
+    messages: Rc<AppMessages>,
+    query: MutableStateFlow<String>,
+    ui_state: StateFlow<DialogListUiState>,
+    _scope: MainScope,
+}
+
+impl DialogListViewModel {
+    pub(crate) fn new(
+        scope: MainScope,
+        telegram: TelegramRepository,
+        messages: Rc<AppMessages>,
+    ) -> Self {
+        let query = MutableStateFlow::new(String::new());
+
+        let search_repo = telegram.clone();
+        let query_flow = query.as_state_flow();
+        let last_sent = Rc::new(RefCell::new(String::new()));
+        scope.launch(async move {
+            query_flow
+                .transform_latest(async move |text: String, emitter| {
+                    if text.trim().is_empty() {
+                        emitter.emit(String::new()).await;
+                    } else {
+                        coroflow::delay(SEARCH_DEBOUNCE).await;
+                        emitter.emit(text).await;
+                    }
+                })
+                .collect(move |next_query| {
+                    let changed = {
+                        let mut prev = last_sent.borrow_mut();
+                        if *prev == next_query {
+                            false
+                        } else {
+                            prev.clone_from(&next_query);
+                            true
+                        }
+                    };
+                    if changed {
+                        search_repo.dispatch(ClientCommand::Search(next_query));
+                    }
+                })
+                .await;
+        });
+
+        let initial = build_dialog_list_state(
+            &telegram.dialogs().value(),
+            &telegram.active_chat().value(),
+            &telegram.connection().value(),
+            &query.value(),
+        );
+        let ui_state = combine4(
+            telegram.dialogs(),
+            telegram.active_chat(),
+            telegram.connection(),
+            query.as_state_flow(),
+            |dialogs, active_chat, connection, query| {
+                build_dialog_list_state(dialogs, active_chat, connection, query)
+            },
+        )
+        .state_in(
+            &scope,
+            SharingStarted::while_subscribed(STOP_TIMEOUT),
+            initial,
+        );
+
+        Self {
+            telegram,
+            messages,
+            query,
+            ui_state,
+            _scope: scope,
+        }
+    }
+
+    pub(crate) fn ui_state(&self) -> StateFlow<DialogListUiState> {
+        self.ui_state.clone()
+    }
+
+    pub(crate) fn query(&self) -> String {
+        self.query.value()
+    }
+
+    pub(crate) fn on_query_changed(&self, query: String) {
+        self.query.set(query);
+    }
+
+    pub(crate) fn on_select_folder(&self, folder_id: i32) {
+        self.telegram
+            .dispatch(ClientCommand::SelectFolder(folder_id));
+    }
+
+    pub(crate) fn on_open_chat(&self, chat: ChatId) {
+        self.telegram.dispatch(ClientCommand::OpenChat(Some(chat)));
+    }
+
+    fn find_dialog(&self, chat: ChatId) -> Option<DialogSummary> {
+        let slice = self.telegram.dialogs().value();
+        slice
+            .dialogs
+            .into_iter()
+            .chain(slice.search_results)
+            .find(|d| d.id == chat)
+    }
+
+    pub(crate) fn on_toggle_pin(&self, chat: ChatId) {
+        let currently_pinned = self.find_dialog(chat).is_some_and(|d| d.pinned);
+        self.telegram.dispatch(ClientCommand::PinDialog {
+            chat,
+            pinned: !currently_pinned,
+        });
+    }
+
+    pub(crate) fn on_toggle_mute(&self, chat: ChatId) {
+        let currently_muted = self.find_dialog(chat).is_some_and(|d| d.muted);
+        self.telegram.dispatch(ClientCommand::MuteDialog {
+            chat,
+            muted: !currently_muted,
+        });
+    }
+
+    pub(crate) fn on_toggle_archive(&self, chat: ChatId) {
+        let currently_archived = self.find_dialog(chat).is_some_and(|d| d.folder_id == 1);
+        self.telegram.dispatch(ClientCommand::ArchiveDialog {
+            chat,
+            archived: !currently_archived,
+        });
+    }
+
+    pub(crate) fn on_mark_read(&self, chat: ChatId) {
+        self.telegram.dispatch(ClientCommand::MarkRead {
+            chat,
+            max_id: i64::MAX,
+        });
+    }
+
+    pub(crate) fn on_accept_secret(&self, chat_id: i32) {
+        self.telegram
+            .dispatch(ClientCommand::AcceptSecretChat { chat_id });
+    }
+
+    pub(crate) fn on_decline_secret(&self, chat_id: i32) {
+        self.telegram
+            .dispatch(ClientCommand::DiscardSecretChat { chat_id });
+    }
+
+    pub(crate) fn on_open_settings(&self) {
+        self.messages.send(AppEvent::OpenSettings);
+    }
+
+    pub(crate) fn on_open_new_chat(&self, highlight_secret: bool) {
+        self.messages
+            .send(AppEvent::OpenNewChat { highlight_secret });
+    }
+}

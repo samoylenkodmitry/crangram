@@ -3,43 +3,39 @@
 use std::{rc::Rc, time::Duration};
 
 use crangram_client::{
-    model::{AuthStage, ClientCommand, ConnectionStatus},
+    model::{AuthStage, ConnectionStatus},
     qr::QrMatrix,
 };
 use crangram_mtproto::Environment;
 use cranpose::{
-    LaunchedEffect, delay,
     prelude::{
         Alignment, Box, BoxSpec, Brush, Canvas, Color, Column, ColumnSpec, HorizontalAlignment,
         ImeAction, KeyboardOptions, KeyboardType, LinearArrangement, Modifier, Point, Rect,
         RoundedCornerShape, Row, RowSpec, ScrollState, Size, Text, TextFieldState,
-        TextObfuscationMode, VerticalAlignment, composable, local_uri_handler, mutableStateOf,
-        remember, unix_time_secs, window_insets,
+        TextObfuscationMode, VerticalAlignment, composable, local_uri_handler, remember,
+        rememberMutableStateOf, unix_time_secs, window_insets,
     },
     text::FontWeight,
 };
+use cranpose_coroflow::{CollectFlow, Handle, StateFlowCollect, viewModel};
 
 use crate::{
+    data::AppServices,
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButton},
+    presentation::AuthViewModel,
     theme::{CrangramPalette, centered_text_style, link_style, text_style},
     widgets::{
-        Callback, ConnectionDot, Dispatch, FocusRef, InputFieldSpec, PillButton, PillButtonEnabled,
+        Callback, ConnectionDot, FocusRef, InputFieldSpec, PillButton, PillButtonEnabled,
         SecureFieldSpec, StyledSecureField, StyledTextField, connection_label,
     },
 };
 
-#[derive(Clone, PartialEq)]
-pub(crate) struct AuthViewState {
-    pub(crate) auth: AuthStage,
-    pub(crate) connection: ConnectionStatus,
-    pub(crate) saved_api_id: Option<i32>,
-    pub(crate) auth_busy: bool,
-    pub(crate) auth_error: Option<String>,
-    pub(crate) status_banner: Option<String>,
-}
-
 #[composable]
-pub(crate) fn AuthView(state: AuthViewState, palette: CrangramPalette, dispatch: Dispatch) {
+pub(crate) fn AuthView(services: Handle<AppServices>, palette: CrangramPalette) {
+    let vm = viewModel((), move |scope| {
+        AuthViewModel::new(scope, services.get().telegram.clone())
+    });
+    let state = vm.get().ui_state().collectAsStateWithLifecycle().get();
     let conn_label = connection_label(&state.connection);
     let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
     let insets = window_insets();
@@ -58,7 +54,6 @@ pub(crate) fn AuthView(state: AuthViewState, palette: CrangramPalette, dispatch:
         BoxSpec::new().content_alignment(Alignment::CENTER),
         move || {
             let s = state.clone();
-            let d = dispatch.clone();
             Column(
                 Modifier::empty()
                     .width_in(280.0, 420.0)
@@ -78,35 +73,29 @@ pub(crate) fn AuthView(state: AuthViewState, palette: CrangramPalette, dispatch:
                 move || {
                     AuthHeader(s.connection.clone(), conn_label, palette);
                     if let Some(banner) = &s.status_banner {
-                        StatusStrip(banner.clone(), palette, d.clone());
+                        StatusStrip(banner.clone(), palette, vm);
                     }
                     if let Some(err) = &s.auth_error {
                         ErrorStrip(err.clone(), palette);
                     }
                     match s.auth.clone() {
                         AuthStage::NeedsApiCredentials { env } => {
-                            ApiCredentialsForm(
-                                env,
-                                s.saved_api_id,
-                                s.auth_busy,
-                                palette,
-                                d.clone(),
-                            );
+                            ApiCredentialsForm(env, s.saved_api_id, s.auth_busy, palette, vm);
                         }
                         AuthStage::EnterPhone { env } => {
-                            PhoneForm(env, s.auth_busy, palette, d.clone());
+                            PhoneForm(env, s.auth_busy, palette, vm);
                         }
                         AuthStage::EnterCode { phone, .. } => {
-                            CodeForm(phone, s.auth_busy, palette, d.clone());
+                            CodeForm(phone, s.auth_busy, palette, vm);
                         }
                         AuthStage::EnterPassword { hint } => {
-                            PasswordForm(hint, s.auth_busy, palette, d.clone());
+                            PasswordForm(hint, s.auth_busy, palette, vm);
                         }
                         AuthStage::QrLogin {
                             token_url,
                             expires_at,
                         } => {
-                            QrLoginForm(token_url, expires_at, s.auth_busy, palette, d.clone());
+                            QrLoginForm(token_url, expires_at, s.auth_busy, palette, vm);
                         }
                         AuthStage::Authorized => {}
                     }
@@ -159,7 +148,7 @@ fn AuthHeader(connection: ConnectionStatus, conn_label: &'static str, palette: C
 }
 
 #[composable]
-fn StatusStrip(message: String, palette: CrangramPalette, dispatch: Dispatch) {
+fn StatusStrip(message: String, palette: CrangramPalette, vm: Handle<AuthViewModel>) {
     Row(
         Modifier::empty()
             .fill_max_width()
@@ -175,7 +164,6 @@ fn StatusStrip(message: String, palette: CrangramPalette, dispatch: Dispatch) {
                 Modifier::empty().weight(1.0),
                 text_style(12.5, FontWeight::NORMAL, palette.text_primary),
             );
-            let d = dispatch.clone();
             VectorIconButton(
                 IconKind::Close,
                 IconButtonSpec::compact(
@@ -183,7 +171,7 @@ fn StatusStrip(message: String, palette: CrangramPalette, dispatch: Dispatch) {
                     palette.text_secondary,
                     28.0,
                 ),
-                move || d.send(ClientCommand::DismissBanner),
+                move || vm.get().on_dismiss_banner(),
             );
         },
     );
@@ -222,7 +210,7 @@ fn ApiCredentialsForm(
     saved_api_id: Option<i32>,
     busy: bool,
     palette: CrangramPalette,
-    dispatch: Dispatch,
+    vm: Handle<AuthViewModel>,
 ) {
     let api_id_state = remember(|| {
         let initial = saved_api_id.map_or_else(String::new, |id| id.to_string());
@@ -230,13 +218,12 @@ fn ApiCredentialsForm(
     })
     .with(|s| *s);
     let api_hash_state = remember(|| TextFieldState::new("")).with(|s| *s);
-    let reveal_hash = remember(|| mutableStateOf(false)).with(|s| *s);
-    let env_state = remember(|| mutableStateOf(initial_env)).with(|s| *s);
-    let error_msg = remember(|| mutableStateOf(None::<String>)).with(|s| *s);
+    let reveal_hash = rememberMutableStateOf(|| false);
+    let env_state = rememberMutableStateOf(|| initial_env);
+    let error_msg = rememberMutableStateOf(|| None::<String>);
     let hash_focus = remember(FocusRef::new).with(Clone::clone);
     let uri_handler = local_uri_handler().current();
 
-    let d_submit = dispatch;
     let submit = Callback::new(move || {
         if busy {
             return;
@@ -259,11 +246,7 @@ fn ApiCredentialsForm(
             return;
         }
         error_msg.set(None);
-        d_submit.send(ClientCommand::SetApiCredentials {
-            api_id,
-            api_hash: hash,
-            env: env_state.get(),
-        });
+        vm.get().on_save_credentials(api_id, hash, env_state.get());
     });
 
     let hash_focus_next = hash_focus.clone();
@@ -403,15 +386,14 @@ fn EnvToggleRow(
 }
 
 #[composable]
-fn PhoneForm(env: Environment, busy: bool, palette: CrangramPalette, dispatch: Dispatch) {
+fn PhoneForm(env: Environment, busy: bool, palette: CrangramPalette, vm: Handle<AuthViewModel>) {
     let phone_state = remember(|| TextFieldState::new("")).with(|s| *s);
-    let error_msg = remember(|| mutableStateOf(None::<String>)).with(|s| *s);
+    let error_msg = rememberMutableStateOf(|| None::<String>);
     let env_badge = match env {
         Environment::Production => "Production DCs",
         Environment::Test => "Test DCs",
     };
 
-    let d_submit = dispatch.clone();
     let submit = Callback::new(move || {
         if busy {
             return;
@@ -426,7 +408,7 @@ fn PhoneForm(env: Environment, busy: bool, palette: CrangramPalette, dispatch: D
             return;
         }
         error_msg.set(None);
-        d_submit.send(ClientCommand::SubmitPhone { phone });
+        vm.get().on_submit_phone(phone);
     });
 
     Column(
@@ -480,7 +462,6 @@ fn PhoneForm(env: Environment, busy: bool, palette: CrangramPalette, dispatch: D
                 Modifier::empty().fill_max_width(),
                 move || submit_btn.call(),
             );
-            let d2 = dispatch.clone();
             PillButtonEnabled(
                 if busy {
                     "Fetching QR…".to_string()
@@ -491,26 +472,24 @@ fn PhoneForm(env: Environment, busy: bool, palette: CrangramPalette, dispatch: D
                 palette.accent_text,
                 !busy,
                 Modifier::empty().fill_max_width(),
-                move || d2.send(ClientCommand::StartQrLogin),
+                move || vm.get().on_start_qr(),
             );
-            let d3 = dispatch.clone();
             PillButton(
                 "Change API Credentials".to_string(),
                 Color::from_rgba_u8(0, 0, 0, 0),
                 palette.text_muted,
                 Modifier::empty().fill_max_width(),
-                move || d3.send(ClientCommand::LogOut),
+                move || vm.get().on_reconfigure_api(),
             );
         },
     );
 }
 
 #[composable]
-fn CodeForm(phone: String, busy: bool, palette: CrangramPalette, dispatch: Dispatch) {
+fn CodeForm(phone: String, busy: bool, palette: CrangramPalette, vm: Handle<AuthViewModel>) {
     let code_state = remember(|| TextFieldState::new("")).with(|s| *s);
-    let error_msg = remember(|| mutableStateOf(None::<String>)).with(|s| *s);
+    let error_msg = rememberMutableStateOf(|| None::<String>);
 
-    let d_submit = dispatch.clone();
     let submit = Callback::new(move || {
         if busy {
             return;
@@ -521,7 +500,7 @@ fn CodeForm(phone: String, busy: bool, palette: CrangramPalette, dispatch: Dispa
             return;
         }
         error_msg.set(None);
-        d_submit.send(ClientCommand::SubmitCode { code });
+        vm.get().on_submit_code(code);
     });
 
     Column(
@@ -566,26 +545,24 @@ fn CodeForm(phone: String, busy: bool, palette: CrangramPalette, dispatch: Dispa
                 Modifier::empty().fill_max_width(),
                 move || submit_btn.call(),
             );
-            let d2 = dispatch.clone();
             PillButtonEnabled(
                 "Back to phone".to_string(),
                 palette.surface,
                 palette.text_secondary,
                 !busy,
                 Modifier::empty().fill_max_width(),
-                move || d2.send(ClientCommand::CancelQrLogin),
+                move || vm.get().on_cancel_qr(),
             );
         },
     );
 }
 
 #[composable]
-fn PasswordForm(hint: String, busy: bool, palette: CrangramPalette, dispatch: Dispatch) {
+fn PasswordForm(hint: String, busy: bool, palette: CrangramPalette, vm: Handle<AuthViewModel>) {
     let pw_state = remember(|| TextFieldState::new("")).with(|s| *s);
-    let revealed = remember(|| mutableStateOf(false)).with(|s| *s);
-    let error_msg = remember(|| mutableStateOf(None::<String>)).with(|s| *s);
+    let revealed = rememberMutableStateOf(|| false);
+    let error_msg = rememberMutableStateOf(|| None::<String>);
 
-    let d_submit = dispatch.clone();
     let submit = Callback::new(move || {
         if busy {
             return;
@@ -598,7 +575,7 @@ fn PasswordForm(hint: String, busy: bool, palette: CrangramPalette, dispatch: Di
             return;
         }
         error_msg.set(None);
-        d_submit.send(ClientCommand::SubmitPassword { password });
+        vm.get().on_submit_password(password);
     });
 
     Column(
@@ -652,14 +629,13 @@ fn PasswordForm(hint: String, busy: bool, palette: CrangramPalette, dispatch: Di
                 Modifier::empty().fill_max_width(),
                 move || submit_btn.call(),
             );
-            let d2 = dispatch.clone();
             PillButtonEnabled(
                 "Log Out".to_string(),
                 palette.surface,
                 palette.danger_red,
                 !busy,
                 Modifier::empty().fill_max_width(),
-                move || d2.send(ClientCommand::LogOut),
+                move || vm.get().on_reconfigure_api(),
             );
         },
     );
@@ -671,7 +647,7 @@ fn QrLoginForm(
     expires_at: i32,
     busy: bool,
     palette: CrangramPalette,
-    dispatch: Dispatch,
+    vm: Handle<AuthViewModel>,
 ) {
     let matrix = QrMatrix::encode(token_url.as_bytes());
     Column(
@@ -705,13 +681,10 @@ fn QrLoginForm(
                 }
             }
             QrCountdownText(expires_at, palette);
-            let d1 = dispatch.clone();
-            let d2 = dispatch.clone();
             Row(
                 Modifier::empty().fill_max_width(),
                 RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(8.0)),
                 move || {
-                    let da = d1.clone();
                     PillButtonEnabled(
                         if busy {
                             "Fetching QR…".to_string()
@@ -722,15 +695,14 @@ fn QrLoginForm(
                         palette.text_on_accent,
                         !busy,
                         Modifier::empty().weight(1.0),
-                        move || da.send(ClientCommand::StartQrLogin),
+                        move || vm.get().on_start_qr(),
                     );
-                    let db = d2.clone();
                     PillButton(
                         "Use phone".to_string(),
                         palette.surface,
                         palette.text_primary,
                         Modifier::empty().weight(1.0),
-                        move || db.send(ClientCommand::CancelQrLogin),
+                        move || vm.get().on_cancel_qr(),
                     );
                 },
             );
@@ -741,17 +713,21 @@ fn QrLoginForm(
 // Isolated so the 1-second timer only recomposes this label and never redraws the QR canvas.
 #[composable]
 fn QrCountdownText(expires_at: i32, palette: CrangramPalette) {
-    let now_secs = remember(|| mutableStateOf(unix_time_secs() as i64)).with(|s| *s);
-    LaunchedEffect(expires_at, async move |_| {
-        loop {
-            let now = unix_time_secs() as i64;
-            now_secs.set(now);
-            if now >= i64::from(expires_at) {
-                break;
+    let now_secs = rememberMutableStateOf(|| unix_time_secs() as i64);
+    CollectFlow(
+        expires_at,
+        coroflow::flow(async move |emitter| {
+            loop {
+                let now = unix_time_secs() as i64;
+                emitter.emit(now).await;
+                if now >= i64::from(expires_at) {
+                    break;
+                }
+                coroflow::delay(Duration::from_secs(1)).await;
             }
-            delay(Duration::from_secs(1)).await;
-        }
-    });
+        }),
+        move |now| now_secs.set(now),
+    );
     let remaining = (i64::from(expires_at) - now_secs.get()).max(0);
     Text(
         if remaining > 0 {

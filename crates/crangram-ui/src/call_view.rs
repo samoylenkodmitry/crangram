@@ -2,50 +2,42 @@
 
 use std::{rc::Rc, time::Duration};
 
-use crangram_client::model::{ClientCommand, VoipCallView};
+use crangram_client::model::VoipCallView;
 use crangram_voip::protocol::{CallEndReason, CallMedia, CallState, EndpointKind};
 use cranpose::{
-    DisposableEffect, LaunchedEffect, MutableState, delay,
+    DisposableEffect,
     modal::register_modal,
     prelude::{
         Alignment, Box, BoxSpec, Brush, Canvas, Color, Column, ColumnSpec, CornerRadii,
         HorizontalAlignment, LinearArrangement, Modifier, Point, Rect, RoundedCornerShape, Row,
-        RowSpec, ScrollState, Size, Stroke, Text, VerticalAlignment, composable, mutableStateOf,
-        remember, window_insets,
+        RowSpec, ScrollState, Size, Stroke, Text, VerticalAlignment, composable, remember,
+        rememberMutableStateOf, window_insets,
     },
     text::FontWeight,
 };
+use cranpose_coroflow::{CollectFlow, Handle, StateFlowCollect};
 
 use crate::{
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButton},
+    presentation::{CallPresentation, CallViewModel},
     theme::{CrangramPalette, text_style},
-    widgets::{Avatar, AvatarSpec, Callback, Dispatch, PillButton, format_duration},
+    widgets::{Avatar, AvatarSpec, PillButton, format_duration},
 };
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CallPresentation {
-    Minimized,
-    FullScreen,
-}
 
 #[composable]
 pub(crate) fn CallOverlaySlot(
-    call_state: MutableState<Option<VoipCallView>>,
+    vm: Handle<CallViewModel>,
     presentation: CallPresentation,
     palette: CrangramPalette,
-    on_toggle_minimized: Callback,
-    dispatch: Dispatch,
 ) {
-    let Some(call) = call_state.get() else {
+    let Some(call) = vm.get().call().collectAsStateWithLifecycle().get() else {
         return;
     };
-    match presentation {
-        CallPresentation::Minimized => {
-            MinimizedCallBanner(call, palette, on_toggle_minimized, dispatch);
-        }
-        CallPresentation::FullScreen => {
-            FullScreenCallView(call, palette, on_toggle_minimized, dispatch);
-        }
+    let minimized = vm.get().minimized().collectAsStateWithLifecycle().get();
+    match (presentation, minimized) {
+        (CallPresentation::Minimized, true) => MinimizedCallBanner(call, palette, vm),
+        (CallPresentation::FullScreen, false) => FullScreenCallView(call, palette, vm),
+        _ => {}
     }
 }
 
@@ -84,20 +76,14 @@ fn banner_color_for_state(state: CallState, palette: CrangramPalette) -> Color {
 }
 
 #[composable]
-fn MinimizedCallBanner(
-    call: VoipCallView,
-    palette: CrangramPalette,
-    on_expand: Callback,
-    dispatch: Dispatch,
-) {
+fn MinimizedCallBanner(call: VoipCallView, palette: CrangramPalette, vm: Handle<CallViewModel>) {
     let status = call_status_label(&call);
     let bg = banner_color_for_state(call.state, palette);
-    let expand_click = on_expand.clone();
     Row(
         Modifier::empty()
             .fill_max_width()
             .background(bg)
-            .clickable(move |_: Point| expand_click.call())
+            .clickable(move |_: Point| vm.get().on_toggle_minimized())
             .padding_symmetric(14.0, 8.0),
         RowSpec::new()
             .horizontal_arrangement(LinearArrangement::SpacedBy(10.0))
@@ -109,40 +95,32 @@ fn MinimizedCallBanner(
                 Modifier::empty().weight(1.0),
                 text_style(13.5, FontWeight::SEMI_BOLD, palette.text_on_accent),
             );
-            let exp = on_expand.clone();
             PillButton(
                 "Expand".to_string(),
                 Color::from_rgba_u8(255, 255, 255, 52),
                 palette.text_on_accent,
                 Modifier::empty(),
-                move || exp.call(),
+                move || vm.get().on_toggle_minimized(),
             );
-            let d = dispatch.clone();
             PillButton(
                 "End".to_string(),
                 Color::from_rgba_u8(0, 0, 0, 64),
                 palette.text_on_accent,
                 Modifier::empty(),
-                move || d.send(ClientCommand::HangupCall),
+                move || vm.get().on_hangup(),
             );
         },
     );
 }
 
 #[composable]
-fn FullScreenCallView(
-    call: VoipCallView,
-    palette: CrangramPalette,
-    on_minimize: Callback,
-    dispatch: Dispatch,
-) {
-    let min_esc = on_minimize.clone();
+fn FullScreenCallView(call: VoipCallView, palette: CrangramPalette, vm: Handle<CallViewModel>) {
     DisposableEffect((), move |disposable| {
-        let reg = register_modal(Rc::new(move || min_esc.call()));
+        let reg = register_modal(Rc::new(move || vm.get().on_set_minimized(true)));
         disposable.on_dispose(move || drop(reg))
     });
 
-    let show_stats = remember(|| mutableStateOf(false)).with(|s| *s);
+    let show_stats = rememberMutableStateOf(|| false);
     let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
     let status = call_status_label(&call);
     let color_idx = (call.peer_user_id.unsigned_abs() % 8) as u8;
@@ -168,7 +146,6 @@ fn FullScreenCallView(
             ),
         BoxSpec::new().content_alignment(Alignment::CENTER),
         move || {
-            let min_bar = on_minimize.clone();
             Row(
                 Modifier::empty()
                     .align(Alignment::TOP_CENTER)
@@ -177,13 +154,12 @@ fn FullScreenCallView(
                     .horizontal_arrangement(LinearArrangement::SpaceBetween)
                     .vertical_alignment(VerticalAlignment::CenterVertically),
                 move || {
-                    let min = min_bar.clone();
                     PillButton(
                         "Minimize".to_string(),
                         Color::from_rgba_u8(255, 255, 255, 28),
                         Color::from_rgb_u8(240, 244, 248),
                         Modifier::empty(),
-                        move || min.call(),
+                        move || vm.get().on_toggle_minimized(),
                     );
                     Row(
                         Modifier::empty(),
@@ -249,7 +225,6 @@ fn FullScreenCallView(
 
             let call_inner = call.clone();
             let status_inner = status.clone();
-            let d_outer = dispatch.clone();
             Column(
                 Modifier::empty()
                     .align(Alignment::CENTER)
@@ -308,7 +283,7 @@ fn FullScreenCallView(
                         call_inner.muted,
                         call_inner.speaker,
                         palette,
-                        d_outer.clone(),
+                        vm,
                     );
                 },
             );
@@ -324,16 +299,22 @@ fn CallAvatarWithPulse(
     ring_color: Color,
     palette: CrangramPalette,
 ) {
-    let phase = remember(|| mutableStateOf(0_u8)).with(|s| *s);
-    LaunchedEffect(ringing, async move |_| {
-        if !ringing {
-            return;
-        }
-        loop {
-            delay(Duration::from_millis(650)).await;
-            phase.set((phase.get() + 1) % 3);
-        }
-    });
+    let phase = rememberMutableStateOf(|| 0_u8);
+    CollectFlow(
+        ringing,
+        coroflow::flow(async move |emitter| {
+            if !ringing {
+                return;
+            }
+            let mut step = 0_u8;
+            loop {
+                coroflow::delay(Duration::from_millis(650)).await;
+                step = (step + 1) % 3;
+                emitter.emit(step).await;
+            }
+        }),
+        move |next| phase.set(next),
+    );
     let current_phase = phase.get();
     Box(
         Modifier::empty().size_points(164.0, 164.0),
@@ -513,7 +494,7 @@ fn CallActionButtons(
     muted: bool,
     speaker: bool,
     palette: CrangramPalette,
-    dispatch: Dispatch,
+    vm: Handle<CallViewModel>,
 ) {
     Row(
         Modifier::empty(),
@@ -522,24 +503,21 @@ fn CallActionButtons(
             .vertical_alignment(VerticalAlignment::Top),
         move || {
             if state == CallState::IncomingRinging {
-                let d1 = dispatch.clone();
                 LabeledCallButton(
                     IconKind::PhoneHangup,
                     "Decline",
                     palette.danger_red,
                     60.0,
-                    move || d1.send(ClientCommand::HangupCall),
+                    move || vm.get().on_hangup(),
                 );
-                let d2 = dispatch.clone();
                 LabeledCallButton(
                     IconKind::Phone,
                     "Accept",
                     palette.secret_green,
                     60.0,
-                    move || d2.send(ClientCommand::AcceptCall),
+                    move || vm.get().on_accept(),
                 );
             } else {
-                let d_mute = dispatch.clone();
                 LabeledCallButton(
                     if muted {
                         IconKind::MicOff
@@ -553,9 +531,8 @@ fn CallActionButtons(
                         Color::from_rgba_u8(255, 255, 255, 36)
                     },
                     60.0,
-                    move || d_mute.send(ClientCommand::ToggleCallMute),
+                    move || vm.get().on_toggle_mute(),
                 );
-                let d_spk = dispatch.clone();
                 LabeledCallButton(
                     IconKind::Speaker,
                     "Speaker",
@@ -565,15 +542,14 @@ fn CallActionButtons(
                         Color::from_rgba_u8(255, 255, 255, 36)
                     },
                     60.0,
-                    move || d_spk.send(ClientCommand::ToggleCallSpeaker),
+                    move || vm.get().on_toggle_speaker(),
                 );
-                let d_end = dispatch.clone();
                 LabeledCallButton(
                     IconKind::PhoneHangup,
                     "End",
                     palette.danger_red,
                     60.0,
-                    move || d_end.send(ClientCommand::HangupCall),
+                    move || vm.get().on_hangup(),
                 );
             }
         },

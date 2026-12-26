@@ -1,0 +1,309 @@
+// ViewModel for an active conversation pane: timeline state, composer mode, highlight timer, and commands.
+
+use std::{cell::RefCell, rc::Rc, time::Duration};
+
+use coroflow::{FlowExt, MainScope, MutableStateFlow, SharingStarted, StateFlow, combine4};
+use crangram_client::model::{ChatId, ClientCommand, DialogSummary};
+use crangram_voip::protocol::CallMedia;
+
+use super::app_messages::{AppEvent, AppMessages};
+use crate::data::{DialogsSlice, MessagesSlice, RecordingSlice, TelegramRepository};
+
+const STOP_TIMEOUT: Duration = Duration::from_secs(5);
+const TYPING_THROTTLE_SECS: i64 = 4;
+const HIGHLIGHT_DURATION: Duration = Duration::from_millis(1200);
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum ComposerMode {
+    Normal,
+    Reply { message_id: i64, preview: String },
+    Edit { message_id: i64, original: String },
+}
+
+#[derive(Clone, PartialEq)]
+pub(crate) struct ChatUiState {
+    pub(crate) active_chat: Option<ChatId>,
+    pub(crate) dialog: Option<DialogSummary>,
+    pub(crate) messages: MessagesSlice,
+    pub(crate) recording: RecordingSlice,
+}
+
+fn build_chat_state(
+    chat_id: ChatId,
+    active_chat: &Option<ChatId>,
+    messages: &MessagesSlice,
+    dialogs: &DialogsSlice,
+    recording: &RecordingSlice,
+) -> ChatUiState {
+    let dialog = dialogs.dialogs.iter().find(|d| d.id == chat_id).cloned();
+    ChatUiState {
+        active_chat: *active_chat,
+        dialog,
+        messages: messages.clone(),
+        recording: *recording,
+    }
+}
+
+pub(crate) struct ChatViewModel {
+    telegram: TelegramRepository,
+    messages: Rc<AppMessages>,
+    ui_state: StateFlow<ChatUiState>,
+    composer_mode: MutableStateFlow<ComposerMode>,
+    highlighted_msg_id: MutableStateFlow<Option<i64>>,
+    last_typing_sent: RefCell<Option<(ChatId, i64)>>,
+    _scope: MainScope,
+}
+
+impl ChatViewModel {
+    pub(crate) fn new(
+        scope: MainScope,
+        chat_id: ChatId,
+        telegram: TelegramRepository,
+        messages: Rc<AppMessages>,
+    ) -> Self {
+        let initial = build_chat_state(
+            chat_id,
+            &telegram.active_chat().value(),
+            &telegram.messages().value(),
+            &telegram.dialogs().value(),
+            &telegram.recording().value(),
+        );
+        let ui_state = combine4(
+            telegram.active_chat(),
+            telegram.messages(),
+            telegram.dialogs(),
+            telegram.recording(),
+            move |active_chat, messages, dialogs, recording| {
+                build_chat_state(chat_id, active_chat, messages, dialogs, recording)
+            },
+        )
+        .state_in(
+            &scope,
+            SharingStarted::while_subscribed(STOP_TIMEOUT),
+            initial,
+        );
+
+        let composer_mode = MutableStateFlow::new(ComposerMode::Normal);
+        let highlighted_msg_id = MutableStateFlow::new(None::<i64>);
+
+        let highlight_flow = highlighted_msg_id.as_state_flow();
+        let highlight_target = highlighted_msg_id.clone();
+        scope.launch(async move {
+            highlight_flow
+                .collect_latest(async move |msg_id| {
+                    if msg_id.is_some() {
+                        coroflow::delay(HIGHLIGHT_DURATION).await;
+                        highlight_target.set(None);
+                    }
+                })
+                .await;
+        });
+
+        Self {
+            telegram,
+            messages,
+            ui_state,
+            composer_mode,
+            highlighted_msg_id,
+            last_typing_sent: RefCell::new(None),
+            _scope: scope,
+        }
+    }
+
+    pub(crate) fn ui_state(&self) -> StateFlow<ChatUiState> {
+        self.ui_state.clone()
+    }
+
+    pub(crate) fn composer_mode(&self) -> StateFlow<ComposerMode> {
+        self.composer_mode.as_state_flow()
+    }
+
+    pub(crate) fn highlighted_msg_id(&self) -> StateFlow<Option<i64>> {
+        self.highlighted_msg_id.as_state_flow()
+    }
+
+    pub(crate) fn is_recording_voice(&self) -> bool {
+        self.telegram.recording().value().recording_voice
+    }
+
+    pub(crate) fn on_set_composer_mode(&self, mode: ComposerMode) {
+        self.composer_mode.set(mode);
+    }
+
+    pub(crate) fn on_clear_composer_mode(&self) {
+        self.composer_mode.set(ComposerMode::Normal);
+    }
+
+    pub(crate) fn on_highlight_message(&self, message_id: i64) {
+        if self.highlighted_msg_id.value() == Some(message_id) {
+            self.highlighted_msg_id.set(None);
+        }
+        self.highlighted_msg_id.set(Some(message_id));
+    }
+
+    pub(crate) fn on_composer_edited(&self, chat: ChatId, text: &str, now_unix_secs: i64) {
+        if text.trim().is_empty() {
+            return;
+        }
+        let should_send = {
+            let mut last = self.last_typing_sent.borrow_mut();
+            let due = match *last {
+                Some((prev_chat, prev_t)) if prev_chat == chat => {
+                    now_unix_secs - prev_t >= TYPING_THROTTLE_SECS
+                }
+                _ => true,
+            };
+            if due {
+                *last = Some((chat, now_unix_secs));
+            }
+            due
+        };
+        if should_send {
+            self.telegram.dispatch(ClientCommand::SendTyping(chat));
+        }
+    }
+
+    pub(crate) fn on_submit_composer(&self, chat: ChatId, raw_text: &str) -> bool {
+        let text = raw_text.trim().to_string();
+        if text.is_empty() {
+            return false;
+        }
+        match self.composer_mode.value() {
+            ComposerMode::Edit { message_id, .. } => {
+                self.telegram.dispatch(ClientCommand::EditMessage {
+                    chat,
+                    message_id,
+                    text,
+                });
+            }
+            ComposerMode::Reply { message_id, .. } => {
+                self.telegram.dispatch(ClientCommand::SendText {
+                    chat,
+                    text,
+                    reply_to_id: Some(message_id),
+                });
+            }
+            ComposerMode::Normal => {
+                self.telegram.dispatch(ClientCommand::SendText {
+                    chat,
+                    text,
+                    reply_to_id: None,
+                });
+            }
+        }
+        self.composer_mode.set(ComposerMode::Normal);
+        true
+    }
+
+    pub(crate) fn on_send_attachment(
+        &self,
+        chat: ChatId,
+        file_name: String,
+        mime_type: String,
+        bytes: Vec<u8>,
+    ) {
+        self.telegram.dispatch(ClientCommand::SendAttachment {
+            chat,
+            file_name,
+            mime_type,
+            bytes,
+            caption: String::new(),
+        });
+    }
+
+    pub(crate) fn on_delete_message(&self, chat: ChatId, message_id: i64) {
+        self.telegram
+            .dispatch(ClientCommand::DeleteMessage { chat, message_id });
+    }
+
+    pub(crate) fn on_toggle_reaction(&self, chat: ChatId, message_id: i64, emoji: String) {
+        self.telegram.dispatch(ClientCommand::ToggleReaction {
+            chat,
+            message_id,
+            emoji,
+        });
+    }
+
+    pub(crate) fn on_load_older(&self) {
+        self.telegram.dispatch(ClientCommand::LoadOlderHistory);
+    }
+
+    pub(crate) fn on_mark_read(&self, chat: ChatId, max_id: i64) {
+        self.telegram
+            .dispatch(ClientCommand::MarkRead { chat, max_id });
+    }
+
+    pub(crate) fn on_save_draft(&self, chat: ChatId, text: String) {
+        self.telegram
+            .dispatch(ClientCommand::SaveDraft { chat, text });
+    }
+
+    pub(crate) fn on_start_voice_recording(&self) {
+        self.telegram.dispatch(ClientCommand::StartVoiceRecording);
+    }
+
+    pub(crate) fn on_cancel_voice_recording(&self) {
+        self.telegram.dispatch(ClientCommand::CancelVoiceRecording);
+    }
+
+    pub(crate) fn on_stop_and_send_voice_recording(&self, chat: ChatId) {
+        self.telegram
+            .dispatch(ClientCommand::StopAndSendVoiceRecording { chat });
+    }
+
+    pub(crate) fn on_toggle_voice_playback(&self, chat: ChatId, message_id: i64) {
+        self.telegram
+            .dispatch(ClientCommand::ToggleVoicePlayback { chat, message_id });
+    }
+
+    pub(crate) fn on_seek_voice_playback(&self, chat: ChatId, message_id: i64, fraction: f32) {
+        self.telegram.dispatch(ClientCommand::SeekVoicePlayback {
+            chat,
+            message_id,
+            fraction,
+        });
+    }
+
+    pub(crate) fn on_download_document(&self, chat: ChatId, message_id: i64) {
+        self.telegram
+            .dispatch(ClientCommand::DownloadDocument { chat, message_id });
+    }
+
+    pub(crate) fn on_export_media(&self, chat: ChatId, message_id: i64) {
+        self.telegram
+            .dispatch(ClientCommand::RequestExportMedia { chat, message_id });
+    }
+
+    pub(crate) fn on_start_call(
+        &self,
+        user_id: i64,
+        access_hash: i64,
+        peer_name: String,
+        media: CallMedia,
+    ) {
+        self.telegram.dispatch(ClientCommand::StartCall {
+            user_id,
+            access_hash,
+            peer_name,
+            media,
+        });
+    }
+
+    pub(crate) fn on_accept_secret_chat(&self, chat_id: i32) {
+        self.telegram
+            .dispatch(ClientCommand::AcceptSecretChat { chat_id });
+    }
+
+    pub(crate) fn on_decline_secret_chat(&self, chat_id: i32) {
+        self.telegram
+            .dispatch(ClientCommand::DiscardSecretChat { chat_id });
+    }
+
+    pub(crate) fn on_open_secret_sheet(&self) {
+        self.messages.send(AppEvent::OpenSecretSheet);
+    }
+
+    pub(crate) fn on_back(&self) {
+        self.messages.send(AppEvent::CloseActiveChat);
+    }
+}

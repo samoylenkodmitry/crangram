@@ -12,35 +12,135 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
   lint:
     name: Format, ast-grep, and clippy
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Install Linux desktop headers
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config libwayland-dev libxkbcommon-dev libx11-dev libxcb-randr0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-xinput-dev libdbus-1-dev libudev-dev cmake
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: "1.100.0"
-          components: clippy
+          sudo apt-get install -y --no-install-recommends \
+            cmake libasound2-dev libdbus-1-dev libudev-dev libwayland-dev \
+            libx11-dev libxcb-randr0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libxcb-xinput-dev libxkbcommon-dev pkg-config
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: nightly-2026-10-03
           components: rustfmt
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.0"
+          components: clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: lint
       - name: Install ast-grep
-        run: cargo install --locked ast-grep --version 0.35.0 || true
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          curl -fsSL "https://github.com/ast-grep/ast-grep/releases/download/0.51.0/app-x86_64-unknown-linux-gnu.zip" -o "$tmp/ast-grep.zip"
+          echo "a7eead5552d3a8daad70f5d50d935da44bd0c138e946b5b0a96b1d38169fa639  $tmp/ast-grep.zip" | sha256sum -c -
+          unzip -q "$tmp/ast-grep.zip" -d "$tmp/unpacked"
+          mkdir -p "$RUNNER_TEMP/bin"
+          install -m 755 "$(find "$tmp/unpacked" -type f -name ast-grep -print -quit)" "$RUNNER_TEMP/bin/ast-grep"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - name: Format check
         run: cargo +nightly-2026-10-03 fmt --all -- --check
       - name: ast-grep rules
-        run: |
-          if command -v ast-grep >/dev/null 2>&1; then
-            ast-grep scan
-          fi
-      - name: Clippy
+        run: ast-grep scan --error
+      - name: Clippy (workspace)
         run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: Build release check
-        run: cargo build --workspace --release
+      - name: Clippy (crangram-ui preview)
+        run: cargo clippy -p crangram-ui --features preview -- -D warnings
+
+  desktop:
+    name: Desktop ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install Linux desktop headers
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake libasound2-dev libdbus-1-dev libudev-dev libwayland-dev \
+            libx11-dev libxcb-randr0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libxcb-xinput-dev libxkbcommon-dev pkg-config
+      - name: Give curl the token for the GitHub API
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: ./scripts/curl-github-token.sh
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.0"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: desktop-${{ matrix.os }}
+      - name: Check workspace
+        run: cargo check --workspace --all-targets
+      - name: Build release binary
+        run: cargo build -p crangram-app --bin crangram --release
+
+  android:
+    name: Android (aarch64-linux-android)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.0"
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android
+      - name: Check crangram-ui for Android
+        run: cargo check -p crangram-ui --target aarch64-linux-android
+      - name: Configure Android NDK toolchain
+        run: |
+          set -euo pipefail
+          ndk="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}}"
+          if [ -z "$ndk" ] && [ -n "${ANDROID_HOME:-}" ] && [ -d "$ANDROID_HOME/ndk" ]; then
+            ndk="$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          fi
+          test -n "$ndk" || { echo "Android NDK is unavailable on runner" >&2; exit 1; }
+          toolchain="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          cc="$toolchain/aarch64-linux-android28-clang"
+          [ -x "$cc" ] || cc="$(find "$toolchain" -maxdepth 1 -name 'aarch64-linux-android*-clang' | sort -V | tail -1)"
+          test -x "$cc" || { echo "Android clang compiler not found under $toolchain" >&2; exit 1; }
+          {
+            echo "CC_aarch64_linux_android=$cc"
+            echo "CXX_aarch64_linux_android=${cc}++"
+            echo "AR_aarch64_linux_android=$toolchain/llvm-ar"
+            echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$cc"
+          } >> "$GITHUB_ENV"
+      - name: Check crangram-app for Android
+        run: cargo check -p crangram-app --no-default-features --features android --target aarch64-linux-android
+
+  ios:
+    name: iOS (device and simulator)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.0"
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ios
+      - name: Check crangram-app for iOS simulator
+        run: cargo check -p crangram-app --no-default-features --features ios --target aarch64-apple-ios-sim
+      - name: Check crangram-app for iOS device
+        run: cargo check -p crangram-app --no-default-features --features ios --target aarch64-apple-ios

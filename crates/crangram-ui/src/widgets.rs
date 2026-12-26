@@ -2,7 +2,7 @@
 
 use std::{rc::Rc, sync::Arc};
 
-use crangram_client::model::{ClientCommand, ConnectionStatus};
+use crangram_client::model::ConnectionStatus;
 use cranpose::{
     AsyncImage, MutableState,
     prelude::{
@@ -22,25 +22,6 @@ use crate::{
 };
 
 #[derive(Clone)]
-pub(crate) struct Dispatch(Rc<dyn Fn(ClientCommand)>);
-
-impl Dispatch {
-    pub(crate) fn new(handler: impl Fn(ClientCommand) + 'static) -> Self {
-        Self(Rc::new(handler))
-    }
-
-    pub(crate) fn send(&self, cmd: ClientCommand) {
-        (self.0)(cmd);
-    }
-}
-
-impl PartialEq for Dispatch {
-    fn eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.0, &other.0)
-    }
-}
-
-#[derive(Clone)]
 pub(crate) struct Callback(Rc<dyn Fn()>);
 
 impl Callback {
@@ -54,25 +35,6 @@ impl Callback {
 }
 
 impl PartialEq for Callback {
-    fn eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.0, &other.0)
-    }
-}
-
-#[derive(Clone)]
-pub(crate) struct FlagCallback(Rc<dyn Fn(bool)>);
-
-impl FlagCallback {
-    pub(crate) fn new(handler: impl Fn(bool) + 'static) -> Self {
-        Self(Rc::new(handler))
-    }
-
-    pub(crate) fn call(&self, value: bool) {
-        (self.0)(value);
-    }
-}
-
-impl PartialEq for FlagCallback {
     fn eq(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.0, &other.0)
     }

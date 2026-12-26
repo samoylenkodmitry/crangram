@@ -1,50 +1,32 @@
 // Dialog list sidebar with debounced search, folder tabs, quick actions, and new-chat picker.
 
-use std::{rc::Rc, time::Duration};
+use std::rc::Rc;
 
-use crangram_client::model::{
-    ChatId, ClientCommand, ConnectionStatus, ContactSummary, DialogSummary, FolderTab,
-};
+use crangram_client::model::{ChatId, ConnectionStatus, ContactSummary, DialogSummary, FolderTab};
 use cranpose::{
-    LaunchedEffect, MutableState, delay,
+    MutableState,
     prelude::{
-        Alignment, Box, BoxSpec, Brush, Color, Column, ColumnSpec, LazyColumn, LazyColumnSpec,
-        LazyListScope, LazyRow, LazyRowSpec, LinearArrangement, Modifier, PaddingValues, Point,
-        RoundedCornerShape, Row, RowSpec, ScrollState, Text, TextFieldState, TextWithOptions,
-        VerticalAlignment, composable, mutableStateOf, remember, rememberLazyListState,
-        window_insets,
+        Alignment, Box, BoxSpec, Brush, Color, Column, ColumnSpec, Key, KeyEventType, LazyColumn,
+        LazyColumnSpec, LazyListScope, LazyRow, LazyRowSpec, LinearArrangement, Modifier,
+        PaddingValues, Point, RoundedCornerShape, Row, RowSpec, ScrollState, Text, TextFieldState,
+        TextWithOptions, UnhandledKeyEvents, VerticalAlignment, composable, remember,
+        rememberLazyListState, rememberMutableStateOf, window_insets,
     },
     text::FontWeight,
     widgets::{CircularProgressIndicator, Dialog, DialogSpec},
 };
+use cranpose_coroflow::{CollectFlow, Handle, StateFlowCollect, snapshotFlow, viewModel};
 
 use crate::{
+    data::AppServices,
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButton},
+    presentation::{AppMessages, DialogListViewModel, NewChatViewModel},
     theme::{CrangramPalette, text_style},
     widgets::{
-        Avatar, AvatarSpec, Callback, ConnectionDot, Dispatch, FlagCallback, FocusRef, PillButton,
-        StyledSearchField, single_line_options,
+        Avatar, AvatarSpec, Callback, ConnectionDot, FocusRef, PillButton, StyledSearchField,
+        single_line_options,
     },
 };
-
-const SEARCH_DEBOUNCE: Duration = Duration::from_millis(250);
-
-#[derive(Clone, PartialEq)]
-pub(crate) struct DialogsSlice {
-    pub(crate) folders: Vec<FolderTab>,
-    pub(crate) active_folder_id: i32,
-    pub(crate) dialogs: Vec<DialogSummary>,
-    pub(crate) search_results: Vec<DialogSummary>,
-    pub(crate) contacts: Vec<ContactSummary>,
-    pub(crate) contact_search_results: Vec<ContactSummary>,
-}
-
-#[derive(Clone, PartialEq)]
-pub(crate) struct DialogListActions {
-    pub(crate) on_open_settings: Callback,
-    pub(crate) on_open_new_chat: FlagCallback,
-    pub(crate) dispatch: Dispatch,
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SidebarEdgeMode {
@@ -52,71 +34,69 @@ pub(crate) enum SidebarEdgeMode {
     FullScreen,
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "sidebar reads split reactive slices, hoisted search controls, edge mode, palette, and actions"
-)]
 #[composable]
 pub(crate) fn DialogListPane(
-    dialogs_state: MutableState<DialogsSlice>,
-    active_chat_state: MutableState<Option<ChatId>>,
-    connection_state: MutableState<ConnectionStatus>,
-    search_state: TextFieldState,
-    search_focus: FocusRef,
+    services: Handle<AppServices>,
+    messages: Handle<AppMessages>,
+    pending_search_focus: MutableState<bool>,
     edge_mode: SidebarEdgeMode,
     modifier: Modifier,
     palette: CrangramPalette,
-    actions: DialogListActions,
 ) {
-    let dialogs_slice = dialogs_state.get();
-    let active_chat = active_chat_state.get();
-    let connection = connection_state.get();
-    let quick_action_dialog = remember(|| mutableStateOf(None::<DialogSummary>)).with(|s| *s);
-    let last_sent_query = remember(|| mutableStateOf(String::new())).with(|s| *s);
+    let vm = viewModel((), move |scope| {
+        DialogListViewModel::new(scope, services.get().telegram.clone(), messages.get())
+    });
+    let state = vm.get().ui_state().collectAsStateWithLifecycle().get();
+    let quick_action_dialog = rememberMutableStateOf(|| None::<DialogSummary>);
+    let search_state = remember(|| TextFieldState::new(vm.get().query())).with(|s| *s);
+    let search_focus = remember(FocusRef::new).with(Clone::clone);
 
-    let query = search_state.text();
-    let d_search = actions.dispatch.clone();
-    LaunchedEffect(query.clone(), async move |_| {
-        let trimmed = query.trim();
-        if trimmed.is_empty() {
-            if !last_sent_query.get_non_reactive().is_empty() {
-                last_sent_query.set(String::new());
-                d_search.send(ClientCommand::Search(String::new()));
-            }
-            return;
-        }
-        delay(SEARCH_DEBOUNCE).await;
-        if query != last_sent_query.get_non_reactive() {
-            last_sent_query.set(query.clone());
-            d_search.send(ClientCommand::Search(query));
-        }
+    CollectFlow((), snapshotFlow(move || search_state.text()), move |text| {
+        vm.get().on_query_changed(text);
     });
 
-    let showing_search = !search_state.with_text(|t| t.trim().is_empty());
-    let visible_dialogs: Vec<DialogSummary> = if showing_search {
-        dialogs_slice.search_results
-    } else if dialogs_slice.active_folder_id == 0 {
-        dialogs_slice.dialogs
-    } else {
-        dialogs_slice
-            .dialogs
-            .into_iter()
-            .filter(|d| d.folder_id == dialogs_slice.active_folder_id)
-            .collect()
-    };
+    let should_focus = pending_search_focus.get();
+    let sf_effect = search_focus.clone();
+    CollectFlow(
+        should_focus,
+        coroflow::flow(async move |emitter| {
+            if should_focus {
+                emitter.emit(()).await;
+            }
+        }),
+        move |()| {
+            sf_effect.request_focus();
+            pending_search_focus.set(false);
+        },
+    );
+
+    UnhandledKeyEvents(move |event| {
+        if event.type_() == KeyEventType::KeyDown
+            && event.key() == Key::Escape
+            && !search_state.with_text(str::is_empty)
+        {
+            search_state.edit(|buf| buf.clear());
+            vm.get().on_query_changed(String::new());
+            return true;
+        }
+        false
+    });
 
     let folder_list_state = rememberLazyListState();
     let dialog_list_state = rememberLazyListState();
-    let on_settings = actions.on_open_settings;
-    let on_new_chat = actions.on_open_new_chat;
-    let dispatch = actions.dispatch;
     let insets = window_insets();
     let bottom_pad = match edge_mode {
         SidebarEdgeMode::Split => insets.safe_area.bottom,
         SidebarEdgeMode::FullScreen => insets.safe_area.bottom.max(insets.ime.bottom),
     };
 
-    let dispatch_col = dispatch.clone();
+    let showing_search = state.showing_search;
+    let active_chat = state.active_chat;
+    let active_folder_id = state.active_folder_id;
+    let folders = state.folders;
+    let visible_dialogs = state.visible_dialogs;
+    let connection = state.connection;
+
     Column(
         modifier
             .fill_max_height()
@@ -124,25 +104,15 @@ pub(crate) fn DialogListPane(
             .padding_each(0.0, 0.0, 0.0, bottom_pad),
         ColumnSpec::new(),
         move || {
-            DialogListHeader(
-                connection.clone(),
-                palette,
-                on_settings.clone(),
-                on_new_chat.clone(),
-            );
-            SearchBar(
-                search_state,
-                search_focus.clone(),
-                palette,
-                dispatch_col.clone(),
-            );
-            if !dialogs_slice.folders.is_empty() && !showing_search {
+            DialogListHeader(connection.clone(), palette, vm);
+            SearchBar(search_state, search_focus.clone(), palette, vm);
+            if !folders.is_empty() && !showing_search {
                 FolderTabsRow(
-                    dialogs_slice.folders.clone(),
-                    dialogs_slice.active_folder_id,
+                    folders.clone(),
+                    active_folder_id,
                     folder_list_state,
                     palette,
-                    dispatch_col.clone(),
+                    vm,
                 );
             }
             Box(
@@ -157,7 +127,6 @@ pub(crate) fn DialogListPane(
                 EmptyDialogsState(showing_search, &connection, palette);
             } else {
                 let rows = visible_dialogs.clone();
-                let d_row = dispatch_col.clone();
                 LazyColumn(
                     Modifier::empty().fill_max_width().weight(1.0),
                     dialog_list_state,
@@ -168,17 +137,12 @@ pub(crate) fn DialogListPane(
                             let item = rows[idx].clone();
                             let item_menu = item.clone();
                             let selected = active_chat == Some(item.id);
-                            let d = d_row.clone();
                             DialogRow(
                                 item,
                                 selected,
                                 palette,
-                                move |chat_id| {
-                                    d.send(ClientCommand::OpenChat(Some(chat_id)));
-                                },
-                                move || {
-                                    quick_action_dialog.set(Some(item_menu.clone()));
-                                },
+                                move |chat_id| vm.get().on_open_chat(chat_id),
+                                move || quick_action_dialog.set(Some(item_menu.clone())),
                             );
                         });
                     },
@@ -192,7 +156,7 @@ pub(crate) fn DialogListPane(
             target,
             palette,
             Callback::new(move || quick_action_dialog.set(None)),
-            dispatch,
+            vm,
         );
     }
 }
@@ -201,8 +165,7 @@ pub(crate) fn DialogListPane(
 fn DialogListHeader(
     connection: ConnectionStatus,
     palette: CrangramPalette,
-    on_settings: Callback,
-    on_new_chat: FlagCallback,
+    vm: Handle<DialogListViewModel>,
 ) {
     Row(
         Modifier::empty()
@@ -213,11 +176,10 @@ fn DialogListHeader(
             .vertical_alignment(VerticalAlignment::CenterVertically),
         move || {
             let conn = connection.clone();
-            let s = on_settings.clone();
             VectorIconButton(
                 IconKind::Menu,
                 IconButtonSpec::round(palette.surface, palette.text_primary, 36.0),
-                move || s.call(),
+                move || vm.get().on_open_settings(),
             );
             Row(
                 Modifier::empty().weight(1.0).padding_horizontal(4.0),
@@ -234,28 +196,30 @@ fn DialogListHeader(
                     ConnectionDot(conn.clone(), palette);
                 },
             );
-            let n1 = on_new_chat.clone();
             VectorIconButton(
                 IconKind::Lock,
                 IconButtonSpec::round(palette.secret_soft, palette.secret_text, 36.0),
-                move || n1.call(true),
+                move || vm.get().on_open_new_chat(true),
             );
-            let n2 = on_new_chat.clone();
             VectorIconButton(
                 IconKind::Compose,
                 IconButtonSpec::round(palette.accent_soft, palette.accent_text, 36.0),
-                move || n2.call(false),
+                move || vm.get().on_open_new_chat(false),
             );
         },
     );
 }
 
 #[composable]
-fn SearchBar(state: TextFieldState, focus: FocusRef, palette: CrangramPalette, dispatch: Dispatch) {
-    let d_clear = dispatch;
+fn SearchBar(
+    state: TextFieldState,
+    focus: FocusRef,
+    palette: CrangramPalette,
+    vm: Handle<DialogListViewModel>,
+) {
     let on_clear = Callback::new(move || {
         state.edit(|buf| buf.clear());
-        d_clear.send(ClientCommand::Search(String::new()));
+        vm.get().on_query_changed(String::new());
     });
     Box(
         Modifier::empty()
@@ -281,7 +245,7 @@ fn FolderTabsRow(
     active_id: i32,
     list_state: cranpose::prelude::LazyListState,
     palette: CrangramPalette,
-    dispatch: Dispatch,
+    vm: Handle<DialogListViewModel>,
 ) {
     LazyRow(
         Modifier::empty()
@@ -297,7 +261,6 @@ fn FolderTabsRow(
             scope.items(count, move |idx| {
                 let tab = folders[idx].clone();
                 let active = tab.id == active_id;
-                let d = dispatch.clone();
                 Row(
                     Modifier::empty()
                         .height_in(34.0, f32::INFINITY)
@@ -307,7 +270,7 @@ fn FolderTabsRow(
                             palette.surface
                         })
                         .rounded_corners(14.0)
-                        .clickable(move |_: Point| d.send(ClientCommand::SelectFolder(tab.id)))
+                        .clickable(move |_: Point| vm.get().on_select_folder(tab.id))
                         .padding_symmetric(9.0, 5.0),
                     RowSpec::new()
                         .horizontal_arrangement(LinearArrangement::SpacedBy(4.0))
@@ -624,7 +587,7 @@ fn DialogQuickActionsModal(
     dialog: DialogSummary,
     palette: CrangramPalette,
     on_dismiss: Callback,
-    dispatch: Dispatch,
+    vm: Handle<DialogListViewModel>,
 ) {
     let chat_id = dialog.id;
     let is_archived = dialog.folder_id == 1;
@@ -634,7 +597,6 @@ fn DialogQuickActionsModal(
         move |_| dismiss_bg.call(),
         move || {
             let dlg = dialog.clone();
-            let d = dispatch.clone();
             let close = on_dismiss.clone();
             Column(
                 Modifier::empty()
@@ -657,21 +619,30 @@ fn DialogQuickActionsModal(
                         text_style(15.0, FontWeight::BOLD, palette.text_primary),
                         single_line_options(),
                     );
-                    let d1 = d.clone();
+                    if dlg.pending_secret_request
+                        && let ChatId::Secret(secret_id) = chat_id
+                    {
+                        let c_acc = close.clone();
+                        QuickMenuItem(IconKind::Lock, "Accept secret chat", palette, move || {
+                            vm.get().on_accept_secret(secret_id);
+                            c_acc.call();
+                        });
+                        let c_dec = close.clone();
+                        QuickMenuItem(IconKind::Close, "Decline secret chat", palette, move || {
+                            vm.get().on_decline_secret(secret_id);
+                            c_dec.call();
+                        });
+                    }
                     let c1 = close.clone();
                     QuickMenuItem(
                         IconKind::Pin,
                         if dlg.pinned { "Unpin chat" } else { "Pin chat" },
                         palette,
                         move || {
-                            d1.send(ClientCommand::PinDialog {
-                                chat: chat_id,
-                                pinned: !dlg.pinned,
-                            });
+                            vm.get().on_toggle_pin(chat_id);
                             c1.call();
                         },
                     );
-                    let d2 = d.clone();
                     let c2 = close.clone();
                     QuickMenuItem(
                         IconKind::Muted,
@@ -682,14 +653,10 @@ fn DialogQuickActionsModal(
                         },
                         palette,
                         move || {
-                            d2.send(ClientCommand::MuteDialog {
-                                chat: chat_id,
-                                muted: !dlg.muted,
-                            });
+                            vm.get().on_toggle_mute(chat_id);
                             c2.call();
                         },
                     );
-                    let d3 = d.clone();
                     let c3 = close.clone();
                     QuickMenuItem(
                         IconKind::Archive,
@@ -700,21 +667,14 @@ fn DialogQuickActionsModal(
                         },
                         palette,
                         move || {
-                            d3.send(ClientCommand::ArchiveDialog {
-                                chat: chat_id,
-                                archived: !is_archived,
-                            });
+                            vm.get().on_toggle_archive(chat_id);
                             c3.call();
                         },
                     );
                     if dlg.unread_count > 0 {
-                        let d4 = d.clone();
                         let c4 = close.clone();
                         QuickMenuItem(IconKind::DoubleCheck, "Mark as read", palette, move || {
-                            d4.send(ClientCommand::MarkRead {
-                                chat: chat_id,
-                                max_id: i64::MAX,
-                            });
+                            vm.get().on_mark_read(chat_id);
                             c4.call();
                         });
                     }
@@ -756,39 +716,26 @@ fn QuickMenuItem(
 
 #[composable]
 pub(crate) fn NewChatDialog(
-    dialogs_state: MutableState<DialogsSlice>,
+    services: Handle<AppServices>,
     highlight_secret: bool,
     palette: CrangramPalette,
     on_dismiss: Callback,
-    dispatch: Dispatch,
 ) {
-    let query_state = remember(|| TextFieldState::new("")).with(|s| *s);
-    let last_sent = remember(|| mutableStateOf(String::new())).with(|s| *s);
+    let vm = viewModel((), move |scope| {
+        NewChatViewModel::new(scope, services.get().telegram.clone())
+    });
+    let state = vm.get().ui_state().collectAsStateWithLifecycle().get();
+    let query_state = remember(|| TextFieldState::new(vm.get().query())).with(|s| *s);
     let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
     let list_state = rememberLazyListState();
 
-    let query = query_state.text();
-    let d_search = dispatch.clone();
-    LaunchedEffect(query.clone(), async move |_| {
-        let trimmed = query.trim().to_string();
-        if trimmed.is_empty() {
-            if !last_sent.get_non_reactive().is_empty() {
-                last_sent.set(String::new());
-                d_search.send(ClientCommand::SearchContacts(String::new()));
-            }
-            return;
-        }
-        delay(SEARCH_DEBOUNCE).await;
-        if trimmed != last_sent.get_non_reactive() {
-            last_sent.set(trimmed.clone());
-            d_search.send(ClientCommand::SearchContacts(trimmed));
-        }
+    CollectFlow((), snapshotFlow(move || query_state.text()), move |text| {
+        vm.get().on_query_changed(text);
     });
 
-    let slice = dialogs_state.get();
-    let contacts = slice.contacts;
-    let remote_results = slice.contact_search_results;
-    let searching_remote = !query_state.with_text(|t| t.trim().is_empty());
+    let contacts = state.contacts;
+    let remote_results = state.remote_results;
+    let searching_remote = state.searching_remote;
 
     let dismiss_bg = on_dismiss.clone();
     Dialog(
@@ -798,7 +745,6 @@ pub(crate) fn NewChatDialog(
             let dismiss_btn = on_dismiss.clone();
             let list = contacts.clone();
             let remote = remote_results.clone();
-            let d_outer = dispatch.clone();
             Column(
                 Modifier::empty()
                     .width_in(300.0, 440.0)
@@ -842,7 +788,6 @@ pub(crate) fn NewChatDialog(
                             );
                         },
                     );
-                    let d_clear = d_outer.clone();
                     StyledSearchField(
                         query_state,
                         "Search @username or contact…".to_string(),
@@ -851,7 +796,7 @@ pub(crate) fn NewChatDialog(
                         palette,
                         Some(Callback::new(move || {
                             query_state.edit(|buf| buf.clear());
-                            d_clear.send(ClientCommand::SearchContacts(String::new()));
+                            vm.get().on_query_changed(String::new());
                         })),
                     );
                     if searching_remote {
@@ -868,8 +813,6 @@ pub(crate) fn NewChatDialog(
                             );
                         } else {
                             for contact in remote.clone() {
-                                let d1 = d_outer.clone();
-                                let d2 = d_outer.clone();
                                 let c1 = dismiss_btn.clone();
                                 let c2 = dismiss_btn.clone();
                                 ContactRow(
@@ -877,14 +820,11 @@ pub(crate) fn NewChatDialog(
                                     highlight_secret,
                                     palette,
                                     move |uid| {
-                                        d1.send(ClientCommand::OpenChat(Some(ChatId::User(uid))));
+                                        vm.get().on_open_user_chat(uid);
                                         c1.call();
                                     },
                                     move |uid, hash| {
-                                        d2.send(ClientCommand::StartSecretChat {
-                                            user_id: uid,
-                                            access_hash: hash,
-                                        });
+                                        vm.get().on_start_secret_chat(uid, hash);
                                         c2.call();
                                     },
                                 );
@@ -898,7 +838,6 @@ pub(crate) fn NewChatDialog(
                             text_style(12.0, FontWeight::SEMI_BOLD, palette.text_secondary),
                         );
                         let items = list.clone();
-                        let d_item = d_outer.clone();
                         let close_item = dismiss_btn.clone();
                         LazyColumn(
                             Modifier::empty().fill_max_width().height_in(60.0, 320.0),
@@ -909,8 +848,6 @@ pub(crate) fn NewChatDialog(
                                 let count = items.len();
                                 scope.items(count, move |idx| {
                                     let contact = items[idx].clone();
-                                    let d1 = d_item.clone();
-                                    let d2 = d_item.clone();
                                     let c1 = close_item.clone();
                                     let c2 = close_item.clone();
                                     ContactRow(
@@ -918,16 +855,11 @@ pub(crate) fn NewChatDialog(
                                         highlight_secret,
                                         palette,
                                         move |uid| {
-                                            d1.send(ClientCommand::OpenChat(Some(ChatId::User(
-                                                uid,
-                                            ))));
+                                            vm.get().on_open_user_chat(uid);
                                             c1.call();
                                         },
                                         move |uid, hash| {
-                                            d2.send(ClientCommand::StartSecretChat {
-                                                user_id: uid,
-                                                access_hash: hash,
-                                            });
+                                            vm.get().on_start_secret_chat(uid, hash);
                                             c2.call();
                                         },
                                     );

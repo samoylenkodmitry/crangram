@@ -6,10 +6,12 @@
 mod app;
 mod auth_view;
 mod call_view;
+mod data;
 mod dialog_list;
 mod icons;
 mod message_content;
 mod message_view;
+mod presentation;
 #[cfg(feature = "preview")]
 mod preview;
 mod secret_sheet;

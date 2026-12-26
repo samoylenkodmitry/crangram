@@ -9,15 +9,24 @@ fmt:
 fmt-check:
     RUSTUP_TOOLCHAIN={{nightly}} cargo fmt --all -- --check
 
+ast-grep:
+    ast-grep scan --error
+
 clippy:
     cargo clippy --workspace --all-targets -- -D warnings
 
-ast-grep:
-    ast-grep scan
+clippy-preview:
+    cargo clippy -p crangram-ui --features preview -- -D warnings
 
 check-targets:
-    cargo check --workspace --target x86_64-unknown-linux-gnu
-    cargo check --workspace --target aarch64-apple-ios-sim
-    cargo check --workspace --target aarch64-linux-android
+    cargo check --workspace --all-targets
+    cargo check -p crangram-ui --target aarch64-linux-android
+    @if [ "$(uname -s)" = "Darwin" ]; then \
+        cargo check -p crangram-app --no-default-features --features ios --target aarch64-apple-ios-sim && \
+        cargo check -p crangram-app --no-default-features --features ios --target aarch64-apple-ios; \
+    fi
 
-precommit: fmt-check ast-grep clippy
+verify-version tag:
+    ./scripts/verify-release-version.sh {{tag}}
+
+precommit: fmt-check ast-grep clippy clippy-preview

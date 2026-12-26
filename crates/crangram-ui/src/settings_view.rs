@@ -2,51 +2,46 @@
 
 use std::rc::Rc;
 
-use crangram_client::model::{AccountProfile, ClientCommand, ConnectionStatus};
+use crangram_client::model::AccountProfile;
 use crangram_mtproto::Environment;
 use cranpose::{
     prelude::{
         Alignment, Box, BoxSpec, Brush, Column, ColumnSpec, ImeAction, KeyboardOptions,
         KeyboardType, LinearArrangement, Modifier, Point, RoundedCornerShape, Row, RowSpec,
         ScrollState, Text, TextFieldState, TextObfuscationMode, VerticalAlignment, composable,
-        mutableStateOf, remember,
+        remember, rememberMutableStateOf,
     },
     text::FontWeight,
     widgets::{Dialog, DialogSpec},
 };
+use cranpose_coroflow::{Handle, StateFlowCollect, viewModel};
 
 use crate::{
+    data::AppServices,
     icons::{IconButtonSpec, IconKind, VectorIconButton},
+    presentation::{SettingsViewData, SettingsViewModel},
     theme::{CrangramPalette, text_style},
     widgets::{
-        Avatar, AvatarSpec, Callback, ConfirmActionRow, ConnectionDot, Dispatch, FocusRef,
-        InputFieldSpec, PillButton, SecureFieldSpec, StyledSecureField, StyledTextField,
-        connection_label,
+        Avatar, AvatarSpec, Callback, ConfirmActionRow, ConnectionDot, FocusRef, InputFieldSpec,
+        PillButton, SecureFieldSpec, StyledSecureField, StyledTextField, connection_label,
     },
 };
 
-#[derive(Clone, PartialEq)]
-pub(crate) struct SettingsViewData {
-    pub(crate) profile: Option<AccountProfile>,
-    pub(crate) connection: ConnectionStatus,
-    pub(crate) active_dc_id: i16,
-    pub(crate) active_layer: i32,
-    pub(crate) saved_api_id: Option<i32>,
-    pub(crate) dark_theme_override: Option<bool>,
-}
-
 #[composable]
 pub(crate) fn SettingsDialog(
-    data: SettingsViewData,
+    services: Handle<AppServices>,
     palette: CrangramPalette,
     on_dismiss: Callback,
-    dispatch: Dispatch,
 ) {
-    let show_api_editor = remember(|| mutableStateOf(false)).with(|s| *s);
-    let show_profile_editor = remember(|| mutableStateOf(false)).with(|s| *s);
-    let reveal_api_id = remember(|| mutableStateOf(false)).with(|s| *s);
-    let confirm_clear_cache = remember(|| mutableStateOf(false)).with(|s| *s);
-    let confirm_logout = remember(|| mutableStateOf(false)).with(|s| *s);
+    let vm = viewModel((), move |scope| {
+        SettingsViewModel::new(scope, services.get().telegram.clone())
+    });
+    let data = vm.get().ui_state().collectAsStateWithLifecycle().get();
+    let show_api_editor = rememberMutableStateOf(|| false);
+    let show_profile_editor = rememberMutableStateOf(|| false);
+    let reveal_api_id = rememberMutableStateOf(|| false);
+    let confirm_clear_cache = rememberMutableStateOf(|| false);
+    let confirm_logout = rememberMutableStateOf(|| false);
     let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
 
     let dismiss_bg = on_dismiss.clone();
@@ -55,7 +50,6 @@ pub(crate) fn SettingsDialog(
         move |_| dismiss_bg.call(),
         move || {
             let info = data.clone();
-            let d = dispatch.clone();
             let close = on_dismiss.clone();
             Column(
                 Modifier::empty()
@@ -101,7 +95,7 @@ pub(crate) fn SettingsDialog(
                             show_profile_editor.set(!show_profile_editor.get());
                         });
                         if show_profile_editor.get() {
-                            ProfileEditorCard(profile.clone(), palette, d.clone(), move || {
+                            ProfileEditorCard(profile.clone(), palette, vm, move || {
                                 show_profile_editor.set(false);
                             });
                         }
@@ -111,12 +105,12 @@ pub(crate) fn SettingsDialog(
                             reveal_api_id,
                             confirm_clear_cache,
                             palette,
-                            d.clone(),
+                            vm,
                         );
                     }
-                    ThemeSelector(info.dark_theme_override, palette, d.clone());
+                    ThemeSelector(info.dark_theme_override, palette, vm);
                     if show_api_editor.get() {
-                        ApiReconfigCard(info.saved_api_id, palette, d.clone(), move || {
+                        ApiReconfigCard(info.saved_api_id, palette, vm, move || {
                             show_api_editor.set(false);
                         });
                     } else {
@@ -129,14 +123,13 @@ pub(crate) fn SettingsDialog(
                         );
                     }
                     if confirm_logout.get() {
-                        let d_out = d.clone();
                         let close_out = close.clone();
                         ConfirmActionRow(
                             "Log out and clear session?",
                             "Confirm Log Out",
                             palette,
                             move || {
-                                d_out.send(ClientCommand::LogOut);
+                                vm.get().on_log_out();
                                 confirm_logout.set(false);
                                 close_out.call();
                             },
@@ -240,18 +233,17 @@ fn ProfileCard(
 fn ProfileEditorCard(
     profile: AccountProfile,
     palette: CrangramPalette,
-    dispatch: Dispatch,
+    vm: Handle<SettingsViewModel>,
     on_done: impl Fn() + 'static,
 ) {
     let first_state = remember(|| TextFieldState::new(profile.first_name.clone())).with(|s| *s);
     let last_state = remember(|| TextFieldState::new(profile.last_name.clone())).with(|s| *s);
     let about_state = remember(|| TextFieldState::new("")).with(|s| *s);
-    let error_msg = remember(|| mutableStateOf(None::<String>)).with(|s| *s);
+    let error_msg = rememberMutableStateOf(|| None::<String>);
     let last_focus = remember(FocusRef::new).with(Clone::clone);
     let about_focus = remember(FocusRef::new).with(Clone::clone);
     let done = Rc::new(on_done);
 
-    let d_save = dispatch;
     let done_save = Rc::clone(&done);
     let submit = Callback::new(move || {
         let first_name = first_state.text().trim().to_string();
@@ -260,11 +252,11 @@ fn ProfileEditorCard(
             return;
         }
         error_msg.set(None);
-        d_save.send(ClientCommand::UpdateProfile {
+        vm.get().on_update_profile(
             first_name,
-            last_name: last_state.text().trim().to_string(),
-            about: about_state.text().trim().to_string(),
-        });
+            last_state.text().trim().to_string(),
+            about_state.text().trim().to_string(),
+        );
         done_save();
     });
 
@@ -358,7 +350,7 @@ fn StatusRowsCard(
     reveal_api_id: cranpose::MutableState<bool>,
     confirm_clear_cache: cranpose::MutableState<bool>,
     palette: CrangramPalette,
-    dispatch: Dispatch,
+    vm: Handle<SettingsViewModel>,
 ) {
     let conn = info.connection.clone();
     let conn_lbl = connection_label(&conn);
@@ -456,13 +448,12 @@ fn StatusRowsCard(
                 palette,
             );
             if confirm_clear_cache.get() {
-                let d_clear = dispatch.clone();
                 ConfirmActionRow(
                     "Remove cached media files?",
                     "Confirm Clear",
                     palette,
                     move || {
-                        d_clear.send(ClientCommand::ClearCache);
+                        vm.get().on_clear_cache();
                         confirm_clear_cache.set(false);
                     },
                     move || confirm_clear_cache.set(false),
@@ -514,7 +505,7 @@ fn StatRow(label: &'static str, value: String, palette: CrangramPalette) {
 }
 
 #[composable]
-fn ThemeSelector(current: Option<bool>, palette: CrangramPalette, dispatch: Dispatch) {
+fn ThemeSelector(current: Option<bool>, palette: CrangramPalette, vm: Handle<SettingsViewModel>) {
     let options: [(&'static str, Option<bool>); 3] = [
         ("System", None),
         ("Dark", Some(true)),
@@ -529,14 +520,12 @@ fn ThemeSelector(current: Option<bool>, palette: CrangramPalette, dispatch: Disp
                 Modifier::empty(),
                 text_style(12.5, FontWeight::MEDIUM, palette.text_secondary),
             );
-            let d_row = dispatch.clone();
             Row(
                 Modifier::empty().fill_max_width(),
                 RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(6.0)),
                 move || {
                     for (label, value) in options {
                         let selected = current == value;
-                        let d = d_row.clone();
                         Box(
                             Modifier::empty()
                                 .weight(1.0)
@@ -548,7 +537,7 @@ fn ThemeSelector(current: Option<bool>, palette: CrangramPalette, dispatch: Disp
                                 })
                                 .rounded_corners(10.0)
                                 .clickable(move |_: Point| {
-                                    d.send(ClientCommand::SetThemeOverride(value));
+                                    vm.get().on_set_theme(value);
                                 })
                                 .padding_vertical(8.0),
                             BoxSpec::new().content_alignment(Alignment::CENTER),
@@ -579,7 +568,7 @@ fn ThemeSelector(current: Option<bool>, palette: CrangramPalette, dispatch: Disp
 fn ApiReconfigCard(
     saved_api_id: Option<i32>,
     palette: CrangramPalette,
-    dispatch: Dispatch,
+    vm: Handle<SettingsViewModel>,
     on_done: impl Fn() + 'static,
 ) {
     let id_state = remember(|| {
@@ -587,13 +576,12 @@ fn ApiReconfigCard(
     })
     .with(|s| *s);
     let hash_state = remember(|| TextFieldState::new("")).with(|s| *s);
-    let reveal_hash = remember(|| mutableStateOf(false)).with(|s| *s);
-    let env_state = remember(|| mutableStateOf(Environment::Production)).with(|s| *s);
-    let error_msg = remember(|| mutableStateOf(None::<String>)).with(|s| *s);
+    let reveal_hash = rememberMutableStateOf(|| false);
+    let env_state = rememberMutableStateOf(|| Environment::Production);
+    let error_msg = rememberMutableStateOf(|| None::<String>);
     let hash_focus = remember(FocusRef::new).with(Clone::clone);
     let done = Rc::new(on_done);
 
-    let d_save = dispatch;
     let f_save = Rc::clone(&done);
     let submit = Callback::new(move || {
         let hash = hash_state.text().trim().to_string();
@@ -608,11 +596,8 @@ fn ApiReconfigCard(
             return;
         }
         error_msg.set(None);
-        d_save.send(ClientCommand::SetApiCredentials {
-            api_id,
-            api_hash: hash,
-            env: env_state.get(),
-        });
+        vm.get()
+            .on_save_api_credentials(api_id, hash, env_state.get());
         f_save();
     });
 

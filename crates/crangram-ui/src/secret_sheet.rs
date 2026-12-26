@@ -1,26 +1,27 @@
 // Secret Chat E2E verification modal with 12×12 identicon, fingerprint, PFS rotation, and TTL.
 
-use std::{rc::Rc, time::Duration};
+use std::rc::Rc;
 
-use crangram_client::model::{ClientCommand, SecretChatInfo};
+use crangram_client::model::SecretChatInfo;
 use cranpose::{
-    LaunchedEffect,
     clipboard_session::clipboard_write_text,
-    delay,
     prelude::{
         Alignment, Box, BoxSpec, Brush, Canvas, Color, Column, ColumnSpec, HorizontalAlignment,
         LinearArrangement, Modifier, Point, Rect, RoundedCornerShape, Row, RowSpec, ScrollState,
-        Size, Text, TextWithOptions, VerticalAlignment, composable, mutableStateOf, remember,
+        Size, Text, TextWithOptions, VerticalAlignment, composable, remember,
     },
     text::FontWeight,
     widgets::{Dialog, DialogSpec},
 };
+use cranpose_coroflow::{Handle, StateFlowCollect, viewModel};
 
 use crate::{
+    data::AppServices,
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButton},
+    presentation::SecretSheetViewModel,
     theme::{CrangramPalette, identicon_shade, mono_style, text_style},
     widgets::{
-        Callback, ConfirmActionRow, Dispatch, PillButton, format_fingerprint_blocks, format_ttl,
+        Callback, ConfirmActionRow, PillButton, format_fingerprint_blocks, format_ttl,
         single_line_options,
     },
 };
@@ -29,21 +30,23 @@ const TTL_PRESETS: [i32; 7] = [0, 5, 30, 60, 3600, 86_400, 604_800];
 
 #[composable]
 pub(crate) fn SecretChatSheet(
-    info: SecretChatInfo,
+    services: Handle<AppServices>,
     palette: CrangramPalette,
     on_dismiss: Callback,
-    dispatch: Dispatch,
 ) {
-    let copied = remember(|| mutableStateOf(false)).with(|s| *s);
-    let confirm_discard = remember(|| mutableStateOf(false)).with(|s| *s);
-    let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
-
-    LaunchedEffect(copied.get(), async move |_| {
-        if copied.get() {
-            delay(Duration::from_secs(2)).await;
-            copied.set(false);
-        }
+    let vm = viewModel((), move |scope| {
+        SecretSheetViewModel::new(scope, services.get().telegram.clone())
     });
+    let Some(info) = vm.get().info().collectAsStateWithLifecycle().get() else {
+        return;
+    };
+    let copied = vm.get().copied().collectAsStateWithLifecycle().get();
+    let confirm_discard = vm
+        .get()
+        .confirm_discard()
+        .collectAsStateWithLifecycle()
+        .get();
+    let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
 
     let dismiss_outer = on_dismiss.clone();
     Dialog(
@@ -51,7 +54,6 @@ pub(crate) fn SecretChatSheet(
         move |_| dismiss_outer.call(),
         move || {
             let info_inner = info.clone();
-            let d = dispatch.clone();
             let close = on_dismiss.clone();
             Column(
                 Modifier::empty()
@@ -95,16 +97,10 @@ pub(crate) fn SecretChatSheet(
                             );
                         }
                     }
-                    FingerprintBlock(info_inner.hex_fingerprint.clone(), copied, palette);
-                    SecretMetaCard(info_inner.clone(), palette, d.clone());
-                    TtlChipsSection(
-                        info_inner.chat_id,
-                        info_inner.ttl_seconds,
-                        palette,
-                        d.clone(),
-                    );
-                    if confirm_discard.get() {
-                        let d_discard = d.clone();
+                    FingerprintBlock(info_inner.hex_fingerprint.clone(), copied, palette, vm);
+                    SecretMetaCard(info_inner.clone(), palette, vm);
+                    TtlChipsSection(info_inner.chat_id, info_inner.ttl_seconds, palette, vm);
+                    if confirm_discard {
                         let close_discard = close.clone();
                         let chat_id = info_inner.chat_id;
                         ConfirmActionRow(
@@ -112,11 +108,10 @@ pub(crate) fn SecretChatSheet(
                             "Confirm Discard",
                             palette,
                             move || {
-                                d_discard.send(ClientCommand::DiscardSecretChat { chat_id });
-                                confirm_discard.set(false);
+                                vm.get().on_confirm_discard(chat_id);
                                 close_discard.call();
                             },
-                            move || confirm_discard.set(false),
+                            move || vm.get().on_cancel_discard(),
                         );
                     } else {
                         PillButton(
@@ -124,7 +119,7 @@ pub(crate) fn SecretChatSheet(
                             palette.danger_red,
                             palette.text_on_accent,
                             Modifier::empty().fill_max_width(),
-                            move || confirm_discard.set(true),
+                            move || vm.get().on_request_discard(),
                         );
                     }
                 },
@@ -210,8 +205,9 @@ fn IdenticonCanvas(grid: [[u8; 12]; 12], side_dp: f32, palette: CrangramPalette)
 #[composable]
 fn FingerprintBlock(
     fingerprint: String,
-    copied: cranpose::MutableState<bool>,
+    copied: bool,
     palette: CrangramPalette,
+    vm: Handle<SecretSheetViewModel>,
 ) {
     let grouped = format_fingerprint_blocks(&fingerprint);
     let fp_copy = grouped.clone();
@@ -237,24 +233,24 @@ fn FingerprintBlock(
             );
             let fp = fp_copy.clone();
             CompactButton(
-                if copied.get() {
+                if copied {
                     "Copied Fingerprint".to_string()
                 } else {
                     "Copy Fingerprint".to_string()
                 },
-                if copied.get() {
+                if copied {
                     palette.secret_soft
                 } else {
                     palette.surface_elevated
                 },
-                if copied.get() {
+                if copied {
                     palette.secret_text
                 } else {
                     palette.accent_text
                 },
                 move || {
                     clipboard_write_text(&fp);
-                    copied.set(true);
+                    vm.get().on_mark_copied();
                 },
             );
         },
@@ -284,7 +280,11 @@ fn CompactButton(label: String, bg: Color, fg: Color, on_click: impl Fn() + 'sta
 }
 
 #[composable]
-fn SecretMetaCard(info: SecretChatInfo, palette: CrangramPalette, dispatch: Dispatch) {
+fn SecretMetaCard(
+    info: SecretChatInfo,
+    palette: CrangramPalette,
+    vm: Handle<SecretSheetViewModel>,
+) {
     let chat_id = info.chat_id;
     let rekey_ratio = (info.messages_since_rekey as f32 / 100.0).clamp(0.0, 1.0);
     Column(
@@ -336,7 +336,6 @@ fn SecretMetaCard(info: SecretChatInfo, palette: CrangramPalette, dispatch: Disp
                     );
                 },
             );
-            let d_rekey = dispatch.clone();
             Row(
                 Modifier::empty().fill_max_width(),
                 RowSpec::new()
@@ -348,12 +347,11 @@ fn SecretMetaCard(info: SecretChatInfo, palette: CrangramPalette, dispatch: Disp
                         Modifier::empty(),
                         text_style(12.5, FontWeight::MEDIUM, palette.text_secondary),
                     );
-                    let d = d_rekey.clone();
                     CompactButton(
                         "Rotate Key Now".to_string(),
                         palette.secret_soft,
                         palette.secret_text,
-                        move || d.send(ClientCommand::RekeySecretChat { chat_id }),
+                        move || vm.get().on_rotate_key(chat_id),
                     );
                 },
             );
@@ -389,7 +387,12 @@ fn ProgressBar(ratio: f32, fill: Color, track: Color) {
 }
 
 #[composable]
-fn TtlChipsSection(chat_id: i32, active_ttl: i32, palette: CrangramPalette, dispatch: Dispatch) {
+fn TtlChipsSection(
+    chat_id: i32,
+    active_ttl: i32,
+    palette: CrangramPalette,
+    vm: Handle<SecretSheetViewModel>,
+) {
     Column(
         Modifier::empty().fill_max_width(),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(6.0)),
@@ -408,7 +411,7 @@ fn TtlChipsSection(chat_id: i32, active_ttl: i32, palette: CrangramPalette, disp
                     );
                 },
             );
-            TtlChipRow(chat_id, active_ttl, &TTL_PRESETS, palette, dispatch.clone());
+            TtlChipRow(chat_id, active_ttl, &TTL_PRESETS, palette, vm);
         },
     );
 }
@@ -419,7 +422,7 @@ fn TtlChipRow(
     active_ttl: i32,
     presets: &'static [i32],
     palette: CrangramPalette,
-    dispatch: Dispatch,
+    vm: Handle<SecretSheetViewModel>,
 ) {
     Row(
         Modifier::empty().fill_max_width(),
@@ -427,7 +430,6 @@ fn TtlChipRow(
         move || {
             for &secs in presets {
                 let selected = active_ttl == secs;
-                let d = dispatch.clone();
                 Box(
                     Modifier::empty()
                         .weight(1.0)
@@ -439,10 +441,7 @@ fn TtlChipRow(
                         })
                         .rounded_corners(9.0)
                         .clickable(move |_: Point| {
-                            d.send(ClientCommand::SetSecretTtl {
-                                chat_id,
-                                ttl_seconds: secs,
-                            });
+                            vm.get().on_set_ttl(chat_id, secs);
                         })
                         .padding_symmetric(2.0, 6.0),
                     BoxSpec::new().content_alignment(Alignment::CENTER),

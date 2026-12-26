@@ -2,9 +2,7 @@
 
 use std::{cell::Cell, collections::BTreeSet, rc::Rc, sync::Arc};
 
-use crangram_client::model::{
-    ChatId, ClientCommand, MessageAttachment, MessageReaction, TextSpan, TextStyleKind,
-};
+use crangram_client::model::{ChatId, MessageAttachment, MessageReaction, TextSpan, TextStyleKind};
 use cranpose::{
     AsyncImage, MutableState,
     prelude::{
@@ -18,11 +16,13 @@ use cranpose::{
         CircularProgressIndicator, Dialog, DialogSpec, FlowRow, FlowSpec, SelectionContainer,
     },
 };
+use cranpose_coroflow::Handle;
 
 use crate::{
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButton},
+    presentation::ChatViewModel,
     theme::{CrangramPalette, link_style, text_style},
-    widgets::{Callback, Dispatch, PillButton, format_bytes, format_duration, single_line_options},
+    widgets::{Callback, PillButton, format_bytes, format_duration, single_line_options},
 };
 
 #[derive(Clone, PartialEq)]
@@ -646,7 +646,7 @@ pub(crate) fn AttachmentView(
     ctx: AttachmentContext,
     attachment: MessageAttachment,
     palette: CrangramPalette,
-    dispatch: Dispatch,
+    vm: Handle<ChatViewModel>,
 ) {
     match attachment {
         MessageAttachment::Photo {
@@ -687,7 +687,7 @@ pub(crate) fn AttachmentView(
                 meta: ctx.voice_meta,
             },
             palette,
-            dispatch,
+            vm,
         ),
         MessageAttachment::Document {
             file_name,
@@ -707,7 +707,7 @@ pub(crate) fn AttachmentView(
                 outgoing: ctx.outgoing,
             },
             palette,
-            dispatch,
+            vm,
         ),
         MessageAttachment::Sticker { alt, animated } => {
             StickerAttachment(alt, animated, palette);
@@ -897,7 +897,7 @@ pub(crate) fn PhotoLightboxDialog(
     photo: LightboxPhoto,
     palette: CrangramPalette,
     on_dismiss: Callback,
-    dispatch: Dispatch,
+    vm: Handle<ChatViewModel>,
 ) {
     let dismiss_bg = on_dismiss.clone();
     Dialog(
@@ -908,7 +908,6 @@ pub(crate) fn PhotoLightboxDialog(
         move || {
             let p = photo.clone();
             let close = on_dismiss.clone();
-            let d = dispatch.clone();
             Column(
                 Modifier::empty()
                     .fill_max_size()
@@ -917,14 +916,12 @@ pub(crate) fn PhotoLightboxDialog(
                 ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(12.0)),
                 move || {
                     let close_btn = close.clone();
-                    let d_save = d.clone();
                     Row(
                         Modifier::empty().fill_max_width(),
                         RowSpec::new()
                             .horizontal_arrangement(LinearArrangement::SpaceBetween)
                             .vertical_alignment(VerticalAlignment::CenterVertically),
                         move || {
-                            let d_save_btn = d_save.clone();
                             let p_chat = p.chat;
                             let p_msg = p.message_id;
                             PillButton(
@@ -932,12 +929,7 @@ pub(crate) fn PhotoLightboxDialog(
                                 Color::from_rgba_u8(255, 255, 255, 36),
                                 Color::from_rgb_u8(255, 255, 255),
                                 Modifier::empty(),
-                                move || {
-                                    d_save_btn.send(ClientCommand::RequestExportMedia {
-                                        chat: p_chat,
-                                        message_id: p_msg,
-                                    });
-                                },
+                                move || vm.get().on_export_media(p_chat, p_msg),
                             );
                             let close_click = close_btn.clone();
                             VectorIconButton(
@@ -1001,7 +993,7 @@ struct VoiceViewData {
 }
 
 #[composable]
-fn VoiceNoteAttachment(data: VoiceViewData, palette: CrangramPalette, dispatch: Dispatch) {
+fn VoiceNoteAttachment(data: VoiceViewData, palette: CrangramPalette, vm: Handle<ChatViewModel>) {
     let active_bar = if data.outgoing {
         palette.text_primary
     } else {
@@ -1035,7 +1027,6 @@ fn VoiceNoteAttachment(data: VoiceViewData, palette: CrangramPalette, dispatch: 
             .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
             .vertical_alignment(VerticalAlignment::CenterVertically),
         move || {
-            let d = dispatch.clone();
             VectorIconButton(
                 if data.playing {
                     IconKind::Pause
@@ -1043,21 +1034,17 @@ fn VoiceNoteAttachment(data: VoiceViewData, palette: CrangramPalette, dispatch: 
                     IconKind::Play
                 },
                 IconButtonSpec::round(palette.accent, palette.text_on_accent, 38.0),
-                move || {
-                    d.send(ClientCommand::ToggleVoicePlayback { chat, message_id });
-                },
+                move || vm.get().on_toggle_voice_playback(chat, message_id),
             );
             let bars_col = data.waveform.clone();
             let dur_col = time_label.clone();
             let meta_col = meta_opt.clone();
-            let d_seek = dispatch.clone();
             let wf_size = Rc::clone(&waveform_size);
             Column(
                 Modifier::empty().weight(1.0),
                 ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(3.0)),
                 move || {
                     let bars = bars_col.clone();
-                    let d_tap = d_seek.clone();
                     let sz_report = Rc::clone(&wf_size);
                     let sz_read = Rc::clone(&wf_size);
                     Canvas(
@@ -1068,11 +1055,11 @@ fn VoiceNoteAttachment(data: VoiceViewData, palette: CrangramPalette, dispatch: 
                             .clickable(move |pt: Point| {
                                 let w = sz_read.get().width;
                                 if w > 0.0 {
-                                    d_tap.send(ClientCommand::SeekVoicePlayback {
+                                    vm.get().on_seek_voice_playback(
                                         chat,
                                         message_id,
-                                        fraction: (pt.x / w).clamp(0.0, 1.0),
-                                    });
+                                        (pt.x / w).clamp(0.0, 1.0),
+                                    );
                                 }
                             }),
                         move |scope| {
@@ -1147,7 +1134,7 @@ struct DocumentViewData {
 }
 
 #[composable]
-fn DocumentAttachment(data: DocumentViewData, palette: CrangramPalette, dispatch: Dispatch) {
+fn DocumentAttachment(data: DocumentViewData, palette: CrangramPalette, vm: Handle<ChatViewModel>) {
     let status = if data.downloading {
         "Downloading…"
     } else if data.downloaded {
@@ -1188,7 +1175,6 @@ fn DocumentAttachment(data: DocumentViewData, palette: CrangramPalette, dispatch
     let message_id = data.message_id;
     let downloaded = data.downloaded;
     let downloading = data.downloading;
-    let d_click = dispatch;
 
     Row(
         Modifier::empty()
@@ -1200,9 +1186,9 @@ fn DocumentAttachment(data: DocumentViewData, palette: CrangramPalette, dispatch
                     return;
                 }
                 if downloaded {
-                    d_click.send(ClientCommand::RequestExportMedia { chat, message_id });
+                    vm.get().on_export_media(chat, message_id);
                 } else {
-                    d_click.send(ClientCommand::DownloadDocument { chat, message_id });
+                    vm.get().on_download_document(chat, message_id);
                 }
             })
             .padding(8.0),
@@ -1338,7 +1324,7 @@ pub(crate) fn ReactionsStrip(
     message_id: i64,
     reactions: Vec<MessageReaction>,
     palette: CrangramPalette,
-    dispatch: Dispatch,
+    vm: Handle<ChatViewModel>,
 ) {
     if reactions.is_empty() {
         return;
@@ -1354,7 +1340,6 @@ pub(crate) fn ReactionsStrip(
                 let emoji_click = emoji.clone();
                 let chosen = reaction.chosen;
                 let count = reaction.count;
-                let d = dispatch.clone();
                 Row(
                     Modifier::empty()
                         .height_in(26.0, f32::INFINITY)
@@ -1374,11 +1359,8 @@ pub(crate) fn ReactionsStrip(
                             RoundedCornerShape::uniform(12.0),
                         )
                         .clickable(move |_: Point| {
-                            d.send(ClientCommand::ToggleReaction {
-                                chat,
-                                message_id,
-                                emoji: emoji_click.clone(),
-                            });
+                            vm.get()
+                                .on_toggle_reaction(chat, message_id, emoji_click.clone());
                         })
                         .padding_symmetric(8.0, 2.0),
                     RowSpec::new()
