@@ -3,7 +3,11 @@
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use coroflow::{FlowExt, MainScope, MutableStateFlow, SharingStarted, StateFlow, combine4};
-use crangram_client::model::{ChatId, ClientCommand, DialogSummary};
+use crangram_client::{
+    RichText,
+    model::{ChatId, ClientCommand, DialogSummary},
+    rebase_spans,
+};
 use crangram_voip::protocol::CallMedia;
 
 use super::app_messages::{AppEvent, AppMessages};
@@ -56,6 +60,7 @@ pub(crate) struct ChatViewModel {
     composer_mode: MutableStateFlow<ComposerMode>,
     highlighted_msg_id: MutableStateFlow<Option<i64>>,
     last_typing_sent: RefCell<Option<(ChatId, i64)>>,
+    pasted_rich: RefCell<Option<RichText>>,
     _scope: MainScope,
 }
 
@@ -111,6 +116,7 @@ impl ChatViewModel {
             composer_mode,
             highlighted_msg_id,
             last_typing_sent: RefCell::new(None),
+            pasted_rich: RefCell::new(None),
             _scope: scope,
         }
     }
@@ -132,11 +138,19 @@ impl ChatViewModel {
     }
 
     pub(crate) fn on_set_composer_mode(&self, mode: ComposerMode) {
+        if matches!(mode, ComposerMode::Edit { .. }) {
+            *self.pasted_rich.borrow_mut() = None;
+        }
         self.composer_mode.set(mode);
     }
 
     pub(crate) fn on_clear_composer_mode(&self) {
+        *self.pasted_rich.borrow_mut() = None;
         self.composer_mode.set(ComposerMode::Normal);
+    }
+
+    pub(crate) fn on_set_pasted_rich(&self, rich: RichText) {
+        *self.pasted_rich.borrow_mut() = Some(rich);
     }
 
     pub(crate) fn on_highlight_message(&self, message_id: i64) {
@@ -173,6 +187,18 @@ impl ChatViewModel {
         if text.is_empty() {
             return false;
         }
+        let entities = self
+            .pasted_rich
+            .borrow_mut()
+            .take()
+            .and_then(|rich| {
+                if rich.text.is_empty() || rich.entities.is_empty() {
+                    return None;
+                }
+                let start = text.find(&rich.text)?;
+                Some(rebase_spans(&rich.entities, start, text.len()))
+            })
+            .unwrap_or_default();
         match self.composer_mode.value() {
             ComposerMode::Edit { message_id, .. } => {
                 self.telegram.dispatch(ClientCommand::EditMessage {
@@ -185,6 +211,7 @@ impl ChatViewModel {
                 self.telegram.dispatch(ClientCommand::SendText {
                     chat,
                     text,
+                    entities,
                     reply_to_id: Some(message_id),
                 });
             }
@@ -192,6 +219,7 @@ impl ChatViewModel {
                 self.telegram.dispatch(ClientCommand::SendText {
                     chat,
                     text,
+                    entities,
                     reply_to_id: None,
                 });
             }

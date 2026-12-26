@@ -236,12 +236,30 @@ pub(crate) fn mime_from_file_name(name: &str) -> &'static str {
         "image/webp"
     } else if ext.eq_ignore_ascii_case("gif") {
         "image/gif"
+    } else if ext.eq_ignore_ascii_case("heic") {
+        "image/heic"
     } else if ext.eq_ignore_ascii_case("ogg") || ext.eq_ignore_ascii_case("opus") {
         "audio/ogg"
-    } else if ext.eq_ignore_ascii_case("mp4") {
+    } else if ext.eq_ignore_ascii_case("mp3") {
+        "audio/mpeg"
+    } else if ext.eq_ignore_ascii_case("wav") {
+        "audio/wav"
+    } else if ext.eq_ignore_ascii_case("flac") {
+        "audio/flac"
+    } else if ext.eq_ignore_ascii_case("m4a") {
+        "audio/mp4"
+    } else if ext.eq_ignore_ascii_case("mp4") || ext.eq_ignore_ascii_case("m4v") {
         "video/mp4"
+    } else if ext.eq_ignore_ascii_case("mov") {
+        "video/quicktime"
+    } else if ext.eq_ignore_ascii_case("webm") {
+        "video/webm"
+    } else if ext.eq_ignore_ascii_case("mkv") {
+        "video/x-matroska"
     } else if ext.eq_ignore_ascii_case("pdf") {
         "application/pdf"
+    } else if ext.eq_ignore_ascii_case("zip") {
+        "application/zip"
     } else if ext.eq_ignore_ascii_case("txt") {
         "text/plain"
     } else {

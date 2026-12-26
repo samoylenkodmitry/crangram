@@ -17,7 +17,9 @@ use crate::{
     media::encode_ogg_voice,
     model::{
         ChatId, ChatMessage, DeliveryState, DialogSummary, MessageAttachment, MessageReaction,
+        TextSpan,
     },
+    rich_text::encode_entities,
     storage::{load_media, media_blob_key, save_drafts, save_secrets},
     updates::{
         UserRecord, extract_forwarded_from, extract_media, extract_reply_to_id, format_time_label,
@@ -37,12 +39,30 @@ pub(crate) fn handle_send_text(
     c: &mut TelegramClient,
     chat: ChatId,
     text: String,
+    entities: Vec<TextSpan>,
     reply_to_id: Option<i64>,
 ) {
-    let body = text.trim().to_owned();
+    let trimmed_start = text.trim_start();
+    let lead = text.len() - trimmed_start.len();
+    let body = trimmed_start.trim_end().to_owned();
     if body.is_empty() {
         return;
     }
+    let body_len = body.len();
+    let adjusted_entities: Vec<TextSpan> = entities
+        .into_iter()
+        .filter_map(|span| {
+            let start = span.start.saturating_sub(lead).min(body_len);
+            let end = span.end.saturating_sub(lead).min(body_len);
+            (start < end && body.is_char_boundary(start) && body.is_char_boundary(end)).then_some(
+                TextSpan {
+                    start,
+                    end,
+                    kind: span.kind,
+                },
+            )
+        })
+        .collect();
     let random_id = random_i64();
     let now_secs = unix_time_secs() as i32;
     clear_local_draft(c, chat);
@@ -53,13 +73,14 @@ pub(crate) fn handle_send_text(
     let Some(peer) = c.input_peer_for(chat) else {
         return;
     };
+    let tl_entities = encode_entities(&body, &adjusted_entities);
     let reply_preview = reply_to_id.and_then(|id| resolve_reply_preview(c, chat, id));
     let local_msg = ChatMessage {
         id: random_id,
         sender_name: "You".to_owned(),
         outgoing: true,
         text: body.clone(),
-        entities: Vec::new(),
+        entities: adjusted_entities,
         date: now_secs,
         time_label: format_time_label(now_secs, now_secs),
         edited: false,
@@ -106,7 +127,7 @@ pub(crate) fn handle_send_text(
         message: body,
         random_id,
         reply_markup: None,
-        entities: None,
+        entities: (!tl_entities.is_empty()).then_some(tl_entities),
         schedule_date: None,
         schedule_repeat_period: None,
         send_as: None,
