@@ -16,6 +16,7 @@ workspace = true
 [features]
 default = []
 preview = []
+video = ["cranpose/video"]
 
 [dependencies]
 coroflow.workspace = true

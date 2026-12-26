@@ -379,7 +379,10 @@ pub fn load_secret_messages(chat_id: i32) -> Result<Vec<StoredSecretMessage>, Cl
                 | MessageAttachment::WebPage { .. }
                 | MessageAttachment::Poll { .. }
                 | MessageAttachment::Contact { .. }
-                | MessageAttachment::GeoPoint { .. } => {}
+                | MessageAttachment::GeoPoint { .. }
+                | MessageAttachment::Venue { .. }
+                | MessageAttachment::GeoLive { .. }
+                | MessageAttachment::InfoCard { .. } => {}
             }
         }
     }
@@ -910,7 +913,10 @@ fn write_attachment(out: &mut Vec<u8>, attachment: Option<&MessageAttachment>) {
             | MessageAttachment::Audio { .. }
             | MessageAttachment::WebPage { .. }
             | MessageAttachment::Poll { .. }
-            | MessageAttachment::Contact { .. },
+            | MessageAttachment::Contact { .. }
+            | MessageAttachment::Venue { .. }
+            | MessageAttachment::GeoLive { .. }
+            | MessageAttachment::InfoCard { .. },
         ) => out.push(0),
     }
 }

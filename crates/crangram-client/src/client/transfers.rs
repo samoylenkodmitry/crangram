@@ -770,6 +770,26 @@ fn apply_completed_download(c: &mut TelegramClient, done: CompletedDownload) {
                 }
             }
         }
+        DownloadTarget::CloudDocumentThumb {
+            chat, message_id, ..
+        } => {
+            if let Some(list) = c.messages.get_mut(&chat.stable_key())
+                && let Some(msg) = list.iter_mut().find(|m| m.id == message_id)
+            {
+                match msg.attachment {
+                    Some(MessageAttachment::Video {
+                        ref mut thumb_bytes,
+                        ..
+                    }) => {
+                        *thumb_bytes = Some(done.bytes);
+                    }
+                    Some(MessageAttachment::Sticker { ref mut bytes, .. }) => {
+                        *bytes = Some(done.bytes);
+                    }
+                    _ => {}
+                }
+            }
+        }
         DownloadTarget::SecretFile {
             chat_id,
             message_id,
@@ -862,6 +882,7 @@ fn clear_downloading_flag(c: &mut TelegramClient, target: DownloadTarget) {
             kind: CloudDocKind::Voice | CloudDocKind::Sticker,
             ..
         }
+        | DownloadTarget::CloudDocumentThumb { .. }
         | DownloadTarget::PeerAvatar { .. } => {}
     }
 }

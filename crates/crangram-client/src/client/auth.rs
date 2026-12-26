@@ -274,10 +274,12 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     c.dialogs_offset_peer = enums::InputPeer::Empty(types::InputPeerEmpty);
     c.messages.clear();
     c.history_loaded.clear();
+    c.history_exhausted.clear();
     c.history_loading = None;
     c.first_unread_id = None;
     c.channel_pts.clear();
     c.pending_random_ids.clear();
+    c.pending_webpages.clear();
     c.pending_doc_downloads.clear();
     c.queued_avatars.clear();
     c.avatar_cache.clear();

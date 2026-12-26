@@ -21,7 +21,14 @@ pub const OPUS_CLOCK_RATE: u32 = 48_000;
 /// RTP timestamp increment for one 20 ms Opus frame at 48 kHz.
 pub const OPUS_FRAME_SAMPLES: u32 = 960;
 
+/// Canonical WebRTC H.264 RTP payload type.
+pub const H264_PAYLOAD_TYPE: u8 = 102;
+
+/// Canonical WebRTC H.264 RTP clock rate in Hz.
+pub const H264_CLOCK_RATE: u32 = 90_000;
+
 const RTP_MIN_HEADER_LEN: usize = 12;
+const RTCP_MIN_HEADER_LEN: usize = 8;
 const SRTP_KEY_LEN: usize = 16;
 const SRTP_SALT_LEN: usize = 14;
 const SRTP_AUTH_KEY_LEN: usize = 20;
@@ -29,6 +36,7 @@ const SRTP_TAG_LEN: usize = 10;
 const SRTP_KM_LEN_AES128_SHA1_80: usize = SRTP_KEY_LEN * 2 + SRTP_SALT_LEN * 2;
 const MAX_INDEX: u64 = (1u64 << 48) - 1;
 const MAX_RX_STREAMS: usize = 8;
+const MAX_TX_STREAMS: usize = 4;
 
 /// RTP marker bit flag for outgoing packets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -159,14 +167,20 @@ struct SessionKeys {
 }
 
 impl SessionKeys {
-    fn derive(master_key: &[u8; SRTP_KEY_LEN], master_salt: &[u8; SRTP_SALT_LEN]) -> Self {
+    fn derive_with_labels(
+        master_key: &[u8; SRTP_KEY_LEN],
+        master_salt: &[u8; SRTP_SALT_LEN],
+        enc_label: u8,
+        auth_label: u8,
+        salt_label: u8,
+    ) -> Self {
         let master = Aes128::new(GenericArray::from_slice(master_key));
         let mut enc_key = [0u8; SRTP_KEY_LEN];
-        prf_derive(&master, master_salt, 0x00, &mut enc_key);
+        prf_derive(&master, master_salt, enc_label, &mut enc_key);
         let mut auth_key = [0u8; SRTP_AUTH_KEY_LEN];
-        prf_derive(&master, master_salt, 0x01, &mut auth_key);
+        prf_derive(&master, master_salt, auth_label, &mut auth_key);
         let mut salt = [0u8; SRTP_SALT_LEN];
-        prf_derive(&master, master_salt, 0x02, &mut salt);
+        prf_derive(&master, master_salt, salt_label, &mut salt);
 
         let cipher = Aes128::new(GenericArray::from_slice(&enc_key));
         enc_key.zeroize();
@@ -175,6 +189,24 @@ impl SessionKeys {
             salt,
             auth_key,
         }
+    }
+
+    fn derive(master_key: &[u8; SRTP_KEY_LEN], master_salt: &[u8; SRTP_SALT_LEN]) -> Self {
+        Self::derive_with_labels(master_key, master_salt, 0x00, 0x01, 0x02)
+    }
+
+    fn derive_rtcp(master_key: &[u8; SRTP_KEY_LEN], master_salt: &[u8; SRTP_SALT_LEN]) -> Self {
+        Self::derive_with_labels(master_key, master_salt, 0x03, 0x04, 0x05)
+    }
+
+    fn compute_srtcp_tag(&self, auth_portion: &[u8]) -> Result<[u8; SRTP_TAG_LEN], TgCallsError> {
+        let mut mac = <Hmac<Sha1> as Mac>::new_from_slice(&self.auth_key)
+            .map_err(|_| TgCallsError::SrtpAuthFailed)?;
+        mac.update(auth_portion);
+        let digest = mac.finalize().into_bytes();
+        let mut tag = [0u8; SRTP_TAG_LEN];
+        tag.copy_from_slice(&digest[..SRTP_TAG_LEN]);
+        Ok(tag)
     }
 
     fn apply_aes128_cm(&self, ssrc: u32, index: u64, data: &mut [u8]) {
@@ -288,18 +320,20 @@ impl RxStreamState {
     }
 }
 
-/// RFC 3711 SRTP context supporting `SRTP_AES128_CM_SHA1_80` from DTLS-SRTP keying material.
+/// RFC 3711 SRTP/SRTCP context supporting `SRTP_AES128_CM_SHA1_80` from DTLS-SRTP keying material.
 pub struct SrtpContext {
     tx: SessionKeys,
     rx: SessionKeys,
-    tx_index: u64,
+    tx_rtcp: SessionKeys,
+    tx_streams: Vec<(u32, u64)>,
+    tx_rtcp_index: u32,
     rx_streams: Vec<RxStreamState>,
 }
 
 impl fmt::Debug for SrtpContext {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SrtpContext")
-            .field("tx_index", &self.tx_index)
+            .field("tx_streams", &self.tx_streams.len())
             .field("rx_streams", &self.rx_streams.len())
             .finish_non_exhaustive()
     }
@@ -308,7 +342,7 @@ impl fmt::Debug for SrtpContext {
 impl ZeroizeOnDrop for SrtpContext {}
 
 impl SrtpContext {
-    /// Derives send and receive SRTP session keys from DTLS-SRTP [`KeyingMaterial`].
+    /// Derives send and receive SRTP/SRTCP session keys from DTLS-SRTP [`KeyingMaterial`].
     pub fn from_keying_material(
         km: &KeyingMaterial,
         profile: SrtpProfile,
@@ -333,21 +367,25 @@ impl SrtpContext {
         client_salt.copy_from_slice(&km[32..46]);
         server_salt.copy_from_slice(&km[46..60]);
 
-        let (tx, rx) = match role {
+        let (tx, rx, tx_rtcp) = match role {
             SrtpRole::Client => (
                 SessionKeys::derive(&client_key, &client_salt),
                 SessionKeys::derive(&server_key, &server_salt),
+                SessionKeys::derive_rtcp(&client_key, &client_salt),
             ),
             SrtpRole::Server => (
                 SessionKeys::derive(&server_key, &server_salt),
                 SessionKeys::derive(&client_key, &client_salt),
+                SessionKeys::derive_rtcp(&server_key, &server_salt),
             ),
         };
 
         Ok(Self {
             tx,
             rx,
-            tx_index: 0,
+            tx_rtcp,
+            tx_streams: Vec::with_capacity(2),
+            tx_rtcp_index: 0,
             rx_streams: Vec::with_capacity(2),
         })
     }
@@ -361,11 +399,7 @@ impl SrtpContext {
         marker: RtpMarker,
         payload: &[u8],
     ) -> Result<Vec<u8>, TgCallsError> {
-        if self.tx_index >= MAX_INDEX {
-            return Err(TgCallsError::SrtpIndexExhausted);
-        }
-        let index = self.tx_index;
-        self.tx_index += 1;
+        let index = self.alloc_tx_index(ssrc)?;
         let roc = (index >> 16) as u32;
         let seq = index as u16;
 
@@ -387,6 +421,42 @@ impl SrtpContext {
         let tag = self.tx.compute_tag(&packet, roc)?;
         packet.extend_from_slice(&tag);
         Ok(packet)
+    }
+
+    /// Encrypts and authenticates an RTCP packet into an RFC 3711 SRTCP frame.
+    pub fn protect_rtcp(&mut self, rtcp: &[u8]) -> Result<Vec<u8>, TgCallsError> {
+        if rtcp.len() < RTCP_MIN_HEADER_LEN {
+            return Err(TgCallsError::InvalidRtp("RTCP packet shorter than 8 bytes"));
+        }
+        let ssrc = u32::from_be_bytes([rtcp[4], rtcp[5], rtcp[6], rtcp[7]]);
+        let idx = self.tx_rtcp_index & 0x7FFF_FFFF;
+        self.tx_rtcp_index = self.tx_rtcp_index.wrapping_add(1) & 0x7FFF_FFFF;
+
+        let mut packet = Vec::with_capacity(rtcp.len() + 4 + SRTP_TAG_LEN);
+        packet.extend_from_slice(rtcp);
+        self.tx_rtcp
+            .apply_aes128_cm(ssrc, u64::from(idx), &mut packet[RTCP_MIN_HEADER_LEN..]);
+        let srtcp_index_word = 0x8000_0000_u32 | idx;
+        packet.extend_from_slice(&srtcp_index_word.to_be_bytes());
+        let tag = self.tx_rtcp.compute_srtcp_tag(&packet)?;
+        packet.extend_from_slice(&tag);
+        Ok(packet)
+    }
+
+    fn alloc_tx_index(&mut self, ssrc: u32) -> Result<u64, TgCallsError> {
+        if let Some((_, idx)) = self.tx_streams.iter_mut().find(|(s, _)| *s == ssrc) {
+            if *idx >= MAX_INDEX {
+                return Err(TgCallsError::SrtpIndexExhausted);
+            }
+            let current = *idx;
+            *idx += 1;
+            return Ok(current);
+        }
+        if self.tx_streams.len() >= MAX_TX_STREAMS {
+            self.tx_streams.remove(0);
+        }
+        self.tx_streams.push((ssrc, 1));
+        Ok(0)
     }
 
     /// Authenticates, replay-checks, and decrypts an incoming SRTP datagram into `out`.

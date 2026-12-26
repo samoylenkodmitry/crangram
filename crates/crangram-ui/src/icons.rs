@@ -50,6 +50,52 @@ pub(crate) enum IconKind {
     More,
 }
 
+impl IconKind {
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Menu => "Menu",
+            Self::Lock => "Secret chat",
+            Self::Compose => "New chat",
+            Self::Close => "Close",
+            Self::Search => "Search",
+            Self::Back => "Back",
+            Self::Phone => "Voice call",
+            Self::PhoneHangup => "End call",
+            Self::Video => "Video call",
+            Self::Shield => "Verification",
+            Self::Mic => "Microphone",
+            Self::MicOff => "Unmute microphone",
+            Self::Speaker => "Speaker",
+            Self::Attach => "Attach file",
+            Self::Emoji => "Emoji",
+            Self::Send => "Send",
+            Self::Play => "Play",
+            Self::Pause => "Pause",
+            Self::Pin => "Pin",
+            Self::Muted => "Muted",
+            Self::Archive => "Archive",
+            Self::Check => "Sent",
+            Self::DoubleCheck => "Read",
+            Self::Clock => "Pending",
+            Self::Alert => "Alert",
+            Self::Download => "Download",
+            Self::Photo => "Photo",
+            Self::Document => "Document",
+            Self::Location => "Location",
+            Self::ArrowDown => "Scroll to bottom",
+            Self::Flame => "Self-destruct timer",
+            Self::Stats => "Statistics",
+            Self::Eye => "Views",
+            Self::EyeOff => "Hidden",
+            Self::Copy => "Copy",
+            Self::Reply => "Reply",
+            Self::Edit => "Edit",
+            Self::Trash => "Delete",
+            Self::More => "More options",
+        }
+    }
+}
+
 #[composable]
 pub(crate) fn VectorIcon(kind: IconKind, color: Color, size: f32) {
     Canvas(Modifier::empty().size_points(size, size), move |scope| {
@@ -96,6 +142,7 @@ pub(crate) fn VectorIconButton(
     Box(
         Modifier::empty()
             .size_points(spec.hit_size, spec.hit_size)
+            .content_description(kind.label())
             .clickable(move |_: Point| click()),
         BoxSpec::new().content_alignment(Alignment::CENTER),
         move || {

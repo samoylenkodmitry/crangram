@@ -1280,8 +1280,12 @@ pub fn message_preview(msg: &ChatMessage) -> String {
                 caption.clone()
             }
         }
-        Some(MessageAttachment::Video { is_gif, .. }) => {
-            if *is_gif {
+        Some(MessageAttachment::Video {
+            is_gif, is_round, ..
+        }) => {
+            if *is_round {
+                "Video message".to_owned()
+            } else if *is_gif {
                 "GIF".to_owned()
             } else {
                 "Video".to_owned()
@@ -1303,6 +1307,21 @@ pub fn message_preview(msg: &ChatMessage) -> String {
         Some(MessageAttachment::Poll { question, .. }) => format!("Poll: {question}"),
         Some(MessageAttachment::Contact { name, .. }) => format!("Contact: {name}"),
         Some(MessageAttachment::GeoPoint { .. }) => "Location".to_owned(),
+        Some(MessageAttachment::Venue { title, .. }) => {
+            if title.is_empty() {
+                "Venue".to_owned()
+            } else {
+                format!("Location: {title}")
+            }
+        }
+        Some(MessageAttachment::GeoLive { .. }) => "Live location".to_owned(),
+        Some(MessageAttachment::InfoCard { badge, title, .. }) => {
+            if title.is_empty() {
+                badge.clone()
+            } else {
+                format!("{badge}: {title}")
+            }
+        }
         None => String::new(),
     }
 }
@@ -1453,7 +1472,7 @@ fn format_message_action(
     }
 }
 
-fn extract_media(
+pub(crate) fn extract_media(
     chat: ChatId,
     message_id: i64,
     media: &enums::MessageMedia,
@@ -1530,22 +1549,164 @@ fn extract_media(
             ),
             enums::GeoPoint::Empty(_) => (None, None, None),
         },
-        _ => (None, None, None),
+        enums::MessageMedia::Venue(v) => match &v.geo {
+            enums::GeoPoint::GeoPoint(pt) => (
+                Some(MessageAttachment::Venue {
+                    title: v.title.clone(),
+                    address: v.address.clone(),
+                    lat: pt.lat,
+                    lon: pt.long,
+                }),
+                None,
+                None,
+            ),
+            enums::GeoPoint::Empty(_) => (
+                Some(MessageAttachment::InfoCard {
+                    badge: "VENUE".to_owned(),
+                    title: v.title.clone(),
+                    subtitle: v.address.clone(),
+                }),
+                None,
+                None,
+            ),
+        },
+        enums::MessageMedia::GeoLive(g) => match &g.geo {
+            enums::GeoPoint::GeoPoint(pt) => (
+                Some(MessageAttachment::GeoLive {
+                    lat: pt.lat,
+                    lon: pt.long,
+                    period_secs: g.period,
+                }),
+                None,
+                None,
+            ),
+            enums::GeoPoint::Empty(_) => (None, None, None),
+        },
+        enums::MessageMedia::ToDo(t) => {
+            let total = t.todo.list.len();
+            let done = t.completions.as_ref().map_or(0, Vec::len);
+            (
+                Some(MessageAttachment::InfoCard {
+                    badge: "CHECKLIST".to_owned(),
+                    title: t.todo.title.text.clone(),
+                    subtitle: format!("{done} of {total} completed"),
+                }),
+                None,
+                None,
+            )
+        }
+        enums::MessageMedia::Story(s) => (
+            Some(MessageAttachment::InfoCard {
+                badge: "STORY".to_owned(),
+                title: if s.via_mention {
+                    "Mentioned in a story".to_owned()
+                } else {
+                    "Shared story".to_owned()
+                },
+                subtitle: format!("Story #{}", s.id),
+            }),
+            None,
+            None,
+        ),
+        enums::MessageMedia::Giveaway(g) => {
+            let title = g
+                .prize_description
+                .clone()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| format!("{} prizes", g.quantity));
+            let subtitle = match (g.months, g.stars) {
+                (Some(m), _) => format!("{} × {m} months Telegram Premium", g.quantity),
+                (None, Some(st)) => format!("{st} Telegram Stars · {} winners", g.quantity),
+                (None, None) => format!("{} winners", g.quantity),
+            };
+            (
+                Some(MessageAttachment::InfoCard {
+                    badge: "GIVEAWAY".to_owned(),
+                    title,
+                    subtitle,
+                }),
+                None,
+                None,
+            )
+        }
+        enums::MessageMedia::GiveawayResults(g) => (
+            Some(MessageAttachment::InfoCard {
+                badge: "GIVEAWAY".to_owned(),
+                title: format!("{} winners selected", g.winners_count),
+                subtitle: g.prize_description.clone().unwrap_or_default(),
+            }),
+            None,
+            None,
+        ),
+        enums::MessageMedia::Game(g) => (
+            Some(MessageAttachment::InfoCard {
+                badge: "GAME".to_owned(),
+                title: g.game.title.clone(),
+                subtitle: g.game.description.clone(),
+            }),
+            None,
+            None,
+        ),
+        enums::MessageMedia::Invoice(inv) => (
+            Some(MessageAttachment::InfoCard {
+                badge: "INVOICE".to_owned(),
+                title: inv.title.clone(),
+                subtitle: format!(
+                    "{} {} · {}",
+                    inv.total_amount, inv.currency, inv.description
+                ),
+            }),
+            None,
+            None,
+        ),
+        enums::MessageMedia::PaidMedia(pm) => (
+            Some(MessageAttachment::InfoCard {
+                badge: "PAID MEDIA".to_owned(),
+                title: format!("{} Telegram Stars", pm.stars_amount),
+                subtitle: format!("{} media item(s)", pm.extended_media.len()),
+            }),
+            None,
+            None,
+        ),
+        enums::MessageMedia::VideoStream(_) => (
+            Some(MessageAttachment::InfoCard {
+                badge: "LIVE STREAM".to_owned(),
+                title: "Live video stream".to_owned(),
+                subtitle: String::new(),
+            }),
+            None,
+            None,
+        ),
+        enums::MessageMedia::Unsupported(_) => (
+            Some(MessageAttachment::InfoCard {
+                badge: "MEDIA".to_owned(),
+                title: "Unsupported attachment".to_owned(),
+                subtitle: String::new(),
+            }),
+            None,
+            None,
+        ),
+        enums::MessageMedia::Empty(_) | enums::MessageMedia::Widget(_) => (None, None, None),
     }
 }
 
-fn extract_webpage_media(
+pub(crate) fn pending_webpage_id(media: Option<&enums::MessageMedia>) -> Option<i64> {
+    match media {
+        Some(enums::MessageMedia::WebPage(wp)) => match &wp.webpage {
+            enums::WebPage::Pending(p) => Some(p.id),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Converts a resolved TL [`types::WebPage`] into a [`MessageAttachment::WebPage`] and optional photo auto-download.
+#[must_use]
+pub fn extract_webpage_from_page(
     chat: ChatId,
     message_id: i64,
-    media: &types::MessageMediaWebPage,
-) -> (
-    Option<MessageAttachment>,
-    Option<DownloadTarget>,
-    Option<DownloadTarget>,
-) {
-    let enums::WebPage::WebPage(page) = &media.webpage else {
-        return (None, None, None);
-    };
+    page: &types::WebPage,
+) -> (MessageAttachment, Option<DownloadTarget>) {
     let (photo_bytes, auto_dl) = match page.photo.as_ref() {
         Some(enums::Photo::Photo(photo)) => {
             let (thumb_size, _, _) = pick_photo_size(&photo.sizes);
@@ -1573,6 +1734,22 @@ fn extract_webpage_media(
         description: page.description.clone().filter(|s| !s.is_empty()),
         photo_bytes,
     };
+    (attachment, auto_dl)
+}
+
+fn extract_webpage_media(
+    chat: ChatId,
+    message_id: i64,
+    media: &types::MessageMediaWebPage,
+) -> (
+    Option<MessageAttachment>,
+    Option<DownloadTarget>,
+    Option<DownloadTarget>,
+) {
+    let enums::WebPage::WebPage(page) = &media.webpage else {
+        return (None, None, None);
+    };
+    let (attachment, auto_dl) = extract_webpage_from_page(chat, message_id, page);
     (Some(attachment), auto_dl, None)
 }
 
@@ -1630,7 +1807,7 @@ fn extract_document_media(
     let mut file_name = String::new();
     let mut voice_info: Option<(i32, Vec<f32>)> = None;
     let mut audio_info: Option<(Option<String>, Option<String>, i32)> = None;
-    let mut video_info: Option<(i32, i32, i32)> = None;
+    let mut video_info: Option<(i32, i32, i32, bool)> = None;
     let mut sticker_alt: Option<String> = None;
     let mut animated = false;
     for attr in &doc.attributes {
@@ -1654,7 +1831,7 @@ fn extract_document_media(
                     reason = "video duration in seconds fits cleanly in i32"
                 )]
                 let dur = v.duration.max(0.0).round() as i32;
-                video_info = Some((dur, v.w, v.h));
+                video_info = Some((dur, v.w, v.h, v.round_message || media.round));
             }
             enums::DocumentAttribute::Sticker(s) => {
                 sticker_alt = Some(s.alt.clone());
@@ -1671,6 +1848,19 @@ fn extract_document_media(
             _ => None,
         })
     });
+    let doc_thumb_dl = doc
+        .thumbs
+        .as_deref()
+        .and_then(pick_doc_thumb_size)
+        .map(|thumb_size| DownloadTarget::CloudDocumentThumb {
+            chat,
+            message_id,
+            doc_id: doc.id,
+            access_hash: doc.access_hash,
+            file_reference: doc.file_reference.clone(),
+            thumb_size,
+            dc_id: doc.dc_id as i16,
+        });
     if let Some((duration_secs, waveform)) = voice_info {
         let attachment = MessageAttachment::VoiceNote {
             duration_secs,
@@ -1699,8 +1889,8 @@ fn extract_document_media(
     if let Some(alt) = sticker_alt {
         let is_static_image =
             !animated && (doc.mime_type == "image/webp" || doc.mime_type == "image/png");
-        let auto_dl =
-            (is_static_image && doc.size <= 512 * 1024).then(|| DownloadTarget::CloudDocument {
+        let auto_dl = if is_static_image && doc.size <= 512 * 1024 {
+            Some(DownloadTarget::CloudDocument {
                 chat,
                 message_id,
                 doc_id: doc.id,
@@ -1714,7 +1904,10 @@ fn extract_document_media(
                     file_name
                 },
                 mime_type: doc.mime_type.clone(),
-            });
+            })
+        } else {
+            doc_thumb_dl
+        };
         return (
             Some(MessageAttachment::Sticker {
                 alt,
@@ -1725,9 +1918,11 @@ fn extract_document_media(
             None,
         );
     }
-    if let Some((duration_secs, width, height)) = video_info {
+    if let Some((duration_secs, width, height, is_round)) = video_info {
         let display_name = if file_name.is_empty() {
-            if animated {
+            if is_round {
+                "video_note.mp4".to_owned()
+            } else if animated {
                 "animation.mp4".to_owned()
             } else {
                 "video.mp4".to_owned()
@@ -1741,6 +1936,7 @@ fn extract_document_media(
             width,
             height,
             is_gif: animated,
+            is_round,
             size_bytes: doc.size,
             thumb_bytes,
             downloaded: false,
@@ -1757,7 +1953,7 @@ fn extract_document_media(
             file_name: display_name,
             mime_type: doc.mime_type.clone(),
         });
-        return (Some(attachment), None, deferred);
+        return (Some(attachment), doc_thumb_dl, deferred);
     }
     if let Some((title_opt, performer, duration_secs)) = audio_info {
         let fallback_name = if file_name.is_empty() {
@@ -1813,6 +2009,24 @@ fn extract_document_media(
         mime_type: doc.mime_type.clone(),
     });
     (Some(attachment), None, deferred)
+}
+
+fn pick_doc_thumb_size(thumbs: &[enums::PhotoSize]) -> Option<String> {
+    let mut fallback: Option<String> = None;
+    for thumb in thumbs {
+        let size_type = match thumb {
+            enums::PhotoSize::PhotoSize(s) => s.r#type.as_str(),
+            enums::PhotoSize::Progressive(s) => s.r#type.as_str(),
+            _ => continue,
+        };
+        if size_type == "m" {
+            return Some(size_type.to_owned());
+        }
+        if size_type == "s" || fallback.is_none() {
+            fallback = Some(size_type.to_owned());
+        }
+    }
+    fallback
 }
 
 fn pick_photo_size(sizes: &[enums::PhotoSize]) -> (String, i32, i32) {

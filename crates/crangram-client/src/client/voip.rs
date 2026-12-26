@@ -1,6 +1,9 @@
 //! Encrypted 1:1 VoIP signaling, media pumping, IPv6 fallback, and ended-state holdback.
 
-use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use core::{
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    time::Duration,
+};
 
 use crangram_tl::{
     TlDeserialize,
@@ -12,10 +15,15 @@ use crangram_voip::{
         CallAction, CallEndReason, CallEndpoint, CallMedia, CallRole, CallState, DhParams,
         EndpointKind, OutboundDatagram, VOIP_MAX_LAYER, VOIP_MIN_LAYER, VoipCallSession,
     },
-    tgcalls::{TgCallsConfig, TgCallsOutput, TgCallsSession, WebRtcIceServer},
+    tgcalls::{
+        BaselineH264Encoder, TgCallsConfig, TgCallsOutput, TgCallsSession, VideoRxCodec,
+        WebRtcIceServer,
+    },
 };
 use cranpose_services::{
-    UdpSocketHandle, acquire_background_work, fill_random, sockets, unix_time_ms,
+    AccessUnit, DecoderConfig, DecoderOutput, UdpSocketHandle, VideoCodec, VideoDecoder,
+    acquire_background_work, fill_random, latest_camera_frame, sockets, start_camera, stop_camera,
+    unix_time_ms,
 };
 use zeroize::Zeroize;
 
@@ -27,9 +35,11 @@ use crate::{
 };
 
 const CALL_AUDIO_TARGET_BUFFER: usize = FRAME_SAMPLES_20MS * 5;
-const MAX_UDP_READS_PER_TICK: usize = 32;
+const MAX_UDP_READS_PER_TICK: usize = 128;
 const CALL_ENDED_DISPLAY_MS: u64 = 2_500;
 const CALL_UI_TICK_INTERVAL_MS: u64 = 100;
+const VIDEO_TX_INTERVAL_MS: u64 = 200;
+const VIDEO_TX_RTP_STEP_90KHZ: u32 = 18_000;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CallUiState {
@@ -37,6 +47,8 @@ pub(crate) struct CallUiState {
     emojis: Option<[&'static str; 4]>,
     muted: bool,
     peer_muted: bool,
+    local_video_active: bool,
+    peer_video_active: bool,
     active_endpoint: Option<EndpointKind>,
 }
 
@@ -110,6 +122,29 @@ pub(crate) fn handle_toggle_call_speaker(c: &mut TelegramClient) {
     }
 }
 
+pub(crate) fn handle_toggle_call_video(c: &mut TelegramClient) {
+    let Some(ref mut call) = c.active_call else {
+        return;
+    };
+    let next = !call.local_video_active;
+    call.local_video_active = next;
+    if next {
+        if !call.camera_started {
+            match start_camera() {
+                Ok(()) => call.camera_started = true,
+                Err(err) => log::warn!("call camera unavailable: {err}"),
+            }
+        }
+    } else if call.camera_started {
+        stop_camera();
+        call.camera_started = false;
+    }
+    if let Some(ref mut tg) = call.tgcalls {
+        tg.set_local_video_active(next);
+    }
+    c.mark_dirty();
+}
+
 pub(crate) fn on_call_config(c: &mut TelegramClient, body: &[u8]) {
     if let Ok(cfg) = types::DataJson::from_bytes(body) {
         c.call_config_json = Some(cfg.data);
@@ -159,6 +194,18 @@ fn begin_outgoing_call(
         session,
         tgcalls: None,
         tgcalls_connected_at_ms: None,
+        video_decoder: None,
+        video_decoder_codec: None,
+        remote_video_frames: None,
+        video_rx_pts_us: 0,
+        video_rx_submitted: 0,
+        h264_encoder: BaselineH264Encoder::new(),
+        local_video_active: media.is_video(),
+        camera_started: false,
+        last_camera_seq: 0,
+        last_video_tx_ms: 0,
+        video_tx_ts: 0,
+        pending_signaling: Vec::new(),
         peer_name,
         media,
         call_id: None,
@@ -212,6 +259,18 @@ fn begin_incoming_call(c: &mut TelegramClient, req: types::PhoneCallRequested, p
         session,
         tgcalls: None,
         tgcalls_connected_at_ms: None,
+        video_decoder: None,
+        video_decoder_codec: None,
+        remote_video_frames: None,
+        video_rx_pts_us: 0,
+        video_rx_submitted: 0,
+        h264_encoder: BaselineH264Encoder::new(),
+        local_video_active: media.is_video(),
+        camera_started: false,
+        last_camera_seq: 0,
+        last_video_tx_ms: 0,
+        video_tx_ts: 0,
+        pending_signaling: Vec::new(),
         peer_name,
         media,
         call_id: Some(req.id),
@@ -257,8 +316,13 @@ pub(crate) fn handle_signaling_data(
             {
                 out_signaling = Some((id, hash, sig));
             }
-        } else if let Ok(packets) = call.session.on_signaling_data(data, now_ms) {
-            send_udp_datagrams(&mut call.udp, &packets);
+        } else {
+            if call.pending_signaling.len() < 64 {
+                call.pending_signaling.push(data.to_vec());
+            }
+            if let Ok(packets) = call.session.on_signaling_data(data, now_ms) {
+                send_udp_datagrams(&mut call.udp, &packets);
+            }
         }
     }
     if let Some((call_id, access_hash, payloads)) = out_signaling {
@@ -303,6 +367,15 @@ pub(crate) fn handle_phone_call(
         enums::PhoneCall::PhoneCall(pc) => {
             let endpoints = extract_call_endpoints(&pc.connections);
             let webrtc_servers = extract_webrtc_servers(&pc.connections);
+            log::info!(
+                "PhoneCall confirmed id={} video={} p2p={} lib_versions={:?} reflectors={} webrtc_servers={}",
+                pc.id,
+                pc.video,
+                pc.p2p_allowed,
+                pc.protocol.library_versions,
+                endpoints.len(),
+                webrtc_servers.len()
+            );
             let mut should_start_media = false;
             if let Some(ref mut call) = c.active_call {
                 call.call_id = Some(pc.id);
@@ -348,7 +421,7 @@ fn dispatch_call_action(c: &mut TelegramClient, action: CallAction) {
         udp_reflector: true,
         min_layer: VOIP_MIN_LAYER,
         max_layer: VOIP_MAX_LAYER,
-        library_versions: vec!["10.0.0".to_owned(), "9.0.0".to_owned(), "2.4.4".to_owned()],
+        library_versions: vec!["9.0.0".to_owned(), "8.0.0".to_owned(), "2.4.4".to_owned()],
     };
     match action {
         CallAction::RequestCall {
@@ -484,8 +557,20 @@ fn start_call_media(c: &mut TelegramClient, webrtc_servers: Vec<WebRtcIceServer>
             if fill_random(&mut entropy).is_ok() {
                 let now_ms = unix_time_ms();
                 let mut key_copy = call_key;
+                let mut rx_video_codecs = Vec::new();
+                if VideoDecoder::capabilities(VideoCodec::H264).is_ok() {
+                    rx_video_codecs.push(VideoRxCodec::H264);
+                }
+                if VideoDecoder::capabilities(VideoCodec::Vp9).is_ok() {
+                    rx_video_codecs.push(VideoRxCodec::Vp9);
+                }
+                if rx_video_codecs.is_empty() {
+                    rx_video_codecs.push(VideoRxCodec::H264);
+                }
                 let cfg = TgCallsConfig {
                     is_outgoing: call.session.role() == CallRole::Caller,
+                    video_enabled: true,
+                    rx_video_codecs,
                     call_key: key_copy,
                     entropy,
                     now_unix_secs: now_ms / 1_000,
@@ -496,11 +581,17 @@ fn start_call_media(c: &mut TelegramClient, webrtc_servers: Vec<WebRtcIceServer>
                 entropy.zeroize();
                 match TgCallsSession::new(cfg) {
                     Ok(mut tg) => {
+                        tg.set_local_video_active(call.local_video_active);
                         if let Some(local) = call.udp.as_ref().and_then(UdpSocketHandle::local_addr)
                         {
                             tg.add_local_candidate(local);
                         }
                         tg.start_initial_setup(now_ms);
+                        for buffered in core::mem::take(&mut call.pending_signaling) {
+                            if let Err(err) = tg.handle_signaling(&buffered, now_ms) {
+                                log::debug!("buffered tgcalls signaling skipped: {err}");
+                            }
+                        }
                         send_tgcalls_udp(&mut call.udp, &tg.drain_udp());
                         let sig = tg.drain_signaling();
                         if !sig.is_empty()
@@ -514,6 +605,20 @@ fn start_call_media(c: &mut TelegramClient, webrtc_servers: Vec<WebRtcIceServer>
                         log::warn!("failed to start tgcalls WebRTC session, using fallback: {err}");
                     }
                 }
+            }
+        }
+        if call.video_decoder.is_none() {
+            open_call_video_decoder(
+                &mut call.video_decoder,
+                &mut call.video_decoder_codec,
+                &mut call.remote_video_frames,
+                VideoCodec::H264,
+            );
+        }
+        if call.local_video_active && !call.camera_started {
+            match start_camera() {
+                Ok(()) => call.camera_started = true,
+                Err(err) => log::warn!("failed to start call camera: {err}"),
             }
         }
         if call.bg_lease.is_none() {
@@ -559,6 +664,14 @@ fn end_call_with_reason(c: &mut TelegramClient, reason: CallEndReason, banner: O
     c.audio.stop_capture();
     c.audio.stop_playback();
     if let Some(ref mut call) = c.active_call {
+        if call.camera_started {
+            stop_camera();
+            call.camera_started = false;
+        }
+        call.local_video_active = false;
+        call.video_decoder = None;
+        call.video_decoder_codec = None;
+        call.remote_video_frames = None;
         call.udp = None;
         call.tgcalls = None;
         call.bg_lease = None;
@@ -575,6 +688,11 @@ fn end_call_with_reason(c: &mut TelegramClient, reason: CallEndReason, banner: O
 fn clear_call(c: &mut TelegramClient) {
     c.audio.stop_capture();
     c.audio.stop_playback();
+    if let Some(ref call) = c.active_call
+        && call.camera_started
+    {
+        stop_camera();
+    }
     c.active_call = None;
     c.call_ended_at_ms = None;
     c.mark_dirty();
@@ -632,6 +750,67 @@ pub(crate) fn tick_active_call(c: &mut TelegramClient, now_ms: u64) {
                     break;
                 }
             }
+            for au in tg.drain_video_access_units() {
+                let target_codec = match au.codec {
+                    VideoRxCodec::H264 => VideoCodec::H264,
+                    VideoRxCodec::Vp9 => VideoCodec::Vp9,
+                };
+                if call.video_decoder_codec != Some(target_codec) {
+                    open_call_video_decoder(
+                        &mut call.video_decoder,
+                        &mut call.video_decoder_codec,
+                        &mut call.remote_video_frames,
+                        target_codec,
+                    );
+                    mark_dirty = true;
+                }
+                if let Some(ref mut decoder) = call.video_decoder {
+                    call.video_rx_pts_us = call.video_rx_pts_us.saturating_add(33_333);
+                    let unit = AccessUnit {
+                        data: &au.data,
+                        timestamp: Duration::from_micros(call.video_rx_pts_us),
+                        metadata: 0,
+                    };
+                    match decoder.submit(unit) {
+                        Ok(()) => {
+                            call.video_rx_submitted += 1;
+                            if call.video_rx_submitted == 1 {
+                                log::info!(
+                                    "call video decoder submitted first {:?} frame ({} bytes, keyframe={})",
+                                    target_codec,
+                                    au.data.len(),
+                                    au.is_keyframe
+                                );
+                            }
+                        }
+                        Err(cranpose_services::DecoderError::NeedsKeyframe) => {
+                            tg.request_keyframe(now_ms);
+                        }
+                        Err(err) => {
+                            log::debug!("call video decoder submit skipped: {err}");
+                        }
+                    }
+                }
+            }
+            if call.local_video_active
+                && tg.is_connected()
+                && now_ms.saturating_sub(call.last_video_tx_ms) >= VIDEO_TX_INTERVAL_MS
+                && let Some(cam_frame) = latest_camera_frame()
+                && cam_frame.sequence != call.last_camera_seq
+            {
+                call.last_camera_seq = cam_frame.sequence;
+                call.last_video_tx_ms = now_ms;
+                let upright = cam_frame.upright_rgba8();
+                let annex_b =
+                    call.h264_encoder
+                        .encode_rgba(&upright.rgba, upright.width, upright.height);
+                if !annex_b.is_empty() {
+                    call.video_tx_ts = call.video_tx_ts.wrapping_add(VIDEO_TX_RTP_STEP_90KHZ);
+                    if let Err(err) = tg.push_video_annex_b(&annex_b, call.video_tx_ts, now_ms) {
+                        log::debug!("tgcalls video push failed: {err}");
+                    }
+                }
+            }
             tg.tick(now_ms);
             send_tgcalls_udp(&mut call.udp, &tg.drain_udp());
             let sig = tg.drain_signaling();
@@ -662,8 +841,14 @@ pub(crate) fn tick_active_call(c: &mut TelegramClient, now_ms: u64) {
                 emojis: metrics.emojis,
                 muted: metrics.muted,
                 peer_muted: tg.is_peer_muted(),
+                local_video_active: call.local_video_active,
+                peer_video_active: tg.is_peer_video_active(),
                 active_endpoint: if connected {
-                    Some(EndpointKind::PeerToPeer)
+                    Some(if tg.is_relayed() {
+                        EndpointKind::Reflector
+                    } else {
+                        EndpointKind::PeerToPeer
+                    })
                 } else {
                     metrics.active_endpoint
                 },
@@ -721,6 +906,8 @@ pub(crate) fn tick_active_call(c: &mut TelegramClient, now_ms: u64) {
                 emojis: metrics.emojis,
                 muted: metrics.muted,
                 peer_muted: call.session.is_peer_muted(),
+                local_video_active: call.local_video_active,
+                peer_video_active: false,
                 active_endpoint: metrics.active_endpoint,
             };
             let state_changed = call.last_ui_state != Some(ui_state);
@@ -740,6 +927,26 @@ pub(crate) fn tick_active_call(c: &mut TelegramClient, now_ms: u64) {
         end_call_with_reason(c, CallEndReason::Disconnect, Some(reason));
     } else if mark_dirty {
         c.mark_dirty();
+    }
+}
+
+fn open_call_video_decoder(
+    decoder_slot: &mut Option<VideoDecoder>,
+    codec_slot: &mut Option<VideoCodec>,
+    frames_slot: &mut Option<cranpose_services::DecodedFrames>,
+    codec: VideoCodec,
+) {
+    let mut dec_cfg = DecoderConfig::new(codec, 1280, 720, DecoderOutput::Frames { depth: 4 });
+    dec_cfg.input_wait = Duration::ZERO;
+    match VideoDecoder::new(dec_cfg) {
+        Ok(decoder) => {
+            *frames_slot = Some(decoder.frames());
+            *decoder_slot = Some(decoder);
+            *codec_slot = Some(codec);
+        }
+        Err(err) => {
+            log::debug!("call {codec:?} hardware decoder unavailable: {err}");
+        }
     }
 }
 

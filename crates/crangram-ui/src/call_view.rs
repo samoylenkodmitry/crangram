@@ -4,6 +4,10 @@ use std::{rc::Rc, time::Duration};
 
 use crangram_client::model::VoipCallView;
 use crangram_voip::protocol::{CallEndReason, CallMedia, CallState, EndpointKind};
+#[cfg(feature = "video")]
+use cranpose::PlayerSurface;
+#[cfg(feature = "video")]
+use cranpose::prelude::ContentScale;
 use cranpose::{
     DisposableEffect,
     modal::register_modal,
@@ -133,157 +137,232 @@ fn FullScreenCallView(call: VoipCallView, palette: CrangramPalette, vm: Handle<C
     let bottom_inset = insets.safe_area.bottom.max(insets.ime.bottom);
     let call_bg = Color::from_rgb_u8(0x0B, 0x15, 0x20);
     let is_ringing = call.state == CallState::IncomingRinging;
+    #[cfg(feature = "video")]
+    let remote_frames = call
+        .remote_video
+        .as_ref()
+        .filter(|_| call.peer_video_active || call.media.is_video())
+        .map(crangram_client::model::RemoteVideoStream::frames);
+    #[cfg(feature = "video")]
+    let show_video_stage = remote_frames.is_some() && call.peer_video_active;
+    #[cfg(not(feature = "video"))]
+    let show_video_stage = false;
 
     Box(
-        Modifier::empty()
-            .fill_max_size()
-            .background(call_bg)
-            .padding_each(
-                insets.safe_area.left + 24.0,
-                insets.safe_area.top + 20.0,
-                insets.safe_area.right + 24.0,
-                bottom_inset + 24.0,
-            ),
+        Modifier::empty().fill_max_size().background(call_bg),
         BoxSpec::new().content_alignment(Alignment::CENTER),
         move || {
-            Row(
-                Modifier::empty()
-                    .align(Alignment::TOP_CENTER)
-                    .fill_max_width(),
-                RowSpec::new()
-                    .horizontal_arrangement(LinearArrangement::SpaceBetween)
-                    .vertical_alignment(VerticalAlignment::CenterVertically),
-                move || {
-                    PillButton(
-                        "Minimize".to_string(),
-                        Color::from_rgba_u8(255, 255, 255, 28),
-                        Color::from_rgb_u8(240, 244, 248),
-                        Modifier::empty(),
-                        move || vm.get().on_toggle_minimized(),
+            #[cfg(feature = "video")]
+            if let Some(frames) = remote_frames.clone() {
+                PlayerSurface(
+                    frames,
+                    Modifier::empty().fill_max_size(),
+                    ContentScale::Crop,
+                );
+                if show_video_stage {
+                    Box(
+                        Modifier::empty()
+                            .fill_max_size()
+                            .background(Color::from_rgba_u8(0x0B, 0x15, 0x20, 96)),
+                        BoxSpec::new(),
+                        || {},
                     );
-                    Row(
-                        Modifier::empty(),
-                        RowSpec::new()
-                            .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
-                            .vertical_alignment(VerticalAlignment::CenterVertically),
-                        move || {
-                            Box(
-                                Modifier::empty()
-                                    .background(Color::from_rgba_u8(0x2A, 0xAB, 0xEE, 0x38))
-                                    .rounded_corners(12.0)
-                                    .padding_symmetric(10.0, 5.0),
-                                BoxSpec::new(),
-                                move || {
-                                    Text(
-                                        endpoint_label,
-                                        Modifier::empty(),
-                                        text_style(
-                                            12.0,
-                                            FontWeight::SEMI_BOLD,
-                                            palette.accent_text,
-                                        ),
-                                    );
-                                },
-                            );
-                            Row(
-                                Modifier::empty()
-                                    .height_in(36.0, f32::INFINITY)
-                                    .background(if show_stats.get() {
-                                        Color::from_rgba_u8(255, 255, 255, 48)
-                                    } else {
-                                        Color::from_rgba_u8(255, 255, 255, 20)
-                                    })
-                                    .rounded_corners(12.0)
-                                    .clickable(move |_: Point| {
-                                        show_stats.set(!show_stats.get());
-                                    })
-                                    .padding_symmetric(10.0, 5.0),
-                                RowSpec::new()
-                                    .horizontal_arrangement(LinearArrangement::SpacedBy(5.0))
-                                    .vertical_alignment(VerticalAlignment::CenterVertically),
-                                move || {
-                                    VectorIcon(
-                                        IconKind::Stats,
-                                        Color::from_rgb_u8(240, 244, 248),
-                                        14.0,
-                                    );
-                                    Text(
-                                        "Stats",
-                                        Modifier::empty(),
-                                        text_style(
-                                            12.0,
-                                            FontWeight::SEMI_BOLD,
-                                            Color::from_rgb_u8(240, 244, 248),
-                                        ),
-                                    );
-                                },
-                            );
-                        },
-                    );
-                },
-            );
-
+                }
+            }
             let call_inner = call.clone();
             let status_inner = status.clone();
-            Column(
-                Modifier::empty()
-                    .align(Alignment::CENTER)
-                    .width_in(280.0, 440.0)
-                    .fill_max_width()
-                    .vertical_scroll(scroll, false)
-                    .padding_each(0.0, 56.0, 0.0, 16.0),
-                ColumnSpec::new()
-                    .vertical_arrangement(LinearArrangement::SpacedBy(20.0))
-                    .horizontal_alignment(HorizontalAlignment::CenterHorizontally),
+            Box(
+                Modifier::empty().fill_max_size().padding_each(
+                    insets.safe_area.left + 24.0,
+                    insets.safe_area.top + 20.0,
+                    insets.safe_area.right + 24.0,
+                    bottom_inset + 24.0,
+                ),
+                BoxSpec::new().content_alignment(Alignment::CENTER),
                 move || {
-                    CallAvatarWithPulse(
-                        call_inner.peer_name.clone(),
-                        color_idx,
-                        is_ringing,
-                        call_bg,
-                        palette,
-                    );
-                    let peer_name_lbl = call_inner.peer_name.clone();
-                    let status_lbl = status_inner.clone();
-                    Column(
-                        Modifier::empty(),
-                        ColumnSpec::new()
-                            .vertical_arrangement(LinearArrangement::SpacedBy(4.0))
-                            .horizontal_alignment(HorizontalAlignment::CenterHorizontally),
+                    Row(
+                        Modifier::empty()
+                            .align(Alignment::TOP_CENTER)
+                            .fill_max_width(),
+                        RowSpec::new()
+                            .horizontal_arrangement(LinearArrangement::SpaceBetween)
+                            .vertical_alignment(VerticalAlignment::CenterVertically),
                         move || {
-                            Text(
-                                peer_name_lbl.clone(),
+                            PillButton(
+                                "Minimize".to_string(),
+                                Color::from_rgba_u8(255, 255, 255, 28),
+                                Color::from_rgb_u8(240, 244, 248),
                                 Modifier::empty(),
-                                text_style(
-                                    24.0,
-                                    FontWeight::BOLD,
-                                    Color::from_rgb_u8(255, 255, 255),
-                                ),
+                                move || vm.get().on_toggle_minimized(),
                             );
-                            Text(
-                                status_lbl.clone(),
+                            Row(
                                 Modifier::empty(),
-                                text_style(
-                                    15.0,
-                                    FontWeight::MEDIUM,
-                                    Color::from_rgb_u8(186, 206, 226),
-                                ),
+                                RowSpec::new()
+                                    .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
+                                    .vertical_alignment(VerticalAlignment::CenterVertically),
+                                move || {
+                                    Box(
+                                        Modifier::empty()
+                                            .background(Color::from_rgba_u8(0x2A, 0xAB, 0xEE, 0x38))
+                                            .rounded_corners(12.0)
+                                            .padding_symmetric(10.0, 5.0),
+                                        BoxSpec::new(),
+                                        move || {
+                                            Text(
+                                                endpoint_label,
+                                                Modifier::empty(),
+                                                text_style(
+                                                    12.0,
+                                                    FontWeight::SEMI_BOLD,
+                                                    palette.accent_text,
+                                                ),
+                                            );
+                                        },
+                                    );
+                                    if call.peer_video_active || call.local_video_active {
+                                        let video_badge =
+                                            match (call.peer_video_active, call.local_video_active)
+                                            {
+                                                (true, true) => "Video 2-Way",
+                                                (true, false) => "Remote Video",
+                                                (false, true) => "Camera On",
+                                                (false, false) => "",
+                                            };
+                                        Box(
+                                            Modifier::empty()
+                                                .background(Color::from_rgba_u8(
+                                                    0x2E, 0xBD, 0x54, 0x48,
+                                                ))
+                                                .rounded_corners(12.0)
+                                                .padding_symmetric(10.0, 5.0),
+                                            BoxSpec::new(),
+                                            move || {
+                                                Text(
+                                                    video_badge,
+                                                    Modifier::empty(),
+                                                    text_style(
+                                                        12.0,
+                                                        FontWeight::SEMI_BOLD,
+                                                        Color::from_rgb_u8(230, 255, 236),
+                                                    ),
+                                                );
+                                            },
+                                        );
+                                    }
+                                    Row(
+                                        Modifier::empty()
+                                            .height_in(36.0, f32::INFINITY)
+                                            .background(if show_stats.get() {
+                                                Color::from_rgba_u8(255, 255, 255, 48)
+                                            } else {
+                                                Color::from_rgba_u8(255, 255, 255, 20)
+                                            })
+                                            .rounded_corners(12.0)
+                                            .clickable(move |_: Point| {
+                                                show_stats.set(!show_stats.get());
+                                            })
+                                            .padding_symmetric(10.0, 5.0),
+                                        RowSpec::new()
+                                            .horizontal_arrangement(LinearArrangement::SpacedBy(
+                                                5.0,
+                                            ))
+                                            .vertical_alignment(
+                                                VerticalAlignment::CenterVertically,
+                                            ),
+                                        move || {
+                                            VectorIcon(
+                                                IconKind::Stats,
+                                                Color::from_rgb_u8(240, 244, 248),
+                                                14.0,
+                                            );
+                                            Text(
+                                                "Stats",
+                                                Modifier::empty(),
+                                                text_style(
+                                                    12.0,
+                                                    FontWeight::SEMI_BOLD,
+                                                    Color::from_rgb_u8(240, 244, 248),
+                                                ),
+                                            );
+                                        },
+                                    );
+                                },
                             );
                         },
                     );
-                    if let Some(emojis) = call_inner.emojis {
-                        EmojiVerificationCard(emojis);
-                    }
-                    if show_stats.get() {
-                        CallMetricsPill(&call_inner, palette);
-                        MicLevelMeter(call_inner.mic_level, palette.secret_green);
-                    }
-                    CallActionButtons(
-                        call_inner.state,
-                        call_inner.muted,
-                        call_inner.speaker,
-                        palette,
-                        vm,
+
+                    let call_col = call_inner.clone();
+                    let status_col = status_inner.clone();
+                    Column(
+                        Modifier::empty()
+                            .align(if show_video_stage {
+                                Alignment::BOTTOM_CENTER
+                            } else {
+                                Alignment::CENTER
+                            })
+                            .width_in(280.0, 440.0)
+                            .fill_max_width()
+                            .vertical_scroll(scroll, false)
+                            .padding_each(0.0, 56.0, 0.0, 16.0),
+                        ColumnSpec::new()
+                            .vertical_arrangement(LinearArrangement::SpacedBy(20.0))
+                            .horizontal_alignment(HorizontalAlignment::CenterHorizontally),
+                        move || {
+                            if !show_video_stage {
+                                CallAvatarWithPulse(
+                                    call_col.peer_name.clone(),
+                                    color_idx,
+                                    is_ringing,
+                                    call_bg,
+                                    palette,
+                                );
+                            }
+                            let peer_name_lbl = call_col.peer_name.clone();
+                            let status_lbl = status_col.clone();
+                            Column(
+                                Modifier::empty(),
+                                ColumnSpec::new()
+                                    .vertical_arrangement(LinearArrangement::SpacedBy(4.0))
+                                    .horizontal_alignment(HorizontalAlignment::CenterHorizontally),
+                                move || {
+                                    Text(
+                                        peer_name_lbl.clone(),
+                                        Modifier::empty(),
+                                        text_style(
+                                            24.0,
+                                            FontWeight::BOLD,
+                                            Color::from_rgb_u8(255, 255, 255),
+                                        ),
+                                    );
+                                    Text(
+                                        status_lbl.clone(),
+                                        Modifier::empty(),
+                                        text_style(
+                                            15.0,
+                                            FontWeight::MEDIUM,
+                                            Color::from_rgb_u8(186, 206, 226),
+                                        ),
+                                    );
+                                },
+                            );
+                            if let Some(emojis) = call_col.emojis {
+                                EmojiVerificationCard(emojis);
+                            }
+                            if show_stats.get() {
+                                CallMetricsPill(&call_col, palette);
+                                MicLevelMeter(call_col.mic_level, palette.secret_green);
+                            }
+                            CallActionButtons(
+                                CallControlsState {
+                                    state: call_col.state,
+                                    muted: call_col.muted,
+                                    speaker: call_col.speaker,
+                                    video_active: call_col.local_video_active,
+                                },
+                                palette,
+                                vm,
+                            );
+                        },
                     );
                 },
             );
@@ -488,21 +567,27 @@ fn LabeledCallButton(
     );
 }
 
-#[composable]
-fn CallActionButtons(
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CallControlsState {
     state: CallState,
     muted: bool,
     speaker: bool,
+    video_active: bool,
+}
+
+#[composable]
+fn CallActionButtons(
+    controls: CallControlsState,
     palette: CrangramPalette,
     vm: Handle<CallViewModel>,
 ) {
     Row(
         Modifier::empty(),
         RowSpec::new()
-            .horizontal_arrangement(LinearArrangement::SpacedBy(24.0))
+            .horizontal_arrangement(LinearArrangement::SpacedBy(18.0))
             .vertical_alignment(VerticalAlignment::Top),
         move || {
-            if state == CallState::IncomingRinging {
+            if controls.state == CallState::IncomingRinging {
                 LabeledCallButton(
                     IconKind::PhoneHangup,
                     "Decline",
@@ -519,36 +604,51 @@ fn CallActionButtons(
                 );
             } else {
                 LabeledCallButton(
-                    if muted {
+                    if controls.muted {
                         IconKind::MicOff
                     } else {
                         IconKind::Mic
                     },
-                    if muted { "Unmute" } else { "Mute" },
-                    if muted {
+                    if controls.muted { "Unmute" } else { "Mute" },
+                    if controls.muted {
                         palette.warning_amber
                     } else {
                         Color::from_rgba_u8(255, 255, 255, 36)
                     },
-                    60.0,
+                    56.0,
                     move || vm.get().on_toggle_mute(),
+                );
+                LabeledCallButton(
+                    IconKind::Video,
+                    if controls.video_active {
+                        "Cam On"
+                    } else {
+                        "Camera"
+                    },
+                    if controls.video_active {
+                        palette.secret_green
+                    } else {
+                        Color::from_rgba_u8(255, 255, 255, 36)
+                    },
+                    56.0,
+                    move || vm.get().on_toggle_video(),
                 );
                 LabeledCallButton(
                     IconKind::Speaker,
                     "Speaker",
-                    if speaker {
+                    if controls.speaker {
                         palette.accent
                     } else {
                         Color::from_rgba_u8(255, 255, 255, 36)
                     },
-                    60.0,
+                    56.0,
                     move || vm.get().on_toggle_speaker(),
                 );
                 LabeledCallButton(
                     IconKind::PhoneHangup,
                     "End",
                     palette.danger_red,
-                    60.0,
+                    56.0,
                     move || vm.get().on_hangup(),
                 );
             }

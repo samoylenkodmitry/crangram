@@ -36,11 +36,28 @@ pub(crate) struct VideoViewData {
     pub(crate) width: i32,
     pub(crate) height: i32,
     pub(crate) is_gif: bool,
+    pub(crate) is_round: bool,
     pub(crate) size_bytes: i64,
     pub(crate) thumb_bytes: Option<Vec<u8>>,
     pub(crate) downloaded: bool,
     pub(crate) downloading: bool,
     pub(crate) max_width: f32,
+}
+
+#[derive(Clone, PartialEq)]
+pub(crate) struct VenueViewData {
+    pub(crate) title: String,
+    pub(crate) address: String,
+    pub(crate) lat: f64,
+    pub(crate) lon: f64,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct InfoCardViewData {
+    pub(crate) badge: String,
+    pub(crate) title: String,
+    pub(crate) subtitle: String,
+    pub(crate) outgoing: bool,
 }
 
 #[derive(Clone, PartialEq)]
@@ -66,7 +83,6 @@ pub(crate) struct WebPageViewData {
     pub(crate) description: Option<String>,
     pub(crate) photo_bytes: Option<Vec<u8>>,
     pub(crate) outgoing: bool,
-    pub(crate) max_width: f32,
 }
 
 #[derive(Clone, PartialEq)]
@@ -147,18 +163,34 @@ pub(crate) fn VideoAttachment(
     palette: CrangramPalette,
     vm: Handle<ChatViewModel>,
 ) {
-    let ratio = if data.width > 0 && data.height > 0 {
+    let ratio = if data.is_round {
+        1.0
+    } else if data.width > 0 && data.height > 0 {
         (data.width as f32 / data.height as f32).clamp(0.7, 2.0)
     } else {
         1.5
     };
-    let box_w = (data.max_width - 28.0).clamp(180.0, 260.0);
-    let box_h = (box_w / ratio).clamp(110.0, 240.0);
+    let box_w = if data.is_round {
+        184.0
+    } else {
+        (data.max_width - 28.0).clamp(180.0, 260.0)
+    };
+    let box_h = if data.is_round {
+        box_w
+    } else {
+        (box_w / ratio).clamp(110.0, 240.0)
+    };
+    let corner_radius = if data.is_round { box_w * 0.5 } else { 10.0 };
     let chat = data.chat;
     let message_id = data.message_id;
     let downloaded = data.downloaded;
     let downloading = data.downloading;
-    let badge = if data.is_gif {
+    let badge = if data.is_round {
+        format!(
+            "VIDEO NOTE · {}",
+            format_duration(data.duration_secs.max(0) as u32)
+        )
+    } else if data.is_gif {
         format!("GIF · {}", format_bytes(data.size_bytes))
     } else {
         format!(
@@ -179,7 +211,7 @@ pub(crate) fn VideoAttachment(
         Modifier::empty()
             .size_points(box_w, box_h)
             .background(palette.code_bg)
-            .rounded_corners(10.0)
+            .rounded_corners(corner_radius)
             .clip_to_bounds()
             .clickable(move |_: Point| {
                 if downloading {
@@ -328,7 +360,6 @@ pub(crate) fn WebPageAttachment(data: WebPageViewData, palette: CrangramPalette)
     let url_click = data.url.clone();
     let chat = data.chat;
     let message_id = data.message_id;
-    let thumb_w = (data.max_width - 52.0).clamp(150.0, 240.0);
 
     Row(
         Modifier::empty()
@@ -401,7 +432,8 @@ pub(crate) fn WebPageAttachment(data: WebPageViewData, palette: CrangramPalette)
                         Box(
                             Modifier::empty()
                                 .padding_each(0.0, 4.0, 0.0, 0.0)
-                                .size_points(thumb_w, 120.0)
+                                .fill_max_width()
+                                .height(136.0)
                                 .rounded_corners(7.0)
                                 .clip_to_bounds(),
                             BoxSpec::new(),
@@ -655,6 +687,153 @@ pub(crate) fn GeoPointAttachment(lat: f64, lon: f64, palette: CrangramPalette) {
                     .padding_vertical(2.0),
                 link_style(12.0, palette.accent_text),
             );
+        },
+    );
+}
+
+#[composable]
+pub(crate) fn VenueAttachment(data: VenueViewData, palette: CrangramPalette) {
+    let uri = local_uri_handler().current();
+    let maps_url = format!("https://maps.google.com/?q={:.5},{:.5}", data.lat, data.lon);
+    Column(
+        Modifier::empty()
+            .width_in(190.0, 280.0)
+            .background(palette.code_bg)
+            .rounded_corners(10.0)
+            .padding(10.0),
+        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(3.0)),
+        move || {
+            let title = data.title.clone();
+            Row(
+                Modifier::empty(),
+                RowSpec::new()
+                    .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
+                    .vertical_alignment(VerticalAlignment::CenterVertically),
+                move || {
+                    VectorIcon(IconKind::Location, palette.accent_text, 15.0);
+                    Text(
+                        if title.is_empty() {
+                            "Venue".to_string()
+                        } else {
+                            title.clone()
+                        },
+                        Modifier::empty(),
+                        text_style(13.5, FontWeight::SEMI_BOLD, palette.text_primary),
+                    );
+                },
+            );
+            if !data.address.is_empty() {
+                Text(
+                    data.address.clone(),
+                    Modifier::empty(),
+                    text_style(12.0, FontWeight::NORMAL, palette.text_secondary),
+                );
+            }
+            let url = maps_url.clone();
+            let u = Rc::clone(&uri);
+            Text(
+                "Open in Maps",
+                Modifier::empty()
+                    .clickable(move |_: Point| {
+                        if let Err(err) = u.open_uri(&url) {
+                            log::warn!("failed to open venue URL: {err}");
+                        }
+                    })
+                    .padding_vertical(2.0),
+                link_style(12.0, palette.accent_text),
+            );
+        },
+    );
+}
+
+#[composable]
+pub(crate) fn GeoLiveAttachment(lat: f64, lon: f64, period_secs: i32, palette: CrangramPalette) {
+    let uri = local_uri_handler().current();
+    let maps_url = format!("https://maps.google.com/?q={lat:.5},{lon:.5}");
+    let mins = (period_secs.max(0) / 60).max(1);
+    Column(
+        Modifier::empty()
+            .width_in(190.0, 280.0)
+            .background(palette.code_bg)
+            .rounded_corners(10.0)
+            .padding(10.0),
+        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(4.0)),
+        move || {
+            Row(
+                Modifier::empty(),
+                RowSpec::new()
+                    .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
+                    .vertical_alignment(VerticalAlignment::CenterVertically),
+                move || {
+                    VectorIcon(IconKind::Location, palette.secret_green, 15.0);
+                    Text(
+                        format!("Live Location ({mins}m)"),
+                        Modifier::empty(),
+                        text_style(13.0, FontWeight::SEMI_BOLD, palette.text_primary),
+                    );
+                },
+            );
+            Text(
+                format!("{lat:.5}, {lon:.5}"),
+                Modifier::empty(),
+                text_style(12.0, FontWeight::NORMAL, palette.text_secondary),
+            );
+            let url = maps_url.clone();
+            let u = Rc::clone(&uri);
+            Text(
+                "Open in Maps",
+                Modifier::empty()
+                    .clickable(move |_: Point| {
+                        if let Err(err) = u.open_uri(&url) {
+                            log::warn!("failed to open live geo URL: {err}");
+                        }
+                    })
+                    .padding_vertical(2.0),
+                link_style(12.0, palette.accent_text),
+            );
+        },
+    );
+}
+
+#[composable]
+pub(crate) fn InfoCardAttachment(data: InfoCardViewData, palette: CrangramPalette) {
+    let card_bg = if data.outgoing {
+        palette.bubble_out_doc_bg
+    } else {
+        palette.code_bg
+    };
+    let badge_color = if data.outgoing {
+        palette.bubble_out_link
+    } else {
+        palette.accent_text
+    };
+    Column(
+        Modifier::empty()
+            .width_in(190.0, 300.0)
+            .background(card_bg)
+            .rounded_corners(10.0)
+            .padding(10.0),
+        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(4.0)),
+        move || {
+            Text(
+                data.badge.clone(),
+                Modifier::empty(),
+                text_style(10.5, FontWeight::BOLD, badge_color),
+            );
+            if !data.title.is_empty() {
+                Text(
+                    data.title.clone(),
+                    Modifier::empty(),
+                    text_style(13.5, FontWeight::SEMI_BOLD, palette.text_primary),
+                );
+            }
+            if !data.subtitle.is_empty() {
+                Text(
+                    data.subtitle.clone(),
+                    Modifier::empty(),
+                    text_style(12.0, FontWeight::NORMAL, palette.text_secondary),
+                );
+            }
         },
     );
 }

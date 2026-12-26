@@ -25,11 +25,12 @@ use crangram_tl::{
 };
 use crangram_voip::{
     protocol::{CallEndReason, CallEndpoint, CallMedia, CallState, EndpointKind, VoipCallSession},
-    tgcalls::TgCallsSession,
+    tgcalls::{BaselineH264Encoder, TgCallsSession},
 };
 use cranpose_services::{
-    BackgroundWorkLease, InboxObserver, NotifyRequest, UdpSocketHandle, default_notifier,
-    fill_random, observe_push_payloads, push_token, request_push_registration, unix_time_ms,
+    BackgroundWorkLease, DecodedFrames, InboxObserver, NotifyRequest, UdpSocketHandle,
+    VideoDecoder, default_notifier, fill_random, observe_push_payloads, push_token,
+    request_push_registration, unix_time_ms,
 };
 use sync::{ArchiveState, DialogPageMode, MuteState, PinState};
 use transfers::MediaDcLink;
@@ -41,7 +42,8 @@ use crate::{
     media::{DownloadTarget, MediaQueue, UploadAck, VoicePlayer},
     model::{
         AppSnapshot, AuthStage, ChatId, ChatMessage, ClientCommand, ConnectionStatus,
-        ContactSummary, DeliveryState, DialogSummary, FolderTab, MessageAttachment, VoipCallView,
+        ContactSummary, DeliveryState, DialogSummary, FolderTab, MessageAttachment,
+        RemoteVideoStream, VoipCallView,
     },
     storage::{
         SessionRecord, cached_blob_count, clear_media_cache, list_media_keys, load_drafts,
@@ -171,6 +173,18 @@ pub(crate) struct ActiveCall {
     pub(crate) session: VoipCallSession,
     pub(crate) tgcalls: Option<TgCallsSession>,
     pub(crate) tgcalls_connected_at_ms: Option<u64>,
+    pub(crate) video_decoder: Option<VideoDecoder>,
+    pub(crate) video_decoder_codec: Option<cranpose_services::VideoCodec>,
+    pub(crate) remote_video_frames: Option<DecodedFrames>,
+    pub(crate) video_rx_pts_us: u64,
+    pub(crate) video_rx_submitted: u64,
+    pub(crate) h264_encoder: BaselineH264Encoder,
+    pub(crate) local_video_active: bool,
+    pub(crate) camera_started: bool,
+    pub(crate) last_camera_seq: u64,
+    pub(crate) last_video_tx_ms: u64,
+    pub(crate) video_tx_ts: u32,
+    pub(crate) pending_signaling: Vec<Vec<u8>>,
     pub(crate) peer_name: String,
     pub(crate) media: CallMedia,
     pub(crate) call_id: Option<i64>,
@@ -219,10 +233,12 @@ pub struct TelegramClient {
     pub(crate) dialogs_offset_peer: enums::InputPeer,
     pub(crate) messages: HashMap<i64, Vec<ChatMessage>>,
     pub(crate) history_loaded: HashSet<i64>,
+    pub(crate) history_exhausted: HashSet<i64>,
     pub(crate) history_loading: Option<ChatId>,
     pub(crate) first_unread_id: Option<i64>,
     pub(crate) channel_pts: HashMap<i64, i32>,
     pub(crate) pending_random_ids: HashMap<i64, (ChatId, i64)>,
+    pub(crate) pending_webpages: HashMap<i64, Vec<(ChatId, i64)>>,
     pub(crate) pending_doc_downloads: HashMap<(i64, i64), DownloadTarget>,
     pub(crate) cached_media_keys: HashSet<String>,
     pub(crate) queued_avatars: HashSet<String>,
@@ -367,10 +383,12 @@ impl TelegramClient {
             dialogs_offset_peer: enums::InputPeer::Empty(types::InputPeerEmpty),
             messages: HashMap::new(),
             history_loaded: HashSet::new(),
+            history_exhausted: HashSet::new(),
             history_loading: None,
             first_unread_id: None,
             channel_pts: HashMap::new(),
             pending_random_ids: HashMap::new(),
+            pending_webpages: HashMap::new(),
             pending_doc_downloads: HashMap::new(),
             cached_media_keys: list_media_keys(),
             queued_avatars: HashSet::new(),
@@ -555,6 +573,7 @@ impl TelegramClient {
             ClientCommand::HangupCall => voip::handle_hangup_call(self),
             ClientCommand::ToggleCallMute => voip::handle_toggle_call_mute(self),
             ClientCommand::ToggleCallSpeaker => voip::handle_toggle_call_speaker(self),
+            ClientCommand::ToggleCallVideo => voip::handle_toggle_call_video(self),
             ClientCommand::UpdateProfile {
                 first_name,
                 last_name,
@@ -906,6 +925,12 @@ impl TelegramClient {
                 self.mark_dirty();
                 return;
             }
+            PendingRpc::GetChannelDifference { channel_id } => {
+                log::debug!(
+                    "updates.getChannelDifference skipped for channel {channel_id}: {error}"
+                );
+                return;
+            }
             PendingRpc::SendEncrypted { chat_id, random_id }
             | PendingRpc::SendEncryptedFile { chat_id, random_id } => {
                 secret::on_secret_send_error(self, chat_id, random_id);
@@ -1092,31 +1117,37 @@ impl TelegramClient {
         let now_ms = unix_time_ms();
         let active_call = self.active_call.as_ref().map(|call| {
             let m = call.session.metrics(now_ms);
-            let (state, duration_secs, peer_muted, active_endpoint) = match &call.tgcalls {
-                Some(tg) => {
-                    let connected = tg.is_connected();
-                    let st = if connected && !matches!(m.state, CallState::Ended(_)) {
-                        CallState::Active
-                    } else {
-                        m.state
-                    };
-                    let dur = call.tgcalls_connected_at_ms.map_or(m.duration_secs, |at| {
-                        (now_ms.saturating_sub(at) / 1_000) as u32
-                    });
-                    let ep = if connected {
-                        Some(EndpointKind::PeerToPeer)
-                    } else {
-                        m.active_endpoint
-                    };
-                    (st, dur, tg.is_peer_muted(), ep)
-                }
-                None => (
-                    m.state,
-                    m.duration_secs,
-                    call.session.is_peer_muted(),
-                    m.active_endpoint,
-                ),
-            };
+            let (state, duration_secs, peer_muted, peer_video_active, active_endpoint) =
+                match &call.tgcalls {
+                    Some(tg) => {
+                        let connected = tg.is_connected();
+                        let st = if connected && !matches!(m.state, CallState::Ended(_)) {
+                            CallState::Active
+                        } else {
+                            m.state
+                        };
+                        let dur = call.tgcalls_connected_at_ms.map_or(m.duration_secs, |at| {
+                            (now_ms.saturating_sub(at) / 1_000) as u32
+                        });
+                        let ep = if connected {
+                            Some(if tg.is_relayed() {
+                                EndpointKind::Reflector
+                            } else {
+                                EndpointKind::PeerToPeer
+                            })
+                        } else {
+                            m.active_endpoint
+                        };
+                        (st, dur, tg.is_peer_muted(), tg.is_peer_video_active(), ep)
+                    }
+                    None => (
+                        m.state,
+                        m.duration_secs,
+                        call.session.is_peer_muted(),
+                        false,
+                        m.active_endpoint,
+                    ),
+                };
             VoipCallView {
                 peer_name: call.peer_name.clone(),
                 peer_user_id: call.session.peer_id(),
@@ -1131,6 +1162,12 @@ impl TelegramClient {
                 muted: m.muted,
                 speaker: m.speaker,
                 peer_muted,
+                local_video_active: call.local_video_active,
+                peer_video_active,
+                remote_video: call
+                    .remote_video_frames
+                    .as_ref()
+                    .map(|frames| RemoteVideoStream::new(frames.clone())),
                 emojis: m.emojis,
                 active_endpoint,
                 end_reason: call.end_reason,
@@ -1192,6 +1229,9 @@ impl TelegramClient {
             active_layer: API_LAYER,
             history_loading: self.history_loading.is_some()
                 && self.history_loading == self.active_chat,
+            has_more_history: self.active_chat.is_some_and(|chat| {
+                !chat.is_secret() && !self.history_exhausted.contains(&chat.stable_key())
+            }),
             first_unread_id: self.first_unread_id,
             contact_search_results: self.contact_search_results.clone(),
             pending_export: self.pending_export.clone(),
@@ -1240,6 +1280,7 @@ fn empty_snapshot() -> AppSnapshot {
         active_dc_id: 2,
         active_layer: API_LAYER,
         history_loading: false,
+        has_more_history: false,
         first_unread_id: None,
         contact_search_results: Vec::new(),
         pending_export: None,
