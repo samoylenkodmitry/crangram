@@ -2,24 +2,30 @@
 
 use std::rc::Rc;
 
+use coroflow::MainScope;
 use crangram_client::model::{ChatId, ConnectionStatus, ContactSummary, DialogSummary, FolderTab};
 use cranpose::{
     MutableState,
     prelude::{
-        Alignment, Box, BoxSpec, Brush, Color, Column, ColumnSpec, Key, KeyEventType, LazyColumn,
-        LazyColumnSpec, LazyListScope, LazyRow, LazyRowSpec, LinearArrangement, Modifier,
-        PaddingValues, Point, RoundedCornerShape, Row, RowSpec, ScrollState, Text, TextFieldState,
-        TextWithOptions, UnhandledKeyEvents, VerticalAlignment, composable, remember,
-        rememberLazyListState, rememberMutableStateOf, window_insets,
+        Alignment, Box, BoxSpec, Brush, Color, Column, ColumnSpec, DragAndDropTarget, DragHover,
+        DroppedData, Key, KeyEventType, LazyColumn, LazyColumnSpec, LazyListScope, LazyRow,
+        LazyRowSpec, LinearArrangement, Modifier, PaddingValues, Point, RoundedCornerShape, Row,
+        RowSpec, ScrollState, Text, TextFieldState, TextWithOptions, UnhandledKeyEvents,
+        VerticalAlignment, composable, remember, rememberLazyListState, rememberMutableStateOf,
+        window_insets,
     },
     text::FontWeight,
     widgets::{CircularProgressIndicator, Dialog, DialogSpec},
 };
-use cranpose_coroflow::{CollectFlow, Handle, StateFlowCollect, snapshotFlow, viewModel};
+use cranpose_coroflow::{
+    CollectFlow, Handle, StateFlowCollect, rememberCoroutineScope, snapshotFlow, viewModel,
+};
 
 use crate::{
     data::AppServices,
+    drop_handler::{dropped_text_payload, send_dropped_items},
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButton},
+    message_view::MessagePaneDrop,
     presentation::{AppMessages, DialogListViewModel, NewChatViewModel},
     theme::{CrangramPalette, text_style},
     widgets::{
@@ -38,6 +44,7 @@ pub(crate) enum SidebarEdgeMode {
 pub(crate) fn DialogListPane(
     services: Handle<AppServices>,
     messages: Handle<AppMessages>,
+    drop: MessagePaneDrop,
     pending_search: MutableState<Option<String>>,
     edge_mode: SidebarEdgeMode,
     modifier: Modifier,
@@ -46,6 +53,7 @@ pub(crate) fn DialogListPane(
     let vm = viewModel((), move |scope| {
         DialogListViewModel::new(scope, services.get().telegram.clone(), messages.get())
     });
+    let drop_scope = rememberCoroutineScope();
     let state = vm.get().ui_state().collectAsStateWithLifecycle().get();
     let quick_action_dialog = rememberMutableStateOf(|| None::<DialogSummary>);
     let search_state = remember(|| TextFieldState::new(vm.get().query())).with(|s| *s);
@@ -171,8 +179,13 @@ pub(crate) fn DialogListPane(
                             let selected = active_chat == Some(item.id);
                             DialogRow(
                                 item,
-                                selected,
-                                palette,
+                                DialogRowContext {
+                                    selected,
+                                    palette,
+                                    drop,
+                                    drop_scope,
+                                    vm,
+                                },
                                 move |chat_id| vm.get().on_open_chat(chat_id),
                                 move || quick_action_dialog.set(Some(item_menu.clone())),
                             );
@@ -401,46 +414,68 @@ fn EmptyDialogsState(searching: bool, connection: &ConnectionStatus, palette: Cr
     );
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct DialogRowContext {
+    selected: bool,
+    palette: CrangramPalette,
+    drop: MessagePaneDrop,
+    drop_scope: Handle<MainScope>,
+    vm: Handle<DialogListViewModel>,
+}
+
 #[composable]
 fn DialogRow(
     dialog: DialogSummary,
-    selected: bool,
-    palette: CrangramPalette,
+    ctx: DialogRowContext,
     on_click: impl Fn(ChatId) + 'static,
     on_menu: impl Fn() + 'static,
 ) {
     let chat_id = dialog.id;
-    let bg = if selected {
+    let selected = ctx.selected;
+    let palette = ctx.palette;
+    let drag_hovered = rememberMutableStateOf(|| false);
+    let is_drop_hover = drag_hovered.get();
+    let bg = if is_drop_hover {
+        palette.accent_soft
+    } else if selected {
         palette.selected_chat
     } else {
         Color::from_rgba_u8(0, 0, 0, 0)
     };
-    let ring_color = if selected {
+    let ring_color = if is_drop_hover {
+        palette.accent_soft
+    } else if selected {
         palette.selected_chat
     } else {
         palette.sidebar_bg
     };
-    let title_color = if selected {
+    let title_color = if is_drop_hover {
+        palette.text_primary
+    } else if selected {
         palette.text_on_accent
     } else {
         palette.text_primary
     };
-    let sub_color = if selected {
+    let sub_color = if is_drop_hover {
+        palette.text_secondary
+    } else if selected {
         Color::from_rgba_u8(255, 255, 255, 224)
     } else {
         palette.text_secondary
     };
-    let meta_color = if selected {
+    let meta_color = if is_drop_hover {
+        palette.accent_text
+    } else if selected {
         Color::from_rgba_u8(255, 255, 255, 212)
     } else {
         palette.text_muted
     };
-    let secret_icon_color = if selected {
+    let secret_icon_color = if selected && !is_drop_hover {
         palette.text_on_accent
     } else {
         palette.secret_text
     };
-    let draft_prefix_color = if selected {
+    let draft_prefix_color = if selected && !is_drop_hover {
         palette.text_on_accent
     } else {
         palette.accent_text
@@ -453,12 +488,52 @@ fn DialogRow(
         meta_color.2,
         meta_color.3 * 0.55,
     );
+    let mut row_modifier = Modifier::empty()
+        .fill_max_width()
+        .padding_symmetric(6.0, 1.0)
+        .background(bg)
+        .rounded_corners(10.0);
+    if is_drop_hover {
+        row_modifier = row_modifier.border(1.5, palette.accent, RoundedCornerShape::uniform(10.0));
+    }
+    if dialog.can_post {
+        let vm = ctx.vm;
+        let drop = ctx.drop;
+        let drop_scope = ctx.drop_scope;
+        let target = DragAndDropTarget::new()
+            .on_entered(move |payload| {
+                if payload.downcast_ref::<DragHover>().is_some() {
+                    drag_hovered.set(true);
+                }
+            })
+            .on_exited(move |_| {
+                drag_hovered.set(false);
+            })
+            .on_drop(move |payload, _| {
+                drag_hovered.set(false);
+                let Some(dropped) = payload.downcast_ref::<DroppedData>() else {
+                    return false;
+                };
+                drop.gate.get().mark_handled();
+                vm.get().on_open_chat(chat_id);
+                if !dropped.items.is_empty() {
+                    send_dropped_items(
+                        drop_scope,
+                        chat_id,
+                        dropped.items.clone(),
+                        move |chat, name, mime, bytes| {
+                            vm.get().on_send_attachment(chat, name, mime, bytes);
+                        },
+                    );
+                } else if let Some(text) = dropped_text_payload(dropped) {
+                    drop.pending_text.set(Some((chat_id, text)));
+                }
+                true
+            });
+        row_modifier = row_modifier.drag_and_drop_target(target);
+    }
     Row(
-        Modifier::empty()
-            .fill_max_width()
-            .padding_symmetric(6.0, 1.0)
-            .background(bg)
-            .rounded_corners(10.0)
+        row_modifier
             .clickable(move |_: Point| on_click(chat_id))
             .padding_each(10.0, 8.0, 4.0, 8.0),
         RowSpec::new()
@@ -604,12 +679,29 @@ fn DialogRow(
                     );
                 },
             );
-            let mc = Rc::clone(&menu_cb);
-            VectorIconButton(
-                IconKind::More,
-                IconButtonSpec::compact(Color::from_rgba_u8(0, 0, 0, 0), more_color, 18.0),
-                move || mc(),
-            );
+            if is_drop_hover {
+                Box(
+                    Modifier::empty()
+                        .background(palette.accent)
+                        .rounded_corners(8.0)
+                        .padding_symmetric(8.0, 3.0),
+                    BoxSpec::new().content_alignment(Alignment::CENTER),
+                    move || {
+                        Text(
+                            "Drop",
+                            Modifier::empty(),
+                            text_style(11.0, FontWeight::BOLD, palette.text_on_accent),
+                        );
+                    },
+                );
+            } else {
+                let mc = Rc::clone(&menu_cb);
+                VectorIconButton(
+                    IconKind::More,
+                    IconButtonSpec::compact(Color::from_rgba_u8(0, 0, 0, 0), more_color, 18.0),
+                    move || mc(),
+                );
+            }
         },
     );
 }

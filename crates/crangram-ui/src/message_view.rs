@@ -12,12 +12,12 @@ use cranpose::{
     clipboard_session::clipboard_write_text,
     prelude::{
         Alignment, AnimateScroll, Box, BoxSpec, Brush, Canvas, Color, Column, ColumnSpec,
-        CornerRadii, FileFilter, FilePickerOptions, HorizontalAlignment, ImeAction, Key,
-        KeyEventType, LazyColumn, LazyColumnSpec, LazyListScope, LinearArrangement, Modifier,
-        PaddingValues, Point, Rect, RoundedCornerShape, Row, RowSpec, Size, Text, TextFieldState,
-        TextWithOptions, UnhandledKeyEvents, VerticalAlignment, composable, remember,
-        rememberLazyListState, rememberMutableStateOf, rememberOpenFileLauncher, unix_time_secs,
-        window_insets,
+        CornerRadii, DragAndDropTarget, DragHover, DroppedData, FileFilter, FilePickerOptions,
+        HorizontalAlignment, ImeAction, Key, KeyEventType, LazyColumn, LazyColumnSpec,
+        LazyListScope, LinearArrangement, Modifier, PaddingValues, Point, Rect, RoundedCornerShape,
+        Row, RowSpec, Size, Text, TextFieldState, TextWithOptions, UnhandledKeyEvents,
+        VerticalAlignment, composable, remember, rememberDragAndDropHover, rememberLazyListState,
+        rememberMutableStateOf, rememberOpenFileLauncher, unix_time_secs, window_insets,
     },
     text::FontWeight,
     widgets::{CircularProgressIndicator, Dialog, DialogSpec, FlowRow, FlowSpec},
@@ -28,6 +28,10 @@ use cranpose_coroflow::{
 
 use crate::{
     data::{AppServices, RecordingSlice},
+    drop_handler::{
+        DropDispatchGate, DropZoneOverlay, append_text_to_composer, dropped_text_payload,
+        send_dropped_items,
+    },
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButton},
     message_content::{
         AttachmentContext, AttachmentView, LightboxPhoto, MessageMetaRow, PhotoLightboxDialog,
@@ -46,6 +50,12 @@ const QUICK_REACTIONS: [&str; 6] = ["👍", "❤️", "😂", "🔥", "🎉", "�
 const QUICK_EMOJIS: [&str; 8] = ["😀", "😂", "❤️", "👍", "🔥", "🎉", "🙏", "😎"];
 const IMAGE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "webp", "gif", "bmp"];
 const GROUP_WINDOW_SECS: i32 = 300;
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct MessagePaneDrop {
+    pub(crate) gate: Handle<DropDispatchGate>,
+    pub(crate) pending_text: MutableState<Option<(ChatId, String)>>,
+}
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct MessagePaneLayout {
@@ -142,6 +152,7 @@ pub(crate) fn MessagePane(
     chat_id: ChatId,
     services: Handle<AppServices>,
     messages: Handle<AppMessages>,
+    drop: MessagePaneDrop,
     layout: MessagePaneLayout,
     palette: CrangramPalette,
     modifier: Modifier,
@@ -154,6 +165,9 @@ pub(crate) fn MessagePane(
             messages.get(),
         )
     });
+    let drop_scope = rememberCoroutineScope();
+    let pane_drag_hover = rememberMutableStateOf(|| None::<DragHover>);
+    let global_drag_hover = rememberDragAndDropHover().value();
     let state = vm.get().ui_state().collectAsStateWithLifecycle().get();
     let composer_mode = vm.get().composer_mode().collectAsStateWithLifecycle().get();
     let highlighted_msg = vm
@@ -223,6 +237,25 @@ pub(crate) fn MessagePane(
             }
         }),
         move |()| cf_launch.request_focus(),
+    );
+
+    let pending_text_val = drop
+        .pending_text
+        .get()
+        .filter(|(target_chat, _)| *target_chat == chat_id)
+        .map(|(_, text)| text);
+    let cf_drop = composer_focus.clone();
+    CollectFlow(
+        (chat_id, pending_text_val.clone()),
+        coroflow::flow(async move |emitter| {
+            if let Some(text) = pending_text_val {
+                emitter.emit(text).await;
+            }
+        }),
+        move |text| {
+            append_text_to_composer(composer_state, &text, &cf_drop);
+            drop.pending_text.set(None);
+        },
     );
 
     UnhandledKeyEvents(move |event| {
@@ -374,140 +407,199 @@ pub(crate) fn MessagePane(
     let is_muted = dialog.as_ref().is_some_and(|d| d.muted);
     let recording = state.recording;
     let has_secret_info = secret_info.is_some();
+    let chat_title = dialog
+        .as_ref()
+        .map_or_else(String::new, |d| d.title.clone());
+    let active_drop_hover = if can_post {
+        pane_drag_hover
+            .get()
+            .or_else(|| global_drag_hover.filter(|hover| hover.position.is_none()))
+    } else {
+        None
+    };
 
-    Column(
-        modifier.fill_max_height().background(palette.window_bg),
-        ColumnSpec::new(),
-        move || {
-            ChatHeader(
-                chat_id,
-                dialog.clone(),
-                has_secret_info,
-                secret_ttl,
-                layout.show_back,
-                palette,
-                vm,
-            );
-            Box(
-                Modifier::empty()
-                    .fill_max_width()
-                    .height(1.0)
-                    .background(palette.divider),
-                BoxSpec::new(),
-                || {},
-            );
-            if pending_secret && let ChatId::Secret(secret_id) = chat_id {
-                PendingSecretRequestBanner(secret_id, palette, vm);
-            }
-            let timeline_view = timeline.clone();
-            let msgs_box = msgs_for_list.clone();
-            let jump_cb = on_jump_to_reply.clone();
-            let fab_badge = unseen_below
-                .get()
-                .max(if scrolled_up { unread_count } else { 0 });
-
-            Box(
-                Modifier::empty()
-                    .fill_max_width()
-                    .weight(1.0)
-                    .clip_to_bounds(),
-                BoxSpec::new(),
-                move || {
-                    let tl = timeline_view.clone();
-                    let msgs_view = msgs_box.clone();
-                    let jump_inner = jump_cb.clone();
-                    LazyColumn(
-                        Modifier::empty().fill_max_size(),
-                        list_state,
-                        LazyColumnSpec::new()
-                            .reverse_layout(true)
-                            .content_padding(PaddingValues::symmetric(16.0, 6.0)),
-                        move |scope| {
-                            scope.items(total_items, move |rev_idx| {
-                                let item = tl[total_items - 1 - rev_idx].clone();
-                                match item {
-                                    TimelineItem::LoadOlder => {
-                                        LoadOlderRow(history_loading, palette, vm);
-                                    }
-                                    TimelineItem::DateDivider(label) => {
-                                        CenteredPillDivider(
-                                            label,
-                                            palette.sidebar_bg,
-                                            palette.text_secondary,
-                                        );
-                                    }
-                                    TimelineItem::UnreadDivider => {
-                                        UnreadDividerRow(palette);
-                                    }
-                                    TimelineItem::Message {
-                                        msg_index,
-                                        grouped_with_prev,
-                                        grouped_with_next,
-                                    } => {
-                                        let Some(msg) = msgs_view.get(msg_index).cloned() else {
-                                            return;
-                                        };
-                                        let top_gap = if grouped_with_prev { 2.0 } else { 6.0 };
-                                        let is_highlighted = highlighted_msg == Some(msg.id);
-                                        let jump_msg = jump_inner.clone();
-                                        Box(
-                                            Modifier::empty()
-                                                .fill_max_width()
-                                                .padding_each(0.0, top_gap, 0.0, 0.0),
-                                            BoxSpec::new(),
-                                            move || {
-                                                MessageItemRow(
-                                                    MessageRowData {
-                                                        chat_id,
-                                                        msg: msg.clone(),
-                                                        is_group,
-                                                        grouped_with_prev,
-                                                        grouped_with_next,
-                                                        highlighted: is_highlighted,
-                                                        bubble_max_w,
-                                                    },
-                                                    selected_msg,
-                                                    revealed_spoilers,
-                                                    lightbox_photo,
-                                                    jump_msg.clone(),
-                                                    palette,
-                                                    vm,
-                                                );
-                                            },
-                                        );
-                                    }
-                                }
-                            });
+    let mut root_modifier = modifier.fill_max_height().background(palette.window_bg);
+    if can_post {
+        let cf_drop = composer_focus.clone();
+        let drop_gate = drop.gate;
+        let target = DragAndDropTarget::new()
+            .on_entered(move |payload| {
+                if let Some(hover) = payload.downcast_ref::<DragHover>() {
+                    pane_drag_hover.set(Some(hover.clone()));
+                }
+            })
+            .on_exited(move |_| {
+                pane_drag_hover.set(None);
+            })
+            .on_drop(move |payload, _| {
+                pane_drag_hover.set(None);
+                let Some(dropped) = payload.downcast_ref::<DroppedData>() else {
+                    return false;
+                };
+                drop_gate.get().mark_handled();
+                if !dropped.items.is_empty() {
+                    send_dropped_items(
+                        drop_scope,
+                        chat_id,
+                        dropped.items.clone(),
+                        move |chat, name, mime, bytes| {
+                            vm.get().on_send_attachment(chat, name, mime, bytes);
                         },
                     );
-                    if scrolled_up {
-                        ScrollToBottomFab(fab_badge, palette, move || {
-                            list_state.animate_scroll_to_item(0, 0.0);
-                            unseen_below.set(0);
-                        });
-                    }
-                },
-            );
-            if !can_post && !pending_secret {
-                ReadOnlyChannelBar(chat_id, is_muted, palette, vm);
-            } else {
-                ComposerArea(
-                    ComposerBindings {
-                        chat_id,
-                        composer_state,
-                        composer_mode: composer_mode.clone(),
-                        composer_focus: composer_focus.clone(),
-                        on_up_empty: on_up_empty.clone(),
-                        show_emojis,
-                        show_attach,
-                        recording,
-                    },
+                } else if let Some(text) = dropped_text_payload(dropped) {
+                    append_text_to_composer(composer_state, &text, &cf_drop);
+                }
+                true
+            });
+        root_modifier = root_modifier.drag_and_drop_target(target);
+    }
+
+    Box(root_modifier, BoxSpec::new(), move || {
+        let dialog_col = dialog.clone();
+        let timeline_col = timeline.clone();
+        let msgs_col = msgs_for_list.clone();
+        let jump_col = on_jump_to_reply.clone();
+        let composer_mode_col = composer_mode.clone();
+        let composer_focus_col = composer_focus.clone();
+        let on_up_col = on_up_empty.clone();
+        Column(
+            Modifier::empty().fill_max_size(),
+            ColumnSpec::new(),
+            move || {
+                ChatHeader(
+                    chat_id,
+                    dialog_col.clone(),
+                    has_secret_info,
+                    secret_ttl,
+                    layout.show_back,
                     palette,
                     vm,
                 );
-            }
-        },
-    );
+                Box(
+                    Modifier::empty()
+                        .fill_max_width()
+                        .height(1.0)
+                        .background(palette.divider),
+                    BoxSpec::new(),
+                    || {},
+                );
+                if pending_secret && let ChatId::Secret(secret_id) = chat_id {
+                    PendingSecretRequestBanner(secret_id, palette, vm);
+                }
+                let timeline_view = timeline_col.clone();
+                let msgs_box = msgs_col.clone();
+                let jump_cb = jump_col.clone();
+                let fab_badge = unseen_below
+                    .get()
+                    .max(if scrolled_up { unread_count } else { 0 });
+
+                Box(
+                    Modifier::empty()
+                        .fill_max_width()
+                        .weight(1.0)
+                        .clip_to_bounds(),
+                    BoxSpec::new(),
+                    move || {
+                        let tl = timeline_view.clone();
+                        let msgs_view = msgs_box.clone();
+                        let jump_inner = jump_cb.clone();
+                        LazyColumn(
+                            Modifier::empty().fill_max_size(),
+                            list_state,
+                            LazyColumnSpec::new()
+                                .reverse_layout(true)
+                                .content_padding(PaddingValues::symmetric(16.0, 6.0)),
+                            move |scope| {
+                                scope.items(total_items, move |rev_idx| {
+                                    let item = tl[total_items - 1 - rev_idx].clone();
+                                    match item {
+                                        TimelineItem::LoadOlder => {
+                                            LoadOlderRow(history_loading, palette, vm);
+                                        }
+                                        TimelineItem::DateDivider(label) => {
+                                            CenteredPillDivider(
+                                                label,
+                                                palette.sidebar_bg,
+                                                palette.text_secondary,
+                                            );
+                                        }
+                                        TimelineItem::UnreadDivider => {
+                                            UnreadDividerRow(palette);
+                                        }
+                                        TimelineItem::Message {
+                                            msg_index,
+                                            grouped_with_prev,
+                                            grouped_with_next,
+                                        } => {
+                                            let Some(msg) = msgs_view.get(msg_index).cloned()
+                                            else {
+                                                return;
+                                            };
+                                            let top_gap = if grouped_with_prev { 2.0 } else { 6.0 };
+                                            let is_highlighted = highlighted_msg == Some(msg.id);
+                                            let jump_msg = jump_inner.clone();
+                                            Box(
+                                                Modifier::empty()
+                                                    .fill_max_width()
+                                                    .padding_each(0.0, top_gap, 0.0, 0.0),
+                                                BoxSpec::new(),
+                                                move || {
+                                                    MessageItemRow(
+                                                        MessageRowData {
+                                                            chat_id,
+                                                            msg: msg.clone(),
+                                                            is_group,
+                                                            grouped_with_prev,
+                                                            grouped_with_next,
+                                                            highlighted: is_highlighted,
+                                                            bubble_max_w,
+                                                        },
+                                                        selected_msg,
+                                                        revealed_spoilers,
+                                                        lightbox_photo,
+                                                        jump_msg.clone(),
+                                                        palette,
+                                                        vm,
+                                                    );
+                                                },
+                                            );
+                                        }
+                                    }
+                                });
+                            },
+                        );
+                        if scrolled_up {
+                            ScrollToBottomFab(fab_badge, palette, move || {
+                                list_state.animate_scroll_to_item(0, 0.0);
+                                unseen_below.set(0);
+                            });
+                        }
+                    },
+                );
+                if !can_post && !pending_secret {
+                    ReadOnlyChannelBar(chat_id, is_muted, palette, vm);
+                } else {
+                    ComposerArea(
+                        ComposerBindings {
+                            chat_id,
+                            composer_state,
+                            composer_mode: composer_mode_col.clone(),
+                            composer_focus: composer_focus_col.clone(),
+                            on_up_empty: on_up_col.clone(),
+                            show_emojis,
+                            show_attach,
+                            recording,
+                        },
+                        palette,
+                        vm,
+                    );
+                }
+            },
+        );
+        if let Some(hover) = active_drop_hover.clone() {
+            DropZoneOverlay(chat_title.clone(), hover, palette);
+        }
+    });
 
     if let Some(msg) = selected_msg.get() {
         MessageActionsDialog(
@@ -719,24 +811,40 @@ fn PendingSecretRequestBanner(secret_id: i32, palette: CrangramPalette, vm: Hand
 
 #[composable]
 pub(crate) fn EmptyChatPlaceholder(modifier: Modifier, palette: CrangramPalette) {
+    let drag_hovering = rememberDragAndDropHover().value().is_some();
+    let label = if drag_hovering {
+        "Drop files or text onto a chat in the sidebar to send"
+    } else {
+        "Select a chat to start messaging"
+    };
+    let bg = if drag_hovering {
+        palette.accent_soft
+    } else {
+        palette.sidebar_bg
+    };
+    let fg = if drag_hovering {
+        palette.accent_text
+    } else {
+        palette.text_secondary
+    };
     Box(
         modifier.fill_max_height().background(palette.window_bg),
         BoxSpec::new().content_alignment(Alignment::CENTER),
         move || {
-            Box(
-                Modifier::empty()
-                    .background(palette.sidebar_bg)
-                    .rounded_corners(16.0)
-                    .padding_symmetric(20.0, 10.0),
-                BoxSpec::new(),
-                move || {
-                    Text(
-                        "Select a chat to start messaging",
-                        Modifier::empty(),
-                        text_style(14.0, FontWeight::MEDIUM, palette.text_secondary),
-                    );
-                },
-            );
+            let mut pill = Modifier::empty()
+                .background(bg)
+                .rounded_corners(16.0)
+                .padding_symmetric(20.0, 10.0);
+            if drag_hovering {
+                pill = pill.border(1.5, palette.accent, RoundedCornerShape::uniform(16.0));
+            }
+            Box(pill, BoxSpec::new(), move || {
+                Text(
+                    label,
+                    Modifier::empty(),
+                    text_style(14.0, FontWeight::MEDIUM, fg),
+                );
+            });
         },
     );
 }

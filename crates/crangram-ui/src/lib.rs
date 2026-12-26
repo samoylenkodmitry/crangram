@@ -8,6 +8,7 @@ mod auth_view;
 mod call_view;
 mod data;
 mod dialog_list;
+mod drop_handler;
 mod icons;
 mod media_cards;
 mod message_content;
