@@ -31,6 +31,7 @@ required-features = ["ios"]
 default = ["desktop"]
 desktop = [
     "cranpose/desktop",
+    "cranpose/embedded-default-font",
     "cranpose/renderer-wgpu",
     "cranpose/audio-desktop",
     "cranpose/image-loading",
@@ -39,6 +40,7 @@ desktop = [
 ]
 ios = [
     "cranpose/ios",
+    "cranpose/embedded-default-font",
     "cranpose/renderer-wgpu",
     "cranpose/audio",
     "cranpose/image-loading",
@@ -47,6 +49,7 @@ ios = [
 ]
 android = [
     "cranpose/android",
+    "cranpose/embedded-default-font",
     "cranpose/renderer-wgpu",
     "cranpose/audio",
     "cranpose/image-loading",
