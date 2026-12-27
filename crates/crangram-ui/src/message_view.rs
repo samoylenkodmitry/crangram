@@ -974,6 +974,31 @@ pub(crate) fn MessagePane(
                                                     highlighted_msg.is_some_and(|id| {
                                                         id >= first_msg_id && id <= last_msg_id
                                                     });
+                                                let is_selected = {
+                                                    let sel = selected_ids.get();
+                                                    slice.iter().any(|m| sel.contains(&m.id))
+                                                };
+                                                let on_open_actions =
+                                                    IdCallback::new(move |msg_id| {
+                                                        if !selected_ids
+                                                            .get_non_reactive()
+                                                            .is_empty()
+                                                        {
+                                                            toggle_selected_id(
+                                                                selected_ids,
+                                                                msg_id,
+                                                            );
+                                                        } else {
+                                                            selected_msg.set(Some(
+                                                                MessageSelection::Actions(msg_id),
+                                                            ));
+                                                            if is_group && !is_secret {
+                                                                vm.get().on_load_message_read_by(
+                                                                    chat_id, msg_id,
+                                                                );
+                                                            }
+                                                        }
+                                                    });
                                                 Box(
                                                     Modifier::empty()
                                                         .fill_max_width()
@@ -987,9 +1012,12 @@ pub(crate) fn MessagePane(
                                                                 is_group,
                                                                 grouped_with_prev,
                                                                 grouped_with_next,
-                                                                highlighted: is_highlighted,
+                                                                highlighted: is_highlighted
+                                                                    || is_selected,
                                                                 bubble_max_w,
                                                                 media_vm,
+                                                                on_open_actions: on_open_actions
+                                                                    .clone(),
                                                             },
                                                             revealed_spoilers,
                                                             lightbox_photo,

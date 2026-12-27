@@ -6,10 +6,10 @@ use crangram_client::model::{ChatId, ExpressionPickerState, SavedGifItem, Sticke
 use cranpose::{
     AsyncImage,
     prelude::{
-        Alignment, Box, BoxSpec, Column, ColumnSpec, ContentScale, ImageRequest, LazyListScope,
-        LazyRow, LazyRowSpec, LinearArrangement, Modifier, Point, Row, RowSpec, ScrollState, Text,
-        TextFieldState, TextWithOptions, VerticalAlignment, composable, remember,
-        rememberLazyListState, rememberMutableStateOf,
+        Alignment, Box, BoxSpec, Column, ColumnSpec, ContentScale, ImageRequest, LazyItems,
+        LazyListScope, LazyRow, LazyRowSpec, LinearArrangement, Modifier, Point, Row, RowSpec,
+        ScrollState, Text, TextFieldState, TextWithOptions, VerticalAlignment, composable,
+        remember, rememberLazyListState, rememberMutableStateOf,
     },
     text::FontWeight,
     widgets::{CircularProgressIndicator, FlowRow, FlowSpec},
@@ -188,35 +188,41 @@ fn StickersGrid(
     let loading = picker.loading_stickers;
 
     if !sets.is_empty() {
-        let sets_row = sets;
+        let sets_row: Arc<[_]> = Arc::from(sets);
         LazyRow(
             Modifier::empty().fill_max_width().height(34.0),
             sets_list_state,
             LazyRowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(6.0)),
             move |scope| {
                 let count = sets_row.len();
-                let list = sets_row.clone();
-                scope.items(count, move |idx| {
-                    let set = &list[idx];
-                    let set_id = set.id;
-                    let hash = set.access_hash;
-                    let active = selected_id == Some(set_id);
-                    PillButton(
-                        set.title.clone(),
-                        if active {
-                            palette.accent_soft
-                        } else {
-                            palette.surface
-                        },
-                        if active {
-                            palette.accent_text
-                        } else {
-                            palette.text_secondary
-                        },
-                        Modifier::empty().test_tag(format!("sticker-set-{set_id}")),
-                        move || vm.get().on_select_sticker_set(set_id, hash),
-                    );
-                });
+                let keys = Arc::clone(&sets_row);
+                let list = Arc::clone(&sets_row);
+                scope.items(
+                    LazyItems::new(count)
+                        .key(move |idx| keys[idx].id.cast_unsigned())
+                        .content_type(|_| 0),
+                    move |idx| {
+                        let set = &list[idx];
+                        let set_id = set.id;
+                        let hash = set.access_hash;
+                        let active = selected_id == Some(set_id);
+                        PillButton(
+                            set.title.clone(),
+                            if active {
+                                palette.accent_soft
+                            } else {
+                                palette.surface
+                            },
+                            if active {
+                                palette.accent_text
+                            } else {
+                                palette.text_secondary
+                            },
+                            Modifier::empty().test_tag(format!("sticker-set-{set_id}")),
+                            move || vm.get().on_select_sticker_set(set_id, hash),
+                        );
+                    },
+                );
             },
         );
     }

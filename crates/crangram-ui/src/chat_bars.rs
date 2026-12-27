@@ -580,51 +580,63 @@ pub(crate) fn ForumTopicsStrip(
                 LazyRowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(6.0)),
                 move |scope| {
                     let count = items.len() + 1;
+                    let keys = Arc::clone(&items);
                     let list = Arc::clone(&items);
-                    scope.items(count, move |idx| {
-                        if idx == 0 {
-                            let selected = active_topic_id.is_none();
-                            PillButton(
-                                "All topics".to_string(),
-                                if selected {
-                                    palette.accent
+                    scope.items(
+                        LazyItems::new(count)
+                            .key(move |idx| {
+                                if idx == 0 {
+                                    0_u64
                                 } else {
-                                    palette.surface
-                                },
-                                if selected {
-                                    palette.text_on_accent
-                                } else {
-                                    palette.text_secondary
-                                },
-                                Modifier::empty().test_tag("forum-topic-all"),
-                                move || vm.get().on_select_forum_topic(chat_id, None),
-                            );
-                        } else {
-                            let topic = &list[idx - 1];
-                            let tid = topic.id;
-                            let selected = active_topic_id == Some(tid);
-                            let label = if topic.unread_count > 0 {
-                                format!("{} ({})", topic.title, topic.unread_count)
+                                    u64::from(keys[idx - 1].id.cast_unsigned()).saturating_add(1)
+                                }
+                            })
+                            .content_type(|_| 0),
+                        move |idx| {
+                            if idx == 0 {
+                                let selected = active_topic_id.is_none();
+                                PillButton(
+                                    "All topics".to_string(),
+                                    if selected {
+                                        palette.accent
+                                    } else {
+                                        palette.surface
+                                    },
+                                    if selected {
+                                        palette.text_on_accent
+                                    } else {
+                                        palette.text_secondary
+                                    },
+                                    Modifier::empty().test_tag("forum-topic-all"),
+                                    move || vm.get().on_select_forum_topic(chat_id, None),
+                                );
                             } else {
-                                topic.title.clone()
-                            };
-                            PillButton(
-                                label,
-                                if selected {
-                                    palette.accent
+                                let topic = &list[idx - 1];
+                                let tid = topic.id;
+                                let selected = active_topic_id == Some(tid);
+                                let label = if topic.unread_count > 0 {
+                                    format!("{} ({})", topic.title, topic.unread_count)
                                 } else {
-                                    palette.surface
-                                },
-                                if selected {
-                                    palette.text_on_accent
-                                } else {
-                                    palette.text_primary
-                                },
-                                Modifier::empty().test_tag(format!("forum-topic-{tid}")),
-                                move || vm.get().on_select_forum_topic(chat_id, Some(tid)),
-                            );
-                        }
-                    });
+                                    topic.title.clone()
+                                };
+                                PillButton(
+                                    label,
+                                    if selected {
+                                        palette.accent
+                                    } else {
+                                        palette.surface
+                                    },
+                                    if selected {
+                                        palette.text_on_accent
+                                    } else {
+                                        palette.text_primary
+                                    },
+                                    Modifier::empty().test_tag(format!("forum-topic-{tid}")),
+                                    move || vm.get().on_select_forum_topic(chat_id, Some(tid)),
+                                );
+                            }
+                        },
+                    );
                 },
             );
             Box(

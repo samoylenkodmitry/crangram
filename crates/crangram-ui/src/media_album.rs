@@ -17,10 +17,10 @@ use cranpose_coroflow::Handle;
 
 use crate::{
     icons::{IconKind, VectorIcon},
-    message_content::{LightboxPhoto, MessageMetaRow, RichMessageBody, VoiceMeta},
+    message_content::{LightboxPhoto, MessageMetaRow, ReactionsStrip, RichMessageBody, VoiceMeta},
     presentation::{ChatViewModel, MediaPlayerViewModel, VideoPlayRequest},
     theme::{CrangramPalette, text_style},
-    widgets::{PillButton, content_image_key, format_duration},
+    widgets::{IdCallback, PillButton, content_image_key, format_duration},
 };
 
 #[derive(Clone, PartialEq)]
@@ -33,6 +33,7 @@ pub(crate) struct AlbumBubbleData {
     pub(crate) highlighted: bool,
     pub(crate) bubble_max_w: f32,
     pub(crate) media_vm: Handle<MediaPlayerViewModel>,
+    pub(crate) on_open_actions: IdCallback,
 }
 
 #[composable]
@@ -89,6 +90,13 @@ pub(crate) fn MediaAlbumBubble(
         .items
         .iter()
         .find_map(|m| m.comments.map(|info| (m.id, info)));
+    let reactions_info = data
+        .items
+        .iter()
+        .find(|m| !m.reactions.is_empty())
+        .map(|m| (m.id, m.reactions.clone()));
+    let action_msg_id = caption_msg.as_ref().map_or(first_id, |m| m.id);
+    let on_open_actions = data.on_open_actions.clone();
     let meta = VoiceMeta {
         time_label: last.time_label.clone(),
         edited: data.items.iter().any(|m| m.edited),
@@ -121,6 +129,8 @@ pub(crate) fn MediaAlbumBubble(
             let meta_col = meta.clone();
             let sender_col = sender_name.clone();
             let fwd_col = forwarded_from.clone();
+            let reactions_col = reactions_info.clone();
+            let actions_col = on_open_actions.clone();
 
             Column(
                 Modifier::empty().width_in(180.0, data.bubble_max_w),
@@ -137,6 +147,7 @@ pub(crate) fn MediaAlbumBubble(
                     let meta_body = meta_col.clone();
                     let sender_body = sender_col.clone();
                     let fwd_body = fwd_col.clone();
+                    let actions_meta = actions_col.clone();
 
                     let mut bubble_mod = Modifier::empty()
                         .background(bubble_bg)
@@ -202,8 +213,11 @@ pub(crate) fn MediaAlbumBubble(
                                 );
                             }
                             let meta_row = meta_body.clone();
+                            let open_actions = actions_meta.clone();
                             Box(
-                                Modifier::empty().padding_horizontal(4.0),
+                                Modifier::empty()
+                                    .padding_horizontal(4.0)
+                                    .clickable(move |_: Point| open_actions.call(action_msg_id)),
                                 BoxSpec::new(),
                                 move || {
                                     MessageMetaRow(meta_row.clone(), palette);
@@ -211,6 +225,9 @@ pub(crate) fn MediaAlbumBubble(
                             );
                         },
                     );
+                    if let Some((react_msg_id, reactions)) = reactions_col.clone() {
+                        ReactionsStrip(chat_id, react_msg_id, reactions, palette, vm);
+                    }
                     if let (ChatId::Channel(channel_id), Some((post_msg_id, info))) =
                         (chat_id, comments_info)
                         && let Ok(post_id) = i32::try_from(post_msg_id)
