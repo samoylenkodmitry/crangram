@@ -192,3 +192,29 @@ fn incoming_replies_match_both_group_and_thread() {
     assert!(!thread.contains(&reply(CHANNEL, 32, None)));
     assert!(!thread.contains(&message(GROUP, 44, None)));
 }
+
+#[test]
+fn forwarding_respects_protection_on_a_discussion_or_individual_comment() {
+    use crangram_client::updates::extract_chat_record;
+
+    for (group_flags, protected, expected_id) in [
+        (0, false, Some(47)),
+        (1 << 27, false, None),
+        (0, true, None),
+    ] {
+        let mut discussion = forward(group_flags);
+        let group = extract_chat_record(&discussion.chats[0]).expect("group");
+        let enums::Message::Message(comment) = &mut discussion.messages[0] else {
+            panic!("expected comment");
+        };
+        comment.noforwards = protected;
+        let extracted = extract_chat_message(
+            &discussion.messages[0],
+            &Default::default(),
+            &[(GROUP, group)].into(),
+            1,
+        )
+        .expect("comment");
+        assert_eq!(extracted.message.forward_id(extracted.chat), expected_id);
+    }
+}
