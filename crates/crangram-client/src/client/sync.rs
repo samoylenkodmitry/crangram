@@ -109,6 +109,8 @@ pub(crate) fn handle_open_chat(c: &mut TelegramClient, chat: Option<ChatId>) {
         super::chat_info::handle_close_chat_info(c);
         c.in_chat_search = None;
         c.jump_target_message_id = None;
+        c.message_read_by = None;
+        c.active_forum_topic_id = None;
     }
     c.active_chat = chat;
     c.first_unread_id = None;
@@ -126,6 +128,7 @@ pub(crate) fn handle_open_chat(c: &mut TelegramClient, chat: Option<ChatId>) {
         compute_first_unread_id(c, chat_id);
         queue_peer_avatar(c, chat_id);
         super::chat_tools::fetch_pinned_messages(c, chat_id);
+        super::expressions::fetch_forum_topics(c, chat_id);
         if !c.history_loaded.contains(&key) && c.history_loading != Some(chat_id) {
             fetch_history(c, chat_id, 0);
         }

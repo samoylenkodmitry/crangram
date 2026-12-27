@@ -141,6 +141,8 @@ pub struct ChatRecord {
     pub is_broadcast: bool,
     /// Whether this channel is a megagroup.
     pub is_megagroup: bool,
+    /// Whether this megagroup has Telegram Forum Topics enabled.
+    pub is_forum: bool,
     /// Whether the logged-in user can post messages into this group or channel.
     pub can_post: bool,
     /// Whether Telegram marked this channel/group as verified.
@@ -495,6 +497,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 is_channel: false,
                 is_broadcast: false,
                 is_megagroup: false,
+                is_forum: false,
                 can_post: !c.left && !c.deactivated,
                 verified: false,
                 participants_count: Some(c.participants_count),
@@ -520,6 +523,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 is_channel: true,
                 is_broadcast: c.broadcast,
                 is_megagroup: c.megagroup,
+                is_forum: c.forum,
                 can_post,
                 verified: c.verified,
                 participants_count: c.participants_count,
@@ -538,6 +542,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             is_channel: false,
             is_broadcast: false,
             is_megagroup: false,
+            is_forum: false,
             can_post: false,
             verified: false,
             participants_count: None,
@@ -555,6 +560,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             is_channel: true,
             is_broadcast: c.broadcast,
             is_megagroup: c.megagroup,
+            is_forum: false,
             can_post: false,
             verified: false,
             participants_count: None,

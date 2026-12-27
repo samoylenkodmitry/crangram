@@ -13,6 +13,7 @@ mod composer_assist;
 mod data;
 mod dialog_list;
 mod drop_handler;
+mod expression_picker;
 mod forward_dialog;
 mod icons;
 mod media_album;

@@ -1,0 +1,487 @@
+//! Stickers, saved GIFs, group read-by receipts, and forum topic switching.
+
+use crangram_tl::{
+    TlDeserialize,
+    api::{enums, functions, types},
+};
+use cranpose_services::unix_time_secs;
+
+use super::{PendingRpc, TelegramClient, messaging, random_i64, sync};
+use crate::{
+    model::{
+        ChatId, DirtySlices, ForumTopicSummary, MessageReadByState, ReadReceiptParticipant,
+        SavedGifItem, SharedBytes, StickerItem, StickerSetSummary,
+    },
+    updates::{UserRecord, expand_stripped_jpeg, format_time_label},
+};
+
+pub(crate) fn handle_load_sticker_sets(c: &mut TelegramClient) {
+    if !c.link.is_ready() {
+        return;
+    }
+    if !c.expression_picker.sticker_sets.is_empty() {
+        if c.expression_picker.stickers.is_empty()
+            && let Some(first) = c.expression_picker.sticker_sets.first()
+        {
+            handle_select_sticker_set(c, first.id, first.access_hash);
+        }
+        return;
+    }
+    c.expression_picker.loading_stickers = true;
+    c.mark_dirty_slices(DirtySlices::EXPRESSION);
+    c.send_rpc_tracked(
+        &functions::messages::GetAllStickers { hash: 0 },
+        PendingRpc::GetAllStickers,
+    );
+}
+
+pub(crate) fn on_all_stickers(c: &mut TelegramClient, body: &[u8]) {
+    c.expression_picker.loading_stickers = false;
+    let Ok(resp) = enums::messages::AllStickers::from_bytes(body) else {
+        c.mark_dirty_slices(DirtySlices::EXPRESSION);
+        return;
+    };
+    if let enums::messages::AllStickers::AllStickers(all) = resp {
+        c.expression_picker.sticker_sets = all
+            .sets
+            .into_iter()
+            .filter(|s| !s.archived && !s.emojis && !s.masks)
+            .map(|s| StickerSetSummary {
+                id: s.id,
+                access_hash: s.access_hash,
+                title: s.title,
+                short_name: s.short_name,
+                count: s.count,
+            })
+            .collect();
+        if let Some(first) = c.expression_picker.sticker_sets.first().cloned() {
+            handle_select_sticker_set(c, first.id, first.access_hash);
+        }
+    }
+    c.mark_dirty_slices(DirtySlices::EXPRESSION);
+}
+
+pub(crate) fn handle_select_sticker_set(c: &mut TelegramClient, set_id: i64, access_hash: i64) {
+    if !c.link.is_ready() {
+        return;
+    }
+    c.expression_picker.selected_set_id = Some(set_id);
+    c.expression_picker.loading_stickers = true;
+    c.mark_dirty_slices(DirtySlices::EXPRESSION);
+    let req = functions::messages::GetStickerSet {
+        stickerset: enums::InputStickerSet::Id(types::InputStickerSetId {
+            id: set_id,
+            access_hash,
+        }),
+        hash: 0,
+    };
+    c.send_rpc_tracked(&req, PendingRpc::GetStickerSet { set_id });
+}
+
+pub(crate) fn on_sticker_set(c: &mut TelegramClient, set_id: i64, body: &[u8]) {
+    c.expression_picker.loading_stickers = false;
+    if c.expression_picker.selected_set_id != Some(set_id) {
+        c.mark_dirty_slices(DirtySlices::EXPRESSION);
+        return;
+    }
+    let Ok(resp) = enums::messages::StickerSet::from_bytes(body) else {
+        c.mark_dirty_slices(DirtySlices::EXPRESSION);
+        return;
+    };
+    if let enums::messages::StickerSet::StickerSet(set) = resp {
+        let mut emoji_by_doc = std::collections::HashMap::new();
+        for pack in &set.packs {
+            for &doc_id in &pack.documents {
+                emoji_by_doc
+                    .entry(doc_id)
+                    .or_insert_with(|| pack.emoticon.clone());
+            }
+        }
+        c.expression_picker.stickers = set
+            .documents
+            .into_iter()
+            .filter_map(|doc| {
+                let enums::Document::Document(d) = doc else {
+                    return None;
+                };
+                let emoji = emoji_by_doc
+                    .remove(&d.id)
+                    .or_else(|| sticker_alt_emoji(&d.attributes))
+                    .unwrap_or_else(|| "⭐".to_owned());
+                let thumb_bytes = extract_doc_stripped_thumb(d.thumbs.as_deref());
+                Some(StickerItem {
+                    doc_id: d.id,
+                    access_hash: d.access_hash,
+                    file_reference: d.file_reference,
+                    emoji,
+                    mime_type: d.mime_type,
+                    thumb_bytes,
+                })
+            })
+            .collect();
+    }
+    c.mark_dirty_slices(DirtySlices::EXPRESSION);
+}
+
+pub(crate) fn handle_load_saved_gifs(c: &mut TelegramClient) {
+    if !c.link.is_ready() {
+        return;
+    }
+    if !c.expression_picker.saved_gifs.is_empty() {
+        return;
+    }
+    c.expression_picker.loading_gifs = true;
+    c.mark_dirty_slices(DirtySlices::EXPRESSION);
+    c.send_rpc_tracked(
+        &functions::messages::GetSavedGifs { hash: 0 },
+        PendingRpc::GetSavedGifs,
+    );
+}
+
+pub(crate) fn on_saved_gifs(c: &mut TelegramClient, body: &[u8]) {
+    c.expression_picker.loading_gifs = false;
+    let Ok(resp) = enums::messages::SavedGifs::from_bytes(body) else {
+        c.mark_dirty_slices(DirtySlices::EXPRESSION);
+        return;
+    };
+    if let enums::messages::SavedGifs::SavedGifs(saved) = resp {
+        c.expression_picker.saved_gifs = saved
+            .gifs
+            .into_iter()
+            .filter_map(|doc| {
+                let enums::Document::Document(d) = doc else {
+                    return None;
+                };
+                let (width, height) = doc_dimensions(&d.attributes);
+                let thumb_bytes = extract_doc_stripped_thumb(d.thumbs.as_deref());
+                Some(SavedGifItem {
+                    doc_id: d.id,
+                    access_hash: d.access_hash,
+                    file_reference: d.file_reference,
+                    width,
+                    height,
+                    mime_type: d.mime_type,
+                    thumb_bytes,
+                })
+            })
+            .collect();
+    }
+    c.mark_dirty_slices(DirtySlices::EXPRESSION);
+}
+
+pub(crate) fn finish_expression_loading(c: &mut TelegramClient) {
+    c.expression_picker.loading_stickers = false;
+    c.expression_picker.loading_gifs = false;
+    c.mark_dirty_slices(DirtySlices::EXPRESSION);
+}
+
+pub(crate) fn handle_send_existing_document(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    doc_id: i64,
+    access_hash: i64,
+    file_reference: Vec<u8>,
+    reply_to_id: Option<i64>,
+) {
+    if chat.is_secret() || !c.link.is_ready() {
+        return;
+    }
+    let Some(peer) = c.input_peer_for(chat) else {
+        return;
+    };
+    let top_msg_id = if c.active_chat == Some(chat) {
+        c.active_forum_topic_id
+    } else {
+        None
+    };
+    let reply_to = reply_to_id
+        .and_then(|id| i32::try_from(id).ok())
+        .or(top_msg_id)
+        .map(|reply_to_msg_id| {
+            enums::InputReplyTo::Message(Box::new(types::InputReplyToMessage {
+                reply_to_msg_id,
+                top_msg_id,
+                reply_to_peer_id: None,
+                quote_text: None,
+                quote_entities: None,
+                quote_offset: None,
+                monoforum_peer_id: None,
+                todo_item_id: None,
+                poll_option: None,
+                quote_rich: None,
+            }))
+        });
+    let random_id = random_i64();
+    let media = enums::InputMedia::Document(Box::new(types::InputMediaDocument {
+        spoiler: false,
+        id: enums::InputDocument::InputDocument(types::InputDocument {
+            id: doc_id,
+            access_hash,
+            file_reference,
+        }),
+        video_cover: None,
+        video_timestamp: None,
+        ttl_seconds: None,
+        query: None,
+    }));
+    let req = functions::messages::SendMedia {
+        silent: false,
+        background: false,
+        clear_draft: false,
+        noforwards: false,
+        update_stickersets_order: true,
+        invert_media: false,
+        allow_paid_floodskip: false,
+        peer,
+        reply_to,
+        media,
+        message: String::new(),
+        random_id,
+        reply_markup: None,
+        entities: None,
+        schedule_date: None,
+        schedule_repeat_period: None,
+        send_as: None,
+        quick_reply_shortcut: None,
+        effect: None,
+        allow_paid_stars: None,
+        suggested_post: None,
+    };
+    c.send_rpc_tracked(&req, PendingRpc::SendMedia { chat, random_id });
+}
+
+pub(crate) fn handle_load_message_read_by(c: &mut TelegramClient, chat: ChatId, message_id: i64) {
+    if chat.is_secret() || !c.link.is_ready() {
+        return;
+    }
+    let Ok(msg_id) = i32::try_from(message_id) else {
+        return;
+    };
+    let Some(peer) = c.input_peer_for(chat) else {
+        return;
+    };
+    c.message_read_by = Some(MessageReadByState {
+        chat,
+        message_id,
+        loading: true,
+        readers: Vec::new(),
+    });
+    c.mark_dirty_slices(DirtySlices::MESSAGES);
+    let req = functions::messages::GetMessageReadParticipants { peer, msg_id };
+    c.send_rpc_tracked(&req, PendingRpc::GetMessageReadBy { chat, message_id });
+}
+
+pub(crate) fn on_message_read_by(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    message_id: i64,
+    body: &[u8],
+) {
+    let Some(state) = c
+        .message_read_by
+        .as_mut()
+        .filter(|s| s.chat == chat && s.message_id == message_id)
+    else {
+        return;
+    };
+    state.loading = false;
+    let now_secs = unix_time_secs() as i32;
+    if let Ok(list) = Vec::<types::ReadParticipantDate>::from_bytes(body) {
+        state.readers = list
+            .into_iter()
+            .map(|entry| {
+                let name = c.users.get(&entry.user_id).map_or_else(
+                    || format!("User {}", entry.user_id),
+                    UserRecord::display_name,
+                );
+                ReadReceiptParticipant {
+                    user_id: entry.user_id,
+                    name,
+                    read_time_label: format_time_label(entry.date, now_secs),
+                }
+            })
+            .collect();
+    }
+    c.mark_dirty_slices(DirtySlices::MESSAGES);
+}
+
+pub(crate) fn finish_message_read_by_loading(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    message_id: i64,
+) {
+    if let Some(state) = c
+        .message_read_by
+        .as_mut()
+        .filter(|s| s.chat == chat && s.message_id == message_id)
+    {
+        state.loading = false;
+        c.mark_dirty_slices(DirtySlices::MESSAGES);
+    }
+}
+
+pub(crate) fn fetch_forum_topics(c: &mut TelegramClient, chat: ChatId) {
+    let ChatId::Channel(cid) = chat else {
+        return;
+    };
+    if !c.link.is_ready() || !c.chats.get(&cid).is_some_and(|rec| rec.is_forum) {
+        return;
+    }
+    let Some(peer) = c.input_peer_for(chat) else {
+        return;
+    };
+    let req = functions::messages::GetForumTopics {
+        peer,
+        q: None,
+        icon_emoji_id: None,
+        closed: None,
+        offset_date: 0,
+        offset_id: 0,
+        offset_topic: 0,
+        limit: 40,
+    };
+    c.send_rpc_tracked(&req, PendingRpc::GetForumTopics { chat });
+}
+
+pub(crate) fn on_forum_topics(c: &mut TelegramClient, chat: ChatId, body: &[u8]) {
+    let Ok(resp) = types::messages::ForumTopics::from_bytes(body) else {
+        return;
+    };
+    sync::ingest_users_chats(c, &resp.users, &resp.chats);
+    let topics: Vec<ForumTopicSummary> = resp
+        .topics
+        .into_iter()
+        .filter_map(|topic| match topic {
+            enums::ForumTopic::ForumTopic(t) if !t.hidden => Some(ForumTopicSummary {
+                id: t.id,
+                title: t.title,
+                top_message: t.top_message,
+                unread_count: u32::try_from(t.unread_count.max(0)).unwrap_or(0),
+                pinned: t.pinned,
+                closed: t.closed,
+            }),
+            _ => None,
+        })
+        .collect();
+    c.forum_topics.insert(chat.stable_key(), topics);
+    if c.active_chat == Some(chat) {
+        c.mark_dirty_slices(DirtySlices::MESSAGES);
+    }
+}
+
+pub(crate) fn handle_select_forum_topic(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    topic_id: Option<i32>,
+) {
+    if c.active_chat != Some(chat) {
+        return;
+    }
+    c.active_forum_topic_id = topic_id;
+    let Some(peer) = c.input_peer_for(chat) else {
+        c.mark_dirty_slices(DirtySlices::MESSAGES);
+        return;
+    };
+    if let Some(tid) = topic_id {
+        c.history_loading = Some(chat);
+        c.mark_dirty_slices(DirtySlices::MESSAGES);
+        let req = functions::messages::GetReplies {
+            peer,
+            msg_id: tid,
+            offset_id: 0,
+            offset_date: 0,
+            add_offset: 0,
+            limit: 40,
+            max_id: 0,
+            min_id: 0,
+            hash: 0,
+        };
+        c.send_rpc_tracked(
+            &req,
+            PendingRpc::GetForumTopicMessages {
+                chat,
+                topic_id: tid,
+            },
+        );
+    } else {
+        c.messages.remove(&chat.stable_key());
+        c.history_loaded.remove(&chat.stable_key());
+        sync::handle_open_chat(c, Some(chat));
+    }
+}
+
+pub(crate) fn on_forum_topic_messages(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    topic_id: i32,
+    body: &[u8],
+) {
+    if c.history_loading == Some(chat) {
+        c.history_loading = None;
+    }
+    if c.active_chat != Some(chat) || c.active_forum_topic_id != Some(topic_id) {
+        c.mark_dirty_slices(DirtySlices::MESSAGES);
+        return;
+    }
+    let Ok(msgs) = enums::messages::Messages::from_bytes(body) else {
+        c.mark_dirty_slices(DirtySlices::MESSAGES);
+        return;
+    };
+    let (raw_msgs, users, chats) = match msgs {
+        enums::messages::Messages::Messages(m) => (m.messages, m.users, m.chats),
+        enums::messages::Messages::Slice(m) => (m.messages, m.users, m.chats),
+        enums::messages::Messages::ChannelMessages(m) => (m.messages, m.users, m.chats),
+        enums::messages::Messages::NotModified(_) => return,
+    };
+    sync::ingest_users_chats(c, &users, &chats);
+    c.messages.insert(chat.stable_key(), Vec::new());
+    let now_secs = unix_time_secs() as i32;
+    for msg in raw_msgs.iter().rev() {
+        sync::ingest_message(
+            c,
+            msg,
+            now_secs,
+            sync::SyncNotify::Silent,
+            messaging::MessageOrigin::History,
+        );
+    }
+    c.mark_dirty_slices(DirtySlices::MESSAGES);
+}
+
+fn sticker_alt_emoji(attrs: &[enums::DocumentAttribute]) -> Option<String> {
+    attrs.iter().find_map(|attr| match attr {
+        enums::DocumentAttribute::Sticker(s) if !s.alt.is_empty() => Some(s.alt.clone()),
+        _ => None,
+    })
+}
+
+fn doc_dimensions(attrs: &[enums::DocumentAttribute]) -> (u32, u32) {
+    for attr in attrs {
+        match attr {
+            enums::DocumentAttribute::Video(v) => {
+                return (
+                    u32::try_from(v.w.max(0)).unwrap_or(240),
+                    u32::try_from(v.h.max(0)).unwrap_or(180),
+                );
+            }
+            enums::DocumentAttribute::ImageSize(s) => {
+                return (
+                    u32::try_from(s.w.max(0)).unwrap_or(240),
+                    u32::try_from(s.h.max(0)).unwrap_or(180),
+                );
+            }
+            _ => {}
+        }
+    }
+    (240, 180)
+}
+
+fn extract_doc_stripped_thumb(thumbs: Option<&[enums::PhotoSize]>) -> Option<SharedBytes> {
+    thumbs?.iter().find_map(|size| match size {
+        enums::PhotoSize::PhotoStrippedSize(s) => expand_stripped_jpeg(&s.bytes),
+        enums::PhotoSize::PhotoCachedSize(s) if !s.bytes.is_empty() => {
+            Some(SharedBytes::new(s.bytes.clone()))
+        }
+        _ => None,
+    })
+}

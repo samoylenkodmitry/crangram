@@ -3,13 +3,15 @@
 use std::{sync::Arc, time::Duration};
 
 use coroflow::FlowExt;
-use crangram_client::model::{ChatId, InChatSearchState, MessagePinAction, PinnedMessageSummary};
+use crangram_client::model::{
+    ChatId, ForumTopicSummary, InChatSearchState, MessagePinAction, PinnedMessageSummary,
+};
 use cranpose::{
     prelude::{
         Alignment, Box, BoxSpec, Color, Column, ColumnSpec, Key, KeyEventType, LazyColumn,
-        LazyColumnSpec, LazyItems, LazyListScope, LinearArrangement, Modifier, Point, Row, RowSpec,
-        Text, TextFieldState, TextWithOptions, VerticalAlignment, composable, remember,
-        rememberLazyListState, rememberMutableStateOf,
+        LazyColumnSpec, LazyItems, LazyListScope, LazyRow, LazyRowSpec, LinearArrangement,
+        Modifier, Point, Row, RowSpec, Text, TextFieldState, TextWithOptions, VerticalAlignment,
+        composable, remember, rememberLazyListState, rememberMutableStateOf,
     },
     text::FontWeight,
     widgets::CircularProgressIndicator,
@@ -545,6 +547,93 @@ pub(crate) fn SelectionActionBar(props: SelectionBarProps, palette: CrangramPale
                         );
                     }
                 },
+            );
+        },
+    );
+}
+
+#[composable]
+pub(crate) fn ForumTopicsStrip(
+    chat_id: ChatId,
+    topics: Arc<[ForumTopicSummary]>,
+    active_topic_id: Option<i32>,
+    palette: CrangramPalette,
+    vm: Handle<ChatViewModel>,
+) {
+    if topics.is_empty() {
+        return;
+    }
+    let list_state = rememberLazyListState();
+    Column(
+        Modifier::empty()
+            .fill_max_width()
+            .background(palette.sidebar_bg)
+            .test_tag("forum-topics-strip"),
+        ColumnSpec::new(),
+        move || {
+            let items = Arc::clone(&topics);
+            LazyRow(
+                Modifier::empty()
+                    .fill_max_width()
+                    .padding_symmetric(10.0, 6.0),
+                list_state,
+                LazyRowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(6.0)),
+                move |scope| {
+                    let count = items.len() + 1;
+                    let list = Arc::clone(&items);
+                    scope.items(count, move |idx| {
+                        if idx == 0 {
+                            let selected = active_topic_id.is_none();
+                            PillButton(
+                                "All topics".to_string(),
+                                if selected {
+                                    palette.accent
+                                } else {
+                                    palette.surface
+                                },
+                                if selected {
+                                    palette.text_on_accent
+                                } else {
+                                    palette.text_secondary
+                                },
+                                Modifier::empty().test_tag("forum-topic-all"),
+                                move || vm.get().on_select_forum_topic(chat_id, None),
+                            );
+                        } else {
+                            let topic = &list[idx - 1];
+                            let tid = topic.id;
+                            let selected = active_topic_id == Some(tid);
+                            let label = if topic.unread_count > 0 {
+                                format!("{} ({})", topic.title, topic.unread_count)
+                            } else {
+                                topic.title.clone()
+                            };
+                            PillButton(
+                                label,
+                                if selected {
+                                    palette.accent
+                                } else {
+                                    palette.surface
+                                },
+                                if selected {
+                                    palette.text_on_accent
+                                } else {
+                                    palette.text_primary
+                                },
+                                Modifier::empty().test_tag(format!("forum-topic-{tid}")),
+                                move || vm.get().on_select_forum_topic(chat_id, Some(tid)),
+                            );
+                        }
+                    });
+                },
+            );
+            Box(
+                Modifier::empty()
+                    .fill_max_width()
+                    .height(1.0)
+                    .background(palette.divider),
+                BoxSpec::new(),
+                || {},
             );
         },
     );

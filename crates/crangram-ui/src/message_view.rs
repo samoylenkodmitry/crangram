@@ -5,7 +5,7 @@ use std::{collections::BTreeSet, rc::Rc, sync::Arc, time::Duration};
 use coroflow::FlowExt;
 use crangram_client::model::{
     ChatId, ChatMessage, DeliveryState, DialogSummary, MessageAttachment, MessagePinAction,
-    SendDeliveryMode,
+    MessageReadByState, SendDeliveryMode,
 };
 use crangram_voip::protocol::CallMedia;
 use cranpose::{
@@ -30,7 +30,8 @@ use cranpose_coroflow::{
 
 use crate::{
     chat_bars::{
-        InChatSearchBar, PinPermissions, PinnedMessageBanner, SelectionActionBar, SelectionBarProps,
+        ForumTopicsStrip, InChatSearchBar, PinPermissions, PinnedMessageBanner, SelectionActionBar,
+        SelectionBarProps,
     },
     composer_assist::{ComposerAutocompleteBar, ComposerFormatStrip, try_format_shortcut},
     data::{AppServices, RecordingSlice},
@@ -38,6 +39,7 @@ use crate::{
         DropDispatchGate, DropZoneOverlay, append_text_to_composer, dropped_text_payload,
         send_dropped_items,
     },
+    expression_picker::ExpressionPickerPanel,
     icons::{BrandMark, IconButtonSpec, IconKind, VectorIcon, VectorIconButton},
     media_album::{AlbumBubbleData, MediaAlbumBubble},
     message_content::{
@@ -60,9 +62,6 @@ use crate::{
 };
 
 const QUICK_REACTIONS: [&str; 6] = ["👍", "❤️", "😂", "🔥", "🎉", "🙏"];
-const QUICK_EMOJIS: [&str; 16] = [
-    "😀", "😂", "🥰", "😍", "😎", "🤔", "🥳", "🤯", "❤️", "🔥", "👍", "👏", "🎉", "🙏", "✨", "💯",
-];
 const GROUP_WINDOW_SECS: i32 = 300;
 const READ_RECEIPT_DEBOUNCE: Duration = Duration::from_millis(450);
 
@@ -536,6 +535,9 @@ pub(crate) fn MessagePane(
     let pinned_messages = msgs_slice.pinned_messages;
     let in_chat_search = msgs_slice.in_chat_search;
     let jump_target_id = msgs_slice.jump_target_message_id;
+    let message_read_by = msgs_slice.message_read_by;
+    let forum_topics = msgs_slice.forum_topics;
+    let active_forum_topic_id = msgs_slice.active_forum_topic_id;
     let unread_count = dialog.as_ref().map_or(0, |d| d.unread_count);
     let max_msg_id = messages_arc.last().map_or(0, |m| m.id);
     let tail_outgoing = messages_arc.last().is_some_and(|m| m.outgoing);
@@ -826,6 +828,7 @@ pub(crate) fn MessagePane(
         let timeline_col = Rc::clone(&timeline);
         let msgs_col = Arc::clone(&msgs_for_list);
         let pinned_col = Arc::clone(&pinned_messages);
+        let forum_topics_col = Arc::clone(&forum_topics);
         let search_col = in_chat_search.clone();
         let jump_col = on_jump_to_reply.clone();
         let composer_mode_col = composer_mode.clone();
@@ -863,6 +866,15 @@ pub(crate) fn MessagePane(
                     BoxSpec::new(),
                     || {},
                 );
+                if !forum_topics_col.is_empty() {
+                    ForumTopicsStrip(
+                        chat_id,
+                        Arc::clone(&forum_topics_col),
+                        active_forum_topic_id,
+                        palette,
+                        vm,
+                    );
+                }
                 if search_open {
                     InChatSearchBar(
                         chat_id,
@@ -1128,6 +1140,7 @@ pub(crate) fn MessagePane(
                 can_post,
                 selected_msg,
                 selected_ids,
+                read_by: message_read_by,
             },
             palette,
             vm,
@@ -1983,6 +1996,7 @@ struct MessageActionsContext {
     can_post: bool,
     selected_msg: MutableState<Option<MessageSelection>>,
     selected_ids: MutableState<BTreeSet<i64>>,
+    read_by: Option<MessageReadByState>,
 }
 
 #[composable]
@@ -1997,6 +2011,10 @@ fn MessageActionsDialog(
     let can_post = ctx.can_post;
     let selected_msg = ctx.selected_msg;
     let selected_ids = ctx.selected_ids;
+    let read_by = ctx
+        .read_by
+        .filter(|rb| rb.chat == chat_id && rb.message_id == msg.id);
+    let can_check_read_by = outgoing_group_read_by_supported(chat_id, &msg);
     let msg_id = msg.id;
     let forward_id = msg.forward_id(chat_id);
     let text_copy = msg.text.clone();
@@ -2010,10 +2028,14 @@ fn MessageActionsDialog(
 
     Dialog(
         DialogSpec::default().with_alignment(Alignment::CENTER),
-        move |_| selected_msg.set(None),
+        move |_| {
+            vm.get().on_clear_message_read_by();
+            selected_msg.set(None);
+        },
         move || {
             let tc = text_copy.clone();
             let pr = preview_reply.clone();
+            let rb_panel = read_by.clone();
             Column(
                 Modifier::empty()
                     .width_in(260.0, 360.0)
@@ -2110,6 +2132,23 @@ fn MessageActionsDialog(
                                     selected_msg.set(None);
                                 },
                             );
+                            if can_check_read_by {
+                                Box(
+                                    Modifier::empty().test_tag("msg-action-seen-by"),
+                                    BoxSpec::new(),
+                                    move || {
+                                        ActionChip(
+                                            IconKind::DoubleCheck,
+                                            "Seen by",
+                                            palette.accent_text,
+                                            palette,
+                                            move || {
+                                                vm.get().on_load_message_read_by(chat_id, msg_id);
+                                            },
+                                        );
+                                    },
+                                );
+                            }
                             if !is_secret && can_post && msg_id > 0 && msg_id <= i64::from(i32::MAX)
                             {
                                 let pin_action = if msg_is_pinned {
@@ -2171,10 +2210,69 @@ fn MessageActionsDialog(
                             }
                         },
                     );
+                    if let Some(rb) = rb_panel.clone() {
+                        Column(
+                            Modifier::empty()
+                                .fill_max_width()
+                                .background(palette.surface)
+                                .rounded_corners(10.0)
+                                .padding_symmetric(10.0, 8.0)
+                                .test_tag("msg-read-by-panel"),
+                            ColumnSpec::new()
+                                .vertical_arrangement(LinearArrangement::SpacedBy(4.0)),
+                            move || {
+                                if rb.loading {
+                                    Text(
+                                        "Checking who read this message…",
+                                        Modifier::empty(),
+                                        text_style(
+                                            12.0,
+                                            FontWeight::NORMAL,
+                                            palette.text_secondary,
+                                        ),
+                                    );
+                                } else if rb.readers.is_empty() {
+                                    Text(
+                                        "No readers reported yet.",
+                                        Modifier::empty(),
+                                        text_style(12.0, FontWeight::NORMAL, palette.text_muted),
+                                    );
+                                } else {
+                                    Text(
+                                        format!("Seen by ({})", rb.readers.len()),
+                                        Modifier::empty(),
+                                        text_style(
+                                            12.0,
+                                            FontWeight::SEMI_BOLD,
+                                            palette.accent_text,
+                                        ),
+                                    );
+                                    for reader in rb.readers.iter().take(8) {
+                                        Text(
+                                            format!("{} · {}", reader.name, reader.read_time_label),
+                                            Modifier::empty(),
+                                            text_style(
+                                                12.0,
+                                                FontWeight::NORMAL,
+                                                palette.text_primary,
+                                            ),
+                                        );
+                                    }
+                                }
+                            },
+                        );
+                    }
                 },
             );
         },
     );
+}
+
+fn outgoing_group_read_by_supported(chat_id: ChatId, msg: &ChatMessage) -> bool {
+    msg.outgoing
+        && matches!(chat_id, ChatId::Group(_) | ChatId::Channel(_))
+        && msg.id > 0
+        && msg.id <= i64::from(i32::MAX)
 }
 
 #[composable]
@@ -2299,6 +2397,11 @@ fn ComposerArea(bindings: ComposerBindings, palette: CrangramPalette, vm: Handle
         .collectAsStateWithLifecycle()
         .get();
     let delivery_mode = vm.get().delivery_mode().collectAsStateWithLifecycle().get();
+    let expression_picker = vm
+        .get()
+        .expression_picker()
+        .collectAsStateWithLifecycle()
+        .get();
     let mention_candidates = vm.get().mention_candidates();
     let insets = window_insets();
     let bottom_pad = insets.safe_area.bottom.max(insets.ime.bottom);
@@ -2459,34 +2562,12 @@ fn ComposerArea(bindings: ComposerBindings, palette: CrangramPalette, vm: Handle
                 );
             }
             if show_emojis.get() {
-                FlowRow(
-                    Modifier::empty()
-                        .fill_max_width()
-                        .padding_symmetric(12.0, 6.0),
-                    FlowSpec::new()
-                        .main_axis_spacing(8.0)
-                        .cross_axis_spacing(6.0),
-                    move || {
-                        for glyph in QUICK_EMOJIS {
-                            Box(
-                                Modifier::empty()
-                                    .size_points(38.0, 38.0)
-                                    .background(palette.surface)
-                                    .rounded_corners(10.0)
-                                    .clickable(move |_: Point| {
-                                        composer_state.edit(|buf| buf.insert(glyph));
-                                    }),
-                                BoxSpec::new().content_alignment(Alignment::CENTER),
-                                move || {
-                                    Text(
-                                        glyph,
-                                        Modifier::empty(),
-                                        text_style(20.0, FontWeight::NORMAL, palette.text_primary),
-                                    );
-                                },
-                            );
-                        }
-                    },
+                ExpressionPickerPanel(
+                    chat_id,
+                    composer_state,
+                    Arc::clone(&expression_picker),
+                    palette,
+                    vm,
                 );
             }
             ComposerInputOrRecordingSlot(
@@ -2575,10 +2656,16 @@ fn ComposerInputOrRecordingSlot(
                     palette,
                 );
             });
-            VectorIconButton(
-                IconKind::Emoji,
-                IconButtonSpec::round(palette.surface, palette.text_secondary, 36.0),
-                move || show_emojis.set(!show_emojis.get()),
+            Box(
+                Modifier::empty().test_tag("composer-emoji-btn"),
+                BoxSpec::new(),
+                move || {
+                    VectorIconButton(
+                        IconKind::Emoji,
+                        IconButtonSpec::round(palette.surface, palette.text_secondary, 36.0),
+                        move || show_emojis.set(!show_emojis.get()),
+                    );
+                },
             );
             if has_text {
                 let sc = send_cb.clone();

@@ -106,7 +106,7 @@ pub(crate) fn handle_send_text(
     };
     c.pending_random_ids.insert(random_id, (chat, random_id));
     append_message(c, chat, local_msg, MessageOrigin::Live);
-    let req = text_request(
+    let mut req = text_request(
         peer,
         body,
         tl_entities,
@@ -114,6 +114,24 @@ pub(crate) fn handle_send_text(
         random_id,
         delivery_mode,
     );
+    if c.active_chat == Some(chat)
+        && let Some(topic_id) = c.active_forum_topic_id
+    {
+        req.reply_to = Some(enums::InputReplyTo::Message(Box::new(
+            types::InputReplyToMessage {
+                reply_to_msg_id: reply_to_id.map_or(topic_id, |id| id as i32),
+                top_msg_id: Some(topic_id),
+                reply_to_peer_id: None,
+                quote_text: None,
+                quote_entities: None,
+                quote_offset: None,
+                monoforum_peer_id: None,
+                todo_item_id: None,
+                poll_option: None,
+                quote_rich: None,
+            },
+        )));
+    }
     c.send_rpc_tracked(&req, PendingRpc::SendText { chat, random_id });
 }
 

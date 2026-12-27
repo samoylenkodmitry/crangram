@@ -1,11 +1,14 @@
 // ViewModel for an active conversation pane: timeline state, composer mode, highlight timer, and commands.
 
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
 use coroflow::{FlowExt, MainScope, MutableStateFlow, SharingStarted, StateFlow, combine4};
 use crangram_client::{
     DiscussionAction, DiscussionTarget, RichText,
-    model::{ChatId, ClientCommand, DialogSummary, MessagePinAction, SendDeliveryMode},
+    model::{
+        ChatId, ClientCommand, DialogSummary, ExpressionPickerState, MessagePinAction,
+        SendDeliveryMode,
+    },
     parse_markdown, rebase_spans,
 };
 use crangram_voip::protocol::CallMedia;
@@ -363,6 +366,62 @@ impl ChatViewModel {
     pub(crate) fn on_open_telegram_link(&self, link: String) {
         self.telegram
             .dispatch(ClientCommand::OpenTelegramLink(link));
+    }
+
+    pub(crate) fn expression_picker(&self) -> StateFlow<Arc<ExpressionPickerState>> {
+        self.telegram.expression_picker()
+    }
+
+    pub(crate) fn on_load_sticker_sets(&self) {
+        self.telegram.dispatch(ClientCommand::LoadStickerSets);
+    }
+
+    pub(crate) fn on_select_sticker_set(&self, set_id: i64, access_hash: i64) {
+        self.telegram.dispatch(ClientCommand::SelectStickerSet {
+            set_id,
+            access_hash,
+        });
+    }
+
+    pub(crate) fn on_load_saved_gifs(&self) {
+        self.telegram.dispatch(ClientCommand::LoadSavedGifs);
+    }
+
+    pub(crate) fn on_send_existing_document(
+        &self,
+        chat: ChatId,
+        doc_id: i64,
+        access_hash: i64,
+        file_reference: Vec<u8>,
+    ) {
+        let reply_to_id = match self.composer_mode.value() {
+            ComposerMode::Reply { message_id, .. } => Some(message_id),
+            _ => None,
+        };
+        if reply_to_id.is_some() {
+            self.composer_mode.set(ComposerMode::Normal);
+        }
+        self.telegram.dispatch(ClientCommand::SendExistingDocument {
+            chat,
+            doc_id,
+            access_hash,
+            file_reference,
+            reply_to_id,
+        });
+    }
+
+    pub(crate) fn on_load_message_read_by(&self, chat: ChatId, message_id: i64) {
+        self.telegram
+            .dispatch(ClientCommand::LoadMessageReadBy { chat, message_id });
+    }
+
+    pub(crate) fn on_clear_message_read_by(&self) {
+        self.telegram.dispatch(ClientCommand::ClearMessageReadBy);
+    }
+
+    pub(crate) fn on_select_forum_topic(&self, chat: ChatId, topic_id: Option<i32>) {
+        self.telegram
+            .dispatch(ClientCommand::SelectForumTopic { chat, topic_id });
     }
 
     pub(crate) fn on_load_older(&self) {

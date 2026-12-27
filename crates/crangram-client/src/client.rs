@@ -6,6 +6,7 @@ mod chat_tools;
 mod discussion;
 mod discussion_peer;
 pub use discussion_peer::DiscussionPeer;
+mod expressions;
 mod forwarding;
 mod messaging;
 mod secret;
@@ -50,9 +51,9 @@ use crate::{
     model::{
         ActiveSessionSummary, AppSnapshot, AuthStage, ChannelMembershipAction, ChatId,
         ChatInfoView, ChatMessage, ClientCommand, ConnectionStatus, ContactSummary, DeliveryState,
-        DialogSummary, DirtySlices, FolderTab, InChatSearchState, MessageAttachment,
-        PinnedMessageSummary, RemoteVideoStream, SharedBytes, SharedMediaTab, TextSpan,
-        VoipCallView,
+        DialogSummary, DirtySlices, ExpressionPickerState, FolderTab, ForumTopicSummary,
+        InChatSearchState, MessageAttachment, MessageReadByState, PinnedMessageSummary,
+        RemoteVideoStream, SharedBytes, SharedMediaTab, TextSpan, VoipCallView,
     },
     storage::{
         SessionRecord, clear_media_cache, list_media_keys, load_drafts, load_secrets, load_session,
@@ -146,6 +147,22 @@ pub(crate) enum PendingRpc {
     GetAuthorizations,
     ResetAuthorization,
     ResetAuthorizations,
+    GetAllStickers,
+    GetStickerSet {
+        set_id: i64,
+    },
+    GetSavedGifs,
+    GetMessageReadBy {
+        chat: ChatId,
+        message_id: i64,
+    },
+    GetForumTopics {
+        chat: ChatId,
+    },
+    GetForumTopicMessages {
+        chat: ChatId,
+        topic_id: i32,
+    },
     SearchGlobal,
     SendText {
         chat: ChatId,
@@ -293,6 +310,10 @@ pub struct TelegramClient {
     pub(crate) chat_info: Option<ChatInfoView>,
     pub(crate) active_sessions: Vec<ActiveSessionSummary>,
     pub(crate) sessions_loading: bool,
+    pub(crate) expression_picker: ExpressionPickerState,
+    pub(crate) message_read_by: Option<MessageReadByState>,
+    pub(crate) forum_topics: HashMap<i64, Vec<ForumTopicSummary>>,
+    pub(crate) active_forum_topic_id: Option<i32>,
     pub(crate) history_loaded: HashSet<i64>,
     pub(crate) history_exhausted: HashSet<i64>,
     pub(crate) history_loading: Option<ChatId>,
@@ -452,6 +473,10 @@ impl TelegramClient {
             chat_info: None,
             active_sessions: Vec::new(),
             sessions_loading: false,
+            expression_picker: ExpressionPickerState::default(),
+            message_read_by: None,
+            forum_topics: HashMap::new(),
+            active_forum_topic_id: None,
             history_loaded: HashSet::new(),
             history_exhausted: HashSet::new(),
             discussion: None,
@@ -641,6 +666,36 @@ impl TelegramClient {
             ClientCommand::LoadActiveSessions => social::handle_load_active_sessions(self),
             ClientCommand::TerminateSession(hash) => social::handle_terminate_session(self, hash),
             ClientCommand::TerminateOtherSessions => social::handle_terminate_other_sessions(self),
+            ClientCommand::LoadStickerSets => expressions::handle_load_sticker_sets(self),
+            ClientCommand::SelectStickerSet {
+                set_id,
+                access_hash,
+            } => expressions::handle_select_sticker_set(self, set_id, access_hash),
+            ClientCommand::LoadSavedGifs => expressions::handle_load_saved_gifs(self),
+            ClientCommand::SendExistingDocument {
+                chat,
+                doc_id,
+                access_hash,
+                file_reference,
+                reply_to_id,
+            } => expressions::handle_send_existing_document(
+                self,
+                chat,
+                doc_id,
+                access_hash,
+                file_reference,
+                reply_to_id,
+            ),
+            ClientCommand::LoadMessageReadBy { chat, message_id } => {
+                expressions::handle_load_message_read_by(self, chat, message_id);
+            }
+            ClientCommand::ClearMessageReadBy => {
+                self.message_read_by = None;
+                self.mark_dirty_slices(DirtySlices::MESSAGES);
+            }
+            ClientCommand::SelectForumTopic { chat, topic_id } => {
+                expressions::handle_select_forum_topic(self, chat, topic_id);
+            }
             ClientCommand::DownloadDocument { chat, message_id } => {
                 messaging::handle_download_document(self, chat, message_id);
             }
@@ -956,6 +1011,20 @@ impl TelegramClient {
             }
             PendingRpc::ImportChatInvite => social::on_invite_imported(self, body, now_ms),
             PendingRpc::GetAuthorizations => social::on_active_sessions(self, body),
+            PendingRpc::GetAllStickers => expressions::on_all_stickers(self, body),
+            PendingRpc::GetStickerSet { set_id } => {
+                expressions::on_sticker_set(self, set_id, body);
+            }
+            PendingRpc::GetSavedGifs => expressions::on_saved_gifs(self, body),
+            PendingRpc::GetMessageReadBy { chat, message_id } => {
+                expressions::on_message_read_by(self, chat, message_id, body);
+            }
+            PendingRpc::GetForumTopics { chat } => {
+                expressions::on_forum_topics(self, chat, body);
+            }
+            PendingRpc::GetForumTopicMessages { chat, topic_id } => {
+                expressions::on_forum_topic_messages(self, chat, topic_id, body);
+            }
             PendingRpc::UpdateChannelMembership { chat, action } => {
                 chat_info::on_channel_membership_updated(self, chat, action, body, now_ms);
             }
@@ -1151,6 +1220,23 @@ impl TelegramClient {
                 social::finish_sessions_loading(self);
                 self.status_banner = Some(format_rpc_error(&error));
                 self.mark_dirty_slices(DirtySlices::BANNER);
+                return;
+            }
+            PendingRpc::GetAllStickers
+            | PendingRpc::GetStickerSet { .. }
+            | PendingRpc::GetSavedGifs => {
+                expressions::finish_expression_loading(self);
+                return;
+            }
+            PendingRpc::GetMessageReadBy { chat, message_id } => {
+                expressions::finish_message_read_by_loading(self, chat, message_id);
+                return;
+            }
+            PendingRpc::GetForumTopics { .. } | PendingRpc::GetForumTopicMessages { .. } => {
+                if self.history_loading.is_some() {
+                    self.history_loading = None;
+                    self.mark_dirty_slices(DirtySlices::MESSAGES);
+                }
                 return;
             }
             PendingRpc::GetChannelDifference { channel_id } => {
@@ -1401,6 +1487,12 @@ impl TelegramClient {
                 .unwrap_or_default();
             self.cached_snapshot.in_chat_search = self.in_chat_search.clone();
             self.cached_snapshot.jump_target_message_id = self.jump_target_message_id;
+            self.cached_snapshot.message_read_by = self.message_read_by.clone();
+            self.cached_snapshot.forum_topics = self
+                .active_chat
+                .and_then(|chat| self.forum_topics.get(&chat.stable_key()).cloned())
+                .unwrap_or_default();
+            self.cached_snapshot.active_forum_topic_id = self.active_forum_topic_id;
         }
 
         if mask.intersects(DirtySlices::CALL) {
@@ -1516,6 +1608,10 @@ impl TelegramClient {
             self.cached_snapshot.sessions_loading = self.sessions_loading;
         }
 
+        if mask.intersects(DirtySlices::EXPRESSION) {
+            self.cached_snapshot.expression_picker = self.expression_picker.clone();
+        }
+
         if mask.intersects(DirtySlices::BANNER) {
             self.cached_snapshot.status_banner = self.status_banner.clone();
         }
@@ -1576,6 +1672,10 @@ fn empty_snapshot() -> AppSnapshot {
         chat_info: None,
         active_sessions: Vec::new(),
         sessions_loading: false,
+        expression_picker: ExpressionPickerState::default(),
+        message_read_by: None,
+        forum_topics: Vec::new(),
+        active_forum_topic_id: None,
         contact_search_results: Vec::new(),
         pending_export: None,
         dark_theme_override: None,

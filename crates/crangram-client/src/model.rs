@@ -155,8 +155,10 @@ impl DirtySlices {
     pub const CHAT_INFO: Self = Self(1 << 11);
     /// Active sessions list changed.
     pub const SESSIONS: Self = Self(1 << 12);
+    /// Sticker sets and saved GIFs picker state changed.
+    pub const EXPRESSION: Self = Self(1 << 13);
     /// Every snapshot domain changed.
-    pub const ALL: Self = Self((1 << 13) - 1);
+    pub const ALL: Self = Self((1 << 14) - 1);
 
     /// Returns whether no bits are set.
     #[must_use]
@@ -1092,6 +1094,115 @@ pub struct ActiveSessionSummary {
     pub date_active: i32,
 }
 
+/// Installed sticker pack metadata for the expression picker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StickerSetSummary {
+    /// Telegram sticker set ID.
+    pub id: i64,
+    /// Telegram sticker set access hash.
+    pub access_hash: i64,
+    /// Display pack title.
+    pub title: String,
+    /// Short slug name.
+    pub short_name: String,
+    /// Number of stickers in the pack.
+    pub count: i32,
+}
+
+/// Single sticker item inside a loaded sticker set.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StickerItem {
+    /// Telegram document ID.
+    pub doc_id: i64,
+    /// Telegram document access hash.
+    pub access_hash: i64,
+    /// Current file reference bytes required by `InputDocument`.
+    pub file_reference: Vec<u8>,
+    /// Associated emoji fallback label.
+    pub emoji: String,
+    /// MIME type (`image/webp`, `video/webm`, `application/x-tgsticker`).
+    pub mime_type: String,
+    /// Optional embedded stripped thumbnail bytes.
+    pub thumb_bytes: Option<SharedBytes>,
+}
+
+/// Saved GIF entry returned by `messages.getSavedGifs`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavedGifItem {
+    /// Telegram document ID.
+    pub doc_id: i64,
+    /// Telegram document access hash.
+    pub access_hash: i64,
+    /// Current file reference bytes required by `InputDocument`.
+    pub file_reference: Vec<u8>,
+    /// Pixel width.
+    pub width: u32,
+    /// Pixel height.
+    pub height: u32,
+    /// MIME type (usually `video/mp4`).
+    pub mime_type: String,
+    /// Optional embedded stripped thumbnail bytes.
+    pub thumb_bytes: Option<SharedBytes>,
+}
+
+/// Sticker packs and saved GIFs state for the composer expression picker.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExpressionPickerState {
+    /// Installed sticker sets.
+    pub sticker_sets: Vec<StickerSetSummary>,
+    /// Currently selected sticker set ID.
+    pub selected_set_id: Option<i64>,
+    /// Stickers in the currently selected set.
+    pub stickers: Vec<StickerItem>,
+    /// Saved GIFs from Telegram.
+    pub saved_gifs: Vec<SavedGifItem>,
+    /// Whether sticker sets or a pack are currently loading.
+    pub loading_stickers: bool,
+    /// Whether saved GIFs are currently loading.
+    pub loading_gifs: bool,
+}
+
+/// One group member who read an outgoing message (`messages.getMessageReadParticipants`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadReceiptParticipant {
+    /// Telegram user ID.
+    pub user_id: i64,
+    /// Display name.
+    pub name: String,
+    /// Formatted read time label.
+    pub read_time_label: String,
+}
+
+/// Group read-by list for a selected outgoing message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MessageReadByState {
+    /// Owning group or supergroup chat.
+    pub chat: ChatId,
+    /// Inspected message ID.
+    pub message_id: i64,
+    /// Whether the RPC is currently in flight.
+    pub loading: bool,
+    /// Users who have read the message.
+    pub readers: Vec<ReadReceiptParticipant>,
+}
+
+/// Forum topic header in a Telegram forum supergroup (`messages.getForumTopics`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForumTopicSummary {
+    /// Topic root message ID.
+    pub id: i32,
+    /// Topic display title.
+    pub title: String,
+    /// Latest message ID in the topic.
+    pub top_message: i32,
+    /// Unread message count in this topic.
+    pub unread_count: u32,
+    /// Whether the topic is pinned.
+    pub pinned: bool,
+    /// Whether the topic is closed to new posts.
+    pub closed: bool,
+}
+
 /// Complete immutable snapshot published to Cranpose UI after each client tick.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AppSnapshot {
@@ -1163,6 +1274,14 @@ pub struct AppSnapshot {
     pub active_sessions: Vec<ActiveSessionSummary>,
     /// Whether active sessions are currently being fetched from Telegram.
     pub sessions_loading: bool,
+    /// Installed sticker sets and saved GIFs for the composer picker.
+    pub expression_picker: ExpressionPickerState,
+    /// Group read-by receipts for the currently inspected outgoing message.
+    pub message_read_by: Option<MessageReadByState>,
+    /// Forum topics loaded for the active forum supergroup, if any.
+    pub forum_topics: Vec<ForumTopicSummary>,
+    /// Selected forum topic ID when filtering a forum supergroup (`None` = All topics).
+    pub active_forum_topic_id: Option<i32>,
     /// Remote `@username` / contact search results for `NewChatDialog`.
     pub contact_search_results: Vec<ContactSummary>,
     /// Document/photo ready to export via the platform Save dialog (`(file_name, bytes)`).
@@ -1501,6 +1620,46 @@ pub enum ClientCommand {
     TerminateSession(i64),
     /// Terminates all other active Telegram sessions except the current device.
     TerminateOtherSessions,
+    /// Loads the user's installed sticker packs (`messages.getAllStickers`).
+    LoadStickerSets,
+    /// Loads all stickers belonging to a specific sticker set (`messages.getStickerSet`).
+    SelectStickerSet {
+        /// Sticker set ID.
+        set_id: i64,
+        /// Sticker set access hash.
+        access_hash: i64,
+    },
+    /// Loads the user's saved GIFs (`messages.getSavedGifs`).
+    LoadSavedGifs,
+    /// Sends an existing Telegram document (sticker or saved GIF) by reference without re-uploading.
+    SendExistingDocument {
+        /// Target chat.
+        chat: ChatId,
+        /// Document ID.
+        doc_id: i64,
+        /// Document access hash.
+        access_hash: i64,
+        /// Current document file reference.
+        file_reference: Vec<u8>,
+        /// Optional message ID being replied to.
+        reply_to_id: Option<i64>,
+    },
+    /// Fetches group members who read an outgoing message (`messages.getMessageReadParticipants`).
+    LoadMessageReadBy {
+        /// Target group or supergroup chat.
+        chat: ChatId,
+        /// Outgoing message ID.
+        message_id: i64,
+    },
+    /// Clears the inspected read-by participant state.
+    ClearMessageReadBy,
+    /// Selects a forum topic filter in the active forum supergroup (`None` = All topics).
+    SelectForumTopic {
+        /// Target forum supergroup chat.
+        chat: ChatId,
+        /// Topic root ID (`None` shows all messages).
+        topic_id: Option<i32>,
+    },
     /// Accepts a pending incoming Secret Chat request.
     AcceptSecretChat {
         /// Secret chat ID.
