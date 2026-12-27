@@ -1813,6 +1813,7 @@ pub fn build_poll_attachment(
         closed: poll.closed,
         quiz: poll.quiz,
         multiple_choice: poll.multiple_choice,
+        solution: results.solution.clone().filter(|s| !s.is_empty()),
     }
 }
 

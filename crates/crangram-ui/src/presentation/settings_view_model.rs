@@ -4,7 +4,7 @@ use std::{sync::Arc, time::Duration};
 
 use coroflow::{FlowExt, MainScope, SharingStarted, StateFlow, combine4};
 use crangram_client::model::{
-    AccountProfile, ActiveSessionSummary, ClientCommand, ConnectionStatus,
+    AccountProfile, ActiveSessionSummary, ChatId, ClientCommand, ConnectionStatus,
 };
 use crangram_mtproto::Environment;
 
@@ -99,6 +99,11 @@ impl SettingsViewModel {
             api_hash,
             env,
         });
+    }
+
+    pub(crate) fn on_open_saved_messages(&self, user_id: i64) {
+        self.telegram
+            .dispatch(ClientCommand::OpenChat(Some(ChatId::User(user_id))));
     }
 
     pub(crate) fn on_load_sessions(&self) {

@@ -505,6 +505,8 @@ pub(crate) fn AttachmentView(
             total_voters,
             closed,
             quiz,
+            multiple_choice,
+            solution,
             ..
         } => PollAttachment(
             PollViewData {
@@ -515,6 +517,8 @@ pub(crate) fn AttachmentView(
                 total_voters,
                 closed,
                 quiz,
+                multiple_choice,
+                solution,
                 outgoing: ctx.outgoing,
             },
             palette,

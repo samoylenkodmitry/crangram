@@ -147,10 +147,14 @@ impl ChatViewModel {
 
     pub(crate) fn on_toggle_silent_send(&self) {
         let next = match self.delivery_mode.value() {
-            SendDeliveryMode::Normal => SendDeliveryMode::Silent,
             SendDeliveryMode::Silent => SendDeliveryMode::Normal,
+            SendDeliveryMode::Normal | SendDeliveryMode::Scheduled(_) => SendDeliveryMode::Silent,
         };
         self.delivery_mode.set(next);
+    }
+
+    pub(crate) fn on_set_delivery_mode(&self, mode: SendDeliveryMode) {
+        self.delivery_mode.set(mode);
     }
 
     pub(crate) fn mention_candidates(&self) -> Vec<crate::composer_assist::MentionCandidate> {

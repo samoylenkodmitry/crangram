@@ -2428,15 +2428,28 @@ fn ComposerArea(bindings: ComposerBindings, palette: CrangramPalette, vm: Handle
                 || {},
             );
             ComposerAutocompleteBar(composer_state, mention_candidates.clone(), palette);
-            if delivery_mode == SendDeliveryMode::Silent
+            if delivery_mode != SendDeliveryMode::Normal
                 && !matches!(composer_mode, ComposerMode::Edit { .. })
             {
+                let (icon, banner_text, tag) = match delivery_mode {
+                    SendDeliveryMode::Silent => (
+                        IconKind::Muted,
+                        "Sending silently (no notification sound)",
+                        "composer-silent-banner",
+                    ),
+                    SendDeliveryMode::Scheduled(_) => (
+                        IconKind::Clock,
+                        "Scheduled message ready to queue",
+                        "composer-scheduled-banner",
+                    ),
+                    SendDeliveryMode::Normal => (IconKind::Send, "", "composer-silent-banner"),
+                };
                 Row(
                     Modifier::empty()
                         .fill_max_width()
                         .background(palette.accent_soft)
                         .padding_symmetric(12.0, 4.0)
-                        .test_tag("composer-silent-banner"),
+                        .test_tag(tag),
                     RowSpec::new()
                         .horizontal_arrangement(LinearArrangement::SpaceBetween)
                         .vertical_alignment(VerticalAlignment::CenterVertically),
@@ -2447,20 +2460,20 @@ fn ComposerArea(bindings: ComposerBindings, palette: CrangramPalette, vm: Handle
                                 .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
                                 .vertical_alignment(VerticalAlignment::CenterVertically),
                             move || {
-                                VectorIcon(IconKind::Muted, palette.accent_text, 13.0);
+                                VectorIcon(icon, palette.accent_text, 13.0);
                                 Text(
-                                    "Sending silently (no notification sound)",
+                                    banner_text,
                                     Modifier::empty(),
                                     text_style(12.0, FontWeight::SEMI_BOLD, palette.accent_text),
                                 );
                             },
                         );
                         PillButton(
-                            "Normal".to_string(),
+                            "Send now".to_string(),
                             palette.surface,
                             palette.text_secondary,
                             Modifier::empty(),
-                            move || vm.get().on_toggle_silent_send(),
+                            move || vm.get().on_set_delivery_mode(SendDeliveryMode::Normal),
                         );
                     },
                 );
@@ -2507,6 +2520,11 @@ fn ComposerArea(bindings: ComposerBindings, palette: CrangramPalette, vm: Handle
                 ComposerFormatStrip(
                     composer_state,
                     delivery_mode,
+                    IdCallback::new(move |ts| {
+                        let ts_i32 = i32::try_from(ts).unwrap_or(i32::MAX);
+                        vm.get()
+                            .on_set_delivery_mode(SendDeliveryMode::Scheduled(ts_i32));
+                    }),
                     Callback::new(move || vm.get().on_toggle_silent_send()),
                     palette,
                 );

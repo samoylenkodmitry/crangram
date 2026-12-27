@@ -7,6 +7,7 @@ use cranpose::{
     prelude::{
         Alignment, Box, BoxSpec, Color, Key, KeyEvent, KeyEventType, LinearArrangement, Modifier,
         Point, Row, RowSpec, Text, TextFieldState, TextWithOptions, VerticalAlignment, composable,
+        unix_time_secs,
     },
     text::FontWeight,
     widgets::{FlowRow, FlowSpec},
@@ -393,10 +394,12 @@ pub(crate) fn ComposerAutocompleteBar(
 pub(crate) fn ComposerFormatStrip(
     composer_state: TextFieldState,
     delivery_mode: SendDeliveryMode,
+    on_set_delivery: crate::widgets::IdCallback,
     on_toggle_silent: Callback,
     palette: CrangramPalette,
 ) {
     let silent = delivery_mode == SendDeliveryMode::Silent;
+    let scheduled = matches!(delivery_mode, SendDeliveryMode::Scheduled(_));
     FlowRow(
         Modifier::empty()
             .fill_max_width()
@@ -470,6 +473,43 @@ pub(crate) fn ComposerFormatStrip(
                     );
                 },
             );
+            for (label, delta_secs, tag) in [
+                ("+15m", 15_i64 * 60, "composer-schedule-15m"),
+                ("+1h", 60_i64 * 60, "composer-schedule-1h"),
+                ("+24h", 24_i64 * 60 * 60, "composer-schedule-24h"),
+            ] {
+                let set_sched = on_set_delivery.clone();
+                let s_bg = if scheduled {
+                    palette.accent_soft
+                } else {
+                    palette.surface
+                };
+                let s_fg = if scheduled {
+                    palette.accent_text
+                } else {
+                    palette.text_secondary
+                };
+                Box(
+                    Modifier::empty()
+                        .height_in(30.0, f32::INFINITY)
+                        .background(s_bg)
+                        .rounded_corners(8.0)
+                        .clickable(move |_: Point| {
+                            let target = (unix_time_secs() as i64).saturating_add(delta_secs);
+                            set_sched.call(target);
+                        })
+                        .padding_symmetric(9.0, 5.0)
+                        .test_tag(tag),
+                    BoxSpec::new().content_alignment(Alignment::CENTER),
+                    move || {
+                        Text(
+                            label,
+                            Modifier::empty(),
+                            text_style(12.0, FontWeight::SEMI_BOLD, s_fg),
+                        );
+                    },
+                );
+            }
         },
     );
 }

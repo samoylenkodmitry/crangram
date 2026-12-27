@@ -521,6 +521,8 @@ pub enum MessageAttachment {
         quiz: bool,
         /// Whether multiple options may be chosen.
         multiple_choice: bool,
+        /// Optional quiz explanation revealed after answering.
+        solution: Option<String>,
     },
     /// Shared contact card.
     Contact {
@@ -935,6 +937,8 @@ pub enum SendDeliveryMode {
     Normal,
     /// Silent delivery without notifying recipients.
     Silent,
+    /// Scheduled delivery at the specified UNIX timestamp (seconds).
+    Scheduled(i32),
 }
 
 /// Kind of group or channel to create from the New Chat dialog.

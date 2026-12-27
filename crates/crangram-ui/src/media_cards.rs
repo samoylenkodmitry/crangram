@@ -9,7 +9,7 @@ use cranpose::{
         Alignment, Box, BoxSpec, Brush, Canvas, Color, Column, ColumnSpec, ContentScale,
         CornerRadii, ImageRequest, LinearArrangement, Modifier, Point, Rect, Row, RowSpec, Size,
         Text, TextOptions, TextOverflow, TextWithOptions, VerticalAlignment, composable,
-        local_uri_handler,
+        local_uri_handler, rememberMutableStateOf,
     },
     text::FontWeight,
     widgets::CircularProgressIndicator,
@@ -22,8 +22,8 @@ use crate::{
     presentation::{AudioPlayRequest, ChatViewModel, MediaPlayerViewModel, VideoPlayRequest},
     theme::{CrangramPalette, link_style, text_style},
     widgets::{
-        Avatar, AvatarSpec, Callback, content_image_key, format_bytes, format_compact_u32,
-        format_duration, single_line_options,
+        Avatar, AvatarSpec, Callback, PillButton, content_image_key, format_bytes,
+        format_compact_u32, format_duration, single_line_options,
     },
 };
 
@@ -94,6 +94,8 @@ pub(crate) struct PollViewData {
     pub(crate) total_voters: i32,
     pub(crate) closed: bool,
     pub(crate) quiz: bool,
+    pub(crate) multiple_choice: bool,
+    pub(crate) solution: Option<String>,
     pub(crate) outgoing: bool,
 }
 
@@ -631,13 +633,17 @@ pub(crate) fn PollAttachment(
     palette: CrangramPalette,
     vm: Handle<ChatViewModel>,
 ) {
-    let kind_label = match (data.closed, data.quiz) {
-        (true, true) => "Final quiz results",
-        (true, false) => "Final results",
-        (false, true) => "Quiz",
-        (false, false) => "Poll",
+    let pending_multi = rememberMutableStateOf(Vec::<Vec<u8>>::new);
+    let has_voted = data.options.iter().any(|o| o.chosen);
+    let kind_label = match (data.closed, data.quiz, data.multiple_choice) {
+        (true, true, _) => "Final quiz results",
+        (true, false, _) => "Final results",
+        (false, true, _) => "Quiz",
+        (false, false, true) => "Multi-choice poll",
+        (false, false, false) => "Poll",
     };
-    let show_results = data.closed || data.options.iter().any(|o| o.chosen);
+    let show_results = data.closed || has_voted;
+    let multi_pick_mode = data.multiple_choice && !data.closed && !has_voted && !data.quiz;
     let total = data.total_voters.max(0);
     let row_bg = if data.outgoing {
         palette.bubble_out_doc_bg
@@ -652,11 +658,14 @@ pub(crate) fn PollAttachment(
     let chat = data.chat;
     let message_id = data.message_id;
     let closed = data.closed;
+    let quiz = data.quiz;
+    let solution = data.solution.clone();
 
     Column(
         Modifier::empty().width_in(220.0, 320.0),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(6.0)),
         move || {
+            let pending_list = pending_multi.get();
             Text(
                 data.question.clone(),
                 Modifier::empty(),
@@ -667,10 +676,12 @@ pub(crate) fn PollAttachment(
                 Modifier::empty(),
                 text_style(11.5, FontWeight::MEDIUM, palette.text_secondary),
             );
-            for opt in &data.options {
+            for (opt_idx, opt) in data.options.iter().enumerate() {
                 let opt_bytes = opt.option.clone();
                 let opt_text = opt.text.clone();
                 let chosen = opt.chosen;
+                let correct = opt.correct;
+                let picked_multi = multi_pick_mode && pending_list.iter().any(|o| o == &opt_bytes);
                 let pct = if show_results && total > 0 {
                     let v = opt.voters.unwrap_or(0).max(0);
                     ((f64::from(v) / f64::from(total)) * 100.0).round() as u32
@@ -678,18 +689,40 @@ pub(crate) fn PollAttachment(
                     0
                 };
                 let frac = (pct as f32 / 100.0).clamp(0.0, 1.0);
+                let opt_accent = if show_results && quiz && correct {
+                    palette.secret_text
+                } else {
+                    bar_fill
+                };
                 let mut item_mod = Modifier::empty()
                     .fill_max_width()
-                    .background(row_bg)
-                    .rounded_corners(8.0);
-                if !closed {
+                    .background(if picked_multi {
+                        palette.accent_soft
+                    } else {
+                        row_bg
+                    })
+                    .rounded_corners(8.0)
+                    .test_tag(format!("poll-opt-{opt_idx}"));
+                let can_tap = !closed && !(quiz && has_voted);
+                if can_tap {
+                    let bytes_click = opt_bytes;
                     item_mod = item_mod.clickable(move |_: Point| {
-                        let next_opts = if chosen {
-                            Vec::new()
+                        if multi_pick_mode {
+                            let mut next = pending_multi.get_non_reactive();
+                            if let Some(pos) = next.iter().position(|o| o == &bytes_click) {
+                                next.remove(pos);
+                            } else {
+                                next.push(bytes_click.clone());
+                            }
+                            pending_multi.set(next);
                         } else {
-                            vec![opt_bytes.clone()]
-                        };
-                        vm.get().on_vote_poll(chat, message_id, next_opts);
+                            let next_opts = if chosen {
+                                Vec::new()
+                            } else {
+                                vec![bytes_click.clone()]
+                            };
+                            vm.get().on_vote_poll(chat, message_id, next_opts);
+                        }
                     });
                 }
                 Column(
@@ -703,8 +736,8 @@ pub(crate) fn PollAttachment(
                                 .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
                                 .vertical_alignment(VerticalAlignment::CenterVertically),
                             move || {
-                                if chosen {
-                                    VectorIcon(IconKind::Check, bar_fill, 13.0);
+                                if chosen || picked_multi || (show_results && quiz && correct) {
+                                    VectorIcon(IconKind::Check, opt_accent, 13.0);
                                 }
                                 Text(
                                     lbl.clone(),
@@ -715,7 +748,7 @@ pub(crate) fn PollAttachment(
                                     Text(
                                         format!("{pct}%"),
                                         Modifier::empty(),
-                                        text_style(11.5, FontWeight::BOLD, bar_fill),
+                                        text_style(11.5, FontWeight::BOLD, opt_accent),
                                     );
                                 }
                             },
@@ -743,13 +776,66 @@ pub(crate) fn PollAttachment(
                                         );
                                         scope.draw_round_rect_at(
                                             fill,
-                                            Brush::solid(bar_fill),
+                                            Brush::solid(opt_accent),
                                             CornerRadii::uniform(2.0),
                                         );
                                     }
                                 },
                             );
                         }
+                    },
+                );
+            }
+            if multi_pick_mode && !pending_list.is_empty() {
+                let count = pending_list.len();
+                PillButton(
+                    format!("Vote ({count})"),
+                    palette.accent,
+                    palette.text_on_accent,
+                    Modifier::empty()
+                        .fill_max_width()
+                        .test_tag("poll-submit-vote"),
+                    move || {
+                        let chosen = pending_multi.get_non_reactive();
+                        if !chosen.is_empty() {
+                            vm.get().on_vote_poll(chat, message_id, chosen);
+                            pending_multi.set(Vec::new());
+                        }
+                    },
+                );
+            }
+            if has_voted && !closed && !quiz {
+                PillButton(
+                    "Retract vote".to_string(),
+                    palette.surface,
+                    palette.text_secondary,
+                    Modifier::empty().test_tag("poll-retract-vote"),
+                    move || vm.get().on_vote_poll(chat, message_id, Vec::new()),
+                );
+            }
+            if show_results
+                && quiz
+                && let Some(expl) = solution.clone()
+            {
+                Column(
+                    Modifier::empty()
+                        .fill_max_width()
+                        .background(row_bg)
+                        .rounded_corners(8.0)
+                        .padding_symmetric(9.0, 6.0)
+                        .test_tag("poll-quiz-solution"),
+                    ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(2.0)),
+                    move || {
+                        Text(
+                            "Explanation",
+                            Modifier::empty(),
+                            text_style(11.0, FontWeight::BOLD, palette.accent_text),
+                        );
+                        Text(
+                            expl.clone(),
+                            Modifier::empty(),
+                            text_style(12.0, FontWeight::NORMAL, palette.text_primary),
+                        );
                     },
                 );
             }

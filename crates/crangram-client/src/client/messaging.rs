@@ -78,34 +78,40 @@ pub(crate) fn handle_send_text(
         return;
     };
     let tl_entities = encode_entities(&body, &adjusted_entities);
-    let reply_preview = reply_to_id.and_then(|id| resolve_reply_preview(c, chat, id));
-    let local_msg = ChatMessage {
-        protected: crate::updates::chat_protected(chat, &c.chats),
-        comments: None,
-        id: random_id,
-        sender_name: "You".to_owned(),
-        outgoing: true,
-        text: body.clone(),
-        entities: adjusted_entities,
-        date: now_secs,
-        time_label: format_time_label(now_secs, now_secs),
-        edited: false,
-        pinned: false,
-        forwarded_from: None,
-        reply_to_id,
-        reply_preview,
-        delivery: DeliveryState::Pending,
-        reactions: Vec::new(),
-        attachment: None,
-        ttl_seconds: 0,
-        ttl_remaining_secs: None,
-        is_service: false,
-        views: None,
-        post_author: None,
-        grouped_id: None,
-    };
-    c.pending_random_ids.insert(random_id, (chat, random_id));
-    append_message(c, chat, local_msg, MessageOrigin::Live);
+    let is_scheduled = matches!(delivery_mode, SendDeliveryMode::Scheduled(_));
+    if !is_scheduled {
+        let reply_preview = reply_to_id.and_then(|id| resolve_reply_preview(c, chat, id));
+        let local_msg = ChatMessage {
+            protected: crate::updates::chat_protected(chat, &c.chats),
+            comments: None,
+            id: random_id,
+            sender_name: "You".to_owned(),
+            outgoing: true,
+            text: body.clone(),
+            entities: adjusted_entities,
+            date: now_secs,
+            time_label: format_time_label(now_secs, now_secs),
+            edited: false,
+            pinned: false,
+            forwarded_from: None,
+            reply_to_id,
+            reply_preview,
+            delivery: DeliveryState::Pending,
+            reactions: Vec::new(),
+            attachment: None,
+            ttl_seconds: 0,
+            ttl_remaining_secs: None,
+            is_service: false,
+            views: None,
+            post_author: None,
+            grouped_id: None,
+        };
+        c.pending_random_ids.insert(random_id, (chat, random_id));
+        append_message(c, chat, local_msg, MessageOrigin::Live);
+    } else {
+        c.status_banner = Some("Message scheduled".into());
+        c.mark_dirty_slices(DirtySlices::BANNER);
+    }
     let mut req = text_request(
         peer,
         body,
@@ -172,7 +178,10 @@ pub(super) fn text_request(
         random_id,
         reply_markup: None,
         entities: (!tl_entities.is_empty()).then_some(tl_entities),
-        schedule_date: None,
+        schedule_date: match delivery_mode {
+            SendDeliveryMode::Scheduled(ts) => Some(ts),
+            SendDeliveryMode::Normal | SendDeliveryMode::Silent => None,
+        },
         schedule_repeat_period: None,
         send_as: None,
         quick_reply_shortcut: None,

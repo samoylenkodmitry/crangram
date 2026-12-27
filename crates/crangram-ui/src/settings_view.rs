@@ -104,9 +104,23 @@ pub(crate) fn SettingsDialog(
                                 },
                             );
                             if let Some(profile) = info.profile.clone() {
+                                let saved_uid = profile.user_id;
+                                let close_saved = close.clone();
                                 ProfileCard(profile.clone(), palette, move || {
                                     show_profile_editor.set(!show_profile_editor.get());
                                 });
+                                PillButton(
+                                    "Saved Messages".to_string(),
+                                    palette.accent_soft,
+                                    palette.accent_text,
+                                    Modifier::empty()
+                                        .fill_max_width()
+                                        .test_tag("settings-saved-messages"),
+                                    move || {
+                                        vm.get().on_open_saved_messages(saved_uid);
+                                        close_saved.call();
+                                    },
+                                );
                                 if show_profile_editor.get() {
                                     ProfileEditorCard(profile.clone(), palette, vm, move || {
                                         show_profile_editor.set(false);

@@ -1145,11 +1145,17 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
                     } else if let Some(crate::model::MessageAttachment::Poll {
                         ref mut options,
                         ref mut total_voters,
+                        ref mut solution,
                         ..
                     }) = msg.attachment
                     {
                         if let Some(total) = u.results.total_voters {
                             *total_voters = total;
+                        }
+                        if let Some(ref sol) = u.results.solution
+                            && !sol.is_empty()
+                        {
+                            *solution = Some(sol.clone());
                         }
                         if let Some(ref res_list) = u.results.results {
                             for opt in options.iter_mut() {
