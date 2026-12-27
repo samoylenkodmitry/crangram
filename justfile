@@ -16,7 +16,7 @@ clippy:
     cargo clippy --workspace --all-targets -- -D warnings
 
 clippy-preview:
-    cargo clippy -p crangram-ui --features preview -- -D warnings
+    cargo clippy -p crangram-ui --features preview --all-targets -- -D warnings
 
 check-targets:
     cargo check --workspace --all-targets

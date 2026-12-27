@@ -2,7 +2,11 @@
 
 #![cfg(feature = "preview")]
 
-use std::{cell::RefCell, rc::Rc, thread, time::Duration};
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 mod support;
 
@@ -65,18 +69,21 @@ fn opening_unread_chat_never_marks_all_or_offscreen_messages_read() {
         marked.borrow()
     );
 
-    // Wait past the 450ms viewport dwell debounce and pump frames.
-    thread::sleep(Duration::from_millis(600));
-    robot.wait_for_motion();
-
+    // The debounce uses the coroflow system clock. Keep dispatching frames until it fires.
+    robot.wait_until(Duration::from_secs(3), |_| !marked.borrow().is_empty());
     let recorded = marked.borrow();
+    let [max_id] = recorded.as_slice() else {
+        panic!("expected one read receipt, got {recorded:?}");
+    };
+    assert!((1..30).contains(max_id), "unexpected read receipt {max_id}");
+    let marker = format!("post #{max_id} with");
+    let bounds = robot
+        .find_by_text(&marker)
+        .bounds()
+        .expect("receipt must refer to a post on screen");
     assert!(
-        !recorded.contains(&0),
-        "viewport read receipts must never send mark-all (max_id == 0): {recorded:?}"
-    );
-    assert!(
-        recorded.iter().all(|&id| id > 0 && id < 30),
-        "messages beyond the initial unread viewport must stay unread: {recorded:?}"
+        f64::from(bounds.y) < f64::from(robot.viewport_size().1) && bounds.y + bounds.height > 0.0,
+        "post {max_id} is outside the viewport at {bounds:?}"
     );
 }
 
@@ -90,8 +97,10 @@ fn opening_already_read_chat_emits_no_mark_read() {
         }
     });
 
-    thread::sleep(Duration::from_millis(600));
-    robot.wait_for_motion();
+    let start = Instant::now();
+    robot.wait_until(Duration::from_secs(3), |_| {
+        !marked.borrow().is_empty() || start.elapsed() >= Duration::from_millis(600)
+    });
 
     assert!(
         marked.borrow().is_empty(),
