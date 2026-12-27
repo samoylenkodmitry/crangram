@@ -11,7 +11,8 @@ use zeroize::Zeroize;
 use crate::{
     error::ClientError,
     model::{
-        ChatMessage, DeliveryState, MessageAttachment, MessageReaction, TextSpan, TextStyleKind,
+        ChatMessage, DeliveryState, MessageAttachment, MessageReaction, SharedBytes, TextSpan,
+        TextStyleKind,
     },
 };
 
@@ -364,13 +365,13 @@ pub fn load_secret_messages(chat_id: i32) -> Result<Vec<StoredSecretMessage>, Cl
                     ..
                 } => {
                     if let Ok(Some(cached)) = load_media(&media_key) {
-                        *slot = Some(cached);
+                        *slot = Some(SharedBytes::from(cached));
                         *downloading = false;
                     }
                 }
                 MessageAttachment::VoiceNote { ogg_bytes, .. } => {
                     if let Ok(Some(cached)) = load_media(&media_key) {
-                        *ogg_bytes = Some(cached);
+                        *ogg_bytes = Some(SharedBytes::from(cached));
                     }
                 }
                 MessageAttachment::Document {
@@ -512,10 +513,11 @@ pub fn load_media(key: &str) -> Result<Option<Vec<u8>>, ClientError> {
     Ok(blob_store().read(STORE_NAMESPACE, &blob_key)?)
 }
 
-/// Stores downloaded media bytes under `media_<key>` and flushes durable storage.
+/// Stores downloaded media bytes under `media_<key>` without blocking on a full store flush.
 pub fn save_media(key: &str, bytes: &[u8]) -> Result<(), ClientError> {
     let blob_key = media_blob_key(key);
-    write_and_flush(&blob_key, bytes)
+    blob_store().write(STORE_NAMESPACE, &blob_key, bytes)?;
+    Ok(())
 }
 
 /// Returns the set of sanitized `media_*` blob keys currently present in `blob_store`.

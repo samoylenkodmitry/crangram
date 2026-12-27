@@ -7,7 +7,8 @@ use crangram_client::{
     Discussion, TelegramClient,
     model::{
         AccountProfile, AppSnapshot, AuthStage, ChatId, ChatMessage, ClientCommand,
-        ConnectionStatus, ContactSummary, DialogSummary, FolderTab, SecretChatInfo, VoipCallView,
+        ConnectionStatus, ContactSummary, DialogSummary, DirtySlices, FolderTab, SecretChatInfo,
+        VoipCallView,
     },
 };
 
@@ -33,12 +34,12 @@ pub(crate) struct AuthSlice {
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct DialogsSlice {
-    pub(crate) folders: Vec<FolderTab>,
+    pub(crate) folders: Arc<[FolderTab]>,
     pub(crate) active_folder_id: i32,
-    pub(crate) dialogs: Vec<DialogSummary>,
-    pub(crate) search_results: Vec<DialogSummary>,
-    pub(crate) contacts: Vec<ContactSummary>,
-    pub(crate) contact_search_results: Vec<ContactSummary>,
+    pub(crate) dialogs: Arc<[DialogSummary]>,
+    pub(crate) search_results: Arc<[DialogSummary]>,
+    pub(crate) contacts: Arc<[ContactSummary]>,
+    pub(crate) contact_search_results: Arc<[ContactSummary]>,
     pub(crate) has_more_dialogs: bool,
     pub(crate) dialogs_loading: bool,
 }
@@ -46,11 +47,12 @@ pub(crate) struct DialogsSlice {
 #[derive(Clone, PartialEq)]
 pub(crate) struct MessagesSlice {
     pub(crate) has_discussion: bool,
-    pub(crate) active_messages: Vec<ChatMessage>,
+    pub(crate) active_messages: Arc<[ChatMessage]>,
     pub(crate) active_secret_info: Option<SecretChatInfo>,
     pub(crate) history_loading: bool,
     pub(crate) has_more_history: bool,
     pub(crate) first_unread_id: Option<i64>,
+    pub(crate) read_inbox_max_id: i64,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -60,61 +62,48 @@ pub(crate) struct RecordingSlice {
     pub(crate) recording_level: f32,
 }
 
-struct SnapshotSlices {
-    auth: AuthSlice,
-    connection: ConnectionStatus,
-    profile: Option<AccountProfile>,
-    dialogs: DialogsSlice,
-    active_chat: Option<ChatId>,
-    discussion: Option<Arc<Discussion>>,
-    messages: MessagesSlice,
-    call: Option<VoipCallView>,
-    recording: RecordingSlice,
-    banner: Option<String>,
-    pending_export: Option<(String, Vec<u8>)>,
+fn auth_slice_from(snap: &AppSnapshot) -> AuthSlice {
+    AuthSlice {
+        auth: snap.auth.clone(),
+        saved_api_id: snap.saved_api_id,
+        auth_busy: snap.auth_busy,
+        auth_error: snap.auth_error.clone(),
+        active_dc_id: snap.active_dc_id,
+        active_layer: snap.active_layer,
+        dark_theme_override: snap.dark_theme_override,
+    }
 }
 
-fn split_snapshot(snap: AppSnapshot) -> SnapshotSlices {
-    SnapshotSlices {
-        auth: AuthSlice {
-            auth: snap.auth,
-            saved_api_id: snap.saved_api_id,
-            auth_busy: snap.auth_busy,
-            auth_error: snap.auth_error,
-            active_dc_id: snap.active_dc_id,
-            active_layer: snap.active_layer,
-            dark_theme_override: snap.dark_theme_override,
-        },
-        connection: snap.connection,
-        profile: snap.profile,
-        dialogs: DialogsSlice {
-            folders: snap.folders,
-            active_folder_id: snap.active_folder_id,
-            dialogs: snap.dialogs,
-            search_results: snap.search_results,
-            contacts: snap.contacts,
-            contact_search_results: snap.contact_search_results,
-            has_more_dialogs: snap.has_more_dialogs,
-            dialogs_loading: snap.dialogs_loading,
-        },
-        active_chat: snap.active_chat,
-        discussion: snap.discussion,
-        messages: MessagesSlice {
-            has_discussion: snap.has_discussion,
-            active_messages: snap.active_messages,
-            active_secret_info: snap.active_secret_info,
-            history_loading: snap.history_loading,
-            has_more_history: snap.has_more_history,
-            first_unread_id: snap.first_unread_id,
-        },
-        call: snap.active_call,
-        recording: RecordingSlice {
-            recording_voice: snap.recording_voice,
-            recording_secs: snap.recording_secs,
-            recording_level: snap.recording_level,
-        },
-        banner: snap.status_banner,
-        pending_export: snap.pending_export,
+fn dialogs_slice_from(snap: &AppSnapshot) -> DialogsSlice {
+    DialogsSlice {
+        folders: Arc::from(snap.folders.as_slice()),
+        active_folder_id: snap.active_folder_id,
+        dialogs: Arc::from(snap.dialogs.as_slice()),
+        search_results: Arc::from(snap.search_results.as_slice()),
+        contacts: Arc::from(snap.contacts.as_slice()),
+        contact_search_results: Arc::from(snap.contact_search_results.as_slice()),
+        has_more_dialogs: snap.has_more_dialogs,
+        dialogs_loading: snap.dialogs_loading,
+    }
+}
+
+fn messages_slice_from(snap: &AppSnapshot) -> MessagesSlice {
+    MessagesSlice {
+        has_discussion: snap.has_discussion,
+        active_messages: Arc::from(snap.active_messages.as_slice()),
+        active_secret_info: snap.active_secret_info.clone(),
+        history_loading: snap.history_loading,
+        has_more_history: snap.has_more_history,
+        first_unread_id: snap.first_unread_id,
+        read_inbox_max_id: snap.read_inbox_max_id,
+    }
+}
+
+fn recording_slice_from(snap: &AppSnapshot) -> RecordingSlice {
+    RecordingSlice {
+        recording_voice: snap.recording_voice,
+        recording_secs: snap.recording_secs,
+        recording_level: snap.recording_level,
     }
 }
 
@@ -142,39 +131,57 @@ pub(crate) struct TelegramRepository {
 
 impl TelegramRepository {
     pub(crate) fn live() -> Self {
-        let client = TelegramClient::new();
-        let initial = client.snapshot();
-        Self::from_parts(Some(client), initial)
-    }
-
-    #[cfg(feature = "preview")]
-    pub(crate) fn from_snapshot(
-        snapshot: AppSnapshot,
-        observer: crate::preview::PreviewCommands,
-    ) -> Self {
-        Self {
-            observer,
-            ..Self::from_parts(None, snapshot)
-        }
-    }
-
-    fn from_parts(client: Option<TelegramClient>, initial: AppSnapshot) -> Self {
-        let slices = split_snapshot(initial);
+        let mut client = TelegramClient::new();
+        let _ = client.take_dirty_slices();
+        let auth = auth_slice_from(client.snapshot_ref());
+        let connection = client.snapshot_ref().connection.clone();
+        let profile = client.snapshot_ref().profile.clone();
+        let dialogs = dialogs_slice_from(client.snapshot_ref());
+        let active_chat = client.snapshot_ref().active_chat;
+        let discussion = client.snapshot_ref().discussion.clone();
+        let messages = messages_slice_from(client.snapshot_ref());
+        let call = client.snapshot_ref().active_call.clone();
+        let recording = recording_slice_from(client.snapshot_ref());
+        let banner = client.snapshot_ref().status_banner.clone();
         Self {
             #[cfg(feature = "preview")]
             observer: crate::preview::PreviewCommands::default(),
             inner: Rc::new(TelegramRepositoryInner {
-                client: RefCell::new(client),
-                auth: MutableStateFlow::new(slices.auth),
-                connection: MutableStateFlow::new(slices.connection),
-                profile: MutableStateFlow::new(slices.profile),
-                dialogs: MutableStateFlow::new(slices.dialogs),
-                active_chat: MutableStateFlow::new(slices.active_chat),
-                discussion: MutableStateFlow::new(slices.discussion),
-                messages: MutableStateFlow::new(slices.messages),
-                call: MutableStateFlow::new(slices.call),
-                recording: MutableStateFlow::new(slices.recording),
-                banner: MutableStateFlow::new(slices.banner),
+                client: RefCell::new(Some(client)),
+                auth: MutableStateFlow::new(auth),
+                connection: MutableStateFlow::new(connection),
+                profile: MutableStateFlow::new(profile),
+                dialogs: MutableStateFlow::new(dialogs),
+                active_chat: MutableStateFlow::new(active_chat),
+                discussion: MutableStateFlow::new(discussion),
+                messages: MutableStateFlow::new(messages),
+                call: MutableStateFlow::new(call),
+                recording: MutableStateFlow::new(recording),
+                banner: MutableStateFlow::new(banner),
+                exports: MutableSharedFlow::new(0, EXPORT_BUFFER),
+            }),
+        }
+    }
+
+    #[cfg(feature = "preview")]
+    pub(crate) fn from_snapshot(
+        initial: AppSnapshot,
+        observer: crate::preview::PreviewCommands,
+    ) -> Self {
+        Self {
+            observer,
+            inner: Rc::new(TelegramRepositoryInner {
+                client: RefCell::new(None),
+                auth: MutableStateFlow::new(auth_slice_from(&initial)),
+                connection: MutableStateFlow::new(initial.connection.clone()),
+                profile: MutableStateFlow::new(initial.profile.clone()),
+                dialogs: MutableStateFlow::new(dialogs_slice_from(&initial)),
+                active_chat: MutableStateFlow::new(initial.active_chat),
+                discussion: MutableStateFlow::new(initial.discussion.clone()),
+                messages: MutableStateFlow::new(messages_slice_from(&initial)),
+                call: MutableStateFlow::new(initial.active_call.clone()),
+                recording: MutableStateFlow::new(recording_slice_from(&initial)),
+                banner: MutableStateFlow::new(initial.status_banner.clone()),
                 exports: MutableSharedFlow::new(0, EXPORT_BUFFER),
             }),
         }
@@ -194,21 +201,25 @@ impl TelegramRepository {
     }
 
     pub(crate) fn tick(&self) {
-        let next = {
+        let pending_export = {
             let mut guard = self.inner.client.borrow_mut();
             let Some(client) = guard.as_mut() else {
                 return;
             };
             client.tick();
-            client.take_dirty().then(|| client.snapshot())
+            let dirty = client.take_dirty_slices();
+            if dirty.is_empty() {
+                return;
+            }
+            self.publish_dirty_slices(client.snapshot_ref(), dirty)
         };
-        if let Some(snap) = next {
-            self.publish(snap);
+        if let Some(payload) = pending_export {
+            self.emit_and_clear_export(payload);
         }
     }
 
     pub(crate) fn dispatch(&self, cmd: ClientCommand) {
-        let snap = {
+        let pending_export = {
             let mut guard = self.inner.client.borrow_mut();
             let Some(client) = guard.as_mut() else {
                 #[cfg(feature = "preview")]
@@ -220,47 +231,73 @@ impl TelegramRepository {
             };
             client.dispatch(cmd);
             client.tick();
-            let _ = client.take_dirty();
-            client.snapshot()
+            let dirty = client.take_dirty_slices();
+            if dirty.is_empty() {
+                return;
+            }
+            self.publish_dirty_slices(client.snapshot_ref(), dirty)
         };
-        self.publish(snap);
+        if let Some(payload) = pending_export {
+            self.emit_and_clear_export(payload);
+        }
     }
 
-    fn publish(&self, snap: AppSnapshot) {
-        let pending_export = self.publish_slices(snap);
-        if let Some((file_name, bytes)) = pending_export {
-            let _ = self
-                .inner
-                .exports
-                .try_emit(ExportPayload { file_name, bytes });
-            let cleared = {
-                let mut guard = self.inner.client.borrow_mut();
-                guard.as_mut().map(|client| {
-                    client.dispatch(ClientCommand::ClearPendingExport);
-                    client.tick();
-                    let _ = client.take_dirty();
-                    client.snapshot()
-                })
-            };
-            if let Some(snap) = cleared {
-                let _ = self.publish_slices(snap);
+    fn emit_and_clear_export(&self, (file_name, bytes): (String, Vec<u8>)) {
+        let _ = self
+            .inner
+            .exports
+            .try_emit(ExportPayload { file_name, bytes });
+        let mut guard = self.inner.client.borrow_mut();
+        if let Some(client) = guard.as_mut() {
+            client.dispatch(ClientCommand::ClearPendingExport);
+            client.tick();
+            let dirty = client.take_dirty_slices();
+            if !dirty.is_empty() {
+                let _ = self.publish_dirty_slices(client.snapshot_ref(), dirty);
             }
         }
     }
 
-    fn publish_slices(&self, snap: AppSnapshot) -> Option<(String, Vec<u8>)> {
-        let next = split_snapshot(snap);
-        self.inner.auth.set(next.auth);
-        self.inner.connection.set(next.connection);
-        self.inner.profile.set(next.profile);
-        self.inner.dialogs.set(next.dialogs);
-        self.inner.active_chat.set(next.active_chat);
-        self.inner.messages.set(next.messages);
-        self.inner.discussion.set(next.discussion);
-        self.inner.call.set(next.call);
-        self.inner.recording.set(next.recording);
-        self.inner.banner.set(next.banner);
-        next.pending_export
+    fn publish_dirty_slices(
+        &self,
+        snap: &AppSnapshot,
+        dirty: DirtySlices,
+    ) -> Option<(String, Vec<u8>)> {
+        if dirty.intersects(DirtySlices::AUTH) {
+            self.inner.auth.set(auth_slice_from(snap));
+        }
+        if dirty.intersects(DirtySlices::CONNECTION) {
+            self.inner.connection.set(snap.connection.clone());
+        }
+        if dirty.intersects(DirtySlices::PROFILE) {
+            self.inner.profile.set(snap.profile.clone());
+        }
+        if dirty.intersects(DirtySlices::DIALOGS) {
+            self.inner.dialogs.set(dialogs_slice_from(snap));
+        }
+        if dirty.intersects(DirtySlices::ACTIVE_CHAT) {
+            self.inner.active_chat.set(snap.active_chat);
+        }
+        if dirty.intersects(DirtySlices::MESSAGES) {
+            self.inner.messages.set(messages_slice_from(snap));
+        }
+        if dirty.intersects(DirtySlices::DISCUSSION) {
+            self.inner.discussion.set(snap.discussion.clone());
+        }
+        if dirty.intersects(DirtySlices::CALL) {
+            self.inner.call.set(snap.active_call.clone());
+        }
+        if dirty.intersects(DirtySlices::RECORDING) {
+            self.inner.recording.set(recording_slice_from(snap));
+        }
+        if dirty.intersects(DirtySlices::BANNER) {
+            self.inner.banner.set(snap.status_banner.clone());
+        }
+        if dirty.intersects(DirtySlices::EXPORT) {
+            snap.pending_export.clone()
+        } else {
+            None
+        }
     }
 
     pub(crate) fn auth(&self) -> StateFlow<AuthSlice> {

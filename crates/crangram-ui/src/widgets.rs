@@ -1,17 +1,18 @@
 // Shared composable primitives and formatting utilities for CranGram screens.
 
-use std::{rc::Rc, sync::Arc};
+use std::rc::Rc;
 
-use crangram_client::model::ConnectionStatus;
+use crangram_client::model::{ConnectionStatus, SharedBytes};
 use cranpose::{
     AsyncImage, MutableState,
     prelude::{
-        Alignment, BasicSecureTextField, BasicTextFieldDecorated, BasicTextFieldOptions, Box,
+        Alignment, Axis, BasicSecureTextField, BasicTextFieldDecorated, BasicTextFieldOptions, Box,
         BoxSpec, Brush, Color, ContentScale, FocusRequester, ImageRequest, ImeAction, Key,
         KeyEventType, KeyboardActionHandler, KeyboardOptions, LinearArrangement, Modifier, Point,
-        RoundedCornerShape, Row, RowSpec, SecureTextFieldOptions, Text, TextFieldLineLimits,
-        TextFieldState, TextObfuscationMode, TextOptions, TextOverflow, TextWithOptions,
-        VerticalAlignment, composable, remember,
+        RoundedCornerShape, Row, RowSpec, Scrollbar, ScrollbarAdapter, ScrollbarColors,
+        ScrollbarSpec, SecureTextFieldOptions, Text, TextFieldLineLimits, TextFieldState,
+        TextObfuscationMode, TextOptions, TextOverflow, TextWithOptions, VerticalAlignment,
+        composable, remember,
     },
     text::FontWeight,
 };
@@ -82,14 +83,8 @@ impl PartialEq for FocusRef {
     }
 }
 
-pub(crate) fn content_image_key(prefix: &str, bytes: &[u8]) -> String {
-    // Include length and an FNV-1a content fingerprint so HD upgrades invalidate stripped-thumb caches.
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for &b in bytes {
-        hash ^= u64::from(b);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    format!("{prefix}-{}-{hash:016x}", bytes.len())
+pub(crate) fn content_image_key(prefix: &str, bytes: &SharedBytes) -> String {
+    format!("{prefix}-{}-{:016x}", bytes.len(), bytes.fingerprint())
 }
 
 pub(crate) fn format_compact_u32(count: u32) -> String {
@@ -275,7 +270,7 @@ pub(crate) struct AvatarSpec {
     pub(crate) is_secret: bool,
     pub(crate) ring_color: Color,
     pub(crate) cache_key: Option<String>,
-    pub(crate) image_bytes: Option<Vec<u8>>,
+    pub(crate) image_bytes: Option<SharedBytes>,
 }
 
 #[composable]
@@ -300,7 +295,7 @@ pub(crate) fn Avatar(title: String, spec: AvatarSpec, palette: CrangramPalette) 
             if let Some(raw) = raw_opt {
                 let prefix = cache_key.as_deref().unwrap_or("avatar");
                 let key = content_image_key(prefix, &raw);
-                let request = ImageRequest::bytes(key, Arc::<[u8]>::from(raw.as_slice()));
+                let request = ImageRequest::bytes(key, raw.to_arc());
                 let fallback_label = label_inner.clone();
                 let error_label = label_inner;
                 AsyncImage(
@@ -498,6 +493,33 @@ pub(crate) fn ConfirmActionRow(
                 move || c2(),
             );
         },
+    );
+}
+
+#[composable]
+pub(crate) fn CrangramVerticalScrollbar<S: Into<ScrollbarAdapter> + Clone + PartialEq + 'static>(
+    state: S,
+    palette: CrangramPalette,
+    modifier: Modifier,
+) {
+    let base = palette.text_muted;
+    let colors = ScrollbarColors {
+        track: Color(base.0, base.1, base.2, 0.08),
+        thumb: Color(base.0, base.1, base.2, 0.42),
+        dragged_thumb: Color(palette.accent.0, palette.accent.1, palette.accent.2, 0.85),
+    };
+    let spec = ScrollbarSpec::default()
+        .thickness(7.0)
+        .min_thumb_extent(32.0)
+        .colors(colors);
+    Scrollbar(
+        modifier
+            .fill_max_height()
+            .padding_each(0.0, 4.0, 2.0, 4.0)
+            .width(7.0),
+        state,
+        Axis::Vertical,
+        spec,
     );
 }
 

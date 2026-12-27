@@ -509,6 +509,15 @@ struct UploadJob {
     payload: UploadPayload,
 }
 
+/// Controls whether [`MediaQueue::enqueue_download_with_cache`] probes `blob_store` before queueing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CacheLookup {
+    /// Read from `blob_store` first when the caller expects a disk hit.
+    CheckDisk,
+    /// Skip probing disk when the caller already verified the key is absent.
+    SkipDisk,
+}
+
 /// Cooperative multi-DC chunked download and upload queue backed by `blob_store()`.
 #[derive(Default)]
 pub struct MediaQueue {
@@ -529,6 +538,16 @@ impl MediaQueue {
 
     /// Enqueues a file download, serving immediately from `blob_store` if already cached.
     pub fn enqueue_download(&mut self, cache_key: String, target: DownloadTarget) {
+        self.enqueue_download_with_cache(cache_key, target, CacheLookup::CheckDisk);
+    }
+
+    /// Enqueues a file download with explicit disk-cache probing behavior.
+    pub fn enqueue_download_with_cache(
+        &mut self,
+        cache_key: String,
+        target: DownloadTarget,
+        cache_lookup: CacheLookup,
+    ) {
         if let Some(pos) = self
             .downloads
             .iter()
@@ -540,7 +559,9 @@ impl MediaQueue {
                 return;
             }
         }
-        if let Ok(Some(bytes)) = load_media(&cache_key) {
+        if cache_lookup == CacheLookup::CheckDisk
+            && let Ok(Some(bytes)) = load_media(&cache_key)
+        {
             self.completed_downloads.push_back(CompletedDownload {
                 target,
                 cache_key,

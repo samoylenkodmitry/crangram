@@ -22,7 +22,7 @@ use crate::{
         CdnHomeRequest, CloudDocKind, CompletedDownload, DownloadTarget, NewUpload, ReadyUpload,
         UploadPayload,
     },
-    model::{ChatId, ChatMessage, DeliveryState, MessageAttachment},
+    model::{ChatId, ChatMessage, DeliveryState, DirtySlices, MessageAttachment, SharedBytes},
     storage::{media_blob_key, save_media},
     updates::format_time_label,
 };
@@ -146,7 +146,7 @@ pub(crate) fn handle_send_attachment(
     let random_id = random_i64();
     let local_attachment = if is_image {
         MessageAttachment::Photo {
-            bytes: Some(bytes.clone()),
+            bytes: Some(SharedBytes::from(bytes.clone())),
             width: 0,
             height: 0,
             caption: caption.clone(),
@@ -246,7 +246,7 @@ pub(crate) fn enqueue_voice_upload(
         waveform: waveform_bars,
         playing: false,
         progress: 0.0,
-        ogg_bytes: Some(encoded.ogg_bytes.clone()),
+        ogg_bytes: Some(SharedBytes::from(encoded.ogg_bytes.clone())),
     };
     push_optimistic_media(
         c,
@@ -708,24 +708,33 @@ pub(crate) fn tick_media_links(c: &mut TelegramClient, now_ms: u64) {
 }
 
 pub(crate) fn drain_completed_downloads(c: &mut TelegramClient) {
+    let mut dirty = DirtySlices::NONE;
     while let Some(done) = c.media.pop_completed_download() {
         c.cached_media_keys.insert(media_blob_key(&done.cache_key));
-        apply_completed_download(c, done);
-        c.mark_dirty();
+        dirty.insert(apply_completed_download(c, done));
     }
     while let Some(failed) = c.media.pop_failed_download() {
-        clear_downloading_flag(c, failed);
-        c.mark_dirty();
+        dirty.insert(clear_downloading_flag(c, failed));
+    }
+    if !dirty.is_empty() {
+        c.mark_dirty_slices(dirty);
     }
 }
 
-fn apply_completed_download(c: &mut TelegramClient, done: CompletedDownload) {
+fn apply_completed_download(c: &mut TelegramClient, done: CompletedDownload) -> DirtySlices {
+    let shared = SharedBytes::from(done.bytes);
     match done.target {
         DownloadTarget::PeerAvatar { chat, .. } => {
             let key = chat.stable_key();
-            c.avatar_cache.insert(key, done.bytes.clone());
+            c.avatar_cache.insert(key, shared.clone());
             if let Some(dialog) = c.dialogs.get_mut(&key) {
-                dialog.avatar_bytes = Some(done.bytes);
+                dialog.avatar_bytes = Some(shared);
+            }
+            let is_self = c.session.user_id.map(ChatId::User) == Some(chat);
+            if is_self {
+                DirtySlices::DIALOGS.union(DirtySlices::PROFILE)
+            } else {
+                DirtySlices::DIALOGS
             }
         }
         DownloadTarget::CloudPhoto {
@@ -740,17 +749,22 @@ fn apply_completed_download(c: &mut TelegramClient, done: CompletedDownload) {
                         ref mut downloading,
                         ..
                     }) => {
-                        *bytes = Some(done.bytes);
+                        *bytes = Some(shared);
                         *downloading = false;
                     }
                     Some(MessageAttachment::WebPage {
                         ref mut photo_bytes,
                         ..
                     }) => {
-                        *photo_bytes = Some(done.bytes);
+                        *photo_bytes = Some(shared);
                     }
                     _ => {}
                 }
+            }
+            if c.active_chat == Some(chat) {
+                DirtySlices::MESSAGES.union(DirtySlices::PROFILE)
+            } else {
+                DirtySlices::PROFILE
             }
         }
         DownloadTarget::CloudDocument {
@@ -764,10 +778,10 @@ fn apply_completed_download(c: &mut TelegramClient, done: CompletedDownload) {
             {
                 match (&mut msg.attachment, kind) {
                     (Some(MessageAttachment::VoiceNote { ogg_bytes, .. }), CloudDocKind::Voice) => {
-                        *ogg_bytes = Some(done.bytes);
+                        *ogg_bytes = Some(shared);
                     }
                     (Some(MessageAttachment::Sticker { bytes, .. }), CloudDocKind::Sticker) => {
-                        *bytes = Some(done.bytes);
+                        *bytes = Some(shared);
                     }
                     (
                         Some(MessageAttachment::Document {
@@ -799,6 +813,11 @@ fn apply_completed_download(c: &mut TelegramClient, done: CompletedDownload) {
                     _ => {}
                 }
             }
+            if c.active_chat == Some(chat) {
+                DirtySlices::MESSAGES.union(DirtySlices::PROFILE)
+            } else {
+                DirtySlices::PROFILE
+            }
         }
         DownloadTarget::CloudDocumentThumb {
             chat, message_id, ..
@@ -811,13 +830,18 @@ fn apply_completed_download(c: &mut TelegramClient, done: CompletedDownload) {
                         ref mut thumb_bytes,
                         ..
                     }) => {
-                        *thumb_bytes = Some(done.bytes);
+                        *thumb_bytes = Some(shared);
                     }
                     Some(MessageAttachment::Sticker { ref mut bytes, .. }) => {
-                        *bytes = Some(done.bytes);
+                        *bytes = Some(shared);
                     }
                     _ => {}
                 }
+            }
+            if c.active_chat == Some(chat) {
+                DirtySlices::MESSAGES.union(DirtySlices::PROFILE)
+            } else {
+                DirtySlices::PROFILE
             }
         }
         DownloadTarget::SecretFile {
@@ -838,11 +862,11 @@ fn apply_completed_download(c: &mut TelegramClient, done: CompletedDownload) {
                         true,
                         _,
                     ) => {
-                        *bytes = Some(done.bytes);
+                        *bytes = Some(shared);
                         *downloading = false;
                     }
                     (Some(MessageAttachment::VoiceNote { ogg_bytes, .. }), _, true) => {
-                        *ogg_bytes = Some(done.bytes);
+                        *ogg_bytes = Some(shared);
                     }
                     (
                         Some(MessageAttachment::Document {
@@ -860,11 +884,17 @@ fn apply_completed_download(c: &mut TelegramClient, done: CompletedDownload) {
                 }
             }
             secret::persist_secret_messages(c, chat_id);
+            if c.active_chat == Some(ChatId::Secret(chat_id)) {
+                DirtySlices::MESSAGES.union(DirtySlices::PROFILE)
+            } else {
+                DirtySlices::PROFILE
+            }
         }
     }
 }
 
-fn clear_downloading_flag(c: &mut TelegramClient, target: DownloadTarget) {
+fn clear_downloading_flag(c: &mut TelegramClient, target: DownloadTarget) -> DirtySlices {
+    let mut dirty = DirtySlices::NONE;
     match target {
         DownloadTarget::CloudPhoto {
             chat, message_id, ..
@@ -874,6 +904,9 @@ fn clear_downloading_flag(c: &mut TelegramClient, target: DownloadTarget) {
                 && let Some(MessageAttachment::Photo { downloading, .. }) = &mut msg.attachment
             {
                 *downloading = false;
+                if c.active_chat == Some(chat) {
+                    dirty.insert(DirtySlices::MESSAGES);
+                }
             }
         }
         DownloadTarget::CloudDocument {
@@ -891,6 +924,9 @@ fn clear_downloading_flag(c: &mut TelegramClient, target: DownloadTarget) {
                 ) = &mut msg.attachment
             {
                 *downloading = false;
+                if c.active_chat == Some(chat) {
+                    dirty.insert(DirtySlices::MESSAGES);
+                }
             }
         }
         DownloadTarget::SecretFile {
@@ -906,6 +942,9 @@ fn clear_downloading_flag(c: &mut TelegramClient, target: DownloadTarget) {
                 ) = &mut msg.attachment
             {
                 *downloading = false;
+                if c.active_chat == Some(ChatId::Secret(chat_id)) {
+                    dirty.insert(DirtySlices::MESSAGES);
+                }
             }
         }
         DownloadTarget::CloudDocument {
@@ -915,6 +954,7 @@ fn clear_downloading_flag(c: &mut TelegramClient, target: DownloadTarget) {
         | DownloadTarget::CloudDocumentThumb { .. }
         | DownloadTarget::PeerAvatar { .. } => {}
     }
+    dirty
 }
 
 pub(crate) fn drain_ready_uploads(c: &mut TelegramClient) {

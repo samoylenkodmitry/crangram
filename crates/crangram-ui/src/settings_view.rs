@@ -22,8 +22,9 @@ use crate::{
     presentation::{SettingsViewData, SettingsViewModel},
     theme::{CrangramPalette, text_style},
     widgets::{
-        Avatar, AvatarSpec, Callback, ConfirmActionRow, ConnectionDot, FocusRef, InputFieldSpec,
-        PillButton, SecureFieldSpec, StyledSecureField, StyledTextField, connection_label,
+        Avatar, AvatarSpec, Callback, ConfirmActionRow, ConnectionDot, CrangramVerticalScrollbar,
+        FocusRef, InputFieldSpec, PillButton, SecureFieldSpec, StyledSecureField, StyledTextField,
+        connection_label,
     },
 };
 
@@ -51,11 +52,10 @@ pub(crate) fn SettingsDialog(
         move || {
             let info = data.clone();
             let close = on_dismiss.clone();
-            Column(
+            Box(
                 Modifier::empty()
                     .width_in(300.0, 440.0)
                     .height_in(0.0, 640.0)
-                    .vertical_scroll(scroll, false)
                     .background(palette.sidebar_bg)
                     .rounded_corners(18.0)
                     .border(
@@ -63,105 +63,123 @@ pub(crate) fn SettingsDialog(
                         Brush::solid(palette.divider),
                         RoundedCornerShape::uniform(18.0),
                     )
-                    .padding(20.0),
-                ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(12.0)),
+                    .clip_to_bounds(),
+                BoxSpec::new(),
                 move || {
-                    let close_hdr = close.clone();
-                    Row(
-                        Modifier::empty().fill_max_width(),
-                        RowSpec::new()
-                            .horizontal_arrangement(LinearArrangement::SpaceBetween)
-                            .vertical_alignment(VerticalAlignment::CenterVertically),
+                    let info_col = info.clone();
+                    let close_col = close.clone();
+                    Column(
+                        Modifier::empty()
+                            .fill_max_width()
+                            .vertical_scroll(scroll, false)
+                            .padding(20.0),
+                        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(12.0)),
                         move || {
-                            Text(
-                                "Settings",
-                                Modifier::empty(),
-                                text_style(18.0, FontWeight::BOLD, palette.text_primary),
+                            let info = info_col.clone();
+                            let close = close_col.clone();
+                            let close_hdr = close.clone();
+                            Row(
+                                Modifier::empty().fill_max_width(),
+                                RowSpec::new()
+                                    .horizontal_arrangement(LinearArrangement::SpaceBetween)
+                                    .vertical_alignment(VerticalAlignment::CenterVertically),
+                                move || {
+                                    Text(
+                                        "Settings",
+                                        Modifier::empty(),
+                                        text_style(18.0, FontWeight::BOLD, palette.text_primary),
+                                    );
+                                    let c = close_hdr.clone();
+                                    VectorIconButton(
+                                        IconKind::Close,
+                                        IconButtonSpec::round(
+                                            palette.surface,
+                                            palette.text_secondary,
+                                            34.0,
+                                        ),
+                                        move || c.call(),
+                                    );
+                                },
                             );
-                            let c = close_hdr.clone();
-                            VectorIconButton(
-                                IconKind::Close,
-                                IconButtonSpec::round(
+                            if let Some(profile) = info.profile.clone() {
+                                ProfileCard(profile.clone(), palette, move || {
+                                    show_profile_editor.set(!show_profile_editor.get());
+                                });
+                                if show_profile_editor.get() {
+                                    ProfileEditorCard(profile.clone(), palette, vm, move || {
+                                        show_profile_editor.set(false);
+                                    });
+                                }
+                                StatusRowsCard(
+                                    profile,
+                                    &info,
+                                    reveal_api_id,
+                                    confirm_clear_cache,
+                                    palette,
+                                    vm,
+                                );
+                            }
+                            ThemeSelector(info.dark_theme_override, palette, vm);
+                            if show_api_editor.get() {
+                                ApiReconfigCard(info.saved_api_id, palette, vm, move || {
+                                    show_api_editor.set(false);
+                                });
+                            } else {
+                                PillButton(
+                                    "Reconfigure API Credentials".to_string(),
                                     palette.surface,
-                                    palette.text_secondary,
-                                    34.0,
-                                ),
-                                move || c.call(),
+                                    palette.accent_text,
+                                    Modifier::empty().fill_max_width(),
+                                    move || show_api_editor.set(true),
+                                );
+                            }
+                            if confirm_logout.get() {
+                                let close_out = close;
+                                ConfirmActionRow(
+                                    "Log out and clear session?",
+                                    "Confirm Log Out",
+                                    palette,
+                                    move || {
+                                        vm.get().on_log_out();
+                                        confirm_logout.set(false);
+                                        close_out.call();
+                                    },
+                                    move || confirm_logout.set(false),
+                                );
+                            } else {
+                                PillButton(
+                                    "Log Out".to_string(),
+                                    palette.danger_red,
+                                    palette.text_on_accent,
+                                    Modifier::empty().fill_max_width(),
+                                    move || confirm_logout.set(true),
+                                );
+                            }
+                            Row(
+                                Modifier::empty()
+                                    .fill_max_width()
+                                    .padding_each(0.0, 4.0, 0.0, 0.0),
+                                RowSpec::new()
+                                    .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
+                                    .vertical_alignment(VerticalAlignment::CenterVertically),
+                                move || {
+                                    BrandMark(22.0);
+                                    Text(
+                                        format!(
+                                            "CranGram v{} · Pure Rust + Cranpose",
+                                            env!("CARGO_PKG_VERSION")
+                                        ),
+                                        Modifier::empty(),
+                                        text_style(11.5, FontWeight::MEDIUM, palette.text_muted),
+                                    );
+                                },
                             );
                         },
                     );
-                    if let Some(profile) = info.profile.clone() {
-                        ProfileCard(profile.clone(), palette, move || {
-                            show_profile_editor.set(!show_profile_editor.get());
-                        });
-                        if show_profile_editor.get() {
-                            ProfileEditorCard(profile.clone(), palette, vm, move || {
-                                show_profile_editor.set(false);
-                            });
-                        }
-                        StatusRowsCard(
-                            profile,
-                            &info,
-                            reveal_api_id,
-                            confirm_clear_cache,
-                            palette,
-                            vm,
-                        );
-                    }
-                    ThemeSelector(info.dark_theme_override, palette, vm);
-                    if show_api_editor.get() {
-                        ApiReconfigCard(info.saved_api_id, palette, vm, move || {
-                            show_api_editor.set(false);
-                        });
-                    } else {
-                        PillButton(
-                            "Reconfigure API Credentials".to_string(),
-                            palette.surface,
-                            palette.accent_text,
-                            Modifier::empty().fill_max_width(),
-                            move || show_api_editor.set(true),
-                        );
-                    }
-                    if confirm_logout.get() {
-                        let close_out = close.clone();
-                        ConfirmActionRow(
-                            "Log out and clear session?",
-                            "Confirm Log Out",
-                            palette,
-                            move || {
-                                vm.get().on_log_out();
-                                confirm_logout.set(false);
-                                close_out.call();
-                            },
-                            move || confirm_logout.set(false),
-                        );
-                    } else {
-                        PillButton(
-                            "Log Out".to_string(),
-                            palette.danger_red,
-                            palette.text_on_accent,
-                            Modifier::empty().fill_max_width(),
-                            move || confirm_logout.set(true),
-                        );
-                    }
-                    Row(
-                        Modifier::empty()
-                            .fill_max_width()
-                            .padding_each(0.0, 4.0, 0.0, 0.0),
-                        RowSpec::new()
-                            .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
-                            .vertical_alignment(VerticalAlignment::CenterVertically),
-                        move || {
-                            BrandMark(22.0);
-                            Text(
-                                format!(
-                                    "CranGram v{} · Pure Rust + Cranpose",
-                                    env!("CARGO_PKG_VERSION")
-                                ),
-                                Modifier::empty(),
-                                text_style(11.5, FontWeight::MEDIUM, palette.text_muted),
-                            );
-                        },
+                    CrangramVerticalScrollbar(
+                        scroll,
+                        palette,
+                        Modifier::empty().align(Alignment::CENTER_END),
                     );
                 },
             );

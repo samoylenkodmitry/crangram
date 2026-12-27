@@ -1,8 +1,10 @@
 // Rich text entity rendering, media attachments, lightbox, waveform scrub, and wrapped reactions.
 
-use std::{cell::Cell, collections::BTreeSet, rc::Rc, sync::Arc};
+use std::{cell::Cell, collections::BTreeSet, rc::Rc};
 
-use crangram_client::model::{ChatId, MessageAttachment, MessageReaction, TextSpan, TextStyleKind};
+use crangram_client::model::{
+    ChatId, MessageAttachment, MessageReaction, SharedBytes, TextSpan, TextStyleKind,
+};
 use cranpose::{
     AsyncImage, MutableState,
     prelude::{
@@ -38,7 +40,7 @@ use crate::{
 pub(crate) struct LightboxPhoto {
     pub(crate) chat: ChatId,
     pub(crate) message_id: i64,
-    pub(crate) bytes: Vec<u8>,
+    pub(crate) bytes: SharedBytes,
     pub(crate) caption: String,
 }
 
@@ -119,273 +121,6 @@ pub(crate) fn MessageMetaRow(meta: VoiceMeta, palette: CrangramPalette) {
             }
         },
     );
-}
-
-#[derive(Clone, Copy)]
-enum InlineStyle {
-    Plain,
-    Bold,
-    Italic,
-    Underline,
-    Strike,
-    Pre,
-    SpoilerOpen,
-    Link,
-    Mention,
-    Blockquote,
-}
-
-impl InlineStyle {
-    fn span_style(self, outgoing: bool, palette: CrangramPalette) -> SpanStyle {
-        let link_color = if outgoing {
-            palette.bubble_out_link
-        } else {
-            palette.accent_text
-        };
-        let reply_bg = if outgoing {
-            palette.bubble_out_reply_bg
-        } else {
-            palette.code_bg
-        };
-        let spoiler_open_bg = if outgoing {
-            palette.bubble_out_reply_bg
-        } else {
-            palette.accent_soft
-        };
-        let code_bg = if outgoing {
-            palette.bubble_out_code_bg
-        } else {
-            palette.code_bg
-        };
-        let base = SpanStyle {
-            color: Some(palette.text_primary),
-            font_size: cranpose::text::TextUnit::Sp(14.0),
-            ..SpanStyle::default()
-        };
-        match self {
-            Self::Plain => base,
-            Self::Bold => SpanStyle {
-                font_weight: Some(FontWeight::BOLD),
-                ..base
-            },
-            Self::Italic => SpanStyle {
-                font_style: Some(FontStyle::Italic),
-                ..base
-            },
-            Self::Underline => SpanStyle {
-                text_decoration: Some(TextDecoration::UNDERLINE),
-                ..base
-            },
-            Self::Strike => SpanStyle {
-                text_decoration: Some(TextDecoration::LINE_THROUGH),
-                ..base
-            },
-            Self::Pre => SpanStyle {
-                font_family: Some(FontFamily::Monospace),
-                background: Some(code_bg),
-                ..base
-            },
-            Self::SpoilerOpen => SpanStyle {
-                background: Some(spoiler_open_bg),
-                ..base
-            },
-            Self::Link => SpanStyle {
-                color: Some(link_color),
-                text_decoration: Some(TextDecoration::UNDERLINE),
-                ..base
-            },
-            Self::Mention => SpanStyle {
-                color: Some(link_color),
-                ..base
-            },
-            Self::Blockquote => SpanStyle {
-                font_style: Some(FontStyle::Italic),
-                background: Some(reply_bg),
-                ..base
-            },
-        }
-    }
-}
-
-#[derive(Clone)]
-enum InlineRun {
-    Styled {
-        text: String,
-        style: InlineStyle,
-        url: Option<String>,
-        hashtag: Option<String>,
-        space_after: bool,
-    },
-    CodePill {
-        text: String,
-        space_after: bool,
-    },
-    SpoilerPill {
-        text: String,
-        space_after: bool,
-    },
-}
-
-impl InlineRun {
-    fn set_space_after(&mut self) {
-        match self {
-            Self::Styled { space_after, .. }
-            | Self::CodePill { space_after, .. }
-            | Self::SpoilerPill { space_after, .. } => *space_after = true,
-        }
-    }
-}
-
-fn push_words(
-    lines: &mut Vec<Vec<InlineRun>>,
-    slice: &str,
-    style: InlineStyle,
-    url: Option<String>,
-    hashtag: Option<String>,
-) {
-    if slice.is_empty() {
-        return;
-    }
-    for (seg_idx, segment) in slice.split('\n').enumerate() {
-        if seg_idx > 0 {
-            lines.push(Vec::new());
-        }
-        let Some(runs) = lines.last_mut() else {
-            continue;
-        };
-        let bytes = segment.as_bytes();
-        if bytes.is_empty() {
-            continue;
-        }
-        let mut i = 0usize;
-        if bytes[0].is_ascii_whitespace()
-            && let Some(prev) = runs.last_mut()
-        {
-            prev.set_space_after();
-        }
-        while i < bytes.len() {
-            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-                i += 1;
-            }
-            let start = i;
-            while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
-                i += 1;
-            }
-            if start < i {
-                let word = segment[start..i].to_string();
-                let space_after = i < bytes.len();
-                runs.push(InlineRun::Styled {
-                    text: word,
-                    style,
-                    url: url.clone(),
-                    hashtag: hashtag.clone(),
-                    space_after,
-                });
-            }
-        }
-    }
-}
-
-fn build_inline_lines(text: &str, entities: &[TextSpan], revealed: bool) -> Vec<Vec<InlineRun>> {
-    let mut ordered: Vec<&TextSpan> = entities.iter().collect();
-    ordered.sort_by_key(|span| span.start);
-
-    let mut lines: Vec<Vec<InlineRun>> = vec![Vec::new()];
-    let mut cursor = 0usize;
-    for span in ordered {
-        let end = span.end.min(text.len());
-        let start = span.start.min(end);
-        if start < cursor
-            || start >= end
-            || !text.is_char_boundary(start)
-            || !text.is_char_boundary(end)
-        {
-            continue;
-        }
-        if start > cursor {
-            push_words(
-                &mut lines,
-                &text[cursor..start],
-                InlineStyle::Plain,
-                None,
-                None,
-            );
-        }
-        let slice = &text[start..end];
-        match &span.kind {
-            TextStyleKind::Code => {
-                for (idx, part) in slice.split('\n').enumerate() {
-                    if idx > 0 {
-                        lines.push(Vec::new());
-                    }
-                    if !part.is_empty()
-                        && let Some(runs) = lines.last_mut()
-                    {
-                        runs.push(InlineRun::CodePill {
-                            text: part.to_string(),
-                            space_after: false,
-                        });
-                    }
-                }
-            }
-            TextStyleKind::Spoiler if !revealed => {
-                for (idx, part) in slice.split('\n').enumerate() {
-                    if idx > 0 {
-                        lines.push(Vec::new());
-                    }
-                    if !part.is_empty()
-                        && let Some(runs) = lines.last_mut()
-                    {
-                        runs.push(InlineRun::SpoilerPill {
-                            text: part.to_string(),
-                            space_after: false,
-                        });
-                    }
-                }
-            }
-            TextStyleKind::Link(url) => {
-                push_words(
-                    &mut lines,
-                    slice,
-                    InlineStyle::Link,
-                    Some(url.clone()),
-                    None,
-                );
-            }
-            TextStyleKind::Hashtag => {
-                push_words(
-                    &mut lines,
-                    slice,
-                    InlineStyle::Mention,
-                    None,
-                    Some(slice.to_string()),
-                );
-            }
-            TextStyleKind::Bold => push_words(&mut lines, slice, InlineStyle::Bold, None, None),
-            TextStyleKind::Italic => push_words(&mut lines, slice, InlineStyle::Italic, None, None),
-            TextStyleKind::Underline => {
-                push_words(&mut lines, slice, InlineStyle::Underline, None, None);
-            }
-            TextStyleKind::Strike => push_words(&mut lines, slice, InlineStyle::Strike, None, None),
-            TextStyleKind::Pre { .. } => {
-                push_words(&mut lines, slice, InlineStyle::Pre, None, None);
-            }
-            TextStyleKind::Spoiler => {
-                push_words(&mut lines, slice, InlineStyle::SpoilerOpen, None, None);
-            }
-            TextStyleKind::Mention => {
-                push_words(&mut lines, slice, InlineStyle::Mention, None, None);
-            }
-            TextStyleKind::Blockquote => {
-                push_words(&mut lines, slice, InlineStyle::Blockquote, None, None);
-            }
-        }
-        cursor = end;
-    }
-    if cursor < text.len() {
-        push_words(&mut lines, &text[cursor..], InlineStyle::Plain, None, None);
-    }
-    lines
 }
 
 #[expect(
@@ -558,201 +293,7 @@ pub(crate) fn RichMessageBody(
         .iter()
         .any(|span| matches!(span.kind, TextStyleKind::Spoiler));
     let is_revealed = has_spoiler && revealed_spoilers.get().contains(&message_id);
-    let has_inline_pills = entities.iter().any(|span| {
-        matches!(span.kind, TextStyleKind::Code)
-            || (matches!(span.kind, TextStyleKind::Spoiler) && !is_revealed)
-    });
     let uri = local_uri_handler().current();
-
-    if has_inline_pills {
-        let lines = build_inline_lines(&text, &entities, is_revealed);
-        let code_bg = if outgoing {
-            palette.bubble_out_code_bg
-        } else {
-            palette.code_bg
-        };
-        let spoiler_bg = if outgoing {
-            palette.bubble_out_spoiler_cover
-        } else {
-            palette.spoiler_cover
-        };
-        let dot_color = if outgoing {
-            palette.bubble_out_spoiler_dot
-        } else {
-            palette.spoiler_dot
-        };
-        SelectionContainer(Modifier::empty(), move || {
-            let lines_inner = lines.clone();
-            let uri_outer = Rc::clone(&uri);
-            Column(
-                Modifier::empty(),
-                ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(2.0)),
-                move || {
-                    for line_runs in &lines_inner {
-                        if line_runs.is_empty() {
-                            Box(Modifier::empty().height(8.0), BoxSpec::new(), || {});
-                            continue;
-                        }
-                        let runs_inner = line_runs.clone();
-                        let uri_inner = Rc::clone(&uri_outer);
-                        FlowRow(
-                            Modifier::empty(),
-                            FlowSpec::new()
-                                .main_axis_spacing(0.0)
-                                .cross_axis_spacing(2.0),
-                            move || {
-                                for run in &runs_inner {
-                                    match run {
-                                        InlineRun::Styled {
-                                            text: word,
-                                            style,
-                                            url,
-                                            hashtag,
-                                            space_after,
-                                        } => {
-                                            let mut m = Modifier::empty();
-                                            if *space_after {
-                                                m = m.padding_each(0.0, 0.0, 3.8, 0.0);
-                                            }
-                                            if let Some(target_url) = url.clone() {
-                                                let u = Rc::clone(&uri_inner);
-                                                m = m.clickable(move |_: Point| {
-                                                    if let Err(err) = u.open_uri(&target_url) {
-                                                        log::warn!(
-                                                            "failed to open message link {target_url}: {err}"
-                                                        );
-                                                    }
-                                                });
-                                            } else if let Some(tag) = hashtag.clone() {
-                                                m = m.clickable(move |_: Point| {
-                                                    vm.get().on_search_hashtag(tag.clone());
-                                                });
-                                            }
-                                            Text(
-                                                word.clone(),
-                                                m,
-                                                cranpose::prelude::TextStyle::from_span_style(
-                                                    style.span_style(outgoing, palette),
-                                                ),
-                                            );
-                                        }
-                                        InlineRun::CodePill {
-                                            text: code_text,
-                                            space_after,
-                                        } => {
-                                            let outer = if *space_after {
-                                                Modifier::empty().padding_each(0.0, 0.0, 3.8, 0.0)
-                                            } else {
-                                                Modifier::empty()
-                                            };
-                                            let code_owned = code_text.clone();
-                                            Box(outer, BoxSpec::new(), move || {
-                                                let code_inner = code_owned.clone();
-                                                Box(
-                                                    Modifier::empty()
-                                                        .background(code_bg)
-                                                        .rounded_corners(5.0)
-                                                        .padding_symmetric(5.0, 0.5),
-                                                    BoxSpec::new()
-                                                        .content_alignment(Alignment::CENTER),
-                                                    move || {
-                                                        Text(
-                                                            code_inner.clone(),
-                                                            Modifier::empty(),
-                                                            cranpose::prelude::TextStyle::from_span_style(
-                                                                SpanStyle {
-                                                                    color: Some(
-                                                                        palette.text_primary,
-                                                                    ),
-                                                                    font_size:
-                                                                        cranpose::text::TextUnit::Sp(
-                                                                            13.0,
-                                                                        ),
-                                                                    font_family: Some(
-                                                                        FontFamily::Monospace,
-                                                                    ),
-                                                                    ..SpanStyle::default()
-                                                                },
-                                                            ),
-                                                        );
-                                                    },
-                                                );
-                                            });
-                                        }
-                                        InlineRun::SpoilerPill {
-                                            text: spoiler_text,
-                                            space_after,
-                                        } => {
-                                            let outer = if *space_after {
-                                                Modifier::empty().padding_each(0.0, 0.0, 3.8, 0.0)
-                                            } else {
-                                                Modifier::empty()
-                                            };
-                                            let sp_owned = spoiler_text.clone();
-                                            Box(outer, BoxSpec::new(), move || {
-                                                let sp_inner = sp_owned.clone();
-                                                Box(
-                                                    Modifier::empty()
-                                                        .background(spoiler_bg)
-                                                        .rounded_corners(6.0)
-                                                        .draw_behind(move |scope| {
-                                                            let size = scope.size();
-                                                            let brush = Brush::solid(dot_color);
-                                                            let mut row = 0usize;
-                                                            let mut y = 4.0_f32;
-                                                            while y < size.height - 2.5 {
-                                                                let start_x =
-                                                                    if row.is_multiple_of(2) {
-                                                                        5.0
-                                                                    } else {
-                                                                        8.5
-                                                                    };
-                                                                let mut x = start_x;
-                                                                while x < size.width - 3.5 {
-                                                                    scope.draw_circle(
-                                                                        brush.clone(),
-                                                                        Point { x, y },
-                                                                        1.05,
-                                                                    );
-                                                                    x += 7.0;
-                                                                }
-                                                                y += 5.5;
-                                                                row += 1;
-                                                            }
-                                                        })
-                                                        .clickable(move |_: Point| {
-                                                            let mut set = revealed_spoilers.get();
-                                                            set.insert(message_id);
-                                                            revealed_spoilers.set(set);
-                                                        })
-                                                        .padding_symmetric(5.0, 0.5),
-                                                    BoxSpec::new()
-                                                        .content_alignment(Alignment::CENTER),
-                                                    move || {
-                                                        Text(
-                                                            sp_inner.clone(),
-                                                            Modifier::empty(),
-                                                            text_style(
-                                                                14.0,
-                                                                FontWeight::NORMAL,
-                                                                Color::from_rgba_u8(0, 0, 0, 0),
-                                                            ),
-                                                        );
-                                                    },
-                                                );
-                                            });
-                                        }
-                                    }
-                                }
-                            },
-                        );
-                    }
-                },
-            );
-        });
-        return;
-    }
-
     let annotated = build_rich_text(
         &text,
         &entities,
@@ -998,7 +539,7 @@ pub(crate) fn AttachmentView(
 struct PhotoViewData {
     chat: ChatId,
     message_id: i64,
-    bytes: Option<Vec<u8>>,
+    bytes: Option<SharedBytes>,
     width: i32,
     height: i32,
     caption: String,
@@ -1037,7 +578,7 @@ fn PhotoAttachment(
                 Some(raw) if !raw.is_empty() => {
                     let prefix = format!("photo-{}-{message_id}", chat.stable_key());
                     let key = content_image_key(&prefix, &raw);
-                    let request = ImageRequest::bytes(key, Arc::<[u8]>::from(raw.as_slice()));
+                    let request = ImageRequest::bytes(key, raw.to_arc());
                     let caption_lb = lb_caption.clone();
                     Box(
                         Modifier::empty()
@@ -1230,7 +771,7 @@ pub(crate) fn PhotoLightboxDialog(
                     );
                     let prefix = format!("lightbox-{}-{}", p.chat.stable_key(), p.message_id);
                     let key = content_image_key(&prefix, &p.bytes);
-                    let request = ImageRequest::bytes(key, Arc::<[u8]>::from(p.bytes.as_slice()));
+                    let request = ImageRequest::bytes(key, p.bytes.to_arc());
                     Box(
                         Modifier::empty().fill_max_width().weight(1.0),
                         BoxSpec::new().content_alignment(Alignment::CENTER),

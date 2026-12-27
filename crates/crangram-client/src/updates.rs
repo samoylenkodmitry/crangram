@@ -15,7 +15,8 @@ use crate::{
     media::{CloudDocKind, DownloadTarget},
     model::{
         AccountProfile, ChatId, ChatMessage, ContactSummary, DeliveryState, DialogSummary,
-        FolderTab, MessageAttachment, MessageReaction, PollOptionView, TextSpan, TextStyleKind,
+        FolderTab, MessageAttachment, MessageReaction, PollOptionView, SharedBytes, TextSpan,
+        TextStyleKind,
     },
 };
 
@@ -594,7 +595,7 @@ pub fn extract_account_profile(
     push_status: String,
     cached_blobs: usize,
     secret_chat_count: usize,
-    avatar_bytes: Option<Vec<u8>>,
+    avatar_bytes: Option<SharedBytes>,
 ) -> AccountProfile {
     let environment = match env {
         Environment::Production => "Production".to_owned(),
@@ -762,7 +763,7 @@ pub fn extract_peer_avatar_target(
 
 /// Expands Telegram's stripped JPEG thumbnail payload (`photoStrippedSize`) into a valid JPEG.
 #[must_use]
-pub fn expand_stripped_jpeg(bytes: &[u8]) -> Option<Vec<u8>> {
+pub fn expand_stripped_jpeg(bytes: &[u8]) -> Option<SharedBytes> {
     if bytes.len() < 3 || bytes[0] != 0x01 {
         return None;
     }
@@ -772,7 +773,7 @@ pub fn expand_stripped_jpeg(bytes: &[u8]) -> Option<Vec<u8>> {
     out[166] = bytes[2];
     out.extend_from_slice(&bytes[3..]);
     out.extend_from_slice(&[0xff, 0xd9]);
-    Some(out)
+    Some(SharedBytes::from(out))
 }
 
 /// Converts Telegram UTF-16 message entity spans accurately into UTF-8 byte-offset [`TextSpan`]s.

@@ -46,12 +46,12 @@ use crate::{
     media::{DownloadTarget, MediaQueue, UploadAck, VoicePlayer},
     model::{
         AppSnapshot, AuthStage, ChatId, ChatMessage, ClientCommand, ConnectionStatus,
-        ContactSummary, DeliveryState, DialogSummary, FolderTab, MessageAttachment,
-        RemoteVideoStream, VoipCallView,
+        ContactSummary, DeliveryState, DialogSummary, DirtySlices, FolderTab, MessageAttachment,
+        RemoteVideoStream, SharedBytes, VoipCallView,
     },
     storage::{
-        SessionRecord, cached_blob_count, clear_media_cache, list_media_keys, load_drafts,
-        load_secrets, load_session, load_theme_override, save_session, save_theme_override,
+        SessionRecord, clear_media_cache, list_media_keys, load_drafts, load_secrets, load_session,
+        load_theme_override, save_session, save_theme_override,
     },
     updates::{
         ChatRecord, DialogFilterRule, SyncState, UserRecord, extract_account_profile,
@@ -249,7 +249,7 @@ pub struct TelegramClient {
     pub(crate) pending_doc_downloads: HashMap<(i64, i64), DownloadTarget>,
     pub(crate) cached_media_keys: HashSet<String>,
     pub(crate) queued_avatars: HashSet<String>,
-    pub(crate) avatar_cache: HashMap<i64, Vec<u8>>,
+    pub(crate) avatar_cache: HashMap<i64, SharedBytes>,
     pub(crate) drafts: HashMap<i64, String>,
     pub(crate) contacts: Vec<ContactSummary>,
     pub(crate) contact_search_results: Vec<ContactSummary>,
@@ -282,7 +282,8 @@ pub struct TelegramClient {
     pub(crate) dark_theme_override: Option<bool>,
     last_ttl_tick_ms: u64,
     notify_counter: u64,
-    dirty: bool,
+    dirty_rebuild: DirtySlices,
+    dirty_publish: DirtySlices,
     cached_snapshot: AppSnapshot,
 }
 
@@ -434,12 +435,14 @@ impl TelegramClient {
             dark_theme_override,
             last_ttl_tick_ms: 0,
             notify_counter: 0,
-            dirty: true,
+            dirty_rebuild: DirtySlices::ALL,
+            dirty_publish: DirtySlices::ALL,
             cached_snapshot: empty_snapshot(),
         };
         secret::restore_secret_messages(&mut client);
         secret::seed_secret_dialogs(&mut client);
-        client.rebuild_snapshot();
+        client.rebuild_dirty_slices(DirtySlices::ALL);
+        client.dirty_rebuild = DirtySlices::NONE;
         client
     }
 
@@ -664,12 +667,12 @@ impl TelegramClient {
             let before = self.recording_pcm.len();
             self.audio.drain_capture(&mut self.recording_pcm);
             if self.recording_pcm.len() != before {
-                self.mark_dirty();
+                self.mark_dirty_slices(DirtySlices::RECORDING);
             }
         }
 
         if self.voice_player.pump(&mut self.audio) {
-            self.mark_dirty();
+            self.mark_dirty_slices(DirtySlices::MESSAGES);
         }
 
         voip::tick_active_call(self, now_ms);
@@ -680,8 +683,10 @@ impl TelegramClient {
             messaging::prune_typing(self, now_ms);
         }
 
-        if self.dirty {
-            self.rebuild_snapshot();
+        if !self.dirty_rebuild.is_empty() {
+            let mask = self.dirty_rebuild;
+            self.dirty_rebuild = DirtySlices::NONE;
+            self.rebuild_dirty_slices(mask);
         }
     }
 
@@ -691,11 +696,22 @@ impl TelegramClient {
         self.cached_snapshot.clone()
     }
 
-    /// Returns `true` and clears the dirty flag if the snapshot changed since the last call.
+    /// Borrows the current cached snapshot without cloning untouched slices.
+    #[must_use]
+    pub const fn snapshot_ref(&self) -> &AppSnapshot {
+        &self.cached_snapshot
+    }
+
+    /// Returns `true` and clears the dirty mask if the snapshot changed since the last call.
     pub const fn take_dirty(&mut self) -> bool {
-        let was_dirty = self.dirty;
-        self.dirty = false;
-        was_dirty
+        !self.take_dirty_slices().is_empty()
+    }
+
+    /// Returns which snapshot domains changed since the last call and clears the mask.
+    pub const fn take_dirty_slices(&mut self) -> DirtySlices {
+        let mask = self.dirty_publish;
+        self.dirty_publish = DirtySlices::NONE;
+        mask
     }
 
     fn handle_dc_event(&mut self, event: DcEvent, now_ms: u64) {
@@ -1090,182 +1106,220 @@ impl TelegramClient {
     }
 
     pub(crate) const fn mark_dirty(&mut self) {
-        self.dirty = true;
+        self.mark_dirty_slices(DirtySlices::ALL);
     }
 
-    fn rebuild_snapshot(&mut self) {
-        let mut dialogs: Vec<DialogSummary> = self
-            .dialogs
-            .values()
-            .filter(|d| sync::dialog_matches_active_folder(self, d))
-            .cloned()
-            .collect();
-        dialogs.sort_by(|a, b| {
-            b.pinned
-                .cmp(&a.pinned)
-                .then_with(|| b.last_date.cmp(&a.last_date))
-        });
+    pub(crate) const fn mark_dirty_slices(&mut self, slices: DirtySlices) {
+        self.dirty_rebuild.insert(slices);
+        self.dirty_publish.insert(slices);
+    }
 
-        let playing_state = self.voice_player.state();
-        let mut active_messages = match self.active_chat {
-            Some(ChatId::Secret(id)) => self.secret_messages.get(&id).cloned().unwrap_or_default(),
-            Some(chat) => self
-                .messages
-                .get(&chat.stable_key())
-                .cloned()
-                .unwrap_or_default(),
-            None => Vec::new(),
-        };
-        if let (Some(open_chat), Some((play_chat, play_msg, progress))) =
-            (self.active_chat, playing_state)
-            && open_chat == play_chat
-        {
-            for msg in &mut active_messages {
-                if msg.id == play_msg
-                    && let Some(MessageAttachment::VoiceNote {
-                        ref mut playing,
-                        progress: ref mut prog,
-                        ..
-                    }) = msg.attachment
-                {
-                    *playing = true;
-                    *prog = progress;
-                }
-            }
+    fn rebuild_dirty_slices(&mut self, mask: DirtySlices) {
+        if mask.intersects(DirtySlices::AUTH) {
+            self.cached_snapshot.auth = self.auth_stage.clone();
+            self.cached_snapshot.saved_api_id =
+                (self.session.api_id > 0).then_some(self.session.api_id);
+            self.cached_snapshot.auth_busy = self.auth_busy;
+            self.cached_snapshot.auth_error = self.auth_error.clone();
+            self.cached_snapshot.active_dc_id = self.session.home_dc.bare_id();
+            self.cached_snapshot.active_layer = API_LAYER;
+            self.cached_snapshot.dark_theme_override = self.dark_theme_override;
         }
 
-        let active_secret_info = match self.active_chat {
-            Some(ChatId::Secret(id)) => secret::build_secret_info(self, id),
-            _ => None,
-        };
+        if mask.intersects(DirtySlices::CONNECTION) {
+            self.cached_snapshot.connection = self.connection.clone();
+        }
 
-        let now_ms = unix_time_ms();
-        let active_call = self.active_call.as_ref().map(|call| {
-            let m = call.session.metrics(now_ms);
-            let (state, duration_secs, peer_muted, peer_video_active, active_endpoint) =
-                match &call.tgcalls {
-                    Some(tg) => {
-                        let connected = tg.is_connected();
-                        let st = if connected && !matches!(m.state, CallState::Ended(_)) {
-                            CallState::Active
-                        } else {
-                            m.state
-                        };
-                        let dur = call.tgcalls_connected_at_ms.map_or(m.duration_secs, |at| {
-                            (now_ms.saturating_sub(at) / 1_000) as u32
-                        });
-                        let ep = if connected {
-                            Some(if tg.is_relayed() {
-                                EndpointKind::Reflector
-                            } else {
-                                EndpointKind::PeerToPeer
-                            })
-                        } else {
-                            m.active_endpoint
-                        };
-                        (st, dur, tg.is_peer_muted(), tg.is_peer_video_active(), ep)
-                    }
-                    None => (
-                        m.state,
-                        m.duration_secs,
-                        call.session.is_peer_muted(),
-                        false,
-                        m.active_endpoint,
-                    ),
-                };
-            VoipCallView {
-                peer_name: call.peer_name.clone(),
-                peer_user_id: call.session.peer_id(),
-                state,
-                media: call.media,
-                duration_secs,
-                rtt_ms: m.rtt_ms,
-                loss_rate: m.loss_rate,
-                jitter_ms: m.jitter_ms,
-                bitrate_bps: m.bitrate_bps,
-                mic_level: self.audio.mic_level(),
-                muted: m.muted,
-                speaker: m.speaker,
-                peer_muted,
-                local_video_active: call.local_video_active,
-                peer_video_active,
-                remote_video: call
-                    .remote_video_frames
-                    .as_ref()
-                    .map(|frames| RemoteVideoStream::new(frames.clone())),
-                emojis: m.emojis,
-                active_endpoint,
-                end_reason: call.end_reason,
-            }
-        });
+        if mask.intersects(DirtySlices::DIALOGS) {
+            let mut dialogs: Vec<DialogSummary> = self
+                .dialogs
+                .values()
+                .filter(|d| sync::dialog_matches_active_folder(self, d))
+                .cloned()
+                .collect();
+            dialogs.sort_by(|a, b| {
+                b.pinned
+                    .cmp(&a.pinned)
+                    .then_with(|| b.last_date.cmp(&a.last_date))
+            });
+            self.cached_snapshot.folders = self.folders.clone();
+            self.cached_snapshot.active_folder_id = self.active_folder_id;
+            self.cached_snapshot.dialogs = dialogs;
+            self.cached_snapshot.contacts = self.contacts.clone();
+            self.cached_snapshot.search_results = self.search_results.clone();
+            self.cached_snapshot.contact_search_results = self.contact_search_results.clone();
+            self.cached_snapshot.has_more_dialogs = self.has_more_dialogs;
+            self.cached_snapshot.dialogs_loading = self.dialogs_loading;
+        }
 
-        let profile = self.session.user_id.map(|uid| {
-            let push_status = match push_token() {
-                Some(tok) => format!("{:?} registered", tok.platform),
-                None => "Local only".to_owned(),
+        if mask.intersects(DirtySlices::ACTIVE_CHAT) {
+            self.cached_snapshot.active_chat = self.active_chat;
+        }
+
+        if mask.intersects(DirtySlices::MESSAGES) {
+            let playing_state = self.voice_player.state();
+            let mut active_messages = match self.active_chat {
+                Some(ChatId::Secret(id)) => {
+                    self.secret_messages.get(&id).cloned().unwrap_or_default()
+                }
+                Some(chat) => self
+                    .messages
+                    .get(&chat.stable_key())
+                    .cloned()
+                    .unwrap_or_default(),
+                None => Vec::new(),
             };
-            let self_avatar = self
-                .avatar_cache
-                .get(&ChatId::User(uid).stable_key())
-                .cloned();
-            extract_account_profile(
-                self.users.get(&uid),
-                uid,
-                self.session.home_dc,
-                self.session.env,
-                push_status,
-                cached_blob_count(),
-                self.secret_chats.len(),
-                self_avatar,
-            )
-        });
+            if let (Some(open_chat), Some((play_chat, play_msg, progress))) =
+                (self.active_chat, playing_state)
+                && open_chat == play_chat
+            {
+                for msg in &mut active_messages {
+                    if msg.id == play_msg
+                        && let Some(MessageAttachment::VoiceNote {
+                            ref mut playing,
+                            progress: ref mut prog,
+                            ..
+                        }) = msg.attachment
+                    {
+                        *playing = true;
+                        *prog = progress;
+                    }
+                }
+            }
+            let active_secret_info = match self.active_chat {
+                Some(ChatId::Secret(id)) => secret::build_secret_info(self, id),
+                _ => None,
+            };
+            let read_inbox_max_id = self
+                .active_chat
+                .and_then(|chat| self.dialog_read_inbox_max_id.get(&chat.stable_key()))
+                .map_or(0, |&id| i64::from(id));
+            self.cached_snapshot.has_discussion = matches!(
+                self.active_chat,
+                Some(ChatId::Channel(id)) if self.chats.get(&id).is_some_and(|r| r.has_discussion)
+            );
+            self.cached_snapshot.active_messages = active_messages;
+            self.cached_snapshot.active_secret_info = active_secret_info;
+            self.cached_snapshot.history_loading =
+                self.history_loading.is_some() && self.history_loading == self.active_chat;
+            self.cached_snapshot.has_more_history = self.active_chat.is_some_and(|chat| {
+                !chat.is_secret() && !self.history_exhausted.contains(&chat.stable_key())
+            });
+            self.cached_snapshot.first_unread_id = self.first_unread_id;
+            self.cached_snapshot.read_inbox_max_id = read_inbox_max_id;
+        }
 
-        let recording_secs = if self.recording_voice {
-            (now_ms.saturating_sub(self.recording_started_ms) / 1_000) as u32
-        } else {
-            0
-        };
+        if mask.intersects(DirtySlices::CALL) {
+            let now_ms = unix_time_ms();
+            self.cached_snapshot.active_call = self.active_call.as_ref().map(|call| {
+                let m = call.session.metrics(now_ms);
+                let (state, duration_secs, peer_muted, peer_video_active, active_endpoint) =
+                    match &call.tgcalls {
+                        Some(tg) => {
+                            let connected = tg.is_connected();
+                            let st = if connected && !matches!(m.state, CallState::Ended(_)) {
+                                CallState::Active
+                            } else {
+                                m.state
+                            };
+                            let dur = call.tgcalls_connected_at_ms.map_or(m.duration_secs, |at| {
+                                (now_ms.saturating_sub(at) / 1_000) as u32
+                            });
+                            let ep = if connected {
+                                Some(if tg.is_relayed() {
+                                    EndpointKind::Reflector
+                                } else {
+                                    EndpointKind::PeerToPeer
+                                })
+                            } else {
+                                m.active_endpoint
+                            };
+                            (st, dur, tg.is_peer_muted(), tg.is_peer_video_active(), ep)
+                        }
+                        None => (
+                            m.state,
+                            m.duration_secs,
+                            call.session.is_peer_muted(),
+                            false,
+                            m.active_endpoint,
+                        ),
+                    };
+                VoipCallView {
+                    peer_name: call.peer_name.clone(),
+                    peer_user_id: call.session.peer_id(),
+                    state,
+                    media: call.media,
+                    duration_secs,
+                    rtt_ms: m.rtt_ms,
+                    loss_rate: m.loss_rate,
+                    jitter_ms: m.jitter_ms,
+                    bitrate_bps: m.bitrate_bps,
+                    mic_level: self.audio.mic_level(),
+                    muted: m.muted,
+                    speaker: m.speaker,
+                    peer_muted,
+                    local_video_active: call.local_video_active,
+                    peer_video_active,
+                    remote_video: call
+                        .remote_video_frames
+                        .as_ref()
+                        .map(|frames| RemoteVideoStream::new(frames.clone())),
+                    emojis: m.emojis,
+                    active_endpoint,
+                    end_reason: call.end_reason,
+                }
+            });
+        }
 
-        self.cached_snapshot = AppSnapshot {
-            connection: self.connection.clone(),
-            auth: self.auth_stage.clone(),
-            profile,
-            folders: self.folders.clone(),
-            active_folder_id: self.active_folder_id,
-            dialogs,
-            has_discussion: matches!(self.active_chat, Some(ChatId::Channel(id)) if self.chats.get(&id).is_some_and(|r| r.has_discussion)),
-            discussion: self.discussion.as_ref().map(|s| Arc::clone(&s.view)),
-            active_chat: self.active_chat,
-            active_messages,
-            active_secret_info,
-            active_call,
-            contacts: self.contacts.clone(),
-            search_results: self.search_results.clone(),
-            recording_voice: self.recording_voice,
-            recording_secs,
-            recording_level: if self.recording_voice {
+        if mask.intersects(DirtySlices::PROFILE) {
+            self.cached_snapshot.profile = self.session.user_id.map(|uid| {
+                let push_status = match push_token() {
+                    Some(tok) => format!("{:?} registered", tok.platform),
+                    None => "Local only".to_owned(),
+                };
+                let self_avatar = self
+                    .avatar_cache
+                    .get(&ChatId::User(uid).stable_key())
+                    .cloned();
+                extract_account_profile(
+                    self.users.get(&uid),
+                    uid,
+                    self.session.home_dc,
+                    self.session.env,
+                    push_status,
+                    self.cached_media_keys.len(),
+                    self.secret_chats.len(),
+                    self_avatar,
+                )
+            });
+        }
+
+        if mask.intersects(DirtySlices::RECORDING) {
+            let now_ms = unix_time_ms();
+            self.cached_snapshot.recording_voice = self.recording_voice;
+            self.cached_snapshot.recording_secs = if self.recording_voice {
+                (now_ms.saturating_sub(self.recording_started_ms) / 1_000) as u32
+            } else {
+                0
+            };
+            self.cached_snapshot.recording_level = if self.recording_voice {
                 self.audio.mic_level()
             } else {
                 0.0
-            },
-            status_banner: self.status_banner.clone(),
-            saved_api_id: (self.session.api_id > 0).then_some(self.session.api_id),
-            auth_busy: self.auth_busy,
-            auth_error: self.auth_error.clone(),
-            active_dc_id: self.session.home_dc.bare_id(),
-            active_layer: API_LAYER,
-            history_loading: self.history_loading.is_some()
-                && self.history_loading == self.active_chat,
-            has_more_history: self.active_chat.is_some_and(|chat| {
-                !chat.is_secret() && !self.history_exhausted.contains(&chat.stable_key())
-            }),
-            first_unread_id: self.first_unread_id,
-            contact_search_results: self.contact_search_results.clone(),
-            pending_export: self.pending_export.clone(),
-            dark_theme_override: self.dark_theme_override,
-            has_more_dialogs: self.has_more_dialogs,
-            dialogs_loading: self.dialogs_loading,
-        };
+            };
+        }
+
+        if mask.intersects(DirtySlices::DISCUSSION) {
+            self.cached_snapshot.discussion = self.discussion.as_ref().map(|s| Arc::clone(&s.view));
+        }
+
+        if mask.intersects(DirtySlices::BANNER) {
+            self.cached_snapshot.status_banner = self.status_banner.clone();
+        }
+
+        if mask.intersects(DirtySlices::EXPORT) {
+            self.cached_snapshot.pending_export = self.pending_export.clone();
+        }
     }
 }
 
@@ -1311,6 +1365,7 @@ fn empty_snapshot() -> AppSnapshot {
         history_loading: false,
         has_more_history: false,
         first_unread_id: None,
+        read_inbox_max_id: 0,
         contact_search_results: Vec::new(),
         pending_export: None,
         dark_theme_override: None,

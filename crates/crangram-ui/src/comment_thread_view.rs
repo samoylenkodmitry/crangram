@@ -6,8 +6,8 @@ use crangram_client::{Discussion, DiscussionAction, DiscussionMessage, Discussio
 use cranpose::{
     LaunchedEffect, TextFieldBuffer,
     prelude::{
-        Alignment, Column, ColumnSpec, ImeAction, LazyColumn, LazyColumnSpec, LazyItems,
-        LazyListScope, LinearArrangement, Modifier, PaddingValues, Row, RowSpec, Text,
+        Alignment, Box, BoxSpec, Column, ColumnSpec, ImeAction, LazyColumn, LazyColumnSpec,
+        LazyItems, LazyListScope, LinearArrangement, Modifier, PaddingValues, Row, RowSpec, Text,
         TextFieldState, TextWithOptions, VerticalAlignment, composable, key, remember,
         rememberLazyListState, rememberMutableStateOf,
     },
@@ -22,8 +22,8 @@ use crate::{
     presentation::DiscussionViewModel,
     theme::{CrangramPalette, text_style},
     widgets::{
-        Callback, InputFieldSpec, PillButton, PillButtonEnabled, StyledTextField,
-        single_line_options,
+        Callback, CrangramVerticalScrollbar, InputFieldSpec, PillButton, PillButtonEnabled,
+        StyledTextField, single_line_options,
     },
 };
 
@@ -156,37 +156,50 @@ fn DiscussionContents(
             }
             let rows = Arc::clone(&view);
             let count = rows.messages.len();
-            LazyColumn(
+            let list_state = rememberLazyListState();
+            Box(
                 Modifier::empty()
                     .fill_max_width()
                     .weight(1.0)
                     .clip_to_bounds(),
-                rememberLazyListState(),
-                LazyColumnSpec::new()
-                    .reverse_layout(true)
-                    .content_padding(PaddingValues::symmetric(0.0, 4.0)),
-                move |scope| {
-                    let keys = Arc::clone(&rows);
-                    let items = Arc::clone(&rows);
-                    scope.items(
-                        LazyItems::new(count)
-                            .key(move |idx| keys.messages[count - 1 - idx].id as u64)
-                            .content_type(|_| 0),
-                        move |idx| {
-                            DiscussionRow(items.messages[count - 1 - idx].clone(), palette);
+                BoxSpec::new(),
+                move || {
+                    let rows_list = Arc::clone(&rows);
+                    LazyColumn(
+                        Modifier::empty().fill_max_size(),
+                        list_state,
+                        LazyColumnSpec::new()
+                            .reverse_layout(true)
+                            .content_padding(PaddingValues::symmetric(0.0, 4.0)),
+                        move |scope| {
+                            let keys = Arc::clone(&rows_list);
+                            let items = Arc::clone(&rows_list);
+                            scope.items(
+                                LazyItems::new(count)
+                                    .key(move |idx| keys.messages[count - 1 - idx].id as u64)
+                                    .content_type(|_| 0),
+                                move |idx| {
+                                    DiscussionRow(items.messages[count - 1 - idx].clone(), palette);
+                                },
+                            );
+                            if rows_list.has_more && !busy {
+                                scope.item(move || {
+                                    PillButton(
+                                        "Load older".into(),
+                                        palette.surface,
+                                        palette.accent_text,
+                                        Modifier::empty().fill_max_width(),
+                                        move || vm.get().on_action(DiscussionAction::Older),
+                                    );
+                                });
+                            }
                         },
                     );
-                    if rows.has_more && !busy {
-                        scope.item(move || {
-                            PillButton(
-                                "Load older".into(),
-                                palette.surface,
-                                palette.accent_text,
-                                Modifier::empty().fill_max_width(),
-                                move || vm.get().on_action(DiscussionAction::Older),
-                            );
-                        });
-                    }
+                    CrangramVerticalScrollbar(
+                        list_state,
+                        palette,
+                        Modifier::empty().align(Alignment::CENTER_END),
+                    );
                 },
             );
             if view.can_send {

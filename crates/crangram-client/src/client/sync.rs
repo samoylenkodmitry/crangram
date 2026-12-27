@@ -12,8 +12,11 @@ use super::{
     secret, voip,
 };
 use crate::{
-    model::{AuthStage, ChatId, ConnectionStatus, DeliveryState, DialogSummary, FolderTab},
-    storage::load_media,
+    model::{
+        AuthStage, ChatId, ConnectionStatus, DeliveryState, DialogSummary, DirtySlices, FolderTab,
+        SharedBytes,
+    },
+    storage::{load_media, media_blob_key},
     updates::{
         AccountKind, SyncState, build_poll_attachment, extract_chat_message, extract_chat_record,
         extract_contact_summary, extract_dialog_filter_rule, extract_dialog_summary,
@@ -118,11 +121,12 @@ pub(crate) fn handle_open_chat(c: &mut TelegramClient, chat: Option<ChatId>) {
             return;
         }
         compute_first_unread_id(c, chat_id);
+        queue_peer_avatar(c, chat_id);
         if !c.history_loaded.contains(&key) && c.history_loading != Some(chat_id) {
             fetch_history(c, chat_id, 0);
         }
     }
-    c.mark_dirty();
+    c.mark_dirty_slices(DirtySlices::ACTIVE_CHAT.union(DirtySlices::MESSAGES));
 }
 
 pub(crate) fn handle_load_older_history(c: &mut TelegramClient) {
@@ -783,8 +787,8 @@ pub(crate) fn on_history(c: &mut TelegramClient, chat: ChatId, body: &[u8]) {
     }
     if c.active_chat == Some(chat) {
         compute_first_unread_id(c, chat);
+        c.mark_dirty_slices(DirtySlices::MESSAGES);
     }
-    c.mark_dirty();
 }
 
 pub(crate) fn on_search_global(c: &mut TelegramClient, body: &[u8]) {
@@ -1238,11 +1242,17 @@ pub(crate) fn ingest_users_chats(
     chats: &[enums::Chat],
 ) {
     let now_secs = unix_time_secs() as i32;
+    let self_uid = c.session.user_id;
     for user in users {
         if let Some(rec) = extract_user_record(user, now_secs) {
             let uid = rec.id;
+            let is_self = rec.is_self || self_uid == Some(uid);
             c.users.insert(uid, rec);
-            queue_peer_avatar(c, ChatId::User(uid));
+            let chat = ChatId::User(uid);
+            if is_self || c.dialogs.contains_key(&chat.stable_key()) || c.active_chat == Some(chat)
+            {
+                queue_peer_avatar(c, chat);
+            }
         }
     }
     for chat in chats {
@@ -1253,12 +1263,14 @@ pub(crate) fn ingest_users_chats(
                 ChatId::Group(rec.id)
             };
             c.chats.insert(rec.id, rec);
-            queue_peer_avatar(c, cid);
+            if c.dialogs.contains_key(&cid.stable_key()) || c.active_chat == Some(cid) {
+                queue_peer_avatar(c, cid);
+            }
         }
     }
 }
 
-fn queue_peer_avatar(c: &mut TelegramClient, chat: ChatId) {
+pub(crate) fn queue_peer_avatar(c: &mut TelegramClient, chat: ChatId) {
     let Some((cache_key, target)) = extract_peer_avatar_target(chat, &c.users, &c.chats) else {
         return;
     };
@@ -1266,15 +1278,20 @@ fn queue_peer_avatar(c: &mut TelegramClient, chat: ChatId) {
         return;
     }
     c.queued_avatars.insert(cache_key.clone());
-    if let Ok(Some(bytes)) = load_media(&cache_key) {
+    let blob_key = media_blob_key(&cache_key);
+    if c.cached_media_keys.contains(&blob_key)
+        && let Ok(Some(bytes)) = load_media(&cache_key)
+    {
+        let shared = SharedBytes::from(bytes);
         let key = chat.stable_key();
-        c.avatar_cache.insert(key, bytes.clone());
+        c.avatar_cache.insert(key, shared.clone());
         if let Some(d) = c.dialogs.get_mut(&key) {
-            d.avatar_bytes = Some(bytes);
+            d.avatar_bytes = Some(shared);
         }
         return;
     }
-    c.media.enqueue_download(cache_key, target);
+    c.media
+        .enqueue_download_with_cache(cache_key, target, crate::media::CacheLookup::SkipDisk);
 }
 
 pub(crate) fn ingest_message(
@@ -1311,7 +1328,12 @@ pub(crate) fn ingest_message(
             }
             _ => cache_key.clone(),
         };
-        c.media.enqueue_download(dl_key, target);
+        let lookup = if c.cached_media_keys.contains(&media_blob_key(&dl_key)) {
+            crate::media::CacheLookup::CheckDisk
+        } else {
+            crate::media::CacheLookup::SkipDisk
+        };
+        c.media.enqueue_download_with_cache(dl_key, target, lookup);
     }
     if let Some(target) = extracted.deferred_download {
         let doc_key = (extracted.chat.stable_key(), extracted.message.id);

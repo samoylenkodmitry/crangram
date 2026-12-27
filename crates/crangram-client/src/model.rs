@@ -1,6 +1,6 @@
 //! Shared reactive view-model types and commands between `crangram-client` and `crangram-ui`.
 
-use core::fmt;
+use core::{fmt, ops::Deref};
 use std::sync::Arc;
 
 use crangram_mtproto::Environment;
@@ -9,6 +9,174 @@ use cranpose_services::DecodedFrames;
 
 use crate::{Discussion, DiscussionAction, DiscussionTarget, PostComments};
 
+/// Reference-counted immutable byte buffer with a precomputed FNV-1a fingerprint.
+///
+/// Cloning is an O(1) atomic increment, equality checks short-circuit on shared
+/// pointers, and image cache keys never re-hash media payloads on recomposition.
+#[derive(Clone)]
+pub struct SharedBytes {
+    bytes: Arc<[u8]>,
+    fingerprint: u64,
+}
+
+impl SharedBytes {
+    /// Wraps immutable bytes and computes their content fingerprint once.
+    #[must_use]
+    pub fn new(bytes: impl Into<Arc<[u8]>>) -> Self {
+        let bytes: Arc<[u8]> = bytes.into();
+        let fingerprint = fnv1a_64(&bytes);
+        Self { bytes, fingerprint }
+    }
+
+    /// Returns the underlying byte slice.
+    #[must_use]
+    pub fn as_slice(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// Returns a cloned [`Arc<[u8]>`] handle without copying bytes.
+    #[must_use]
+    pub fn to_arc(&self) -> Arc<[u8]> {
+        Arc::clone(&self.bytes)
+    }
+
+    /// Returns the precomputed 64-bit FNV-1a content fingerprint.
+    #[must_use]
+    pub const fn fingerprint(&self) -> u64 {
+        self.fingerprint
+    }
+
+    /// Number of bytes stored.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.bytes.len()
+    }
+
+    /// Whether the buffer is empty.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.bytes.is_empty()
+    }
+}
+
+impl Deref for SharedBytes {
+    type Target = [u8];
+
+    fn deref(&self) -> &Self::Target {
+        &self.bytes
+    }
+}
+
+impl AsRef<[u8]> for SharedBytes {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+impl From<Vec<u8>> for SharedBytes {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self::new(bytes)
+    }
+}
+
+impl From<Arc<[u8]>> for SharedBytes {
+    fn from(bytes: Arc<[u8]>) -> Self {
+        Self::new(bytes)
+    }
+}
+
+impl From<&[u8]> for SharedBytes {
+    fn from(bytes: &[u8]) -> Self {
+        Self::new(bytes)
+    }
+}
+
+impl PartialEq for SharedBytes {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.bytes, &other.bytes)
+            || (self.fingerprint == other.fingerprint
+                && self.bytes.len() == other.bytes.len()
+                && *self.bytes == *other.bytes)
+    }
+}
+
+impl Eq for SharedBytes {}
+
+impl fmt::Debug for SharedBytes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "SharedBytes({} bytes, {:016x})",
+            self.bytes.len(),
+            self.fingerprint
+        )
+    }
+}
+
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
+
+/// Bitmask identifying which domains of [`AppSnapshot`] changed on a client tick.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DirtySlices(u16);
+
+impl DirtySlices {
+    /// No slices changed.
+    pub const NONE: Self = Self(0);
+    /// Authentication, active DC/layer, or theme override changed.
+    pub const AUTH: Self = Self(1 << 0);
+    /// Connection status changed.
+    pub const CONNECTION: Self = Self(1 << 1);
+    /// Logged-in account profile or cache count changed.
+    pub const PROFILE: Self = Self(1 << 2);
+    /// Dialog list, folders, contacts, or search results changed.
+    pub const DIALOGS: Self = Self(1 << 3);
+    /// Currently open chat selection changed.
+    pub const ACTIVE_CHAT: Self = Self(1 << 4);
+    /// Active conversation timeline, history loading, or unread markers changed.
+    pub const MESSAGES: Self = Self(1 << 5);
+    /// Active VoIP call state changed.
+    pub const CALL: Self = Self(1 << 6);
+    /// Voice-note recording state changed.
+    pub const RECORDING: Self = Self(1 << 7);
+    /// Transient status banner changed.
+    pub const BANNER: Self = Self(1 << 8);
+    /// Pending media export payload changed.
+    pub const EXPORT: Self = Self(1 << 9);
+    /// Open channel discussion or post comments thread changed.
+    pub const DISCUSSION: Self = Self(1 << 10);
+    /// Every snapshot domain changed.
+    pub const ALL: Self = Self((1 << 11) - 1);
+
+    /// Returns whether no bits are set.
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// Returns whether any bit in `other` is set in `self`.
+    #[must_use]
+    pub const fn intersects(self, other: Self) -> bool {
+        (self.0 & other.0) != 0
+    }
+
+    /// Sets all bits in `other`.
+    pub const fn insert(&mut self, other: Self) {
+        self.0 |= other.0;
+    }
+
+    /// Returns the union of two masks.
+    #[must_use]
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+}
 /// Unified identifier for cloud users, groups, channels, and E2E secret chats.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ChatId {
@@ -136,8 +304,8 @@ pub struct DialogSummary {
     pub draft: Option<String>,
     /// Local avatar color index (`0..=7`).
     pub avatar_color: u8,
-    /// Cached avatar RGBA image bytes (optional).
-    pub avatar_bytes: Option<Vec<u8>>,
+    /// Cached avatar image bytes (optional, shared without copies).
+    pub avatar_bytes: Option<SharedBytes>,
     /// Folder IDs this chat belongs to.
     pub folder_id: i32,
     /// Whether the peer can receive a 1:1 VoIP call.
@@ -235,7 +403,7 @@ pub enum MessageAttachment {
     /// Photo preview.
     Photo {
         /// Optional downloaded raw image bytes (JPEG/PNG/WebP).
-        bytes: Option<Vec<u8>>,
+        bytes: Option<SharedBytes>,
         /// Image width in pixels if known.
         width: i32,
         /// Image height in pixels if known.
@@ -262,7 +430,7 @@ pub enum MessageAttachment {
         /// Size in bytes.
         size_bytes: i64,
         /// Inline preview thumbnail bytes (stripped JPEG or downloaded thumb).
-        thumb_bytes: Option<Vec<u8>>,
+        thumb_bytes: Option<SharedBytes>,
         /// Whether the full video file is cached locally.
         downloaded: bool,
         /// Whether the full video file is currently downloading.
@@ -294,7 +462,7 @@ pub enum MessageAttachment {
         /// Playback progress (`0.0..=1.0`).
         progress: f32,
         /// Cached raw `.ogg` bytes when downloaded.
-        ogg_bytes: Option<Vec<u8>>,
+        ogg_bytes: Option<SharedBytes>,
     },
     /// Generic document or file attachment.
     Document {
@@ -316,7 +484,7 @@ pub enum MessageAttachment {
         /// Whether the sticker is animated (TGS/WebM).
         animated: bool,
         /// Optional decoded static WebP/PNG sticker bytes when downloaded.
-        bytes: Option<Vec<u8>>,
+        bytes: Option<SharedBytes>,
     },
     /// Rich web page link preview card attached to a message.
     WebPage {
@@ -329,7 +497,7 @@ pub enum MessageAttachment {
         /// Preview excerpt.
         description: Option<String>,
         /// Optional preview thumbnail bytes.
-        photo_bytes: Option<Vec<u8>>,
+        photo_bytes: Option<SharedBytes>,
     },
     /// Interactive Telegram poll or quiz.
     Poll {
@@ -594,7 +762,7 @@ pub struct AccountProfile {
     /// Environment name (`"Production"` or `"Test"`).
     pub environment: String,
     /// Cached avatar image bytes for the logged-in user, if available.
-    pub avatar_bytes: Option<Vec<u8>>,
+    pub avatar_bytes: Option<SharedBytes>,
 }
 
 /// Contact entry shown in the New Chat / New Secret Chat picker.
@@ -669,6 +837,8 @@ pub struct AppSnapshot {
     pub has_more_history: bool,
     /// ID of the first unread message when opening the active chat (for the unread divider).
     pub first_unread_id: Option<i64>,
+    /// Highest message ID currently marked read in the active chat (`0` when unknown).
+    pub read_inbox_max_id: i64,
     /// Remote `@username` / contact search results for `NewChatDialog`.
     pub contact_search_results: Vec<ContactSummary>,
     /// Document/photo ready to export via the platform Save dialog (`(file_name, bytes)`).
