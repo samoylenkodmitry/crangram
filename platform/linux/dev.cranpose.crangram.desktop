@@ -3,7 +3,7 @@ Type=Application
 Name=CranGram
 GenericName=Telegram Messenger
 Comment=Pure-Rust Telegram client built with Cranpose
-Exec=crangram
+Exec=sh -c "PATH=\\$HOME/.local/bin:\\$PATH; exec crangram"
 Icon=dev.cranpose.crangram
 Terminal=false
 Categories=Network;InstantMessaging;Chat;
