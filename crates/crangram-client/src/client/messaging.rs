@@ -101,6 +101,7 @@ pub(crate) fn handle_send_text(
         is_service: false,
         views: None,
         post_author: None,
+        grouped_id: None,
     };
     c.pending_random_ids.insert(random_id, (chat, random_id));
     append_message(c, chat, local_msg, MessageOrigin::Live);
@@ -844,6 +845,7 @@ pub(crate) fn ingest_short_user_message(
         is_service: false,
         views: None,
         post_author: None,
+        grouped_id: None,
     };
     if !m.out {
         c.maybe_notify(&sender_name, &chat_msg.text, chat);
@@ -899,6 +901,7 @@ pub(crate) fn ingest_short_chat_message(
         is_service: false,
         views: None,
         post_author: None,
+        grouped_id: None,
     };
     if !m.out {
         c.maybe_notify(&sender_name, &chat_msg.text, chat);

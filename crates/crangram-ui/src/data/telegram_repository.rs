@@ -6,7 +6,7 @@ use coroflow::{MainScope, MutableSharedFlow, MutableStateFlow, SharedFlow, State
 use crangram_client::{
     Discussion, TelegramClient,
     model::{
-        AccountProfile, AppSnapshot, AuthStage, ChatId, ChatMessage, ClientCommand,
+        AccountProfile, AppSnapshot, AuthStage, ChatId, ChatInfoView, ChatMessage, ClientCommand,
         ConnectionStatus, ContactSummary, DialogSummary, DirtySlices, FolderTab, InChatSearchState,
         PinnedMessageSummary, SecretChatInfo, VoipCallView,
     },
@@ -123,6 +123,7 @@ struct TelegramRepositoryInner {
     dialogs: MutableStateFlow<DialogsSlice>,
     active_chat: MutableStateFlow<Option<ChatId>>,
     discussion: MutableStateFlow<Option<Arc<Discussion>>>,
+    chat_info: MutableStateFlow<Option<ChatInfoView>>,
     messages: MutableStateFlow<MessagesSlice>,
     call: MutableStateFlow<Option<VoipCallView>>,
     recording: MutableStateFlow<RecordingSlice>,
@@ -147,6 +148,7 @@ impl TelegramRepository {
         let dialogs = dialogs_slice_from(client.snapshot_ref());
         let active_chat = client.snapshot_ref().active_chat;
         let discussion = client.snapshot_ref().discussion.clone();
+        let chat_info = client.snapshot_ref().chat_info.clone();
         let messages = messages_slice_from(client.snapshot_ref());
         let call = client.snapshot_ref().active_call.clone();
         let recording = recording_slice_from(client.snapshot_ref());
@@ -162,6 +164,7 @@ impl TelegramRepository {
                 dialogs: MutableStateFlow::new(dialogs),
                 active_chat: MutableStateFlow::new(active_chat),
                 discussion: MutableStateFlow::new(discussion),
+                chat_info: MutableStateFlow::new(chat_info),
                 messages: MutableStateFlow::new(messages),
                 call: MutableStateFlow::new(call),
                 recording: MutableStateFlow::new(recording),
@@ -186,6 +189,7 @@ impl TelegramRepository {
                 dialogs: MutableStateFlow::new(dialogs_slice_from(&initial)),
                 active_chat: MutableStateFlow::new(initial.active_chat),
                 discussion: MutableStateFlow::new(initial.discussion.clone()),
+                chat_info: MutableStateFlow::new(initial.chat_info.clone()),
                 messages: MutableStateFlow::new(messages_slice_from(&initial)),
                 call: MutableStateFlow::new(initial.active_call.clone()),
                 recording: MutableStateFlow::new(recording_slice_from(&initial)),
@@ -292,6 +296,9 @@ impl TelegramRepository {
         if dirty.intersects(DirtySlices::DISCUSSION) {
             self.inner.discussion.set(snap.discussion.clone());
         }
+        if dirty.intersects(DirtySlices::CHAT_INFO) {
+            self.inner.chat_info.set(snap.chat_info.clone());
+        }
         if dirty.intersects(DirtySlices::CALL) {
             self.inner.call.set(snap.active_call.clone());
         }
@@ -330,6 +337,10 @@ impl TelegramRepository {
 
     pub(crate) fn discussion(&self) -> StateFlow<Option<Arc<Discussion>>> {
         self.inner.discussion.as_state_flow()
+    }
+
+    pub(crate) fn chat_info(&self) -> StateFlow<Option<ChatInfoView>> {
+        self.inner.chat_info.as_state_flow()
     }
 
     pub(crate) fn messages(&self) -> StateFlow<MessagesSlice> {

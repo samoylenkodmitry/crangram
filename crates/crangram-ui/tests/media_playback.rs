@@ -95,6 +95,7 @@ fn message_with_attachment(id: i64, attachment: MessageAttachment) -> ChatMessag
         is_service: false,
         views: None,
         post_author: None,
+        grouped_id: None,
     }
 }
 

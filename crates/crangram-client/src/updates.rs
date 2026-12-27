@@ -1121,6 +1121,7 @@ pub fn extract_chat_message(
                 is_service: false,
                 views: m.views,
                 post_author: m.post_author.clone(),
+                grouped_id: m.grouped_id,
             };
             Some(ExtractedMessage {
                 chat,
@@ -1159,6 +1160,7 @@ pub fn extract_chat_message(
                 is_service: true,
                 views: None,
                 post_author: None,
+                grouped_id: None,
             };
             Some(ExtractedMessage {
                 chat,

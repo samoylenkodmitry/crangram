@@ -106,6 +106,7 @@ pub(crate) fn handle_load_more_dialogs(c: &mut TelegramClient) {
 pub(crate) fn handle_open_chat(c: &mut TelegramClient, chat: Option<ChatId>) {
     if c.active_chat != chat {
         super::discussion::close(c);
+        super::chat_info::handle_close_chat_info(c);
         c.in_chat_search = None;
         c.jump_target_message_id = None;
     }

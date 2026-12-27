@@ -35,6 +35,7 @@ use crate::{
         send_dropped_items,
     },
     icons::{BrandMark, IconButtonSpec, IconKind, VectorIcon, VectorIconButton},
+    media_album::{AlbumBubbleData, MediaAlbumBubble},
     message_content::{
         AttachmentContext, AttachmentView, LightboxPhoto, MessageMetaRow, PhotoLightboxDialog,
         ReactionsStrip, RichMessageBody, VoiceMeta,
@@ -96,6 +97,14 @@ enum TimelineItem {
         grouped_with_prev: bool,
         grouped_with_next: bool,
     },
+    Album {
+        start_index: usize,
+        count: usize,
+        first_msg_id: i64,
+        last_msg_id: i64,
+        grouped_with_prev: bool,
+        grouped_with_next: bool,
+    },
 }
 
 impl TimelineItem {
@@ -106,6 +115,7 @@ impl TimelineItem {
             Self::UnreadDivider => 2,
             Self::DateDivider { day, .. } => ((day.cast_unsigned() & MASK_58) << 3) | 3,
             Self::Message { msg_id, .. } => ((msg_id.cast_unsigned() & MASK_58) << 3) | 4,
+            Self::Album { first_msg_id, .. } => ((first_msg_id.cast_unsigned() & MASK_58) << 3) | 5,
         }
     }
 
@@ -115,8 +125,18 @@ impl TimelineItem {
             Self::DateDivider { .. } => 2,
             Self::UnreadDivider => 3,
             Self::Message { content_kind, .. } => 4 + *content_kind,
+            Self::Album { .. } => 12,
         }
     }
+}
+
+fn is_album_eligible(msg: &ChatMessage) -> bool {
+    !msg.is_service
+        && msg.grouped_id.is_some()
+        && matches!(
+            msg.attachment,
+            Some(MessageAttachment::Photo { .. } | MessageAttachment::Video { .. })
+        )
 }
 
 fn message_content_kind(msg: &ChatMessage) -> u64 {
@@ -164,7 +184,9 @@ fn build_timeline(
     let mut prev_day: Option<i64> = None;
     let mut unread_inserted = false;
 
-    for (idx, msg) in messages.iter().enumerate() {
+    let mut idx = 0usize;
+    while idx < messages.len() {
+        let msg = &messages[idx];
         let day = day_bucket(msg.date);
         let new_day = prev_day != Some(day);
         if new_day {
@@ -177,6 +199,41 @@ fn build_timeline(
         if !unread_inserted && first_unread_id == Some(msg.id) {
             items.push(TimelineItem::UnreadDivider);
             unread_inserted = true;
+        }
+        if let Some(group_id) = msg.grouped_id.filter(|_| is_album_eligible(msg)) {
+            let mut end = idx + 1;
+            while end < messages.len() && end - idx < 10 {
+                let candidate = &messages[end];
+                if candidate.grouped_id == Some(group_id)
+                    && is_album_eligible(candidate)
+                    && candidate.outgoing == msg.outgoing
+                    && day_bucket(candidate.date) == day
+                {
+                    end += 1;
+                } else {
+                    break;
+                }
+            }
+            if end - idx >= 2 {
+                let last_msg = &messages[end - 1];
+                let grouped_with_prev = !new_day
+                    && idx > 0
+                    && first_unread_id != Some(msg.id)
+                    && can_group(&messages[idx - 1], msg);
+                let grouped_with_next = end < messages.len()
+                    && first_unread_id != Some(messages[end].id)
+                    && can_group(last_msg, &messages[end]);
+                items.push(TimelineItem::Album {
+                    start_index: idx,
+                    count: end - idx,
+                    first_msg_id: msg.id,
+                    last_msg_id: last_msg.id,
+                    grouped_with_prev,
+                    grouped_with_next,
+                });
+                idx = end;
+                continue;
+            }
         }
         let grouped_with_prev = !new_day
             && idx > 0
@@ -192,6 +249,7 @@ fn build_timeline(
             grouped_with_prev,
             grouped_with_next,
         });
+        idx += 1;
     }
     items
 }
@@ -374,7 +432,10 @@ pub(crate) fn MessagePane(
 
     let unhandled_paste_ctx = paste_ctx.clone();
     UnhandledKeyEvents(move |event| {
-        if vm.get().discussion_open() || media_vm.get().state().value().active_video.is_some() {
+        if vm.get().discussion_open()
+            || vm.get().chat_info_open()
+            || media_vm.get().state().value().active_video.is_some()
+        {
             return false;
         }
         if event.type_() == KeyEventType::KeyDown
@@ -482,6 +543,11 @@ pub(crate) fn MessagePane(
                 first_unread_id.and_then(|target| {
                     timeline.iter().position(|item| match item {
                         TimelineItem::Message { msg_id, .. } => *msg_id == target,
+                        TimelineItem::Album {
+                            first_msg_id,
+                            last_msg_id,
+                            ..
+                        } => target >= *first_msg_id && target <= *last_msg_id,
                         _ => false,
                     })
                 })
@@ -538,13 +604,16 @@ pub(crate) fn MessagePane(
                             continue;
                         }
                         let fwd_idx = total_items - 1 - item.index;
-                        if let Some(TimelineItem::Message { msg_id, .. }) =
-                            timeline_read.get(fwd_idx)
-                            && *msg_id > 0
-                            && *msg_id <= i64::from(i32::MAX)
-                            && *msg_id > max_vis_id
+                        let candidate_id = match timeline_read.get(fwd_idx) {
+                            Some(TimelineItem::Message { msg_id, .. }) => *msg_id,
+                            Some(TimelineItem::Album { last_msg_id, .. }) => *last_msg_id,
+                            _ => 0,
+                        };
+                        if candidate_id > 0
+                            && candidate_id <= i64::from(i32::MAX)
+                            && candidate_id > max_vis_id
                         {
-                            max_vis_id = *msg_id;
+                            max_vis_id = candidate_id;
                         }
                     }
                     (max_vis_id > 0).then_some(max_vis_id)
@@ -615,6 +684,11 @@ pub(crate) fn MessagePane(
             TimelineItem::Message { msg_index, .. } => msgs_for_reply
                 .get(*msg_index)
                 .is_some_and(|m| m.id == reply_id),
+            TimelineItem::Album {
+                start_index, count, ..
+            } => msgs_for_reply
+                .get(*start_index..(*start_index + *count).min(msgs_for_reply.len()))
+                .is_some_and(|slice| slice.iter().any(|m| m.id == reply_id)),
             _ => false,
         }) {
             let rev_idx = timeline_for_reply.len() - 1 - pos;
@@ -636,6 +710,11 @@ pub(crate) fn MessagePane(
         }
         if let Some(pos) = timeline_jump.iter().position(|item| match item {
             TimelineItem::Message { msg_id, .. } => *msg_id == target,
+            TimelineItem::Album {
+                first_msg_id,
+                last_msg_id,
+                ..
+            } => target >= *first_msg_id && target <= *last_msg_id,
             _ => false,
         }) {
             last_jumped_id.set(Some(target));
@@ -819,6 +898,53 @@ pub(crate) fn MessagePane(
                                             }
                                             TimelineItem::UnreadDivider => {
                                                 UnreadDividerRow(palette);
+                                            }
+                                            TimelineItem::Album {
+                                                start_index,
+                                                count,
+                                                first_msg_id,
+                                                last_msg_id,
+                                                grouped_with_prev,
+                                                grouped_with_next,
+                                            } => {
+                                                let end =
+                                                    (start_index + count).min(msgs_body.len());
+                                                let Some(slice) = msgs_body.get(start_index..end)
+                                                else {
+                                                    return;
+                                                };
+                                                let album_items: Arc<[ChatMessage]> =
+                                                    Arc::from(slice);
+                                                let top_gap =
+                                                    if grouped_with_prev { 2.0 } else { 6.0 };
+                                                let is_highlighted =
+                                                    highlighted_msg.is_some_and(|id| {
+                                                        id >= first_msg_id && id <= last_msg_id
+                                                    });
+                                                Box(
+                                                    Modifier::empty()
+                                                        .fill_max_width()
+                                                        .padding_each(0.0, top_gap, 0.0, 0.0),
+                                                    BoxSpec::new(),
+                                                    move || {
+                                                        MediaAlbumBubble(
+                                                            AlbumBubbleData {
+                                                                chat_id,
+                                                                items: Arc::clone(&album_items),
+                                                                is_group,
+                                                                grouped_with_prev,
+                                                                grouped_with_next,
+                                                                highlighted: is_highlighted,
+                                                                bubble_max_w,
+                                                                media_vm,
+                                                            },
+                                                            revealed_spoilers,
+                                                            lightbox_photo,
+                                                            palette,
+                                                            vm,
+                                                        );
+                                                    },
+                                                );
                                             }
                                             TimelineItem::Message {
                                                 msg_index,
@@ -1291,83 +1417,111 @@ fn ChatHeader(
                     move || vm.get().on_back(),
                 );
             }
-            Avatar(
-                title.clone(),
-                AvatarSpec {
-                    color_index: avatar_color,
-                    size: 38.0,
-                    online,
-                    is_secret,
-                    ring_color: palette.sidebar_bg,
-                    cache_key: Some(format!("avatar-chat-{}", chat_id.stable_key())),
-                    image_bytes: avatar_bytes.clone(),
-                },
-                palette,
-            );
-            let title_col = title.clone();
-            let sub_col = subtitle.clone();
-            Column(
-                Modifier::empty().weight(1.0).padding_horizontal(2.0),
-                ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(1.0)),
+            let title_info = title.clone();
+            let sub_info = subtitle.clone();
+            let avatar_info = avatar_bytes.clone();
+            Row(
+                Modifier::empty()
+                    .weight(1.0)
+                    .rounded_corners(10.0)
+                    .test_tag("chat-header-info")
+                    .clickable(move |_: Point| vm.get().on_open_chat_info(chat_id))
+                    .padding_symmetric(2.0, 2.0),
+                RowSpec::new()
+                    .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
+                    .vertical_alignment(VerticalAlignment::CenterVertically),
                 move || {
-                    let title_inner = title_col.clone();
-                    Row(
-                        Modifier::empty(),
-                        RowSpec::new()
-                            .horizontal_arrangement(LinearArrangement::SpacedBy(5.0))
-                            .vertical_alignment(VerticalAlignment::CenterVertically),
+                    Avatar(
+                        title_info.clone(),
+                        AvatarSpec {
+                            color_index: avatar_color,
+                            size: 38.0,
+                            online,
+                            is_secret,
+                            ring_color: palette.sidebar_bg,
+                            cache_key: Some(format!("avatar-chat-{}", chat_id.stable_key())),
+                            image_bytes: avatar_info.clone(),
+                        },
+                        palette,
+                    );
+                    let title_col = title_info.clone();
+                    let sub_col = sub_info.clone();
+                    Column(
+                        Modifier::empty().weight(1.0).padding_horizontal(2.0),
+                        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(1.0)),
                         move || {
-                            if is_secret {
-                                VectorIcon(IconKind::Lock, palette.secret_text, 12.0);
-                            }
+                            let title_inner = title_col.clone();
+                            Row(
+                                Modifier::empty(),
+                                RowSpec::new()
+                                    .horizontal_arrangement(LinearArrangement::SpacedBy(5.0))
+                                    .vertical_alignment(VerticalAlignment::CenterVertically),
+                                move || {
+                                    if is_secret {
+                                        VectorIcon(IconKind::Lock, palette.secret_text, 12.0);
+                                    }
+                                    TextWithOptions(
+                                        title_inner.clone(),
+                                        Modifier::empty().weight(1.0),
+                                        text_style(15.0, FontWeight::BOLD, palette.text_primary),
+                                        single_line_options(),
+                                    );
+                                    if verified {
+                                        Box(
+                                            Modifier::empty()
+                                                .size_points(16.0, 16.0)
+                                                .background(palette.accent)
+                                                .rounded_corners(8.0),
+                                            BoxSpec::new().content_alignment(Alignment::CENTER),
+                                            move || {
+                                                VectorIcon(
+                                                    IconKind::Check,
+                                                    palette.text_on_accent,
+                                                    10.0,
+                                                );
+                                            },
+                                        );
+                                    }
+                                    if is_secret && secret_ttl > 0 {
+                                        Row(
+                                            Modifier::empty()
+                                                .background(palette.surface_elevated)
+                                                .rounded_corners(8.0)
+                                                .padding_symmetric(6.0, 2.0),
+                                            RowSpec::new()
+                                                .horizontal_arrangement(
+                                                    LinearArrangement::SpacedBy(3.0),
+                                                )
+                                                .vertical_alignment(
+                                                    VerticalAlignment::CenterVertically,
+                                                ),
+                                            move || {
+                                                VectorIcon(
+                                                    IconKind::Flame,
+                                                    palette.warning_amber,
+                                                    10.0,
+                                                );
+                                                Text(
+                                                    format_ttl(secret_ttl),
+                                                    Modifier::empty(),
+                                                    text_style(
+                                                        10.5,
+                                                        FontWeight::SEMI_BOLD,
+                                                        palette.warning_amber,
+                                                    ),
+                                                );
+                                            },
+                                        );
+                                    }
+                                },
+                            );
                             TextWithOptions(
-                                title_inner.clone(),
-                                Modifier::empty().weight(1.0),
-                                text_style(15.0, FontWeight::BOLD, palette.text_primary),
+                                sub_col.clone(),
+                                Modifier::empty(),
+                                text_style(12.0, FontWeight::MEDIUM, subtitle_color),
                                 single_line_options(),
                             );
-                            if verified {
-                                Box(
-                                    Modifier::empty()
-                                        .size_points(16.0, 16.0)
-                                        .background(palette.accent)
-                                        .rounded_corners(8.0),
-                                    BoxSpec::new().content_alignment(Alignment::CENTER),
-                                    move || {
-                                        VectorIcon(IconKind::Check, palette.text_on_accent, 10.0);
-                                    },
-                                );
-                            }
-                            if is_secret && secret_ttl > 0 {
-                                Row(
-                                    Modifier::empty()
-                                        .background(palette.surface_elevated)
-                                        .rounded_corners(8.0)
-                                        .padding_symmetric(6.0, 2.0),
-                                    RowSpec::new()
-                                        .horizontal_arrangement(LinearArrangement::SpacedBy(3.0))
-                                        .vertical_alignment(VerticalAlignment::CenterVertically),
-                                    move || {
-                                        VectorIcon(IconKind::Flame, palette.warning_amber, 10.0);
-                                        Text(
-                                            format_ttl(secret_ttl),
-                                            Modifier::empty(),
-                                            text_style(
-                                                10.5,
-                                                FontWeight::SEMI_BOLD,
-                                                palette.warning_amber,
-                                            ),
-                                        );
-                                    },
-                                );
-                            }
                         },
-                    );
-                    TextWithOptions(
-                        sub_col.clone(),
-                        Modifier::empty(),
-                        text_style(12.0, FontWeight::MEDIUM, subtitle_color),
-                        single_line_options(),
                     );
                 },
             );

@@ -256,6 +256,14 @@ impl ChatViewModel {
         self.telegram.discussion().value().is_some()
     }
 
+    pub(crate) fn chat_info_open(&self) -> bool {
+        self.telegram.chat_info().value().is_some()
+    }
+
+    pub(crate) fn on_open_chat_info(&self, chat: ChatId) {
+        self.telegram.dispatch(ClientCommand::OpenChatInfo(chat));
+    }
+
     pub(crate) fn on_pick_attachment(&self, chat: ChatId, kind: AttachmentKind) {
         self.messages.send(AppEvent::PickAttachment(chat, kind));
     }

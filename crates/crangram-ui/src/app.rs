@@ -26,6 +26,7 @@ use cranpose_navigation::{NavController, NavHost, NavOptions, rememberNavControl
 use crate::{
     auth_view::AuthView,
     call_view::CallOverlaySlot,
+    chat_info_view::ChatInfoSlot,
     comment_thread_view::DiscussionSlot,
     data::{AppServices, TelegramRepository},
     dialog_list::{DialogListPane, NewChatDialog, SidebarEdgeMode},
@@ -403,6 +404,13 @@ fn AuthorizedShell(
             media_vm.get().on_close_video();
             return true;
         }
+        if services.get().telegram.chat_info().value().is_some() {
+            services
+                .get()
+                .telegram
+                .dispatch(ClientCommand::CloseChatInfo);
+            return true;
+        }
         if show_settings.get_non_reactive() {
             show_settings.set(false);
             return true;
@@ -486,6 +494,7 @@ fn AuthorizedShell(
             );
 
             VideoPlayerSlot(media_vm, colors);
+            ChatInfoSlot(services, colors);
             DiscussionSlot(services, colors);
             CallOverlaySlot(call_vm, CallPresentation::FullScreen, colors);
             if show_settings.get() {

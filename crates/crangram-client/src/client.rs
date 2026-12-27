@@ -1,6 +1,7 @@
 //! Cooperative pure-Rust Telegram client wired exclusively to Cranpose unified services.
 
 mod auth;
+mod chat_info;
 mod chat_tools;
 mod discussion;
 mod discussion_peer;
@@ -46,9 +47,10 @@ use crate::{
     dc_link::{DcAuthState, DcEvent, DcLink, DcLinkConfig, LinkPurpose},
     media::{DownloadTarget, MediaQueue, UploadAck, VoicePlayer},
     model::{
-        AppSnapshot, AuthStage, ChatId, ChatMessage, ClientCommand, ConnectionStatus,
-        ContactSummary, DeliveryState, DialogSummary, DirtySlices, FolderTab, InChatSearchState,
-        MessageAttachment, PinnedMessageSummary, RemoteVideoStream, SharedBytes, VoipCallView,
+        AppSnapshot, AuthStage, ChannelMembershipAction, ChatId, ChatInfoView, ChatMessage,
+        ClientCommand, ConnectionStatus, ContactSummary, DeliveryState, DialogSummary, DirtySlices,
+        FolderTab, InChatSearchState, MessageAttachment, PinnedMessageSummary, RemoteVideoStream,
+        SharedBytes, SharedMediaTab, VoipCallView,
     },
     storage::{
         SessionRecord, clear_media_cache, list_media_keys, load_drafts, load_secrets, load_session,
@@ -113,6 +115,25 @@ pub(crate) enum PendingRpc {
         chat: ChatId,
         target_id: i64,
     },
+    GetFullUser {
+        chat: ChatId,
+    },
+    GetFullChat {
+        chat: ChatId,
+    },
+    GetFullChannelInfo {
+        chat: ChatId,
+    },
+    LoadSharedMedia {
+        chat: ChatId,
+        tab: SharedMediaTab,
+    },
+    UpdateUserBlock,
+    UpdateChannelMembership {
+        chat: ChatId,
+        action: ChannelMembershipAction,
+    },
+    ClearChatHistory,
     SearchGlobal,
     SendText {
         chat: ChatId,
@@ -256,6 +277,7 @@ pub struct TelegramClient {
     pub(crate) pinned_loaded: HashSet<i64>,
     pub(crate) in_chat_search: Option<InChatSearchState>,
     pub(crate) jump_target_message_id: Option<i64>,
+    pub(crate) chat_info: Option<ChatInfoView>,
     pub(crate) history_loaded: HashSet<i64>,
     pub(crate) history_exhausted: HashSet<i64>,
     pub(crate) history_loading: Option<ChatId>,
@@ -412,6 +434,7 @@ impl TelegramClient {
             pinned_loaded: HashSet::new(),
             in_chat_search: None,
             jump_target_message_id: None,
+            chat_info: None,
             history_loaded: HashSet::new(),
             history_exhausted: HashSet::new(),
             discussion: None,
@@ -560,6 +583,20 @@ impl TelegramClient {
             }
             ClientCommand::JumpToMessage { chat, message_id } => {
                 chat_tools::handle_jump_to_message(self, chat, message_id);
+            }
+            ClientCommand::OpenChatInfo(chat) => chat_info::handle_open_chat_info(self, chat),
+            ClientCommand::CloseChatInfo => chat_info::handle_close_chat_info(self),
+            ClientCommand::LoadSharedMedia { chat, tab } => {
+                chat_info::handle_load_shared_media(self, chat, tab);
+            }
+            ClientCommand::UpdateUserBlock { chat, action } => {
+                chat_info::handle_update_user_block(self, chat, action);
+            }
+            ClientCommand::UpdateChannelMembership { chat, action } => {
+                chat_info::handle_update_channel_membership(self, chat, action);
+            }
+            ClientCommand::ClearChatHistory(chat) => {
+                chat_info::handle_clear_chat_history(self, chat);
             }
             ClientCommand::DownloadDocument { chat, message_id } => {
                 messaging::handle_download_document(self, chat, message_id);
@@ -858,6 +895,16 @@ impl TelegramClient {
             PendingRpc::JumpToMessage { chat, target_id } => {
                 chat_tools::on_jump_history(self, chat, target_id, body);
             }
+            PendingRpc::GetFullUser { chat } => chat_info::on_full_user(self, chat, body),
+            PendingRpc::GetFullChat { chat } => chat_info::on_full_chat(self, chat, body),
+            PendingRpc::GetFullChannelInfo { chat } => chat_info::on_full_channel(self, chat, body),
+            PendingRpc::LoadSharedMedia { chat, tab } => {
+                chat_info::on_shared_media(self, chat, tab, body);
+            }
+            PendingRpc::UpdateUserBlock | PendingRpc::ClearChatHistory => {}
+            PendingRpc::UpdateChannelMembership { chat, action } => {
+                chat_info::on_channel_membership_updated(self, chat, action, body, now_ms);
+            }
             PendingRpc::SearchGlobal => sync::on_search_global(self, body),
             PendingRpc::SendText { chat, random_id }
             | PendingRpc::SendMedia { chat, random_id } => {
@@ -1019,6 +1066,23 @@ impl TelegramClient {
                 return;
             }
             PendingRpc::JumpToMessage { .. } => {
+                self.status_banner = Some(format_rpc_error(&error));
+                self.mark_dirty();
+                return;
+            }
+            PendingRpc::GetFullUser { chat }
+            | PendingRpc::GetFullChat { chat }
+            | PendingRpc::GetFullChannelInfo { chat } => {
+                chat_info::finish_info_loading(self, chat);
+                return;
+            }
+            PendingRpc::LoadSharedMedia { chat, tab } => {
+                chat_info::finish_shared_loading(self, chat, tab);
+                return;
+            }
+            PendingRpc::UpdateUserBlock
+            | PendingRpc::UpdateChannelMembership { .. }
+            | PendingRpc::ClearChatHistory => {
                 self.status_banner = Some(format_rpc_error(&error));
                 self.mark_dirty();
                 return;
@@ -1377,6 +1441,10 @@ impl TelegramClient {
             self.cached_snapshot.discussion = self.discussion.as_ref().map(|s| Arc::clone(&s.view));
         }
 
+        if mask.intersects(DirtySlices::CHAT_INFO) {
+            self.cached_snapshot.chat_info = self.chat_info.clone();
+        }
+
         if mask.intersects(DirtySlices::BANNER) {
             self.cached_snapshot.status_banner = self.status_banner.clone();
         }
@@ -1434,6 +1502,7 @@ fn empty_snapshot() -> AppSnapshot {
         pinned_messages: Vec::new(),
         in_chat_search: None,
         jump_target_message_id: None,
+        chat_info: None,
         contact_search_results: Vec::new(),
         pending_export: None,
         dark_theme_override: None,

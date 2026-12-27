@@ -151,8 +151,10 @@ impl DirtySlices {
     pub const EXPORT: Self = Self(1 << 9);
     /// Open channel discussion or post comments thread changed.
     pub const DISCUSSION: Self = Self(1 << 10);
+    /// Chat/user/channel info drawer changed.
+    pub const CHAT_INFO: Self = Self(1 << 11);
     /// Every snapshot domain changed.
-    pub const ALL: Self = Self((1 << 11) - 1);
+    pub const ALL: Self = Self((1 << 12) - 1);
 
     /// Returns whether no bits are set.
     #[must_use]
@@ -621,6 +623,8 @@ pub struct ChatMessage {
     pub views: Option<i32>,
     /// Optional broadcast channel post author signature.
     pub post_author: Option<String>,
+    /// Optional Telegram media album group ID (`grouped_id`).
+    pub grouped_id: Option<i64>,
 }
 
 impl ChatMessage {
@@ -828,6 +832,97 @@ pub enum MessagePinAction {
     Unpin,
 }
 
+/// Shared content tab shown inside the chat info drawer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SharedMediaTab {
+    /// Photos and videos.
+    Media,
+    /// Uploaded documents and files.
+    Files,
+    /// Shared URLs and web previews.
+    Links,
+    /// Shared audio tracks and music.
+    Audio,
+}
+
+/// One shared media/file/link/audio row displayed inside [`ChatInfoView`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SharedMediaItem {
+    /// Source message ID (tap jumps to this message in chat).
+    pub message_id: i64,
+    /// Sender display name.
+    pub sender_name: String,
+    /// Primary row title or URL.
+    pub title: String,
+    /// Secondary detail line.
+    pub subtitle: String,
+    /// Formatted timestamp label.
+    pub time_label: String,
+    /// Optional preview thumbnail bytes.
+    pub thumb_bytes: Option<SharedBytes>,
+}
+
+/// Full profile/channel/group info sheet state for an open conversation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChatInfoView {
+    /// Target conversation identifier.
+    pub chat: ChatId,
+    /// Display title or full user name.
+    pub title: String,
+    /// Optional public `@username` (without leading `@`).
+    pub username: Option<String>,
+    /// Optional visible phone number.
+    pub phone: Option<String>,
+    /// User bio or group/channel description.
+    pub bio: String,
+    /// Subscriber or member count, when available.
+    pub member_count: Option<i32>,
+    /// Currently online member count, when available.
+    pub online_count: Option<i32>,
+    /// Number of groups in common (for users).
+    pub common_chats_count: Option<i32>,
+    /// Public or exported invite link, when available.
+    pub invite_link: Option<String>,
+    /// Whether this user is currently blocked.
+    pub blocked: bool,
+    /// Whether this chat is a channel or megagroup.
+    pub is_channel: bool,
+    /// Whether the logged-in user is currently a member/subscriber.
+    pub is_member: bool,
+    /// Verified badge status.
+    pub verified: bool,
+    /// Whether full metadata RPC is currently loading.
+    pub loading: bool,
+    /// Active shared content tab.
+    pub active_tab: SharedMediaTab,
+    /// Whether the active shared content tab is loading from Telegram.
+    pub shared_loading: bool,
+    /// Shared content items for `active_tab`.
+    pub shared_items: Vec<SharedMediaItem>,
+    /// Optional avatar bytes.
+    pub avatar_bytes: Option<SharedBytes>,
+    /// Fallback avatar palette index.
+    pub avatar_color: u8,
+}
+
+/// User blocking action requested from the chat info drawer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlockAction {
+    /// Block the user.
+    Block,
+    /// Unblock the user.
+    Unblock,
+}
+
+/// Channel membership action requested from the chat info drawer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChannelMembershipAction {
+    /// Join or subscribe to the channel.
+    Join,
+    /// Leave or unsubscribe from the channel.
+    Leave,
+}
+
 /// Complete immutable snapshot published to Cranpose UI after each client tick.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AppSnapshot {
@@ -893,6 +988,8 @@ pub struct AppSnapshot {
     pub in_chat_search: Option<InChatSearchState>,
     /// Target message ID requested via [`ClientCommand::JumpToMessage`] once loaded.
     pub jump_target_message_id: Option<i64>,
+    /// Open chat/user/channel info sheet state, if any.
+    pub chat_info: Option<ChatInfoView>,
     /// Remote `@username` / contact search results for `NewChatDialog`.
     pub contact_search_results: Vec<ContactSummary>,
     /// Document/photo ready to export via the platform Save dialog (`(file_name, bytes)`).
@@ -1162,6 +1259,33 @@ pub enum ClientCommand {
         /// Target message ID.
         message_id: i64,
     },
+    /// Opens the profile/group/channel info drawer for `chat` and loads full metadata.
+    OpenChatInfo(ChatId),
+    /// Closes the chat info drawer.
+    CloseChatInfo,
+    /// Switches and loads a shared content tab inside the chat info drawer.
+    LoadSharedMedia {
+        /// Target chat.
+        chat: ChatId,
+        /// Selected shared content tab.
+        tab: SharedMediaTab,
+    },
+    /// Blocks or unblocks a user peer.
+    UpdateUserBlock {
+        /// Target user chat.
+        chat: ChatId,
+        /// Block or unblock action.
+        action: BlockAction,
+    },
+    /// Joins or leaves a channel/supergroup.
+    UpdateChannelMembership {
+        /// Target channel chat.
+        chat: ChatId,
+        /// Join or leave action.
+        action: ChannelMembershipAction,
+    },
+    /// Clears local and cloud history for `chat`.
+    ClearChatHistory(ChatId),
     /// Accepts a pending incoming Secret Chat request.
     AcceptSecretChat {
         /// Secret chat ID.
