@@ -24,4 +24,4 @@ mod widgets;
 
 pub use app::CrangramApp;
 #[cfg(feature = "preview")]
-pub use preview::{CrangramPreview, PreviewOverlays};
+pub use preview::{CrangramPreview, PreviewCommands, PreviewOverlays};

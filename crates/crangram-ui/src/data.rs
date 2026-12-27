@@ -20,9 +20,12 @@ impl AppServices {
     }
 
     #[cfg(feature = "preview")]
-    pub(crate) fn from_snapshot(snapshot: AppSnapshot) -> Self {
+    pub(crate) fn from_snapshot(
+        snapshot: AppSnapshot,
+        observer: crate::preview::PreviewCommands,
+    ) -> Self {
         Self {
-            telegram: TelegramRepository::from_snapshot(snapshot),
+            telegram: TelegramRepository::from_snapshot(snapshot, observer),
         }
     }
 }

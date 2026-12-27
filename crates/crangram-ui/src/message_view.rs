@@ -2,7 +2,6 @@
 
 use std::{collections::BTreeSet, rc::Rc};
 
-use coroflow::MainScope;
 use crangram_client::model::{
     ChatId, ChatMessage, DeliveryState, DialogSummary, MessageAttachment,
 };
@@ -12,13 +11,12 @@ use cranpose::{
     clipboard_session::clipboard_write_text,
     prelude::{
         Alignment, AnimateScroll, Box, BoxSpec, Brush, Canvas, CollectEvents, Color, Column,
-        ColumnSpec, CornerRadii, DragAndDropTarget, DragHover, DroppedData, FileFilter,
-        FilePickerOptions, HorizontalAlignment, ImeAction, Key, KeyEventType, LazyColumn,
-        LazyColumnSpec, LazyListScope, LinearArrangement, Modifier, PaddingValues, Point, Rect,
-        RoundedCornerShape, Row, RowSpec, Size, Text, TextFieldState, TextWithOptions,
-        UnhandledKeyEvents, VerticalAlignment, composable, remember, rememberClipboardPastes,
-        rememberDragAndDropHover, rememberLazyListState, rememberMutableStateOf,
-        rememberOpenFileLauncher, rich_clipboard_supported, unix_time_secs, window_insets,
+        ColumnSpec, CornerRadii, DragAndDropTarget, DragHover, DroppedData, HorizontalAlignment,
+        ImeAction, Key, KeyEventType, LazyColumn, LazyColumnSpec, LazyListScope, LinearArrangement,
+        Modifier, PaddingValues, Point, Rect, RoundedCornerShape, Row, RowSpec, Size, Text,
+        TextFieldState, TextWithOptions, UnhandledKeyEvents, VerticalAlignment, composable, key,
+        remember, rememberClipboardPastes, rememberDragAndDropHover, rememberLazyListState,
+        rememberMutableStateOf, rich_clipboard_supported, unix_time_secs, window_insets,
     },
     text::FontWeight,
     widgets::{CircularProgressIndicator, Dialog, DialogSpec, FlowRow, FlowSpec},
@@ -42,7 +40,7 @@ use crate::{
         PasteContext, PasteOrigin, ShortcutKind, handle_clipboard_payload, trigger_menu_paste,
         try_shortcut_paste,
     },
-    presentation::{AppMessages, ChatViewModel, ComposerMode},
+    presentation::{AppMessages, AttachmentKind, ChatViewModel, ComposerMode},
     theme::{CrangramPalette, text_style},
     widgets::{
         Avatar, AvatarSpec, Callback, FocusRef, IdCallback, InputFieldSpec, PillButton,
@@ -55,7 +53,6 @@ const QUICK_REACTIONS: [&str; 6] = ["👍", "❤️", "😂", "🔥", "🎉", "�
 const QUICK_EMOJIS: [&str; 16] = [
     "😀", "😂", "🥰", "😍", "😎", "🤔", "🥳", "🤯", "❤️", "🔥", "👍", "👏", "🎉", "🙏", "✨", "💯",
 ];
-const IMAGE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "webp", "gif", "bmp"];
 const GROUP_WINDOW_SECS: i32 = 300;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -154,6 +151,14 @@ fn find_last_editable_outgoing(messages: &[ChatMessage], is_secret: bool) -> Opt
         .cloned()
 }
 
+fn field_with_cursor_at_end(text: &str) -> TextFieldState {
+    let field = TextFieldState::new(text);
+    if !text.is_empty() {
+        field.edit(cranpose::TextFieldBuffer::place_cursor_at_end);
+    }
+    field
+}
+
 #[composable]
 pub(crate) fn MessagePane(
     chat_id: ChatId,
@@ -186,17 +191,20 @@ pub(crate) fn MessagePane(
     let dialog = state.dialog;
     let initial_draft = dialog
         .as_ref()
-        .and_then(|d| d.draft.clone())
+        .and_then(|d| d.draft.as_deref())
         .unwrap_or_default();
     let had_initial_draft = !initial_draft.is_empty();
-    let composer_state = remember(|| {
-        let field = TextFieldState::new(&initial_draft);
-        if !initial_draft.is_empty() {
-            field.edit(|buf| buf.place_cursor_at_end());
-        }
-        field
-    })
-    .with(|s| *s);
+    let draft = remember(|| field_with_cursor_at_end(initial_draft)).with(|s| *s);
+    // Editing must never change the draft, its selection or its undo history.
+    let composer_state = match &composer_mode {
+        ComposerMode::Edit {
+            message_id,
+            original,
+        } => key(*message_id, || {
+            remember(|| field_with_cursor_at_end(original)).with(|s| *s)
+        }),
+        ComposerMode::Normal | ComposerMode::Reply { .. } => draft,
+    };
 
     let selected_msg = rememberMutableStateOf(|| None::<ChatMessage>);
     let lightbox_photo = rememberMutableStateOf(|| None::<LightboxPhoto>);
@@ -212,7 +220,7 @@ pub(crate) fn MessagePane(
     // Persist any unsent draft when leaving or switching away from this chat.
     DisposableEffect(chat_id, move |disposable| {
         disposable.on_dispose(move || {
-            let text = composer_state.text();
+            let text = draft.text();
             if !text.trim().is_empty() || had_initial_draft {
                 vm.get().on_save_draft(chat_id, text);
             }
@@ -221,23 +229,19 @@ pub(crate) fn MessagePane(
 
     // Forward typing edits through ChatViewModel's throttled typing indicator without firing on initial mount.
     let mut initial_text_seen = false;
-    CollectFlow(
-        chat_id,
-        snapshotFlow(move || composer_state.text()),
-        move |text| {
-            if !initial_text_seen {
-                initial_text_seen = true;
-                return;
-            }
-            vm.get()
-                .on_composer_edited(chat_id, &text, unix_time_secs() as i64);
-        },
-    );
+    CollectFlow(chat_id, snapshotFlow(move || draft.text()), move |text| {
+        if !initial_text_seen {
+            initial_text_seen = true;
+            return;
+        }
+        vm.get()
+            .on_composer_edited(chat_id, &text, unix_time_secs() as i64);
+    });
 
     let auto_focus = layout.auto_focus_composer && dialog.as_ref().is_none_or(|d| d.can_post);
     let cf_launch = composer_focus.clone();
     CollectFlow(
-        (chat_id, auto_focus),
+        (chat_id, auto_focus, composer_state.id()),
         coroflow::flow(async move |emitter| {
             if auto_focus {
                 emitter.emit(()).await;
@@ -277,7 +281,7 @@ pub(crate) fn MessagePane(
     let paste_events_ctx = paste_ctx.clone();
     CollectEvents(
         rememberClipboardPastes(),
-        (chat_id, can_post_for_keys),
+        (chat_id, can_post_for_keys, composer_state.id()),
         move |data| {
             if can_post_for_keys {
                 let _ = handle_clipboard_payload(
@@ -314,7 +318,6 @@ pub(crate) fn MessagePane(
         }
         if !matches!(vm.get().composer_mode().value(), ComposerMode::Normal) {
             vm.get().on_clear_composer_mode();
-            composer_state.edit(|buf| buf.clear());
             return true;
         }
         false
@@ -413,15 +416,9 @@ pub(crate) fn MessagePane(
 
     let on_up_empty = Callback::new(move || {
         if let Some(target) = find_last_editable_outgoing(&messages_for_up, is_secret) {
-            let orig = target.text;
-            composer_state.edit(|buf| {
-                buf.clear();
-                buf.insert(&orig);
-                buf.place_cursor_at_end();
-            });
             vm.get().on_set_composer_mode(ComposerMode::Edit {
                 message_id: target.id,
-                original: orig,
+                original: target.text,
             });
         }
     });
@@ -643,16 +640,7 @@ pub(crate) fn MessagePane(
     });
 
     if let Some(msg) = selected_msg.get() {
-        MessageActionsDialog(
-            chat_id,
-            msg,
-            is_secret,
-            can_post,
-            selected_msg,
-            composer_state,
-            palette,
-            vm,
-        );
+        MessageActionsDialog(chat_id, msg, is_secret, can_post, selected_msg, palette, vm);
     }
 
     if let Some(photo) = lightbox_photo.get() {
@@ -1356,10 +1344,6 @@ fn MessageItemRow(
     );
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "modal coordinates chat permissions, composer state, and action dispatch"
-)]
 #[composable]
 fn MessageActionsDialog(
     chat_id: ChatId,
@@ -1367,7 +1351,6 @@ fn MessageActionsDialog(
     is_secret: bool,
     can_post: bool,
     selected_msg: MutableState<Option<ChatMessage>>,
-    composer_state: TextFieldState,
     palette: CrangramPalette,
     vm: Handle<ChatViewModel>,
 ) {
@@ -1480,11 +1463,6 @@ fn MessageActionsDialog(
                                     palette.accent_text,
                                     palette,
                                     move || {
-                                        composer_state.edit(|buf| {
-                                            buf.clear();
-                                            buf.insert(&orig);
-                                            buf.place_cursor_at_end();
-                                        });
                                         vm.get().on_set_composer_mode(ComposerMode::Edit {
                                             message_id: msg_id,
                                             original: orig.clone(),
@@ -1541,37 +1519,6 @@ fn ActionChip(
             );
         },
     );
-}
-
-fn attach_picked_file(
-    picked: cranpose::prelude::LauncherResult<Option<cranpose::prelude::ContentHandle>>,
-    target: ChatId,
-    default_name: &'static str,
-    default_mime: &'static str,
-    scope: Handle<MainScope>,
-    vm: Handle<ChatViewModel>,
-) {
-    let Ok(Some(handle)) = picked else {
-        return;
-    };
-    let meta = handle.metadata();
-    scope.get().launch(async move {
-        match handle.read_all().await {
-            Ok(bytes) => {
-                vm.get().on_send_attachment(
-                    target,
-                    if meta.name.is_empty() {
-                        default_name.to_string()
-                    } else {
-                        meta.name
-                    },
-                    meta.mime_type.unwrap_or_else(|| default_mime.to_string()),
-                    bytes,
-                );
-            }
-            Err(err) => log::warn!("failed to read picked attachment: {err}"),
-        }
-    });
 }
 
 #[derive(Clone, PartialEq)]
@@ -1660,20 +1607,6 @@ fn ComposerArea(bindings: ComposerBindings, palette: CrangramPalette, vm: Handle
     let recording = bindings.recording;
 
     let scope = rememberCoroutineScope();
-    let open_file = rememberOpenFileLauncher("crangram.attach-file", move |picked| {
-        attach_picked_file(
-            picked,
-            chat_id,
-            "attachment",
-            "application/octet-stream",
-            scope,
-            vm,
-        );
-    });
-    let open_photo = rememberOpenFileLauncher("crangram.attach-photo", move |picked| {
-        attach_picked_file(picked, chat_id, "photo.jpg", "image/jpeg", scope, vm);
-    });
-
     let has_pasted_rich = vm
         .get()
         .has_pasted_rich()
@@ -1703,7 +1636,7 @@ fn ComposerArea(bindings: ComposerBindings, palette: CrangramPalette, vm: Handle
                 BoxSpec::new(),
                 || {},
             );
-            if has_pasted_rich {
+            if has_pasted_rich && !matches!(composer_mode, ComposerMode::Edit { .. }) {
                 Row(
                     Modifier::empty()
                         .fill_max_width()
@@ -1738,13 +1671,10 @@ fn ComposerArea(bindings: ComposerBindings, palette: CrangramPalette, vm: Handle
                 ComposerMode::Edit { original, .. } => {
                     ModeBanner("Editing", original, palette, move || {
                         vm.get().on_clear_composer_mode();
-                        composer_state.edit(|buf| buf.clear());
                     });
                 }
             }
             if show_attach.get() {
-                let of = open_file.clone();
-                let op = open_photo.clone();
                 let paste_menu_ctx = PasteContext {
                     chat_id,
                     scope,
@@ -1760,7 +1690,6 @@ fn ComposerArea(bindings: ComposerBindings, palette: CrangramPalette, vm: Handle
                         .main_axis_spacing(8.0)
                         .cross_axis_spacing(8.0),
                     move || {
-                        let op_click = op.clone();
                         ActionChip(
                             IconKind::Photo,
                             "Photo",
@@ -1768,14 +1697,9 @@ fn ComposerArea(bindings: ComposerBindings, palette: CrangramPalette, vm: Handle
                             palette,
                             move || {
                                 show_attach.set(false);
-                                op_click.launch(
-                                    FilePickerOptions::default()
-                                        .with_title("Choose photo")
-                                        .with_filter(FileFilter::new("Images", IMAGE_EXTENSIONS)),
-                                );
+                                vm.get().on_pick_attachment(chat_id, AttachmentKind::Photo);
                             },
                         );
-                        let of_click = of.clone();
                         ActionChip(
                             IconKind::Document,
                             "File",
@@ -1783,8 +1707,7 @@ fn ComposerArea(bindings: ComposerBindings, palette: CrangramPalette, vm: Handle
                             palette,
                             move || {
                                 show_attach.set(false);
-                                of_click
-                                    .launch(FilePickerOptions::default().with_title("Choose file"));
+                                vm.get().on_pick_attachment(chat_id, AttachmentKind::File);
                             },
                         );
                         if rich_clipboard_supported() {
@@ -1902,16 +1825,18 @@ fn ComposerInputOrRecordingSlot(
                 IconButtonSpec::round(palette.surface, palette.text_secondary, 36.0),
                 move || show_attach.set(!show_attach.get()),
             );
-            StyledTextField(
-                composer_state,
-                InputFieldSpec::multiline("Message…", 5)
-                    .with_ime_action(ImeAction::Send)
-                    .with_submit(send_cb.clone())
-                    .with_up_when_empty(on_up_empty.clone())
-                    .with_focus(composer_focus.clone()),
-                Modifier::empty().weight(1.0),
-                palette,
-            );
+            key(composer_state.id(), || {
+                StyledTextField(
+                    composer_state,
+                    InputFieldSpec::multiline("Message…", 5)
+                        .with_ime_action(ImeAction::Send)
+                        .with_submit(send_cb.clone())
+                        .with_up_when_empty(on_up_empty.clone())
+                        .with_focus(composer_focus.clone()),
+                    Modifier::empty().weight(1.0).test_tag("composer"),
+                    palette,
+                );
+            });
             VectorIconButton(
                 IconKind::Emoji,
                 IconButtonSpec::round(palette.surface, palette.text_secondary, 36.0),

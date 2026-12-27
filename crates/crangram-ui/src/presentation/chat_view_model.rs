@@ -10,7 +10,7 @@ use crangram_client::{
 };
 use crangram_voip::protocol::CallMedia;
 
-use super::app_messages::{AppEvent, AppMessages};
+use super::app_messages::{AppEvent, AppMessages, AttachmentKind};
 use crate::data::{DialogsSlice, MessagesSlice, RecordingSlice, TelegramRepository};
 
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
@@ -144,20 +144,17 @@ impl ChatViewModel {
     }
 
     pub(crate) fn on_set_composer_mode(&self, mode: ComposerMode) {
-        if matches!(mode, ComposerMode::Edit { .. }) {
-            *self.pasted_rich.borrow_mut() = None;
-            self.has_pasted_rich.set(false);
-        }
         self.composer_mode.set(mode);
     }
 
     pub(crate) fn on_clear_composer_mode(&self) {
-        *self.pasted_rich.borrow_mut() = None;
-        self.has_pasted_rich.set(false);
         self.composer_mode.set(ComposerMode::Normal);
     }
 
     pub(crate) fn on_set_pasted_rich(&self, rich: RichText) {
+        if matches!(self.composer_mode.value(), ComposerMode::Edit { .. }) {
+            return;
+        }
         let active = !rich.text.is_empty() && !rich.entities.is_empty();
         *self.pasted_rich.borrow_mut() = active.then_some(rich);
         self.has_pasted_rich.set(active);
@@ -202,19 +199,6 @@ impl ChatViewModel {
         if text.is_empty() {
             return false;
         }
-        let entities = self
-            .pasted_rich
-            .borrow_mut()
-            .take()
-            .and_then(|rich| {
-                if rich.text.is_empty() || rich.entities.is_empty() {
-                    return None;
-                }
-                let start = text.find(&rich.text)?;
-                Some(rebase_spans(&rich.entities, start, text.len()))
-            })
-            .unwrap_or_default();
-        self.has_pasted_rich.set(false);
         match self.composer_mode.value() {
             ComposerMode::Edit { message_id, .. } => {
                 self.telegram.dispatch(ClientCommand::EditMessage {
@@ -223,25 +207,38 @@ impl ChatViewModel {
                     text,
                 });
             }
-            ComposerMode::Reply { message_id, .. } => {
+            mode => {
+                let reply_to_id = match mode {
+                    ComposerMode::Reply { message_id, .. } => Some(message_id),
+                    _ => None,
+                };
+                let entities = self
+                    .pasted_rich
+                    .borrow_mut()
+                    .take()
+                    .and_then(|rich| {
+                        if rich.text.is_empty() || rich.entities.is_empty() {
+                            return None;
+                        }
+                        let start = text.find(&rich.text)?;
+                        Some(rebase_spans(&rich.entities, start, text.len()))
+                    })
+                    .unwrap_or_default();
+                self.has_pasted_rich.set(false);
                 self.telegram.dispatch(ClientCommand::SendText {
                     chat,
                     text,
                     entities,
-                    reply_to_id: Some(message_id),
-                });
-            }
-            ComposerMode::Normal => {
-                self.telegram.dispatch(ClientCommand::SendText {
-                    chat,
-                    text,
-                    entities,
-                    reply_to_id: None,
+                    reply_to_id,
                 });
             }
         }
         self.composer_mode.set(ComposerMode::Normal);
         true
+    }
+
+    pub(crate) fn on_pick_attachment(&self, chat: ChatId, kind: AttachmentKind) {
+        self.messages.send(AppEvent::PickAttachment(chat, kind));
     }
 
     pub(crate) fn on_send_attachment(

@@ -9,10 +9,11 @@ use crangram_client::model::{AuthStage, ChatId, ClientCommand};
 use cranpose::{
     MutableState,
     prelude::{
-        BackHandler, Box, BoxSpec, CollectEvents, Color, Column, ColumnSpec, Key, KeyEvent,
-        KeyEventType, LinearArrangement, Modifier, Row, RowSpec, SaveDocumentRequest, Size, Text,
-        UnhandledKeyEvents, VerticalAlignment, composable, key, rememberDragAndDropDrops,
-        rememberMutableStateOf, rememberSaveDocumentLauncher, window_insets, write_all,
+        BackHandler, Box, BoxSpec, CollectEvents, Color, Column, ColumnSpec, FileFilter,
+        FilePickerOptions, Key, KeyEvent, KeyEventType, LinearArrangement, Modifier, Row, RowSpec,
+        SaveDocumentRequest, Size, Text, UnhandledKeyEvents, VerticalAlignment, composable, key,
+        rememberDragAndDropDrops, rememberMutableStateOf, rememberOpenFileLauncher,
+        rememberSaveDocumentLauncher, window_insets, write_all,
     },
     text::FontWeight,
 };
@@ -30,7 +31,7 @@ use crate::{
     drop_handler::{DropDispatchGate, dropped_text_payload, send_dropped_items},
     icons::{IconButtonSpec, IconKind, VectorIconButton},
     message_view::{EmptyChatPlaceholder, MessagePane, MessagePaneDrop, MessagePaneLayout},
-    presentation::{AppEvent, AppMessages, CallPresentation, CallViewModel},
+    presentation::{AppEvent, AppMessages, AttachmentKind, CallPresentation, CallViewModel},
     secret_sheet::SecretChatSheet,
     settings_view::SettingsDialog,
     theme::{ApplySystemBars, CrangramPalette, palette, text_style},
@@ -103,8 +104,11 @@ pub(crate) fn render_snapshot_preview(
     snapshot: AppSnapshot,
     overlays: crate::preview::PreviewOverlays,
 ) {
+    let observer = viewModel((), |_| crate::preview::PreviewCommands::default());
     ViewModelStoreOwner(move || {
-        let services = rememberHandle(move || AppServices::from_snapshot(snapshot));
+        let services = rememberHandle(move || {
+            AppServices::from_snapshot(snapshot, observer.get().as_ref().clone())
+        });
         CrangramRoot(
             services,
             InitialOverlays {
@@ -290,7 +294,57 @@ fn AuthorizedShell(
             .launch(SaveDocumentRequest::new(payload.file_name, mime).with_title("Save file"));
     });
 
+    // A layout change can briefly mount two chat panes. Keep the picker and its
+    // original destination alive across the transition.
+    let pick_target = rememberMutableStateOf(|| None::<(ChatId, AttachmentKind)>);
+    let attachment = rememberOpenFileLauncher("crangram.attach-file", move |picked| {
+        let target = pick_target.get_non_reactive();
+        pick_target.set(None);
+        let (Some((chat, kind)), Ok(Some(handle))) = (target, picked) else {
+            return;
+        };
+        let repo = services.get().telegram.clone();
+        export_scope.get().launch(async move {
+            let meta = handle.metadata();
+            let (name, mime) = match kind {
+                AttachmentKind::Photo => ("photo.jpg", "image/jpeg"),
+                AttachmentKind::File => ("attachment", "application/octet-stream"),
+            };
+            match handle.read_all().await {
+                Ok(bytes) => repo.dispatch(ClientCommand::SendAttachment {
+                    chat,
+                    file_name: if meta.name.is_empty() {
+                        name.into()
+                    } else {
+                        meta.name
+                    },
+                    mime_type: meta.mime_type.unwrap_or_else(|| mime.into()),
+                    bytes,
+                    caption: String::new(),
+                }),
+                Err(err) => log::warn!("failed to read picked attachment: {err}"),
+            }
+        });
+    });
     CollectFlow((), messages.get().events(), move |event| match event {
+        AppEvent::PickAttachment(chat, kind) => {
+            if attachment.is_in_flight() {
+                return;
+            }
+            pick_target.set(Some((chat, kind)));
+            let options = FilePickerOptions::default();
+            attachment.launch(match kind {
+                AttachmentKind::Photo => {
+                    options
+                        .with_title("Choose photo")
+                        .with_filter(FileFilter::new(
+                            "Images",
+                            &["jpg", "jpeg", "png", "webp", "gif", "bmp"],
+                        ))
+                }
+                AttachmentKind::File => options.with_title("Choose file"),
+            });
+        }
         AppEvent::OpenSettings => show_settings.set(true),
         AppEvent::OpenNewChat { highlight_secret } => show_new_chat.set(Some(highlight_secret)),
         AppEvent::OpenSecretSheet => show_secret_sheet.set(true),
@@ -490,13 +544,13 @@ fn SplitShell(ctx: ShellContext) {
             Box(
                 Modifier::empty().weight(1.0).fill_max_height(),
                 BoxSpec::new(),
-                move || {
-                    ViewModelStoreOwner(move || match destination {
-                        Route::List => {
-                            EmptyChatPlaceholder(Modifier::empty().fill_max_size(), ctx.colors);
-                        }
-                        Route::Chat(chat_id) => {
-                            key(chat_id, move || {
+                move || match destination {
+                    Route::List => {
+                        EmptyChatPlaceholder(Modifier::empty().fill_max_size(), ctx.colors);
+                    }
+                    Route::Chat(chat_id) => {
+                        key(chat_id, move || {
+                            ViewModelStoreOwner(move || {
                                 MessagePane(
                                     chat_id,
                                     ctx.services,
@@ -514,8 +568,8 @@ fn SplitShell(ctx: ShellContext) {
                                     Modifier::empty().fill_max_size(),
                                 );
                             });
-                        }
-                    });
+                        });
+                    }
                 },
             );
         },

@@ -128,16 +128,11 @@ struct TelegramRepositoryInner {
     exports: MutableSharedFlow<ExportPayload>,
 }
 
+#[derive(Clone)]
 pub(crate) struct TelegramRepository {
     inner: Rc<TelegramRepositoryInner>,
-}
-
-impl Clone for TelegramRepository {
-    fn clone(&self) -> Self {
-        Self {
-            inner: Rc::clone(&self.inner),
-        }
-    }
+    #[cfg(feature = "preview")]
+    observer: crate::preview::PreviewCommands,
 }
 
 impl TelegramRepository {
@@ -148,13 +143,21 @@ impl TelegramRepository {
     }
 
     #[cfg(feature = "preview")]
-    pub(crate) fn from_snapshot(snapshot: AppSnapshot) -> Self {
-        Self::from_parts(None, snapshot)
+    pub(crate) fn from_snapshot(
+        snapshot: AppSnapshot,
+        observer: crate::preview::PreviewCommands,
+    ) -> Self {
+        Self {
+            observer,
+            ..Self::from_parts(None, snapshot)
+        }
     }
 
     fn from_parts(client: Option<TelegramClient>, initial: AppSnapshot) -> Self {
         let slices = split_snapshot(initial);
         Self {
+            #[cfg(feature = "preview")]
+            observer: crate::preview::PreviewCommands::default(),
             inner: Rc::new(TelegramRepositoryInner {
                 client: RefCell::new(client),
                 auth: MutableStateFlow::new(slices.auth),
@@ -202,6 +205,11 @@ impl TelegramRepository {
         let snap = {
             let mut guard = self.inner.client.borrow_mut();
             let Some(client) = guard.as_mut() else {
+                #[cfg(feature = "preview")]
+                {
+                    drop(guard);
+                    self.observer.record(cmd);
+                }
                 return;
             };
             client.dispatch(cmd);
