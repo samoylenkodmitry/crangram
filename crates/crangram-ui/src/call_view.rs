@@ -7,9 +7,10 @@ use crangram_voip::protocol::{CallEndReason, CallMedia, CallState, EndpointKind}
 #[cfg(feature = "video")]
 use cranpose::PlayerSurface;
 #[cfg(feature = "video")]
-use cranpose::prelude::ContentScale;
+use cranpose::prelude::{BoxWithConstraints, BoxWithConstraintsScope, ContentScale, GraphicsLayer};
 use cranpose::{
     DisposableEffect,
+    liquid::{Glass, LiquidModifierExt, LiquidShape},
     modal::register_modal,
     prelude::{
         Alignment, Box, BoxSpec, Brush, Canvas, CollectEvents, Color, Column, ColumnSpec,
@@ -158,16 +159,52 @@ fn FullScreenCallView(call: VoipCallView, palette: CrangramPalette, vm: Handle<C
         move || {
             #[cfg(feature = "video")]
             if let Some(frames) = remote_frames.clone() {
-                PlayerSurface(
-                    frames,
-                    Modifier::empty().fill_max_size(),
-                    ContentScale::Crop,
-                );
+                let rotation_deg = call.peer_video_rotation_deg.rem_euclid(360);
+                if rotation_deg == 0 {
+                    PlayerSurface(
+                        frames,
+                        Modifier::empty().fill_max_size(),
+                        ContentScale::Crop,
+                    );
+                } else {
+                    BoxWithConstraints(
+                        Modifier::empty().fill_max_size().clip_to_bounds(),
+                        move |scope| {
+                            let constraints = scope.constraints();
+                            let w = constraints.max_width.max(1.0);
+                            let h = constraints.max_height.max(1.0);
+                            let quarter_turn = (rotation_deg % 180) != 0;
+                            let (surf_w, surf_h) = if quarter_turn { (h, w) } else { (w, h) };
+                            let f = frames.clone();
+                            Box(
+                                Modifier::empty()
+                                    .fill_max_size()
+                                    .wrap_content_size(Alignment::CENTER, true),
+                                BoxSpec::new().content_alignment(Alignment::CENTER),
+                                move || {
+                                    PlayerSurface(
+                                        f.clone(),
+                                        Modifier::empty()
+                                            .required_size(Size {
+                                                width: surf_w,
+                                                height: surf_h,
+                                            })
+                                            .graphics_layer(move || GraphicsLayer {
+                                                rotation_z: rotation_deg as f32,
+                                                ..Default::default()
+                                            }),
+                                        ContentScale::Crop,
+                                    );
+                                },
+                            );
+                        },
+                    );
+                }
                 if show_video_stage {
                     Box(
                         Modifier::empty()
                             .fill_max_size()
-                            .background(Color::from_rgba_u8(0x0B, 0x15, 0x20, 96)),
+                            .background(Color::from_rgba_u8(0x0B, 0x15, 0x20, 72)),
                         BoxSpec::new(),
                         || {},
                     );
@@ -326,9 +363,16 @@ fn FullScreenCallView(call: VoipCallView, palette: CrangramPalette, vm: Handle<C
                                 );
                             }
                             let peer_name_lbl = call_col.peer_name.clone();
+                            let peer_uid = call_col.peer_user_id;
                             let status_lbl = status_col.clone();
                             Column(
-                                Modifier::empty(),
+                                Modifier::empty()
+                                    .rounded_corners(12.0)
+                                    .test_tag("call-peer-profile-btn")
+                                    .clickable(move |_: Point| {
+                                        vm.get().on_open_peer_info(peer_uid);
+                                    })
+                                    .padding_symmetric(10.0, 4.0),
                                 ColumnSpec::new()
                                     .vertical_arrangement(LinearArrangement::SpacedBy(4.0))
                                     .horizontal_alignment(HorizontalAlignment::CenterHorizontally),
@@ -363,12 +407,15 @@ fn FullScreenCallView(call: VoipCallView, palette: CrangramPalette, vm: Handle<C
                             Box(
                                 if show_video_stage {
                                     Modifier::empty()
-                                        .background(Color::from_rgba_u8(0x08, 0x10, 0x1A, 0xB8))
-                                        .rounded_corners(24.0)
+                                        .glass_effect(
+                                            Glass::regular()
+                                                .shape(LiquidShape::RoundedRect(26.0))
+                                                .tint(Color::from_rgba_u8(0x08, 0x10, 0x1A, 0x9C)),
+                                        )
                                         .border(
                                             1.0,
-                                            Brush::solid(Color::from_rgba_u8(255, 255, 255, 32)),
-                                            RoundedCornerShape::uniform(24.0),
+                                            Brush::solid(Color::from_rgba_u8(255, 255, 255, 42)),
+                                            RoundedCornerShape::uniform(26.0),
                                         )
                                         .padding_symmetric(14.0, 12.0)
                                 } else {
@@ -403,7 +450,7 @@ fn downscale_camera_frame(frame: &CameraFrame) -> Option<ImageBitmap> {
     if sw == 0 || sh == 0 || upright.rgba.len() < sw.saturating_mul(sh).saturating_mul(4) {
         return None;
     }
-    const MAX_EDGE: usize = 240;
+    const MAX_EDGE: usize = 480;
     let (dw, dh) = if sw.max(sh) <= MAX_EDGE {
         (sw, sh)
     } else if sw >= sh {
@@ -413,13 +460,27 @@ fn downscale_camera_frame(frame: &CameraFrame) -> Option<ImageBitmap> {
     };
     let mut pixels = vec![0u8; dw * dh * 4];
     for dy in 0..dh {
-        let sy = (dy * sh) / dh;
+        let y0 = (dy * sh) / dh;
+        let y1 = (((dy + 1) * sh) / dh).max(y0 + 1).min(sh);
+        let ym = ((y0 + y1) / 2).min(sh - 1);
         for dx in 0..dw {
-            // Mirror horizontally for natural selfie framing.
-            let sx = ((dw - 1 - dx) * sw) / dw;
-            let src = (sy * sw + sx) * 4;
+            // Mirror horizontally for natural selfie framing and 2x2 area-average for crisp edges.
+            let mx = dw - 1 - dx;
+            let x0 = (mx * sw) / dw;
+            let x1 = (((mx + 1) * sw) / dw).max(x0 + 1).min(sw);
+            let xm = ((x0 + x1) / 2).min(sw - 1);
+            let p00 = (y0 * sw + x0) * 4;
+            let p10 = (y0 * sw + xm) * 4;
+            let p01 = (ym * sw + x0) * 4;
+            let p11 = (ym * sw + xm) * 4;
             let dst = (dy * dw + dx) * 4;
-            pixels[dst..dst + 4].copy_from_slice(&upright.rgba[src..src + 4]);
+            for c in 0..4 {
+                let sum = u16::from(upright.rgba[p00 + c])
+                    + u16::from(upright.rgba[p10 + c])
+                    + u16::from(upright.rgba[p01 + c])
+                    + u16::from(upright.rgba[p11 + c]);
+                pixels[dst + c] = ((sum + 2) >> 2) as u8;
+            }
         }
     }
     ImageBitmap::from_rgba8(dw as u32, dh as u32, pixels).ok()

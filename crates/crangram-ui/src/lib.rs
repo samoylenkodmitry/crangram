@@ -18,6 +18,7 @@ mod forward_dialog;
 mod icons;
 mod media_album;
 mod media_cards;
+mod media_gallery;
 mod media_player;
 mod message_content;
 mod message_view;

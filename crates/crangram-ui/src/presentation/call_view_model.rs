@@ -1,7 +1,7 @@
 // ViewModel for the VoIP call overlay and minimized banner state.
 
 use coroflow::{FlowExt, MainScope, MutableStateFlow, StateFlow};
-use crangram_client::model::{ClientCommand, VoipCallView};
+use crangram_client::model::{ChatId, ClientCommand, VoipCallView};
 
 use crate::data::TelegramRepository;
 
@@ -81,5 +81,11 @@ impl CallViewModel {
 
     pub(crate) fn on_toggle_video(&self) {
         self.telegram.dispatch(ClientCommand::ToggleCallVideo);
+    }
+
+    pub(crate) fn on_open_peer_info(&self, user_id: i64) {
+        self.minimized.set(true);
+        self.telegram
+            .dispatch(ClientCommand::OpenChatInfo(ChatId::User(user_id)));
     }
 }

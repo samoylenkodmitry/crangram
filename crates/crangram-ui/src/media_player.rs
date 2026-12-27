@@ -37,7 +37,10 @@ use crate::{
     icons::{IconButtonSpec, IconKind, VectorIconButton},
     presentation::{ActiveAudio, ActiveRoundVideo, ActiveVideo, MediaPlayerViewModel},
     theme::{CrangramPalette, text_style},
-    widgets::{Callback, PillButton, content_image_key, format_duration, single_line_options},
+    widgets::{
+        Callback, PillButton, content_image_key, format_duration, glass_bar_modifier,
+        single_line_options,
+    },
 };
 
 #[cfg(feature = "video")]
@@ -108,9 +111,7 @@ fn GlobalAudioBarContent(
     let performer = audio.performer;
 
     Column(
-        Modifier::empty()
-            .fill_max_width()
-            .background(palette.surface_elevated)
+        glass_bar_modifier(Modifier::empty().fill_max_width(), 0.0, palette)
             .test_tag("global-audio-bar"),
         ColumnSpec::new(),
         move || {
@@ -250,9 +251,7 @@ fn GlobalAudioBarContent(
     };
     let dur = format_duration(audio.duration_secs.max(0) as u32);
     Column(
-        Modifier::empty()
-            .fill_max_width()
-            .background(palette.surface_elevated)
+        glass_bar_modifier(Modifier::empty().fill_max_width(), 0.0, palette)
             .test_tag("global-audio-bar"),
         ColumnSpec::new(),
         move || {

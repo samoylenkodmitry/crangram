@@ -595,6 +595,11 @@ fn ingest_decrypted_secret_message(
         protected: true,
         comments: None,
         id: random_id,
+        sender_id: c
+            .secret_chats
+            .iter()
+            .find(|s| s.id().0 == chat_id)
+            .map(|s| ChatId::User(s.peer_user_id())),
         sender_name: peer_name.clone(),
         outgoing: false,
         text: msg.text.clone(),
@@ -604,6 +609,7 @@ fn ingest_decrypted_secret_message(
         edited: false,
         pinned: false,
         forwarded_from: None,
+        forwarded_from_chat: None,
         reply_to_id: msg.reply_to_random_id,
         reply_preview,
         delivery: DeliveryState::Read,
@@ -670,6 +676,7 @@ pub(crate) fn send_secret_text(
         protected: true,
         comments: None,
         id: random_id,
+        sender_id: c.session.user_id.map(ChatId::User),
         sender_name: "You".to_owned(),
         outgoing: true,
         text,
@@ -679,6 +686,7 @@ pub(crate) fn send_secret_text(
         edited: false,
         pinned: false,
         forwarded_from: None,
+        forwarded_from_chat: None,
         reply_to_id,
         reply_preview,
         delivery: DeliveryState::Pending,
@@ -901,6 +909,7 @@ fn push_secret_service_notice(c: &mut TelegramClient, chat_id: i32, text: String
         protected: true,
         comments: None,
         id: random_i64(),
+        sender_id: None,
         sender_name: String::new(),
         outgoing: false,
         text,
@@ -910,6 +919,7 @@ fn push_secret_service_notice(c: &mut TelegramClient, chat_id: i32, text: String
         edited: false,
         pinned: false,
         forwarded_from: None,
+        forwarded_from_chat: None,
         reply_to_id: None,
         reply_preview: None,
         delivery: DeliveryState::Read,

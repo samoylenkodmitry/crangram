@@ -57,6 +57,9 @@ pub enum SrtpRole {
 }
 
 /// Parsed RFC 3550 RTP packet view.
+pub(crate) type RtpExtensionSlice<'a> = (u16, &'a [u8]);
+
+/// Parsed RFC 3550 RTP packet header and payload slice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RtpPacket<'a> {
     /// Marker bit.
@@ -71,8 +74,82 @@ pub struct RtpPacket<'a> {
     pub ssrc: u32,
     /// Header length in bytes before the payload.
     pub header_len: usize,
+    /// Optional RFC 3550 / RFC 5285 header extension `(profile, data)`.
+    pub extension: Option<RtpExtensionSlice<'a>>,
     /// Media payload slice with header, extension, and padding stripped.
     pub payload: &'a [u8],
+}
+
+impl RtpPacket<'_> {
+    /// Extracts clockwise video rotation (`0`, `90`, `180`, `270`) from an RFC 5285
+    /// `urn:3gpp:video-orientation` (CVO) header extension with ID `ext_id`.
+    #[must_use]
+    pub fn cvo_rotation_deg(&self, ext_id: u8) -> Option<i32> {
+        let (profile, data) = self.extension?;
+        let byte = match profile {
+            0xBEDE => find_one_byte_extension(data, ext_id)?.first().copied()?,
+            0x1000 => find_two_byte_extension(data, ext_id)?.first().copied()?,
+            _ => return None,
+        };
+        let deg = match byte & 0x03 {
+            0 => 0,
+            1 => 90,
+            2 => 180,
+            _ => 270,
+        };
+        Some(deg)
+    }
+}
+
+fn find_one_byte_extension(data: &[u8], target_id: u8) -> Option<&[u8]> {
+    let mut i = 0usize;
+    while i < data.len() {
+        let header = data[i];
+        if header == 0 {
+            i += 1;
+            continue;
+        }
+        let id = header >> 4;
+        if id == 15 {
+            break;
+        }
+        let len = usize::from(header & 0x0F) + 1;
+        i += 1;
+        let end = i.checked_add(len)?;
+        if end > data.len() {
+            break;
+        }
+        if id == target_id {
+            return Some(&data[i..end]);
+        }
+        i = end;
+    }
+    None
+}
+
+fn find_two_byte_extension(data: &[u8], target_id: u8) -> Option<&[u8]> {
+    let mut i = 0usize;
+    while i < data.len() {
+        let id = data[i];
+        if id == 0 {
+            i += 1;
+            continue;
+        }
+        if i + 1 >= data.len() {
+            break;
+        }
+        let len = usize::from(data[i + 1]);
+        i += 2;
+        let end = i.checked_add(len)?;
+        if end > data.len() {
+            break;
+        }
+        if id == target_id {
+            return Some(&data[i..end]);
+        }
+        i = end;
+    }
+    None
 }
 
 /// Outcome of passing a packet in the RTP/RTCP demux range to [`SrtpContext::unprotect_rtp`].
@@ -104,7 +181,7 @@ pub fn encode_rtp(packet: RtpPacket<'_>, out: &mut Vec<u8>) {
 
 /// Parses an RFC 3550 RTP packet including optional CSRC list, header extension, and padding.
 pub fn parse_rtp(bytes: &[u8]) -> Result<RtpPacket<'_>, TgCallsError> {
-    let header_len = parse_rtp_header_len(bytes)?;
+    let (header_len, extension) = parse_rtp_header_ext(bytes)?;
     let has_padding = (bytes[0] & 0x20) != 0;
     let payload_end = if has_padding {
         let Some(&pad_len) = bytes.last() else {
@@ -126,11 +203,18 @@ pub fn parse_rtp(bytes: &[u8]) -> Result<RtpPacket<'_>, TgCallsError> {
         timestamp: u32::from_be_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]),
         ssrc: u32::from_be_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]),
         header_len,
+        extension,
         payload: &bytes[header_len..payload_end],
     })
 }
 
 fn parse_rtp_header_len(bytes: &[u8]) -> Result<usize, TgCallsError> {
+    parse_rtp_header_ext(bytes).map(|(len, _)| len)
+}
+
+fn parse_rtp_header_ext(
+    bytes: &[u8],
+) -> Result<(usize, Option<RtpExtensionSlice<'_>>), TgCallsError> {
     if bytes.len() < RTP_MIN_HEADER_LEN {
         return Err(TgCallsError::InvalidRtp("packet shorter than 12 bytes"));
     }
@@ -142,22 +226,26 @@ fn parse_rtp_header_len(bytes: &[u8]) -> Result<usize, TgCallsError> {
     if header_len > bytes.len() {
         return Err(TgCallsError::InvalidRtp("truncated CSRC list"));
     }
+    let mut extension = None;
     if (bytes[0] & 0x10) != 0 {
         if header_len + 4 > bytes.len() {
             return Err(TgCallsError::InvalidRtp("truncated RTP extension header"));
         }
+        let profile = u16::from_be_bytes([bytes[header_len], bytes[header_len + 1]]);
         let ext_words = usize::from(u16::from_be_bytes([
             bytes[header_len + 2],
             bytes[header_len + 3],
         ]));
-        header_len = header_len
-            .checked_add(4 + ext_words * 4)
+        let body_start = header_len + 4;
+        header_len = body_start
+            .checked_add(ext_words * 4)
             .ok_or(TgCallsError::InvalidRtp("RTP extension length overflow"))?;
         if header_len > bytes.len() {
             return Err(TgCallsError::InvalidRtp("truncated RTP extension body"));
         }
+        extension = Some((profile, &bytes[body_start..header_len]));
     }
-    Ok(header_len)
+    Ok((header_len, extension))
 }
 
 struct SessionKeys {
@@ -412,6 +500,7 @@ impl SrtpContext {
                 timestamp,
                 ssrc,
                 header_len: RTP_MIN_HEADER_LEN,
+                extension: None,
                 payload,
             },
             &mut packet,
@@ -537,3 +626,7 @@ fn prf_derive(cipher: &Aes128, master_salt: &[u8; SRTP_SALT_LEN], label: u8, out
     }
     iv.zeroize();
 }
+
+#[cfg(test)]
+#[path = "tests/cvo_rotation.rs"]
+mod tests;

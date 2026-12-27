@@ -10,10 +10,11 @@ use cranpose::{
     prelude::{
         Alignment, AnimateScroll, Box, BoxSpec, CollectEvents, Column, ColumnSpec,
         DragAndDropTarget, DragHover, DroppedData, Key, KeyEventType, LazyColumn, LazyColumnSpec,
-        LazyItems, LazyListScope, LinearArrangement, Modifier, PaddingValues, Point, Row, RowSpec,
-        Text, TextFieldState, TextWithOptions, UnhandledKeyEvents, VerticalAlignment, composable,
-        key, remember, rememberClipboardPastes, rememberDragAndDropHover, rememberLazyListState,
-        rememberMutableStateOf, unix_time_secs, window_insets,
+        LazyItems, LazyListScope, LinearArrangement, Modifier, PaddingValues, Point,
+        PointerEventKind, Row, RowSpec, Text, TextFieldState, TextWithOptions, UnhandledKeyEvents,
+        VerticalAlignment, composable, key, local_focus_manager, remember, rememberClipboardPastes,
+        rememberDragAndDropHover, rememberLazyListState, rememberMutableStateOf, unix_time_secs,
+        window_insets,
     },
     text::FontWeight,
     widgets::CircularProgressIndicator,
@@ -31,7 +32,11 @@ use crate::{
     },
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButton},
     media_album::{AlbumBubbleData, MediaAlbumBubble},
-    message_content::{LightboxPhoto, PhotoLightboxDialog},
+    media_gallery::{
+        MediaGalleryDialog, PhotoSaveCallback, collect_discussion_gallery_items,
+        single_photo_gallery_item,
+    },
+    message_content::LightboxPhoto,
     message_view::{
         CenteredPillDivider, ComposerArea, ComposerBindings, ComposerScheduleMode,
         HistoryAvailability, MessageActionsContext, MessageActionsDialog, MessageItemRow,
@@ -46,7 +51,7 @@ use crate::{
     theme::{CrangramPalette, text_style},
     widgets::{
         Avatar, AvatarSpec, Callback, CrangramVerticalScrollbar, FocusRef, IdCallback, PillButton,
-        PillButtonEnabled, single_line_options,
+        PillButtonEnabled, glass_bar_modifier, single_line_options,
     },
 };
 
@@ -355,20 +360,51 @@ fn DiscussionPane(
     let total_items = entries.len();
     let has_more = view.has_more;
 
-    // Auto-fetch older comments near top of the reversed timeline without subscribing pane to scroll.
+    let last_older_total = rememberMutableStateOf(|| None::<usize>);
+    // Auto-fetch older comments once the user scrolls near the top of the reversed timeline.
     CollectFlow(
         (view.target, has_more, busy, total_items),
-        snapshotFlow(move || list_state.first_visible_item_index()).distinct_until_changed(),
-        move |first_visible| {
+        snapshotFlow(move || {
+            let first_vis = list_state.first_visible_item_index();
+            let last_vis = list_state
+                .with_layout_info(|info| info.visible_items_info.last().map(|item| item.index))
+                .flatten();
+            (first_vis, last_vis)
+        })
+        .distinct_until_changed(),
+        move |(first_visible, last_visible)| {
             if first_visible == 0 && unseen_below.get_non_reactive() > 0 {
                 unseen_below.set(0);
             }
             if has_more
                 && !busy
+                && first_visible > 0
                 && total_items > 4
-                && first_visible.saturating_add(4) >= total_items
+                && last_visible.is_some_and(|idx| idx.saturating_add(6) >= total_items)
+                && last_older_total.get_non_reactive() != Some(total_items)
             {
+                last_older_total.set(Some(total_items));
                 discussion_vm.get().on_action(DiscussionAction::Older);
+            }
+        },
+    );
+
+    let focus_manager = local_focus_manager().current();
+    let mut prev_disc_scroll: Option<(usize, i32)> = None;
+    CollectFlow(
+        view.target,
+        snapshotFlow(move || {
+            (
+                list_state.first_visible_item_index(),
+                list_state.first_visible_item_scroll_offset().round() as i32,
+            )
+        })
+        .distinct_until_changed(),
+        move |pos| {
+            if let Some((prev_idx, prev_off)) = prev_disc_scroll.replace(pos)
+                && (prev_idx != pos.0 || (prev_off - pos.1).abs() >= 6)
+            {
+                let _ = focus_manager.clear_focus();
             }
         },
     );
@@ -568,7 +604,19 @@ fn DiscussionPane(
                     Modifier::empty()
                         .fill_max_width()
                         .weight(1.0)
-                        .clip_to_bounds(),
+                        .clip_to_bounds()
+                        .pointer_input(group_chat, move |pointer_scope| async move {
+                            pointer_scope
+                                .await_pointer_event_scope(|await_scope| async move {
+                                    loop {
+                                        let ev = await_scope.await_pointer_event().await;
+                                        if ev.kind == PointerEventKind::Down {
+                                            let _ = focus_manager.clear_focus();
+                                        }
+                                    }
+                                })
+                                .await;
+                        }),
                     BoxSpec::new(),
                     move || {
                         let entries_lazy = Rc::clone(&entries_box);
@@ -953,11 +1001,26 @@ fn DiscussionPane(
     }
 
     if let Some(photo) = lightbox_photo.get() {
-        PhotoLightboxDialog(
-            photo,
+        let mut items =
+            collect_discussion_gallery_items(root_chat, &root_arc, group_chat, &messages_arc);
+        let target = (photo.chat, photo.message_id);
+        if !items.iter().any(|it| (it.chat, it.message_id) == target) {
+            items = vec![single_photo_gallery_item(
+                photo.chat,
+                photo.message_id,
+                photo.bytes,
+                view.title.clone(),
+                photo.caption,
+            )];
+        }
+        MediaGalleryDialog(
+            items,
+            target,
             palette,
             Callback::new(move || lightbox_photo.set(None)),
-            vm,
+            Some(PhotoSaveCallback::new(move |c, id| {
+                vm.get().on_export_media(c, id);
+            })),
         );
     }
 }
@@ -1002,9 +1065,7 @@ fn DiscussionHeader(
     let has_resolved_group = view.group_chat.is_some();
 
     Row(
-        Modifier::empty()
-            .fill_max_width()
-            .background(palette.sidebar_bg)
+        glass_bar_modifier(Modifier::empty().fill_max_width(), 0.0, palette)
             .padding_symmetric(10.0, 8.0),
         RowSpec::new()
             .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
@@ -1173,9 +1234,7 @@ fn DiscussionReadOnlyBar(
     let insets = window_insets();
     let bottom_pad = insets.safe_area.bottom;
     Column(
-        Modifier::empty()
-            .fill_max_width()
-            .background(palette.sidebar_bg)
+        glass_bar_modifier(Modifier::empty().fill_max_width(), 0.0, palette)
             .padding_each(0.0, 0.0, 0.0, bottom_pad),
         ColumnSpec::new(),
         move || {

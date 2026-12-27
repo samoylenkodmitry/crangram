@@ -23,6 +23,7 @@ fn unread_conversation(count: i64, read_inbox_max_id: i64) -> AppSnapshot {
             protected: false,
             comments: None,
             id,
+            sender_id: None,
             sender_name: "Channel".into(),
             outgoing: false,
             text: format!(
@@ -34,6 +35,7 @@ fn unread_conversation(count: i64, read_inbox_max_id: i64) -> AppSnapshot {
             edited: false,
             pinned: false,
             forwarded_from: None,
+            forwarded_from_chat: None,
             reply_to_id: None,
             reply_preview: None,
             delivery: DeliveryState::Sent,

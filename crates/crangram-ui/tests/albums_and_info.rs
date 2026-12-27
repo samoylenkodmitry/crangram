@@ -18,6 +18,7 @@ fn grouped_photo(id: i64, caption: &str, group: i64) -> ChatMessage {
         protected: false,
         comments: None,
         id,
+        sender_id: None,
         sender_name: "Channel".into(),
         outgoing: false,
         text: caption.into(),
@@ -27,6 +28,7 @@ fn grouped_photo(id: i64, caption: &str, group: i64) -> ChatMessage {
         edited: false,
         pinned: false,
         forwarded_from: None,
+        forwarded_from_chat: None,
         reply_to_id: None,
         reply_preview: None,
         delivery: DeliveryState::Read,
@@ -112,6 +114,9 @@ fn chat_info_drawer_switches_tabs_runs_actions_and_confirms_clear_history() {
         }],
         avatar_bytes: None,
         avatar_color: 2,
+        linked_chat_id: None,
+        linked_chat_title: None,
+        members: vec![],
     });
 
     let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
@@ -201,6 +206,9 @@ fn channel_info_drawer_exposes_leave_channel_action() {
         shared_items: vec![],
         avatar_bytes: None,
         avatar_color: 4,
+        linked_chat_id: None,
+        linked_chat_title: None,
+        members: vec![],
     });
 
     let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));

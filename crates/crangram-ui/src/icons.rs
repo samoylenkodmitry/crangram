@@ -2,9 +2,12 @@
 
 use std::{f32::consts::PI, rc::Rc};
 
-use cranpose::prelude::{
-    Alignment, Box, BoxSpec, Brush, Canvas, Color, DrawScope, DrawStyle, Modifier, Path, Point,
-    Rect, Size, Stroke, StrokeCap, StrokeJoin, composable,
+use cranpose::{
+    liquid::{Glass, LiquidModifierExt, LiquidShape},
+    prelude::{
+        Alignment, Box, BoxSpec, Brush, Canvas, Color, DrawScope, DrawStyle, Modifier, Path, Point,
+        Rect, Size, Stroke, StrokeCap, StrokeJoin, composable,
+    },
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -221,11 +224,15 @@ pub(crate) fn VectorIconButton(
             .clickable(move |_: Point| click()),
         BoxSpec::new().content_alignment(Alignment::CENTER),
         move || {
-            Box(
+            let visual_mod = if spec.bg.3 > 0.01 {
                 Modifier::empty()
                     .size_points(spec.visual_size, spec.visual_size)
-                    .background(spec.bg)
-                    .rounded_corners(spec.visual_size * 0.5),
+                    .glass_effect(Glass::regular().shape(LiquidShape::Capsule).tint(spec.bg))
+            } else {
+                Modifier::empty().size_points(spec.visual_size, spec.visual_size)
+            };
+            Box(
+                visual_mod,
                 BoxSpec::new().content_alignment(Alignment::CENTER),
                 move || {
                     VectorIcon(kind, spec.fg, icon_size);

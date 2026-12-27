@@ -596,6 +596,8 @@ pub struct ChatMessage {
     pub comments: Option<PostComments>,
     /// Server message ID (or `random_id` for secret chat / pending local messages).
     pub id: i64,
+    /// Optional peer ID of the message sender (for tapping sender name/avatar to view profile).
+    pub sender_id: Option<ChatId>,
     /// Sender display name.
     pub sender_name: String,
     /// Whether sent by the logged-in user.
@@ -614,6 +616,8 @@ pub struct ChatMessage {
     pub pinned: bool,
     /// Optional sender name if forwarded.
     pub forwarded_from: Option<String>,
+    /// Optional peer ID of the original author/channel if forwarded.
+    pub forwarded_from_chat: Option<ChatId>,
     /// Optional quoted message ID being replied to.
     pub reply_to_id: Option<i64>,
     /// Optional short snippet of the replied message.
@@ -743,6 +747,8 @@ pub struct VoipCallView {
     pub local_video_active: bool,
     /// Whether the remote peer signaled an active video stream.
     pub peer_video_active: bool,
+    /// Clockwise rotation in degrees (`0`, `90`, `180`, `270`) reported by the remote peer.
+    pub peer_video_rotation_deg: i32,
     /// Decoded remote H.264 video frame stream when hardware decoding is available.
     pub remote_video: Option<RemoteVideoStream>,
     /// 4-emoji MITM verification fingerprint once DH exchange completes.
@@ -873,6 +879,23 @@ pub struct SharedMediaItem {
     pub thumb_bytes: Option<SharedBytes>,
 }
 
+/// A member listed in a group or supergroup info drawer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChatMemberSummary {
+    /// Member Telegram user ID.
+    pub user_id: i64,
+    /// Display name.
+    pub name: String,
+    /// Optional `@username` without leading `@`.
+    pub username: Option<String>,
+    /// Optional role label (`"Owner"`, `"Admin"`, or custom rank).
+    pub role: Option<String>,
+    /// Whether the user is currently online.
+    pub online: bool,
+    /// Optional cached avatar bytes.
+    pub avatar_bytes: Option<SharedBytes>,
+}
+
 /// Full profile/channel/group info sheet state for an open conversation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChatInfoView {
@@ -894,6 +917,12 @@ pub struct ChatInfoView {
     pub common_chats_count: Option<i32>,
     /// Public or exported invite link, when available.
     pub invite_link: Option<String>,
+    /// Linked discussion group (for a broadcast channel) or linked channel (for a discussion group).
+    pub linked_chat_id: Option<ChatId>,
+    /// Display title of `linked_chat_id`, when known.
+    pub linked_chat_title: Option<String>,
+    /// Loaded group/supergroup member summaries (tappable to view profiles).
+    pub members: Vec<ChatMemberSummary>,
     /// Whether this user is currently blocked.
     pub blocked: bool,
     /// Whether this chat is a channel or megagroup.

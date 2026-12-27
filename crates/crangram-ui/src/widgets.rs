@@ -5,6 +5,7 @@ use std::rc::Rc;
 use crangram_client::model::{ConnectionStatus, SharedBytes};
 use cranpose::{
     AsyncImage, MutableState,
+    liquid::{Glass, LiquidModifierExt, LiquidShape},
     prelude::{
         Alignment, Axis, BasicSecureTextField, BasicTextFieldDecorated, BasicTextFieldOptions, Box,
         BoxSpec, Brush, Color, ContentScale, FocusRequester, ImageRequest, ImeAction, Key,
@@ -377,6 +378,55 @@ fn AvatarInitials(label: String, size: f32, font_size: f32, bg: Color) {
     );
 }
 
+pub(crate) fn glass_chrome_material(palette: CrangramPalette, shape: LiquidShape) -> Glass {
+    let tint = if palette.is_dark {
+        Color(
+            palette.sidebar_bg.0,
+            palette.sidebar_bg.1,
+            palette.sidebar_bg.2,
+            0.72,
+        )
+    } else {
+        Color(1.0, 1.0, 1.0, 0.68)
+    };
+    Glass::regular().shape(shape).tint(tint)
+}
+
+pub(crate) fn glass_modal_modifier(
+    modifier: Modifier,
+    radius: f32,
+    palette: CrangramPalette,
+) -> Modifier {
+    let border_color = if palette.is_dark {
+        Color::from_rgba_u8(255, 255, 255, 34)
+    } else {
+        Color::from_rgba_u8(255, 255, 255, 196)
+    };
+    modifier
+        .glass_effect(glass_chrome_material(
+            palette,
+            LiquidShape::RoundedRect(radius),
+        ))
+        .border(
+            1.0,
+            Brush::solid(border_color),
+            RoundedCornerShape::uniform(radius),
+        )
+}
+
+pub(crate) fn glass_bar_modifier(
+    modifier: Modifier,
+    radius: f32,
+    palette: CrangramPalette,
+) -> Modifier {
+    let shape = if radius <= 0.5 {
+        LiquidShape::RoundedRect(0.0)
+    } else {
+        LiquidShape::RoundedRect(radius)
+    };
+    modifier.glass_effect(glass_chrome_material(palette, shape))
+}
+
 #[composable]
 pub(crate) fn PillButton(
     label: String,
@@ -386,13 +436,13 @@ pub(crate) fn PillButton(
     on_click: impl Fn() + 'static,
 ) {
     let click = Rc::new(on_click);
+    let glass = Glass::regular().shape(LiquidShape::Capsule).tint(bg);
     Box(
         modifier
-            .height_in(40.0, f32::INFINITY)
-            .background(bg)
-            .rounded_corners(10.0)
+            .height_in(38.0, f32::INFINITY)
+            .glass_effect(glass)
             .clickable(move |_: Point| click())
-            .padding_symmetric(14.0, 9.0),
+            .padding_symmetric(14.0, 8.0),
         BoxSpec::new().content_alignment(Alignment::CENTER),
         move || {
             TextWithOptions(
@@ -425,15 +475,13 @@ pub(crate) fn PillButtonEnabled(
     } else {
         Color(fg.0, fg.1, fg.2, fg.3 * 0.72)
     };
-    let mut mod_chain = modifier
-        .height_in(44.0, f32::INFINITY)
-        .background(eff_bg)
-        .rounded_corners(10.0);
+    let glass = Glass::regular().shape(LiquidShape::Capsule).tint(eff_bg);
+    let mut mod_chain = modifier.height_in(40.0, f32::INFINITY).glass_effect(glass);
     if enabled {
         mod_chain = mod_chain.clickable(move |_: Point| click());
     }
     Box(
-        mod_chain.padding_symmetric(14.0, 10.0),
+        mod_chain.padding_symmetric(14.0, 9.0),
         BoxSpec::new().content_alignment(Alignment::CENTER),
         move || {
             TextWithOptions(
@@ -505,18 +553,19 @@ pub(crate) fn CrangramVerticalScrollbar<S: Into<ScrollbarAdapter> + Clone + Part
     let base = palette.text_muted;
     let colors = ScrollbarColors {
         track: Color(base.0, base.1, base.2, 0.08),
-        thumb: Color(base.0, base.1, base.2, 0.42),
-        dragged_thumb: Color(palette.accent.0, palette.accent.1, palette.accent.2, 0.85),
+        thumb: Color(base.0, base.1, base.2, 0.46),
+        dragged_thumb: Color(palette.accent.0, palette.accent.1, palette.accent.2, 0.90),
     };
     let spec = ScrollbarSpec::default()
-        .thickness(7.0)
-        .min_thumb_extent(32.0)
+        .thickness(5.5)
+        .min_thumb_extent(38.0)
         .colors(colors);
+    // 22dp pointer hit strip with a slim 5.5dp pill painted on the trailing edge.
     Scrollbar(
         modifier
             .fill_max_height()
-            .padding_each(0.0, 4.0, 2.0, 4.0)
-            .width(7.0),
+            .padding_each(0.0, 6.0, 2.0, 6.0)
+            .width(22.0),
         state,
         Axis::Vertical,
         spec,
@@ -745,17 +794,35 @@ pub(crate) fn StyledSearchField(
         },
         ..BasicTextFieldOptions::default()
     };
+    let search_tint = if palette.is_dark {
+        Color(
+            palette.surface.0,
+            palette.surface.1,
+            palette.surface.2,
+            0.68,
+        )
+    } else {
+        Color(
+            palette.surface.0,
+            palette.surface.1,
+            palette.surface.2,
+            0.78,
+        )
+    };
     let field_mod = wire_key_handlers(
         modifier
             .height_in(38.0, f32::INFINITY)
-            .background(palette.surface)
-            .rounded_corners(12.0)
+            .glass_effect(
+                Glass::regular()
+                    .shape(LiquidShape::Capsule)
+                    .tint(search_tint),
+            )
             .border(
                 1.0,
                 Brush::solid(palette.divider),
-                RoundedCornerShape::uniform(12.0),
+                RoundedCornerShape::uniform(19.0),
             )
-            .padding_each(10.0, 6.0, 6.0, 6.0),
+            .padding_each(12.0, 6.0, 8.0, 6.0),
         state,
         None,
         None,

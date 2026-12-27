@@ -172,6 +172,7 @@ pub struct TgCallsSession {
     tx_h264_pt: u8,
     rx_h264_pts: Vec<u8>,
     rx_vp9_pts: Vec<u8>,
+    rx_cvo_ext_id: Option<u8>,
     tx_audio_ts: u32,
     tx_audio_first: bool,
     tx_audio_packets: u64,
@@ -311,6 +312,7 @@ impl TgCallsSession {
             tx_h264_pt: H264_PAYLOAD_TYPE,
             rx_h264_pts: vec![H264_PAYLOAD_TYPE, 100, 104, 126],
             rx_vp9_pts: Vec::new(),
+            rx_cvo_ext_id: Some(4),
             tx_audio_ts: 0,
             tx_audio_first: true,
             tx_audio_packets: 0,
@@ -976,6 +978,13 @@ impl TgCallsSession {
                             self.remote_video_ssrc = Some(content.ssrc);
                             self.rx_h264_pts.clone_from(&h264_ids);
                             self.rx_vp9_pts.clone_from(&vp9_ids);
+                            if let Some(ext) = content
+                                .rtp_extensions
+                                .iter()
+                                .find(|e| e.uri.contains("video-orientation"))
+                            {
+                                self.rx_cvo_ext_id = Some(ext.id);
+                            }
                             let mut has_rtx = false;
                             for pt in &content.payload_types {
                                 if pt.name.eq_ignore_ascii_case("rtx")
@@ -1200,6 +1209,12 @@ impl TgCallsSession {
                 .push(u32::from(rtp.seq), rtp.payload, self.last_now_ms as f64);
         } else if self.rx_h264_pts.contains(&rtp.payload_type) {
             self.remote_video_ssrc = Some(rtp.ssrc);
+            if let Some(deg) = self
+                .rx_cvo_ext_id
+                .and_then(|ext_id| rtp.cvo_rotation_deg(ext_id))
+            {
+                self.peer_video_rotation = deg;
+            }
             self.rx_video_packets += 1;
             let marker = if rtp.marker {
                 RtpMarker::Set
@@ -1214,6 +1229,12 @@ impl TgCallsSession {
             }
         } else if self.rx_vp9_pts.contains(&rtp.payload_type) {
             self.remote_video_ssrc = Some(rtp.ssrc);
+            if let Some(deg) = self
+                .rx_cvo_ext_id
+                .and_then(|ext_id| rtp.cvo_rotation_deg(ext_id))
+            {
+                self.peer_video_rotation = deg;
+            }
             self.rx_video_packets += 1;
             let marker = if rtp.marker {
                 RtpMarker::Set

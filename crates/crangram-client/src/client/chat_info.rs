@@ -11,8 +11,8 @@ use cranpose_services::unix_time_secs;
 use super::{PendingRpc, TelegramClient, secret, sync};
 use crate::{
     model::{
-        BlockAction, ChannelMembershipAction, ChatId, ChatInfoView, ChatMessage, DirtySlices,
-        MessageAttachment, SharedMediaItem, SharedMediaTab,
+        BlockAction, ChannelMembershipAction, ChatId, ChatInfoView, ChatMemberSummary, ChatMessage,
+        DirtySlices, MessageAttachment, SharedMediaItem, SharedMediaTab,
     },
     updates::{expand_stripped_jpeg, extract_chat_message, message_preview},
 };
@@ -105,6 +105,9 @@ pub(crate) fn handle_open_chat_info(c: &mut TelegramClient, chat: ChatId) {
         online_count: None,
         common_chats_count: None,
         invite_link: None,
+        linked_chat_id: None,
+        linked_chat_title: None,
+        members: Vec::new(),
         blocked: false,
         is_channel,
         is_member: dialog.is_some(),
@@ -188,23 +191,55 @@ pub(crate) fn on_full_chat(c: &mut TelegramClient, chat: ChatId, body: &[u8]) {
         return;
     };
     sync::ingest_users_chats(c, &resp.users, &resp.chats);
-    let Some(info) = c.chat_info.as_mut().filter(|i| i.chat == chat) else {
-        return;
-    };
-    info.loading = false;
     match resp.full_chat {
         enums::ChatFull::ChatFull(full) => {
-            info.bio = full.about;
-            info.invite_link = full.exported_invite.and_then(extract_invite_link);
-            if let enums::ChatParticipants::ChatParticipants(p) = full.participants {
-                info.member_count = Some(p.participants.len() as i32);
+            let invite_link = full.exported_invite.and_then(extract_invite_link);
+            let (member_count, members) =
+                if let enums::ChatParticipants::ChatParticipants(p) = full.participants {
+                    let count = Some(p.participants.len() as i32);
+                    let list = p
+                        .participants
+                        .iter()
+                        .take(60)
+                        .map(|part| {
+                            let (uid, role) = match part {
+                                enums::ChatParticipant::ChatParticipant(m) => {
+                                    (m.user_id, m.rank.clone())
+                                }
+                                enums::ChatParticipant::Creator(m) => (
+                                    m.user_id,
+                                    m.rank.clone().or_else(|| Some("Owner".to_owned())),
+                                ),
+                                enums::ChatParticipant::Admin(m) => (
+                                    m.user_id,
+                                    m.rank.clone().or_else(|| Some("Admin".to_owned())),
+                                ),
+                            };
+                            build_member_summary(c, uid, role)
+                        })
+                        .collect();
+                    (count, list)
+                } else {
+                    (None, Vec::new())
+                };
+            if let Some(info) = c.chat_info.as_mut().filter(|i| i.chat == chat) {
+                info.loading = false;
+                info.bio = full.about;
+                info.invite_link = invite_link;
+                if member_count.is_some() {
+                    info.member_count = member_count;
+                }
+                info.members = members;
             }
         }
         enums::ChatFull::ChannelFull(full) => {
             apply_channel_full(c, chat, *full);
             return;
         }
-        enums::ChatFull::CommunityFull(_) => {}
+        enums::ChatFull::CommunityFull(_) => {
+            finish_info_loading(c, chat);
+            return;
+        }
     }
     c.mark_dirty_slices(DirtySlices::CHAT_INFO);
 }
@@ -223,10 +258,14 @@ pub(crate) fn on_full_channel(c: &mut TelegramClient, chat: ChatId, body: &[u8])
 }
 
 fn apply_channel_full(c: &mut TelegramClient, chat: ChatId, full: types::ChannelFull) {
+    let linked_id = full.linked_chat_id.filter(|&id| id > 0);
+    let linked_title = linked_id.and_then(|id| c.chats.get(&id).map(|r| r.title.clone()));
+    let can_view_participants = full.can_view_participants;
+    let is_megagroup = matches!(chat, ChatId::Channel(cid) if c.chats.get(&cid).is_some_and(|r| r.is_megagroup || !r.is_broadcast));
     if let ChatId::Channel(cid) = chat
         && let Some(rec) = c.chats.get_mut(&cid)
     {
-        if full.linked_chat_id.is_some() {
+        if linked_id.is_some() {
             rec.has_discussion = true;
         }
         if full.participants_count.is_some() {
@@ -239,8 +278,93 @@ fn apply_channel_full(c: &mut TelegramClient, chat: ChatId, full: types::Channel
         info.member_count = full.participants_count.or(info.member_count);
         info.online_count = full.online_count.filter(|&n| n > 0);
         info.invite_link = full.exported_invite.and_then(extract_invite_link);
+        info.linked_chat_id = linked_id.map(ChatId::Channel);
+        info.linked_chat_title = linked_title;
+    }
+    if (can_view_participants || is_megagroup)
+        && let ChatId::Channel(cid) = chat
+        && let Some(rec) = c.chats.get(&cid)
+        && rec.access_hash != 0
+    {
+        let req = functions::channels::GetParticipants {
+            channel: enums::InputChannel::InputChannel(types::InputChannel {
+                channel_id: cid,
+                access_hash: rec.access_hash,
+            }),
+            filter: enums::ChannelParticipantsFilter::ChannelParticipantsRecent(
+                types::ChannelParticipantsRecent,
+            ),
+            offset: 0,
+            limit: 60,
+            hash: 0,
+        };
+        c.send_rpc_tracked(&req, PendingRpc::GetChannelParticipants { chat });
     }
     c.mark_dirty_slices(DirtySlices::CHAT_INFO.union(DirtySlices::MESSAGES));
+}
+
+pub(crate) fn on_channel_participants(c: &mut TelegramClient, chat: ChatId, body: &[u8]) {
+    let Ok(enums::channels::ChannelParticipants::ChannelParticipants(resp)) =
+        enums::channels::ChannelParticipants::from_bytes(body)
+    else {
+        return;
+    };
+    sync::ingest_users_chats(c, &resp.users, &resp.chats);
+    let members: Vec<ChatMemberSummary> = resp
+        .participants
+        .iter()
+        .filter_map(|part| match part {
+            enums::ChannelParticipant::ChannelParticipant(m) => {
+                Some(build_member_summary(c, m.user_id, m.rank.clone()))
+            }
+            enums::ChannelParticipant::Self_(m) => {
+                Some(build_member_summary(c, m.user_id, m.rank.clone()))
+            }
+            enums::ChannelParticipant::Creator(m) => Some(build_member_summary(
+                c,
+                m.user_id,
+                m.rank.clone().or_else(|| Some("Owner".to_owned())),
+            )),
+            enums::ChannelParticipant::Admin(m) => Some(build_member_summary(
+                c,
+                m.user_id,
+                m.rank.clone().or_else(|| Some("Admin".to_owned())),
+            )),
+            enums::ChannelParticipant::Banned(_) | enums::ChannelParticipant::Left(_) => None,
+        })
+        .collect();
+    if let Some(info) = c.chat_info.as_mut().filter(|i| i.chat == chat) {
+        info.members = members;
+        if resp.count > 0 {
+            info.member_count = Some(resp.count);
+        }
+        c.mark_dirty_slices(DirtySlices::CHAT_INFO);
+    }
+}
+
+fn build_member_summary(
+    c: &TelegramClient,
+    user_id: i64,
+    role: Option<String>,
+) -> ChatMemberSummary {
+    let key = ChatId::User(user_id).stable_key();
+    let rec = c.users.get(&user_id);
+    let name = rec.map_or_else(
+        || format!("User {user_id}"),
+        crate::updates::UserRecord::display_name,
+    );
+    let avatar_bytes = c.avatar_cache.get(&key).cloned().or_else(|| {
+        rec.and_then(|u| u.stripped_thumb.as_deref())
+            .and_then(expand_stripped_jpeg)
+    });
+    ChatMemberSummary {
+        user_id,
+        name,
+        username: rec.and_then(|u| u.username.clone()),
+        role: role.filter(|r| !r.is_empty()),
+        online: rec.is_some_and(|u| u.online),
+        avatar_bytes,
+    }
 }
 
 pub(crate) fn finish_info_loading(c: &mut TelegramClient, chat: ChatId) {

@@ -1,0 +1,299 @@
+//! Integration tests for swipeable media gallery, clickable profiles, and archived folder.
+#![cfg(feature = "preview")]
+
+mod support;
+
+use std::{cell::RefCell, rc::Rc};
+
+use crangram_client::model::{
+    ChatId, ChatInfoView, ChatMemberSummary, ChatMessage, ClientCommand, DeliveryState, FolderTab,
+    MessageAttachment, SharedBytes, SharedMediaTab,
+};
+use cranpose::prelude::{Key, KeyEvent};
+use support::{CHAT, conversation, render};
+
+const TINY_PNG: &[u8] = &[
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+    0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00,
+    0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D, 0xB0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E,
+    0x44, 0xAE, 0x42, 0x60, 0x82,
+];
+
+fn photo_message(id: i64, caption: &str) -> ChatMessage {
+    ChatMessage {
+        protected: false,
+        comments: None,
+        id,
+        sender_id: Some(ChatId::User(50)),
+        sender_name: "Alice".into(),
+        outgoing: false,
+        text: caption.into(),
+        entities: vec![],
+        date: 1_700_000_000 + (id as i32) * 10,
+        time_label: format!("12:{:02}", id % 60),
+        edited: false,
+        pinned: false,
+        forwarded_from: None,
+        forwarded_from_chat: None,
+        reply_to_id: None,
+        reply_preview: None,
+        delivery: DeliveryState::Read,
+        reactions: vec![],
+        attachment: Some(MessageAttachment::Photo {
+            bytes: Some(SharedBytes::from(TINY_PNG.to_vec())),
+            width: 320,
+            height: 240,
+            caption: String::new(),
+            downloading: false,
+        }),
+        ttl_seconds: 0,
+        ttl_remaining_secs: None,
+        is_service: false,
+        views: None,
+        post_author: None,
+        grouped_id: None,
+    }
+}
+
+#[test]
+fn gallery_navigates_across_chat_photos_zooms_saves_and_closes() {
+    let commands = Rc::new(RefCell::new(Vec::<ClientCommand>::new()));
+    let sink = Rc::clone(&commands);
+    let mut snap = conversation();
+    snap.active_messages = vec![
+        photo_message(11, "First shot"),
+        photo_message(12, "Second shot"),
+    ];
+
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+    assert!(robot.find_by_text("First shot").exists());
+
+    // Open gallery by clicking the first photo attachment.
+    assert!(robot.find_by_tag("photo-attachment-11").click());
+    robot.wait_for_motion();
+    robot.find_by_tag("media-gallery-modal").assert_exists();
+    robot.find_by_text("1 of 2 · 12:11").assert_exists();
+
+    // Advance to the second photo via the Liquid Glass Next button.
+    assert!(robot.find_by_tag("gallery-next-btn").click());
+    robot.wait_for_motion();
+    robot.find_by_text("2 of 2 · 12:12").assert_exists();
+    robot.find_by_text("Second shot").assert_exists();
+
+    // Navigate back via Left arrow key.
+    assert!(
+        robot
+            .shell_mut()
+            .on_key_event(&KeyEvent::key_down(Key::DirectionLeft, ""))
+    );
+    robot.wait_for_motion();
+    robot.find_by_text("1 of 2 · 12:11").assert_exists();
+
+    // Cycle zoom and trigger Save export.
+    assert!(robot.find_by_tag("gallery-zoom-btn").click());
+    robot.wait_for_motion();
+    robot.find_by_text("2x").assert_exists();
+
+    assert!(robot.find_by_tag("gallery-save-btn").click());
+    robot.wait_for_motion();
+    assert!(commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::RequestExportMedia {
+            chat: CHAT,
+            message_id: 11
+        }
+    )));
+
+    // Escape closes the gallery cleanly.
+    assert!(
+        robot
+            .shell_mut()
+            .on_key_event(&KeyEvent::key_down(Key::Escape, ""))
+    );
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("media-gallery-modal").exists());
+}
+
+#[test]
+fn tapping_sender_forwarded_and_member_rows_opens_their_profiles() {
+    let commands = Rc::new(RefCell::new(Vec::<ClientCommand>::new()));
+    let sink = Rc::clone(&commands);
+    let group = ChatId::Group(400);
+    let mut snap = conversation();
+    snap.active_chat = Some(group);
+    snap.dialogs[0].id = group;
+    snap.dialogs[0].title = "Rust Group".into();
+    snap.active_messages = vec![ChatMessage {
+        protected: false,
+        comments: None,
+        id: 21,
+        sender_id: Some(ChatId::User(707)),
+        sender_name: "Bob".into(),
+        outgoing: false,
+        text: "Check this out".into(),
+        entities: vec![],
+        date: 1_700_000_100,
+        time_label: "12:15".into(),
+        edited: false,
+        pinned: false,
+        forwarded_from: Some("Rust News".into()),
+        forwarded_from_chat: Some(ChatId::Channel(808)),
+        reply_to_id: None,
+        reply_preview: None,
+        delivery: DeliveryState::Read,
+        reactions: vec![],
+        attachment: None,
+        ttl_seconds: 0,
+        ttl_remaining_secs: None,
+        is_service: false,
+        views: None,
+        post_author: None,
+        grouped_id: None,
+    }];
+    snap.chat_info = Some(ChatInfoView {
+        chat: group,
+        title: "Rust Group".into(),
+        username: None,
+        phone: None,
+        bio: "Group for Rustacean discussions".into(),
+        member_count: Some(2),
+        online_count: Some(1),
+        common_chats_count: None,
+        invite_link: None,
+        blocked: false,
+        is_channel: false,
+        is_member: true,
+        verified: false,
+        loading: false,
+        active_tab: SharedMediaTab::Media,
+        shared_loading: false,
+        shared_items: vec![],
+        avatar_bytes: None,
+        avatar_color: 3,
+        linked_chat_id: Some(ChatId::Channel(808)),
+        linked_chat_title: Some("Rust News".into()),
+        members: vec![ChatMemberSummary {
+            user_id: 909,
+            name: "Carol".into(),
+            username: Some("carol_rs".into()),
+            role: Some("Admin".into()),
+            online: true,
+            avatar_bytes: None,
+        }],
+    });
+
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+
+    // Inside ChatInfo modal: switch to Members tab and tap Carol to open her user profile.
+    assert!(robot.find_by_tag("shared-tab-members").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("info-member-909").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("info-linked-chat").click());
+    robot.wait_for_motion();
+
+    let recorded = commands.borrow();
+    assert!(
+        recorded
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::OpenChatInfo(ChatId::User(909)))),
+        "expected OpenChatInfo(User(909)), got: {recorded:?}"
+    );
+    assert!(
+        recorded
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::OpenChatInfo(ChatId::Channel(808)))),
+        "expected OpenChatInfo(Channel(808)), got: {recorded:?}"
+    );
+}
+
+#[test]
+fn tapping_message_sender_and_forwarded_header_opens_profiles() {
+    let commands = Rc::new(RefCell::new(Vec::<ClientCommand>::new()));
+    let sink = Rc::clone(&commands);
+    let group = ChatId::Group(401);
+    let mut snap = conversation();
+    snap.active_chat = Some(group);
+    snap.dialogs[0].id = group;
+    snap.active_messages = vec![ChatMessage {
+        protected: false,
+        comments: None,
+        id: 22,
+        sender_id: Some(ChatId::User(707)),
+        sender_name: "Bob".into(),
+        outgoing: false,
+        text: "Shared note".into(),
+        entities: vec![],
+        date: 1_700_000_200,
+        time_label: "12:16".into(),
+        edited: false,
+        pinned: false,
+        forwarded_from: Some("Rust News".into()),
+        forwarded_from_chat: Some(ChatId::Channel(808)),
+        reply_to_id: None,
+        reply_preview: None,
+        delivery: DeliveryState::Read,
+        reactions: vec![],
+        attachment: None,
+        ttl_seconds: 0,
+        ttl_remaining_secs: None,
+        is_service: false,
+        views: None,
+        post_author: None,
+        grouped_id: None,
+    }];
+
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+    assert!(robot.find_by_tag("msg-sender-22").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("msg-forwarded-22").click());
+    robot.wait_for_motion();
+
+    let recorded = commands.borrow();
+    assert!(
+        recorded
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::OpenChatInfo(ChatId::User(707)))),
+        "expected sender profile open, got: {recorded:?}"
+    );
+    assert!(
+        recorded
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::OpenChatInfo(ChatId::Channel(808)))),
+        "expected forwarded channel profile open, got: {recorded:?}"
+    );
+}
+
+#[test]
+fn archived_chats_grouped_banner_opens_archived_folder() {
+    let commands = Rc::new(RefCell::new(Vec::<ClientCommand>::new()));
+    let sink = Rc::clone(&commands);
+    let mut snap = conversation();
+    snap.active_chat = None;
+    snap.folders = vec![
+        FolderTab {
+            id: 0,
+            title: "All Chats".into(),
+            unread_count: 1,
+        },
+        FolderTab {
+            id: 1,
+            title: "Archived".into(),
+            unread_count: 5,
+        },
+    ];
+    snap.active_folder_id = 0;
+
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+    assert!(robot.find_by_tag("archived-chats-banner").click());
+    robot.wait_for_motion();
+    assert!(
+        commands
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::SelectFolder(1))),
+        "expected SelectFolder(1), got: {:?}",
+        commands.borrow()
+    );
+}

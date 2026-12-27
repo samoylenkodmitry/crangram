@@ -124,6 +124,7 @@ pub(crate) enum PendingRpc {
     GetDialogs {
         mode: DialogPageMode,
     },
+    GetPeerDialogs,
     GetDialogFilters,
     GetContacts,
     SearchContacts,
@@ -153,6 +154,9 @@ pub(crate) enum PendingRpc {
         chat: ChatId,
     },
     GetFullChannelInfo {
+        chat: ChatId,
+    },
+    GetChannelParticipants {
         chat: ChatId,
     },
     LoadSharedMedia {
@@ -330,6 +334,12 @@ pub struct TelegramClient {
     pub(crate) dialogs_offset_date: i32,
     pub(crate) dialogs_offset_id: i32,
     pub(crate) dialogs_offset_peer: enums::InputPeer,
+    pub(crate) has_more_archived_dialogs: bool,
+    pub(crate) archived_dialogs_loading: bool,
+    pub(crate) archived_dialogs_loaded: bool,
+    pub(crate) archived_offset_date: i32,
+    pub(crate) archived_offset_id: i32,
+    pub(crate) archived_offset_peer: enums::InputPeer,
     pub(crate) messages: HashMap<i64, Vec<ChatMessage>>,
     pub(crate) pinned_messages: HashMap<i64, Vec<PinnedMessageSummary>>,
     pub(crate) pinned_loaded: HashSet<i64>,
@@ -493,6 +503,12 @@ impl TelegramClient {
             dialogs_offset_date: 0,
             dialogs_offset_id: 0,
             dialogs_offset_peer: enums::InputPeer::Empty(types::InputPeerEmpty),
+            has_more_archived_dialogs: false,
+            archived_dialogs_loading: false,
+            archived_dialogs_loaded: false,
+            archived_offset_date: 0,
+            archived_offset_id: 0,
+            archived_offset_peer: enums::InputPeer::Empty(types::InputPeerEmpty),
             messages: HashMap::new(),
             pinned_messages: HashMap::new(),
             pinned_loaded: HashSet::new(),
@@ -1025,6 +1041,7 @@ impl TelegramClient {
                 sync::on_channel_difference(self, channel_id, body, now_ms);
             }
             PendingRpc::GetDialogs { mode } => sync::on_dialogs(self, body, mode),
+            PendingRpc::GetPeerDialogs => sync::on_peer_dialogs(self, body),
             PendingRpc::GetDialogFilters => sync::on_dialog_filters(self, body),
             PendingRpc::GetContacts => sync::on_contacts(self, body),
             PendingRpc::SearchContacts => sync::on_contact_search(self, body),
@@ -1046,6 +1063,9 @@ impl TelegramClient {
             PendingRpc::GetFullUser { chat } => chat_info::on_full_user(self, chat, body),
             PendingRpc::GetFullChat { chat } => chat_info::on_full_chat(self, chat, body),
             PendingRpc::GetFullChannelInfo { chat } => chat_info::on_full_channel(self, chat, body),
+            PendingRpc::GetChannelParticipants { chat } => {
+                chat_info::on_channel_participants(self, chat, body);
+            }
             PendingRpc::LoadSharedMedia { chat, tab } => {
                 chat_info::on_shared_media(self, chat, tab, body);
             }
@@ -1226,11 +1246,22 @@ impl TelegramClient {
                 transfers::on_export_auth_error(self, dc_id);
                 return;
             }
-            PendingRpc::GetDialogs { .. } => {
-                self.dialogs_loading = false;
+            PendingRpc::GetDialogs { mode } => {
+                if matches!(
+                    mode,
+                    DialogPageMode::ArchivedInitial | DialogPageMode::ArchivedAppend
+                ) {
+                    self.archived_dialogs_loading = false;
+                } else {
+                    self.dialogs_loading = false;
+                }
                 log::warn!("messages.getDialogs failed: {error}");
                 self.status_banner = Some(format_rpc_error(&error));
                 self.mark_dirty();
+                return;
+            }
+            PendingRpc::GetPeerDialogs | PendingRpc::GetChannelParticipants { .. } => {
+                log::debug!("optional dialog/participant fetch failed: {error}");
                 return;
             }
             PendingRpc::GetHistory { chat } => {
@@ -1475,8 +1506,16 @@ impl TelegramClient {
             self.cached_snapshot.contacts = self.contacts.clone();
             self.cached_snapshot.search_results = self.search_results.clone();
             self.cached_snapshot.contact_search_results = self.contact_search_results.clone();
-            self.cached_snapshot.has_more_dialogs = self.has_more_dialogs;
-            self.cached_snapshot.dialogs_loading = self.dialogs_loading;
+            self.cached_snapshot.has_more_dialogs = if self.active_folder_id == 1 {
+                self.has_more_archived_dialogs
+            } else {
+                self.has_more_dialogs
+            };
+            self.cached_snapshot.dialogs_loading = if self.active_folder_id == 1 {
+                self.archived_dialogs_loading
+            } else {
+                self.dialogs_loading
+            };
         }
 
         if mask.intersects(DirtySlices::ACTIVE_CHAT) {
@@ -1553,37 +1592,51 @@ impl TelegramClient {
             let now_ms = unix_time_ms();
             self.cached_snapshot.active_call = self.active_call.as_ref().map(|call| {
                 let m = call.session.metrics(now_ms);
-                let (state, duration_secs, peer_muted, peer_video_active, active_endpoint) =
-                    match &call.tgcalls {
-                        Some(tg) => {
-                            let connected = tg.is_connected();
-                            let st = if connected && !matches!(m.state, CallState::Ended(_)) {
-                                CallState::Active
+                let (
+                    state,
+                    duration_secs,
+                    peer_muted,
+                    peer_video_active,
+                    peer_video_rotation_deg,
+                    active_endpoint,
+                ) = match &call.tgcalls {
+                    Some(tg) => {
+                        let connected = tg.is_connected();
+                        let st = if connected && !matches!(m.state, CallState::Ended(_)) {
+                            CallState::Active
+                        } else {
+                            m.state
+                        };
+                        let dur = call.tgcalls_connected_at_ms.map_or(m.duration_secs, |at| {
+                            (now_ms.saturating_sub(at) / 1_000) as u32
+                        });
+                        let ep = if connected {
+                            Some(if tg.is_relayed() {
+                                EndpointKind::Reflector
                             } else {
-                                m.state
-                            };
-                            let dur = call.tgcalls_connected_at_ms.map_or(m.duration_secs, |at| {
-                                (now_ms.saturating_sub(at) / 1_000) as u32
-                            });
-                            let ep = if connected {
-                                Some(if tg.is_relayed() {
-                                    EndpointKind::Reflector
-                                } else {
-                                    EndpointKind::PeerToPeer
-                                })
-                            } else {
-                                m.active_endpoint
-                            };
-                            (st, dur, tg.is_peer_muted(), tg.is_peer_video_active(), ep)
-                        }
-                        None => (
-                            m.state,
-                            m.duration_secs,
-                            call.session.is_peer_muted(),
-                            false,
-                            m.active_endpoint,
-                        ),
-                    };
+                                EndpointKind::PeerToPeer
+                            })
+                        } else {
+                            m.active_endpoint
+                        };
+                        (
+                            st,
+                            dur,
+                            tg.is_peer_muted(),
+                            tg.is_peer_video_active(),
+                            tg.peer_video_rotation(),
+                            ep,
+                        )
+                    }
+                    None => (
+                        m.state,
+                        m.duration_secs,
+                        call.session.is_peer_muted(),
+                        false,
+                        0,
+                        m.active_endpoint,
+                    ),
+                };
                 VoipCallView {
                     peer_name: call.peer_name.clone(),
                     peer_user_id: call.session.peer_id(),
@@ -1600,6 +1653,7 @@ impl TelegramClient {
                     peer_muted,
                     local_video_active: call.local_video_active,
                     peer_video_active,
+                    peer_video_rotation_deg,
                     remote_video: call
                         .remote_video_frames
                         .as_ref()

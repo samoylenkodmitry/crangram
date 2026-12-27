@@ -91,6 +91,7 @@ pub(crate) fn handle_send_text(
             protected: crate::updates::chat_protected(chat, &c.chats),
             comments: None,
             id: random_id,
+            sender_id: c.session.user_id.map(ChatId::User),
             sender_name: "You".to_owned(),
             outgoing: true,
             text: body.clone(),
@@ -100,6 +101,7 @@ pub(crate) fn handle_send_text(
             edited: false,
             pinned: false,
             forwarded_from: None,
+            forwarded_from_chat: None,
             reply_to_id,
             reply_preview,
             delivery: DeliveryState::Pending,
@@ -906,11 +908,21 @@ pub(crate) fn ingest_short_user_message(
         .as_deref()
         .map_or_else(Vec::new, |list| parse_entities(&m.message, list));
     let forwarded_from = extract_forwarded_from(m.fwd_from.as_ref(), &c.users, &c.chats);
+    let forwarded_from_chat = m
+        .fwd_from
+        .as_ref()
+        .and_then(|fwd| fwd.from_id.as_ref())
+        .map(crate::updates::peer_to_chat_id);
     let reply_to_id = extract_reply_to_id(m.reply_to.as_ref());
     let chat_msg = ChatMessage {
         protected: crate::updates::chat_protected(chat, &c.chats),
         comments: None,
         id: i64::from(m.id),
+        sender_id: if m.out {
+            c.session.user_id.map(ChatId::User)
+        } else {
+            Some(chat)
+        },
         sender_name: sender_name.clone(),
         outgoing: m.out,
         text: m.message,
@@ -920,6 +932,7 @@ pub(crate) fn ingest_short_user_message(
         edited: false,
         pinned: false,
         forwarded_from,
+        forwarded_from_chat,
         reply_to_id,
         reply_preview: None,
         delivery: if m.out {
@@ -962,11 +975,17 @@ pub(crate) fn ingest_short_chat_message(
         .as_deref()
         .map_or_else(Vec::new, |list| parse_entities(&m.message, list));
     let forwarded_from = extract_forwarded_from(m.fwd_from.as_ref(), &c.users, &c.chats);
+    let forwarded_from_chat = m
+        .fwd_from
+        .as_ref()
+        .and_then(|fwd| fwd.from_id.as_ref())
+        .map(crate::updates::peer_to_chat_id);
     let reply_to_id = extract_reply_to_id(m.reply_to.as_ref());
     let chat_msg = ChatMessage {
         protected: crate::updates::chat_protected(chat, &c.chats),
         comments: None,
         id: i64::from(m.id),
+        sender_id: Some(ChatId::User(m.from_id)),
         sender_name: sender_name.clone(),
         outgoing: m.out,
         text: m.message,
@@ -976,6 +995,7 @@ pub(crate) fn ingest_short_chat_message(
         edited: false,
         pinned: false,
         forwarded_from,
+        forwarded_from_chat,
         reply_to_id,
         reply_preview: None,
         delivery: if m.out {

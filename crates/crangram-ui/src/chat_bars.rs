@@ -24,7 +24,7 @@ use crate::{
     theme::{CrangramPalette, text_style},
     widgets::{
         Callback, CrangramVerticalScrollbar, IdCallback, InputFieldSpec, PillButton,
-        StyledTextField, single_line_options,
+        StyledTextField, glass_bar_modifier, single_line_options,
     },
 };
 
@@ -65,9 +65,7 @@ pub(crate) fn PinnedMessageBanner(
     };
 
     Column(
-        Modifier::empty()
-            .fill_max_width()
-            .background(palette.sidebar_bg)
+        glass_bar_modifier(Modifier::empty().fill_max_width(), 0.0, palette)
             .test_tag("pinned-banner"),
         ColumnSpec::new(),
         move || {
@@ -208,9 +206,7 @@ pub(crate) fn InChatSearchBar(
     };
 
     Column(
-        Modifier::empty()
-            .fill_max_width()
-            .background(palette.sidebar_bg)
+        glass_bar_modifier(Modifier::empty().fill_max_width(), 0.0, palette)
             .test_tag("in-chat-search-bar"),
         ColumnSpec::new(),
         move || {
@@ -473,9 +469,7 @@ pub(crate) fn SelectionActionBar(props: SelectionBarProps, palette: CrangramPale
         format!("{} selected", props.selected_count)
     };
     Column(
-        Modifier::empty()
-            .fill_max_width()
-            .background(palette.sidebar_bg)
+        glass_bar_modifier(Modifier::empty().fill_max_width(), 0.0, palette)
             .padding_each(0.0, 0.0, 0.0, bottom_pad)
             .test_tag("selection-bar"),
         ColumnSpec::new(),
@@ -565,9 +559,7 @@ pub(crate) fn ForumTopicsStrip(
     }
     let list_state = rememberLazyListState();
     Column(
-        Modifier::empty()
-            .fill_max_width()
-            .background(palette.sidebar_bg)
+        glass_bar_modifier(Modifier::empty().fill_max_width(), 0.0, palette)
             .test_tag("forum-topics-strip"),
         ColumnSpec::new(),
         move || {

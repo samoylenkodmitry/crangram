@@ -231,6 +231,31 @@ impl DialogFilterRule {
         }
     }
 
+    /// Explicit peer IDs (`pinned_peers` + `include_peers`) declared by this folder filter.
+    #[must_use]
+    pub fn explicit_peers(&self) -> Vec<ChatId> {
+        match self {
+            Self::Filter {
+                pinned_peers,
+                include_peers,
+                ..
+            }
+            | Self::Chatlist {
+                pinned_peers,
+                include_peers,
+                ..
+            } => {
+                let mut peers = Vec::with_capacity(pinned_peers.len() + include_peers.len());
+                for &id in pinned_peers.iter().chain(include_peers.iter()) {
+                    if !peers.contains(&id) {
+                        peers.push(id);
+                    }
+                }
+                peers
+            }
+        }
+    }
+
     /// Reports whether `dialog` belongs inside this folder filter.
     #[must_use]
     pub fn matches(
@@ -1077,6 +1102,16 @@ pub fn extract_forwarded_from(
     })
 }
 
+/// Extracts `(chat_id, message_id, unix_date)` from a TL `Message` (regular or service).
+#[must_use]
+pub fn message_date(msg: &enums::Message) -> Option<(ChatId, i32, i32)> {
+    match msg {
+        enums::Message::Message(m) => Some((peer_to_chat_id(&m.peer_id), m.id, m.date)),
+        enums::Message::Service(s) => Some((peer_to_chat_id(&s.peer_id), s.id, s.date)),
+        enums::Message::Empty(_) => None,
+    }
+}
+
 /// Converts a TL `Message` into an [`ExtractedMessage`].
 #[must_use]
 pub fn extract_chat_message(
@@ -1088,6 +1123,16 @@ pub fn extract_chat_message(
     match msg {
         enums::Message::Message(m) => {
             let chat = peer_to_chat_id(&m.peer_id);
+            let sender_id = m.from_id.as_ref().map(peer_to_chat_id).or_else(|| {
+                if !m.out {
+                    Some(chat)
+                } else {
+                    users
+                        .values()
+                        .find(|u| u.is_self)
+                        .map(|u| ChatId::User(u.id))
+                }
+            });
             let sender_name = if let Some(peer) = m.from_id.as_ref() {
                 peer_display_name(users, chats, peer)
             } else if m.out {
@@ -1108,6 +1153,11 @@ pub fn extract_chat_message(
                 .as_ref()
                 .map_or_else(Vec::new, extract_reactions);
             let forwarded_from = extract_forwarded_from(m.fwd_from.as_ref(), users, chats);
+            let forwarded_from_chat = m
+                .fwd_from
+                .as_ref()
+                .and_then(|fwd| fwd.from_id.as_ref())
+                .map(peer_to_chat_id);
             let reply_to_id = extract_reply_to_id(m.reply_to.as_ref());
             let delivery = if m.out {
                 DeliveryState::Sent
@@ -1121,6 +1171,7 @@ pub fn extract_chat_message(
                     .as_ref()
                     .and_then(crate::PostComments::from_replies),
                 id: i64::from(m.id),
+                sender_id,
                 sender_name,
                 outgoing: m.out,
                 text: m.message.clone(),
@@ -1130,6 +1181,7 @@ pub fn extract_chat_message(
                 edited: m.edit_date.is_some(),
                 pinned: m.pinned,
                 forwarded_from,
+                forwarded_from_chat,
                 reply_to_id,
                 reply_preview: None,
                 delivery,
@@ -1151,6 +1203,7 @@ pub fn extract_chat_message(
         }
         enums::Message::Service(s) => {
             let chat = peer_to_chat_id(&s.peer_id);
+            let sender_id = s.from_id.as_ref().map(peer_to_chat_id);
             let sender_name = s
                 .from_id
                 .as_ref()
@@ -1160,6 +1213,7 @@ pub fn extract_chat_message(
                 protected: true,
                 comments: None,
                 id: i64::from(s.id),
+                sender_id,
                 sender_name,
                 outgoing: s.out,
                 text,
@@ -1169,6 +1223,7 @@ pub fn extract_chat_message(
                 edited: false,
                 pinned: false,
                 forwarded_from: None,
+                forwarded_from_chat: None,
                 reply_to_id: None,
                 reply_preview: None,
                 delivery: DeliveryState::Read,

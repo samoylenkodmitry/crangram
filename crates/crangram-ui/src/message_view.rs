@@ -11,15 +11,16 @@ use crangram_voip::protocol::CallMedia;
 use cranpose::{
     DisposableEffect, LaunchedEffect, MutableState,
     clipboard_session::clipboard_write_text,
+    liquid::{Glass, LiquidModifierExt, LiquidShape},
     prelude::{
         Alignment, AnimateScroll, Box, BoxSpec, Brush, Canvas, CollectEvents, Color, Column,
         ColumnSpec, CornerRadii, DragAndDropTarget, DragHover, DroppedData, HorizontalAlignment,
         ImeAction, Key, KeyEventType, LazyColumn, LazyColumnSpec, LazyItems, LazyListScope,
-        LazyListState, LinearArrangement, Modifier, PaddingValues, Point, Rect, RoundedCornerShape,
-        Row, RowSpec, Size, Text, TextFieldState, TextWithOptions, UnhandledKeyEvents,
-        VerticalAlignment, composable, key, remember, rememberClipboardPastes,
-        rememberDragAndDropHover, rememberLazyListState, rememberMutableStateOf,
-        rich_clipboard_supported, unix_time_secs, window_insets,
+        LazyListState, LinearArrangement, Modifier, PaddingValues, Point, PointerEventKind, Rect,
+        RoundedCornerShape, Row, RowSpec, Size, Text, TextFieldState, TextWithOptions,
+        UnhandledKeyEvents, VerticalAlignment, composable, key, local_focus_manager, remember,
+        rememberClipboardPastes, rememberDragAndDropHover, rememberLazyListState,
+        rememberMutableStateOf, rich_clipboard_supported, unix_time_secs, window_insets,
     },
     text::FontWeight,
     widgets::{CircularProgressIndicator, Dialog, DialogSpec, FlowRow, FlowSpec},
@@ -42,9 +43,12 @@ use crate::{
     expression_picker::ExpressionPickerPanel,
     icons::{BrandMark, IconButtonSpec, IconKind, VectorIcon, VectorIconButton},
     media_album::{AlbumBubbleData, MediaAlbumBubble},
+    media_gallery::{
+        MediaGalleryDialog, PhotoSaveCallback, collect_gallery_items, single_photo_gallery_item,
+    },
     message_content::{
-        AttachmentContext, AttachmentView, LightboxPhoto, MessageMetaRow, PhotoLightboxDialog,
-        ReactionsStrip, RichMessageBody, VoiceMeta,
+        AttachmentContext, AttachmentView, LightboxPhoto, MessageMetaRow, ReactionsStrip,
+        RichMessageBody, VoiceMeta,
     },
     paste_handler::{
         PasteContext, PasteOrigin, ShortcutKind, handle_clipboard_payload, trigger_menu_paste,
@@ -57,7 +61,8 @@ use crate::{
     widgets::{
         Avatar, AvatarSpec, Callback, CrangramVerticalScrollbar, FocusRef, IdCallback,
         InputFieldSpec, PillButton, StyledTextField, day_bucket, format_compact_u32,
-        format_date_divider, format_duration, format_ttl, single_line_options,
+        format_date_divider, format_duration, format_ttl, glass_bar_modifier, glass_modal_modifier,
+        single_line_options,
     },
 };
 
@@ -697,8 +702,9 @@ pub(crate) fn MessagePane(
         },
     );
 
+    let last_older_total = rememberMutableStateOf(|| None::<(ChatId, usize)>);
     // Auto-fetch older messages when scrolling close to the top of the reversed timeline,
-    // without subscribing MessagePane itself to scroll position changes.
+    // using the actual last visible item index rather than only the first visible index.
     CollectFlow(
         (
             chat_id,
@@ -707,18 +713,48 @@ pub(crate) fn MessagePane(
             history_loading,
             total_items,
         ),
-        snapshotFlow(move || list_state.first_visible_item_index()).distinct_until_changed(),
-        move |first_visible| {
+        snapshotFlow(move || {
+            let first_vis = list_state.first_visible_item_index();
+            let last_vis = list_state
+                .with_layout_info(|info| info.visible_items_info.last().map(|item| item.index))
+                .flatten();
+            (first_vis, last_vis)
+        })
+        .distinct_until_changed(),
+        move |(first_visible, last_visible)| {
             if first_visible == 0 && unseen_below.get_non_reactive() > 0 {
                 unseen_below.set(0);
             }
             if has_more_history
                 && !is_secret
                 && !history_loading
+                && first_visible > 0
                 && total_items > 4
-                && first_visible.saturating_add(4) >= total_items
+                && last_visible.is_some_and(|idx| idx.saturating_add(6) >= total_items)
+                && last_older_total.get_non_reactive() != Some((chat_id, total_items))
             {
+                last_older_total.set(Some((chat_id, total_items)));
                 vm.get().on_load_older();
+            }
+        },
+    );
+
+    let focus_manager = local_focus_manager().current();
+    let mut prev_chat_scroll: Option<(usize, i32)> = None;
+    CollectFlow(
+        chat_id,
+        snapshotFlow(move || {
+            (
+                list_state.first_visible_item_index(),
+                list_state.first_visible_item_scroll_offset().round() as i32,
+            )
+        })
+        .distinct_until_changed(),
+        move |pos| {
+            if let Some((prev_idx, prev_off)) = prev_chat_scroll.replace(pos)
+                && (prev_idx != pos.0 || (prev_off - pos.1).abs() >= 6)
+            {
+                let _ = focus_manager.clear_focus();
             }
         },
     );
@@ -726,6 +762,7 @@ pub(crate) fn MessagePane(
     let bubble_max_w = (layout.max_width_dp * 0.75).clamp(210.0, 500.0);
     let msgs_for_reply = Arc::clone(&messages_arc);
     let msgs_for_list = Arc::clone(&messages_arc);
+    let msgs_for_gallery = Arc::clone(&messages_arc);
     let messages_for_up = messages_arc;
     let timeline_for_reply = Rc::clone(&timeline);
 
@@ -792,6 +829,7 @@ pub(crate) fn MessagePane(
     let chat_title = dialog
         .as_ref()
         .map_or_else(String::new, |d| d.title.clone());
+    let chat_title_gallery = chat_title.clone();
     let active_drop_hover = if can_post {
         pane_drag_hover
             .get()
@@ -930,7 +968,19 @@ pub(crate) fn MessagePane(
                     Modifier::empty()
                         .fill_max_width()
                         .weight(1.0)
-                        .clip_to_bounds(),
+                        .clip_to_bounds()
+                        .pointer_input(chat_id, move |pointer_scope| async move {
+                            pointer_scope
+                                .await_pointer_event_scope(|await_scope| async move {
+                                    loop {
+                                        let ev = await_scope.await_pointer_event().await;
+                                        if ev.kind == PointerEventKind::Down {
+                                            let _ = focus_manager.clear_focus();
+                                        }
+                                    }
+                                })
+                                .await;
+                        }),
                     BoxSpec::new(),
                     move || {
                         let tl = Rc::clone(&timeline_view);
@@ -1199,11 +1249,25 @@ pub(crate) fn MessagePane(
     }
 
     if let Some(photo) = lightbox_photo.get() {
-        PhotoLightboxDialog(
-            photo,
+        let mut items = collect_gallery_items(chat_id, &msgs_for_gallery);
+        let target = (photo.chat, photo.message_id);
+        if !items.iter().any(|it| (it.chat, it.message_id) == target) {
+            items = vec![single_photo_gallery_item(
+                photo.chat,
+                photo.message_id,
+                photo.bytes,
+                chat_title_gallery,
+                photo.caption,
+            )];
+        }
+        MediaGalleryDialog(
+            items,
+            target,
             palette,
             Callback::new(move || lightbox_photo.set(None)),
-            vm,
+            Some(PhotoSaveCallback::new(move |c, id| {
+                vm.get().on_export_media(c, id);
+            })),
         );
     }
 }
@@ -1341,8 +1405,12 @@ fn ScrollToBottomFab(badge: u32, palette: CrangramPalette, on_click: impl Fn() +
             Box(
                 Modifier::empty()
                     .size_points(44.0, 44.0)
-                    .background(palette.sidebar_bg)
-                    .rounded_corners(22.0)
+                    .glass_effect(Glass::regular().shape(LiquidShape::Capsule).tint(Color(
+                        palette.sidebar_bg.0,
+                        palette.sidebar_bg.1,
+                        palette.sidebar_bg.2,
+                        0.82,
+                    )))
                     .border(
                         1.0,
                         Brush::solid(palette.divider),
@@ -1432,18 +1500,14 @@ pub(crate) fn EmptyChatPlaceholder(modifier: Modifier, palette: CrangramPalette)
         modifier.fill_max_height().background(palette.window_bg),
         BoxSpec::new().content_alignment(Alignment::CENTER),
         move || {
-            let mut card = Modifier::empty()
-                .width_in(260.0, 360.0)
-                .background(bg)
-                .rounded_corners(20.0)
-                .padding_symmetric(28.0, 24.0);
+            let mut card =
+                glass_modal_modifier(Modifier::empty().width_in(260.0, 360.0), 22.0, palette)
+                    .padding_symmetric(28.0, 24.0);
             if drag_hovering {
-                card = card.border(1.5, palette.accent, RoundedCornerShape::uniform(20.0));
-            } else {
-                card = card.border(
-                    1.0,
-                    Brush::solid(palette.divider),
-                    RoundedCornerShape::uniform(20.0),
+                card = card.background(bg).rounded_corners(22.0).border(
+                    1.5,
+                    palette.accent,
+                    RoundedCornerShape::uniform(22.0),
                 );
             }
             Column(
@@ -1564,11 +1628,19 @@ fn ChatHeader(
     let peer_name_call = title.clone();
 
     Row(
-        Modifier::empty()
-            .fill_max_width()
-            .background(palette.sidebar_bg)
-            .background(header_bg)
-            .padding_symmetric(8.0, 6.0),
+        if is_secret {
+            Modifier::empty()
+                .fill_max_width()
+                .glass_effect(
+                    Glass::regular()
+                        .shape(LiquidShape::RoundedRect(0.0))
+                        .tint(header_bg),
+                )
+                .padding_symmetric(8.0, 6.0)
+        } else {
+            glass_bar_modifier(Modifier::empty().fill_max_width(), 0.0, palette)
+                .padding_symmetric(8.0, 6.0)
+        },
         RowSpec::new()
             .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
             .vertical_alignment(VerticalAlignment::CenterVertically),
@@ -1859,9 +1931,11 @@ pub(crate) fn MessageItemRow(
                         bubble_mod =
                             bubble_mod.border(2.0, Brush::solid(palette.accent), bubble_shape);
                     }
+                    let bubble_focus = local_focus_manager().current();
                     Column(
                         bubble_mod
                             .clickable(move |_: Point| {
+                                let _ = bubble_focus.clear_focus();
                                 if !selected_ids.get_non_reactive().is_empty() {
                                     toggle_selected_id(selected_ids, msg_id);
                                 } else {
@@ -1912,16 +1986,32 @@ pub(crate) fn MessageItemRow(
                                 && !grouped_with_prev
                                 && !msg_body.sender_name.is_empty()
                             {
+                                let mut sender_mod = Modifier::empty();
+                                if let Some(target_sender) = msg_body.sender_id {
+                                    sender_mod = sender_mod
+                                        .test_tag(format!("msg-sender-{msg_id}"))
+                                        .clickable(move |_: Point| {
+                                            vm.get().on_open_chat_info(target_sender);
+                                        });
+                                }
                                 Text(
                                     msg_body.sender_name.clone(),
-                                    Modifier::empty(),
+                                    sender_mod,
                                     text_style(12.0, FontWeight::BOLD, palette.accent_text),
                                 );
                             }
                             if let Some(fwd) = &msg_body.forwarded_from {
+                                let mut fwd_mod = Modifier::empty();
+                                if let Some(target_fwd) = msg_body.forwarded_from_chat {
+                                    fwd_mod = fwd_mod
+                                        .test_tag(format!("msg-forwarded-{msg_id}"))
+                                        .clickable(move |_: Point| {
+                                            vm.get().on_open_chat_info(target_fwd);
+                                        });
+                                }
                                 Text(
                                     format!("Forwarded from {fwd}"),
-                                    Modifier::empty(),
+                                    fwd_mod,
                                     text_style(
                                         11.5,
                                         FontWeight::MEDIUM,
@@ -2088,15 +2178,7 @@ pub(crate) fn MessageActionsDialog(
             let pr = preview_reply.clone();
             let rb_panel = read_by.clone();
             Column(
-                Modifier::empty()
-                    .width_in(260.0, 360.0)
-                    .background(palette.sidebar_bg)
-                    .rounded_corners(16.0)
-                    .border(
-                        1.0,
-                        Brush::solid(palette.divider),
-                        RoundedCornerShape::uniform(16.0),
-                    )
+                glass_modal_modifier(Modifier::empty().width_in(260.0, 360.0), 18.0, palette)
                     .padding(14.0),
                 ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(12.0)),
                 move || {
@@ -2299,14 +2381,40 @@ pub(crate) fn MessageActionsDialog(
                                         ),
                                     );
                                     for reader in rb.readers.iter().take(8) {
-                                        Text(
-                                            format!("{} · {}", reader.name, reader.read_time_label),
-                                            Modifier::empty(),
-                                            text_style(
-                                                12.0,
-                                                FontWeight::NORMAL,
-                                                palette.text_primary,
-                                            ),
+                                        let reader_uid = reader.user_id;
+                                        let label =
+                                            format!("{} · {}", reader.name, reader.read_time_label);
+                                        Row(
+                                            Modifier::empty()
+                                                .fill_max_width()
+                                                .rounded_corners(6.0)
+                                                .test_tag(format!("msg-reader-{reader_uid}"))
+                                                .clickable(move |_: Point| {
+                                                    vm.get().on_clear_message_read_by();
+                                                    selected_msg.set(None);
+                                                    vm.get().on_open_chat_info(ChatId::User(
+                                                        reader_uid,
+                                                    ));
+                                                })
+                                                .padding_symmetric(4.0, 3.0),
+                                            RowSpec::new()
+                                                .horizontal_arrangement(
+                                                    LinearArrangement::SpaceBetween,
+                                                )
+                                                .vertical_alignment(
+                                                    VerticalAlignment::CenterVertically,
+                                                ),
+                                            move || {
+                                                Text(
+                                                    label.clone(),
+                                                    Modifier::empty(),
+                                                    text_style(
+                                                        12.0,
+                                                        FontWeight::MEDIUM,
+                                                        palette.text_primary,
+                                                    ),
+                                                );
+                                            },
                                         );
                                     }
                                 }
@@ -2388,9 +2496,7 @@ fn ReadOnlyChannelBar(
     let insets = window_insets();
     let bottom_pad = insets.safe_area.bottom;
     Column(
-        Modifier::empty()
-            .fill_max_width()
-            .background(palette.sidebar_bg)
+        glass_bar_modifier(Modifier::empty().fill_max_width(), 0.0, palette)
             .padding_each(0.0, 0.0, 0.0, bottom_pad),
         ColumnSpec::new(),
         move || {
@@ -2516,9 +2622,7 @@ pub(crate) fn ComposerArea(
     });
 
     Column(
-        Modifier::empty()
-            .fill_max_width()
-            .background(palette.sidebar_bg)
+        glass_bar_modifier(Modifier::empty().fill_max_width(), 0.0, palette)
             .padding_each(0.0, 0.0, 0.0, bottom_pad),
         ColumnSpec::new(),
         move || {
@@ -2808,6 +2912,8 @@ fn ComposerInputOrRecordingSlot(
     let show_attach = slot.show_attach;
     let input_placeholder = slot.input_placeholder;
     let input_test_tag = slot.input_test_tag;
+    let ime_visible = window_insets().ime.bottom > 0.0;
+    let focus_manager = local_focus_manager().current();
 
     Row(
         Modifier::empty()
@@ -2817,6 +2923,21 @@ fn ComposerInputOrRecordingSlot(
             .horizontal_arrangement(LinearArrangement::SpacedBy(4.0))
             .vertical_alignment(VerticalAlignment::CenterVertically),
         move || {
+            if ime_visible {
+                Box(
+                    Modifier::empty().test_tag("composer-hide-keyboard-btn"),
+                    BoxSpec::new(),
+                    move || {
+                        VectorIconButton(
+                            IconKind::ArrowDown,
+                            IconButtonSpec::round(palette.surface, palette.text_secondary, 36.0),
+                            move || {
+                                let _ = focus_manager.clear_focus();
+                            },
+                        );
+                    },
+                );
+            }
             Box(
                 Modifier::empty().test_tag("composer-attach-btn"),
                 BoxSpec::new(),

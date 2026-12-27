@@ -145,6 +145,10 @@ impl DialogListViewModel {
         self.telegram.dispatch(ClientCommand::OpenChat(Some(chat)));
     }
 
+    pub(crate) fn on_open_chat_info(&self, chat: ChatId) {
+        self.telegram.dispatch(ClientCommand::OpenChatInfo(chat));
+    }
+
     pub(crate) fn on_send_attachment(
         &self,
         chat: ChatId,
