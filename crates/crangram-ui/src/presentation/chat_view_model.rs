@@ -5,8 +5,8 @@ use std::{cell::RefCell, rc::Rc, time::Duration};
 use coroflow::{FlowExt, MainScope, MutableStateFlow, SharingStarted, StateFlow, combine4};
 use crangram_client::{
     DiscussionAction, DiscussionTarget, RichText,
-    model::{ChatId, ClientCommand, DialogSummary, MessagePinAction},
-    rebase_spans,
+    model::{ChatId, ClientCommand, DialogSummary, MessagePinAction, SendDeliveryMode},
+    parse_markdown, rebase_spans,
 };
 use crangram_voip::protocol::CallMedia;
 
@@ -60,6 +60,7 @@ pub(crate) struct ChatViewModel {
     messages: Rc<AppMessages>,
     ui_state: StateFlow<ChatUiState>,
     composer_mode: MutableStateFlow<ComposerMode>,
+    delivery_mode: MutableStateFlow<SendDeliveryMode>,
     highlighted_msg_id: MutableStateFlow<Option<i64>>,
     has_pasted_rich: MutableStateFlow<bool>,
     last_typing_sent: RefCell<Option<(ChatId, i64)>>,
@@ -120,6 +121,7 @@ impl ChatViewModel {
             messages,
             ui_state,
             composer_mode,
+            delivery_mode: MutableStateFlow::new(SendDeliveryMode::Normal),
             highlighted_msg_id,
             has_pasted_rich: MutableStateFlow::new(false),
             last_typing_sent: RefCell::new(None),
@@ -134,6 +136,24 @@ impl ChatViewModel {
 
     pub(crate) fn composer_mode(&self) -> StateFlow<ComposerMode> {
         self.composer_mode.as_state_flow()
+    }
+
+    pub(crate) fn delivery_mode(&self) -> StateFlow<SendDeliveryMode> {
+        self.delivery_mode.as_state_flow()
+    }
+
+    pub(crate) fn on_toggle_silent_send(&self) {
+        let next = match self.delivery_mode.value() {
+            SendDeliveryMode::Normal => SendDeliveryMode::Silent,
+            SendDeliveryMode::Silent => SendDeliveryMode::Normal,
+        };
+        self.delivery_mode.set(next);
+    }
+
+    pub(crate) fn mention_candidates(&self) -> Vec<crate::composer_assist::MentionCandidate> {
+        let messages = self.telegram.messages().value().active_messages;
+        let dialogs = self.telegram.dialogs().value().dialogs;
+        crate::composer_assist::collect_mention_candidates(&messages, &dialogs)
     }
 
     pub(crate) fn highlighted_msg_id(&self) -> StateFlow<Option<i64>> {
@@ -217,24 +237,32 @@ impl ChatViewModel {
                     ComposerMode::Reply { message_id, .. } => Some(message_id),
                     _ => None,
                 };
-                let entities = self
-                    .pasted_rich
-                    .borrow_mut()
-                    .take()
-                    .and_then(|rich| {
-                        if rich.text.is_empty() || rich.entities.is_empty() {
-                            return None;
-                        }
-                        let start = text.find(&rich.text)?;
-                        Some(rebase_spans(&rich.entities, start, text.len()))
-                    })
-                    .unwrap_or_default();
+                let pasted_entities = self.pasted_rich.borrow_mut().take().and_then(|rich| {
+                    if rich.text.is_empty() || rich.entities.is_empty() {
+                        return None;
+                    }
+                    let start = text.find(&rich.text)?;
+                    Some(rebase_spans(&rich.entities, start, text.len()))
+                });
+                let (final_text, entities) = if let Some(entities) = pasted_entities {
+                    (text, entities)
+                } else {
+                    let parsed = parse_markdown(&text);
+                    if parsed.text.trim().is_empty() {
+                        (text, Vec::new())
+                    } else {
+                        (parsed.text, parsed.entities)
+                    }
+                };
                 self.has_pasted_rich.set(false);
+                let delivery_mode = self.delivery_mode.value();
+                self.delivery_mode.set(SendDeliveryMode::Normal);
                 self.telegram.dispatch(ClientCommand::SendText {
                     chat,
-                    text,
+                    text: final_text,
                     entities,
                     reply_to_id,
+                    delivery_mode,
                 });
             }
         }
@@ -287,6 +315,16 @@ impl ChatViewModel {
     pub(crate) fn on_delete_message(&self, chat: ChatId, message_id: i64) {
         self.telegram
             .dispatch(ClientCommand::DeleteMessage { chat, message_id });
+    }
+
+    pub(crate) fn on_delete_messages(&self, chat: ChatId, message_ids: Vec<i64>) {
+        match message_ids.as_slice() {
+            [] => {}
+            [single] => self.on_delete_message(chat, *single),
+            _ => self
+                .telegram
+                .dispatch(ClientCommand::DeleteMessages { chat, message_ids }),
+        }
     }
 
     pub(crate) fn on_toggle_reaction(&self, chat: ChatId, message_id: i64, emoji: String) {

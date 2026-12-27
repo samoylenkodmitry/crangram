@@ -50,7 +50,7 @@ use crate::{
         AppSnapshot, AuthStage, ChannelMembershipAction, ChatId, ChatInfoView, ChatMessage,
         ClientCommand, ConnectionStatus, ContactSummary, DeliveryState, DialogSummary, DirtySlices,
         FolderTab, InChatSearchState, MessageAttachment, PinnedMessageSummary, RemoteVideoStream,
-        SharedBytes, SharedMediaTab, VoipCallView,
+        SharedBytes, SharedMediaTab, TextSpan, VoipCallView,
     },
     storage::{
         SessionRecord, clear_media_cache, list_media_keys, load_drafts, load_secrets, load_session,
@@ -67,7 +67,9 @@ const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub(crate) enum PendingRpc {
     Discussion(discussion::Request),
-    ForwardMessage,
+    ForwardMessage {
+        count: usize,
+    },
     SendCode {
         phone: String,
     },
@@ -143,10 +145,11 @@ pub(crate) enum PendingRpc {
         chat: ChatId,
         message_id: i64,
         text: String,
+        entities: Vec<TextSpan>,
     },
-    DeleteMessage {
+    DeleteMessages {
         chat: ChatId,
-        message_id: i64,
+        message_ids: Vec<i64>,
     },
     SendReaction {
         chat: ChatId,
@@ -522,13 +525,23 @@ impl TelegramClient {
                 text,
                 entities,
                 reply_to_id,
-            } => messaging::handle_send_text(self, chat, text, entities, reply_to_id),
+                delivery_mode,
+            } => {
+                messaging::handle_send_text(self, chat, text, entities, reply_to_id, delivery_mode);
+            }
             ClientCommand::ForwardMessage {
                 source,
                 message_id,
                 destination,
             } => {
                 forwarding::send(self, source, message_id, destination);
+            }
+            ClientCommand::ForwardMessages {
+                source,
+                message_ids,
+                destination,
+            } => {
+                forwarding::send_many(self, source, message_ids, destination);
             }
             ClientCommand::EditMessage {
                 chat,
@@ -537,6 +550,9 @@ impl TelegramClient {
             } => messaging::handle_edit_message(self, chat, message_id, text),
             ClientCommand::DeleteMessage { chat, message_id } => {
                 messaging::handle_delete_message(self, chat, message_id);
+            }
+            ClientCommand::DeleteMessages { chat, message_ids } => {
+                messaging::handle_delete_messages(self, chat, message_ids);
             }
             ClientCommand::ToggleReaction {
                 chat,
@@ -858,7 +874,9 @@ impl TelegramClient {
 
     fn handle_rpc_result(&mut self, pending: PendingRpc, body: &[u8], now_ms: u64) {
         match pending {
-            PendingRpc::ForwardMessage => forwarding::on_result(self, body, now_ms),
+            PendingRpc::ForwardMessage { count } => {
+                forwarding::on_result(self, count, body, now_ms);
+            }
             PendingRpc::Discussion(request) => discussion::on_result(self, request, body, now_ms),
             PendingRpc::SendCode { phone } => auth::on_send_code(self, phone, body),
             PendingRpc::SignIn { .. } | PendingRpc::CheckPassword => auth::on_sign_in(self, body),
@@ -914,9 +932,10 @@ impl TelegramClient {
                 chat,
                 message_id,
                 text,
-            } => messaging::on_edited_message(self, chat, message_id, text),
-            PendingRpc::DeleteMessage { chat, message_id } => {
-                messaging::remove_cloud_message(self, chat, message_id);
+                entities,
+            } => messaging::on_edited_message(self, chat, message_id, text, entities),
+            PendingRpc::DeleteMessages { chat, message_ids } => {
+                messaging::remove_cloud_messages(self, chat, &message_ids);
             }
             PendingRpc::SendReaction {
                 chat,

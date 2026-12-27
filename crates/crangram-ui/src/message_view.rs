@@ -5,6 +5,7 @@ use std::{collections::BTreeSet, rc::Rc, sync::Arc, time::Duration};
 use coroflow::FlowExt;
 use crangram_client::model::{
     ChatId, ChatMessage, DeliveryState, DialogSummary, MessageAttachment, MessagePinAction,
+    SendDeliveryMode,
 };
 use crangram_voip::protocol::CallMedia;
 use cranpose::{
@@ -28,7 +29,10 @@ use cranpose_coroflow::{
 };
 
 use crate::{
-    chat_bars::{InChatSearchBar, PinPermissions, PinnedMessageBanner},
+    chat_bars::{
+        InChatSearchBar, PinPermissions, PinnedMessageBanner, SelectionActionBar, SelectionBarProps,
+    },
+    composer_assist::{ComposerAutocompleteBar, ComposerFormatStrip, try_format_shortcut},
     data::{AppServices, RecordingSlice},
     drop_handler::{
         DropDispatchGate, DropZoneOverlay, append_text_to_composer, dropped_text_payload,
@@ -273,10 +277,39 @@ fn field_with_cursor_at_end(text: &str) -> TextFieldState {
     field
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum MessageSelection {
     Actions(i64),
-    Forward(i32),
+    Forward(Vec<i32>),
+}
+
+fn toggle_selected_id(selected_ids: MutableState<BTreeSet<i64>>, msg_id: i64) {
+    let mut set = selected_ids.get_non_reactive();
+    if !set.remove(&msg_id) {
+        set.insert(msg_id);
+    }
+    selected_ids.set(set);
+}
+
+fn format_selected_copy_text(messages: &[ChatMessage], selected: &BTreeSet<i64>) -> String {
+    let picked: Vec<&ChatMessage> = messages
+        .iter()
+        .filter(|m| selected.contains(&m.id) && !m.text.is_empty())
+        .collect();
+    if picked.len() <= 1 {
+        return picked.first().map_or_default(|m| m.text.clone());
+    }
+    picked
+        .into_iter()
+        .map(|m| {
+            if m.sender_name.is_empty() {
+                m.text.clone()
+            } else {
+                format!("{}: {}", m.sender_name, m.text)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }
 
 #[composable]
@@ -329,6 +362,7 @@ pub(crate) fn MessagePane(
     };
 
     let selected_msg = rememberMutableStateOf(|| None::<MessageSelection>);
+    let selected_ids = rememberMutableStateOf(BTreeSet::<i64>::new);
     let selection = selected_msg.get();
     let action_message = if let Some(MessageSelection::Actions(id)) = selection {
         state
@@ -454,8 +488,15 @@ pub(crate) fn MessagePane(
         {
             return true;
         }
+        if can_post_for_keys && try_format_shortcut(event, composer_state) {
+            return true;
+        }
         if event.type_() != KeyEventType::KeyDown || event.key() != Key::Escape {
             return false;
+        }
+        if !selected_ids.get_non_reactive().is_empty() {
+            selected_ids.set(BTreeSet::new());
+            return true;
         }
         if show_chat_search.get_non_reactive() {
             show_chat_search.set(false);
@@ -960,6 +1001,8 @@ pub(crate) fn MessagePane(
                                                     if grouped_with_prev { 2.0 } else { 6.0 };
                                                 let is_highlighted =
                                                     highlighted_msg == Some(msg.id);
+                                                let is_checked =
+                                                    selected_ids.get().contains(&msg.id);
                                                 let jump_msg = jump_inner.clone();
                                                 Box(
                                                     Modifier::empty()
@@ -974,12 +1017,15 @@ pub(crate) fn MessagePane(
                                                                 is_group,
                                                                 grouped_with_prev,
                                                                 grouped_with_next,
-                                                                highlighted: is_highlighted,
+                                                                highlighted: is_highlighted
+                                                                    || is_checked,
+                                                                checked: is_checked,
                                                                 bubble_max_w,
                                                                 media_vm,
                                                                 voice_speed,
+                                                                selected_msg,
+                                                                selected_ids,
                                                             },
-                                                            selected_msg,
                                                             revealed_spoilers,
                                                             lightbox_photo,
                                                             jump_msg.clone(),
@@ -1002,7 +1048,49 @@ pub(crate) fn MessagePane(
                         ScrollToBottomOverlay(list_state, unseen_below, unread_count, palette);
                     },
                 );
-                if !can_post && !pending_secret {
+                let active_selection = selected_ids.get();
+                if !active_selection.is_empty() {
+                    let selected_count = active_selection.len();
+                    let copy_text = format_selected_copy_text(&msgs_col, &active_selection);
+                    let can_copy = !copy_text.is_empty();
+                    let forward_ids: Vec<i32> = msgs_col
+                        .iter()
+                        .filter(|m| active_selection.contains(&m.id))
+                        .filter_map(|m| m.forward_id(chat_id))
+                        .collect();
+                    let can_forward = !forward_ids.is_empty();
+                    let delete_ids: Vec<i64> = msgs_col
+                        .iter()
+                        .filter(|m| active_selection.contains(&m.id) && (can_post || m.outgoing))
+                        .map(|m| m.id)
+                        .collect();
+                    let can_delete = !delete_ids.is_empty();
+                    SelectionActionBar(
+                        SelectionBarProps {
+                            selected_count,
+                            can_copy,
+                            can_forward,
+                            can_delete,
+                            on_copy: Callback::new(move || {
+                                clipboard_write_text(&copy_text);
+                                selected_ids.set(BTreeSet::new());
+                            }),
+                            on_forward: Callback::new(move || {
+                                selected_msg
+                                    .set(Some(MessageSelection::Forward(forward_ids.clone())));
+                                selected_ids.set(BTreeSet::new());
+                            }),
+                            on_delete: Callback::new(move || {
+                                vm.get().on_delete_messages(chat_id, delete_ids.clone());
+                                selected_ids.set(BTreeSet::new());
+                            }),
+                            on_cancel: Callback::new(move || {
+                                selected_ids.set(BTreeSet::new());
+                            }),
+                        },
+                        palette,
+                    );
+                } else if !can_post && !pending_secret {
                     ReadOnlyChannelBar(chat_id, is_muted, palette, vm);
                 } else {
                     ComposerArea(
@@ -1027,12 +1115,23 @@ pub(crate) fn MessagePane(
         }
     });
 
-    if let Some(MessageSelection::Forward(id)) = selection {
-        crate::forward_dialog::ForwardDialog(chat_id, id, services, palette, move || {
+    if let Some(MessageSelection::Forward(ids)) = selection {
+        crate::forward_dialog::ForwardDialog(chat_id, ids, services, palette, move || {
             selected_msg.set(None);
         });
     } else if let Some(msg) = action_message {
-        MessageActionsDialog(chat_id, msg, is_secret, can_post, selected_msg, palette, vm);
+        MessageActionsDialog(
+            MessageActionsContext {
+                chat_id,
+                msg,
+                is_secret,
+                can_post,
+                selected_msg,
+                selected_ids,
+            },
+            palette,
+            vm,
+        );
     }
 
     if let Some(photo) = lightbox_photo.get() {
@@ -1598,21 +1697,25 @@ struct MessageRowData {
     grouped_with_prev: bool,
     grouped_with_next: bool,
     highlighted: bool,
+    checked: bool,
     bubble_max_w: f32,
     media_vm: Handle<MediaPlayerViewModel>,
     voice_speed: f32,
+    selected_msg: MutableState<Option<MessageSelection>>,
+    selected_ids: MutableState<BTreeSet<i64>>,
 }
 
 #[composable]
 fn MessageItemRow(
     data: MessageRowData,
-    selected_msg: MutableState<Option<MessageSelection>>,
     revealed_spoilers: MutableState<BTreeSet<i64>>,
     lightbox_photo: MutableState<Option<LightboxPhoto>>,
     on_jump_to_reply: IdCallback,
     palette: CrangramPalette,
     vm: Handle<ChatViewModel>,
 ) {
+    let selected_msg = data.selected_msg;
+    let selected_ids = data.selected_ids;
     if data.msg.is_service {
         CenteredPillDivider(data.msg.text, palette.sidebar_bg, palette.text_secondary);
         return;
@@ -1660,6 +1763,7 @@ fn MessageItemRow(
     let is_group = data.is_group;
     let grouped_with_prev = data.grouped_with_prev;
     let highlighted = data.highlighted;
+    let checked = data.checked;
     let media_vm = data.media_vm;
     let voice_speed = data.voice_speed;
 
@@ -1694,7 +1798,11 @@ fn MessageItemRow(
                     Column(
                         bubble_mod
                             .clickable(move |_: Point| {
-                                selected_msg.set(Some(MessageSelection::Actions(msg_id)));
+                                if !selected_ids.get_non_reactive().is_empty() {
+                                    toggle_selected_id(selected_ids, msg_id);
+                                } else {
+                                    selected_msg.set(Some(MessageSelection::Actions(msg_id)));
+                                }
                             })
                             .padding_symmetric(12.0, 6.0),
                         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(4.0)),
@@ -1715,6 +1823,26 @@ fn MessageItemRow(
                                     msg_body.attachment,
                                     Some(MessageAttachment::VoiceNote { .. })
                                 );
+                            if checked {
+                                Row(
+                                    Modifier::empty(),
+                                    RowSpec::new()
+                                        .horizontal_arrangement(LinearArrangement::SpacedBy(4.0))
+                                        .vertical_alignment(VerticalAlignment::CenterVertically),
+                                    move || {
+                                        VectorIcon(IconKind::Check, palette.accent_text, 12.0);
+                                        Text(
+                                            "Selected",
+                                            Modifier::empty(),
+                                            text_style(
+                                                11.0,
+                                                FontWeight::SEMI_BOLD,
+                                                palette.accent_text,
+                                            ),
+                                        );
+                                    },
+                                );
+                            }
                             if !outgoing
                                 && is_group
                                 && !grouped_with_prev
@@ -1847,16 +1975,28 @@ fn MessageItemRow(
     );
 }
 
-#[composable]
-fn MessageActionsDialog(
+#[derive(Clone, PartialEq)]
+struct MessageActionsContext {
     chat_id: ChatId,
     msg: ChatMessage,
     is_secret: bool,
     can_post: bool,
     selected_msg: MutableState<Option<MessageSelection>>,
+    selected_ids: MutableState<BTreeSet<i64>>,
+}
+
+#[composable]
+fn MessageActionsDialog(
+    ctx: MessageActionsContext,
     palette: CrangramPalette,
     vm: Handle<ChatViewModel>,
 ) {
+    let chat_id = ctx.chat_id;
+    let msg = ctx.msg;
+    let is_secret = ctx.is_secret;
+    let can_post = ctx.can_post;
+    let selected_msg = ctx.selected_msg;
+    let selected_ids = ctx.selected_ids;
     let msg_id = msg.id;
     let forward_id = msg.forward_id(chat_id);
     let text_copy = msg.text.clone();
@@ -1953,9 +2093,23 @@ fn MessageActionsDialog(
                                     "Forward",
                                     palette.text_primary,
                                     palette,
-                                    move || selected_msg.set(Some(MessageSelection::Forward(id))),
+                                    move || {
+                                        selected_msg.set(Some(MessageSelection::Forward(vec![id])));
+                                    },
                                 );
                             }
+                            ActionChip(
+                                IconKind::Check,
+                                "Select",
+                                palette.text_primary,
+                                palette,
+                                move || {
+                                    let mut set = BTreeSet::new();
+                                    set.insert(msg_id);
+                                    selected_ids.set(set);
+                                    selected_msg.set(None);
+                                },
+                            );
                             if !is_secret && can_post && msg_id > 0 && msg_id <= i64::from(i32::MAX)
                             {
                                 let pin_action = if msg_is_pinned {
@@ -2144,6 +2298,8 @@ fn ComposerArea(bindings: ComposerBindings, palette: CrangramPalette, vm: Handle
         .has_pasted_rich()
         .collectAsStateWithLifecycle()
         .get();
+    let delivery_mode = vm.get().delivery_mode().collectAsStateWithLifecycle().get();
+    let mention_candidates = vm.get().mention_candidates();
     let insets = window_insets();
     let bottom_pad = insets.safe_area.bottom.max(insets.ime.bottom);
 
@@ -2168,6 +2324,44 @@ fn ComposerArea(bindings: ComposerBindings, palette: CrangramPalette, vm: Handle
                 BoxSpec::new(),
                 || {},
             );
+            ComposerAutocompleteBar(composer_state, mention_candidates.clone(), palette);
+            if delivery_mode == SendDeliveryMode::Silent
+                && !matches!(composer_mode, ComposerMode::Edit { .. })
+            {
+                Row(
+                    Modifier::empty()
+                        .fill_max_width()
+                        .background(palette.accent_soft)
+                        .padding_symmetric(12.0, 4.0)
+                        .test_tag("composer-silent-banner"),
+                    RowSpec::new()
+                        .horizontal_arrangement(LinearArrangement::SpaceBetween)
+                        .vertical_alignment(VerticalAlignment::CenterVertically),
+                    move || {
+                        Row(
+                            Modifier::empty(),
+                            RowSpec::new()
+                                .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
+                                .vertical_alignment(VerticalAlignment::CenterVertically),
+                            move || {
+                                VectorIcon(IconKind::Muted, palette.accent_text, 13.0);
+                                Text(
+                                    "Sending silently (no notification sound)",
+                                    Modifier::empty(),
+                                    text_style(12.0, FontWeight::SEMI_BOLD, palette.accent_text),
+                                );
+                            },
+                        );
+                        PillButton(
+                            "Normal".to_string(),
+                            palette.surface,
+                            palette.text_secondary,
+                            Modifier::empty(),
+                            move || vm.get().on_toggle_silent_send(),
+                        );
+                    },
+                );
+            }
             if has_pasted_rich && !matches!(composer_mode, ComposerMode::Edit { .. }) {
                 Row(
                     Modifier::empty()
@@ -2207,6 +2401,12 @@ fn ComposerArea(bindings: ComposerBindings, palette: CrangramPalette, vm: Handle
                 }
             }
             if show_attach.get() {
+                ComposerFormatStrip(
+                    composer_state,
+                    delivery_mode,
+                    Callback::new(move || vm.get().on_toggle_silent_send()),
+                    palette,
+                );
                 let paste_menu_ctx = PasteContext {
                     chat_id,
                     scope,
@@ -2352,10 +2552,16 @@ fn ComposerInputOrRecordingSlot(
             .horizontal_arrangement(LinearArrangement::SpacedBy(4.0))
             .vertical_alignment(VerticalAlignment::CenterVertically),
         move || {
-            VectorIconButton(
-                IconKind::Attach,
-                IconButtonSpec::round(palette.surface, palette.text_secondary, 36.0),
-                move || show_attach.set(!show_attach.get()),
+            Box(
+                Modifier::empty().test_tag("composer-attach-btn"),
+                BoxSpec::new(),
+                move || {
+                    VectorIconButton(
+                        IconKind::Attach,
+                        IconButtonSpec::round(palette.surface, palette.text_secondary, 36.0),
+                        move || show_attach.set(!show_attach.get()),
+                    );
+                },
             );
             key(composer_state.id(), || {
                 StyledTextField(

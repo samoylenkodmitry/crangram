@@ -17,9 +17,9 @@ use crate::{
     media::encode_ogg_voice,
     model::{
         ChatId, ChatMessage, DeliveryState, DialogSummary, DirtySlices, MessageAttachment,
-        MessageReaction, TextSpan,
+        MessageReaction, SendDeliveryMode, TextSpan,
     },
-    rich_text::encode_entities,
+    rich_text::{encode_entities, parse_markdown},
     storage::{
         load_cached_message_media, load_media, media_blob_key, message_media_cache_key,
         save_drafts, save_secrets,
@@ -44,6 +44,7 @@ pub(crate) fn handle_send_text(
     text: String,
     entities: Vec<TextSpan>,
     reply_to_id: Option<i64>,
+    delivery_mode: SendDeliveryMode,
 ) {
     let trimmed_start = text.trim_start();
     let lead = text.len() - trimmed_start.len();
@@ -111,6 +112,7 @@ pub(crate) fn handle_send_text(
         tl_entities,
         reply_to_id.map(|id| id as i32),
         random_id,
+        delivery_mode,
     );
     c.send_rpc_tracked(&req, PendingRpc::SendText { chat, random_id });
 }
@@ -121,6 +123,7 @@ pub(super) fn text_request(
     tl_entities: Vec<enums::MessageEntity>,
     reply_to_id: Option<i32>,
     random_id: i64,
+    delivery_mode: SendDeliveryMode,
 ) -> functions::messages::SendMessage {
     let reply_to = reply_to_id.map(|id| {
         enums::InputReplyTo::Message(Box::new(types::InputReplyToMessage {
@@ -138,7 +141,7 @@ pub(super) fn text_request(
     });
     functions::messages::SendMessage {
         no_webpage: false,
-        silent: false,
+        silent: delivery_mode == SendDeliveryMode::Silent,
         background: false,
         clear_draft: true,
         noforwards: false,
@@ -174,15 +177,18 @@ pub(crate) fn handle_edit_message(
     let Some(peer) = c.input_peer_for(chat) else {
         return;
     };
+    let parsed = parse_markdown(&text);
+    let body = parsed.text;
+    let tl_entities = encode_entities(&body, &parsed.entities);
     let req = functions::messages::EditMessage {
         no_webpage: false,
         invert_media: false,
         peer,
         id: message_id as i32,
-        message: Some(text.clone()),
+        message: Some(body.clone()),
         media: None,
         reply_markup: None,
-        entities: None,
+        entities: (!tl_entities.is_empty()).then_some(tl_entities),
         schedule_date: None,
         schedule_repeat_period: None,
         quick_reply_shortcut_id: None,
@@ -193,24 +199,40 @@ pub(crate) fn handle_edit_message(
         PendingRpc::EditMessage {
             chat,
             message_id,
-            text,
+            text: body,
+            entities: parsed.entities,
         },
     );
 }
 
 pub(crate) fn handle_delete_message(c: &mut TelegramClient, chat: ChatId, message_id: i64) {
+    handle_delete_messages(c, chat, vec![message_id]);
+}
+
+pub(crate) fn handle_delete_messages(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    mut message_ids: Vec<i64>,
+) {
+    message_ids.sort_unstable();
+    message_ids.dedup();
+    if message_ids.is_empty() {
+        return;
+    }
     if let ChatId::Secret(secret_id) = chat {
         if let Some(list) = c.secret_messages.get_mut(&secret_id) {
-            list.retain(|msg| msg.id != message_id);
+            list.retain(|msg| !message_ids.contains(&msg.id));
         }
-        c.secret_expiry_ms.remove(&(secret_id, message_id));
+        for &id in &message_ids {
+            c.secret_expiry_ms.remove(&(secret_id, id));
+        }
         if let Some(sc) = c.secret_chats.iter_mut().find(|s| s.id().0 == secret_id) {
             let mut entropy = [0u8; 64];
             if fill_random(&mut entropy).is_ok() {
                 let act_id = random_i64();
                 let action =
                     DecryptedMessageAction::DeleteMessages(DecryptedMessageActionDeleteMessages {
-                        random_ids: vec![message_id],
+                        random_ids: message_ids,
                     });
                 let now_secs = unix_time_secs() as i32;
                 if let Ok(data) = sc.encrypt_action(action, act_id, &entropy, now_secs) {
@@ -227,6 +249,15 @@ pub(crate) fn handle_delete_message(c: &mut TelegramClient, chat: ChatId, messag
         c.mark_dirty();
         return;
     }
+    let tl_ids: Vec<i32> = message_ids
+        .iter()
+        .copied()
+        .filter_map(|id| i32::try_from(id).ok().filter(|&n| n > 0))
+        .collect();
+    if tl_ids.is_empty() {
+        remove_cloud_messages(c, chat, &message_ids);
+        return;
+    }
     match chat {
         ChatId::Channel(id) => {
             if let Some(rec) = c.chats.get(&id) {
@@ -235,17 +266,17 @@ pub(crate) fn handle_delete_message(c: &mut TelegramClient, chat: ChatId, messag
                         channel_id: id,
                         access_hash: rec.access_hash,
                     }),
-                    id: vec![message_id as i32],
+                    id: tl_ids,
                 };
-                c.send_rpc_tracked(&req, PendingRpc::DeleteMessage { chat, message_id });
+                c.send_rpc_tracked(&req, PendingRpc::DeleteMessages { chat, message_ids });
             }
         }
         ChatId::User(_) | ChatId::Group(_) => {
             let req = functions::messages::DeleteMessages {
                 revoke: true,
-                id: vec![message_id as i32],
+                id: tl_ids,
             };
-            c.send_rpc_tracked(&req, PendingRpc::DeleteMessage { chat, message_id });
+            c.send_rpc_tracked(&req, PendingRpc::DeleteMessages { chat, message_ids });
         }
         ChatId::Secret(_) => {}
     }
@@ -789,11 +820,13 @@ pub(crate) fn on_edited_message(
     chat: ChatId,
     message_id: i64,
     text: String,
+    entities: Vec<TextSpan>,
 ) {
     if let Some(list) = c.messages.get_mut(&chat.stable_key())
         && let Some(msg) = list.iter_mut().find(|m| m.id == message_id)
     {
         msg.text = text;
+        msg.entities = entities;
         msg.edited = true;
         c.mark_dirty();
     }
@@ -1012,11 +1045,13 @@ pub(crate) fn append_message(
     c.mark_dirty_slices(dirty);
 }
 
-pub(crate) fn remove_cloud_message(c: &mut TelegramClient, chat: ChatId, message_id: i64) {
+pub(crate) fn remove_cloud_messages(c: &mut TelegramClient, chat: ChatId, message_ids: &[i64]) {
     if let Some(list) = c.messages.get_mut(&chat.stable_key()) {
-        list.retain(|m| m.id != message_id);
-        c.pending_doc_downloads
-            .remove(&(chat.stable_key(), message_id));
+        list.retain(|m| !message_ids.contains(&m.id));
+        for &message_id in message_ids {
+            c.pending_doc_downloads
+                .remove(&(chat.stable_key(), message_id));
+        }
         c.mark_dirty();
     }
 }

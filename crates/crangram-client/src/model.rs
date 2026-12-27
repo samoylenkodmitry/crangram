@@ -923,6 +923,16 @@ pub enum ChannelMembershipAction {
     Leave,
 }
 
+/// Delivery notification behavior for outgoing text messages.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SendDeliveryMode {
+    /// Standard delivery with notification sound.
+    #[default]
+    Normal,
+    /// Silent delivery without notifying recipients.
+    Silent,
+}
+
 /// Complete immutable snapshot published to Cranpose UI after each client tick.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AppSnapshot {
@@ -1059,6 +1069,8 @@ pub enum ClientCommand {
         entities: Vec<TextSpan>,
         /// Optional message ID being replied to.
         reply_to_id: Option<i64>,
+        /// Normal or silent notification delivery.
+        delivery_mode: SendDeliveryMode,
     },
     /// Forwards one cloud message with its original attribution.
     ForwardMessage {
@@ -1066,6 +1078,15 @@ pub enum ClientCommand {
         source: ChatId,
         /// Server ID in the source chat.
         message_id: i32,
+        /// Writable cloud chat selected by the user.
+        destination: ChatId,
+    },
+    /// Forwards multiple cloud messages in chronological order with original attribution.
+    ForwardMessages {
+        /// Chat containing the original messages.
+        source: ChatId,
+        /// Server IDs in the source chat.
+        message_ids: Vec<i32>,
         /// Writable cloud chat selected by the user.
         destination: ChatId,
     },
@@ -1084,6 +1105,13 @@ pub enum ClientCommand {
         chat: ChatId,
         /// Message ID.
         message_id: i64,
+    },
+    /// Deletes multiple messages in a single request where supported.
+    DeleteMessages {
+        /// Target chat.
+        chat: ChatId,
+        /// Message IDs to delete.
+        message_ids: Vec<i64>,
     },
     /// Toggles an emoji reaction on a cloud message.
     ToggleReaction {

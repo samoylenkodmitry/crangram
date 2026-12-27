@@ -448,3 +448,104 @@ pub(crate) fn InChatSearchBar(
         },
     );
 }
+
+#[derive(Clone, PartialEq)]
+pub(crate) struct SelectionBarProps {
+    pub(crate) selected_count: usize,
+    pub(crate) can_copy: bool,
+    pub(crate) can_forward: bool,
+    pub(crate) can_delete: bool,
+    pub(crate) on_copy: Callback,
+    pub(crate) on_forward: Callback,
+    pub(crate) on_delete: Callback,
+    pub(crate) on_cancel: Callback,
+}
+
+#[composable]
+pub(crate) fn SelectionActionBar(props: SelectionBarProps, palette: CrangramPalette) {
+    let insets = cranpose::prelude::window_insets();
+    let bottom_pad = insets.safe_area.bottom;
+    let count_label = if props.selected_count == 1 {
+        "1 selected".to_string()
+    } else {
+        format!("{} selected", props.selected_count)
+    };
+    Column(
+        Modifier::empty()
+            .fill_max_width()
+            .background(palette.sidebar_bg)
+            .padding_each(0.0, 0.0, 0.0, bottom_pad)
+            .test_tag("selection-bar"),
+        ColumnSpec::new(),
+        move || {
+            Box(
+                Modifier::empty()
+                    .fill_max_width()
+                    .height(1.0)
+                    .background(palette.divider),
+                BoxSpec::new(),
+                || {},
+            );
+            let label = count_label.clone();
+            let on_copy = props.on_copy.clone();
+            let on_forward = props.on_forward.clone();
+            let on_delete = props.on_delete.clone();
+            let on_cancel = props.on_cancel.clone();
+            let can_copy = props.can_copy;
+            let can_forward = props.can_forward;
+            let can_delete = props.can_delete;
+            Row(
+                Modifier::empty()
+                    .fill_max_width()
+                    .padding_symmetric(12.0, 8.0),
+                RowSpec::new()
+                    .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
+                    .vertical_alignment(VerticalAlignment::CenterVertically),
+                move || {
+                    let cancel_cb = on_cancel.clone();
+                    VectorIconButton(
+                        IconKind::Close,
+                        IconButtonSpec::compact(palette.surface, palette.text_secondary, 32.0),
+                        move || cancel_cb.call(),
+                    );
+                    TextWithOptions(
+                        label.clone(),
+                        Modifier::empty().weight(1.0),
+                        text_style(13.5, FontWeight::SEMI_BOLD, palette.text_primary),
+                        single_line_options(),
+                    );
+                    if can_copy {
+                        let copy_cb = on_copy.clone();
+                        PillButton(
+                            "Copy".to_string(),
+                            palette.surface,
+                            palette.text_primary,
+                            Modifier::empty().test_tag("selection-copy"),
+                            move || copy_cb.call(),
+                        );
+                    }
+                    if can_forward {
+                        let fwd_cb = on_forward.clone();
+                        PillButton(
+                            "Forward".to_string(),
+                            palette.accent_soft,
+                            palette.accent_text,
+                            Modifier::empty().test_tag("selection-forward"),
+                            move || fwd_cb.call(),
+                        );
+                    }
+                    if can_delete {
+                        let del_cb = on_delete.clone();
+                        PillButton(
+                            "Delete".to_string(),
+                            palette.danger_soft,
+                            palette.danger_red,
+                            Modifier::empty().test_tag("selection-delete"),
+                            move || del_cb.call(),
+                        );
+                    }
+                },
+            );
+        },
+    );
+}
