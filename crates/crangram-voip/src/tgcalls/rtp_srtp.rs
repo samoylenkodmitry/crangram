@@ -413,6 +413,7 @@ pub struct SrtpContext {
     tx: SessionKeys,
     rx: SessionKeys,
     tx_rtcp: SessionKeys,
+    rx_rtcp: SessionKeys,
     tx_streams: Vec<(u32, u64)>,
     tx_rtcp_index: u32,
     rx_streams: Vec<RxStreamState>,
@@ -455,16 +456,18 @@ impl SrtpContext {
         client_salt.copy_from_slice(&km[32..46]);
         server_salt.copy_from_slice(&km[46..60]);
 
-        let (tx, rx, tx_rtcp) = match role {
+        let (tx, rx, tx_rtcp, rx_rtcp) = match role {
             SrtpRole::Client => (
                 SessionKeys::derive(&client_key, &client_salt),
                 SessionKeys::derive(&server_key, &server_salt),
                 SessionKeys::derive_rtcp(&client_key, &client_salt),
+                SessionKeys::derive_rtcp(&server_key, &server_salt),
             ),
             SrtpRole::Server => (
                 SessionKeys::derive(&server_key, &server_salt),
                 SessionKeys::derive(&client_key, &client_salt),
                 SessionKeys::derive_rtcp(&server_key, &server_salt),
+                SessionKeys::derive_rtcp(&client_key, &client_salt),
             ),
         };
 
@@ -472,6 +475,7 @@ impl SrtpContext {
             tx,
             rx,
             tx_rtcp,
+            rx_rtcp,
             tx_streams: Vec::with_capacity(2),
             tx_rtcp_index: 0,
             rx_streams: Vec::with_capacity(2),
@@ -487,29 +491,103 @@ impl SrtpContext {
         marker: RtpMarker,
         payload: &[u8],
     ) -> Result<Vec<u8>, TgCallsError> {
+        self.protect_rtp_with_cvo(ssrc, payload_type, timestamp, marker, None, payload)
+    }
+
+    /// Encrypts and authenticates an RTP packet with an optional 1-byte RFC 5285 CVO extension
+    /// `(ext_id, cvo_byte)` in the RTP header.
+    pub fn protect_rtp_with_cvo(
+        &mut self,
+        ssrc: u32,
+        payload_type: u8,
+        timestamp: u32,
+        marker: RtpMarker,
+        cvo_ext: Option<(u8, u8)>,
+        payload: &[u8],
+    ) -> Result<Vec<u8>, TgCallsError> {
         let index = self.alloc_tx_index(ssrc)?;
         let roc = (index >> 16) as u32;
         let seq = index as u16;
 
-        let mut packet = Vec::with_capacity(RTP_MIN_HEADER_LEN + payload.len() + SRTP_TAG_LEN);
-        encode_rtp(
-            RtpPacket {
-                marker: matches!(marker, RtpMarker::Set),
-                payload_type,
-                seq,
-                timestamp,
-                ssrc,
-                header_len: RTP_MIN_HEADER_LEN,
-                extension: None,
-                payload,
-            },
-            &mut packet,
-        );
+        let ext_len = if cvo_ext.is_some_and(|(id, _)| (1..=14).contains(&id)) {
+            8usize
+        } else {
+            0usize
+        };
+        let header_len = RTP_MIN_HEADER_LEN + ext_len;
+        let mut packet = Vec::with_capacity(header_len + payload.len() + SRTP_TAG_LEN);
+        if let Some((ext_id, cvo_byte)) = cvo_ext.filter(|(id, _)| (1..=14).contains(id)) {
+            packet.push(0x90); // V=2, X=1
+            packet
+                .push(((u8::from(matches!(marker, RtpMarker::Set))) << 7) | (payload_type & 0x7F));
+            packet.extend_from_slice(&seq.to_be_bytes());
+            packet.extend_from_slice(&timestamp.to_be_bytes());
+            packet.extend_from_slice(&ssrc.to_be_bytes());
+            // RFC 5285 one-byte header extension (0xBEDE), length = 1 32-bit word.
+            packet.extend_from_slice(&0xBEDE_u16.to_be_bytes());
+            packet.extend_from_slice(&1_u16.to_be_bytes());
+            packet.push((ext_id << 4) & 0xF0); // len-1 = 0 (1 byte payload)
+            packet.push(cvo_byte);
+            packet.push(0);
+            packet.push(0);
+            packet.extend_from_slice(payload);
+        } else {
+            encode_rtp(
+                RtpPacket {
+                    marker: matches!(marker, RtpMarker::Set),
+                    payload_type,
+                    seq,
+                    timestamp,
+                    ssrc,
+                    header_len: RTP_MIN_HEADER_LEN,
+                    extension: None,
+                    payload,
+                },
+                &mut packet,
+            );
+        }
         self.tx
-            .apply_aes128_cm(ssrc, index, &mut packet[RTP_MIN_HEADER_LEN..]);
+            .apply_aes128_cm(ssrc, index, &mut packet[header_len..]);
         let tag = self.tx.compute_tag(&packet, roc)?;
         packet.extend_from_slice(&tag);
         Ok(packet)
+    }
+
+    /// Authenticates and decrypts an incoming RFC 3711 SRTCP compound packet into `out`.
+    pub fn unprotect_rtcp(&mut self, packet: &[u8], out: &mut Vec<u8>) -> Result<(), TgCallsError> {
+        const SRTCP_TRAILER_LEN: usize = 4 + SRTP_TAG_LEN;
+        if packet.len() < RTCP_MIN_HEADER_LEN + SRTCP_TRAILER_LEN {
+            return Err(TgCallsError::InvalidRtp("SRTCP packet too short"));
+        }
+        let auth_len = packet.len() - SRTP_TAG_LEN;
+        let auth_portion = &packet[..auth_len];
+        let tag = &packet[auth_len..];
+        let expected_tag = self.rx_rtcp.compute_srtcp_tag(auth_portion)?;
+        if !constant_time_eq(&expected_tag, tag) {
+            return Err(TgCallsError::SrtpAuthFailed);
+        }
+        let idx_start = auth_len - 4;
+        let srtcp_word = u32::from_be_bytes([
+            auth_portion[idx_start],
+            auth_portion[idx_start + 1],
+            auth_portion[idx_start + 2],
+            auth_portion[idx_start + 3],
+        ]);
+        let encrypted = (srtcp_word & 0x8000_0000) != 0;
+        let idx = srtcp_word & 0x7FFF_FFFF;
+        let ssrc = u32::from_be_bytes([
+            auth_portion[4],
+            auth_portion[5],
+            auth_portion[6],
+            auth_portion[7],
+        ]);
+        out.clear();
+        out.extend_from_slice(&auth_portion[..idx_start]);
+        if encrypted && out.len() > RTCP_MIN_HEADER_LEN {
+            self.rx_rtcp
+                .apply_aes128_cm(ssrc, u64::from(idx), &mut out[RTCP_MIN_HEADER_LEN..]);
+        }
+        Ok(())
     }
 
     /// Encrypts and authenticates an RTCP packet into an RFC 3711 SRTCP frame.

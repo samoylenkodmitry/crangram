@@ -20,12 +20,15 @@ use crate::{
     },
     tgcalls::{
         DtlsFingerprint, FeedbackType, H264_CLOCK_RATE, H264_PAYLOAD_TYPE, H264Depacketizer,
-        InitialSetup, MediaContent, MediaKind, MediaState, NegotiateChannels, OPUS_CLOCK_RATE,
-        OPUS_FRAME_SAMPLES, OPUS_PAYLOAD_TYPE, PayloadType, RtpExtension, RtpMarker,
-        SignalingCrypto, SignalingMessage, SrtpContext, SrtpRole, SsrcGroup, TgCallsError,
-        UnprotectOutcome, VideoAccessUnit, VideoRxCodec, Vp9Depacketizer, build_rtcp_pli,
+        IncomingVideoRtp, InitialSetup, MediaContent, MediaKind, MediaState, NegotiateChannels,
+        OPUS_CLOCK_RATE, OPUS_FRAME_SAMPLES, OPUS_PAYLOAD_TYPE, OrderedVideoPacket, PayloadType,
+        RtcpFeedbackEvent, RtpExtension, RtpMarker, SignalingCrypto, SignalingMessage, SrtpContext,
+        SrtpRole, SsrcGroup, TgCallsError, UnprotectOutcome, VideoAccessUnit, VideoRtpReorderer,
+        VideoRxCodec, Vp9Depacketizer, build_rtcp_nack, build_rtcp_pli, build_rtcp_remb,
+        build_rtcp_rr,
         cert::{generate_self_signed_cert, sha256_fingerprint_colon_hex, verify_cert_fingerprint},
-        decode_signaling_message, encode_signaling_message, packetize_h264_annex_b,
+        decode_signaling_message, encode_signaling_message, is_rtcp_packet, packetize_h264_annex_b,
+        parse_rtcp_feedback,
         signaling::CallDirection,
         turn::{TurnClient, TurnEvent, decode_plain_addr, decode_xor_addr},
     },
@@ -38,7 +41,11 @@ const DTLS_POLL_BUFFER_LEN: usize = 2048;
 const DEFAULT_OPUS_BITRATE_BPS: i32 = 32_000;
 const MAX_STUN_PROBES: usize = 16;
 const MAX_TURN_CLIENTS: usize = 4;
-const PLI_MIN_INTERVAL_MS: u64 = 1_000;
+const PLI_MIN_INTERVAL_MS: u64 = 500;
+const RR_REMB_INTERVAL_MS: u64 = 500;
+const DEFAULT_TX_VIDEO_BITRATE_BPS: u32 = 1_000_000;
+const MIN_TX_VIDEO_BITRATE_BPS: u32 = 250_000;
+const MAX_TX_VIDEO_BITRATE_BPS: u32 = 2_000_000;
 
 /// STUN or TURN ICE server entry matching Telegram's `PhoneConnection::Webrtc`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -156,6 +163,7 @@ pub struct TgCallsSession {
     pending_keying: Option<(KeyingMaterial, SrtpProfile)>,
     srtp: Option<SrtpContext>,
     srtp_decrypt_buf: Vec<u8>,
+    srtcp_decrypt_buf: Vec<u8>,
     signaling: SignalingCrypto,
     initial_setup_sent: bool,
     handshake_completed: bool,
@@ -166,13 +174,17 @@ pub struct TgCallsSession {
     local_video_ssrc: u32,
     local_video_rtx_ssrc: u32,
     remote_video_ssrc: Option<u32>,
+    remote_video_rtx_ssrc: Option<u32>,
     rx_video_codecs: Vec<VideoRxCodec>,
     tx_opus_pt: u8,
     rx_opus_pt: u8,
     tx_h264_pt: u8,
     rx_h264_pts: Vec<u8>,
     rx_vp9_pts: Vec<u8>,
+    rx_rtx_pts: Vec<(u8, u8)>,
     rx_cvo_ext_id: Option<u8>,
+    rx_cvo_seen: bool,
+    tx_cvo_ext_id: Option<u8>,
     tx_audio_ts: u32,
     tx_audio_first: bool,
     tx_audio_packets: u64,
@@ -199,10 +211,14 @@ pub struct TgCallsSession {
     peer_video_active: bool,
     peer_video_rotation: i32,
     pending_media_state: bool,
+    video_reorderer: VideoRtpReorderer,
     h264_depacketizer: H264Depacketizer,
     vp9_depacketizer: Vp9Depacketizer,
     rx_video_units: Vec<VideoAccessUnit>,
     last_pli_ms: u64,
+    last_rr_remb_ms: u64,
+    tx_keyframe_requested: bool,
+    tx_target_bitrate_bps: u32,
     connected_emitted: bool,
     closed: bool,
     out_signaling: Vec<Vec<u8>>,
@@ -292,6 +308,7 @@ impl TgCallsSession {
             pending_keying: None,
             srtp: None,
             srtp_decrypt_buf: Vec::with_capacity(1500),
+            srtcp_decrypt_buf: Vec::with_capacity(256),
             signaling,
             initial_setup_sent: false,
             handshake_completed: false,
@@ -302,6 +319,7 @@ impl TgCallsSession {
             local_video_ssrc: derive_u32(&config.entropy, b"crangram-vid-ssrc"),
             local_video_rtx_ssrc: derive_u32(&config.entropy, b"crangram-vrtx-ss!"),
             remote_video_ssrc: None,
+            remote_video_rtx_ssrc: None,
             rx_video_codecs: if config.rx_video_codecs.is_empty() {
                 vec![VideoRxCodec::H264]
             } else {
@@ -312,7 +330,10 @@ impl TgCallsSession {
             tx_h264_pt: H264_PAYLOAD_TYPE,
             rx_h264_pts: vec![H264_PAYLOAD_TYPE, 100, 104, 126],
             rx_vp9_pts: Vec::new(),
+            rx_rtx_pts: Vec::new(),
             rx_cvo_ext_id: Some(4),
+            rx_cvo_seen: false,
+            tx_cvo_ext_id: Some(4),
             tx_audio_ts: 0,
             tx_audio_first: true,
             tx_audio_packets: 0,
@@ -339,10 +360,14 @@ impl TgCallsSession {
             peer_video_active: false,
             peer_video_rotation: 0,
             pending_media_state: false,
+            video_reorderer: VideoRtpReorderer::new(),
             h264_depacketizer: H264Depacketizer::new(),
             vp9_depacketizer: Vp9Depacketizer::new(),
             rx_video_units: Vec::new(),
             last_pli_ms: 0,
+            last_rr_remb_ms: 0,
+            tx_keyframe_requested: false,
+            tx_target_bitrate_bps: DEFAULT_TX_VIDEO_BITRATE_BPS,
             connected_emitted: false,
             closed: false,
             out_signaling: Vec::new(),
@@ -450,7 +475,11 @@ impl TgCallsSession {
                     self.peer_muted = state.is_muted;
                     self.peer_video_active =
                         state.video_state == "active" || state.screencast_state == "active";
-                    self.peer_video_rotation = state.video_rotation;
+                    // Modern tgcalls signals per-frame rotation in the RTP CVO header extension
+                    // and leaves MediaState.videoRotation at 0; never clobber live CVO with 0.
+                    if !self.rx_cvo_seen || state.video_rotation != 0 {
+                        self.peer_video_rotation = state.video_rotation;
+                    }
                     if self.peer_video_active {
                         self.maybe_send_pli(now_ms);
                     }
@@ -598,11 +627,12 @@ impl TgCallsSession {
             } else {
                 RtpMarker::Clear
             };
-            let srtp_packet = srtp.protect_rtp(
+            let srtp_packet = srtp.protect_rtp_with_cvo(
                 self.local_video_ssrc,
                 self.tx_h264_pt,
                 rtp_timestamp_90khz,
                 marker,
+                self.tx_cvo_ext_id.map(|id| (id, 0u8)),
                 &payload,
             )?;
             self.send_via_pair(src, dest, srtp_packet);
@@ -713,6 +743,13 @@ impl TgCallsSession {
             }
         }
 
+        let ordered = self.video_reorderer.poll(now_ms);
+        if !ordered.is_empty() {
+            self.dispatch_ordered_video_packets(ordered);
+        }
+        self.flush_video_nacks();
+        self.maybe_send_rr_remb(now_ms);
+
         if self.h264_depacketizer.take_needs_keyframe()
             || self.vp9_depacketizer.take_needs_keyframe()
         {
@@ -784,6 +821,18 @@ impl TgCallsSession {
     #[must_use]
     pub const fn peer_video_rotation(&self) -> i32 {
         self.peer_video_rotation
+    }
+
+    /// Returns `true` and clears the pending flag when the peer requested an immediate IDR
+    /// keyframe via incoming RTCP PLI or FIR.
+    pub fn take_tx_keyframe_requested(&mut self) -> bool {
+        mem::take(&mut self.tx_keyframe_requested)
+    }
+
+    /// Returns the target outgoing video bitrate in bits per second, updated from peer RTCP REMB.
+    #[must_use]
+    pub const fn tx_target_bitrate_bps(&self) -> u32 {
+        self.tx_target_bitrate_bps
     }
 
     fn advance_clock(&mut self, now_ms: u64) {
@@ -926,18 +975,26 @@ impl TgCallsSession {
                         {
                             self.tx_h264_pt = h264.id;
                         }
+                        self.tx_cvo_ext_id = content
+                            .rtp_extensions
+                            .iter()
+                            .find(|e| e.uri.contains("video-orientation"))
+                            .map(|e| e.id);
                     }
                 }
             }
             log::info!(
-                "tgcalls outgoing channels negotiated: tx_opus_pt={} tx_h264_pt={}",
+                "tgcalls outgoing channels negotiated: tx_opus_pt={} tx_h264_pt={} tx_cvo_ext={:?}",
                 self.tx_opus_pt,
-                self.tx_h264_pt
+                self.tx_h264_pt,
+                self.tx_cvo_ext_id
             );
         } else {
             // Incoming offer describing the peer's outgoing channels:
             // tgcalls/v2 requires echoing the offerer's exact SSRCs, groups, extensions,
             // and the matched subset of the offerer's payloadTypes under the same exchangeId.
+            // Strip transport-wide-cc / transport-cc so libwebrtc uses RTCP RR + REMB + NACK
+            // instead of starving bitrate waiting for unimplemented TWCC feedback packets.
             let mut answer_contents = Vec::with_capacity(neg.contents.len());
             for content in &neg.contents {
                 match content.kind {
@@ -946,7 +1003,7 @@ impl TgCallsSession {
                             .payload_types
                             .iter()
                             .filter(|pt| pt.name.eq_ignore_ascii_case("opus"))
-                            .cloned()
+                            .map(strip_transport_cc_feedback)
                             .collect();
                         if let Some(first) = matched.first() {
                             self.rx_opus_pt = first.id;
@@ -955,7 +1012,9 @@ impl TgCallsSession {
                                 ssrc: content.ssrc,
                                 ssrc_groups: content.ssrc_groups.clone(),
                                 payload_types: matched,
-                                rtp_extensions: content.rtp_extensions.clone(),
+                                rtp_extensions: strip_transport_cc_extensions(
+                                    &content.rtp_extensions,
+                                ),
                             });
                         }
                     }
@@ -968,14 +1027,26 @@ impl TgCallsSession {
                         for pt in &content.payload_types {
                             if accept_h264 && pt.name.eq_ignore_ascii_case("h264") {
                                 h264_ids.push(pt.id);
-                                matched.push(pt.clone());
+                                matched.push(strip_transport_cc_feedback(pt));
                             } else if accept_vp9 && pt.name.eq_ignore_ascii_case("vp9") {
                                 vp9_ids.push(pt.id);
-                                matched.push(pt.clone());
+                                matched.push(strip_transport_cc_feedback(pt));
                             }
                         }
                         if !matched.is_empty() {
+                            if self.remote_video_ssrc != Some(content.ssrc) {
+                                self.video_reorderer = VideoRtpReorderer::new();
+                            }
                             self.remote_video_ssrc = Some(content.ssrc);
+                            self.remote_video_rtx_ssrc = content
+                                .ssrc_groups
+                                .iter()
+                                .find(|g| {
+                                    g.semantics.eq_ignore_ascii_case("FID")
+                                        && g.ssrcs.len() >= 2
+                                        && g.ssrcs[0] == content.ssrc
+                                })
+                                .map(|g| g.ssrcs[1]);
                             self.rx_h264_pts.clone_from(&h264_ids);
                             self.rx_vp9_pts.clone_from(&vp9_ids);
                             if let Some(ext) = content
@@ -985,21 +1056,21 @@ impl TgCallsSession {
                             {
                                 self.rx_cvo_ext_id = Some(ext.id);
                             }
-                            let mut has_rtx = false;
+                            let mut rtx_pts = Vec::new();
                             for pt in &content.payload_types {
                                 if pt.name.eq_ignore_ascii_case("rtx")
-                                    && pt.parameters.iter().any(|(k, v)| {
-                                        k == "apt"
-                                            && v.parse::<u8>().ok().is_some_and(|apt| {
-                                                h264_ids.contains(&apt) || vp9_ids.contains(&apt)
-                                            })
+                                    && let Some(apt) = pt.parameters.iter().find_map(|(k, v)| {
+                                        (k == "apt").then(|| v.parse::<u8>().ok()).flatten().filter(
+                                            |apt| h264_ids.contains(apt) || vp9_ids.contains(apt),
+                                        )
                                     })
                                 {
                                     matched.push(pt.clone());
-                                    has_rtx = true;
+                                    rtx_pts.push((pt.id, apt));
                                 }
                             }
-                            let ssrc_groups = if has_rtx {
+                            self.rx_rtx_pts = rtx_pts;
+                            let ssrc_groups = if !self.rx_rtx_pts.is_empty() {
                                 content.ssrc_groups.clone()
                             } else {
                                 Vec::new()
@@ -1009,18 +1080,22 @@ impl TgCallsSession {
                                 ssrc: content.ssrc,
                                 ssrc_groups,
                                 payload_types: matched,
-                                rtp_extensions: content.rtp_extensions.clone(),
+                                rtp_extensions: strip_transport_cc_extensions(
+                                    &content.rtp_extensions,
+                                ),
                             });
                         }
                     }
                 }
             }
             log::info!(
-                "tgcalls incoming channels negotiated: peer_video_ssrc={:?} rx_opus_pt={} rx_h264_pts={:?} rx_vp9_pts={:?}",
+                "tgcalls incoming channels negotiated: peer_video_ssrc={:?} rtx_ssrc={:?} rx_opus_pt={} rx_h264_pts={:?} rx_vp9_pts={:?} rx_rtx_pts={:?}",
                 self.remote_video_ssrc,
+                self.remote_video_rtx_ssrc,
                 self.rx_opus_pt,
                 self.rx_h264_pts,
-                self.rx_vp9_pts
+                self.rx_vp9_pts,
+                self.rx_rtx_pts
             );
             self.queue_signaling(&SignalingMessage::NegotiateChannels(NegotiateChannels {
                 exchange_id: neg.exchange_id,
@@ -1159,94 +1234,220 @@ impl TgCallsSession {
     }
 
     fn handle_srtp_udp(&mut self, data: &[u8]) {
+        if is_rtcp_packet(data) {
+            let Some(srtp) = &mut self.srtp else {
+                return;
+            };
+            if srtp
+                .unprotect_rtcp(data, &mut self.srtcp_decrypt_buf)
+                .is_ok()
+            {
+                for ev in parse_rtcp_feedback(&self.srtcp_decrypt_buf) {
+                    match ev {
+                        RtcpFeedbackEvent::KeyframeRequest => {
+                            self.tx_keyframe_requested = true;
+                        }
+                        RtcpFeedbackEvent::RembBitrate(bps) => {
+                            self.tx_target_bitrate_bps =
+                                bps.clamp(MIN_TX_VIDEO_BITRATE_BPS, MAX_TX_VIDEO_BITRATE_BPS);
+                        }
+                    }
+                }
+            }
+            return;
+        }
+
+        let ordered = {
+            let Some(srtp) = &mut self.srtp else {
+                return;
+            };
+            let rtp = match srtp.unprotect_rtp(data, &mut self.srtp_decrypt_buf) {
+                Ok(UnprotectOutcome::Rtp(rtp)) => rtp,
+                Ok(UnprotectOutcome::RtcpIgnored) => return,
+                Err(err) => {
+                    if self.srtp_err_logged < 5 {
+                        self.srtp_err_logged += 1;
+                        let pt = data.get(1).map_or(0, |b| b & 0x7F);
+                        let ssrc = if data.len() >= 12 {
+                            u32::from_be_bytes([data[8], data[9], data[10], data[11]])
+                        } else {
+                            0
+                        };
+                        log::debug!(
+                            "tgcalls SRTP unprotect failed: {err} (len={} pt={pt} ssrc={ssrc})",
+                            data.len()
+                        );
+                    }
+                    return;
+                }
+            };
+            let stream_key = (rtp.ssrc, rtp.payload_type);
+            if !self.seen_rx_streams.contains(&stream_key) && self.seen_rx_streams.len() < 16 {
+                self.seen_rx_streams.push(stream_key);
+                log::debug!(
+                    "tgcalls RX RTP stream discovered: ssrc={} pt={} marker={} len={} first_byte={:#04x}",
+                    rtp.ssrc,
+                    rtp.payload_type,
+                    rtp.marker,
+                    rtp.payload.len(),
+                    rtp.payload.first().copied().unwrap_or(0)
+                );
+            }
+            if rtp.payload_type == self.rx_opus_pt {
+                self.rx_audio_packets += 1;
+                if self.rx_audio_packets == 1 {
+                    log::info!(
+                        "tgcalls first RX Opus SRTP packet (ssrc={} pt={} len={})",
+                        rtp.ssrc,
+                        rtp.payload_type,
+                        rtp.payload.len()
+                    );
+                }
+                let _ = self
+                    .jitter
+                    .push(u32::from(rtp.seq), rtp.payload, self.last_now_ms as f64);
+                Vec::new()
+            } else if let Some(codec) =
+                rx_video_codec_for_pt(&self.rx_h264_pts, &self.rx_vp9_pts, rtp.payload_type)
+            {
+                self.remote_video_ssrc = Some(rtp.ssrc);
+                if let Some(deg) = self
+                    .rx_cvo_ext_id
+                    .and_then(|ext_id| rtp.cvo_rotation_deg(ext_id))
+                {
+                    self.rx_cvo_seen = true;
+                    self.peer_video_rotation = deg;
+                }
+                self.rx_video_packets += 1;
+                let marker = if rtp.marker {
+                    RtpMarker::Set
+                } else {
+                    RtpMarker::Clear
+                };
+                self.video_reorderer.push(IncomingVideoRtp {
+                    codec,
+                    seq: rtp.seq,
+                    timestamp: rtp.timestamp,
+                    marker,
+                    rotation_deg: self.peer_video_rotation,
+                    now_ms: self.last_now_ms,
+                    payload: rtp.payload,
+                })
+            } else if let Some((_, apt)) = self
+                .rx_rtx_pts
+                .iter()
+                .copied()
+                .find(|&(rtx_pt, _)| rtx_pt == rtp.payload_type)
+                && let Some(codec) = rx_video_codec_for_pt(&self.rx_h264_pts, &self.rx_vp9_pts, apt)
+                && rtp.payload.len() > 2
+            {
+                self.remote_video_rtx_ssrc.get_or_insert(rtp.ssrc);
+                if let Some(deg) = self
+                    .rx_cvo_ext_id
+                    .and_then(|ext_id| rtp.cvo_rotation_deg(ext_id))
+                {
+                    self.rx_cvo_seen = true;
+                    self.peer_video_rotation = deg;
+                }
+                let orig_seq = u16::from_be_bytes([rtp.payload[0], rtp.payload[1]]);
+                let marker = if rtp.marker {
+                    RtpMarker::Set
+                } else {
+                    RtpMarker::Clear
+                };
+                self.video_reorderer.push(IncomingVideoRtp {
+                    codec,
+                    seq: orig_seq,
+                    timestamp: rtp.timestamp,
+                    marker,
+                    rotation_deg: self.peer_video_rotation,
+                    now_ms: self.last_now_ms,
+                    payload: &rtp.payload[2..],
+                })
+            } else {
+                Vec::new()
+            }
+        };
+
+        if !ordered.is_empty() {
+            self.dispatch_ordered_video_packets(ordered);
+        }
+        self.flush_video_nacks();
+    }
+
+    fn dispatch_ordered_video_packets(&mut self, packets: Vec<OrderedVideoPacket>) {
+        for pkt in packets {
+            let au = match pkt.codec {
+                VideoRxCodec::H264 => self.h264_depacketizer.push_rtp(
+                    pkt.seq,
+                    pkt.timestamp,
+                    pkt.marker,
+                    pkt.rotation_deg,
+                    &pkt.payload,
+                ),
+                VideoRxCodec::Vp9 => self.vp9_depacketizer.push_rtp(
+                    pkt.seq,
+                    pkt.timestamp,
+                    pkt.marker,
+                    pkt.rotation_deg,
+                    &pkt.payload,
+                ),
+            };
+            if let Some(au) = au {
+                self.on_rx_video_unit(au);
+            }
+        }
+    }
+
+    fn flush_video_nacks(&mut self) {
+        let missing = self.video_reorderer.take_nacks();
+        if missing.is_empty() || !self.is_connected() {
+            return;
+        }
+        let Some(media_ssrc) = self.remote_video_ssrc else {
+            return;
+        };
+        let Some((src, dest)) = self.nominated_pair else {
+            return;
+        };
         let Some(srtp) = &mut self.srtp else {
             return;
         };
-        let rtp = match srtp.unprotect_rtp(data, &mut self.srtp_decrypt_buf) {
-            Ok(UnprotectOutcome::Rtp(rtp)) => rtp,
-            Ok(UnprotectOutcome::RtcpIgnored) => return,
-            Err(err) => {
-                if self.srtp_err_logged < 5 {
-                    self.srtp_err_logged += 1;
-                    let pt = data.get(1).map_or(0, |b| b & 0x7F);
-                    let ssrc = if data.len() >= 12 {
-                        u32::from_be_bytes([data[8], data[9], data[10], data[11]])
-                    } else {
-                        0
-                    };
-                    log::debug!(
-                        "tgcalls SRTP unprotect failed: {err} (len={} pt={pt} ssrc={ssrc})",
-                        data.len()
-                    );
-                }
-                return;
-            }
-        };
-        let stream_key = (rtp.ssrc, rtp.payload_type);
-        if !self.seen_rx_streams.contains(&stream_key) && self.seen_rx_streams.len() < 16 {
-            self.seen_rx_streams.push(stream_key);
-            log::debug!(
-                "tgcalls RX RTP stream discovered: ssrc={} pt={} marker={} len={} first_byte={:#04x}",
-                rtp.ssrc,
-                rtp.payload_type,
-                rtp.marker,
-                rtp.payload.len(),
-                rtp.payload.first().copied().unwrap_or(0)
-            );
+        let nack = build_rtcp_nack(self.local_video_ssrc, media_ssrc, &missing);
+        if !nack.is_empty()
+            && let Ok(srtcp) = srtp.protect_rtcp(&nack)
+        {
+            self.send_via_pair(src, dest, srtcp);
         }
-        if rtp.payload_type == self.rx_opus_pt {
-            self.rx_audio_packets += 1;
-            if self.rx_audio_packets == 1 {
-                log::info!(
-                    "tgcalls first RX Opus SRTP packet (ssrc={} pt={} len={})",
-                    rtp.ssrc,
-                    rtp.payload_type,
-                    rtp.payload.len()
-                );
-            }
-            let _ = self
-                .jitter
-                .push(u32::from(rtp.seq), rtp.payload, self.last_now_ms as f64);
-        } else if self.rx_h264_pts.contains(&rtp.payload_type) {
-            self.remote_video_ssrc = Some(rtp.ssrc);
-            if let Some(deg) = self
-                .rx_cvo_ext_id
-                .and_then(|ext_id| rtp.cvo_rotation_deg(ext_id))
-            {
-                self.peer_video_rotation = deg;
-            }
-            self.rx_video_packets += 1;
-            let marker = if rtp.marker {
-                RtpMarker::Set
-            } else {
-                RtpMarker::Clear
-            };
-            if let Some(au) =
-                self.h264_depacketizer
-                    .push_rtp(rtp.seq, rtp.timestamp, marker, rtp.payload)
-            {
-                self.on_rx_video_unit(au);
-            }
-        } else if self.rx_vp9_pts.contains(&rtp.payload_type) {
-            self.remote_video_ssrc = Some(rtp.ssrc);
-            if let Some(deg) = self
-                .rx_cvo_ext_id
-                .and_then(|ext_id| rtp.cvo_rotation_deg(ext_id))
-            {
-                self.peer_video_rotation = deg;
-            }
-            self.rx_video_packets += 1;
-            let marker = if rtp.marker {
-                RtpMarker::Set
-            } else {
-                RtpMarker::Clear
-            };
-            if let Some(au) =
-                self.vp9_depacketizer
-                    .push_rtp(rtp.seq, rtp.timestamp, marker, rtp.payload)
-            {
-                self.on_rx_video_unit(au);
-            }
+    }
+
+    fn maybe_send_rr_remb(&mut self, now_ms: u64) {
+        if !self.is_connected()
+            || self.rx_video_packets == 0
+            || now_ms.saturating_sub(self.last_rr_remb_ms) < RR_REMB_INTERVAL_MS
+        {
+            return;
+        }
+        let Some(media_ssrc) = self.remote_video_ssrc else {
+            return;
+        };
+        let Some(report) = self.video_reorderer.take_report() else {
+            return;
+        };
+        let Some((src, dest)) = self.nominated_pair else {
+            return;
+        };
+        let Some(srtp) = &mut self.srtp else {
+            return;
+        };
+        let rr = build_rtcp_rr(self.local_video_ssrc, media_ssrc, report);
+        let remb = build_rtcp_remb(self.local_video_ssrc, media_ssrc, report.remb_bitrate_bps);
+        let mut compound = Vec::with_capacity(rr.len() + remb.len());
+        compound.extend_from_slice(&rr);
+        compound.extend_from_slice(&remb);
+        if let Ok(srtcp) = srtp.protect_rtcp(&compound) {
+            self.last_rr_remb_ms = now_ms;
+            self.send_via_pair(src, dest, srtcp);
         }
     }
 
@@ -1541,6 +1742,31 @@ fn build_turn_clients(servers: &[WebRtcIceServer], entropy: [u8; 32]) -> Vec<Tur
     clients
 }
 
+fn rx_video_codec_for_pt(h264_pts: &[u8], vp9_pts: &[u8], pt: u8) -> Option<VideoRxCodec> {
+    if h264_pts.contains(&pt) {
+        Some(VideoRxCodec::H264)
+    } else if vp9_pts.contains(&pt) {
+        Some(VideoRxCodec::Vp9)
+    } else {
+        None
+    }
+}
+
+fn strip_transport_cc_feedback(pt: &PayloadType) -> PayloadType {
+    let mut cloned = pt.clone();
+    cloned
+        .feedback_types
+        .retain(|fb| !fb.kind.eq_ignore_ascii_case("transport-cc"));
+    cloned
+}
+
+fn strip_transport_cc_extensions(exts: &[RtpExtension]) -> Vec<RtpExtension> {
+    exts.iter()
+        .filter(|ext| !ext.uri.contains("transport-wide-cc"))
+        .cloned()
+        .collect()
+}
+
 fn default_audio_content(ssrc: u32, opus_pt: u8) -> MediaContent {
     MediaContent {
         kind: MediaKind::Audio,
@@ -1551,10 +1777,7 @@ fn default_audio_content(ssrc: u32, opus_pt: u8) -> MediaContent {
             name: "opus".to_owned(),
             clockrate: OPUS_CLOCK_RATE,
             channels: 2,
-            feedback_types: vec![FeedbackType {
-                kind: "transport-cc".to_owned(),
-                subtype: String::new(),
-            }],
+            feedback_types: Vec::new(),
             parameters: vec![
                 ("minptime".to_owned(), "10".to_owned()),
                 ("useinbandfec".to_owned(), "1".to_owned()),
@@ -1571,10 +1794,6 @@ fn default_video_content(ssrc: u32, rtx_ssrc: u32) -> MediaContent {
     let feedback = vec![
         FeedbackType {
             kind: "goog-remb".to_owned(),
-            subtype: String::new(),
-        },
-        FeedbackType {
-            kind: "transport-cc".to_owned(),
             subtype: String::new(),
         },
         FeedbackType {

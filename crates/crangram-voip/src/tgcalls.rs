@@ -22,6 +22,7 @@ pub use signaling::{
     decode_signaling_message, encode_signaling_message,
 };
 pub use video_rtp::{
-    H264Depacketizer, VideoAccessUnit, VideoRxCodec, Vp9Depacketizer, build_rtcp_pli,
-    packetize_h264_annex_b,
+    H264Depacketizer, IncomingVideoRtp, OrderedVideoPacket, RtcpFeedbackEvent, VideoAccessUnit,
+    VideoRtpReorderer, VideoRxCodec, VideoRxReport, Vp9Depacketizer, build_rtcp_nack,
+    build_rtcp_pli, build_rtcp_remb, build_rtcp_rr, packetize_h264_annex_b, parse_rtcp_feedback,
 };

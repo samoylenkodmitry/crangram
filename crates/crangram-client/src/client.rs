@@ -35,16 +35,15 @@ use crangram_tl::{
 };
 use crangram_voip::{
     protocol::{CallEndReason, CallEndpoint, CallMedia, CallState, EndpointKind, VoipCallSession},
-    tgcalls::{BaselineH264Encoder, TgCallsSession},
+    tgcalls::TgCallsSession,
 };
 use cranpose_services::{
-    BackgroundWorkLease, DecodedFrames, InboxObserver, NotifyRequest, UdpSocketHandle,
-    VideoDecoder, default_notifier, fill_random, observe_push_payloads, push_token,
-    request_push_registration, unix_time_ms,
+    BackgroundWorkLease, InboxObserver, NotifyRequest, UdpSocketHandle, default_notifier,
+    fill_random, observe_push_payloads, push_token, request_push_registration, unix_time_ms,
 };
 use sync::{ArchiveState, DialogPageMode, MuteState, PinState};
 use transfers::MediaDcLink;
-use voip::CallUiState;
+use voip::{CallUiState, CallVideoPipeline};
 
 use crate::{
     audio_bridge::CallAudioBridge,
@@ -273,17 +272,11 @@ pub(crate) struct ActiveCall {
     pub(crate) session: VoipCallSession,
     pub(crate) tgcalls: Option<TgCallsSession>,
     pub(crate) tgcalls_connected_at_ms: Option<u64>,
-    pub(crate) video_decoder: Option<VideoDecoder>,
-    pub(crate) video_decoder_codec: Option<cranpose_services::VideoCodec>,
-    pub(crate) remote_video_frames: Option<DecodedFrames>,
-    pub(crate) video_rx_pts_us: u64,
-    pub(crate) video_rx_submitted: u64,
-    pub(crate) h264_encoder: BaselineH264Encoder,
+    pub(crate) video: CallVideoPipeline,
     pub(crate) local_video_active: bool,
     pub(crate) camera_started: bool,
     pub(crate) last_camera_seq: u64,
     pub(crate) last_video_tx_ms: u64,
-    pub(crate) video_tx_ts: u32,
     pub(crate) pending_signaling: Vec<Vec<u8>>,
     pub(crate) peer_name: String,
     pub(crate) media: CallMedia,
@@ -1671,8 +1664,8 @@ impl TelegramClient {
                     peer_video_active,
                     peer_video_rotation_deg,
                     remote_video: call
-                        .remote_video_frames
-                        .as_ref()
+                        .video
+                        .remote_frames()
                         .map(|frames| RemoteVideoStream::new(frames.clone())),
                     emojis: m.emojis,
                     active_endpoint,
