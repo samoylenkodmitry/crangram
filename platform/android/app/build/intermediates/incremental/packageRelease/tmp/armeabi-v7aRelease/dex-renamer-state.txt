@@ -1,4 +1,0 @@
-#Sun Dec 27 09:06:05 CET 2026
-base.0=/Users/s/develop/projects/crangram/platform/android/app/build/intermediates/dex/release/mergeDexRelease/classes.dex
-renamed.0=classes.dex
-path.0=classes.dex

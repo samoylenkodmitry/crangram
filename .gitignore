@@ -3,3 +3,8 @@
 *.session
 *.key
 .env
+platform/android/.gradle/
+platform/android/build/
+platform/android/*/build/
+platform/android/local.properties
+platform/android/.kotlin/
