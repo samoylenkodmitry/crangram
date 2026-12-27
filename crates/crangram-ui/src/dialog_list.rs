@@ -24,7 +24,7 @@ use cranpose_coroflow::{
 use crate::{
     data::AppServices,
     drop_handler::{dropped_text_payload, send_dropped_items},
-    icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButton},
+    icons::{BrandMark, IconButtonSpec, IconKind, VectorIcon, VectorIconButton},
     message_view::MessagePaneDrop,
     presentation::{AppMessages, DialogListViewModel, NewChatViewModel},
     theme::{CrangramPalette, text_style},
@@ -232,6 +232,7 @@ fn DialogListHeader(
                     .horizontal_arrangement(LinearArrangement::SpacedBy(7.0))
                     .vertical_alignment(VerticalAlignment::CenterVertically),
                 move || {
+                    BrandMark(24.0);
                     TextWithOptions(
                         "CranGram",
                         Modifier::empty(),

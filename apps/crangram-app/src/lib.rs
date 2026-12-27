@@ -3,7 +3,7 @@
 #![deny(unsafe_code)]
 #![deny(missing_docs)]
 
-use cranpose::{AppFonts, AppLauncher};
+use cranpose::{AppFonts, AppLauncher, prelude::ImageBitmap};
 
 cranpose::app_capabilities!();
 
@@ -16,6 +16,10 @@ pub const INITIAL_WIDTH: u32 = 1120;
 /// Initial desktop window height in logical pixels.
 pub const INITIAL_HEIGHT: u32 = 760;
 
+const WINDOW_ICON_SIZE: u32 = 64;
+
+static WINDOW_ICON_RGBA: &[u8] = include_bytes!("../assets/crangram-icon-64.rgba");
+
 static CRANGRAM_FONTS: &[&[u8]] = &[
     include_bytes!("../assets/NotoSansMerged.ttf"),
     include_bytes!("../assets/NotoSansBold.ttf"),
@@ -25,12 +29,21 @@ static CRANGRAM_FONTS: &[&[u8]] = &[
 /// Builds the shared [`AppLauncher`] configured for CranGram across all shipped platforms.
 #[must_use]
 pub fn build_launcher() -> AppLauncher<AppFonts> {
-    AppLauncher::new()
+    let launcher = AppLauncher::new()
         .with_capabilities(&CAPABILITIES)
         .with_title("CranGram")
         .with_application_id(APP_ID)
         .with_size(INITIAL_WIDTH, INITIAL_HEIGHT)
-        .with_fonts(CRANGRAM_FONTS)
+        .with_fonts(CRANGRAM_FONTS);
+    if let Ok(icon) = ImageBitmap::from_rgba8(
+        WINDOW_ICON_SIZE,
+        WINDOW_ICON_SIZE,
+        WINDOW_ICON_RGBA.to_vec(),
+    ) {
+        launcher.with_window_icon(icon)
+    } else {
+        launcher
+    }
 }
 
 cranpose::android_main! {

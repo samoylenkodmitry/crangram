@@ -18,7 +18,7 @@ use cranpose_coroflow::{Handle, StateFlowCollect, viewModel};
 
 use crate::{
     data::AppServices,
-    icons::{IconButtonSpec, IconKind, VectorIconButton},
+    icons::{BrandMark, IconButtonSpec, IconKind, VectorIconButton},
     presentation::{SettingsViewData, SettingsViewModel},
     theme::{CrangramPalette, text_style},
     widgets::{
@@ -144,6 +144,25 @@ pub(crate) fn SettingsDialog(
                             move || confirm_logout.set(true),
                         );
                     }
+                    Row(
+                        Modifier::empty()
+                            .fill_max_width()
+                            .padding_each(0.0, 4.0, 0.0, 0.0),
+                        RowSpec::new()
+                            .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
+                            .vertical_alignment(VerticalAlignment::CenterVertically),
+                        move || {
+                            BrandMark(22.0);
+                            Text(
+                                format!(
+                                    "CranGram v{} · Pure Rust + Cranpose",
+                                    env!("CARGO_PKG_VERSION")
+                                ),
+                                Modifier::empty(),
+                                text_style(11.5, FontWeight::MEDIUM, palette.text_muted),
+                            );
+                        },
+                    );
                 },
             );
         },

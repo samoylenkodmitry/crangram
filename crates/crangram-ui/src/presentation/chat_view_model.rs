@@ -59,6 +59,7 @@ pub(crate) struct ChatViewModel {
     ui_state: StateFlow<ChatUiState>,
     composer_mode: MutableStateFlow<ComposerMode>,
     highlighted_msg_id: MutableStateFlow<Option<i64>>,
+    has_pasted_rich: MutableStateFlow<bool>,
     last_typing_sent: RefCell<Option<(ChatId, i64)>>,
     pasted_rich: RefCell<Option<RichText>>,
     _scope: MainScope,
@@ -115,6 +116,7 @@ impl ChatViewModel {
             ui_state,
             composer_mode,
             highlighted_msg_id,
+            has_pasted_rich: MutableStateFlow::new(false),
             last_typing_sent: RefCell::new(None),
             pasted_rich: RefCell::new(None),
             _scope: scope,
@@ -133,6 +135,10 @@ impl ChatViewModel {
         self.highlighted_msg_id.as_state_flow()
     }
 
+    pub(crate) fn has_pasted_rich(&self) -> StateFlow<bool> {
+        self.has_pasted_rich.as_state_flow()
+    }
+
     pub(crate) fn is_recording_voice(&self) -> bool {
         self.telegram.recording().value().recording_voice
     }
@@ -140,17 +146,26 @@ impl ChatViewModel {
     pub(crate) fn on_set_composer_mode(&self, mode: ComposerMode) {
         if matches!(mode, ComposerMode::Edit { .. }) {
             *self.pasted_rich.borrow_mut() = None;
+            self.has_pasted_rich.set(false);
         }
         self.composer_mode.set(mode);
     }
 
     pub(crate) fn on_clear_composer_mode(&self) {
         *self.pasted_rich.borrow_mut() = None;
+        self.has_pasted_rich.set(false);
         self.composer_mode.set(ComposerMode::Normal);
     }
 
     pub(crate) fn on_set_pasted_rich(&self, rich: RichText) {
-        *self.pasted_rich.borrow_mut() = Some(rich);
+        let active = !rich.text.is_empty() && !rich.entities.is_empty();
+        *self.pasted_rich.borrow_mut() = active.then_some(rich);
+        self.has_pasted_rich.set(active);
+    }
+
+    pub(crate) fn on_clear_pasted_rich(&self) {
+        *self.pasted_rich.borrow_mut() = None;
+        self.has_pasted_rich.set(false);
     }
 
     pub(crate) fn on_highlight_message(&self, message_id: i64) {
@@ -199,6 +214,7 @@ impl ChatViewModel {
                 Some(rebase_spans(&rich.entities, start, text.len()))
             })
             .unwrap_or_default();
+        self.has_pasted_rich.set(false);
         match self.composer_mode.value() {
             ComposerMode::Edit { message_id, .. } => {
                 self.telegram.dispatch(ClientCommand::EditMessage {

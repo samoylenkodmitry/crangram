@@ -48,6 +48,7 @@ pub(crate) enum IconKind {
     Edit,
     Trash,
     More,
+    SwitchCamera,
 }
 
 impl IconKind {
@@ -92,6 +93,7 @@ impl IconKind {
             Self::Edit => "Edit",
             Self::Trash => "Delete",
             Self::More => "More options",
+            Self::SwitchCamera => "Switch camera",
         }
     }
 }
@@ -100,6 +102,79 @@ impl IconKind {
 pub(crate) fn VectorIcon(kind: IconKind, color: Color, size: f32) {
     Canvas(Modifier::empty().size_points(size, size), move |scope| {
         draw_icon(scope, kind, color);
+    });
+}
+
+#[composable]
+pub(crate) fn BrandMark(size: f32) {
+    Canvas(Modifier::empty().size_points(size, size), move |scope| {
+        let s = scope.size().width.min(scope.size().height);
+        if s <= 0.0 {
+            return;
+        }
+        let radii = cranpose::prelude::CornerRadii::uniform(s * 0.24);
+        let bg = Brush::linear_gradient(vec![
+            Color::from_rgb_u8(0x24, 0xB8, 0xF6),
+            Color::from_rgb_u8(0x14, 0x79, 0xE8),
+            Color::from_rgb_u8(0x0B, 0x3B, 0x8C),
+        ]);
+        scope.draw_round_rect(bg, radii);
+
+        // Subtle inner highlight border
+        scope.draw_round_rect_stroked(
+            Brush::solid(Color::from_rgba_u8(255, 255, 255, 48)),
+            radii,
+            Stroke::new((s * 0.025).clamp(0.8, 1.8)),
+        );
+
+        // Origami paper airplane upper wing
+        let mut upper = Path::new();
+        upper.move_to(pt(s, 0.17, 0.49));
+        upper.line_to(pt(s, 0.81, 0.23));
+        upper.line_to(pt(s, 0.39, 0.59));
+        upper.close();
+        scope.draw_path(
+            &upper,
+            Brush::solid(Color::from_rgb_u8(255, 255, 255)),
+            DrawStyle::Fill,
+        );
+
+        // Lower right wing
+        let mut right_wing = Path::new();
+        right_wing.move_to(pt(s, 0.81, 0.23));
+        right_wing.line_to(pt(s, 0.63, 0.77));
+        right_wing.line_to(pt(s, 0.45, 0.63));
+        right_wing.close();
+        scope.draw_path(
+            &right_wing,
+            Brush::solid(Color::from_rgb_u8(240, 248, 255)),
+            DrawStyle::Fill,
+        );
+
+        // Shaded inner fold
+        let mut fold = Path::new();
+        fold.move_to(pt(s, 0.39, 0.59));
+        fold.line_to(pt(s, 0.45, 0.63));
+        fold.line_to(pt(s, 0.38, 0.77));
+        fold.close();
+        scope.draw_path(
+            &fold,
+            Brush::solid(Color::from_rgb_u8(184, 218, 248)),
+            DrawStyle::Fill,
+        );
+
+        // Signature copper/amber Rust accent crease
+        let mut crease = Path::new();
+        crease.move_to(pt(s, 0.81, 0.23));
+        crease.line_to(pt(s, 0.45, 0.63));
+        crease.line_to(pt(s, 0.38, 0.77));
+        crease.line_to(pt(s, 0.39, 0.59));
+        crease.close();
+        scope.draw_path(
+            &crease,
+            Brush::solid(Color::from_rgb_u8(0xD9, 0x5A, 0x1B)),
+            DrawStyle::Fill,
+        );
     });
 }
 
@@ -542,6 +617,28 @@ fn draw_icon(scope: &mut dyn DrawScope, kind: IconKind, color: Color) {
             for x in [0.24, 0.50, 0.76] {
                 scope.draw_circle(brush.clone(), pt(s, x, 0.50), s * 0.08);
             }
+        }
+        IconKind::SwitchCamera => {
+            scope.draw_arc(
+                brush.clone(),
+                pt(s, 0.50, 0.50),
+                s * 0.30,
+                -PI * 0.85,
+                PI * 0.72,
+                thin,
+            );
+            scope.draw_line(brush.clone(), pt(s, 0.78, 0.24), pt(s, 0.78, 0.42), thin);
+            scope.draw_line(brush.clone(), pt(s, 0.62, 0.40), pt(s, 0.78, 0.42), thin);
+            scope.draw_arc(
+                brush.clone(),
+                pt(s, 0.50, 0.50),
+                s * 0.30,
+                PI * 0.15,
+                PI * 0.72,
+                thin,
+            );
+            scope.draw_line(brush.clone(), pt(s, 0.22, 0.76), pt(s, 0.22, 0.58), thin);
+            scope.draw_line(brush, pt(s, 0.38, 0.60), pt(s, 0.22, 0.58), thin);
         }
     }
 }

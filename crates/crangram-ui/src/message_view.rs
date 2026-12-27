@@ -33,7 +33,7 @@ use crate::{
         DropDispatchGate, DropZoneOverlay, append_text_to_composer, dropped_text_payload,
         send_dropped_items,
     },
-    icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButton},
+    icons::{BrandMark, IconButtonSpec, IconKind, VectorIcon, VectorIconButton},
     message_content::{
         AttachmentContext, AttachmentView, LightboxPhoto, MessageMetaRow, PhotoLightboxDialog,
         ReactionsStrip, RichMessageBody, VoiceMeta,
@@ -52,7 +52,9 @@ use crate::{
 };
 
 const QUICK_REACTIONS: [&str; 6] = ["👍", "❤️", "😂", "🔥", "🎉", "🙏"];
-const QUICK_EMOJIS: [&str; 8] = ["😀", "😂", "❤️", "👍", "🔥", "🎉", "🙏", "😎"];
+const QUICK_EMOJIS: [&str; 16] = [
+    "😀", "😂", "🥰", "😍", "😎", "🤔", "🥳", "🤯", "❤️", "🔥", "👍", "👏", "🎉", "🙏", "✨", "💯",
+];
 const IMAGE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "webp", "gif", "bmp"];
 const GROUP_WINDOW_SECS: i32 = 300;
 
@@ -870,20 +872,69 @@ pub(crate) fn EmptyChatPlaceholder(modifier: Modifier, palette: CrangramPalette)
         modifier.fill_max_height().background(palette.window_bg),
         BoxSpec::new().content_alignment(Alignment::CENTER),
         move || {
-            let mut pill = Modifier::empty()
+            let mut card = Modifier::empty()
+                .width_in(260.0, 360.0)
                 .background(bg)
-                .rounded_corners(16.0)
-                .padding_symmetric(20.0, 10.0);
+                .rounded_corners(20.0)
+                .padding_symmetric(28.0, 24.0);
             if drag_hovering {
-                pill = pill.border(1.5, palette.accent, RoundedCornerShape::uniform(16.0));
-            }
-            Box(pill, BoxSpec::new(), move || {
-                Text(
-                    label,
-                    Modifier::empty(),
-                    text_style(14.0, FontWeight::MEDIUM, fg),
+                card = card.border(1.5, palette.accent, RoundedCornerShape::uniform(20.0));
+            } else {
+                card = card.border(
+                    1.0,
+                    Brush::solid(palette.divider),
+                    RoundedCornerShape::uniform(20.0),
                 );
-            });
+            }
+            Column(
+                card,
+                ColumnSpec::new()
+                    .vertical_arrangement(LinearArrangement::SpacedBy(12.0))
+                    .horizontal_alignment(HorizontalAlignment::CenterHorizontally),
+                move || {
+                    BrandMark(64.0);
+                    Text(
+                        "CranGram",
+                        Modifier::empty(),
+                        text_style(20.0, FontWeight::BOLD, palette.text_primary),
+                    );
+                    Text(
+                        label,
+                        Modifier::empty(),
+                        text_style(13.5, FontWeight::MEDIUM, fg),
+                    );
+                    if !drag_hovering {
+                        Row(
+                            Modifier::empty().padding_each(0.0, 4.0, 0.0, 0.0),
+                            RowSpec::new()
+                                .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
+                                .vertical_alignment(VerticalAlignment::CenterVertically),
+                            move || {
+                                for hint in ["⌘K Search", "Drop or paste media"] {
+                                    Box(
+                                        Modifier::empty()
+                                            .background(palette.surface)
+                                            .rounded_corners(10.0)
+                                            .padding_symmetric(10.0, 4.0),
+                                        BoxSpec::new(),
+                                        move || {
+                                            Text(
+                                                hint,
+                                                Modifier::empty(),
+                                                text_style(
+                                                    11.5,
+                                                    FontWeight::MEDIUM,
+                                                    palette.text_muted,
+                                                ),
+                                            );
+                                        },
+                                    );
+                                }
+                            },
+                        );
+                    }
+                },
+            );
         },
     );
 }
@@ -1623,6 +1674,11 @@ fn ComposerArea(bindings: ComposerBindings, palette: CrangramPalette, vm: Handle
         attach_picked_file(picked, chat_id, "photo.jpg", "image/jpeg", scope, vm);
     });
 
+    let has_pasted_rich = vm
+        .get()
+        .has_pasted_rich()
+        .collectAsStateWithLifecycle()
+        .get();
     let insets = window_insets();
     let bottom_pad = insets.safe_area.bottom.max(insets.ime.bottom);
 
@@ -1647,6 +1703,31 @@ fn ComposerArea(bindings: ComposerBindings, palette: CrangramPalette, vm: Handle
                 BoxSpec::new(),
                 || {},
             );
+            if has_pasted_rich {
+                Row(
+                    Modifier::empty()
+                        .fill_max_width()
+                        .background(palette.accent_soft)
+                        .padding_symmetric(12.0, 5.0),
+                    RowSpec::new()
+                        .horizontal_arrangement(LinearArrangement::SpaceBetween)
+                        .vertical_alignment(VerticalAlignment::CenterVertically),
+                    move || {
+                        Text(
+                            "Rich formatting attached",
+                            Modifier::empty(),
+                            text_style(12.0, FontWeight::SEMI_BOLD, palette.accent_text),
+                        );
+                        PillButton(
+                            "Send plain".to_string(),
+                            palette.surface,
+                            palette.text_secondary,
+                            Modifier::empty(),
+                            move || vm.get().on_clear_pasted_rich(),
+                        );
+                    },
+                );
+            }
             match composer_mode.clone() {
                 ComposerMode::Normal => {}
                 ComposerMode::Reply { preview, .. } => {

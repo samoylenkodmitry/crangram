@@ -17,5 +17,14 @@ bin = "crangram-ios"
 features = ["ios"]
 no_default_features = true
 
+[macos]
+plist = "../../platform/macos/Info.plist"
+icon = "../../assets/icon/CranGram.icns"
+entitlements = "../../platform/macos/entitlements.plist"
+
 [ios]
 plist = "../../ios/Info.plist"
+
+[android]
+directory = "../../platform/android"
+module = "app"
