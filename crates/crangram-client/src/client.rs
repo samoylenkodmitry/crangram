@@ -526,6 +526,9 @@ impl TelegramClient {
                 message_id,
                 fraction,
             } => messaging::handle_seek_voice_playback(self, chat, message_id, fraction),
+            ClientCommand::SetVoicePlaybackSpeed(speed) => {
+                messaging::handle_set_voice_playback_speed(self, speed);
+            }
             ClientCommand::DownloadDocument { chat, message_id } => {
                 messaging::handle_download_document(self, chat, message_id);
             }
@@ -1207,6 +1210,7 @@ impl TelegramClient {
             });
             self.cached_snapshot.first_unread_id = self.first_unread_id;
             self.cached_snapshot.read_inbox_max_id = read_inbox_max_id;
+            self.cached_snapshot.voice_playback_speed = self.voice_player.speed();
         }
 
         if mask.intersects(DirtySlices::CALL) {
@@ -1366,6 +1370,7 @@ fn empty_snapshot() -> AppSnapshot {
         has_more_history: false,
         first_unread_id: None,
         read_inbox_max_id: 0,
+        voice_playback_speed: 1.0,
         contact_search_results: Vec::new(),
         pending_export: None,
         dark_theme_override: None,

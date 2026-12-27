@@ -7,6 +7,7 @@ mod chat_view_model;
 mod dialog_list_view_model;
 mod discussion_view_model;
 mod forward_view_model;
+mod media_player_view_model;
 mod new_chat_view_model;
 mod secret_sheet_view_model;
 mod settings_view_model;
@@ -18,6 +19,10 @@ pub(crate) use chat_view_model::{ChatViewModel, ComposerMode};
 pub(crate) use dialog_list_view_model::DialogListViewModel;
 pub(crate) use discussion_view_model::DiscussionViewModel;
 pub(crate) use forward_view_model::ForwardViewModel;
+pub(crate) use media_player_view_model::{
+    ActiveAudio, ActiveRoundVideo, ActiveVideo, AudioPlayRequest, MediaPlayerViewModel,
+    VideoPlayRequest,
+};
 pub(crate) use new_chat_view_model::NewChatViewModel;
 pub(crate) use secret_sheet_view_model::SecretSheetViewModel;
 pub(crate) use settings_view_model::{SettingsViewData, SettingsViewModel};

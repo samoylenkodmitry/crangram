@@ -14,16 +14,16 @@ use cranpose::{
     text::FontWeight,
     widgets::CircularProgressIndicator,
 };
-use cranpose_coroflow::Handle;
+use cranpose_coroflow::{Handle, StateFlowCollect};
 
 use crate::{
-    icons::{IconKind, VectorIcon},
-    message_content::{DocumentAttachment, DocumentViewData},
-    presentation::ChatViewModel,
+    icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButton},
+    media_player::{InlineGifSurface, InlineRoundVideoSurface},
+    presentation::{AudioPlayRequest, ChatViewModel, MediaPlayerViewModel, VideoPlayRequest},
     theme::{CrangramPalette, link_style, text_style},
     widgets::{
-        Avatar, AvatarSpec, content_image_key, format_bytes, format_compact_u32, format_duration,
-        single_line_options,
+        Avatar, AvatarSpec, Callback, content_image_key, format_bytes, format_compact_u32,
+        format_duration, single_line_options,
     },
 };
 
@@ -160,9 +160,11 @@ pub(crate) fn StickerAttachment(
 #[composable]
 pub(crate) fn VideoAttachment(
     data: VideoViewData,
+    media_vm: Handle<MediaPlayerViewModel>,
     palette: CrangramPalette,
     vm: Handle<ChatViewModel>,
 ) {
+    let media_state = media_vm.get().state().collectAsStateWithLifecycle().get();
     let ratio = if data.is_round {
         1.0
     } else if data.width > 0 && data.height > 0 {
@@ -184,14 +186,27 @@ pub(crate) fn VideoAttachment(
     let chat = data.chat;
     let message_id = data.message_id;
     let downloaded = data.downloaded;
-    let downloading = data.downloading;
+    let is_pending = media_state.pending_play == Some((chat, message_id));
+    let busy = data.downloading || is_pending;
+    let active_round = if data.is_round {
+        media_state
+            .active_round
+            .filter(|r| r.chat == chat && r.message_id == message_id)
+    } else {
+        None
+    };
+    let inline_gif = data.is_gif && downloaded;
     let badge = if data.is_round {
         format!(
             "VIDEO NOTE · {}",
             format_duration(data.duration_secs.max(0) as u32)
         )
     } else if data.is_gif {
-        format!("GIF · {}", format_bytes(data.size_bytes))
+        if downloaded {
+            "GIF".to_string()
+        } else {
+            format!("GIF · {}", format_bytes(data.size_bytes))
+        }
     } else {
         format!(
             "{} · {}",
@@ -199,12 +214,15 @@ pub(crate) fn VideoAttachment(
             format_bytes(data.size_bytes)
         )
     };
-    let action_label = if downloading {
-        "Downloading…"
-    } else if downloaded {
-        "Save video"
-    } else {
-        "Download"
+    let tap_req = VideoPlayRequest {
+        chat,
+        message_id,
+        file_name: data.file_name.clone(),
+        duration_secs: data.duration_secs,
+        is_gif: data.is_gif,
+        is_round: data.is_round,
+        thumb_bytes: data.thumb_bytes.clone(),
+        downloaded,
     };
 
     Box(
@@ -213,19 +231,34 @@ pub(crate) fn VideoAttachment(
             .background(palette.code_bg)
             .rounded_corners(corner_radius)
             .clip_to_bounds()
+            .test_tag(format!("video-card-{message_id}"))
             .clickable(move |_: Point| {
-                if downloading {
+                if busy {
                     return;
                 }
-                if downloaded {
-                    vm.get().on_export_media(chat, message_id);
+                if inline_gif {
+                    media_vm.get().on_open_video_fullscreen(tap_req.clone());
                 } else {
-                    vm.get().on_download_document(chat, message_id);
+                    media_vm.get().on_play_video(tap_req.clone());
                 }
             }),
         BoxSpec::new().content_alignment(Alignment::CENTER),
         move || {
-            if let Some(raw) = data.thumb_bytes.clone().filter(|b| !b.is_empty()) {
+            if let Some(round) = active_round.clone() {
+                InlineRoundVideoSurface(
+                    round,
+                    data.thumb_bytes.clone(),
+                    palette,
+                    Callback::new(move || media_vm.get().on_stop_round()),
+                );
+            } else if inline_gif {
+                InlineGifSurface(
+                    chat,
+                    message_id,
+                    data.file_name.clone(),
+                    data.thumb_bytes.clone(),
+                );
+            } else if let Some(raw) = data.thumb_bytes.clone().filter(|b| !b.is_empty()) {
                 let prefix = format!("vid-thumb-{}-{message_id}", chat.stable_key());
                 let key = content_image_key(&prefix, &raw);
                 let request = ImageRequest::bytes(key, raw.to_arc());
@@ -238,32 +271,28 @@ pub(crate) fn VideoAttachment(
                     |_| {},
                 );
             }
-            Box(
-                Modifier::empty()
-                    .size_points(46.0, 46.0)
-                    .background(Color::from_rgba_u8(0, 0, 0, 145))
-                    .rounded_corners(23.0),
-                BoxSpec::new().content_alignment(Alignment::CENTER),
-                move || {
-                    if downloading {
-                        CircularProgressIndicator(
-                            Modifier::empty().size_points(22.0, 22.0),
-                            Color::from_rgb_u8(255, 255, 255),
-                            2.5,
-                        );
-                    } else {
-                        VectorIcon(
-                            if downloaded {
-                                IconKind::Play
-                            } else {
-                                IconKind::Download
-                            },
-                            Color::from_rgb_u8(255, 255, 255),
-                            20.0,
-                        );
-                    }
-                },
-            );
+
+            if active_round.is_none() && !inline_gif {
+                Box(
+                    Modifier::empty()
+                        .size_points(48.0, 48.0)
+                        .background(Color::from_rgba_u8(0, 0, 0, 150))
+                        .rounded_corners(24.0),
+                    BoxSpec::new().content_alignment(Alignment::CENTER),
+                    move || {
+                        if busy {
+                            CircularProgressIndicator(
+                                Modifier::empty().size_points(22.0, 22.0),
+                                Color::from_rgb_u8(255, 255, 255),
+                                2.5,
+                            );
+                        } else {
+                            VectorIcon(IconKind::Play, Color::from_rgb_u8(255, 255, 255), 22.0);
+                        }
+                    },
+                );
+            }
+
             let badge_inner = badge.clone();
             Box(
                 Modifier::empty()
@@ -285,22 +314,51 @@ pub(crate) fn VideoAttachment(
                     );
                 },
             );
-            Box(
-                Modifier::empty()
-                    .align(Alignment::BOTTOM_END)
-                    .padding(6.0)
-                    .background(Color::from_rgba_u8(0, 0, 0, 150))
-                    .rounded_corners(6.0)
-                    .padding_symmetric(6.0, 2.0),
-                BoxSpec::new(),
-                move || {
-                    Text(
-                        action_label,
-                        Modifier::empty(),
-                        text_style(10.5, FontWeight::MEDIUM, Color::from_rgb_u8(255, 255, 255)),
-                    );
-                },
-            );
+
+            if downloaded && !data.is_round {
+                Box(
+                    Modifier::empty()
+                        .align(Alignment::BOTTOM_END)
+                        .padding(6.0)
+                        .background(Color::from_rgba_u8(0, 0, 0, 160))
+                        .rounded_corners(6.0)
+                        .test_tag(format!("video-save-{message_id}"))
+                        .clickable(move |_: Point| {
+                            vm.get().on_export_media(chat, message_id);
+                        })
+                        .padding_symmetric(7.0, 3.0),
+                    BoxSpec::new(),
+                    move || {
+                        Text(
+                            "Save",
+                            Modifier::empty(),
+                            text_style(
+                                10.5,
+                                FontWeight::SEMI_BOLD,
+                                Color::from_rgb_u8(255, 255, 255),
+                            ),
+                        );
+                    },
+                );
+            } else if !downloaded && !data.is_round {
+                let status_label = if busy { "Loading…" } else { "Tap to play" };
+                Box(
+                    Modifier::empty()
+                        .align(Alignment::BOTTOM_END)
+                        .padding(6.0)
+                        .background(Color::from_rgba_u8(0, 0, 0, 150))
+                        .rounded_corners(6.0)
+                        .padding_symmetric(6.0, 2.0),
+                    BoxSpec::new(),
+                    move || {
+                        Text(
+                            status_label,
+                            Modifier::empty(),
+                            text_style(10.5, FontWeight::MEDIUM, Color::from_rgb_u8(255, 255, 255)),
+                        );
+                    },
+                );
+            }
         },
     );
 }
@@ -308,34 +366,146 @@ pub(crate) fn VideoAttachment(
 #[composable]
 pub(crate) fn AudioAttachment(
     data: AudioViewData,
+    media_vm: Handle<MediaPlayerViewModel>,
     palette: CrangramPalette,
     vm: Handle<ChatViewModel>,
 ) {
-    let sub = match data.performer.as_deref() {
-        Some(artist) => format!(
-            "{artist} · {} · {}",
-            format_duration(data.duration_secs.max(0) as u32),
-            format_bytes(data.size_bytes)
-        ),
-        None => format!(
-            "{} · {}",
-            format_duration(data.duration_secs.max(0) as u32),
-            format_bytes(data.size_bytes)
-        ),
+    let media_state = media_vm.get().state().collectAsStateWithLifecycle().get();
+    let chat = data.chat;
+    let message_id = data.message_id;
+    let downloaded = data.downloaded;
+    let is_pending = media_state.pending_play == Some((chat, message_id));
+    let busy = data.downloading || is_pending;
+    let is_active = media_state
+        .active_audio
+        .as_ref()
+        .is_some_and(|a| a.chat == chat && a.message_id == message_id);
+
+    let card_bg = if data.outgoing {
+        palette.bubble_out_doc_bg
+    } else {
+        palette.code_bg
     };
-    DocumentAttachment(
-        DocumentViewData {
-            chat: data.chat,
-            message_id: data.message_id,
-            file_name: data.title,
-            mime_type: sub,
-            size_bytes: data.size_bytes,
-            downloaded: data.downloaded,
-            downloading: data.downloading,
-            outgoing: data.outgoing,
+    let meta_fg = if data.outgoing {
+        palette.bubble_out_meta
+    } else {
+        palette.text_secondary
+    };
+    let dur_str = format_duration(data.duration_secs.max(0) as u32);
+    let size_str = format_bytes(data.size_bytes);
+    let status_suffix = if busy {
+        " · Loading…"
+    } else if is_active {
+        " · Playing"
+    } else {
+        ""
+    };
+    let sub = match data.performer.as_deref() {
+        Some(artist) => format!("{artist} · {dur_str} · {size_str}{status_suffix}"),
+        None => format!("{dur_str} · {size_str}{status_suffix}"),
+    };
+    let tap_req = AudioPlayRequest {
+        chat,
+        message_id,
+        title: data.title.clone(),
+        performer: data.performer.clone(),
+        duration_secs: data.duration_secs,
+        downloaded,
+    };
+
+    Row(
+        Modifier::empty()
+            .width_in(216.0, 290.0)
+            .background(card_bg)
+            .rounded_corners(10.0)
+            .test_tag(format!("audio-card-{message_id}"))
+            .clickable(move |_: Point| {
+                if !busy {
+                    media_vm.get().on_play_audio(tap_req.clone());
+                }
+            })
+            .padding(8.0),
+        RowSpec::new()
+            .horizontal_arrangement(LinearArrangement::SpacedBy(10.0))
+            .vertical_alignment(VerticalAlignment::CenterVertically),
+        move || {
+            Box(
+                Modifier::empty()
+                    .size_points(40.0, 40.0)
+                    .background(palette.accent)
+                    .rounded_corners(20.0),
+                BoxSpec::new().content_alignment(Alignment::CENTER),
+                move || {
+                    if busy {
+                        CircularProgressIndicator(
+                            Modifier::empty().size_points(20.0, 20.0),
+                            palette.text_on_accent,
+                            2.5,
+                        );
+                    } else {
+                        VectorIcon(
+                            if is_active {
+                                IconKind::Pause
+                            } else {
+                                IconKind::Play
+                            },
+                            palette.text_on_accent,
+                            19.0,
+                        );
+                    }
+                },
+            );
+            let title_col = data.title.clone();
+            let sub_col = sub.clone();
+            Column(
+                Modifier::empty().weight(1.0),
+                ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(2.0)),
+                move || {
+                    TextWithOptions(
+                        title_col.clone(),
+                        Modifier::empty(),
+                        text_style(13.5, FontWeight::SEMI_BOLD, palette.text_primary),
+                        single_line_options(),
+                    );
+                    TextWithOptions(
+                        sub_col.clone(),
+                        Modifier::empty(),
+                        text_style(
+                            11.5,
+                            if is_active {
+                                FontWeight::SEMI_BOLD
+                            } else {
+                                FontWeight::NORMAL
+                            },
+                            if is_active {
+                                palette.accent_text
+                            } else {
+                                meta_fg
+                            },
+                        ),
+                        TextOptions {
+                            overflow: TextOverflow::Ellipsis,
+                            soft_wrap: false,
+                            max_lines: Some(1),
+                            min_lines: 1,
+                        },
+                    );
+                },
+            );
+            if downloaded {
+                Box(
+                    Modifier::empty().test_tag(format!("audio-save-{message_id}")),
+                    BoxSpec::new(),
+                    move || {
+                        VectorIconButton(
+                            IconKind::Download,
+                            IconButtonSpec::compact(Color::from_rgba_u8(0, 0, 0, 0), meta_fg, 30.0),
+                            move || vm.get().on_export_media(chat, message_id),
+                        );
+                    },
+                );
+            }
         },
-        palette,
-        vm,
     );
 }
 

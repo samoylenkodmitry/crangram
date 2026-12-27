@@ -839,6 +839,8 @@ pub struct AppSnapshot {
     pub first_unread_id: Option<i64>,
     /// Highest message ID currently marked read in the active chat (`0` when unknown).
     pub read_inbox_max_id: i64,
+    /// Active voice-note playback speed multiplier (`1.0`, `1.5`, or `2.0`).
+    pub voice_playback_speed: f32,
     /// Remote `@username` / contact search results for `NewChatDialog`.
     pub contact_search_results: Vec<ContactSummary>,
     /// Document/photo ready to export via the platform Save dialog (`(file_name, bytes)`).
@@ -1083,6 +1085,8 @@ pub enum ClientCommand {
         /// Normalized target position (`0.0..=1.0`).
         fraction: f32,
     },
+    /// Sets the voice-note playback speed multiplier (`1.0`, `1.5`, or `2.0`).
+    SetVoicePlaybackSpeed(f32),
     /// Accepts a pending incoming Secret Chat request.
     AcceptSecretChat {
         /// Secret chat ID.

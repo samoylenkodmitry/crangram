@@ -1298,23 +1298,80 @@ fn verify_cdn_buffer(job: &mut DownloadJob) -> VerifyOutcome {
 }
 
 const VOICE_PROGRESS_STEP_SAMPLES: u64 = OPUS_SAMPLE_RATE as u64 / 10;
+const VOICE_RESAMPLE_SCRATCH: usize = 4096;
+
+/// Clamps and normalizes a voice-note playback speed multiplier (`1.0`, `1.5`, or `2.0`).
+#[must_use]
+pub fn normalize_voice_speed(speed: f32) -> f32 {
+    if !speed.is_finite() || speed < 1.25 {
+        1.0
+    } else if speed < 1.75 {
+        1.5
+    } else {
+        2.0
+    }
+}
 
 /// Live `.ogg` Opus voice-note playback controller writing progressively into [`CallAudioBridge`].
-#[derive(Default)]
 pub struct VoicePlayer {
     active: Option<(ChatId, i64)>,
     pcm_48k: Vec<f32>,
-    base_cursor: usize,
-    cursor: usize,
+    base_src_pos: f64,
+    src_cursor: f64,
+    speed: f32,
     played_samples: u64,
     last_reported_samples: u64,
 }
 
+impl Default for VoicePlayer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl VoicePlayer {
-    /// Creates an idle voice player.
+    /// Creates an idle voice player at `1.0x` playback speed.
     #[must_use]
-    pub fn new() -> Self {
-        Self::default()
+    pub const fn new() -> Self {
+        Self {
+            active: None,
+            pcm_48k: Vec::new(),
+            base_src_pos: 0.0,
+            src_cursor: 0.0,
+            speed: 1.0,
+            played_samples: 0,
+            last_reported_samples: 0,
+        }
+    }
+
+    /// Returns the active playback speed multiplier (`1.0`, `1.5`, or `2.0`).
+    #[must_use]
+    pub const fn speed(&self) -> f32 {
+        self.speed
+    }
+
+    /// Updates playback speed (`1.0`, `1.5`, or `2.0`), seamlessly continuing from the current position.
+    pub fn set_speed(&mut self, speed: f32, bridge: &mut CallAudioBridge) -> bool {
+        let normalized = normalize_voice_speed(speed);
+        if (normalized - self.speed).abs() < 0.01 {
+            return false;
+        }
+        if self.active.is_some() && !self.pcm_48k.is_empty() {
+            let current_src = self.current_source_pos();
+            self.speed = normalized;
+            self.base_src_pos = current_src;
+            self.src_cursor = current_src;
+            self.played_samples = 0;
+            self.last_reported_samples = 0;
+            bridge.clear_playback();
+            if let Err(err) = bridge.start_playback() {
+                log::warn!("failed to restart playback after speed change: {err}");
+            }
+            self.pump(bridge);
+        } else {
+            self.speed = normalized;
+        }
+        true
     }
 
     /// Starts, restarts, or stops playback of the given `.ogg` Opus voice note.
@@ -1334,8 +1391,8 @@ impl VoicePlayer {
         let (pcm, _dur) = decode_voice_note(ogg_bytes)?;
         self.active = Some((chat, message_id));
         self.pcm_48k = pcm;
-        self.base_cursor = 0;
-        self.cursor = 0;
+        self.base_src_pos = 0.0;
+        self.src_cursor = 0.0;
         self.played_samples = 0;
         self.last_reported_samples = 0;
         bridge.clear_playback();
@@ -1360,10 +1417,9 @@ impl VoicePlayer {
         } else {
             0.0
         };
-        let target = ((clamped * self.pcm_48k.len() as f32).round() as usize)
-            .min(self.pcm_48k.len().saturating_sub(1));
-        self.base_cursor = target;
-        self.cursor = target;
+        let target = f64::from(clamped) * self.pcm_48k.len().saturating_sub(1) as f64;
+        self.base_src_pos = target;
+        self.src_cursor = target;
         self.played_samples = 0;
         self.last_reported_samples = 0;
         bridge.clear_playback();
@@ -1379,11 +1435,37 @@ impl VoicePlayer {
         let Some(_active) = self.active else {
             return false;
         };
+        let src_len = self.pcm_48k.len();
         let mut written = 0usize;
-        if self.cursor < self.pcm_48k.len() {
-            let end = (self.cursor + VOICE_PLAYBACK_CHUNK).min(self.pcm_48k.len());
-            written = bridge.push_playback(&self.pcm_48k[self.cursor..end]);
-            self.cursor += written;
+        if (self.src_cursor as usize) < src_len {
+            let step = f64::from(self.speed);
+            if (self.speed - 1.0).abs() < 0.01 {
+                let start = self.src_cursor as usize;
+                let end = (start + VOICE_PLAYBACK_CHUNK).min(src_len);
+                written = bridge.push_playback(&self.pcm_48k[start..end]);
+                self.src_cursor = (start + written) as f64;
+            } else {
+                let mut scratch = [0.0_f32; VOICE_RESAMPLE_SCRATCH];
+                let mut pos = self.src_cursor;
+                let mut produced = 0usize;
+                let max_out = VOICE_RESAMPLE_SCRATCH.min(VOICE_PLAYBACK_CHUNK);
+                while produced < max_out {
+                    let idx = pos as usize;
+                    if idx >= src_len {
+                        break;
+                    }
+                    let next_idx = (idx + 1).min(src_len - 1);
+                    let frac = (pos - idx as f64) as f32;
+                    scratch[produced] =
+                        self.pcm_48k[idx] + (self.pcm_48k[next_idx] - self.pcm_48k[idx]) * frac;
+                    produced += 1;
+                    pos += step;
+                }
+                if produced > 0 {
+                    written = bridge.push_playback(&scratch[..produced]);
+                    self.src_cursor += written as f64 * step;
+                }
+            }
         } else if bridge.playback_queued() == 0 {
             self.stop(bridge);
             return true;
@@ -1406,8 +1488,8 @@ impl VoicePlayer {
         if self.active.is_some() {
             self.active = None;
             self.pcm_48k.clear();
-            self.base_cursor = 0;
-            self.cursor = 0;
+            self.base_src_pos = 0.0;
+            self.src_cursor = 0.0;
             self.played_samples = 0;
             self.last_reported_samples = 0;
             bridge.stop_playback();
@@ -1421,13 +1503,14 @@ impl VoicePlayer {
         let progress = if self.pcm_48k.is_empty() {
             0.0
         } else {
-            let rendered = self
-                .base_cursor
-                .saturating_add(self.played_samples as usize)
-                .min(self.pcm_48k.len());
-            (rendered as f32 / self.pcm_48k.len() as f32).clamp(0.0, 1.0)
+            (self.current_source_pos() / self.pcm_48k.len() as f64).clamp(0.0, 1.0) as f32
         };
         Some((chat, msg_id, progress))
+    }
+
+    fn current_source_pos(&self) -> f64 {
+        let max_pos = self.pcm_48k.len() as f64;
+        (self.base_src_pos + self.played_samples as f64 * f64::from(self.speed)).min(max_pos)
     }
 }
 
