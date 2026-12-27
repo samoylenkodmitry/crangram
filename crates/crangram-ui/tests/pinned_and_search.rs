@@ -2,7 +2,7 @@
 
 #![cfg(feature = "preview")]
 
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 mod support;
 
@@ -11,7 +11,7 @@ use crangram_client::{
     ChatSearchHit, ClientCommand, InChatSearchState, MessagePinAction, PinnedMessageSummary,
 };
 use cranpose::prelude::{Key, KeyEvent};
-use support::{CHAT, conversation, render, render_with_scheduler};
+use support::{CHAT, conversation, render};
 
 #[test]
 fn pinned_banner_shows_preview_and_unpins_on_button_tap() {
@@ -86,27 +86,28 @@ fn in_chat_search_opens_searches_navigates_and_closes_on_escape() {
     let mut snap = conversation();
     snap.in_chat_search = Some(InChatSearchState {
         query: "Earlier".into(),
-        loading: false,
+        phase: crangram_client::SearchPhase::Ready,
+        next_offset: None,
         hits: vec![ChatSearchHit {
             message_id: 1,
             sender_name: "You".into(),
             preview: "Earlier message".into(),
             time_label: "12:00".into(),
-        }],
+        }]
+        .into(),
         total_count: 1,
     });
 
     let time = Rc::new(TestScheduler::new());
-    let mut robot = render_with_scheduler(
-        snap,
-        move |cmd| sink.borrow_mut().push(cmd),
-        Some(Rc::clone(&time)),
-    );
+    let updates = coroflow::MutableStateFlow::new(snap.clone());
+    let observer = crangram_ui::PreviewCommands::new(move |cmd| sink.borrow_mut().push(cmd))
+        .with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(snap.clone(), observer, Some(Rc::clone(&time)));
     assert!(robot.find_by_tag("chat-search-btn").click());
     time.run_current();
     robot.wait_for_motion();
     robot.find_by_tag("in-chat-search-bar").assert_exists();
-    robot.find_by_tag("search-next").assert_exists();
+    assert!(!robot.find_by_tag("search-next").exists());
 
     assert!(robot.find_by_tag("in-chat-search-input").click());
     assert!(robot.shell_mut().on_paste("leetcode"));
@@ -137,6 +138,46 @@ fn in_chat_search_opens_searches_navigates_and_closes_on_escape() {
         commands.borrow()
     );
 
+    assert!(!robot.find_by_tag("search-next").exists());
+    let mut results = snap.in_chat_search.take().expect("loaded page");
+    results.query = "leetcode".into();
+    Arc::make_mut(&mut results.hits)[0].message_id = 90;
+    results.total_count = 2;
+    results.next_offset = core::num::NonZeroI32::new(90);
+    snap.in_chat_search = Some(results.clone());
+    updates.set(snap.clone());
+    time.run_current();
+    robot.wait_for_motion();
+    robot.find_by_tag("search-next").assert_exists();
+    robot.find_by_tag("search-hit-90").assert_exists();
+    assert!(robot.find_by_tag("search-prev").click());
+    time.run_current();
+    robot.wait_for_motion();
+    assert!(commands.borrow().iter().any(|cmd| matches!(cmd,
+        ClientCommand::LoadOlderSearchMatches {chat:CHAT,query} if query=="leetcode")));
+    Arc::make_mut(&mut results.hits).push(ChatSearchHit {
+        message_id: 42,
+        sender_name: "Author".into(),
+        preview: "Older match".into(),
+        time_label: "11:00".into(),
+    });
+    results.next_offset = None;
+    snap.in_chat_search = Some(results);
+    updates.set(snap);
+    time.run_current();
+    robot.wait_for_motion();
+    time.run_current();
+    robot.wait_for_motion();
+    robot.find_by_tag("search-hit-42").assert_exists();
+    assert!(!robot.find_by_tag("search-more").exists());
+    assert!(commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::JumpToMessage {
+            chat: CHAT,
+            message_id: 42
+        }
+    )));
+    assert!(robot.find_by_tag("in-chat-search-input").click());
     assert!(
         robot
             .shell_mut()
@@ -144,4 +185,24 @@ fn in_chat_search_opens_searches_navigates_and_closes_on_escape() {
     );
     robot.wait_for_motion();
     assert!(!robot.find_by_tag("in-chat-search-bar").exists());
+}
+
+#[test]
+fn local_search_preserves_recency_for_secret_ids_and_includes_all_matches() {
+    let mut sample = conversation().active_messages.remove(0);
+    sample.text = "Match".into();
+    let mut messages: Vec<_> = (1..=75)
+        .map(|id| {
+            let mut message = sample.clone();
+            message.id = -id;
+            message
+        })
+        .collect();
+    sample.is_service = true;
+    messages.push(sample);
+    let result = InChatSearchState::local("  MATCH ", &messages);
+    assert_eq!(result.total_count, 75);
+    assert_eq!(result.hits[0].message_id, -75);
+    assert_eq!(result.hits[74].message_id, -1);
+    assert!(result.next_offset.is_none());
 }

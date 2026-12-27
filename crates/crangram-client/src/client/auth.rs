@@ -307,7 +307,8 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     c.contact_search_results.clear();
     c.dialog_filters.clear();
     c.search_results.clear();
-    c.last_search_query.clear();
+    c.dialog_search = crate::DirectorySearch::default();
+    c.contact_search = crate::DirectorySearch::default();
     c.pending_export = None;
     for chat in &mut c.secret_chats {
         chat.discard();
@@ -356,6 +357,7 @@ pub(crate) fn migrate_home_dc(c: &mut TelegramClient, target_dc: DcId) {
     c.link.switch_target(c.session.env, bare, None);
     c.link.connect_now(unix_time_ms());
     super::scheduled::disconnected(c);
+    super::chat_tools::disconnect_searches(c);
     c.pending_rpcs.clear();
     c.connection = ConnectionStatus::Connecting;
     if let Err(err) = save_session(&c.session) {

@@ -13,6 +13,7 @@ pub mod model;
 pub mod qr;
 pub mod rich_text;
 pub mod scheduled;
+mod search;
 pub mod storage;
 pub mod updates;
 

@@ -4,7 +4,7 @@ use std::{collections::BTreeSet, rc::Rc, sync::Arc};
 
 use coroflow::{FlowExt, MainScope};
 use crangram_client::model::{
-    ChatId, ConnectionStatus, ContactSummary, CreateChatKind, DialogSummary, FolderTab,
+    ChatId, ConnectionStatus, ContactSummary, CreateChatKind, DialogSummary, FolderTab, SearchPhase,
 };
 use cranpose::{
     MutableState,
@@ -111,6 +111,7 @@ pub(crate) fn DialogListPane(
     };
 
     let showing_search = state.showing_search;
+    let search_phase = state.search_phase;
     let active_chat = state.active_chat;
     let active_folder_id = state.active_folder_id;
     let folders = state.folders;
@@ -184,6 +185,10 @@ pub(crate) fn DialogListPane(
         move || {
             DialogListHeader(connection.clone(), palette, vm);
             SearchBar(search_state, search_focus.clone(), palette, vm);
+            if showing_search && matches!(search_phase, SearchPhase::Offline | SearchPhase::Failed)
+            {
+                RetryDirectorySearch(palette, move || vm.get().on_retry_search());
+            }
             if !folders.is_empty() && !showing_search {
                 FolderTabsRow(
                     Arc::clone(&folders),
@@ -205,7 +210,7 @@ pub(crate) fn DialogListPane(
                 || {},
             );
             if visible_dialogs.is_empty() && archived_tab.is_none() {
-                EmptyDialogsState(showing_search, &connection, palette);
+                EmptyDialogsState(showing_search.then_some(search_phase), &connection, palette);
             } else {
                 let rows = Arc::clone(&visible_dialogs);
                 let archived_row = archived_tab.clone();
@@ -389,7 +394,9 @@ fn SearchBar(
                 state,
                 "Search chats… (⌘K)".to_string(),
                 Some(focus.clone()),
-                Modifier::empty().fill_max_width(),
+                Modifier::empty()
+                    .fill_max_width()
+                    .test_tag("dialog-search-input"),
                 palette,
                 Some(on_clear.clone()),
             );
@@ -604,14 +611,35 @@ fn ArchivedFolderBanner(palette: CrangramPalette, vm: Handle<DialogListViewModel
 }
 
 #[composable]
-fn EmptyDialogsState(searching: bool, connection: &ConnectionStatus, palette: CrangramPalette) {
+fn RetryDirectorySearch(palette: CrangramPalette, retry: impl Fn() + 'static) {
+    PillButton(
+        "Retry global search".into(),
+        palette.surface,
+        palette.accent_text,
+        Modifier::empty().test_tag("retry-global-search"),
+        retry,
+    );
+}
+
+#[composable]
+fn EmptyDialogsState(
+    search: Option<SearchPhase>,
+    connection: &ConnectionStatus,
+    palette: CrangramPalette,
+) {
+    let searching = search.is_some();
     let busy_label = match connection {
         ConnectionStatus::Connecting if !searching => Some("Connecting…"),
         ConnectionStatus::Syncing if !searching => Some("Syncing chats…"),
         _ => None,
     };
-    let message = if searching {
-        "No matching chats found"
+    let message = if let Some(phase) = search {
+        match phase {
+            SearchPhase::Loading => "Searching…",
+            SearchPhase::Offline => "Offline. No matching chats on this device.",
+            SearchPhase::Failed => "Global search failed.",
+            SearchPhase::Ready => "No matching chats found",
+        }
     } else if let Some(lbl) = busy_label {
         lbl
     } else {
@@ -1165,6 +1193,7 @@ pub(crate) fn NewChatDialog(
     let contacts = state.contacts;
     let remote_results = state.remote_results;
     let searching_remote = state.searching_remote;
+    let phase = state.phase;
 
     let dismiss_bg = on_dismiss.clone();
     Dialog(
@@ -1424,14 +1453,20 @@ pub(crate) fn NewChatDialog(
                                         query_state,
                                         "Search @username or contact…".to_string(),
                                         None,
-                                        Modifier::empty().fill_max_width(),
+                                        Modifier::empty()
+                                            .fill_max_width()
+                                            .test_tag("contact-search-input"),
                                         palette,
                                         Some(Callback::new(move || {
                                             query_state.edit(|buf| buf.clear());
                                             vm.get().on_query_changed(String::new());
                                         })),
                                     );
-                                    if searching_remote {
+                                    if searching_remote
+                                        && (!remote_col.is_empty()
+                                            || list_col.is_empty()
+                                            || phase != SearchPhase::Ready)
+                                    {
                                         Text(
                                             "Global results",
                                             Modifier::empty(),
@@ -1443,7 +1478,16 @@ pub(crate) fn NewChatDialog(
                                         );
                                         if remote_col.is_empty() {
                                             Text(
-                                                "No matching users found.",
+                                                match phase {
+                                                    SearchPhase::Loading => "Searching…",
+                                                    SearchPhase::Offline => {
+                                                        "Offline. Only saved contacts are available."
+                                                    }
+                                                    SearchPhase::Failed => "Global search failed.",
+                                                    SearchPhase::Ready => {
+                                                        "No matching users found."
+                                                    }
+                                                },
                                                 Modifier::empty().padding_vertical(8.0),
                                                 text_style(
                                                     13.0,
@@ -1470,6 +1514,16 @@ pub(crate) fn NewChatDialog(
                                                 );
                                             }
                                         }
+                                    }
+                                    if searching_remote
+                                        && matches!(
+                                            phase,
+                                            SearchPhase::Offline | SearchPhase::Failed
+                                        )
+                                    {
+                                        RetryDirectorySearch(palette, move || {
+                                            vm.get().on_retry_search();
+                                        });
                                     }
                                     if !list_col.is_empty() {
                                         Text(

@@ -334,6 +334,18 @@ pub struct DialogSummary {
 }
 
 impl DialogSummary {
+    /// Matches a lowercased search term against the title, last message or username.
+    pub fn matches_search(&self, term: &str) -> bool {
+        let username = term.trim_start_matches('@');
+        self.title.to_lowercase().contains(term)
+            || self.preview.to_lowercase().contains(term)
+            || (!username.is_empty()
+                && self
+                    .username
+                    .as_deref()
+                    .is_some_and(|name| name.to_lowercase().contains(username)))
+    }
+
     /// Whether this dialog can receive a cloud forward.
     #[must_use]
     pub const fn accepts_forwards(&self) -> bool {
@@ -814,6 +826,8 @@ pub struct PinnedMessageSummary {
     pub preview: String,
 }
 
+pub use crate::search::{DirectorySearch, SearchPhase};
+
 /// One matching message returned by in-chat message search.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChatSearchHit {
@@ -832,10 +846,12 @@ pub struct ChatSearchHit {
 pub struct InChatSearchState {
     /// Active search query string.
     pub query: String,
-    /// Whether a server `messages.search` request is currently in flight.
-    pub loading: bool,
+    /// Progress of the current request.
+    pub phase: SearchPhase,
+    /// Exclusive Telegram message offset for the next older page.
+    pub next_offset: Option<core::num::NonZeroI32>,
     /// Matched messages ordered newest first.
-    pub hits: Vec<ChatSearchHit>,
+    pub hits: Arc<Vec<ChatSearchHit>>,
     /// Total match count reported by Telegram (or local match count for secret chats).
     pub total_count: u32,
 }
@@ -1290,6 +1306,10 @@ pub struct AppSnapshot {
     pub active_call: Option<VoipCallView>,
     /// Contacts for starting new cloud/secret chats.
     pub contacts: Vec<ContactSummary>,
+    /// Request associated with the dialog results.
+    pub dialog_search: DirectorySearch,
+    /// Request associated with the remote contact results.
+    pub contact_search: DirectorySearch,
     /// Search results returned for the current search query.
     pub search_results: Vec<DialogSummary>,
     /// Whether a voice note is currently being recorded.
@@ -1614,6 +1634,13 @@ pub enum ClientCommand {
         message_id: i64,
         /// Whether to pin or unpin.
         action: MessagePinAction,
+    },
+    /// Requests the next page of matches for the visible query.
+    LoadOlderSearchMatches {
+        /// Currently displayed conversation.
+        chat: ChatId,
+        /// Query associated with the displayed page.
+        query: String,
     },
     /// Searches messages within a single open conversation (empty query clears results).
     SearchChatMessages {

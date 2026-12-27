@@ -13,8 +13,8 @@ use super::{
 };
 use crate::{
     model::{
-        AuthStage, ChatId, ConnectionStatus, DeliveryState, DialogSummary, DirtySlices, FolderTab,
-        SharedBytes,
+        AuthStage, ChatId, ConnectionStatus, DeliveryState, DialogSummary, DirectorySearch,
+        DirtySlices, FolderTab, SearchPhase, SharedBytes,
     },
     storage::{load_media, media_blob_key},
     updates::{
@@ -159,8 +159,7 @@ pub(crate) fn handle_open_chat(c: &mut TelegramClient, chat: Option<ChatId>) {
         super::discussion::close(c);
         super::scheduled::switch_chat(c, chat);
         super::chat_info::handle_close_chat_info(c);
-        c.in_chat_search = None;
-        c.jump_target_message_id = None;
+        super::chat_tools::cancel_chat_navigation(c);
         c.message_read_by = None;
         c.active_forum_topic_id = None;
     }
@@ -706,26 +705,28 @@ pub(crate) fn on_contacts(c: &mut TelegramClient, body: &[u8]) {
 }
 
 pub(crate) fn handle_search(c: &mut TelegramClient, query: String) {
-    let trimmed = query.trim().to_owned();
-    c.last_search_query.clone_from(&trimmed);
-    if trimmed.is_empty() {
-        c.search_results.clear();
-        c.mark_dirty();
+    c.pending_rpcs
+        .retain(|_, rpc| !matches!(rpc, PendingRpc::SearchGlobal));
+    c.dialog_search = DirectorySearch::start(query.trim().to_owned());
+    c.search_results.clear();
+    if c.dialog_search.query.is_empty() {
+        c.mark_dirty_slices(DirtySlices::DIALOGS);
         return;
     }
-    let lower = trimmed.to_lowercase();
-    c.search_results = c
-        .dialogs
-        .values()
-        .filter(|d| {
-            d.title.to_lowercase().contains(&lower)
-                || d.preview.to_lowercase().contains(&lower)
-                || d.username
-                    .as_deref()
-                    .is_some_and(|u| u.to_lowercase().contains(&lower))
-        })
-        .cloned()
-        .collect();
+    let lower = c.dialog_search.query.to_lowercase();
+    c.search_results.extend(
+        c.dialogs
+            .values()
+            .filter(|d| d.matches_search(&lower))
+            .cloned(),
+    );
+    c.search_results.sort_by_key(|d| {
+        (
+            core::cmp::Reverse(d.pinned),
+            core::cmp::Reverse(d.last_date),
+            d.id.stable_key(),
+        )
+    });
     if c.link.is_ready() && matches!(c.auth_stage, AuthStage::Authorized) {
         let req = functions::messages::SearchGlobal {
             broadcasts_only: false,
@@ -733,7 +734,7 @@ pub(crate) fn handle_search(c: &mut TelegramClient, query: String) {
             users_only: false,
             folder_id: None,
             community: None,
-            q: trimmed,
+            q: c.dialog_search.query.clone(),
             filter: enums::MessagesFilter::InputMessagesFilterEmpty(
                 types::InputMessagesFilterEmpty,
             ),
@@ -744,45 +745,54 @@ pub(crate) fn handle_search(c: &mut TelegramClient, query: String) {
             offset_id: 0,
             limit: 20,
         };
-        c.send_rpc_tracked(&req, PendingRpc::SearchGlobal);
+        c.dialog_search.phase = send_directory_search(c, &req, PendingRpc::SearchGlobal);
     }
-    c.mark_dirty();
+    c.mark_dirty_slices(DirtySlices::DIALOGS);
+}
+
+fn send_directory_search(
+    c: &mut TelegramClient,
+    req: &impl crangram_tl::TlFunction,
+    rpc: PendingRpc,
+) -> SearchPhase {
+    match super::tracked_rpc(&mut c.link, &mut c.pending_rpcs, req, rpc) {
+        Ok(_) => SearchPhase::Loading,
+        Err(_) => SearchPhase::Failed,
+    }
+}
+
+pub(super) fn directory_error(c: &mut TelegramClient, rpc: &PendingRpc) {
+    match rpc {
+        PendingRpc::SearchGlobal => c.dialog_search.phase = SearchPhase::Failed,
+        PendingRpc::SearchContacts => c.contact_search.phase = SearchPhase::Failed,
+        _ => return,
+    }
+    c.mark_dirty_slices(DirtySlices::DIALOGS);
 }
 
 pub(crate) fn handle_search_contacts(c: &mut TelegramClient, query: String) {
-    let trimmed = query.trim().trim_start_matches('@').to_owned();
-    if trimmed.is_empty() {
-        c.contact_search_results.clear();
-        c.mark_dirty();
-        return;
-    }
-    let lower = trimmed.to_lowercase();
-    c.contact_search_results = c
-        .contacts
-        .iter()
-        .filter(|ct| {
-            ct.name.to_lowercase().contains(&lower)
-                || ct
-                    .username
-                    .as_deref()
-                    .is_some_and(|u| u.to_lowercase().contains(&lower))
-        })
-        .cloned()
-        .collect();
-    if c.link.is_ready() && matches!(c.auth_stage, AuthStage::Authorized) {
+    c.pending_rpcs
+        .retain(|_, rpc| !matches!(rpc, PendingRpc::SearchContacts));
+    c.contact_search_results.clear();
+    c.contact_search = DirectorySearch::start(query.trim().trim_start_matches('@').to_owned());
+    if !c.contact_search.query.is_empty()
+        && c.link.is_ready()
+        && matches!(c.auth_stage, AuthStage::Authorized)
+    {
         let req = functions::contacts::Search {
             broadcasts: false,
             bots: false,
-            q: trimmed,
+            q: c.contact_search.query.clone(),
             limit: 20,
         };
-        c.send_rpc_tracked(&req, PendingRpc::SearchContacts);
+        c.contact_search.phase = send_directory_search(c, &req, PendingRpc::SearchContacts);
     }
-    c.mark_dirty();
+    c.mark_dirty_slices(DirtySlices::DIALOGS);
 }
 
 pub(crate) fn on_contact_search(c: &mut TelegramClient, body: &[u8]) {
     let Ok(found) = types::contacts::Found::from_bytes(body) else {
+        directory_error(c, &PendingRpc::SearchContacts);
         return;
     };
     ingest_users_chats(c, &found.users, &found.chats);
@@ -797,6 +807,7 @@ pub(crate) fn on_contact_search(c: &mut TelegramClient, body: &[u8]) {
             results.push(extract_contact_summary(rec));
         }
     }
+    c.contact_search.phase = SearchPhase::Ready;
     c.contact_search_results = results;
     c.mark_dirty();
 }
@@ -967,7 +978,10 @@ pub(crate) fn on_history(c: &mut TelegramClient, chat: ChatId, body: &[u8]) {
 }
 
 pub(crate) fn on_search_global(c: &mut TelegramClient, body: &[u8]) {
+    c.dialog_search.phase = SearchPhase::Ready;
+    c.mark_dirty_slices(DirtySlices::DIALOGS);
     let Ok(resp) = enums::messages::Messages::from_bytes(body) else {
+        directory_error(c, &PendingRpc::SearchGlobal);
         return;
     };
     let (messages, chats, users) = match resp {
@@ -984,10 +998,10 @@ pub(crate) fn on_search_global(c: &mut TelegramClient, body: &[u8]) {
         {
             let chat_id = extracted.chat;
             let chat_msg = extracted.message;
-            let title = c
-                .dialogs
-                .get(&chat_id.stable_key())
-                .map_or_else(|| chat_msg.sender_name.clone(), |d| d.title.clone());
+            let title = c.dialogs.get(&chat_id.stable_key()).map_or_else(
+                || messaging::dialog_title_for(c, chat_id),
+                |d| d.title.clone(),
+            );
             c.search_results.push(DialogSummary {
                 id: chat_id,
                 title,

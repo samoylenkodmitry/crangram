@@ -371,7 +371,8 @@ pub struct TelegramClient {
     pub(crate) active_folder_id: i32,
     pub(crate) active_chat: Option<ChatId>,
     pub(crate) search_results: Vec<DialogSummary>,
-    pub(crate) last_search_query: String,
+    pub(crate) dialog_search: crate::DirectorySearch,
+    pub(crate) contact_search: crate::DirectorySearch,
     pub(crate) secret_chats: Vec<SecretChat>,
     pub(crate) secret_messages: HashMap<i32, Vec<ChatMessage>>,
     pub(crate) secret_expiry_ms: HashMap<(i32, i64), u64>,
@@ -543,7 +544,8 @@ impl TelegramClient {
             active_folder_id: 0,
             active_chat: None,
             search_results: Vec::new(),
-            last_search_query: String::new(),
+            dialog_search: crate::DirectorySearch::default(),
+            contact_search: crate::DirectorySearch::default(),
             secret_chats,
             secret_messages: HashMap::new(),
             secret_expiry_ms: HashMap::new(),
@@ -680,6 +682,9 @@ impl TelegramClient {
                 message_id,
                 action,
             } => chat_tools::handle_update_message_pin(self, chat, message_id, action),
+            ClientCommand::LoadOlderSearchMatches { chat, query } => {
+                chat_tools::load_older_search_matches(self, chat, &query);
+            }
             ClientCommand::SearchChatMessages { chat, query } => {
                 chat_tools::handle_search_chat_messages(self, chat, query);
             }
@@ -989,6 +994,7 @@ impl TelegramClient {
                 self.connection = ConnectionStatus::Error(reason);
                 discussion::disconnected(self);
                 scheduled::disconnected(self);
+                chat_tools::disconnect_searches(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
                 self.dialogs_loading = false;
@@ -1275,6 +1281,10 @@ impl TelegramClient {
             PendingRpc::LoadPinnedMessages { .. } => {
                 return;
             }
+            PendingRpc::SearchGlobal | PendingRpc::SearchContacts => {
+                sync::directory_error(self, &pending);
+                return;
+            }
             PendingRpc::SearchChatMessages { chat, query } => {
                 chat_tools::on_chat_search_error(self, chat, &query);
                 return;
@@ -1504,6 +1514,12 @@ impl TelegramClient {
             self.cached_snapshot.active_folder_id = self.active_folder_id;
             self.cached_snapshot.dialogs = dialogs;
             self.cached_snapshot.contacts = self.contacts.clone();
+            self.cached_snapshot
+                .dialog_search
+                .clone_from(&self.dialog_search);
+            self.cached_snapshot
+                .contact_search
+                .clone_from(&self.contact_search);
             self.cached_snapshot.search_results = self.search_results.clone();
             self.cached_snapshot.contact_search_results = self.contact_search_results.clone();
             self.cached_snapshot.has_more_dialogs = if self.active_folder_id == 1 {
@@ -1770,6 +1786,8 @@ fn empty_snapshot() -> AppSnapshot {
         active_call: None,
         contacts: Vec::new(),
         search_results: Vec::new(),
+        dialog_search: crate::DirectorySearch::default(),
+        contact_search: crate::DirectorySearch::default(),
         recording_voice: false,
         recording_secs: 0,
         recording_level: 0.0,
