@@ -1,0 +1,8 @@
+dev.cranpose.crangram.app-pngs-0 /Users/s/develop/projects/crangram/platform/android/app/build/generated/res/pngs/release
+dev.cranpose.crangram.app-updated_navigation_xml-1 /Users/s/develop/projects/crangram/platform/android/app/build/generated/updated_navigation_xml/release
+dev.cranpose.crangram.app-packageReleaseResources-2 /Users/s/develop/projects/crangram/platform/android/app/build/intermediates/incremental/release/packageReleaseResources/merged.dir
+dev.cranpose.crangram.app-packageReleaseResources-3 /Users/s/develop/projects/crangram/platform/android/app/build/intermediates/incremental/release/packageReleaseResources/stripped.dir
+dev.cranpose.crangram.app-release-4 /Users/s/develop/projects/crangram/platform/android/app/build/intermediates/merged_res/release/mergeReleaseResources
+dev.cranpose.crangram.app-main-5 /Users/s/develop/projects/crangram/platform/android/app/src/main/res
+dev.cranpose.crangram.app-release-6 /Users/s/develop/projects/crangram/platform/android/app/src/release/res
+gradleHome-0 /Users/s/.gradle

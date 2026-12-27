@@ -30,7 +30,8 @@ team_id="$(security cms -D -i "$profile" | plutil -extract Entitlements.com\\.ap
 app_id="$team_id.$bundle_id"
 device="${DEVICE:-$(xcrun devicectl list devices 2>/dev/null \
   | grep -iE 'iPhone|iPad' \
-  | grep -oE '[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}' \
+  | grep -i 'physical' \
+  | grep -oE '[0-9A-Fa-f]{8}-[0-9A-Fa-f]{16}' \
   | head -1)}"
 [ -n "$device" ] || { echo "No paired device found (xcrun devicectl list devices)." >&2; exit 1; }
 

@@ -1,0 +1,117 @@
+1<?xml version="1.0" encoding="utf-8"?>
+2<!--
+3    What every Cranpose application needs, contributed by the library so no
+4    application repeats it. Permissions are not in that set: the framework
+5    declares none, and an application writes the ones its services need in its
+6    own manifest.
+7
+8    The activity is declared here in full, including the launcher intent filter:
+9    an application supplies its label and theme through the manifest
+10    placeholders the Cranpose Gradle plugin sets, its icon as `android:icon` on
+11    the application element of its own manifest, and declares no activity of
+12    its own. `android.app.lib_name` names the cdylib `NativeActivity` loads and
+13    must match the Cargo package's library name, which the plugin also supplies.
+14-->
+15<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+16    package="dev.cranpose.crangram"
+17    android:versionCode="10000"
+18    android:versionName="0.1.0" >
+19
+20    <uses-sdk
+20-->INJECTED
+21        android:minSdkVersion="26"
+21-->INJECTED
+22        android:targetSdkVersion="36" />
+22-->INJECTED
+23
+24    <application
+24-->/Users/s/develop/projects/crangram/platform/android/app/src/main/AndroidManifest.xml:5:5-17:19
+25        android:allowBackup="false"
+25-->/Users/s/develop/projects/crangram/platform/android/app/src/main/AndroidManifest.xml:6:9-36
+26        android:extractNativeLibs="false"
+26-->INJECTED
+27        android:icon="@mipmap/ic_launcher"
+27-->/Users/s/develop/projects/crangram/platform/android/app/src/main/AndroidManifest.xml:7:9-43
+28        android:label="CranGram"
+28-->/Users/s/develop/projects/crangram/platform/android/app/src/main/AndroidManifest.xml:8:9-33
+29        android:resizeableActivity="true"
+29-->/Users/s/develop/projects/crangram/platform/android/app/src/main/AndroidManifest.xml:10:9-42
+30        android:roundIcon="@mipmap/ic_launcher_round"
+30-->/Users/s/develop/projects/crangram/platform/android/app/src/main/AndroidManifest.xml:9:9-54
+31        android:supportsRtl="true" >
+31-->/Users/s/develop/projects/crangram/platform/android/app/src/main/AndroidManifest.xml:11:9-35
+32        <activity
+32-->/Users/s/develop/projects/crangram/platform/android/app/src/main/AndroidManifest.xml:13:9-16:34
+33            android:name="dev.cranpose.android.CranposeActivity"
+33-->/Users/s/develop/projects/crangram/platform/android/app/src/main/AndroidManifest.xml:14:13-65
+34            android:configChanges="orientation|keyboardHidden|screenSize|smallestScreenSize|screenLayout|uiMode|locale|layoutDirection|fontScale|density"
+34-->/Users/s/.cargo/git/checkouts/cranpose-15776ddbd07dbdde/795c0c9/crates/cranpose/android/manifests/base.xml:25:13-154
+35            android:exported="true"
+35-->/Users/s/.cargo/git/checkouts/cranpose-15776ddbd07dbdde/795c0c9/crates/cranpose/android/manifests/base.xml:21:13-36
+36            android:label="CranGram"
+36-->/Users/s/.cargo/git/checkouts/cranpose-15776ddbd07dbdde/795c0c9/crates/cranpose/android/manifests/base.xml:23:13-45
+37            android:launchMode="singleTask"
+37-->/Users/s/.cargo/git/checkouts/cranpose-15776ddbd07dbdde/795c0c9/crates/cranpose/android/manifests/base.xml:22:13-44
+38            android:resizeableActivity="true"
+38-->/Users/s/develop/projects/crangram/platform/android/app/src/main/AndroidManifest.xml:15:13-46
+39            android:theme="@style/CranGramActivity" >
+39-->/Users/s/.cargo/git/checkouts/cranpose-15776ddbd07dbdde/795c0c9/crates/cranpose/android/manifests/base.xml:24:13-45
+40            <meta-data
+40-->/Users/s/.cargo/git/checkouts/cranpose-15776ddbd07dbdde/795c0c9/crates/cranpose/android/manifests/base.xml:26:13-28:54
+41                android:name="android.app.lib_name"
+41-->/Users/s/.cargo/git/checkouts/cranpose-15776ddbd07dbdde/795c0c9/crates/cranpose/android/manifests/base.xml:27:17-52
+42                android:value="crangram_app" />
+42-->/Users/s/.cargo/git/checkouts/cranpose-15776ddbd07dbdde/795c0c9/crates/cranpose/android/manifests/base.xml:28:17-51
+43
+44            <intent-filter>
+44-->/Users/s/.cargo/git/checkouts/cranpose-15776ddbd07dbdde/795c0c9/crates/cranpose/android/manifests/base.xml:29:13-32:29
+45                <action android:name="android.intent.action.MAIN" />
+45-->/Users/s/.cargo/git/checkouts/cranpose-15776ddbd07dbdde/795c0c9/crates/cranpose/android/manifests/base.xml:30:17-69
+45-->/Users/s/.cargo/git/checkouts/cranpose-15776ddbd07dbdde/795c0c9/crates/cranpose/android/manifests/base.xml:30:25-66
+46
+47                <category android:name="android.intent.category.LAUNCHER" />
+47-->/Users/s/.cargo/git/checkouts/cranpose-15776ddbd07dbdde/795c0c9/crates/cranpose/android/manifests/base.xml:31:17-77
+47-->/Users/s/.cargo/git/checkouts/cranpose-15776ddbd07dbdde/795c0c9/crates/cranpose/android/manifests/base.xml:31:27-74
+48            </intent-filter>
+49        </activity>
+50
+51        <!--
+52            After an update, builds the pipelines the app's last launches drew
+53            before its first launch: the driver's compiled pipelines belong to
+54            the build that compiled them. Android sends the broadcast only to
+55            the updated app.
+56        -->
+57        <receiver
+57-->/Users/s/.cargo/git/checkouts/cranpose-15776ddbd07dbdde/795c0c9/crates/cranpose/android/manifests/base.xml:41:9-47:20
+58            android:name="dev.cranpose.android.CranposePipelines"
+58-->/Users/s/.cargo/git/checkouts/cranpose-15776ddbd07dbdde/795c0c9/crates/cranpose/android/manifests/base.xml:42:13-66
+59            android:exported="false" >
+59-->/Users/s/.cargo/git/checkouts/cranpose-15776ddbd07dbdde/795c0c9/crates/cranpose/android/manifests/base.xml:43:13-37
+60            <intent-filter>
+60-->/Users/s/.cargo/git/checkouts/cranpose-15776ddbd07dbdde/795c0c9/crates/cranpose/android/manifests/base.xml:44:13-46:29
+61                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+61-->/Users/s/.cargo/git/checkouts/cranpose-15776ddbd07dbdde/795c0c9/crates/cranpose/android/manifests/base.xml:45:17-84
+61-->/Users/s/.cargo/git/checkouts/cranpose-15776ddbd07dbdde/795c0c9/crates/cranpose/android/manifests/base.xml:45:25-81
+62            </intent-filter>
+63        </receiver>
+64
+65        <!--
+66            Sharing a file out. `cranpose_services::share` stages the payload in
+67            the cache directory and hands the receiving application a content
+68            URI, which is only readable through a provider; the authority is
+69            derived from the application id so two Cranpose applications
+70            installed side by side do not collide.
+71        -->
+72        <provider
+72-->/Users/s/.cargo/git/checkouts/cranpose-15776ddbd07dbdde/795c0c9/crates/cranpose/android/manifests/base.xml:56:9-60:50
+73            android:name="dev.cranpose.android.CranposeShareProvider"
+73-->/Users/s/.cargo/git/checkouts/cranpose-15776ddbd07dbdde/795c0c9/crates/cranpose/android/manifests/base.xml:57:13-70
+74            android:authorities="dev.cranpose.crangram.cranpose.share"
+74-->/Users/s/.cargo/git/checkouts/cranpose-15776ddbd07dbdde/795c0c9/crates/cranpose/android/manifests/base.xml:58:13-66
+75            android:exported="false"
+75-->/Users/s/.cargo/git/checkouts/cranpose-15776ddbd07dbdde/795c0c9/crates/cranpose/android/manifests/base.xml:59:13-37
+76            android:grantUriPermissions="true" />
+76-->/Users/s/.cargo/git/checkouts/cranpose-15776ddbd07dbdde/795c0c9/crates/cranpose/android/manifests/base.xml:60:13-47
+77    </application>
+78
+79</manifest>

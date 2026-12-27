@@ -43,12 +43,18 @@ val configuredReleaseAbis: List<String> = providers.gradleProperty("cranposeRele
     ?.filter { it.isNotEmpty() }
     ?: listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
 
+val bundledEnv = buildMap {
+    System.getenv("CRANGRAM_API_ID")?.takeIf { it.isNotBlank() }?.let { put("CRANGRAM_API_ID", it) }
+    System.getenv("CRANGRAM_API_HASH")?.takeIf { it.isNotBlank() }?.let { put("CRANGRAM_API_HASH", it) }
+}
+
 cranpose {
     workspaceRoot.set("../../..")
     cargoPackage.set("crangram-app")
     features.set(listOf("android"))
     debugAbis.set(listOf("arm64-v8a"))
     releaseAbis.set(configuredReleaseAbis)
+    environment.set(bundledEnv)
     label.set("CranGram")
     theme.set("@style/CranGramActivity")
 }

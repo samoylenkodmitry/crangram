@@ -47,6 +47,7 @@ pub(crate) fn handle_set_api_credentials(
     c.session.env = env;
     c.session.home_dc = DcId(2);
     c.session.clear_auth();
+    c.session.apply_bundled_api_credentials();
     c.pending_auth_retry = None;
     c.pending_import_login_token = None;
     c.auth_busy = false;
@@ -262,6 +263,7 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     }
     c.pending_password = None;
     c.session.clear_auth();
+    c.session.apply_bundled_api_credentials();
     c.sync = SyncState::default();
     c.users.clear();
     c.chats.clear();

@@ -289,7 +289,8 @@ impl TelegramClient {
     /// Creates a client, restoring any saved session, drafts, preferences, and Secret Chats from `blob_store()`.
     #[must_use]
     pub fn new() -> Self {
-        let session = load_session().ok().flatten().unwrap_or_default();
+        let mut session = load_session().ok().flatten().unwrap_or_default();
+        session.apply_bundled_api_credentials();
         let secret_chats = load_secrets().unwrap_or_else(|err| {
             log::warn!("failed to load secret chats: {err}");
             Vec::new()

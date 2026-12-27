@@ -43,7 +43,7 @@ jobs:
             executable: crangram
             extension: tar.gz
           - platform: macos-aarch64
-            runner: macos-15
+            runner: macos-latest
             target: aarch64-apple-darwin
             executable: crangram
             extension: tar.gz
@@ -83,7 +83,13 @@ jobs:
         with:
           key: release-${{ matrix.platform }}
       - name: Build release binary
-        run: cargo build --locked --release -p crangram-app --bin crangram --target ${{ matrix.target }}
+        shell: bash
+        env:
+          CRANGRAM_API_ID: ${{ secrets.CRANGRAM_API_ID }}
+          CRANGRAM_API_HASH: ${{ secrets.CRANGRAM_API_HASH }}
+        run: |
+          test -n "$CRANGRAM_API_ID" && test -n "$CRANGRAM_API_HASH" || { echo "CRANGRAM_API_ID and CRANGRAM_API_HASH secrets must be set for release builds" >&2; exit 1; }
+          cargo build --locked --release -p crangram-app --bin crangram --target ${{ matrix.target }}
       - name: Package and sign release bundle
         shell: bash
         env:
@@ -176,12 +182,17 @@ jobs:
           echo "CRANGRAM_RELEASE_KEYSTORE=$RUNNER_TEMP/crangram-release.jks" >> "$GITHUB_ENV"
       - name: Build signed release APKs
         working-directory: platform/android
+        shell: bash
         env:
           CRANGRAM_VERSION: ${{ needs.create-release.outputs.version }}
+          CRANGRAM_API_ID: ${{ secrets.CRANGRAM_API_ID }}
+          CRANGRAM_API_HASH: ${{ secrets.CRANGRAM_API_HASH }}
           CRANGRAM_RELEASE_KEYSTORE_PASSWORD: ${{ secrets.CRANGRAM_RELEASE_KEYSTORE_PASSWORD }}
           CRANGRAM_RELEASE_KEY_ALIAS: ${{ secrets.CRANGRAM_RELEASE_KEY_ALIAS }}
           CRANGRAM_RELEASE_KEY_PASSWORD: ${{ secrets.CRANGRAM_RELEASE_KEY_PASSWORD }}
-        run: ./gradlew --no-daemon :app:assembleRelease
+        run: |
+          test -n "$CRANGRAM_API_ID" && test -n "$CRANGRAM_API_HASH" || { echo "CRANGRAM_API_ID and CRANGRAM_API_HASH secrets must be set for release builds" >&2; exit 1; }
+          ./gradlew --no-daemon :app:assembleRelease
       - name: Verify APK signatures
         shell: bash
         run: |
@@ -210,7 +221,7 @@ jobs:
     if: github.event_name == 'push'
     name: iOS device and simulator
     needs: create-release
-    runs-on: macos-15
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@master
@@ -221,10 +232,14 @@ jobs:
         with:
           key: release-ios
       - name: Build iOS device and simulator bundles
+        shell: bash
         env:
           PROFILE: release
           CRANGRAM_VERSION: ${{ needs.create-release.outputs.version }}
+          CRANGRAM_API_ID: ${{ secrets.CRANGRAM_API_ID }}
+          CRANGRAM_API_HASH: ${{ secrets.CRANGRAM_API_HASH }}
         run: |
+          test -n "$CRANGRAM_API_ID" && test -n "$CRANGRAM_API_HASH" || { echo "CRANGRAM_API_ID and CRANGRAM_API_HASH secrets must be set for release builds" >&2; exit 1; }
           platform/ios/build-app.sh aarch64-apple-ios
           platform/ios/build-app.sh aarch64-apple-ios-sim
       - name: Package iOS artifacts
@@ -251,7 +266,7 @@ jobs:
   verify-macos-signing:
     if: github.event_name == 'workflow_dispatch'
     name: Verify macOS signing and notarization
-    runs-on: macos-15
+    runs-on: macos-latest
     timeout-minutes: 30
     permissions:
       contents: read
@@ -271,11 +286,14 @@ jobs:
           key: release-macos-aarch64
       - name: Build, sign, notarize, and validate CranGram.app
         env:
+          CRANGRAM_API_ID: ${{ secrets.CRANGRAM_API_ID }}
+          CRANGRAM_API_HASH: ${{ secrets.CRANGRAM_API_HASH }}
           ASC_P8_BASE64: ${{ secrets.CRANGRAM_ASC_API_KEY_P8_BASE64 }}
           ASC_KEY_ID: ${{ secrets.CRANGRAM_ASC_API_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.CRANGRAM_ASC_API_ISSUER_ID }}
         run: |
           set -euo pipefail
+          test -n "$CRANGRAM_API_ID" && test -n "$CRANGRAM_API_HASH" || { echo "CRANGRAM_API_ID and CRANGRAM_API_HASH secrets must be set for release builds" >&2; exit 1; }
           cargo build --locked --release -p crangram-app --bin crangram --target aarch64-apple-darwin
           app="$RUNNER_TEMP/CranGram.app"
           mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"

@@ -1,0 +1,101 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    What every Cranpose application needs, contributed by the library so no
+    application repeats it. Permissions are not in that set: the framework
+    declares none, and an application writes the ones its services need in its
+    own manifest.
+
+    The activity is declared here in full, including the launcher intent filter:
+    an application supplies its label and theme through the manifest
+    placeholders the Cranpose Gradle plugin sets, its icon as `android:icon` on
+    the application element of its own manifest, and declares no activity of
+    its own. `android.app.lib_name` names the cdylib `NativeActivity` loads and
+    must match the Cargo package's library name, which the plugin also supplies.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="dev.cranpose.crangram"
+    android:versionCode="10000"
+    android:versionName="0.1.0" >
+
+    <uses-sdk
+        android:minSdkVersion="26"
+        android:targetSdkVersion="36" />
+
+    <application
+        android:allowBackup="false"
+        android:extractNativeLibs="false"
+        android:icon="@mipmap/ic_launcher"
+        android:label="CranGram"
+        android:resizeableActivity="true"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true" >
+        <activity
+            android:name="dev.cranpose.android.CranposeActivity"
+            android:configChanges="orientation|keyboardHidden|screenSize|smallestScreenSize|screenLayout|uiMode|locale|layoutDirection|fontScale|density"
+            android:exported="true"
+            android:label="CranGram"
+            android:launchMode="singleTask"
+            android:resizeableActivity="true"
+            android:theme="@style/CranGramActivity" >
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="crangram_app" />
+
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!--
+            After an update, builds the pipelines the app's last launches drew
+            before its first launch: the driver's compiled pipelines belong to
+            the build that compiled them. Android sends the broadcast only to
+            the updated app.
+        -->
+
+        <receiver
+            android:name="dev.cranpose.android.CranposePipelines"
+            android:exported="false" >
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
+        <!--
+            Sharing a file out. `cranpose_services::share` stages the payload in
+            the cache directory and hands the receiving application a content
+            URI, which is only readable through a provider; the authority is
+            derived from the application id so two Cranpose applications
+            installed side by side do not collide.
+        -->
+
+        <provider
+            android:name="dev.cranpose.android.CranposeShareProvider"
+            android:authorities="dev.cranpose.crangram.cranpose.share"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
+        <service
+            android:name="dev.cranpose.android.CranposeBackgroundService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+    </application>
+
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+
+    <uses-feature
+        android:name="android.hardware.camera"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.microphone"
+        android:required="false" />
+
+</manifest>
