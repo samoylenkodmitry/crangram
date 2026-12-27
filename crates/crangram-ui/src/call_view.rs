@@ -1,6 +1,6 @@
 // VoIP call overlay: compact top banner when minimized and full-screen call controls when expanded.
 
-use std::{rc::Rc, time::Duration};
+use std::rc::Rc;
 
 use crangram_client::model::VoipCallView;
 use crangram_voip::protocol::{CallEndReason, CallMedia, CallState, EndpointKind};
@@ -20,7 +20,10 @@ use cranpose::{
     },
     text::FontWeight,
 };
-use cranpose_coroflow::{CollectFlow, Handle, StateFlowCollect};
+use cranpose_animation::{
+    AnimationSpec, RepeatMode, StartOffset, infiniteRepeatable, rememberInfiniteTransition,
+};
+use cranpose_coroflow::{Handle, StateFlowCollect};
 use cranpose_services::{
     CameraFrame, CameraState, camera, camera_state, latest_camera_frame, rememberCameraFrames,
     rememberCameraLenses,
@@ -670,64 +673,63 @@ fn CallAvatarWithPulse(
     ring_color: Color,
     palette: CrangramPalette,
 ) {
-    let phase = rememberMutableStateOf(|| 0_u8);
-    CollectFlow(
-        ringing,
-        coroflow::flow(async move |emitter| {
-            if !ringing {
-                return;
-            }
-            let mut step = 0_u8;
-            loop {
-                coroflow::delay(Duration::from_millis(650)).await;
-                step = (step + 1) % 3;
-                emitter.emit(step).await;
-            }
-        }),
-        move |next| phase.set(next),
-    );
-    let current_phase = phase.get();
+    const AVATAR_SIZE: f32 = 104.0;
+    const RING_RADIUS: f32 = AVATAR_SIZE * 0.5 + 8.0;
+    const PULSE_CYCLE_MS: u64 = 1_950;
     Box(
         Modifier::empty().size_points(164.0, 164.0),
         BoxSpec::new().content_alignment(Alignment::CENTER),
         move || {
-            Canvas(Modifier::empty().fill_max_size(), move |scope| {
-                let center = Point {
-                    x: scope.size().width * 0.5,
-                    y: scope.size().height * 0.5,
-                };
-                if ringing {
-                    let extra = match current_phase {
-                        0 => 0.0,
-                        1 => 10.0,
-                        _ => 20.0,
-                    };
-                    let alpha = match current_phase {
-                        0 => 0x60,
-                        1 => 0x3D,
-                        _ => 0x1E,
-                    };
-                    let pulse_color = Color::from_rgba_u8(0x2E, 0xBD, 0x54, alpha);
-                    scope.draw_circle_stroked(
-                        Brush::solid(pulse_color),
-                        center,
-                        60.0 + extra,
-                        Stroke::new(3.0),
-                    );
-                } else {
+            if ringing {
+                let transition = rememberInfiniteTransition("incoming call");
+                let progress = transition.animateFloat(
+                    0.0,
+                    1.0,
+                    infiniteRepeatable(
+                        AnimationSpec::linear(PULSE_CYCLE_MS),
+                        RepeatMode::Restart,
+                        StartOffset::default(),
+                    ),
+                    "ring expansion",
+                );
+                Canvas(
+                    Modifier::empty()
+                        .fill_max_size()
+                        .test_tag("incoming-call-pulse"),
+                    move |scope| {
+                        let center = Point {
+                            x: scope.size().width * 0.5,
+                            y: scope.size().height * 0.5,
+                        };
+                        let t = progress.value();
+                        let stroke = 3.0;
+                        let outer = center.x.min(center.y) - stroke * 0.5;
+                        scope.draw_circle_stroked(
+                            Brush::solid(palette.secret_green.with_alpha(0.38 * (1.0 - t))),
+                            center,
+                            RING_RADIUS + (outer - RING_RADIUS) * t,
+                            Stroke::new(stroke),
+                        );
+                    },
+                );
+            } else {
+                Canvas(Modifier::empty().fill_max_size(), move |scope| {
                     scope.draw_circle_stroked(
                         Brush::solid(Color::from_rgba_u8(255, 255, 255, 28)),
-                        center,
-                        60.0,
+                        Point {
+                            x: scope.size().width * 0.5,
+                            y: scope.size().height * 0.5,
+                        },
+                        RING_RADIUS,
                         Stroke::new(2.0),
                     );
-                }
-            });
+                });
+            }
             Avatar(
                 peer_name.clone(),
                 AvatarSpec {
                     color_index: color_idx,
-                    size: 104.0,
+                    size: AVATAR_SIZE,
                     online: false,
                     is_secret: false,
                     ring_color,

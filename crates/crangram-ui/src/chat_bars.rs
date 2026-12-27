@@ -1,12 +1,13 @@
 // Conversation top utility bars: pinned messages banner and in-chat message search bar.
 
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
-use coroflow::FlowExt;
 use crangram_client::model::{
     ChatId, ForumTopicSummary, InChatSearchState, MessagePinAction, PinnedMessageSummary,
+    SearchPhase,
 };
 use cranpose::{
+    LaunchedEffect,
     prelude::{
         Alignment, Box, BoxSpec, Color, Column, ColumnSpec, Key, KeyEventType, LazyColumn,
         LazyColumnSpec, LazyItems, LazyListScope, LazyRow, LazyRowSpec, LinearArrangement,
@@ -20,15 +21,13 @@ use cranpose_coroflow::{CollectFlow, Handle, snapshotFlow};
 
 use crate::{
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButton},
-    presentation::ChatViewModel,
+    presentation::{ChatViewModel, search_queries},
     theme::{CrangramPalette, text_style},
     widgets::{
         Callback, CrangramVerticalScrollbar, IdCallback, InputFieldSpec, PillButton,
         StyledTextField, glass_bar_modifier, single_line_options,
     },
 };
-
-const SEARCH_DEBOUNCE: Duration = Duration::from_millis(220);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PinPermissions {
@@ -163,47 +162,55 @@ pub(crate) fn InChatSearchBar(
 ) {
     let field = remember(|| TextFieldState::new("")).with(|s| *s);
     let selected_idx = rememberMutableStateOf(|| 0_usize);
-    let last_dispatched = rememberMutableStateOf(String::new);
-
+    let requested_index = rememberMutableStateOf(|| None::<usize>);
     CollectFlow(
         chat_id,
-        snapshotFlow(move || field.text())
-            .distinct_until_changed()
-            .debounce(SEARCH_DEBOUNCE),
+        search_queries(snapshotFlow(move || field.text())),
         move |query| {
-            let trimmed = query.trim().to_owned();
-            if trimmed == last_dispatched.get_non_reactive() {
-                return;
-            }
-            last_dispatched.set(trimmed.clone());
+            requested_index.set(None);
             selected_idx.set(0);
-            vm.get().on_search_chat_messages(chat_id, trimmed);
+            vm.get().on_search_chat_messages(chat_id, query);
         },
     );
 
-    let hits: Arc<[_]> = search
+    let query = field.text();
+    let trimmed = query.trim();
+    let current = search
         .as_ref()
-        .map_or_else(|| Arc::from([]), |s| Arc::from(s.hits.as_slice()));
-    let loading = search.as_ref().is_some_and(|s| s.loading);
-    let total_count = search.as_ref().map_or(0, |s| s.total_count);
-    let has_query = !field.text().trim().is_empty();
+        .filter(|s| !trimmed.is_empty() && s.query == trimmed);
+    let phase = current.map_or(SearchPhase::Loading, |s| s.phase);
+    let loading = current.is_some() && phase == SearchPhase::Loading;
+    let has_older = current.is_some_and(|s| s.next_offset.is_some());
+    let hits = current.map_or_else(Arc::default, |s| Arc::clone(&s.hits));
+    let total_count = current.map_or(0, |s| s.total_count);
     let hit_count = hits.len();
-    let cur_idx = if hit_count == 0 {
-        0
-    } else {
-        selected_idx.get().min(hit_count - 1)
-    };
-    let status_text = if loading {
-        "Searching…".to_string()
-    } else if !has_query {
+    let cur_idx = selected_idx.get().min(hit_count.saturating_sub(1));
+    let status_text = if trimmed.is_empty() {
         String::new()
-    } else if hit_count == 0 {
-        "No results".to_string()
-    } else if total_count > hit_count as u32 {
+    } else if hit_count > 0 {
         format!("{} / {total_count}", cur_idx + 1)
     } else {
-        format!("{} / {hit_count}", cur_idx + 1)
+        match phase {
+            SearchPhase::Ready => "No results",
+            SearchPhase::Loading => "Searching…",
+            SearchPhase::Failed => "Search failed",
+            SearchPhase::Offline => "Offline",
+        }
+        .to_owned()
     };
+    let list_state = rememberLazyListState();
+    let destination = requested_index
+        .get()
+        .and_then(|index| hits.get(index).map(|hit| (index, hit.message_id)));
+    let jump_page = on_jump.clone();
+    LaunchedEffect(destination, async move |_| {
+        if let Some((index, message_id)) = destination {
+            requested_index.set(None);
+            selected_idx.set(index);
+            list_state.scroll_to_item(index, 0.0);
+            jump_page.call(message_id);
+        }
+    });
 
     Column(
         glass_bar_modifier(Modifier::empty().fill_max_width(), 0.0, palette)
@@ -276,11 +283,19 @@ pub(crate) fn InChatSearchBar(
                             palette.text_primary,
                             Modifier::empty().test_tag("search-prev"),
                             move || {
-                                let next_i = if cur_idx + 1 < hit_count {
-                                    cur_idx + 1
-                                } else {
-                                    0
-                                };
+                                if cur_idx + 1 == hit_count && has_older {
+                                    if !loading {
+                                        requested_index.set(Some(hit_count));
+                                        vm.get().on_load_older_search_matches(
+                                            chat_id,
+                                            field.text().trim().to_owned(),
+                                        );
+                                    }
+                                    return;
+                                }
+                                requested_index.set(None);
+                                let next_i = (cur_idx + 1) % hit_count;
+                                list_state.scroll_to_item(next_i, 0.0);
                                 selected_idx.set(next_i);
                                 jump_prev.call(hits_prev[next_i].message_id);
                             },
@@ -298,6 +313,8 @@ pub(crate) fn InChatSearchBar(
                                 } else {
                                     cur_idx - 1
                                 };
+                                requested_index.set(None);
+                                list_state.scroll_to_item(next_i, 0.0);
                                 selected_idx.set(next_i);
                                 jump_next.call(hits_next[next_i].message_id);
                             },
@@ -329,7 +346,6 @@ pub(crate) fn InChatSearchBar(
             if hit_count > 0 {
                 let hits_list = Arc::clone(&hits);
                 let jump_list = on_jump.clone();
-                let list_state = rememberLazyListState();
                 let list_height = ((hit_count.min(4) as f32) * 44.0).clamp(44.0, 176.0);
                 Box(
                     Modifier::empty()
@@ -363,6 +379,7 @@ pub(crate) fn InChatSearchBar(
                                         let jump_click = jump_item.clone();
                                         Row(
                                             Modifier::empty()
+                                                .test_tag(format!("search-hit-{msg_id}"))
                                                 .fill_max_width()
                                                 .background(if is_selected {
                                                     palette.accent_soft
@@ -370,6 +387,7 @@ pub(crate) fn InChatSearchBar(
                                                     palette.sidebar_bg
                                                 })
                                                 .clickable(move |_: Point| {
+                                                    requested_index.set(None);
                                                     selected_idx.set(i);
                                                     jump_click.call(msg_id);
                                                 })
@@ -431,6 +449,31 @@ pub(crate) fn InChatSearchBar(
                             palette,
                             Modifier::empty().align(Alignment::CENTER_END),
                         );
+                    },
+                );
+            }
+
+            if !loading
+                && (has_older || matches!(phase, SearchPhase::Failed | SearchPhase::Offline))
+            {
+                let caption = match phase {
+                    SearchPhase::Offline => "Offline. Retry search",
+                    SearchPhase::Failed => "Retry search",
+                    _ => "Load older matches",
+                };
+                PillButton(
+                    caption.to_owned(),
+                    palette.surface,
+                    palette.text_primary,
+                    Modifier::empty().test_tag("search-more"),
+                    move || {
+                        let query = field.text().trim().to_owned();
+                        if has_older {
+                            requested_index.set(Some(hit_count));
+                            vm.get().on_load_older_search_matches(chat_id, query);
+                        } else {
+                            vm.get().on_search_chat_messages(chat_id, query);
+                        }
                     },
                 );
             }

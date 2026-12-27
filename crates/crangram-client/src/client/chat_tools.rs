@@ -16,7 +16,7 @@ use super::{
 use crate::{
     model::{
         ChatId, ChatSearchHit, DirtySlices, InChatSearchState, MessagePinAction,
-        PinnedMessageSummary,
+        PinnedMessageSummary, SearchPhase,
     },
     updates::{extract_chat_message, message_preview},
 };
@@ -163,79 +163,107 @@ pub(crate) fn apply_pin_change(
     }
 }
 
+pub(super) fn cancel_chat_navigation(c: &mut TelegramClient) {
+    c.pending_rpcs.retain(|_, rpc| {
+        !matches!(
+            rpc,
+            PendingRpc::SearchChatMessages { .. } | PendingRpc::JumpToMessage { .. }
+        )
+    });
+    c.in_chat_search = None;
+    c.jump_target_message_id = None;
+}
+
+pub(super) fn disconnect_searches(c: &mut TelegramClient) {
+    for phase in [&mut c.dialog_search.phase, &mut c.contact_search.phase]
+        .into_iter()
+        .chain(c.in_chat_search.as_mut().map(|s| &mut s.phase))
+    {
+        if *phase == SearchPhase::Loading {
+            *phase = SearchPhase::Offline;
+        }
+    }
+}
+
 pub(crate) fn handle_search_chat_messages(c: &mut TelegramClient, chat: ChatId, query: String) {
-    let trimmed = query.trim().to_owned();
+    if c.active_chat != Some(chat) {
+        return;
+    }
+    c.pending_rpcs
+        .retain(|_, rpc| !matches!(rpc, PendingRpc::SearchChatMessages { .. }));
+    let trimmed = query.trim();
     if trimmed.is_empty() {
         c.in_chat_search = None;
         c.mark_dirty_slices(DirtySlices::MESSAGES);
         return;
     }
-    let needle = trimmed.to_lowercase();
-    let local_hits: Vec<ChatSearchHit> = match chat {
-        ChatId::Secret(secret_id) => c
-            .secret_messages
-            .get(&secret_id)
-            .map_or_default(|list| collect_local_hits(list, &needle)),
-        other => c
-            .messages
-            .get(&other.stable_key())
-            .map_or_default(|list| collect_local_hits(list, &needle)),
+    let history = match chat {
+        ChatId::Secret(secret_id) => c.secret_messages.get(&secret_id),
+        // The shared history cache does not distinguish forum topics.
+        _ if c.active_forum_topic_id.is_some() => None,
+        other => c.messages.get(&other.stable_key()),
     };
+    c.in_chat_search = Some(InChatSearchState::local(
+        trimmed,
+        history.map_or(&[], Vec::as_slice),
+    ));
+    if !chat.is_secret() {
+        request_search_page(c, chat);
+    }
+    c.mark_dirty_slices(DirtySlices::MESSAGES);
+}
 
-    if chat.is_secret() {
-        let total = local_hits.len() as u32;
-        c.in_chat_search = Some(InChatSearchState {
-            query: trimmed,
-            loading: false,
-            hits: local_hits,
-            total_count: total,
-        });
+pub(super) fn load_older_search_matches(c: &mut TelegramClient, chat: ChatId, query: &str) {
+    if c.active_chat == Some(chat)
+        && !chat.is_secret()
+        && let Some(search) = &c.in_chat_search
+        && search.query == query
+        && search.phase != SearchPhase::Loading
+        && search.next_offset.is_some()
+    {
+        request_search_page(c, chat);
         c.mark_dirty_slices(DirtySlices::MESSAGES);
+    }
+}
+
+fn request_search_page(c: &mut TelegramClient, chat: ChatId) {
+    let peer = c.input_peer_for(chat);
+    let Some(search) = &mut c.in_chat_search else {
+        return;
+    };
+    if !c.link.is_ready() {
+        search.phase = SearchPhase::Offline;
         return;
     }
-
-    let local_total = local_hits.len() as u32;
-    let Some(peer) = c.input_peer_for(chat) else {
-        c.in_chat_search = Some(InChatSearchState {
-            query: trimmed,
-            loading: false,
-            hits: local_hits,
-            total_count: local_total,
-        });
-        c.mark_dirty_slices(DirtySlices::MESSAGES);
+    let Some(peer) = peer else {
+        search.phase = SearchPhase::Failed;
         return;
     };
-    c.in_chat_search = Some(InChatSearchState {
-        query: trimmed.clone(),
-        loading: true,
-        hits: local_hits,
-        total_count: local_total,
-    });
     let req = functions::messages::Search {
         peer,
-        q: trimmed.clone(),
+        q: search.query.clone(),
         from_id: None,
         saved_peer_id: None,
         saved_reaction: None,
-        top_msg_id: None,
+        top_msg_id: c.active_forum_topic_id,
         filter: enums::MessagesFilter::InputMessagesFilterEmpty(types::InputMessagesFilterEmpty),
         min_date: 0,
         max_date: 0,
-        offset_id: 0,
+        offset_id: search.next_offset.map_or(0, core::num::NonZeroI32::get),
         add_offset: 0,
         limit: IN_CHAT_SEARCH_LIMIT,
         max_id: 0,
         min_id: 0,
         hash: 0,
     };
-    c.send_rpc_tracked(
-        &req,
-        PendingRpc::SearchChatMessages {
-            chat,
-            query: trimmed,
-        },
-    );
-    c.mark_dirty_slices(DirtySlices::MESSAGES);
+    let rpc = PendingRpc::SearchChatMessages {
+        chat,
+        query: search.query.clone(),
+    };
+    search.phase = match super::tracked_rpc(&mut c.link, &mut c.pending_rpcs, &req, rpc) {
+        Ok(_) => SearchPhase::Loading,
+        Err(_) => SearchPhase::Failed,
+    };
 }
 
 pub(crate) fn on_chat_search_results(
@@ -251,10 +279,7 @@ pub(crate) fn on_chat_search_results(
         return;
     }
     let Ok(resp) = enums::messages::Messages::from_bytes(body) else {
-        if let Some(search) = c.in_chat_search.as_mut() {
-            search.loading = false;
-            c.mark_dirty_slices(DirtySlices::MESSAGES);
-        }
+        on_chat_search_error(c, chat, query);
         return;
     };
     let (messages, chats, users, total_count) = match resp {
@@ -271,10 +296,7 @@ pub(crate) fn on_chat_search_results(
             (m.messages, m.chats, m.users, count)
         }
         enums::messages::Messages::NotModified(_) => {
-            if let Some(search) = c.in_chat_search.as_mut() {
-                search.loading = false;
-                c.mark_dirty_slices(DirtySlices::MESSAGES);
-            }
+            on_chat_search_error(c, chat, query);
             return;
         }
     };
@@ -283,6 +305,9 @@ pub(crate) fn on_chat_search_results(
     let mut hits = Vec::with_capacity(messages.len());
     for raw in &messages {
         if let Some(extracted) = extract_chat_message(raw, &c.users, &c.chats, now_secs) {
+            if extracted.chat != chat {
+                continue;
+            }
             hits.push(ChatSearchHit {
                 message_id: extracted.message.id,
                 sender_name: extracted.message.sender_name.clone(),
@@ -291,13 +316,9 @@ pub(crate) fn on_chat_search_results(
             });
         }
     }
-    hits.sort_by_key(|a| Reverse(a.message_id));
-    c.in_chat_search = Some(InChatSearchState {
-        query: query.to_owned(),
-        loading: false,
-        total_count: total_count.max(hits.len() as u32),
-        hits,
-    });
+    if let Some(search) = &mut c.in_chat_search {
+        search.apply_page(hits, total_count);
+    }
     c.mark_dirty_slices(DirtySlices::MESSAGES);
 }
 
@@ -306,12 +327,17 @@ pub(crate) fn on_chat_search_error(c: &mut TelegramClient, chat: ChatId, query: 
         && let Some(search) = c.in_chat_search.as_mut()
         && search.query == query
     {
-        search.loading = false;
+        search.phase = SearchPhase::Failed;
         c.mark_dirty_slices(DirtySlices::MESSAGES);
     }
 }
 
 pub(crate) fn handle_jump_to_message(c: &mut TelegramClient, chat: ChatId, message_id: i64) {
+    if c.active_chat != Some(chat) {
+        return;
+    }
+    c.pending_rpcs
+        .retain(|_, rpc| !matches!(rpc, PendingRpc::JumpToMessage { .. }));
     let already_loaded = match chat {
         ChatId::Secret(secret_id) => c
             .secret_messages
@@ -374,28 +400,4 @@ pub(crate) fn on_jump_history(c: &mut TelegramClient, chat: ChatId, target_id: i
         c.jump_target_message_id = Some(target_id);
         c.mark_dirty_slices(DirtySlices::MESSAGES);
     }
-}
-
-fn collect_local_hits(list: &[crate::model::ChatMessage], needle: &str) -> Vec<ChatSearchHit> {
-    let mut hits: Vec<ChatSearchHit> = list
-        .iter()
-        .rev()
-        .filter(|m| !m.is_service && message_matches_query(m, needle))
-        .take(IN_CHAT_SEARCH_LIMIT as usize)
-        .map(|m| ChatSearchHit {
-            message_id: m.id,
-            sender_name: m.sender_name.clone(),
-            preview: message_preview(m),
-            time_label: m.time_label.clone(),
-        })
-        .collect();
-    hits.sort_by_key(|a| Reverse(a.message_id));
-    hits
-}
-
-fn message_matches_query(msg: &crate::model::ChatMessage, needle: &str) -> bool {
-    if msg.text.to_lowercase().contains(needle) {
-        return true;
-    }
-    message_preview(msg).to_lowercase().contains(needle)
 }

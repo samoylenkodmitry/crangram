@@ -660,6 +660,11 @@ impl ChatViewModel {
             .dispatch(ClientCommand::SearchChatMessages { chat, query });
     }
 
+    pub(crate) fn on_load_older_search_matches(&self, chat: ChatId, query: String) {
+        self.telegram
+            .dispatch(ClientCommand::LoadOlderSearchMatches { chat, query });
+    }
+
     pub(crate) fn on_jump_to_message(&self, chat: ChatId, message_id: i64) {
         self.telegram
             .dispatch(ClientCommand::JumpToMessage { chat, message_id });

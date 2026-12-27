@@ -395,7 +395,14 @@ pub(crate) fn handle_select_forum_topic(
     if c.active_chat != Some(chat) {
         return;
     }
-    c.active_forum_topic_id = topic_id;
+    if c.active_forum_topic_id != topic_id {
+        c.active_forum_topic_id = topic_id;
+        let previous = c.in_chat_search.take();
+        super::chat_tools::cancel_chat_navigation(c);
+        if let Some(search) = previous {
+            super::chat_tools::handle_search_chat_messages(c, chat, search.query);
+        }
+    }
     let Some(peer) = c.input_peer_for(chat) else {
         c.mark_dirty_slices(DirtySlices::MESSAGES);
         return;

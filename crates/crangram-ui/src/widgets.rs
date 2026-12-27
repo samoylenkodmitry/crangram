@@ -809,8 +809,20 @@ pub(crate) fn StyledSearchField(
             0.78,
         )
     };
+    let clear_key = on_clear.clone();
     let field_mod = wire_key_handlers(
         modifier
+            .on_preview_key_event(move |event| {
+                if event.type_() == KeyEventType::KeyDown
+                    && event.key() == Key::Escape
+                    && !state.with_text(str::is_empty)
+                    && let Some(clear) = &clear_key
+                {
+                    clear.call();
+                    return true;
+                }
+                false
+            })
             .height_in(38.0, f32::INFINITY)
             .glass_effect(
                 Glass::regular()

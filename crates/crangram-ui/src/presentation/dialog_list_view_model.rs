@@ -1,15 +1,20 @@
 // ViewModel for the dialog list sidebar with debounced search and folder filtering.
 
-use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
+use std::{rc::Rc, sync::Arc, time::Duration};
 
 use coroflow::{FlowExt, MainScope, MutableStateFlow, SharingStarted, StateFlow, combine4};
-use crangram_client::model::{ChatId, ClientCommand, ConnectionStatus, DialogSummary, FolderTab};
+use crangram_client::{
+    SearchPhase,
+    model::{ChatId, ClientCommand, ConnectionStatus, DialogSummary, FolderTab},
+};
 
-use super::app_messages::{AppEvent, AppMessages};
+use super::{
+    app_messages::{AppEvent, AppMessages},
+    search_query::observe_search,
+};
 use crate::data::{DialogsSlice, TelegramRepository};
 
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
-const SEARCH_DEBOUNCE: Duration = Duration::from_millis(250);
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct DialogListUiState {
@@ -17,6 +22,7 @@ pub(crate) struct DialogListUiState {
     pub(crate) active_folder_id: i32,
     pub(crate) visible_dialogs: Arc<[DialogSummary]>,
     pub(crate) showing_search: bool,
+    pub(crate) search_phase: SearchPhase,
     pub(crate) active_chat: Option<ChatId>,
     pub(crate) connection: ConnectionStatus,
     pub(crate) has_more_dialogs: bool,
@@ -29,18 +35,33 @@ fn build_dialog_list_state(
     connection: &ConnectionStatus,
     query: &str,
 ) -> DialogListUiState {
-    let showing_search = !query.trim().is_empty();
+    let query = query.trim();
+    let showing_search = !query.is_empty();
+    let current = dialogs.dialog_search.query == query;
     // TelegramClient already filters dialogs by active_folder_id (including custom filter rules).
-    let visible_dialogs = if showing_search {
+    let visible_dialogs = if !showing_search {
+        Arc::clone(&dialogs.dialogs)
+    } else if current {
         Arc::clone(&dialogs.search_results)
     } else {
-        Arc::clone(&dialogs.dialogs)
+        let term = query.to_lowercase();
+        dialogs
+            .dialogs
+            .iter()
+            .filter(|dialog| dialog.matches_search(&term))
+            .cloned()
+            .collect()
     };
     DialogListUiState {
         folders: Arc::clone(&dialogs.folders),
         active_folder_id: dialogs.active_folder_id,
         visible_dialogs,
         showing_search,
+        search_phase: if current {
+            dialogs.dialog_search.phase
+        } else {
+            SearchPhase::Loading
+        },
         active_chat: *active_chat,
         connection: connection.clone(),
         has_more_dialogs: !showing_search && dialogs.has_more_dialogs,
@@ -64,35 +85,12 @@ impl DialogListViewModel {
     ) -> Self {
         let query = MutableStateFlow::new(String::new());
 
-        let search_repo = telegram.clone();
-        let query_flow = query.as_state_flow();
-        let last_sent = Rc::new(RefCell::new(String::new()));
-        scope.launch(async move {
-            query_flow
-                .transform_latest(async move |text: String, emitter| {
-                    if text.trim().is_empty() {
-                        emitter.emit(String::new()).await;
-                    } else {
-                        coroflow::delay(SEARCH_DEBOUNCE).await;
-                        emitter.emit(text).await;
-                    }
-                })
-                .collect(move |next_query| {
-                    let changed = {
-                        let mut prev = last_sent.borrow_mut();
-                        if *prev == next_query {
-                            false
-                        } else {
-                            prev.clone_from(&next_query);
-                            true
-                        }
-                    };
-                    if changed {
-                        search_repo.dispatch(ClientCommand::Search(next_query));
-                    }
-                })
-                .await;
-        });
+        observe_search(
+            &scope,
+            query.as_state_flow(),
+            telegram.clone(),
+            ClientCommand::Search,
+        );
 
         let initial = build_dialog_list_state(
             &telegram.dialogs().value(),
@@ -130,6 +128,10 @@ impl DialogListViewModel {
 
     pub(crate) fn query(&self) -> String {
         self.query.value()
+    }
+
+    pub(crate) fn on_retry_search(&self) {
+        self.telegram.dispatch(ClientCommand::Search(self.query()));
     }
 
     pub(crate) fn on_query_changed(&self, query: String) {

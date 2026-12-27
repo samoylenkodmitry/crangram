@@ -12,7 +12,7 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "0.1.5"
+version = "0.1.6"
 edition = "2024"
 rust-version = "1.100"
 license = "Apache-2.0 OR MIT"
@@ -22,15 +22,16 @@ keywords = ["telegram", "mtproto", "cranpose", "cranos", "messenger"]
 categories = ["network-programming", "gui"]
 
 [workspace.dependencies]
-crangram-tl = { path = "crates/crangram-tl", version = "0.1.5" }
-crangram-crypto = { path = "crates/crangram-crypto", version = "0.1.5" }
-crangram-mtproto = { path = "crates/crangram-mtproto", version = "0.1.5" }
-crangram-secret = { path = "crates/crangram-secret", version = "0.1.5" }
-crangram-voip = { path = "crates/crangram-voip", version = "0.1.5" }
-crangram-client = { path = "crates/crangram-client", version = "0.1.5" }
-crangram-ui = { path = "crates/crangram-ui", version = "0.1.5" }
+crangram-tl = { path = "crates/crangram-tl", version = "0.1.6" }
+crangram-crypto = { path = "crates/crangram-crypto", version = "0.1.6" }
+crangram-mtproto = { path = "crates/crangram-mtproto", version = "0.1.6" }
+crangram-secret = { path = "crates/crangram-secret", version = "0.1.6" }
+crangram-voip = { path = "crates/crangram-voip", version = "0.1.6" }
+crangram-client = { path = "crates/crangram-client", version = "0.1.6" }
+crangram-ui = { path = "crates/crangram-ui", version = "0.1.6" }
 
 cranpose = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "25e433196dbaa5f14fce56633a27d258fc149562", default-features = false }
+cranpose-animation = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "25e433196dbaa5f14fce56633a27d258fc149562" }
 cranpose-capabilities = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "25e433196dbaa5f14fce56633a27d258fc149562" }
 cranpose-services = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "25e433196dbaa5f14fce56633a27d258fc149562", default-features = false }
 cranpose-audio = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "25e433196dbaa5f14fce56633a27d258fc149562", default-features = false }

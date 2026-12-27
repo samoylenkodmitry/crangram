@@ -4,7 +4,7 @@ use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
 use coroflow::{MainScope, MutableSharedFlow, MutableStateFlow, SharedFlow, StateFlow};
 use crangram_client::{
-    Discussion, ScheduledOutbox, ScheduledSend, TelegramClient,
+    DirectorySearch, Discussion, ScheduledOutbox, ScheduledSend, TelegramClient,
     model::{
         AccountProfile, ActiveSessionSummary, AppSnapshot, AuthStage, ChatId, ChatInfoView,
         ChatMessage, ClientCommand, ConnectionStatus, ContactSummary, DialogSummary, DirtySlices,
@@ -38,6 +38,8 @@ pub(crate) struct DialogsSlice {
     pub(crate) folders: Arc<[FolderTab]>,
     pub(crate) active_folder_id: i32,
     pub(crate) dialogs: Arc<[DialogSummary]>,
+    pub(crate) dialog_search: DirectorySearch,
+    pub(crate) contact_search: DirectorySearch,
     pub(crate) search_results: Arc<[DialogSummary]>,
     pub(crate) contacts: Arc<[ContactSummary]>,
     pub(crate) contact_search_results: Arc<[ContactSummary]>,
@@ -100,6 +102,8 @@ fn dialogs_slice_from(snap: &AppSnapshot) -> DialogsSlice {
         folders: Arc::from(snap.folders.as_slice()),
         active_folder_id: snap.active_folder_id,
         dialogs: Arc::from(snap.dialogs.as_slice()),
+        dialog_search: snap.dialog_search.clone(),
+        contact_search: snap.contact_search.clone(),
         search_results: Arc::from(snap.search_results.as_slice()),
         contacts: Arc::from(snap.contacts.as_slice()),
         contact_search_results: Arc::from(snap.contact_search_results.as_slice()),

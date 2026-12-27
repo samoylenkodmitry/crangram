@@ -1240,7 +1240,7 @@ pub(super) fn clear_local_draft(c: &mut TelegramClient, chat: ChatId) {
     }
 }
 
-fn dialog_title_for(c: &TelegramClient, chat: ChatId) -> String {
+pub(super) fn dialog_title_for(c: &TelegramClient, chat: ChatId) -> String {
     match chat {
         ChatId::User(id) => c
             .users
