@@ -6,6 +6,7 @@
 mod app;
 mod auth_view;
 mod call_view;
+mod chat_bars;
 mod comment_thread_view;
 mod data;
 mod dialog_list;

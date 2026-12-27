@@ -782,6 +782,52 @@ pub struct ContactSummary {
     pub online: bool,
 }
 
+/// Summary of a pinned message displayed in the conversation pinned banner.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PinnedMessageSummary {
+    /// Server message ID of the pinned message.
+    pub message_id: i64,
+    /// Sender display name.
+    pub sender_name: String,
+    /// Single-line preview snippet.
+    pub preview: String,
+}
+
+/// One matching message returned by in-chat message search.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChatSearchHit {
+    /// Matching message ID.
+    pub message_id: i64,
+    /// Sender display name.
+    pub sender_name: String,
+    /// Single-line preview snippet.
+    pub preview: String,
+    /// Formatted time label.
+    pub time_label: String,
+}
+
+/// Live in-chat search state for the currently open conversation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InChatSearchState {
+    /// Active search query string.
+    pub query: String,
+    /// Whether a server `messages.search` request is currently in flight.
+    pub loading: bool,
+    /// Matched messages ordered newest first.
+    pub hits: Vec<ChatSearchHit>,
+    /// Total match count reported by Telegram (or local match count for secret chats).
+    pub total_count: u32,
+}
+
+/// Action requested for pinning or unpinning a chat message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MessagePinAction {
+    /// Pin the message to the top of the conversation.
+    Pin,
+    /// Unpin the message from the conversation.
+    Unpin,
+}
+
 /// Complete immutable snapshot published to Cranpose UI after each client tick.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AppSnapshot {
@@ -841,6 +887,12 @@ pub struct AppSnapshot {
     pub read_inbox_max_id: i64,
     /// Active voice-note playback speed multiplier (`1.0`, `1.5`, or `2.0`).
     pub voice_playback_speed: f32,
+    /// Pinned messages in the active conversation ordered newest first.
+    pub pinned_messages: Vec<PinnedMessageSummary>,
+    /// Active in-chat message search state for the open conversation.
+    pub in_chat_search: Option<InChatSearchState>,
+    /// Target message ID requested via [`ClientCommand::JumpToMessage`] once loaded.
+    pub jump_target_message_id: Option<i64>,
     /// Remote `@username` / contact search results for `NewChatDialog`.
     pub contact_search_results: Vec<ContactSummary>,
     /// Document/photo ready to export via the platform Save dialog (`(file_name, bytes)`).
@@ -1087,6 +1139,29 @@ pub enum ClientCommand {
     },
     /// Sets the voice-note playback speed multiplier (`1.0`, `1.5`, or `2.0`).
     SetVoicePlaybackSpeed(f32),
+    /// Pins or unpins a cloud message in the given chat.
+    UpdateMessagePin {
+        /// Target chat.
+        chat: ChatId,
+        /// Server message ID.
+        message_id: i64,
+        /// Whether to pin or unpin.
+        action: MessagePinAction,
+    },
+    /// Searches messages within a single open conversation (empty query clears results).
+    SearchChatMessages {
+        /// Target chat.
+        chat: ChatId,
+        /// Search query text.
+        query: String,
+    },
+    /// Ensures the history window around `message_id` is loaded so the timeline can jump to it.
+    JumpToMessage {
+        /// Target chat.
+        chat: ChatId,
+        /// Target message ID.
+        message_id: i64,
+    },
     /// Accepts a pending incoming Secret Chat request.
     AcceptSecretChat {
         /// Secret chat ID.

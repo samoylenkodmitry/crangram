@@ -4,7 +4,7 @@ use std::{collections::BTreeSet, rc::Rc, sync::Arc, time::Duration};
 
 use coroflow::FlowExt;
 use crangram_client::model::{
-    ChatId, ChatMessage, DeliveryState, DialogSummary, MessageAttachment,
+    ChatId, ChatMessage, DeliveryState, DialogSummary, MessageAttachment, MessagePinAction,
 };
 use crangram_voip::protocol::CallMedia;
 use cranpose::{
@@ -28,6 +28,7 @@ use cranpose_coroflow::{
 };
 
 use crate::{
+    chat_bars::{InChatSearchBar, PinPermissions, PinnedMessageBanner},
     data::{AppServices, RecordingSlice},
     drop_handler::{
         DropDispatchGate, DropZoneOverlay, append_text_to_composer, dropped_text_payload,
@@ -285,9 +286,11 @@ pub(crate) fn MessagePane(
     let revealed_spoilers = rememberMutableStateOf(BTreeSet::<i64>::new);
     let show_emojis = rememberMutableStateOf(|| false);
     let show_attach = rememberMutableStateOf(|| false);
+    let show_chat_search = rememberMutableStateOf(|| false);
     let unseen_below = rememberMutableStateOf(|| 0_u32);
     let last_marked = rememberMutableStateOf(|| None::<(ChatId, i64)>);
     let last_tail_id = rememberMutableStateOf(|| None::<(ChatId, i64)>);
+    let last_jumped_id = rememberMutableStateOf(|| None::<i64>);
     let anchored_unread = rememberMutableStateOf(|| false);
     let composer_focus = remember(FocusRef::new).with(Clone::clone);
     let list_state = rememberLazyListState();
@@ -374,6 +377,17 @@ pub(crate) fn MessagePane(
         if vm.get().discussion_open() || media_vm.get().state().value().active_video.is_some() {
             return false;
         }
+        if event.type_() == KeyEventType::KeyDown
+            && event.key() == Key::F
+            && (event.modifiers().meta || event.modifiers().ctrl)
+        {
+            let next = !show_chat_search.get_non_reactive();
+            show_chat_search.set(next);
+            if !next {
+                vm.get().on_search_chat_messages(chat_id, String::new());
+            }
+            return true;
+        }
         if can_post_for_keys
             && try_shortcut_paste(event, PasteOrigin::PaneShortcut, &unhandled_paste_ctx)
         {
@@ -381,6 +395,11 @@ pub(crate) fn MessagePane(
         }
         if event.type_() != KeyEventType::KeyDown || event.key() != Key::Escape {
             return false;
+        }
+        if show_chat_search.get_non_reactive() {
+            show_chat_search.set(false);
+            vm.get().on_search_chat_messages(chat_id, String::new());
+            return true;
         }
         if lightbox_photo.get_non_reactive().is_some() {
             lightbox_photo.set(None);
@@ -412,6 +431,9 @@ pub(crate) fn MessagePane(
     let first_unread_id = msgs_slice.first_unread_id;
     let read_inbox_max_id = msgs_slice.read_inbox_max_id;
     let voice_speed = msgs_slice.voice_playback_speed;
+    let pinned_messages = msgs_slice.pinned_messages;
+    let in_chat_search = msgs_slice.in_chat_search;
+    let jump_target_id = msgs_slice.jump_target_message_id;
     let unread_count = dialog.as_ref().map_or(0, |d| d.unread_count);
     let max_msg_id = messages_arc.last().map_or(0, |m| m.id);
     let tail_outgoing = messages_arc.last().is_some_and(|m| m.outgoing);
@@ -598,6 +620,28 @@ pub(crate) fn MessagePane(
             let rev_idx = timeline_for_reply.len() - 1 - pos;
             list_state.animate_scroll_to_item(rev_idx, 0.0);
             vm.get().on_highlight_message(reply_id);
+        } else {
+            vm.get().on_jump_to_message(chat_id, reply_id);
+        }
+    });
+
+    // When JumpToMessage loads an older history window containing the target, scroll & highlight it.
+    let timeline_jump = Rc::clone(&timeline);
+    LaunchedEffect((chat_id, jump_target_id, total_items), async move |_| {
+        let Some(target) = jump_target_id else {
+            return;
+        };
+        if last_jumped_id.get_non_reactive() == Some(target) {
+            return;
+        }
+        if let Some(pos) = timeline_jump.iter().position(|item| match item {
+            TimelineItem::Message { msg_id, .. } => *msg_id == target,
+            _ => false,
+        }) {
+            last_jumped_id.set(Some(target));
+            let rev_idx = timeline_jump.len() - 1 - pos;
+            list_state.animate_scroll_to_item(rev_idx, 0.0);
+            vm.get().on_highlight_message(target);
         }
     });
 
@@ -661,10 +705,13 @@ pub(crate) fn MessagePane(
         let dialog_col = dialog.clone();
         let timeline_col = Rc::clone(&timeline);
         let msgs_col = Arc::clone(&msgs_for_list);
+        let pinned_col = Arc::clone(&pinned_messages);
+        let search_col = in_chat_search.clone();
         let jump_col = on_jump_to_reply.clone();
         let composer_mode_col = composer_mode.clone();
         let composer_focus_col = composer_focus.clone();
         let on_up_col = on_up_empty.clone();
+        let search_open = show_chat_search.get();
         Column(
             Modifier::empty().fill_max_size(),
             ColumnSpec::new(),
@@ -672,9 +719,19 @@ pub(crate) fn MessagePane(
                 ChatHeader(
                     chat_id,
                     dialog_col.clone(),
-                    has_discussion,
-                    secret_ttl,
-                    layout.show_back,
+                    ChatHeaderFlags {
+                        has_discussion,
+                        secret_ttl,
+                        show_back: layout.show_back,
+                        search_open,
+                    },
+                    Callback::new(move || {
+                        let next = !show_chat_search.get_non_reactive();
+                        show_chat_search.set(next);
+                        if !next {
+                            vm.get().on_search_chat_messages(chat_id, String::new());
+                        }
+                    }),
                     palette,
                     vm,
                 );
@@ -686,6 +743,31 @@ pub(crate) fn MessagePane(
                     BoxSpec::new(),
                     || {},
                 );
+                if search_open {
+                    InChatSearchBar(
+                        chat_id,
+                        search_col.clone(),
+                        jump_col.clone(),
+                        Callback::new(move || show_chat_search.set(false)),
+                        palette,
+                        vm,
+                    );
+                }
+                if !pinned_col.is_empty() {
+                    let permissions = if can_post && !is_secret {
+                        PinPermissions::CanUnpin
+                    } else {
+                        PinPermissions::ReadOnly
+                    };
+                    PinnedMessageBanner(
+                        chat_id,
+                        Arc::clone(&pinned_col),
+                        permissions,
+                        jump_col.clone(),
+                        palette,
+                        vm,
+                    );
+                }
                 if pending_secret && let ChatId::Secret(secret_id) = chat_id {
                     PendingSecretRequestBanner(secret_id, palette, vm);
                 }
@@ -1128,16 +1210,27 @@ pub(crate) fn EmptyChatPlaceholder(modifier: Modifier, palette: CrangramPalette)
     );
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ChatHeaderFlags {
+    has_discussion: bool,
+    secret_ttl: i32,
+    show_back: bool,
+    search_open: bool,
+}
+
 #[composable]
 fn ChatHeader(
     chat_id: ChatId,
     dialog: Option<DialogSummary>,
-    has_discussion: bool,
-    secret_ttl: i32,
-    show_back: bool,
+    flags: ChatHeaderFlags,
+    on_toggle_search: Callback,
     palette: CrangramPalette,
     vm: Handle<ChatViewModel>,
 ) {
+    let has_discussion = flags.has_discussion;
+    let secret_ttl = flags.secret_ttl;
+    let show_back = flags.show_back;
+    let search_open = flags.search_open;
     let is_secret = chat_id.is_secret();
     let header_bg = if is_secret {
         palette.secret_soft
@@ -1287,6 +1380,31 @@ fn ChatHeader(
                     move || vm.get().on_open_discussion(channel_id, None),
                 );
             }
+            let toggle_search = on_toggle_search.clone();
+            Box(
+                Modifier::empty().test_tag("chat-search-btn"),
+                BoxSpec::new(),
+                move || {
+                    let cb = toggle_search.clone();
+                    VectorIconButton(
+                        IconKind::Search,
+                        IconButtonSpec::round(
+                            if search_open {
+                                palette.accent_soft
+                            } else {
+                                palette.surface
+                            },
+                            if search_open {
+                                palette.accent_text
+                            } else {
+                                palette.text_secondary
+                            },
+                            36.0,
+                        ),
+                        move || cb.call(),
+                    );
+                },
+            );
             if supports_calls && let ChatId::User(uid) = chat_id {
                 let name_a = peer_name_call.clone();
                 VectorIconButton(
@@ -1594,6 +1712,7 @@ fn MessageActionsDialog(
         msg.text.chars().take(48).collect()
     };
     let outgoing = msg.outgoing;
+    let msg_is_pinned = msg.pinned;
 
     Dialog(
         DialogSpec::default().with_alignment(Alignment::CENTER),
@@ -1681,6 +1800,24 @@ fn MessageActionsDialog(
                                     palette.text_primary,
                                     palette,
                                     move || selected_msg.set(Some(MessageSelection::Forward(id))),
+                                );
+                            }
+                            if !is_secret && can_post && msg_id > 0 && msg_id <= i64::from(i32::MAX)
+                            {
+                                let pin_action = if msg_is_pinned {
+                                    MessagePinAction::Unpin
+                                } else {
+                                    MessagePinAction::Pin
+                                };
+                                ActionChip(
+                                    IconKind::Pin,
+                                    if msg_is_pinned { "Unpin" } else { "Pin" },
+                                    palette.accent_text,
+                                    palette,
+                                    move || {
+                                        vm.get().on_update_message_pin(chat_id, msg_id, pin_action);
+                                        selected_msg.set(None);
+                                    },
                                 );
                             }
                             if !tc_inner.is_empty() {

@@ -1,6 +1,7 @@
 //! Cooperative pure-Rust Telegram client wired exclusively to Cranpose unified services.
 
 mod auth;
+mod chat_tools;
 mod discussion;
 mod discussion_peer;
 pub use discussion_peer::DiscussionPeer;
@@ -46,8 +47,8 @@ use crate::{
     media::{DownloadTarget, MediaQueue, UploadAck, VoicePlayer},
     model::{
         AppSnapshot, AuthStage, ChatId, ChatMessage, ClientCommand, ConnectionStatus,
-        ContactSummary, DeliveryState, DialogSummary, DirtySlices, FolderTab, MessageAttachment,
-        RemoteVideoStream, SharedBytes, VoipCallView,
+        ContactSummary, DeliveryState, DialogSummary, DirtySlices, FolderTab, InChatSearchState,
+        MessageAttachment, PinnedMessageSummary, RemoteVideoStream, SharedBytes, VoipCallView,
     },
     storage::{
         SessionRecord, clear_media_cache, list_media_keys, load_drafts, load_secrets, load_session,
@@ -99,6 +100,18 @@ pub(crate) enum PendingRpc {
     },
     GetHistory {
         chat: ChatId,
+    },
+    LoadPinnedMessages {
+        chat: ChatId,
+    },
+    UpdatePinnedMessage,
+    SearchChatMessages {
+        chat: ChatId,
+        query: String,
+    },
+    JumpToMessage {
+        chat: ChatId,
+        target_id: i64,
     },
     SearchGlobal,
     SendText {
@@ -239,6 +252,10 @@ pub struct TelegramClient {
     pub(crate) dialogs_offset_id: i32,
     pub(crate) dialogs_offset_peer: enums::InputPeer,
     pub(crate) messages: HashMap<i64, Vec<ChatMessage>>,
+    pub(crate) pinned_messages: HashMap<i64, Vec<PinnedMessageSummary>>,
+    pub(crate) pinned_loaded: HashSet<i64>,
+    pub(crate) in_chat_search: Option<InChatSearchState>,
+    pub(crate) jump_target_message_id: Option<i64>,
     pub(crate) history_loaded: HashSet<i64>,
     pub(crate) history_exhausted: HashSet<i64>,
     pub(crate) history_loading: Option<ChatId>,
@@ -391,6 +408,10 @@ impl TelegramClient {
             dialogs_offset_id: 0,
             dialogs_offset_peer: enums::InputPeer::Empty(types::InputPeerEmpty),
             messages: HashMap::new(),
+            pinned_messages: HashMap::new(),
+            pinned_loaded: HashSet::new(),
+            in_chat_search: None,
+            jump_target_message_id: None,
             history_loaded: HashSet::new(),
             history_exhausted: HashSet::new(),
             discussion: None,
@@ -528,6 +549,17 @@ impl TelegramClient {
             } => messaging::handle_seek_voice_playback(self, chat, message_id, fraction),
             ClientCommand::SetVoicePlaybackSpeed(speed) => {
                 messaging::handle_set_voice_playback_speed(self, speed);
+            }
+            ClientCommand::UpdateMessagePin {
+                chat,
+                message_id,
+                action,
+            } => chat_tools::handle_update_message_pin(self, chat, message_id, action),
+            ClientCommand::SearchChatMessages { chat, query } => {
+                chat_tools::handle_search_chat_messages(self, chat, query);
+            }
+            ClientCommand::JumpToMessage { chat, message_id } => {
+                chat_tools::handle_jump_to_message(self, chat, message_id);
             }
             ClientCommand::DownloadDocument { chat, message_id } => {
                 messaging::handle_download_document(self, chat, message_id);
@@ -816,6 +848,16 @@ impl TelegramClient {
                 last_name,
             } => sync::on_profile_updated(self, first_name, last_name, body),
             PendingRpc::GetHistory { chat } => sync::on_history(self, chat, body),
+            PendingRpc::LoadPinnedMessages { chat } => {
+                chat_tools::on_pinned_messages(self, chat, body);
+            }
+            PendingRpc::UpdatePinnedMessage => sync::handle_updates_bytes(self, body, now_ms),
+            PendingRpc::SearchChatMessages { chat, query } => {
+                chat_tools::on_chat_search_results(self, chat, &query, body);
+            }
+            PendingRpc::JumpToMessage { chat, target_id } => {
+                chat_tools::on_jump_history(self, chat, target_id, body);
+            }
             PendingRpc::SearchGlobal => sync::on_search_global(self, body),
             PendingRpc::SendText { chat, random_id }
             | PendingRpc::SendMedia { chat, random_id } => {
@@ -965,6 +1007,18 @@ impl TelegramClient {
                 if self.history_loading == Some(chat) {
                     self.history_loading = None;
                 }
+                self.status_banner = Some(format_rpc_error(&error));
+                self.mark_dirty();
+                return;
+            }
+            PendingRpc::LoadPinnedMessages { .. } => {
+                return;
+            }
+            PendingRpc::SearchChatMessages { chat, query } => {
+                chat_tools::on_chat_search_error(self, chat, &query);
+                return;
+            }
+            PendingRpc::JumpToMessage { .. } => {
                 self.status_banner = Some(format_rpc_error(&error));
                 self.mark_dirty();
                 return;
@@ -1211,6 +1265,12 @@ impl TelegramClient {
             self.cached_snapshot.first_unread_id = self.first_unread_id;
             self.cached_snapshot.read_inbox_max_id = read_inbox_max_id;
             self.cached_snapshot.voice_playback_speed = self.voice_player.speed();
+            self.cached_snapshot.pinned_messages = self
+                .active_chat
+                .and_then(|chat| self.pinned_messages.get(&chat.stable_key()).cloned())
+                .unwrap_or_default();
+            self.cached_snapshot.in_chat_search = self.in_chat_search.clone();
+            self.cached_snapshot.jump_target_message_id = self.jump_target_message_id;
         }
 
         if mask.intersects(DirtySlices::CALL) {
@@ -1371,6 +1431,9 @@ fn empty_snapshot() -> AppSnapshot {
         first_unread_id: None,
         read_inbox_max_id: 0,
         voice_playback_speed: 1.0,
+        pinned_messages: Vec::new(),
+        in_chat_search: None,
+        jump_target_message_id: None,
         contact_search_results: Vec::new(),
         pending_export: None,
         dark_theme_override: None,

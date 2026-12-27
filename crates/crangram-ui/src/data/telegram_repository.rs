@@ -7,8 +7,8 @@ use crangram_client::{
     Discussion, TelegramClient,
     model::{
         AccountProfile, AppSnapshot, AuthStage, ChatId, ChatMessage, ClientCommand,
-        ConnectionStatus, ContactSummary, DialogSummary, DirtySlices, FolderTab, SecretChatInfo,
-        VoipCallView,
+        ConnectionStatus, ContactSummary, DialogSummary, DirtySlices, FolderTab, InChatSearchState,
+        PinnedMessageSummary, SecretChatInfo, VoipCallView,
     },
 };
 
@@ -54,6 +54,9 @@ pub(crate) struct MessagesSlice {
     pub(crate) first_unread_id: Option<i64>,
     pub(crate) read_inbox_max_id: i64,
     pub(crate) voice_playback_speed: f32,
+    pub(crate) pinned_messages: Arc<[PinnedMessageSummary]>,
+    pub(crate) in_chat_search: Option<InChatSearchState>,
+    pub(crate) jump_target_message_id: Option<i64>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -98,6 +101,9 @@ fn messages_slice_from(snap: &AppSnapshot) -> MessagesSlice {
         first_unread_id: snap.first_unread_id,
         read_inbox_max_id: snap.read_inbox_max_id,
         voice_playback_speed: snap.voice_playback_speed,
+        pinned_messages: Arc::from(snap.pinned_messages.as_slice()),
+        in_chat_search: snap.in_chat_search.clone(),
+        jump_target_message_id: snap.jump_target_message_id,
     }
 }
 

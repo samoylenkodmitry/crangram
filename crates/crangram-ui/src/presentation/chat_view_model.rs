@@ -5,7 +5,7 @@ use std::{cell::RefCell, rc::Rc, time::Duration};
 use coroflow::{FlowExt, MainScope, MutableStateFlow, SharingStarted, StateFlow, combine4};
 use crangram_client::{
     DiscussionAction, DiscussionTarget, RichText,
-    model::{ChatId, ClientCommand, DialogSummary},
+    model::{ChatId, ClientCommand, DialogSummary, MessagePinAction},
     rebase_spans,
 };
 use crangram_voip::protocol::CallMedia;
@@ -357,6 +357,29 @@ impl ChatViewModel {
     pub(crate) fn on_set_voice_playback_speed(&self, speed: f32) {
         self.telegram
             .dispatch(ClientCommand::SetVoicePlaybackSpeed(speed));
+    }
+
+    pub(crate) fn on_update_message_pin(
+        &self,
+        chat: ChatId,
+        message_id: i64,
+        action: MessagePinAction,
+    ) {
+        self.telegram.dispatch(ClientCommand::UpdateMessagePin {
+            chat,
+            message_id,
+            action,
+        });
+    }
+
+    pub(crate) fn on_search_chat_messages(&self, chat: ChatId, query: String) {
+        self.telegram
+            .dispatch(ClientCommand::SearchChatMessages { chat, query });
+    }
+
+    pub(crate) fn on_jump_to_message(&self, chat: ChatId, message_id: i64) {
+        self.telegram
+            .dispatch(ClientCommand::JumpToMessage { chat, message_id });
     }
 
     pub(crate) fn on_download_document(&self, chat: ChatId, message_id: i64) {
