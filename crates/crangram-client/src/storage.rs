@@ -11,8 +11,8 @@ use zeroize::Zeroize;
 use crate::{
     error::ClientError,
     model::{
-        ChatMessage, DeliveryState, MessageAttachment, MessageReaction, SharedBytes, TextSpan,
-        TextStyleKind,
+        ChatId, ChatMessage, DeliveryState, MessageAttachment, MessageReaction, SharedBytes,
+        TextSpan, TextStyleKind,
     },
 };
 
@@ -505,6 +505,83 @@ pub fn save_theme_override(value: Option<bool>) -> Result<(), ClientError> {
 pub fn flush_store() -> Result<(), ClientError> {
     blob_store().flush()?;
     Ok(())
+}
+
+/// Returns the canonical media cache key for a message's primary media payload.
+#[must_use]
+pub fn message_media_cache_key(chat: ChatId, message_id: i64) -> String {
+    match chat {
+        ChatId::Secret(chat_id) => format!("sec_{chat_id}_{message_id}"),
+        other => format!("cloud_{}_{}", other.stable_key(), message_id),
+    }
+}
+
+/// Loads cached media bytes for `(chat, message_id)` if already downloaded locally.
+#[must_use]
+pub fn load_cached_message_media(chat: ChatId, message_id: i64) -> Option<SharedBytes> {
+    let key = message_media_cache_key(chat, message_id);
+    load_media(&key)
+        .ok()
+        .flatten()
+        .filter(|bytes| !bytes.is_empty())
+        .map(SharedBytes::from)
+}
+
+/// Sniffs a canonical audio/video MIME type from container magic bytes with filename fallback.
+#[must_use]
+pub fn sniff_media_mime(bytes: &[u8], file_name: &str) -> &'static str {
+    let lower = file_name.to_ascii_lowercase();
+    if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
+        let brand = &bytes[8..12];
+        if matches!(brand, b"M4A " | b"M4B " | b"M4P ") || lower.ends_with(".m4a") {
+            return "audio/mp4";
+        }
+        if brand == b"qt  " || lower.ends_with(".mov") {
+            return "video/quicktime";
+        }
+        return "video/mp4";
+    }
+    if bytes.len() >= 4 && bytes[0..4] == [0x1a, 0x45, 0xdf, 0xa3] {
+        return "video/webm";
+    }
+    if bytes.len() >= 4 && &bytes[0..4] == b"OggS" {
+        return "audio/ogg";
+    }
+    if bytes.len() >= 4 && &bytes[0..4] == b"fLaC" {
+        return "audio/flac";
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WAVE" {
+        return "audio/wav";
+    }
+    if (bytes.len() >= 3 && &bytes[0..3] == b"ID3")
+        || (bytes.len() >= 2 && bytes[0] == 0xff && (bytes[1] & 0xe0) == 0xe0)
+    {
+        return "audio/mpeg";
+    }
+    if bytes.len() >= 6 && (&bytes[0..6] == b"GIF89a" || &bytes[0..6] == b"GIF87a") {
+        return "image/gif";
+    }
+    if lower.ends_with(".webm") {
+        "video/webm"
+    } else if lower.ends_with(".mov") {
+        "video/quicktime"
+    } else if lower.ends_with(".mkv") {
+        "video/x-matroska"
+    } else if lower.ends_with(".mp3") {
+        "audio/mpeg"
+    } else if lower.ends_with(".m4a") || lower.ends_with(".aac") {
+        "audio/mp4"
+    } else if lower.ends_with(".ogg") || lower.ends_with(".oga") || lower.ends_with(".opus") {
+        "audio/ogg"
+    } else if lower.ends_with(".flac") {
+        "audio/flac"
+    } else if lower.ends_with(".wav") {
+        "audio/wav"
+    } else if lower.ends_with(".gif") {
+        "image/gif"
+    } else {
+        "video/mp4"
+    }
 }
 
 /// Reads a cached media blob stored under `media_<key>`.

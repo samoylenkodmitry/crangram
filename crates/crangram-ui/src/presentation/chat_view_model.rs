@@ -354,6 +354,11 @@ impl ChatViewModel {
         });
     }
 
+    pub(crate) fn on_set_voice_playback_speed(&self, speed: f32) {
+        self.telegram
+            .dispatch(ClientCommand::SetVoicePlaybackSpeed(speed));
+    }
+
     pub(crate) fn on_download_document(&self, chat: ChatId, message_id: i64) {
         self.telegram
             .dispatch(ClientCommand::DownloadDocument { chat, message_id });

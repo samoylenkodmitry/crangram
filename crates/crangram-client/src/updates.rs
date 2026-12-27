@@ -1973,7 +1973,12 @@ fn extract_document_media(
             file_name: display_name,
             mime_type: doc.mime_type.clone(),
         });
-        return (Some(attachment), doc_thumb_dl, deferred);
+        let auto_dl = if animated && doc.size > 0 && doc.size <= 4 * 1024 * 1024 {
+            deferred.clone()
+        } else {
+            doc_thumb_dl
+        };
+        return (Some(attachment), auto_dl, deferred);
     }
     if let Some((title_opt, performer, duration_secs)) = audio_info {
         let fallback_name = if file_name.is_empty() {

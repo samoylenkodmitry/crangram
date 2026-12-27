@@ -28,7 +28,7 @@ use crate::{
         VenueAttachment, VenueViewData, VideoAttachment, VideoViewData, WebPageAttachment,
         WebPageViewData,
     },
-    presentation::ChatViewModel,
+    presentation::{ChatViewModel, MediaPlayerViewModel},
     theme::{CrangramPalette, text_style},
     widgets::{
         Callback, PillButton, content_image_key, format_bytes, format_compact_u32, format_duration,
@@ -324,6 +324,8 @@ pub(crate) struct AttachmentContext {
     pub(crate) outgoing: bool,
     pub(crate) max_width: f32,
     pub(crate) lightbox: MutableState<Option<LightboxPhoto>>,
+    pub(crate) media_vm: Handle<MediaPlayerViewModel>,
+    pub(crate) voice_speed: f32,
     pub(crate) voice_meta: Option<VoiceMeta>,
     pub(crate) caption_fallback: String,
 }
@@ -384,6 +386,7 @@ pub(crate) fn AttachmentView(
                 downloading,
                 max_width: ctx.max_width,
             },
+            ctx.media_vm,
             palette,
             vm,
         ),
@@ -406,6 +409,7 @@ pub(crate) fn AttachmentView(
                 downloading,
                 outgoing: ctx.outgoing,
             },
+            ctx.media_vm,
             palette,
             vm,
         ),
@@ -423,6 +427,7 @@ pub(crate) fn AttachmentView(
                 waveform,
                 playing,
                 progress,
+                speed: ctx.voice_speed,
                 outgoing: ctx.outgoing,
                 meta: ctx.voice_meta,
             },
@@ -815,6 +820,7 @@ struct VoiceViewData {
     waveform: Vec<f32>,
     playing: bool,
     progress: f32,
+    speed: f32,
     outgoing: bool,
     meta: Option<VoiceMeta>,
 }
@@ -926,16 +932,74 @@ fn VoiceNoteAttachment(data: VoiceViewData, palette: CrangramPalette, vm: Handle
                     );
                     let dur_row = dur_col.clone();
                     let meta_row = meta_col.clone();
+                    let speed_val = data.speed;
+                    let show_speed = data.playing || clamped_progress > 0.0;
+                    let speed_label = if (speed_val - 1.5).abs() < 0.05 {
+                        "1.5x"
+                    } else if (speed_val - 2.0).abs() < 0.05 {
+                        "2x"
+                    } else {
+                        "1x"
+                    };
+                    let next_speed = if speed_val < 1.25 {
+                        1.5
+                    } else if speed_val < 1.75 {
+                        2.0
+                    } else {
+                        1.0
+                    };
                     Row(
                         Modifier::empty().fill_max_width(),
                         RowSpec::new()
                             .horizontal_arrangement(LinearArrangement::SpaceBetween)
                             .vertical_alignment(VerticalAlignment::CenterVertically),
                         move || {
-                            Text(
-                                dur_row.clone(),
+                            let dur_left = dur_row.clone();
+                            Row(
                                 Modifier::empty(),
-                                text_style(11.0, FontWeight::MEDIUM, idle_bar),
+                                RowSpec::new()
+                                    .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
+                                    .vertical_alignment(VerticalAlignment::CenterVertically),
+                                move || {
+                                    Text(
+                                        dur_left.clone(),
+                                        Modifier::empty(),
+                                        text_style(11.0, FontWeight::MEDIUM, idle_bar),
+                                    );
+                                    if show_speed {
+                                        Box(
+                                            Modifier::empty()
+                                                .background(if data.outgoing {
+                                                    palette.bubble_out_doc_bg
+                                                } else {
+                                                    palette.accent_soft
+                                                })
+                                                .rounded_corners(6.0)
+                                                .test_tag(format!("voice-speed-{message_id}"))
+                                                .clickable(move |_: Point| {
+                                                    vm.get()
+                                                        .on_set_voice_playback_speed(next_speed);
+                                                })
+                                                .padding_symmetric(5.0, 1.0),
+                                            BoxSpec::new(),
+                                            move || {
+                                                Text(
+                                                    speed_label,
+                                                    Modifier::empty(),
+                                                    text_style(
+                                                        10.0,
+                                                        FontWeight::BOLD,
+                                                        if data.outgoing {
+                                                            palette.bubble_out_link
+                                                        } else {
+                                                            palette.accent_text
+                                                        },
+                                                    ),
+                                                );
+                                            },
+                                        );
+                                    }
+                                },
                             );
                             if let Some(meta) = meta_row.clone() {
                                 MessageMetaRow(meta, palette);

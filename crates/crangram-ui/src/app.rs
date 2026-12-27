@@ -31,8 +31,14 @@ use crate::{
     dialog_list::{DialogListPane, NewChatDialog, SidebarEdgeMode},
     drop_handler::{DropDispatchGate, dropped_text_payload, send_dropped_items},
     icons::{IconButtonSpec, IconKind, VectorIconButton},
-    message_view::{EmptyChatPlaceholder, MessagePane, MessagePaneDrop, MessagePaneLayout},
-    presentation::{AppEvent, AppMessages, AttachmentKind, CallPresentation, CallViewModel},
+    media_player::{GlobalAudioBar, VideoPlayerSlot},
+    message_view::{
+        EmptyChatPlaceholder, MessagePane, MessagePaneDeps, MessagePaneDrop, MessagePaneLayout,
+    },
+    presentation::{
+        AppEvent, AppMessages, AttachmentKind, CallPresentation, CallViewModel,
+        MediaPlayerViewModel,
+    },
     secret_sheet::SecretChatSheet,
     settings_view::SettingsDialog,
     theme::{ApplySystemBars, CrangramPalette, palette, text_style},
@@ -150,6 +156,7 @@ fn CrangramRoot(services: Handle<AppServices>, initial_overlays: InitialOverlays
 struct ShellContext {
     services: Handle<AppServices>,
     messages: Handle<AppMessages>,
+    media_vm: Handle<MediaPlayerViewModel>,
     drop_gate: Handle<DropDispatchGate>,
     nav: NavController<Route>,
     pending_search: MutableState<Option<String>>,
@@ -165,6 +172,9 @@ fn AuthorizedShell(
     colors: CrangramPalette,
 ) {
     let messages = viewModel((), |_| AppMessages::default());
+    let media_vm = viewModel((), move |scope| {
+        MediaPlayerViewModel::new(scope, services.get().telegram.clone())
+    });
     let initial_call = if initial_overlays.call_minimized {
         CallPresentation::Minimized
     } else {
@@ -389,6 +399,10 @@ fn AuthorizedShell(
         if event.type_() != KeyEventType::KeyDown || event.key() != Key::Escape {
             return false;
         }
+        if media_vm.get().state().value().active_video.is_some() {
+            media_vm.get().on_close_video();
+            return true;
+        }
         if show_settings.get_non_reactive() {
             show_settings.set(false);
             return true;
@@ -418,6 +432,7 @@ fn AuthorizedShell(
     let ctx = ShellContext {
         services,
         messages,
+        media_vm,
         drop_gate,
         nav,
         pending_search,
@@ -455,6 +470,7 @@ fn AuthorizedShell(
                 move || {
                     CallOverlaySlot(call_vm, CallPresentation::Minimized, colors);
                     StatusBannerSlot(services, colors);
+                    GlobalAudioBar(media_vm, colors);
                     Box(
                         Modifier::empty().fill_max_width().weight(1.0),
                         BoxSpec::new(),
@@ -469,6 +485,7 @@ fn AuthorizedShell(
                 },
             );
 
+            VideoPlayerSlot(media_vm, colors);
             DiscussionSlot(services, colors);
             CallOverlaySlot(call_vm, CallPresentation::FullScreen, colors);
             if show_settings.get() {
@@ -556,8 +573,11 @@ fn SplitShell(ctx: ShellContext) {
                             ViewModelStoreOwner(move || {
                                 MessagePane(
                                     chat_id,
-                                    ctx.services,
-                                    ctx.messages,
+                                    MessagePaneDeps {
+                                        services: ctx.services,
+                                        messages: ctx.messages,
+                                        media_vm: ctx.media_vm,
+                                    },
                                     MessagePaneDrop {
                                         gate: ctx.drop_gate,
                                         pending_text: ctx.pending_dropped_text,
@@ -601,8 +621,11 @@ fn StackedShell(ctx: ShellContext) {
         ),
         Route::Chat(chat_id) => MessagePane(
             chat_id,
-            ctx.services,
-            ctx.messages,
+            MessagePaneDeps {
+                services: ctx.services,
+                messages: ctx.messages,
+                media_vm: ctx.media_vm,
+            },
             MessagePaneDrop {
                 gate: ctx.drop_gate,
                 pending_text: ctx.pending_dropped_text,

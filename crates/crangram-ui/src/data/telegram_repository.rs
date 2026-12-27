@@ -53,6 +53,7 @@ pub(crate) struct MessagesSlice {
     pub(crate) has_more_history: bool,
     pub(crate) first_unread_id: Option<i64>,
     pub(crate) read_inbox_max_id: i64,
+    pub(crate) voice_playback_speed: f32,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -96,6 +97,7 @@ fn messages_slice_from(snap: &AppSnapshot) -> MessagesSlice {
         has_more_history: snap.has_more_history,
         first_unread_id: snap.first_unread_id,
         read_inbox_max_id: snap.read_inbox_max_id,
+        voice_playback_speed: snap.voice_playback_speed,
     }
 }
 

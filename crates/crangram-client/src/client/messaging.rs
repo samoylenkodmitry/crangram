@@ -20,7 +20,10 @@ use crate::{
         MessageReaction, TextSpan,
     },
     rich_text::encode_entities,
-    storage::{load_media, media_blob_key, save_drafts, save_secrets},
+    storage::{
+        load_cached_message_media, load_media, media_blob_key, message_media_cache_key,
+        save_drafts, save_secrets,
+    },
     updates::{
         UserRecord, extract_forwarded_from, extract_media, extract_reply_to_id, format_time_label,
         message_preview, parse_entities, pending_webpage_id,
@@ -354,7 +357,7 @@ pub(crate) fn handle_stop_voice_recording(c: &mut TelegramClient, chat: ChatId) 
 }
 
 pub(crate) fn handle_toggle_voice_playback(c: &mut TelegramClient, chat: ChatId, message_id: i64) {
-    let ogg_opt = if let ChatId::Secret(secret_id) = chat {
+    let msg_opt = if let ChatId::Secret(secret_id) = chat {
         c.secret_messages
             .get(&secret_id)
             .and_then(|list| list.iter().find(|msg| msg.id == message_id))
@@ -362,9 +365,12 @@ pub(crate) fn handle_toggle_voice_playback(c: &mut TelegramClient, chat: ChatId,
         c.messages
             .get(&chat.stable_key())
             .and_then(|list| list.iter().find(|msg| msg.id == message_id))
-    }
-    .and_then(|msg| match &msg.attachment {
+    };
+    let ogg_opt = msg_opt.and_then(|msg| match &msg.attachment {
         Some(MessageAttachment::VoiceNote { ogg_bytes, .. }) => ogg_bytes.clone(),
+        Some(MessageAttachment::Audio {
+            downloaded: true, ..
+        }) => load_cached_message_media(chat, message_id),
         _ => None,
     });
     let Some(ogg) = ogg_opt else {
@@ -387,7 +393,13 @@ pub(crate) fn handle_seek_voice_playback(
     if c.voice_player
         .seek(chat, message_id, fraction, &mut c.audio)
     {
-        c.mark_dirty();
+        c.mark_dirty_slices(DirtySlices::MESSAGES);
+    }
+}
+
+pub(crate) fn handle_set_voice_playback_speed(c: &mut TelegramClient, speed: f32) {
+    if c.voice_player.set_speed(speed, &mut c.audio) {
+        c.mark_dirty_slices(DirtySlices::MESSAGES);
     }
 }
 
@@ -423,25 +435,20 @@ pub(crate) fn handle_download_document(c: &mut TelegramClient, chat: ChatId, mes
 }
 
 pub(crate) fn handle_request_export_media(c: &mut TelegramClient, chat: ChatId, message_id: i64) {
-    let (cache_key, fallback_name) = match chat {
-        ChatId::Secret(chat_id) => {
-            let name = c
-                .secret_messages
-                .get(&chat_id)
-                .and_then(|list| list.iter().find(|m| m.id == message_id))
-                .and_then(|m| export_name_for(m.id, m.attachment.as_ref()))
-                .unwrap_or_else(|| format!("secret_{message_id}.bin"));
-            (format!("sec_{chat_id}_{message_id}"), name)
-        }
-        other => {
-            let name = c
-                .messages
-                .get(&other.stable_key())
-                .and_then(|list| list.iter().find(|m| m.id == message_id))
-                .and_then(|m| export_name_for(m.id, m.attachment.as_ref()))
-                .unwrap_or_else(|| format!("media_{message_id}.bin"));
-            (format!("cloud_{}_{}", other.stable_key(), message_id), name)
-        }
+    let cache_key = message_media_cache_key(chat, message_id);
+    let fallback_name = match chat {
+        ChatId::Secret(chat_id) => c
+            .secret_messages
+            .get(&chat_id)
+            .and_then(|list| list.iter().find(|m| m.id == message_id))
+            .and_then(|m| export_name_for(m.id, m.attachment.as_ref()))
+            .unwrap_or_else(|| format!("secret_{message_id}.bin")),
+        other => c
+            .messages
+            .get(&other.stable_key())
+            .and_then(|list| list.iter().find(|m| m.id == message_id))
+            .and_then(|m| export_name_for(m.id, m.attachment.as_ref()))
+            .unwrap_or_else(|| format!("media_{message_id}.bin")),
     };
     match load_media(&cache_key) {
         Ok(Some(bytes)) => {

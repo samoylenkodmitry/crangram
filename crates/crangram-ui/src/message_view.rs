@@ -42,7 +42,9 @@ use crate::{
         PasteContext, PasteOrigin, ShortcutKind, handle_clipboard_payload, trigger_menu_paste,
         try_shortcut_paste,
     },
-    presentation::{AppMessages, AttachmentKind, ChatViewModel, ComposerMode},
+    presentation::{
+        AppMessages, AttachmentKind, ChatViewModel, ComposerMode, MediaPlayerViewModel,
+    },
     theme::{CrangramPalette, text_style},
     widgets::{
         Avatar, AvatarSpec, Callback, CrangramVerticalScrollbar, FocusRef, IdCallback,
@@ -57,6 +59,13 @@ const QUICK_EMOJIS: [&str; 16] = [
 ];
 const GROUP_WINDOW_SECS: i32 = 300;
 const READ_RECEIPT_DEBOUNCE: Duration = Duration::from_millis(450);
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct MessagePaneDeps {
+    pub(crate) services: Handle<AppServices>,
+    pub(crate) messages: Handle<AppMessages>,
+    pub(crate) media_vm: Handle<MediaPlayerViewModel>,
+}
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct MessagePaneDrop {
@@ -214,13 +223,15 @@ enum MessageSelection {
 #[composable]
 pub(crate) fn MessagePane(
     chat_id: ChatId,
-    services: Handle<AppServices>,
-    messages: Handle<AppMessages>,
+    deps: MessagePaneDeps,
     drop: MessagePaneDrop,
     layout: MessagePaneLayout,
     palette: CrangramPalette,
     modifier: Modifier,
 ) {
+    let services = deps.services;
+    let messages = deps.messages;
+    let media_vm = deps.media_vm;
     let vm = viewModel(chat_id, move |scope| {
         ChatViewModel::new(
             scope,
@@ -360,7 +371,7 @@ pub(crate) fn MessagePane(
 
     let unhandled_paste_ctx = paste_ctx.clone();
     UnhandledKeyEvents(move |event| {
-        if vm.get().discussion_open() {
+        if vm.get().discussion_open() || media_vm.get().state().value().active_video.is_some() {
             return false;
         }
         if can_post_for_keys
@@ -400,6 +411,7 @@ pub(crate) fn MessagePane(
     let has_more_history = msgs_slice.has_more_history;
     let first_unread_id = msgs_slice.first_unread_id;
     let read_inbox_max_id = msgs_slice.read_inbox_max_id;
+    let voice_speed = msgs_slice.voice_playback_speed;
     let unread_count = dialog.as_ref().map_or(0, |d| d.unread_count);
     let max_msg_id = messages_arc.last().map_or(0, |m| m.id);
     let tail_outgoing = messages_arc.last().is_some_and(|m| m.outgoing);
@@ -756,6 +768,8 @@ pub(crate) fn MessagePane(
                                                                 grouped_with_next,
                                                                 highlighted: is_highlighted,
                                                                 bubble_max_w,
+                                                                media_vm,
+                                                                voice_speed,
                                                             },
                                                             selected_msg,
                                                             revealed_spoilers,
@@ -1313,6 +1327,8 @@ struct MessageRowData {
     grouped_with_next: bool,
     highlighted: bool,
     bubble_max_w: f32,
+    media_vm: Handle<MediaPlayerViewModel>,
+    voice_speed: f32,
 }
 
 #[composable]
@@ -1372,6 +1388,8 @@ fn MessageItemRow(
     let is_group = data.is_group;
     let grouped_with_prev = data.grouped_with_prev;
     let highlighted = data.highlighted;
+    let media_vm = data.media_vm;
+    let voice_speed = data.voice_speed;
 
     Row(
         Modifier::empty().fill_max_width(),
@@ -1506,6 +1524,8 @@ fn MessageItemRow(
                                         outgoing,
                                         max_width: bubble_max_w,
                                         lightbox: lightbox_photo,
+                                        media_vm,
+                                        voice_speed,
                                         voice_meta: inline_voice_meta.then(|| meta.clone()),
                                         caption_fallback: msg_body.text.clone(),
                                     },

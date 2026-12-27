@@ -13,6 +13,7 @@ mod drop_handler;
 mod forward_dialog;
 mod icons;
 mod media_cards;
+mod media_player;
 mod message_content;
 mod message_view;
 mod paste_handler;
