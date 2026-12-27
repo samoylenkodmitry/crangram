@@ -2,6 +2,7 @@
 
 use std::rc::Rc;
 
+use coroflow::StateFlow;
 use crangram_client::model::{AppSnapshot, ClientCommand};
 use cranpose::prelude::composable;
 
@@ -25,16 +26,29 @@ pub fn CrangramPreview(snapshot: AppSnapshot, overlays: PreviewOverlays) {
 /// Optional observer for commands emitted by the offline preview.
 /// Install it under the unit key in the surrounding view model store.
 #[derive(Clone, Default)]
-pub struct PreviewCommands(Option<Rc<dyn Fn(ClientCommand)>>);
+pub struct PreviewCommands {
+    observer: Option<Rc<dyn Fn(ClientCommand)>>,
+    pub(crate) snapshots: Option<StateFlow<AppSnapshot>>,
+}
 
 impl PreviewCommands {
     /// Observes user actions without connecting to Telegram.
     pub fn new(record: impl Fn(ClientCommand) + 'static) -> Self {
-        Self(Some(Rc::new(record)))
+        Self {
+            observer: Some(Rc::new(record)),
+            snapshots: None,
+        }
+    }
+
+    /// Publishes offline server updates through the same repository flows as live chat.
+    #[must_use]
+    pub fn with_snapshots(mut self, snapshots: StateFlow<AppSnapshot>) -> Self {
+        self.snapshots = Some(snapshots);
+        self
     }
 
     pub(crate) fn record(&self, command: ClientCommand) {
-        if let Some(record) = &self.0 {
+        if let Some(record) = &self.observer {
             record(command);
         }
     }

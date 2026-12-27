@@ -106,6 +106,7 @@ pub(crate) fn handle_load_more_dialogs(c: &mut TelegramClient) {
 pub(crate) fn handle_open_chat(c: &mut TelegramClient, chat: Option<ChatId>) {
     if c.active_chat != chat {
         super::discussion::close(c);
+        super::scheduled::switch_chat(c, chat);
         super::chat_info::handle_close_chat_info(c);
         c.in_chat_search = None;
         c.jump_target_message_id = None;
@@ -154,7 +155,7 @@ pub(crate) fn handle_load_older_history(c: &mut TelegramClient) {
     fetch_history(c, chat, oldest_id);
 }
 
-fn fetch_history(c: &mut TelegramClient, chat: ChatId, offset_id: i32) {
+pub(super) fn fetch_history(c: &mut TelegramClient, chat: ChatId, offset_id: i32) {
     let Some(peer) = c.input_peer_for(chat) else {
         return;
     };
@@ -918,6 +919,9 @@ pub(crate) fn process_updates(c: &mut TelegramClient, updates: enums::Updates, n
 pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, now_ms: u64) {
     let now_secs = unix_time_secs() as i32;
     match upd {
+        enums::Update::NewScheduledMessage(_) | enums::Update::DeleteScheduledMessages(_) => {
+            super::scheduled::on_update(c, upd);
+        }
         enums::Update::MessageId(u) => {
             messaging::on_message_id(c, u.random_id, i64::from(u.id));
         }
@@ -1116,6 +1120,7 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
             let status_label = format_user_status(Some(&u.status), kind, now_secs);
             if let Some(user) = c.users.get_mut(&u.user_id) {
                 user.online = online;
+                user.visible_offline = crate::updates::visible_offline(Some(&u.status));
                 user.status_label.clone_from(&status_label);
             }
             if let Some(dialog) = c.dialogs.get_mut(&ChatId::User(u.user_id).stable_key()) {

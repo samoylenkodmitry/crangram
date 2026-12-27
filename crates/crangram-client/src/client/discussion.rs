@@ -59,21 +59,22 @@ fn request(c: &mut TelegramClient, rpc: &impl TlFunction, kind: Request) {
     let Some(session) = &mut c.discussion else {
         return;
     };
-    if !c.link.is_ready() {
-        fail(c, "Connect to Telegram and retry.".into());
-        return;
-    }
-    match c.link.send_rpc(rpc) {
+    let status = match kind {
+        Request::Send => DiscussionStatus::Sending,
+        _ => DiscussionStatus::Loading,
+    };
+    match super::tracked_rpc(
+        &mut c.link,
+        &mut c.pending_rpcs,
+        rpc,
+        PendingRpc::Discussion(kind),
+    ) {
         Ok(id) => {
             session.pending = Some(id);
-            Arc::make_mut(&mut session.view).status = match kind {
-                Request::Send => DiscussionStatus::Sending,
-                _ => DiscussionStatus::Loading,
-            };
-            c.pending_rpcs.insert(id, PendingRpc::Discussion(kind));
+            Arc::make_mut(&mut session.view).status = status;
             c.mark_dirty();
         }
-        Err(err) => fail(c, err.to_string()),
+        Err(reason) => fail(c, reason),
     }
 }
 

@@ -9,6 +9,8 @@ pub use discussion_peer::DiscussionPeer;
 mod expressions;
 mod forwarding;
 mod messaging;
+mod scheduled;
+mod scheduled_text;
 mod secret;
 mod social;
 mod sync;
@@ -68,8 +70,32 @@ use crate::{
 const TTL_TICK_MS: u64 = 500;
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+fn request_id(link: &mut DcLink, rpc: &impl TlFunction) -> Result<i64, String> {
+    if !link.is_ready() {
+        return Err("Connect to Telegram and retry.".into());
+    }
+    link.send_rpc(rpc).map_err(|err| err.to_string())
+}
+
+fn tracked_rpc(
+    link: &mut DcLink,
+    pending_rpcs: &mut HashMap<i64, PendingRpc>,
+    rpc: &impl TlFunction,
+    pending: PendingRpc,
+) -> Result<i64, String> {
+    let id = request_id(link, rpc)?;
+    pending_rpcs.insert(id, pending);
+    Ok(id)
+}
+
 pub(crate) enum PendingRpc {
     Discussion(discussion::Request),
+    ScheduledHistory,
+    ScheduledChange,
+    ScheduleText {
+        chat: ChatId,
+        text: String,
+    },
     ForwardMessage {
         count: usize,
     },
@@ -269,6 +295,8 @@ pub(crate) struct ActiveCall {
 /// Pure-Rust cooperative Telegram client exposing an immutable [`AppSnapshot`] for Cranpose UI.
 pub struct TelegramClient {
     discussion: Option<discussion::Session>,
+    outbox: Option<scheduled::Session>,
+    scheduled_send: crate::ScheduledSend,
     pub(crate) session: SessionRecord,
     pub(crate) link: DcLink,
     pub(crate) media_links: HashMap<i16, MediaDcLink>,
@@ -480,6 +508,8 @@ impl TelegramClient {
             history_loaded: HashSet::new(),
             history_exhausted: HashSet::new(),
             discussion: None,
+            outbox: None,
+            scheduled_send: crate::ScheduledSend::Idle,
             history_loading: None,
             first_unread_id: None,
             channel_pts: HashMap::new(),
@@ -552,6 +582,7 @@ impl TelegramClient {
                 self.active_folder_id = folder_id;
                 self.mark_dirty();
             }
+            ClientCommand::Scheduled(chat, action) => scheduled::dispatch(self, chat, action),
             ClientCommand::Discussion(target, action) => discussion::dispatch(self, target, action),
             ClientCommand::OpenChat(chat) => sync::handle_open_chat(self, chat),
             ClientCommand::RefreshDialogs => sync::request_initial_sync(self),
@@ -919,12 +950,12 @@ impl TelegramClient {
             }
             DcEvent::RpcResult { req_msg_id, body } => {
                 if let Some(pending) = self.pending_rpcs.remove(&req_msg_id) {
-                    self.handle_rpc_result(pending, &body, now_ms);
+                    self.handle_rpc_result(req_msg_id, pending, &body, now_ms);
                 }
             }
             DcEvent::RpcError { req_msg_id, error } => {
                 if let Some(pending) = self.pending_rpcs.remove(&req_msg_id) {
-                    self.handle_rpc_error(pending, error);
+                    self.handle_rpc_error(req_msg_id, pending, error);
                 }
             }
             DcEvent::Update(bytes) => sync::handle_updates_bytes(self, &bytes, now_ms),
@@ -936,6 +967,7 @@ impl TelegramClient {
             DcEvent::Disconnected { reason, .. } => {
                 self.connection = ConnectionStatus::Error(reason);
                 discussion::disconnected(self);
+                scheduled::disconnected(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
                 self.dialogs_loading = false;
@@ -954,10 +986,21 @@ impl TelegramClient {
         }
     }
 
-    fn handle_rpc_result(&mut self, pending: PendingRpc, body: &[u8], now_ms: u64) {
+    fn handle_rpc_result(
+        &mut self,
+        req_msg_id: i64,
+        pending: PendingRpc,
+        body: &[u8],
+        now_ms: u64,
+    ) {
         match pending {
             PendingRpc::ForwardMessage { count } => {
                 forwarding::on_result(self, count, body, now_ms);
+            }
+            PendingRpc::ScheduledHistory => scheduled::on_history(self, req_msg_id, body),
+            PendingRpc::ScheduledChange => scheduled::on_change(self, req_msg_id, body, now_ms),
+            PendingRpc::ScheduleText { chat, text } => {
+                scheduled_text::on_result(self, chat, &text, body, now_ms);
             }
             PendingRpc::Discussion(request) => discussion::on_result(self, request, body, now_ms),
             PendingRpc::SendCode { phone } => auth::on_send_code(self, phone, body),
@@ -1128,7 +1171,7 @@ impl TelegramClient {
         }
     }
 
-    fn handle_rpc_error(&mut self, pending: PendingRpc, error: RpcErrorInfo) {
+    fn handle_rpc_error(&mut self, req_msg_id: i64, pending: PendingRpc, error: RpcErrorInfo) {
         if error.is_auth_key_invalid() {
             auth::clear_local_auth_state(self);
             self.status_banner = Some(error.to_string());
@@ -1136,6 +1179,14 @@ impl TelegramClient {
             return;
         }
         match pending {
+            PendingRpc::ScheduledHistory | PendingRpc::ScheduledChange => {
+                scheduled::fail(self, req_msg_id, format_rpc_error(&error));
+                return;
+            }
+            PendingRpc::ScheduleText { chat, .. } => {
+                scheduled_text::failed(self, chat, format_rpc_error(&error));
+                return;
+            }
             PendingRpc::Discussion(_) => {
                 discussion::fail(self, format_rpc_error(&error));
                 return;
@@ -1348,14 +1399,9 @@ impl TelegramClient {
         if !self.link.is_ready() {
             return;
         }
-        match self.link.send_rpc(func) {
-            Ok(msg_id) => {
-                self.pending_rpcs.insert(msg_id, pending);
-            }
-            Err(err) => {
-                self.status_banner = Some(err.to_string());
-                self.mark_dirty();
-            }
+        if let Err(reason) = tracked_rpc(&mut self.link, &mut self.pending_rpcs, func, pending) {
+            self.status_banner = Some(reason);
+            self.mark_dirty();
         }
     }
 
@@ -1595,6 +1641,13 @@ impl TelegramClient {
             };
         }
 
+        if mask.intersects(DirtySlices::SCHEDULED) {
+            self.cached_snapshot.outbox = self.outbox.as_ref().map(|s| Arc::clone(&s.view));
+            self.cached_snapshot.scheduled_send = self.scheduled_send;
+            self.cached_snapshot.can_send_when_online = self
+                .active_chat
+                .is_some_and(|chat| scheduled_text::can_send_when_online(self, chat));
+        }
         if mask.intersects(DirtySlices::DISCUSSION) {
             self.cached_snapshot.discussion = self.discussion.as_ref().map(|s| Arc::clone(&s.view));
         }
@@ -1645,6 +1698,9 @@ fn empty_snapshot() -> AppSnapshot {
         active_folder_id: 0,
         dialogs: Vec::new(),
         discussion: None,
+        outbox: None,
+        scheduled_send: crate::ScheduledSend::Idle,
+        can_send_when_online: false,
         has_discussion: false,
         active_chat: None,
         active_messages: Vec::new(),

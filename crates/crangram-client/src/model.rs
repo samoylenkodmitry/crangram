@@ -7,7 +7,10 @@ use crangram_mtproto::Environment;
 use crangram_voip::protocol::{CallEndReason, CallMedia, CallState, EndpointKind};
 use cranpose_services::DecodedFrames;
 
-use crate::{Discussion, DiscussionAction, DiscussionTarget, PostComments};
+use crate::{
+    Discussion, DiscussionAction, DiscussionTarget, PostComments, ScheduledAction, ScheduledOutbox,
+    ScheduledSend,
+};
 
 /// Reference-counted immutable byte buffer with a precomputed FNV-1a fingerprint.
 ///
@@ -157,8 +160,10 @@ impl DirtySlices {
     pub const SESSIONS: Self = Self(1 << 12);
     /// Sticker sets and saved GIFs picker state changed.
     pub const EXPRESSION: Self = Self(1 << 13);
+    /// Scheduled message queue or delivery confirmation changed.
+    pub const SCHEDULED: Self = Self(1 << 14);
     /// Every snapshot domain changed.
-    pub const ALL: Self = Self((1 << 14) - 1);
+    pub const ALL: Self = Self((1 << 15) - 1);
 
     /// Returns whether no bits are set.
     #[must_use]
@@ -939,6 +944,20 @@ pub enum SendDeliveryMode {
     Silent,
     /// Scheduled delivery at the specified UNIX timestamp (seconds).
     Scheduled(i32),
+    /// Schedule a text for the next time an eligible user comes online.
+    WhenOnline,
+}
+
+impl SendDeliveryMode {
+    /// The queue condition, if this mode requires server scheduling.
+    #[must_use]
+    pub const fn schedule_date(self) -> Option<crate::ScheduleDate> {
+        match self {
+            Self::Scheduled(at) => Some(crate::ScheduleDate::At(at)),
+            Self::WhenOnline => Some(crate::ScheduleDate::WhenOnline),
+            Self::Normal | Self::Silent => None,
+        }
+    }
 }
 
 /// Kind of group or channel to create from the New Chat dialog.
@@ -1214,6 +1233,12 @@ pub struct AppSnapshot {
     pub has_discussion: bool,
     /// Open channel discussion, if any.
     pub discussion: Option<Arc<Discussion>>,
+    /// Visible scheduled messages for the active chat.
+    pub outbox: Option<Arc<ScheduledOutbox>>,
+    /// Latest scheduled submission in the active chat.
+    pub scheduled_send: ScheduledSend,
+    /// The current private chat has a visible last-seen time and is offline.
+    pub can_send_when_online: bool,
     /// Connection status badge.
     pub connection: ConnectionStatus,
     /// Current authentication stage.
@@ -1303,6 +1328,8 @@ pub struct AppSnapshot {
 pub enum ClientCommand {
     /// Perform an action in a specific channel discussion.
     Discussion(DiscussionTarget, DiscussionAction),
+    /// Act on a cloud chat's scheduled messages.
+    Scheduled(ChatId, ScheduledAction),
     /// Saves Telegram developer API credentials and connects to the initial DC.
     SetApiCredentials {
         /// Numeric `api_id` from `my.telegram.org`.

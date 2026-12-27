@@ -16,6 +16,9 @@ pub(crate) const DRAFT: &str = "Unsent draft";
 pub(crate) fn conversation() -> AppSnapshot {
     AppSnapshot {
         discussion: None,
+        outbox: None,
+        scheduled_send: crangram_client::ScheduledSend::Idle,
+        can_send_when_online: false,
         has_discussion: false,
         connection: ConnectionStatus::Connected,
         auth: AuthStage::Authorized,
@@ -121,8 +124,16 @@ pub(crate) fn render_with_scheduler(
     record: impl Fn(ClientCommand) + 'static,
     scheduler: Option<Rc<TestScheduler>>,
 ) -> Robot {
+    render_commands(snapshot, PreviewCommands::new(record), scheduler)
+}
+
+pub(crate) fn render_commands(
+    snapshot: AppSnapshot,
+    commands: PreviewCommands,
+    scheduler: Option<Rc<TestScheduler>>,
+) -> Robot {
     let store = ViewModelStore::default();
-    store.put((), PreviewCommands::new(record));
+    store.put((), commands);
     let mut robot = create_headless_robot_test(480, 800, move || {
         let content = || {
             ProvideViewModelStore(store.clone(), || {

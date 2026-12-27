@@ -1,0 +1,252 @@
+//! Telegram maintains a separate schedule and message ID sequence for each cloud chat.
+
+use std::sync::Arc;
+
+use crangram_tl::api::enums;
+use cranpose_services::unix_time_secs;
+
+use crate::{
+    ChatId,
+    updates::{attachment_preview, extract_media, peer_to_chat_id},
+};
+
+/// Telegram sends messages immediately inside this window.
+/// See <https://core.telegram.org/api/scheduled-messages>.
+const IMMEDIATE_WINDOW_SECONDS: i64 = 10;
+const WHEN_ONLINE: i32 = 0x7fff_fffe;
+
+/// A queue identifier scoped to one chat. This never addresses regular chat history.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ScheduledId(pub i32);
+
+/// The time or presence condition reported by Telegram.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ScheduleDate {
+    /// Unix seconds in UTC.
+    At(i32),
+    /// Deliver when the recipient comes online.
+    WhenOnline,
+}
+
+impl ScheduleDate {
+    /// The MTProto schedule_date field, including Telegram's presence condition.
+    #[must_use]
+    pub const fn wire_date(self) -> i32 {
+        match self {
+            Self::At(at) => at,
+            Self::WhenOnline => WHEN_ONLINE,
+        }
+    }
+}
+
+/// Checks the protocol range and excludes dates that Telegram treats as immediate.
+pub fn scheduled_timestamp(seconds: i64, now: i64) -> Option<i32> {
+    let at = i32::try_from(seconds).ok()?;
+    (at > 0 && at < WHEN_ONLINE && seconds.saturating_sub(now) >= IMMEDIATE_WINDOW_SECONDS)
+        .then_some(at)
+}
+
+/// The platform clock in Unix seconds for scheduling.
+pub fn schedule_now() -> i64 {
+    unix_time_secs().ceil() as i64
+}
+
+/// A queued text or media preview.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScheduledMessage {
+    /// ID in this chat's schedule.
+    pub id: ScheduledId,
+    /// Delivery condition.
+    pub date: ScheduleDate,
+    /// Message text, caption or attachment preview.
+    pub text: Arc<str>,
+    /// Repeat interval in seconds for a recurring message.
+    pub repeat_period: Option<i32>,
+    /// Preserve the media position when changing the date.
+    pub invert_media: bool,
+}
+
+impl ScheduledMessage {
+    fn from_message(chat: ChatId, message: &enums::Message) -> Option<Self> {
+        let enums::Message::Message(m) = message else {
+            return None;
+        };
+        if peer_to_chat_id(&m.peer_id) != chat || m.id <= 0 {
+            return None;
+        }
+        let text = if !m.message.is_empty() {
+            Arc::from(m.message.as_str())
+        } else {
+            let attachment = m
+                .media
+                .as_ref()
+                .and_then(|media| extract_media(chat, i64::from(m.id), media).0);
+            let preview = attachment_preview(&attachment);
+            if preview.is_empty() {
+                "Attachment".into()
+            } else {
+                Arc::from(preview)
+            }
+        };
+        Some(Self {
+            id: ScheduledId(m.id),
+            date: if m.date == WHEN_ONLINE {
+                ScheduleDate::WhenOnline
+            } else {
+                ScheduleDate::At(m.date)
+            },
+            text,
+            repeat_period: m.schedule_repeat_period,
+            invert_media: m.invert_media,
+        })
+    }
+}
+
+/// An intent addressed to a specific chat's scheduled messages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScheduledAction {
+    /// Open the current queue.
+    Open,
+    /// Fetch the queue again.
+    Refresh,
+    /// Dismiss the queue.
+    Close,
+    /// Deliver the item now.
+    SendNow(ScheduledId),
+    /// Remove the item from Telegram's queue.
+    Delete(ScheduledId),
+    /// Move the item to another Unix timestamp.
+    Reschedule(ScheduledId, i32),
+}
+
+/// Progress of the current queue request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OutboxStatus {
+    /// Loading the authoritative queue.
+    Loading,
+    /// The queue accepts changes.
+    Ready,
+    /// A change awaits confirmation.
+    Updating(ScheduledId),
+    /// Refresh before retrying a failed request.
+    Failed(String),
+}
+
+/// The visible schedule for a single peer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScheduledOutbox {
+    /// Owner of all entries.
+    pub chat: ChatId,
+    /// Current network status.
+    pub status: OutboxStatus,
+    /// Earliest delivery first.
+    pub messages: Vec<ScheduledMessage>,
+}
+
+impl ScheduledOutbox {
+    /// Starts a queue for a cloud chat.
+    pub fn open(chat: ChatId) -> Option<Self> {
+        (!chat.is_secret()).then_some(Self {
+            chat,
+            status: OutboxStatus::Loading,
+            messages: Vec::new(),
+        })
+    }
+
+    /// Accepts a full Telegram response. A not-modified response has no usable history.
+    pub fn replace_history(&mut self, history: enums::messages::Messages) -> bool {
+        let messages = match history {
+            enums::messages::Messages::Messages(m) => m.messages,
+            enums::messages::Messages::Slice(m) => m.messages,
+            enums::messages::Messages::ChannelMessages(m) => m.messages,
+            enums::messages::Messages::NotModified(_) => return false,
+        };
+        self.messages = messages
+            .iter()
+            .filter_map(|m| ScheduledMessage::from_message(self.chat, m))
+            .collect();
+        self.messages.sort_by_key(|row| row.id);
+        self.messages.dedup_by_key(|row| row.id);
+        self.sort();
+        self.status = OutboxStatus::Ready;
+        true
+    }
+
+    fn sort(&mut self) {
+        self.messages.sort_unstable_by_key(|row| (row.date, row.id));
+    }
+
+    /// Applies a push update from any device. Returns whether it concerns this queue.
+    pub fn apply_update(&mut self, update: &enums::Update) -> bool {
+        match update {
+            enums::Update::NewScheduledMessage(u) => {
+                let Some(item) = ScheduledMessage::from_message(self.chat, &u.message) else {
+                    return false;
+                };
+                self.messages.retain(|row| row.id != item.id);
+                self.messages.push(item);
+                self.sort();
+            }
+            enums::Update::DeleteScheduledMessages(u) if peer_to_chat_id(&u.peer) == self.chat => {
+                self.messages.retain(|row| !u.messages.contains(&row.id.0));
+            }
+            _ => return false,
+        }
+        true
+    }
+}
+
+/// Delivery result for a newly scheduled text in the active chat.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ScheduledSend {
+    /// No submission in this chat.
+    #[default]
+    Idle,
+    /// Awaiting Telegram.
+    Pending,
+    /// Telegram accepted the text.
+    Confirmed,
+    /// The composer must retain the text.
+    Failed,
+}
+
+/// Telegram can send a message immediately if its date is too close to server time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScheduleReceipt {
+    /// A message entered this chat's queue.
+    Queued,
+    /// The message reached ordinary history instead.
+    Sent,
+}
+
+/// Identifies the delivery result in the response to a scheduled text RPC.
+pub fn schedule_receipt(chat: ChatId, updates: &enums::Updates) -> Option<ScheduleReceipt> {
+    let entries = match updates {
+        enums::Updates::Updates(batch) => batch.updates.as_slice(),
+        enums::Updates::Combined(batch) => batch.updates.as_slice(),
+        enums::Updates::UpdateShort(single) => std::slice::from_ref(&single.update),
+        enums::Updates::UpdateShortSentMessage(_) => return Some(ScheduleReceipt::Sent),
+        _ => return None,
+    };
+    let mut sent = None;
+    for entry in entries {
+        let (msg, receipt) = match entry {
+            enums::Update::NewScheduledMessage(u) => (&u.message, ScheduleReceipt::Queued),
+            enums::Update::NewMessage(u) => (&u.message, ScheduleReceipt::Sent),
+            enums::Update::NewChannelMessage(u) => (&u.message, ScheduleReceipt::Sent),
+            _ => continue,
+        };
+        if let enums::Message::Message(m) = msg
+            && peer_to_chat_id(&m.peer_id) == chat
+            && m.id > 0
+        {
+            if receipt == ScheduleReceipt::Queued {
+                return Some(receipt);
+            }
+            if m.out || m.post {
+                sent = Some(receipt);
+            }
+        }
+    }
+    sent
+}

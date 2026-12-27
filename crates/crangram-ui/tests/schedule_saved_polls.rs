@@ -18,7 +18,20 @@ fn composer_schedule_preset_dispatches_scheduled_send_and_resets() {
     snap.dialogs[0].draft = None;
     let commands = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&commands);
-    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+    let updates = coroflow::MutableStateFlow::new(snap.clone());
+    let server = updates.clone();
+    let observer = crangram_ui::PreviewCommands::new(move |cmd| {
+        if matches!(cmd, ClientCommand::SendText { .. }) {
+            server.update(|snapshot| {
+                let mut updated = snapshot.clone();
+                updated.scheduled_send = crangram_client::ScheduledSend::Confirmed;
+                updated
+            });
+        }
+        sink.borrow_mut().push(cmd);
+    })
+    .with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(snap, observer, None);
 
     assert!(robot.find_by_tag("composer-attach-btn").click());
     robot.wait_for_motion();

@@ -1,6 +1,6 @@
 # CranGram
 
-Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/samoylenkodmitry/Cranpose) for Linux, macOS, iOS, Android, and CranOS.
+Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/samoylenkodmitry/Cranpose) for Linux, macOS, Windows, iOS, Android and CranOS.
 
 ## Features
 
@@ -14,6 +14,12 @@ Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/sa
   - `crangram-voip`: Telegram VoIP (signaling state machine, DH + 4-emoji fingerprint, reflector/P2P UDP packet engine, jitter buffer, AEC/NS/AGC, pure-Rust Opus via `opus-pure`).
   - `crangram-client`: cooperative async client over `cranpose-services`.
   - `crangram-ui`: responsive Cranpose UI (adaptive split view on desktop/CranOS/tablet, stack navigation on mobile).
+
+## Scheduled messages
+
+The attachment menu in a cloud chat offers **Pick date** and time shortcuts for text messages. The picker shows UTC. **When online** appears for an offline user with a visible last-seen time. The send button submits the message to Telegram. CranGram keeps the draft until Telegram confirms delivery or scheduling.
+
+**Scheduled** opens the current chat’s queue. It includes messages scheduled on other devices. Each entry offers **Reschedule**. **Send now** and **Delete** ask for confirmation. Secret chats have no server queue.
 
 ## Tooling
 

@@ -4,7 +4,7 @@ use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
 use coroflow::{MainScope, MutableSharedFlow, MutableStateFlow, SharedFlow, StateFlow};
 use crangram_client::{
-    Discussion, TelegramClient,
+    Discussion, ScheduledOutbox, ScheduledSend, TelegramClient,
     model::{
         AccountProfile, ActiveSessionSummary, AppSnapshot, AuthStage, ChatId, ChatInfoView,
         ChatMessage, ClientCommand, ConnectionStatus, ContactSummary, DialogSummary, DirtySlices,
@@ -143,6 +143,9 @@ struct TelegramRepositoryInner {
     dialogs: MutableStateFlow<DialogsSlice>,
     active_chat: MutableStateFlow<Option<ChatId>>,
     discussion: MutableStateFlow<Option<Arc<Discussion>>>,
+    outbox: MutableStateFlow<Option<Arc<ScheduledOutbox>>>,
+    scheduled_send: MutableStateFlow<ScheduledSend>,
+    can_send_when_online: MutableStateFlow<bool>,
     chat_info: MutableStateFlow<Option<ChatInfoView>>,
     sessions: MutableStateFlow<SessionsSlice>,
     expression_picker: MutableStateFlow<Arc<ExpressionPickerState>>,
@@ -169,6 +172,9 @@ impl TelegramRepository {
         let profile = client.snapshot_ref().profile.clone();
         let dialogs = dialogs_slice_from(client.snapshot_ref());
         let active_chat = client.snapshot_ref().active_chat;
+        let outbox = client.snapshot_ref().outbox.clone();
+        let scheduled_send = client.snapshot_ref().scheduled_send;
+        let can_send_when_online = client.snapshot_ref().can_send_when_online;
         let discussion = client.snapshot_ref().discussion.clone();
         let chat_info = client.snapshot_ref().chat_info.clone();
         let sessions = sessions_slice_from(client.snapshot_ref());
@@ -188,6 +194,9 @@ impl TelegramRepository {
                 dialogs: MutableStateFlow::new(dialogs),
                 active_chat: MutableStateFlow::new(active_chat),
                 discussion: MutableStateFlow::new(discussion),
+                outbox: MutableStateFlow::new(outbox),
+                scheduled_send: MutableStateFlow::new(scheduled_send),
+                can_send_when_online: MutableStateFlow::new(can_send_when_online),
                 chat_info: MutableStateFlow::new(chat_info),
                 sessions: MutableStateFlow::new(sessions),
                 expression_picker: MutableStateFlow::new(expression_picker),
@@ -215,6 +224,9 @@ impl TelegramRepository {
                 dialogs: MutableStateFlow::new(dialogs_slice_from(&initial)),
                 active_chat: MutableStateFlow::new(initial.active_chat),
                 discussion: MutableStateFlow::new(initial.discussion.clone()),
+                outbox: MutableStateFlow::new(initial.outbox.clone()),
+                scheduled_send: MutableStateFlow::new(initial.scheduled_send),
+                can_send_when_online: MutableStateFlow::new(initial.can_send_when_online),
                 chat_info: MutableStateFlow::new(initial.chat_info.clone()),
                 sessions: MutableStateFlow::new(sessions_slice_from(&initial)),
                 expression_picker: MutableStateFlow::new(Arc::new(
@@ -231,6 +243,18 @@ impl TelegramRepository {
 
     pub(crate) fn start(&self, scope: &MainScope) {
         if self.inner.client.borrow().is_none() {
+            #[cfg(feature = "preview")]
+            if let Some(snapshots) = self.observer.snapshots.clone() {
+                use coroflow::FlowExt;
+                let repo = self.clone();
+                scope.launch(async move {
+                    snapshots
+                        .collect(move |snap| {
+                            let _ = repo.publish_dirty_slices(&snap, DirtySlices::ALL);
+                        })
+                        .await;
+                });
+            }
             return;
         }
         let repo = self.clone();
@@ -268,6 +292,9 @@ impl TelegramRepository {
                 {
                     drop(guard);
                     self.observer.record(cmd);
+                    if let Some(snapshots) = &self.observer.snapshots {
+                        let _ = self.publish_dirty_slices(&snapshots.value(), DirtySlices::ALL);
+                    }
                 }
                 return;
             };
@@ -323,6 +350,13 @@ impl TelegramRepository {
         if dirty.intersects(DirtySlices::MESSAGES) {
             self.inner.messages.set(messages_slice_from(snap));
         }
+        if dirty.intersects(DirtySlices::SCHEDULED) {
+            self.inner.outbox.set(snap.outbox.clone());
+            self.inner.scheduled_send.set(snap.scheduled_send);
+            self.inner
+                .can_send_when_online
+                .set(snap.can_send_when_online);
+        }
         if dirty.intersects(DirtySlices::DISCUSSION) {
             self.inner.discussion.set(snap.discussion.clone());
         }
@@ -371,6 +405,22 @@ impl TelegramRepository {
 
     pub(crate) fn active_chat(&self) -> StateFlow<Option<ChatId>> {
         self.inner.active_chat.as_state_flow()
+    }
+
+    pub(crate) fn outbox(&self) -> StateFlow<Option<Arc<ScheduledOutbox>>> {
+        self.inner.outbox.as_state_flow()
+    }
+
+    pub(crate) fn can_send_when_online(&self) -> StateFlow<bool> {
+        self.inner.can_send_when_online.as_state_flow()
+    }
+
+    pub(crate) fn scheduled_send(&self) -> StateFlow<ScheduledSend> {
+        self.inner.scheduled_send.as_state_flow()
+    }
+
+    pub(crate) fn chat_dialog_open(&self) -> bool {
+        self.inner.outbox.value().is_some() || self.inner.discussion.value().is_some()
     }
 
     pub(crate) fn discussion(&self) -> StateFlow<Option<Arc<Discussion>>> {

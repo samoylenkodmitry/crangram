@@ -386,6 +386,16 @@ pub(crate) fn MessagePane(
     let composer_focus = remember(FocusRef::new).with(Clone::clone);
     let list_state = rememberLazyListState();
 
+    CollectFlow(
+        (chat_id, draft.id()),
+        vm.get().scheduled_send(),
+        move |status| {
+            if vm.get().on_schedule_result(status, &draft.text()) {
+                draft.edit(|buf| buf.clear());
+            }
+        },
+    );
+
     // Persist any unsent draft when leaving or switching away from this chat.
     DisposableEffect(chat_id, move |disposable| {
         disposable.on_dispose(move || {
@@ -452,7 +462,7 @@ pub(crate) fn MessagePane(
         rememberClipboardPastes(),
         (chat_id, can_post_for_keys, composer_state.id()),
         move |data| {
-            if can_post_for_keys && !vm.get().discussion_open() {
+            if can_post_for_keys && !vm.get().chat_dialog_open() {
                 let _ = handle_clipboard_payload(
                     data,
                     PasteOrigin::PlatformEvent,
@@ -465,7 +475,7 @@ pub(crate) fn MessagePane(
 
     let unhandled_paste_ctx = paste_ctx.clone();
     UnhandledKeyEvents(move |event| {
-        if vm.get().discussion_open()
+        if vm.get().chat_dialog_open()
             || vm.get().chat_info_open()
             || media_vm.get().state().value().active_video.is_some()
         {
@@ -805,6 +815,9 @@ pub(crate) fn MessagePane(
                 let Some(dropped) = payload.downcast_ref::<DroppedData>() else {
                     return false;
                 };
+                if vm.get().chat_dialog_open() {
+                    return false;
+                }
                 drop_gate.get().mark_handled();
                 if !dropped.items.is_empty() {
                     send_dropped_items(
@@ -2425,6 +2438,36 @@ fn ComposerArea(bindings: ComposerBindings, palette: CrangramPalette, vm: Handle
         .collectAsStateWithLifecycle()
         .get();
     let delivery_mode = vm.get().delivery_mode().collectAsStateWithLifecycle().get();
+    let pending = vm
+        .get()
+        .scheduled_send()
+        .collectAsStateWithLifecycle()
+        .get()
+        == crangram_client::ScheduledSend::Pending;
+    let can_schedule =
+        !chat_id.is_secret() && !pending && !matches!(composer_mode, ComposerMode::Edit { .. });
+    let when_online = vm
+        .get()
+        .can_send_when_online()
+        .collectAsStateWithLifecycle()
+        .get();
+    let pick_schedule = rememberMutableStateOf(|| false);
+    if pick_schedule.get() && can_schedule {
+        let initial = match delivery_mode {
+            SendDeliveryMode::Scheduled(ts) => Some(ts),
+            _ => None,
+        };
+        crate::schedule_picker::SchedulePicker(
+            initial,
+            palette,
+            move || pick_schedule.set(false),
+            move |ts| {
+                vm.get()
+                    .on_set_delivery_mode(SendDeliveryMode::Scheduled(ts));
+                pick_schedule.set(false);
+            },
+        );
+    }
     let expression_picker = vm
         .get()
         .expression_picker()
@@ -2459,18 +2502,10 @@ fn ComposerArea(bindings: ComposerBindings, palette: CrangramPalette, vm: Handle
             if delivery_mode != SendDeliveryMode::Normal
                 && !matches!(composer_mode, ComposerMode::Edit { .. })
             {
-                let (icon, banner_text, tag) = match delivery_mode {
-                    SendDeliveryMode::Silent => (
-                        IconKind::Muted,
-                        "Sending silently (no notification sound)",
-                        "composer-silent-banner",
-                    ),
-                    SendDeliveryMode::Scheduled(_) => (
-                        IconKind::Clock,
-                        "Scheduled message ready to queue",
-                        "composer-scheduled-banner",
-                    ),
-                    SendDeliveryMode::Normal => (IconKind::Send, "", "composer-silent-banner"),
+                let tag = if delivery_mode.schedule_date().is_some() {
+                    "composer-scheduled-banner"
+                } else {
+                    "composer-silent-banner"
                 };
                 Row(
                     Modifier::empty()
@@ -2488,6 +2523,32 @@ fn ComposerArea(bindings: ComposerBindings, palette: CrangramPalette, vm: Handle
                                 .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
                                 .vertical_alignment(VerticalAlignment::CenterVertically),
                             move || {
+                                let (icon, banner_text) = match delivery_mode {
+                                    SendDeliveryMode::WhenOnline => (
+                                        IconKind::Clock,
+                                        if pending {
+                                            "Waiting for Telegram…"
+                                        } else {
+                                            "Send when online"
+                                        }
+                                        .to_owned(),
+                                    ),
+                                    SendDeliveryMode::Scheduled(at) => (
+                                        IconKind::Clock,
+                                        if pending {
+                                            "Waiting for Telegram…".into()
+                                        } else {
+                                            format!(
+                                                "Text · {}",
+                                                crate::schedule_picker::delivery_label(at)
+                                            )
+                                        },
+                                    ),
+                                    _ => (
+                                        IconKind::Muted,
+                                        "Sending silently (no notification sound)".into(),
+                                    ),
+                                };
                                 VectorIcon(icon, palette.accent_text, 13.0);
                                 Text(
                                     banner_text,
@@ -2496,13 +2557,15 @@ fn ComposerArea(bindings: ComposerBindings, palette: CrangramPalette, vm: Handle
                                 );
                             },
                         );
-                        PillButton(
-                            "Send now".to_string(),
-                            palette.surface,
-                            palette.text_secondary,
-                            Modifier::empty(),
-                            move || vm.get().on_set_delivery_mode(SendDeliveryMode::Normal),
-                        );
+                        if !pending {
+                            PillButton(
+                                "Clear".into(),
+                                palette.surface,
+                                palette.text_secondary,
+                                Modifier::empty().test_tag("composer-clear-delivery"),
+                                move || vm.get().on_set_delivery_mode(SendDeliveryMode::Normal),
+                            );
+                        }
                     },
                 );
             }
@@ -2548,10 +2611,11 @@ fn ComposerArea(bindings: ComposerBindings, palette: CrangramPalette, vm: Handle
                 ComposerFormatStrip(
                     composer_state,
                     delivery_mode,
-                    IdCallback::new(move |ts| {
-                        let ts_i32 = i32::try_from(ts).unwrap_or(i32::MAX);
-                        vm.get()
-                            .on_set_delivery_mode(SendDeliveryMode::Scheduled(ts_i32));
+                    can_schedule.then(|| {
+                        IdCallback::new(move |ts| {
+                            vm.get().on_schedule_at(ts);
+                            show_attach.set(false);
+                        })
                     }),
                     Callback::new(move || vm.get().on_toggle_silent_send()),
                     palette,
@@ -2571,6 +2635,42 @@ fn ComposerArea(bindings: ComposerBindings, palette: CrangramPalette, vm: Handle
                         .main_axis_spacing(8.0)
                         .cross_axis_spacing(8.0),
                     move || {
+                        if can_schedule {
+                            PillButton(
+                                "Pick date".into(),
+                                palette.accent_soft,
+                                palette.accent_text,
+                                Modifier::empty().test_tag("composer-pick-date"),
+                                move || {
+                                    show_attach.set(false);
+                                    pick_schedule.set(true);
+                                },
+                            );
+                        }
+                        if can_schedule && when_online {
+                            PillButton(
+                                "When online".into(),
+                                palette.accent_soft,
+                                palette.accent_text,
+                                Modifier::empty().test_tag("composer-when-online"),
+                                move || {
+                                    show_attach.set(false);
+                                    vm.get().on_set_delivery_mode(SendDeliveryMode::WhenOnline);
+                                },
+                            );
+                        }
+                        if !chat_id.is_secret() {
+                            PillButton(
+                                "Scheduled".into(),
+                                palette.accent_soft,
+                                palette.accent_text,
+                                Modifier::empty().test_tag("composer-outbox"),
+                                move || {
+                                    show_attach.set(false);
+                                    vm.get().on_open_outbox(chat_id);
+                                },
+                            );
+                        }
                         ActionChip(
                             IconKind::Photo,
                             "Photo",

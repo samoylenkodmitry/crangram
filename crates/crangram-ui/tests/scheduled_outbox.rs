@@ -1,0 +1,291 @@
+//! Public CranGram screens with offline Telegram snapshots and recorded commands.
+
+#![cfg(feature = "preview")]
+mod support;
+
+use std::{cell::RefCell, rc::Rc, sync::Arc};
+
+use crangram_client::{
+    AppSnapshot, ChatId, ClientCommand, OutboxStatus, ScheduleDate, ScheduledAction, ScheduledId,
+    ScheduledMessage, ScheduledOutbox, SendDeliveryMode, schedule_now,
+};
+use cranpose::prelude::ImeAction;
+use support::{CHAT, Robot, conversation, render};
+
+fn queue(status: OutboxStatus) -> AppSnapshot {
+    let mut snap = conversation();
+    snap.outbox = Some(Arc::new(ScheduledOutbox {
+        chat: CHAT,
+        status,
+        messages: vec![ScheduledMessage {
+            id: ScheduledId(42),
+            date: ScheduleDate::At(1_893_456_000),
+            text: "Check the report".into(),
+            repeat_period: None,
+            invert_media: false,
+        }],
+    }));
+    snap
+}
+
+fn tap(robot: &mut Robot, tag: &str) {
+    assert!(robot.find_by_tag(tag).click(), "tap {tag}");
+    robot.wait_for_motion();
+}
+
+fn record(snapshot: AppSnapshot) -> (Robot, Rc<RefCell<Vec<ScheduledAction>>>) {
+    let actions = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&actions);
+    let robot = render(snapshot, move |cmd| match cmd {
+        ClientCommand::Scheduled(chat, action) => {
+            assert_eq!(chat, CHAT);
+            sink.borrow_mut().push(action);
+        }
+        ClientCommand::SendText { .. } | ClientCommand::DeleteMessages { .. } => {
+            panic!("scheduled action must not touch ordinary history")
+        }
+        _ => {}
+    });
+    (robot, actions)
+}
+
+#[test]
+fn composer_opens_the_active_cloud_queue() {
+    let (mut robot, actions) = record(conversation());
+    tap(&mut robot, "composer-attach-btn");
+    assert!(!robot.find_by_tag("composer-when-online").exists());
+    tap(&mut robot, "composer-outbox");
+    assert_eq!(actions.borrow().as_slice(), [ScheduledAction::Open]);
+}
+
+#[test]
+fn secret_chats_do_not_offer_scheduling() {
+    let mut secret = conversation();
+    let chat = ChatId::Secret(5);
+    secret.active_chat = Some(chat);
+    secret.dialogs[0].id = chat;
+    secret.dialogs[0].is_secret = true;
+    let (mut robot, _) = record(secret);
+    tap(&mut robot, "composer-attach-btn");
+    for tag in [
+        "composer-outbox",
+        "composer-pick-date",
+        "composer-schedule-1h",
+    ] {
+        assert!(!robot.find_by_tag(tag).exists());
+    }
+}
+
+#[test]
+fn send_now_and_delete_require_confirmation_in_the_correct_queue() {
+    for (tag, expected) in [
+        (
+            "scheduled-send-42",
+            ScheduledAction::SendNow(ScheduledId(42)),
+        ),
+        (
+            "scheduled-delete-42",
+            ScheduledAction::Delete(ScheduledId(42)),
+        ),
+    ] {
+        let (mut robot, actions) = record(queue(OutboxStatus::Ready));
+        robot.find_by_text("Check the report").assert_exists();
+        robot.find_by_text("2030-01-01 00:00 UTC").assert_exists();
+        tap(&mut robot, tag);
+        tap(&mut robot, "scheduled-cancel");
+        assert!(actions.borrow().is_empty());
+        tap(&mut robot, tag);
+        tap(&mut robot, "scheduled-confirm");
+        assert_eq!(actions.borrow().as_slice(), [expected]);
+    }
+}
+
+#[test]
+fn busy_queues_cannot_issue_writes() {
+    let (mut robot, actions) = record(queue(OutboxStatus::Updating(ScheduledId(42))));
+    assert!(!robot.find_by_tag("scheduled-send-42").exists());
+    assert!(actions.borrow().is_empty());
+}
+
+#[test]
+fn failed_queues_offer_refresh_and_block_deletion() {
+    let (mut robot, actions) = record(queue(OutboxStatus::Failed("Connection lost".into())));
+    robot.find_by_text("Connection lost").assert_exists();
+    assert!(!robot.find_by_tag("scheduled-delete-42").exists());
+    tap(&mut robot, "scheduled-refresh");
+    assert_eq!(actions.borrow().as_slice(), [ScheduledAction::Refresh]);
+}
+
+#[test]
+fn editing_delivery_uses_the_existing_timestamp_and_preserves_the_queue_id() {
+    use cranpose::liquid::CalendarDate;
+    let year = CalendarDate::from_unix_days(schedule_now() / 86_400).year + 1;
+    let january = |day| {
+        i32::try_from(
+            CalendarDate::new(year, 1, day)
+                .expect("January")
+                .unix_days()
+                * 86_400,
+        )
+        .expect("Telegram date")
+    };
+    let mut snap = queue(OutboxStatus::Ready);
+    Arc::make_mut(snap.outbox.as_mut().expect("queue")).messages[0].date =
+        ScheduleDate::At(january(1));
+    let (mut robot, actions) = record(snap);
+    tap(&mut robot, "scheduled-edit-42");
+    robot.find_by_tag("schedule-date").assert_exists();
+    assert!(robot.find_by_text("15").click());
+    robot.wait_for_motion();
+    tap(&mut robot, "schedule-next");
+    robot.find_by_tag("schedule-time").assert_exists();
+    tap(&mut robot, "schedule-apply");
+    assert_eq!(
+        actions.borrow().as_slice(),
+        [ScheduledAction::Reschedule(ScheduledId(42), january(15))]
+    );
+}
+
+#[test]
+fn composer_calendar_stages_a_time_until_send() {
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&sent);
+    let mut robot = render(conversation(), move |cmd| {
+        if let ClientCommand::SendText {
+            chat,
+            delivery_mode,
+            ..
+        } = cmd
+        {
+            assert_eq!(chat, CHAT);
+            sink.borrow_mut().push(delivery_mode);
+        }
+    });
+    tap(&mut robot, "composer-attach-btn");
+    tap(&mut robot, "composer-pick-date");
+    tap(&mut robot, "schedule-dismiss");
+    assert!(!robot.find_by_tag("composer-scheduled-banner").exists());
+    tap(&mut robot, "composer-attach-btn");
+    let start = schedule_now();
+    tap(&mut robot, "composer-pick-date");
+    tap(&mut robot, "schedule-next");
+    tap(&mut robot, "schedule-apply");
+    robot
+        .find_by_tag("composer-scheduled-banner")
+        .assert_exists();
+    assert!(sent.borrow().is_empty());
+    tap(&mut robot, "composer");
+    assert!(robot.shell_mut().on_ime_action(ImeAction::Send));
+    robot.wait_for_motion();
+    assert!(
+        matches!(sent.borrow().as_slice(),[SendDeliveryMode::Scheduled(at)] if i64::from(*at)>start && at%60==0)
+    );
+}
+
+fn publish_status(
+    updates: &coroflow::MutableStateFlow<AppSnapshot>,
+    status: crangram_client::ScheduledSend,
+) {
+    updates.update(|snap| {
+        let mut next = snap.clone();
+        next.scheduled_send = status;
+        next
+    });
+}
+
+#[test]
+fn failed_submission_keeps_the_draft_and_pending_send_blocks_duplicate_submits() {
+    use crangram_client::ScheduledSend;
+    let mut snap = conversation();
+    snap.dialogs[0].draft = None;
+    let updates = coroflow::MutableStateFlow::new(snap.clone());
+    let server = updates.clone();
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&sent);
+    let observer = crangram_ui::PreviewCommands::new(move |cmd| {
+        if let ClientCommand::SendText { text, .. } = cmd {
+            sink.borrow_mut().push(text);
+            publish_status(&server, ScheduledSend::Pending);
+        }
+    })
+    .with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(snap, observer, None);
+    tap(&mut robot, "composer-attach-btn");
+    tap(&mut robot, "composer-schedule-1h");
+    tap(&mut robot, "composer");
+    assert!(robot.shell_mut().on_paste("first draft"));
+    robot.wait_for_motion();
+    assert!(robot.shell_mut().on_ime_action(ImeAction::Send));
+    robot.wait_for_motion();
+    robot.find_by_text("Waiting for Telegram…").assert_exists();
+    assert!(robot.shell_mut().on_ime_action(ImeAction::Send));
+    robot.wait_for_motion();
+    assert_eq!(sent.borrow().len(), 1);
+    publish_status(&updates, ScheduledSend::Failed);
+    robot.wait_for_motion();
+    assert!(robot.shell_mut().on_ime_action(ImeAction::Send));
+    robot.wait_for_motion();
+    assert_eq!(sent.borrow().as_slice(), ["first draft", "first draft"]);
+    assert!(robot.shell_mut().on_paste(" with edits"));
+    robot.wait_for_motion();
+    publish_status(&updates, ScheduledSend::Confirmed);
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("composer-scheduled-banner").exists());
+    assert!(robot.shell_mut().on_ime_action(ImeAction::Send));
+    robot.wait_for_motion();
+    assert_eq!(
+        sent.borrow().last().map(String::as_str),
+        Some("first draft with edits")
+    );
+}
+
+#[test]
+fn server_edit_dismisses_a_stale_delete_confirmation() {
+    let snap = queue(OutboxStatus::Ready);
+    let updates = coroflow::MutableStateFlow::new(snap.clone());
+    let observer = crangram_ui::PreviewCommands::new(|cmd| {
+        assert!(!matches!(
+            cmd,
+            ClientCommand::Scheduled(_, ScheduledAction::Delete(_))
+        ));
+    })
+    .with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(snap.clone(), observer, None);
+    tap(&mut robot, "scheduled-delete-42");
+    robot.find_by_tag("scheduled-confirm").assert_exists();
+    let mut edited = snap;
+    Arc::make_mut(edited.outbox.as_mut().expect("queue")).messages[0].text =
+        "Changed elsewhere".into();
+    updates.set(edited);
+    robot.wait_for_motion();
+    robot.find_by_text("Changed elsewhere").assert_exists();
+    assert!(!robot.find_by_tag("scheduled-confirm").exists());
+}
+
+#[test]
+fn offline_user_can_receive_text_on_return() {
+    let mut snap = conversation();
+    snap.can_send_when_online = true;
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&sent);
+    let mut robot = render(snap, move |cmd| {
+        if let ClientCommand::SendText {
+            chat,
+            delivery_mode,
+            ..
+        } = cmd
+        {
+            sink.borrow_mut().push((chat, delivery_mode));
+        }
+    });
+    tap(&mut robot, "composer-attach-btn");
+    tap(&mut robot, "composer-when-online");
+    robot.find_by_text("Send when online").assert_exists();
+    tap(&mut robot, "composer");
+    assert!(robot.shell_mut().on_ime_action(ImeAction::Send));
+    robot.wait_for_motion();
+    assert_eq!(
+        sent.borrow().as_slice(),
+        [(CHAT, SendDeliveryMode::WhenOnline)]
+    );
+}

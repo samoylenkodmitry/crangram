@@ -40,6 +40,7 @@ use crate::{
         AppEvent, AppMessages, AttachmentKind, CallPresentation, CallViewModel,
         MediaPlayerViewModel,
     },
+    scheduled_view::ScheduledSlot,
     secret_sheet::SecretChatSheet,
     settings_view::SettingsDialog,
     theme::{ApplySystemBars, CrangramPalette, palette, text_style},
@@ -252,8 +253,7 @@ fn AuthorizedShell(
     let export_buffer = rememberHandle(ExportBuffer::default);
     let export_scope = rememberCoroutineScope();
     CollectEvents(rememberDragAndDropDrops(), (), move |dropped| {
-        if drop_gate.get().take_handled() || services.get().telegram.discussion().value().is_some()
-        {
+        if drop_gate.get().take_handled() || services.get().telegram.chat_dialog_open() {
             return;
         }
         let Some(chat_id) = services.get().telegram.active_chat().value() else {
@@ -496,6 +496,7 @@ fn AuthorizedShell(
             VideoPlayerSlot(media_vm, colors);
             ChatInfoSlot(services, colors);
             DiscussionSlot(services, colors);
+            ScheduledSlot(services, colors);
             CallOverlaySlot(call_vm, CallPresentation::FullScreen, colors);
             if show_settings.get() {
                 ViewModelStoreOwner(move || {
