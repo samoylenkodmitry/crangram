@@ -2,12 +2,13 @@
 
 #![cfg(feature = "preview")]
 
-use std::{cell::RefCell, rc::Rc, thread, time::Duration};
+use std::{cell::RefCell, rc::Rc};
 
 mod support;
 
+use coroflow::TestScheduler;
 use crangram_client::{AppSnapshot, ChatMessage, ClientCommand, DeliveryState};
-use support::{CHAT, conversation, render};
+use support::{CHAT, Robot, conversation, render, render_with_scheduler};
 
 fn unread_conversation(count: i64, read_inbox_max_id: i64) -> AppSnapshot {
     let mut snapshot = conversation();
@@ -48,54 +49,70 @@ fn unread_conversation(count: i64, read_inbox_max_id: i64) -> AppSnapshot {
     snapshot
 }
 
-#[test]
-fn opening_unread_chat_never_marks_all_or_offscreen_messages_read() {
-    let marked = Rc::new(RefCell::new(Vec::<i64>::new()));
+fn open_chat(snapshot: AppSnapshot) -> (Robot, Vec<i64>) {
+    let time = Rc::new(TestScheduler::new());
+    let marked = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&marked);
-    let mut robot = render(unread_conversation(30, 0), move |command| {
-        if let ClientCommand::MarkRead { chat: CHAT, max_id } = command {
-            sink.borrow_mut().push(max_id);
-        }
-    });
+    let mut robot = render_with_scheduler(
+        snapshot,
+        move |command| {
+            if let ClientCommand::MarkRead { chat: CHAT, max_id } = command {
+                sink.borrow_mut().push(max_id);
+            }
+        },
+        Some(Rc::clone(&time)),
+    );
 
-    // Opening must not eagerly send MarkRead before the dwell window or with max_id == 0.
+    // Let the initial layout and its collectors settle without crossing the debounce.
+    time.run_current();
+    robot.wait_for_motion();
+    time.run_current();
     assert!(
         marked.borrow().is_empty(),
-        "opening a chat must not eagerly mark messages read: {:?}",
-        marked.borrow()
+        "the first frame sent a read receipt"
     );
 
-    // Wait past the 450ms viewport dwell debounce and pump frames.
-    thread::sleep(Duration::from_millis(600));
+    time.advance_until_idle();
     robot.wait_for_motion();
+    (robot, marked.take())
+}
 
-    let recorded = marked.borrow();
+#[test]
+fn opening_unread_chat_only_marks_a_visible_post_after_the_dwell() {
+    let (mut robot, recorded) = open_chat(unread_conversation(30, 0));
+    let [max_id] = recorded.as_slice() else {
+        panic!("expected one read receipt, got {recorded:?}");
+    };
+    assert!((1..30).contains(max_id), "unexpected read receipt {max_id}");
+    assert_post_in_view(&mut robot, *max_id);
+}
+
+#[test]
+fn opening_a_partially_read_chat_shows_the_first_unread_post() {
+    let snapshot = unread_conversation(50, 20);
+    let first_unread = snapshot.first_unread_id.expect("unread fixture");
+    let mut robot = render(snapshot, |_| {});
+    robot.find_by_text("Unread messages").assert_exists();
+    assert_post_in_view(&mut robot, first_unread);
+}
+
+fn assert_post_in_view(robot: &mut Robot, id: i64) {
+    let marker = format!("post #{id} with");
+    let bounds = robot
+        .find_by_text(&marker)
+        .bounds()
+        .expect("receipt must refer to a post on screen");
     assert!(
-        !recorded.contains(&0),
-        "viewport read receipts must never send mark-all (max_id == 0): {recorded:?}"
-    );
-    assert!(
-        recorded.iter().all(|&id| id > 0 && id < 30),
-        "messages beyond the initial unread viewport must stay unread: {recorded:?}"
+        f64::from(bounds.y) < f64::from(robot.viewport_size().1) && bounds.y + bounds.height > 0.0,
+        "post {id} is outside the viewport at {bounds:?}"
     );
 }
 
 #[test]
 fn opening_already_read_chat_emits_no_mark_read() {
-    let marked = Rc::new(RefCell::new(Vec::<i64>::new()));
-    let sink = Rc::clone(&marked);
-    let mut robot = render(unread_conversation(5, 5), move |command| {
-        if let ClientCommand::MarkRead { chat: CHAT, max_id } = command {
-            sink.borrow_mut().push(max_id);
-        }
-    });
-
-    thread::sleep(Duration::from_millis(600));
-    robot.wait_for_motion();
-
+    let (_, recorded) = open_chat(unread_conversation(5, 5));
     assert!(
-        marked.borrow().is_empty(),
-        "already-read chat must not send redundant MarkRead commands: {:?}",
-        marked.borrow()
+        recorded.is_empty(),
+        "already-read chat sent receipts {recorded:?}"
     );
 }

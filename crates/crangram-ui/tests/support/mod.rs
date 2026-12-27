@@ -1,9 +1,12 @@
+use std::rc::Rc;
+
+use coroflow::TestScheduler;
 use crangram_client::{
     AppSnapshot, AuthStage, ChatId, ChatMessage, ClientCommand, ConnectionStatus, DeliveryState,
     DialogSummary,
 };
 use crangram_ui::{CrangramPreview, PreviewCommands, PreviewOverlays};
-use cranpose_coroflow::{ProvideViewModelStore, ViewModelStore};
+use cranpose_coroflow::{ProvideTestScheduler, ProvideViewModelStore, ViewModelStore};
 use cranpose_testing::{RobotTestRule, TestRenderer, create_headless_robot_test};
 
 pub(crate) const CHAT: ChatId = ChatId::User(1);
@@ -99,12 +102,26 @@ pub(crate) fn conversation() -> AppSnapshot {
 pub(crate) type Robot = RobotTestRule<TestRenderer>;
 
 pub(crate) fn render(snapshot: AppSnapshot, record: impl Fn(ClientCommand) + 'static) -> Robot {
+    render_with_scheduler(snapshot, record, None)
+}
+
+pub(crate) fn render_with_scheduler(
+    snapshot: AppSnapshot,
+    record: impl Fn(ClientCommand) + 'static,
+    scheduler: Option<Rc<TestScheduler>>,
+) -> Robot {
     let store = ViewModelStore::default();
     store.put((), PreviewCommands::new(record));
     let mut robot = create_headless_robot_test(480, 800, move || {
-        ProvideViewModelStore(store.clone(), || {
-            CrangramPreview(snapshot.clone(), PreviewOverlays::default());
-        });
+        let content = || {
+            ProvideViewModelStore(store.clone(), || {
+                CrangramPreview(snapshot.clone(), PreviewOverlays::default());
+            });
+        };
+        match &scheduler {
+            Some(time) => ProvideTestScheduler(time, content),
+            None => content(),
+        }
     });
     robot.wait_for_motion();
     robot
