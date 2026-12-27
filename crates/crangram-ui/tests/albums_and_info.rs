@@ -1,0 +1,216 @@
+//! Exercises grouped media albums (`grouped_id`) and the chat/channel info drawer.
+
+#![cfg(feature = "preview")]
+
+use std::{cell::RefCell, rc::Rc};
+
+mod support;
+
+use crangram_client::{
+    BlockAction, ChannelMembershipAction, ChatId, ChatInfoView, ChatMessage, ClientCommand,
+    DeliveryState, MessageAttachment, SharedMediaItem, SharedMediaTab,
+};
+use cranpose::prelude::{Key, KeyEvent};
+use support::{CHAT, conversation, render};
+
+fn grouped_photo(id: i64, caption: &str, group: i64) -> ChatMessage {
+    ChatMessage {
+        protected: false,
+        comments: None,
+        id,
+        sender_name: "Channel".into(),
+        outgoing: false,
+        text: caption.into(),
+        entities: vec![],
+        date: 1_700_000_000 + (id as i32),
+        time_label: "12:10".into(),
+        edited: false,
+        pinned: false,
+        forwarded_from: None,
+        reply_to_id: None,
+        reply_preview: None,
+        delivery: DeliveryState::Read,
+        reactions: vec![],
+        attachment: Some(MessageAttachment::Photo {
+            bytes: None,
+            width: 800,
+            height: 600,
+            caption: String::new(),
+            downloading: false,
+        }),
+        ttl_seconds: 0,
+        ttl_remaining_secs: None,
+        is_service: false,
+        views: Some(42),
+        post_author: None,
+        grouped_id: Some(group),
+    }
+}
+
+#[test]
+fn consecutive_grouped_photos_render_as_single_album_bubble() {
+    let mut snap = conversation();
+    snap.active_messages = vec![
+        grouped_photo(10, "Album caption", 777),
+        grouped_photo(11, "", 777),
+        grouped_photo(12, "", 777),
+    ];
+
+    let mut robot = render(snap, |_| {});
+    robot.find_by_tag("media-album-10").assert_exists();
+    assert!(!robot.find_by_tag("media-album-11").exists());
+    robot.find_by_text("Album caption").assert_exists();
+}
+
+#[test]
+fn tapping_chat_header_opens_chat_info() {
+    let commands = Rc::new(RefCell::new(Vec::<ClientCommand>::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(conversation(), move |cmd| sink.borrow_mut().push(cmd));
+
+    assert!(robot.find_by_tag("chat-header-info").click());
+    robot.wait_for_motion();
+    assert!(
+        commands
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::OpenChatInfo(CHAT))),
+        "expected OpenChatInfo(CHAT), got: {:?}",
+        commands.borrow()
+    );
+}
+
+#[test]
+fn chat_info_drawer_switches_tabs_runs_actions_and_confirms_clear_history() {
+    let commands = Rc::new(RefCell::new(Vec::<ClientCommand>::new()));
+    let sink = Rc::clone(&commands);
+    let mut snap = conversation();
+    snap.chat_info = Some(ChatInfoView {
+        chat: CHAT,
+        title: "Alice".into(),
+        username: Some("alice_dev".into()),
+        phone: None,
+        bio: "Rust engineer building CranGram".into(),
+        member_count: None,
+        online_count: None,
+        common_chats_count: Some(3),
+        invite_link: None,
+        blocked: false,
+        is_channel: false,
+        is_member: true,
+        verified: true,
+        loading: false,
+        active_tab: SharedMediaTab::Media,
+        shared_loading: false,
+        shared_items: vec![SharedMediaItem {
+            message_id: 1,
+            sender_name: "Alice".into(),
+            title: "Design spec".into(),
+            subtitle: "application/pdf".into(),
+            time_label: "12:00".into(),
+            thumb_bytes: None,
+        }],
+        avatar_bytes: None,
+        avatar_color: 2,
+    });
+
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+    robot.find_by_tag("chat-info-modal").assert_exists();
+    robot
+        .find_by_text("Rust engineer building CranGram")
+        .assert_exists();
+    robot.find_by_text("@alice_dev").assert_exists();
+
+    assert!(robot.find_by_tag("shared-tab-files").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("info-block-btn").click());
+    robot.wait_for_motion();
+
+    // First clear tap asks for confirmation; second tap dispatches ClearChatHistory.
+    assert!(robot.find_by_tag("info-clear-btn").click());
+    robot.wait_for_motion();
+    assert!(
+        !commands
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::ClearChatHistory(_))),
+        "first clear tap must only ask for confirmation"
+    );
+    assert!(robot.find_by_tag("info-clear-confirm").click());
+    robot.wait_for_motion();
+
+    let recorded = commands.borrow();
+    assert!(recorded.iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::LoadSharedMedia {
+            chat: CHAT,
+            tab: SharedMediaTab::Files
+        }
+    )));
+    assert!(recorded.iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::UpdateUserBlock {
+            chat: CHAT,
+            action: BlockAction::Block
+        }
+    )));
+    assert!(
+        recorded
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::ClearChatHistory(CHAT)))
+    );
+    drop(recorded);
+
+    assert!(
+        robot
+            .shell_mut()
+            .on_key_event(&KeyEvent::key_down(Key::Escape, ""))
+    );
+    robot.wait_for_motion();
+    assert!(
+        commands
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::CloseChatInfo))
+    );
+}
+
+#[test]
+fn channel_info_drawer_exposes_leave_channel_action() {
+    let commands = Rc::new(RefCell::new(Vec::<ClientCommand>::new()));
+    let sink = Rc::clone(&commands);
+    let channel = ChatId::Channel(505);
+    let mut snap = conversation();
+    snap.chat_info = Some(ChatInfoView {
+        chat: channel,
+        title: "leetcode_daily".into(),
+        username: Some("leetcode_daily".into()),
+        phone: None,
+        bio: "Daily algorithm problems".into(),
+        member_count: Some(12_400),
+        online_count: None,
+        common_chats_count: None,
+        invite_link: Some("https://t.me/leetcode_daily".into()),
+        blocked: false,
+        is_channel: true,
+        is_member: true,
+        verified: false,
+        loading: false,
+        active_tab: SharedMediaTab::Media,
+        shared_loading: false,
+        shared_items: vec![],
+        avatar_bytes: None,
+        avatar_color: 4,
+    });
+
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+    assert!(robot.find_by_tag("info-membership-btn").click());
+    robot.wait_for_motion();
+    assert!(commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::UpdateChannelMembership {
+            chat,
+            action: ChannelMembershipAction::Leave
+        } if *chat == channel
+    )));
+}

@@ -28,14 +28,20 @@ use crate::{
 #[composable]
 pub(crate) fn ForwardDialog(
     source: ChatId,
-    message_id: i32,
+    message_ids: Vec<i32>,
     services: Handle<AppServices>,
     palette: CrangramPalette,
     close: impl Fn() + Copy + 'static,
 ) {
     ViewModelStoreOwner(move || {
-        let vm = viewModel((source, message_id), move |scope| {
-            ForwardViewModel::new(scope, source, message_id, services.get().telegram.clone())
+        let ids_for_vm = message_ids.clone();
+        let vm = viewModel((source, message_ids.clone()), move |scope| {
+            ForwardViewModel::new(
+                scope,
+                source,
+                ids_for_vm.clone(),
+                services.get().telegram.clone(),
+            )
         });
         Dialog(
             DialogSpec::default().with_alignment(Alignment::CENTER),
@@ -68,8 +74,14 @@ fn ForwardContents(
             .padding(14.0),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
         move || {
+            let count = vm.get().message_count();
+            let title = if count > 1 {
+                format!("Forward {count} messages")
+            } else {
+                "Forward message".to_string()
+            };
             Text(
-                "Forward message",
+                title,
                 Modifier::empty(),
                 text_style(18.0, FontWeight::BOLD, palette.text_primary),
             );

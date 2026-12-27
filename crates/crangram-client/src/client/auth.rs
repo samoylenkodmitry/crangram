@@ -279,6 +279,17 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     c.history_exhausted.clear();
     c.history_loading = None;
     c.first_unread_id = None;
+    c.pinned_messages.clear();
+    c.pinned_loaded.clear();
+    c.in_chat_search = None;
+    c.jump_target_message_id = None;
+    c.chat_info = None;
+    c.active_sessions.clear();
+    c.sessions_loading = false;
+    c.expression_picker = Default::default();
+    c.message_read_by = None;
+    c.forum_topics.clear();
+    c.active_forum_topic_id = None;
     c.channel_pts.clear();
     c.pending_random_ids.clear();
     c.pending_webpages.clear();

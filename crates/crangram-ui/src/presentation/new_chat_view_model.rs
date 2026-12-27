@@ -3,7 +3,7 @@
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use coroflow::{FlowExt, MainScope, MutableStateFlow, SharingStarted, StateFlow};
-use crangram_client::model::{ChatId, ClientCommand, ContactSummary};
+use crangram_client::model::{ChatId, ClientCommand, ContactSummary, CreateChatKind};
 
 use crate::data::{DialogsSlice, TelegramRepository};
 
@@ -134,5 +134,34 @@ impl NewChatViewModel {
             user_id,
             access_hash,
         });
+    }
+
+    pub(crate) fn on_create_group(&self, title: String, member_user_ids: Vec<i64>) {
+        let title = title.trim().to_owned();
+        if !title.is_empty() {
+            self.telegram.dispatch(ClientCommand::CreateGroup {
+                title,
+                member_user_ids,
+            });
+        }
+    }
+
+    pub(crate) fn on_create_channel(&self, title: String, about: String, kind: CreateChatKind) {
+        let title = title.trim().to_owned();
+        if !title.is_empty() {
+            self.telegram.dispatch(ClientCommand::CreateChannel {
+                title,
+                about: about.trim().to_owned(),
+                kind,
+            });
+        }
+    }
+
+    pub(crate) fn on_open_telegram_link(&self, link: String) {
+        let link = link.trim().to_owned();
+        if !link.is_empty() {
+            self.telegram
+                .dispatch(ClientCommand::OpenTelegramLink(link));
+        }
     }
 }

@@ -6,12 +6,17 @@
 mod app;
 mod auth_view;
 mod call_view;
+mod chat_bars;
+mod chat_info_view;
 mod comment_thread_view;
+mod composer_assist;
 mod data;
 mod dialog_list;
 mod drop_handler;
+mod expression_picker;
 mod forward_dialog;
 mod icons;
+mod media_album;
 mod media_cards;
 mod media_player;
 mod message_content;

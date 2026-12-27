@@ -151,8 +151,14 @@ impl DirtySlices {
     pub const EXPORT: Self = Self(1 << 9);
     /// Open channel discussion or post comments thread changed.
     pub const DISCUSSION: Self = Self(1 << 10);
+    /// Chat/user/channel info drawer changed.
+    pub const CHAT_INFO: Self = Self(1 << 11);
+    /// Active sessions list changed.
+    pub const SESSIONS: Self = Self(1 << 12);
+    /// Sticker sets and saved GIFs picker state changed.
+    pub const EXPRESSION: Self = Self(1 << 13);
     /// Every snapshot domain changed.
-    pub const ALL: Self = Self((1 << 11) - 1);
+    pub const ALL: Self = Self((1 << 14) - 1);
 
     /// Returns whether no bits are set.
     #[must_use]
@@ -515,6 +521,8 @@ pub enum MessageAttachment {
         quiz: bool,
         /// Whether multiple options may be chosen.
         multiple_choice: bool,
+        /// Optional quiz explanation revealed after answering.
+        solution: Option<String>,
     },
     /// Shared contact card.
     Contact {
@@ -621,6 +629,8 @@ pub struct ChatMessage {
     pub views: Option<i32>,
     /// Optional broadcast channel post author signature.
     pub post_author: Option<String>,
+    /// Optional Telegram media album group ID (`grouped_id`).
+    pub grouped_id: Option<i64>,
 }
 
 impl ChatMessage {
@@ -782,6 +792,421 @@ pub struct ContactSummary {
     pub online: bool,
 }
 
+/// Summary of a pinned message displayed in the conversation pinned banner.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PinnedMessageSummary {
+    /// Server message ID of the pinned message.
+    pub message_id: i64,
+    /// Sender display name.
+    pub sender_name: String,
+    /// Single-line preview snippet.
+    pub preview: String,
+}
+
+/// One matching message returned by in-chat message search.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChatSearchHit {
+    /// Matching message ID.
+    pub message_id: i64,
+    /// Sender display name.
+    pub sender_name: String,
+    /// Single-line preview snippet.
+    pub preview: String,
+    /// Formatted time label.
+    pub time_label: String,
+}
+
+/// Live in-chat search state for the currently open conversation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InChatSearchState {
+    /// Active search query string.
+    pub query: String,
+    /// Whether a server `messages.search` request is currently in flight.
+    pub loading: bool,
+    /// Matched messages ordered newest first.
+    pub hits: Vec<ChatSearchHit>,
+    /// Total match count reported by Telegram (or local match count for secret chats).
+    pub total_count: u32,
+}
+
+/// Action requested for pinning or unpinning a chat message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MessagePinAction {
+    /// Pin the message to the top of the conversation.
+    Pin,
+    /// Unpin the message from the conversation.
+    Unpin,
+}
+
+/// Shared content tab shown inside the chat info drawer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SharedMediaTab {
+    /// Photos and videos.
+    Media,
+    /// Uploaded documents and files.
+    Files,
+    /// Shared URLs and web previews.
+    Links,
+    /// Shared audio tracks and music.
+    Audio,
+}
+
+/// One shared media/file/link/audio row displayed inside [`ChatInfoView`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SharedMediaItem {
+    /// Source message ID (tap jumps to this message in chat).
+    pub message_id: i64,
+    /// Sender display name.
+    pub sender_name: String,
+    /// Primary row title or URL.
+    pub title: String,
+    /// Secondary detail line.
+    pub subtitle: String,
+    /// Formatted timestamp label.
+    pub time_label: String,
+    /// Optional preview thumbnail bytes.
+    pub thumb_bytes: Option<SharedBytes>,
+}
+
+/// Full profile/channel/group info sheet state for an open conversation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChatInfoView {
+    /// Target conversation identifier.
+    pub chat: ChatId,
+    /// Display title or full user name.
+    pub title: String,
+    /// Optional public `@username` (without leading `@`).
+    pub username: Option<String>,
+    /// Optional visible phone number.
+    pub phone: Option<String>,
+    /// User bio or group/channel description.
+    pub bio: String,
+    /// Subscriber or member count, when available.
+    pub member_count: Option<i32>,
+    /// Currently online member count, when available.
+    pub online_count: Option<i32>,
+    /// Number of groups in common (for users).
+    pub common_chats_count: Option<i32>,
+    /// Public or exported invite link, when available.
+    pub invite_link: Option<String>,
+    /// Whether this user is currently blocked.
+    pub blocked: bool,
+    /// Whether this chat is a channel or megagroup.
+    pub is_channel: bool,
+    /// Whether the logged-in user is currently a member/subscriber.
+    pub is_member: bool,
+    /// Verified badge status.
+    pub verified: bool,
+    /// Whether full metadata RPC is currently loading.
+    pub loading: bool,
+    /// Active shared content tab.
+    pub active_tab: SharedMediaTab,
+    /// Whether the active shared content tab is loading from Telegram.
+    pub shared_loading: bool,
+    /// Shared content items for `active_tab`.
+    pub shared_items: Vec<SharedMediaItem>,
+    /// Optional avatar bytes.
+    pub avatar_bytes: Option<SharedBytes>,
+    /// Fallback avatar palette index.
+    pub avatar_color: u8,
+}
+
+/// User blocking action requested from the chat info drawer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlockAction {
+    /// Block the user.
+    Block,
+    /// Unblock the user.
+    Unblock,
+}
+
+/// Channel membership action requested from the chat info drawer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChannelMembershipAction {
+    /// Join or subscribe to the channel.
+    Join,
+    /// Leave or unsubscribe from the channel.
+    Leave,
+}
+
+/// Delivery notification behavior for outgoing text messages.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SendDeliveryMode {
+    /// Standard delivery with notification sound.
+    #[default]
+    Normal,
+    /// Silent delivery without notifying recipients.
+    Silent,
+    /// Scheduled delivery at the specified UNIX timestamp (seconds).
+    Scheduled(i32),
+}
+
+/// Kind of group or channel to create from the New Chat dialog.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CreateChatKind {
+    /// Broadcast channel where admins post updates.
+    Channel,
+    /// Supergroup where members can chat.
+    Supergroup,
+}
+
+/// Parsed Telegram `@username`, `t.me/` link, or invite hash target.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TelegramDeepLink {
+    /// Public `@username` or `t.me/username[/message_id]`.
+    Username {
+        /// Normalized username without leading `@`.
+        username: String,
+        /// Optional message ID to jump to once opened.
+        message_id: Option<i64>,
+    },
+    /// Private invite link hash (`t.me/+HASH`, `t.me/joinchat/HASH`, `tg://join?invite=HASH`).
+    Invite {
+        /// Raw Telegram invite hash without leading `+`.
+        hash: String,
+    },
+}
+
+/// Parses `@username`, `t.me/...`, `telegram.me/...`, and `tg://...` targets.
+#[must_use]
+pub fn parse_telegram_link(raw: &str) -> Option<TelegramDeepLink> {
+    let trimmed = raw.trim().trim_end_matches(['/', '.', ',', ')', ']', ';']);
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(rest) = trimmed.strip_prefix('@') {
+        let user = rest.trim();
+        return is_valid_telegram_username(user).then(|| TelegramDeepLink::Username {
+            username: user.to_owned(),
+            message_id: None,
+        });
+    }
+    if let Some(tg_rest) = trimmed
+        .strip_prefix("tg://")
+        .or_else(|| trimmed.strip_prefix("TG://"))
+    {
+        return parse_tg_scheme(tg_rest);
+    }
+    let without_scheme = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or(trimmed);
+    let path = without_scheme
+        .strip_prefix("t.me/")
+        .or_else(|| without_scheme.strip_prefix("www.t.me/"))
+        .or_else(|| without_scheme.strip_prefix("telegram.me/"))
+        .or_else(|| without_scheme.strip_prefix("www.telegram.me/"))
+        .or_else(|| without_scheme.strip_prefix("telegram.dog/"))?;
+    let path = path.split('?').next().unwrap_or(path).trim_matches('/');
+    if path.is_empty() {
+        return None;
+    }
+    if let Some(hash) = path
+        .strip_prefix('+')
+        .or_else(|| path.strip_prefix("joinchat/"))
+    {
+        let clean = hash.split('/').next().unwrap_or("").trim();
+        return (!clean.is_empty()).then(|| TelegramDeepLink::Invite {
+            hash: clean.to_owned(),
+        });
+    }
+    let mut parts = path.split('/');
+    let first = parts.next()?;
+    if first == "c" || first == "s" {
+        if first == "s"
+            && let Some(user) = parts.next()
+            && is_valid_telegram_username(user)
+        {
+            let msg_id = parts.next().and_then(|s| s.parse::<i64>().ok());
+            return Some(TelegramDeepLink::Username {
+                username: user.to_owned(),
+                message_id: msg_id,
+            });
+        }
+        return None;
+    }
+    if !is_valid_telegram_username(first) {
+        return None;
+    }
+    let message_id = parts.next().and_then(|s| s.parse::<i64>().ok());
+    Some(TelegramDeepLink::Username {
+        username: first.to_owned(),
+        message_id,
+    })
+}
+
+fn parse_tg_scheme(rest: &str) -> Option<TelegramDeepLink> {
+    let (action, query) = rest.split_once('?')?;
+    if action.eq_ignore_ascii_case("join") {
+        for pair in query.split('&') {
+            if let Some(hash) = pair.strip_prefix("invite=")
+                && !hash.is_empty()
+            {
+                return Some(TelegramDeepLink::Invite {
+                    hash: hash.to_owned(),
+                });
+            }
+        }
+    } else if action.eq_ignore_ascii_case("resolve") {
+        let mut username = None;
+        let mut message_id = None;
+        for pair in query.split('&') {
+            if let Some(domain) = pair.strip_prefix("domain=") {
+                if is_valid_telegram_username(domain) {
+                    username = Some(domain.to_owned());
+                }
+            } else if let Some(post) = pair.strip_prefix("post=") {
+                message_id = post.parse::<i64>().ok();
+            }
+        }
+        return username.map(|u| TelegramDeepLink::Username {
+            username: u,
+            message_id,
+        });
+    }
+    None
+}
+
+fn is_valid_telegram_username(candidate: &str) -> bool {
+    let len = candidate.len();
+    (3..=32).contains(&len)
+        && candidate
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// Summary of an active Telegram device session returned by `account.getAuthorizations`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActiveSessionSummary {
+    /// Session authorization hash (`0` for the current session).
+    pub hash: i64,
+    /// Whether this entry represents the current device.
+    pub current: bool,
+    /// Device model label (e.g., `MacBook Pro`, `iPhone 15`).
+    pub device_model: String,
+    /// Operating system / platform label.
+    pub platform: String,
+    /// Client application name.
+    pub app_name: String,
+    /// Client application version string.
+    pub app_version: String,
+    /// Country or region string reported by Telegram.
+    pub country: String,
+    /// Masked or reported IP address string.
+    pub ip: String,
+    /// Last active UNIX timestamp in seconds.
+    pub date_active: i32,
+}
+
+/// Installed sticker pack metadata for the expression picker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StickerSetSummary {
+    /// Telegram sticker set ID.
+    pub id: i64,
+    /// Telegram sticker set access hash.
+    pub access_hash: i64,
+    /// Display pack title.
+    pub title: String,
+    /// Short slug name.
+    pub short_name: String,
+    /// Number of stickers in the pack.
+    pub count: i32,
+}
+
+/// Single sticker item inside a loaded sticker set.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StickerItem {
+    /// Telegram document ID.
+    pub doc_id: i64,
+    /// Telegram document access hash.
+    pub access_hash: i64,
+    /// Current file reference bytes required by `InputDocument`.
+    pub file_reference: Vec<u8>,
+    /// Associated emoji fallback label.
+    pub emoji: String,
+    /// MIME type (`image/webp`, `video/webm`, `application/x-tgsticker`).
+    pub mime_type: String,
+    /// Optional embedded stripped thumbnail bytes.
+    pub thumb_bytes: Option<SharedBytes>,
+}
+
+/// Saved GIF entry returned by `messages.getSavedGifs`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavedGifItem {
+    /// Telegram document ID.
+    pub doc_id: i64,
+    /// Telegram document access hash.
+    pub access_hash: i64,
+    /// Current file reference bytes required by `InputDocument`.
+    pub file_reference: Vec<u8>,
+    /// Pixel width.
+    pub width: u32,
+    /// Pixel height.
+    pub height: u32,
+    /// MIME type (usually `video/mp4`).
+    pub mime_type: String,
+    /// Optional embedded stripped thumbnail bytes.
+    pub thumb_bytes: Option<SharedBytes>,
+}
+
+/// Sticker packs and saved GIFs state for the composer expression picker.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExpressionPickerState {
+    /// Installed sticker sets.
+    pub sticker_sets: Vec<StickerSetSummary>,
+    /// Currently selected sticker set ID.
+    pub selected_set_id: Option<i64>,
+    /// Stickers in the currently selected set.
+    pub stickers: Vec<StickerItem>,
+    /// Saved GIFs from Telegram.
+    pub saved_gifs: Vec<SavedGifItem>,
+    /// Whether sticker sets or a pack are currently loading.
+    pub loading_stickers: bool,
+    /// Whether saved GIFs are currently loading.
+    pub loading_gifs: bool,
+}
+
+/// One group member who read an outgoing message (`messages.getMessageReadParticipants`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadReceiptParticipant {
+    /// Telegram user ID.
+    pub user_id: i64,
+    /// Display name.
+    pub name: String,
+    /// Formatted read time label.
+    pub read_time_label: String,
+}
+
+/// Group read-by list for a selected outgoing message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MessageReadByState {
+    /// Owning group or supergroup chat.
+    pub chat: ChatId,
+    /// Inspected message ID.
+    pub message_id: i64,
+    /// Whether the RPC is currently in flight.
+    pub loading: bool,
+    /// Users who have read the message.
+    pub readers: Vec<ReadReceiptParticipant>,
+}
+
+/// Forum topic header in a Telegram forum supergroup (`messages.getForumTopics`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForumTopicSummary {
+    /// Topic root message ID.
+    pub id: i32,
+    /// Topic display title.
+    pub title: String,
+    /// Latest message ID in the topic.
+    pub top_message: i32,
+    /// Unread message count in this topic.
+    pub unread_count: u32,
+    /// Whether the topic is pinned.
+    pub pinned: bool,
+    /// Whether the topic is closed to new posts.
+    pub closed: bool,
+}
+
 /// Complete immutable snapshot published to Cranpose UI after each client tick.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AppSnapshot {
@@ -841,6 +1266,26 @@ pub struct AppSnapshot {
     pub read_inbox_max_id: i64,
     /// Active voice-note playback speed multiplier (`1.0`, `1.5`, or `2.0`).
     pub voice_playback_speed: f32,
+    /// Pinned messages in the active conversation ordered newest first.
+    pub pinned_messages: Vec<PinnedMessageSummary>,
+    /// Active in-chat message search state for the open conversation.
+    pub in_chat_search: Option<InChatSearchState>,
+    /// Target message ID requested via [`ClientCommand::JumpToMessage`] once loaded.
+    pub jump_target_message_id: Option<i64>,
+    /// Open chat/user/channel info sheet state, if any.
+    pub chat_info: Option<ChatInfoView>,
+    /// Active Telegram sessions loaded for Settings -> Devices.
+    pub active_sessions: Vec<ActiveSessionSummary>,
+    /// Whether active sessions are currently being fetched from Telegram.
+    pub sessions_loading: bool,
+    /// Installed sticker sets and saved GIFs for the composer picker.
+    pub expression_picker: ExpressionPickerState,
+    /// Group read-by receipts for the currently inspected outgoing message.
+    pub message_read_by: Option<MessageReadByState>,
+    /// Forum topics loaded for the active forum supergroup, if any.
+    pub forum_topics: Vec<ForumTopicSummary>,
+    /// Selected forum topic ID when filtering a forum supergroup (`None` = All topics).
+    pub active_forum_topic_id: Option<i32>,
     /// Remote `@username` / contact search results for `NewChatDialog`.
     pub contact_search_results: Vec<ContactSummary>,
     /// Document/photo ready to export via the platform Save dialog (`(file_name, bytes)`).
@@ -910,6 +1355,8 @@ pub enum ClientCommand {
         entities: Vec<TextSpan>,
         /// Optional message ID being replied to.
         reply_to_id: Option<i64>,
+        /// Normal or silent notification delivery.
+        delivery_mode: SendDeliveryMode,
     },
     /// Forwards one cloud message with its original attribution.
     ForwardMessage {
@@ -917,6 +1364,15 @@ pub enum ClientCommand {
         source: ChatId,
         /// Server ID in the source chat.
         message_id: i32,
+        /// Writable cloud chat selected by the user.
+        destination: ChatId,
+    },
+    /// Forwards multiple cloud messages in chronological order with original attribution.
+    ForwardMessages {
+        /// Chat containing the original messages.
+        source: ChatId,
+        /// Server IDs in the source chat.
+        message_ids: Vec<i32>,
         /// Writable cloud chat selected by the user.
         destination: ChatId,
     },
@@ -935,6 +1391,13 @@ pub enum ClientCommand {
         chat: ChatId,
         /// Message ID.
         message_id: i64,
+    },
+    /// Deletes multiple messages in a single request where supported.
+    DeleteMessages {
+        /// Target chat.
+        chat: ChatId,
+        /// Message IDs to delete.
+        message_ids: Vec<i64>,
     },
     /// Toggles an emoji reaction on a cloud message.
     ToggleReaction {
@@ -1087,6 +1550,120 @@ pub enum ClientCommand {
     },
     /// Sets the voice-note playback speed multiplier (`1.0`, `1.5`, or `2.0`).
     SetVoicePlaybackSpeed(f32),
+    /// Pins or unpins a cloud message in the given chat.
+    UpdateMessagePin {
+        /// Target chat.
+        chat: ChatId,
+        /// Server message ID.
+        message_id: i64,
+        /// Whether to pin or unpin.
+        action: MessagePinAction,
+    },
+    /// Searches messages within a single open conversation (empty query clears results).
+    SearchChatMessages {
+        /// Target chat.
+        chat: ChatId,
+        /// Search query text.
+        query: String,
+    },
+    /// Ensures the history window around `message_id` is loaded so the timeline can jump to it.
+    JumpToMessage {
+        /// Target chat.
+        chat: ChatId,
+        /// Target message ID.
+        message_id: i64,
+    },
+    /// Opens the profile/group/channel info drawer for `chat` and loads full metadata.
+    OpenChatInfo(ChatId),
+    /// Closes the chat info drawer.
+    CloseChatInfo,
+    /// Switches and loads a shared content tab inside the chat info drawer.
+    LoadSharedMedia {
+        /// Target chat.
+        chat: ChatId,
+        /// Selected shared content tab.
+        tab: SharedMediaTab,
+    },
+    /// Blocks or unblocks a user peer.
+    UpdateUserBlock {
+        /// Target user chat.
+        chat: ChatId,
+        /// Block or unblock action.
+        action: BlockAction,
+    },
+    /// Joins or leaves a channel/supergroup.
+    UpdateChannelMembership {
+        /// Target channel chat.
+        chat: ChatId,
+        /// Join or leave action.
+        action: ChannelMembershipAction,
+    },
+    /// Clears local and cloud history for `chat`.
+    ClearChatHistory(ChatId),
+    /// Creates a new cloud group chat with optional initial contacts.
+    CreateGroup {
+        /// Group title.
+        title: String,
+        /// Initial member Telegram user IDs.
+        member_user_ids: Vec<i64>,
+    },
+    /// Creates a new Telegram broadcast channel or supergroup.
+    CreateChannel {
+        /// Channel or supergroup title.
+        title: String,
+        /// Channel or supergroup description.
+        about: String,
+        /// Broadcast channel or supergroup.
+        kind: CreateChatKind,
+    },
+    /// Resolves and opens a `@username`, `t.me/` link, or `t.me/+invite` link in-app.
+    OpenTelegramLink(String),
+    /// Fetches all active Telegram device sessions (`account.getAuthorizations`).
+    LoadActiveSessions,
+    /// Terminates one remote Telegram session by its authorization hash.
+    TerminateSession(i64),
+    /// Terminates all other active Telegram sessions except the current device.
+    TerminateOtherSessions,
+    /// Loads the user's installed sticker packs (`messages.getAllStickers`).
+    LoadStickerSets,
+    /// Loads all stickers belonging to a specific sticker set (`messages.getStickerSet`).
+    SelectStickerSet {
+        /// Sticker set ID.
+        set_id: i64,
+        /// Sticker set access hash.
+        access_hash: i64,
+    },
+    /// Loads the user's saved GIFs (`messages.getSavedGifs`).
+    LoadSavedGifs,
+    /// Sends an existing Telegram document (sticker or saved GIF) by reference without re-uploading.
+    SendExistingDocument {
+        /// Target chat.
+        chat: ChatId,
+        /// Document ID.
+        doc_id: i64,
+        /// Document access hash.
+        access_hash: i64,
+        /// Current document file reference.
+        file_reference: Vec<u8>,
+        /// Optional message ID being replied to.
+        reply_to_id: Option<i64>,
+    },
+    /// Fetches group members who read an outgoing message (`messages.getMessageReadParticipants`).
+    LoadMessageReadBy {
+        /// Target group or supergroup chat.
+        chat: ChatId,
+        /// Outgoing message ID.
+        message_id: i64,
+    },
+    /// Clears the inspected read-by participant state.
+    ClearMessageReadBy,
+    /// Selects a forum topic filter in the active forum supergroup (`None` = All topics).
+    SelectForumTopic {
+        /// Target forum supergroup chat.
+        chat: ChatId,
+        /// Topic root ID (`None` shows all messages).
+        topic_id: Option<i32>,
+    },
     /// Accepts a pending incoming Secret Chat request.
     AcceptSecretChat {
         /// Secret chat ID.

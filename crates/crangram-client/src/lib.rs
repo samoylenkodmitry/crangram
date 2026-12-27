@@ -23,5 +23,7 @@ pub use discussion::{
 pub use error::ClientError;
 pub use model::*;
 pub use qr::QrMatrix;
-pub use rich_text::{RichText, encode_entities, parse_clipboard_html, rebase_spans};
+pub use rich_text::{
+    RichText, encode_entities, parse_clipboard_html, parse_markdown, rebase_spans,
+};
 pub use updates::base64url_encode;

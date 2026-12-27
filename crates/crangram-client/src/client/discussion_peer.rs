@@ -121,6 +121,7 @@ impl DiscussionPeer {
             Vec::new(),
             self.root,
             random_id,
+            crate::model::SendDeliveryMode::Normal,
         );
         rpc.clear_draft = false;
         Some(rpc)

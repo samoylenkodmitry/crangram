@@ -1,0 +1,485 @@
+// Multi-photo/video Telegram media album mosaic bubble (`grouped_id`).
+
+use std::{collections::BTreeSet, sync::Arc};
+
+use crangram_client::model::{ChatId, ChatMessage, DeliveryState, MessageAttachment};
+use cranpose::{
+    AsyncImage, MutableState,
+    prelude::{
+        Alignment, Box, BoxSpec, Brush, Color, Column, ColumnSpec, ContentScale,
+        HorizontalAlignment, ImageRequest, LinearArrangement, Modifier, Point, RoundedCornerShape,
+        Row, RowSpec, Text, composable,
+    },
+    text::FontWeight,
+    widgets::CircularProgressIndicator,
+};
+use cranpose_coroflow::Handle;
+
+use crate::{
+    icons::{IconKind, VectorIcon},
+    message_content::{LightboxPhoto, MessageMetaRow, ReactionsStrip, RichMessageBody, VoiceMeta},
+    presentation::{ChatViewModel, MediaPlayerViewModel, VideoPlayRequest},
+    theme::{CrangramPalette, text_style},
+    widgets::{IdCallback, PillButton, content_image_key, format_duration},
+};
+
+#[derive(Clone, PartialEq)]
+pub(crate) struct AlbumBubbleData {
+    pub(crate) chat_id: ChatId,
+    pub(crate) items: Arc<[ChatMessage]>,
+    pub(crate) is_group: bool,
+    pub(crate) grouped_with_prev: bool,
+    pub(crate) grouped_with_next: bool,
+    pub(crate) highlighted: bool,
+    pub(crate) bubble_max_w: f32,
+    pub(crate) media_vm: Handle<MediaPlayerViewModel>,
+    pub(crate) on_open_actions: IdCallback,
+}
+
+#[composable]
+pub(crate) fn MediaAlbumBubble(
+    data: AlbumBubbleData,
+    revealed_spoilers: MutableState<BTreeSet<i64>>,
+    lightbox_photo: MutableState<Option<LightboxPhoto>>,
+    palette: CrangramPalette,
+    vm: Handle<ChatViewModel>,
+) {
+    let Some(first) = data.items.first() else {
+        return;
+    };
+    let last = data.items.last().unwrap_or(first);
+    let outgoing = first.outgoing;
+    let first_id = first.id;
+    let bubble_bg = if outgoing {
+        palette.bubble_out
+    } else {
+        palette.bubble_in
+    };
+    let meta_color = if outgoing {
+        palette.bubble_out_meta
+    } else {
+        palette.text_muted
+    };
+    let alignment = if outgoing {
+        LinearArrangement::End
+    } else {
+        LinearArrangement::Start
+    };
+    let delivery_icon = match last.delivery {
+        DeliveryState::Pending => IconKind::Clock,
+        DeliveryState::Sent => IconKind::Check,
+        DeliveryState::Read => IconKind::DoubleCheck,
+        DeliveryState::Failed => IconKind::Alert,
+    };
+    let delivery_color = if last.delivery == DeliveryState::Failed {
+        palette.danger_red
+    } else {
+        meta_color
+    };
+    let bubble_shape = if outgoing {
+        let tr = if data.grouped_with_prev { 4.0 } else { 16.0 };
+        RoundedCornerShape::new(16.0, tr, 4.0, 16.0)
+    } else {
+        let tl = if data.grouped_with_prev { 4.0 } else { 16.0 };
+        RoundedCornerShape::new(tl, 16.0, 16.0, 4.0)
+    };
+
+    let grid_w = (data.bubble_max_w - 20.0).clamp(210.0, 340.0);
+    let caption_msg = data.items.iter().find(|m| !m.text.is_empty()).cloned();
+    let comments_info = data
+        .items
+        .iter()
+        .find_map(|m| m.comments.map(|info| (m.id, info)));
+    let reactions_info = data
+        .items
+        .iter()
+        .find(|m| !m.reactions.is_empty())
+        .map(|m| (m.id, m.reactions.clone()));
+    let action_msg_id = caption_msg.as_ref().map_or(first_id, |m| m.id);
+    let on_open_actions = data.on_open_actions.clone();
+    let meta = VoiceMeta {
+        time_label: last.time_label.clone(),
+        edited: data.items.iter().any(|m| m.edited),
+        ttl_remaining_secs: last.ttl_remaining_secs,
+        views: last.views.or(first.views),
+        post_author: last
+            .post_author
+            .clone()
+            .or_else(|| first.post_author.clone()),
+        outgoing,
+        delivery_icon,
+        delivery_color,
+        meta_color,
+    };
+    let sender_name = first.sender_name.clone();
+    let forwarded_from = first.forwarded_from.clone();
+    let chat_id = data.chat_id;
+    let is_group = data.is_group;
+    let grouped_with_prev = data.grouped_with_prev;
+    let highlighted = data.highlighted;
+    let media_vm = data.media_vm;
+    let items_arc = Arc::clone(&data.items);
+
+    Row(
+        Modifier::empty().fill_max_width(),
+        RowSpec::new().horizontal_arrangement(alignment),
+        move || {
+            let items_col = Arc::clone(&items_arc);
+            let caption_col = caption_msg.clone();
+            let meta_col = meta.clone();
+            let sender_col = sender_name.clone();
+            let fwd_col = forwarded_from.clone();
+            let reactions_col = reactions_info.clone();
+            let actions_col = on_open_actions.clone();
+
+            Column(
+                Modifier::empty().width_in(180.0, data.bubble_max_w),
+                ColumnSpec::new()
+                    .vertical_arrangement(LinearArrangement::SpacedBy(3.0))
+                    .horizontal_alignment(if outgoing {
+                        HorizontalAlignment::End
+                    } else {
+                        HorizontalAlignment::Start
+                    }),
+                move || {
+                    let items_body = Arc::clone(&items_col);
+                    let caption_body = caption_col.clone();
+                    let meta_body = meta_col.clone();
+                    let sender_body = sender_col.clone();
+                    let fwd_body = fwd_col.clone();
+                    let actions_meta = actions_col.clone();
+
+                    let mut bubble_mod = Modifier::empty()
+                        .background(bubble_bg)
+                        .rounded_corner_shape(bubble_shape)
+                        .test_tag(format!("media-album-{first_id}"));
+                    if highlighted {
+                        bubble_mod =
+                            bubble_mod.border(2.0, Brush::solid(palette.accent), bubble_shape);
+                    }
+                    Column(
+                        bubble_mod.padding_symmetric(8.0, 6.0),
+                        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(5.0)),
+                        move || {
+                            if !outgoing
+                                && is_group
+                                && !grouped_with_prev
+                                && !sender_body.is_empty()
+                            {
+                                Text(
+                                    sender_body.clone(),
+                                    Modifier::empty().padding_horizontal(4.0),
+                                    text_style(12.0, FontWeight::BOLD, palette.accent_text),
+                                );
+                            }
+                            if let Some(fwd) = &fwd_body {
+                                Text(
+                                    format!("Forwarded from {fwd}"),
+                                    Modifier::empty().padding_horizontal(4.0),
+                                    text_style(
+                                        11.5,
+                                        FontWeight::MEDIUM,
+                                        if outgoing {
+                                            palette.bubble_out_forwarded
+                                        } else {
+                                            palette.accent_text
+                                        },
+                                    ),
+                                );
+                            }
+                            AlbumMosaicGrid(
+                                chat_id,
+                                Arc::clone(&items_body),
+                                grid_w,
+                                lightbox_photo,
+                                media_vm,
+                                palette,
+                            );
+                            if let Some(cap) = caption_body.clone() {
+                                Box(
+                                    Modifier::empty().padding_horizontal(4.0),
+                                    BoxSpec::new(),
+                                    move || {
+                                        RichMessageBody(
+                                            cap.id,
+                                            cap.text.clone(),
+                                            cap.entities.clone(),
+                                            outgoing,
+                                            revealed_spoilers,
+                                            palette,
+                                            vm,
+                                        );
+                                    },
+                                );
+                            }
+                            let meta_row = meta_body.clone();
+                            let open_actions = actions_meta.clone();
+                            Box(
+                                Modifier::empty()
+                                    .padding_horizontal(4.0)
+                                    .clickable(move |_: Point| open_actions.call(action_msg_id)),
+                                BoxSpec::new(),
+                                move || {
+                                    MessageMetaRow(meta_row.clone(), palette);
+                                },
+                            );
+                        },
+                    );
+                    if let Some((react_msg_id, reactions)) = reactions_col.clone() {
+                        ReactionsStrip(chat_id, react_msg_id, reactions, palette, vm);
+                    }
+                    if let (ChatId::Channel(channel_id), Some((post_msg_id, info))) =
+                        (chat_id, comments_info)
+                        && let Ok(post_id) = i32::try_from(post_msg_id)
+                    {
+                        let label = match info.count {
+                            0 => "Leave a comment".to_owned(),
+                            1 => "1 comment".to_owned(),
+                            n => format!("{n} comments"),
+                        };
+                        PillButton(
+                            label,
+                            palette.surface,
+                            palette.accent_text,
+                            Modifier::empty(),
+                            move || vm.get().on_open_discussion(channel_id, Some(post_id)),
+                        );
+                    }
+                },
+            );
+        },
+    );
+}
+
+#[composable]
+fn AlbumMosaicGrid(
+    chat_id: ChatId,
+    items: Arc<[ChatMessage]>,
+    grid_w: f32,
+    lightbox_photo: MutableState<Option<LightboxPhoto>>,
+    media_vm: Handle<MediaPlayerViewModel>,
+    palette: CrangramPalette,
+) {
+    let rows = album_row_slices(items.len());
+    Column(
+        Modifier::empty()
+            .width(grid_w)
+            .rounded_corners(10.0)
+            .clip_to_bounds(),
+        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(2.0)),
+        move || {
+            for &(start, end) in &rows {
+                let cols = end - start;
+                let gap = 2.0 * (cols.saturating_sub(1) as f32);
+                let tile_w = ((grid_w - gap) / cols as f32).max(60.0);
+                let tile_h = match cols {
+                    1 => (grid_w * 0.62).clamp(130.0, 210.0),
+                    2 => (tile_w * 0.92).clamp(100.0, 165.0),
+                    _ => (tile_w * 0.95).clamp(80.0, 120.0),
+                };
+                let row_items: Vec<ChatMessage> = items[start..end].to_vec();
+                Row(
+                    Modifier::empty().fill_max_width(),
+                    RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(2.0)),
+                    move || {
+                        for msg in &row_items {
+                            AlbumTile(
+                                chat_id,
+                                msg.clone(),
+                                tile_w,
+                                tile_h,
+                                lightbox_photo,
+                                media_vm,
+                                palette,
+                            );
+                        }
+                    },
+                );
+            }
+        },
+    );
+}
+
+fn album_row_slices(count: usize) -> Vec<(usize, usize)> {
+    match count {
+        0 => Vec::new(),
+        1 => vec![(0, 1)],
+        2 => vec![(0, 2)],
+        3 => vec![(0, 1), (1, 3)],
+        4 => vec![(0, 2), (2, 4)],
+        5 => vec![(0, 2), (2, 5)],
+        6 => vec![(0, 2), (2, 4), (4, 6)],
+        _ => {
+            let mut out = Vec::new();
+            let mut cursor = 0;
+            while cursor < count {
+                let rem = count - cursor;
+                let step = if rem == 3 || rem == 5 {
+                    if rem == 5 { 2 } else { 3 }
+                } else if rem >= 4 {
+                    2
+                } else {
+                    rem
+                };
+                out.push((cursor, cursor + step));
+                cursor += step;
+            }
+            out
+        }
+    }
+}
+
+#[composable]
+fn AlbumTile(
+    chat_id: ChatId,
+    msg: ChatMessage,
+    tile_w: f32,
+    tile_h: f32,
+    lightbox_photo: MutableState<Option<LightboxPhoto>>,
+    media_vm: Handle<MediaPlayerViewModel>,
+    palette: CrangramPalette,
+) {
+    let msg_id = msg.id;
+    match msg.attachment {
+        Some(MessageAttachment::Photo {
+            bytes,
+            caption,
+            downloading,
+            ..
+        }) => {
+            let lb_caption = if caption.is_empty() {
+                msg.text.clone()
+            } else {
+                caption
+            };
+            let click_bytes = bytes.clone();
+            Box(
+                Modifier::empty()
+                    .size_points(tile_w, tile_h)
+                    .background(palette.code_bg)
+                    .clip_to_bounds()
+                    .clickable(move |_: Point| {
+                        if let Some(raw) = click_bytes.clone().filter(|b| !b.is_empty()) {
+                            lightbox_photo.set(Some(LightboxPhoto {
+                                chat: chat_id,
+                                message_id: msg_id,
+                                bytes: raw,
+                                caption: lb_caption.clone(),
+                            }));
+                        }
+                    }),
+                BoxSpec::new().content_alignment(Alignment::CENTER),
+                move || {
+                    if let Some(raw) = bytes.clone().filter(|b| !b.is_empty()) {
+                        let prefix = format!("album-photo-{}-{msg_id}", chat_id.stable_key());
+                        let key = content_image_key(&prefix, &raw);
+                        AsyncImage(
+                            ImageRequest::bytes(key, raw.to_arc()),
+                            Some("Album photo".to_string()),
+                            Modifier::empty().fill_max_size(),
+                            ContentScale::Crop,
+                            || {},
+                            |_| {},
+                        );
+                    } else if downloading {
+                        CircularProgressIndicator(
+                            Modifier::empty().size_points(18.0, 18.0),
+                            palette.accent,
+                            2.0,
+                        );
+                    } else {
+                        VectorIcon(IconKind::Photo, palette.text_muted, 22.0);
+                    }
+                },
+            );
+        }
+        Some(MessageAttachment::Video {
+            file_name,
+            duration_secs,
+            is_gif,
+            is_round,
+            thumb_bytes,
+            downloaded,
+            downloading,
+            ..
+        }) => {
+            let req = VideoPlayRequest {
+                chat: chat_id,
+                message_id: msg_id,
+                file_name: file_name.clone(),
+                duration_secs,
+                is_gif,
+                is_round,
+                thumb_bytes: thumb_bytes.clone(),
+                downloaded,
+            };
+            let dur_badge = format_duration(duration_secs.max(0) as u32);
+            Box(
+                Modifier::empty()
+                    .size_points(tile_w, tile_h)
+                    .background(palette.code_bg)
+                    .clip_to_bounds()
+                    .clickable(move |_: Point| {
+                        if !downloading {
+                            media_vm.get().on_play_video(req.clone());
+                        }
+                    }),
+                BoxSpec::new().content_alignment(Alignment::CENTER),
+                move || {
+                    if let Some(raw) = thumb_bytes.clone().filter(|b| !b.is_empty()) {
+                        let prefix = format!("album-vid-{}-{msg_id}", chat_id.stable_key());
+                        let key = content_image_key(&prefix, &raw);
+                        AsyncImage(
+                            ImageRequest::bytes(key, raw.to_arc()),
+                            Some(file_name.clone()),
+                            Modifier::empty().fill_max_size(),
+                            ContentScale::Crop,
+                            || {},
+                            |_| {},
+                        );
+                    }
+                    Box(
+                        Modifier::empty()
+                            .size_points(34.0, 34.0)
+                            .background(Color::from_rgba_u8(0, 0, 0, 150))
+                            .rounded_corners(17.0),
+                        BoxSpec::new().content_alignment(Alignment::CENTER),
+                        move || {
+                            if downloading {
+                                CircularProgressIndicator(
+                                    Modifier::empty().size_points(16.0, 16.0),
+                                    Color::from_rgb_u8(255, 255, 255),
+                                    2.0,
+                                );
+                            } else {
+                                VectorIcon(IconKind::Play, Color::from_rgb_u8(255, 255, 255), 16.0);
+                            }
+                        },
+                    );
+                    let badge = dur_badge.clone();
+                    Box(
+                        Modifier::empty()
+                            .align(Alignment::TOP_START)
+                            .padding(4.0)
+                            .background(Color::from_rgba_u8(0, 0, 0, 150))
+                            .rounded_corners(5.0)
+                            .padding_symmetric(5.0, 1.5),
+                        BoxSpec::new(),
+                        move || {
+                            Text(
+                                badge.clone(),
+                                Modifier::empty(),
+                                text_style(
+                                    9.5,
+                                    FontWeight::SEMI_BOLD,
+                                    Color::from_rgb_u8(255, 255, 255),
+                                ),
+                            );
+                        },
+                    );
+                },
+            );
+        }
+        _ => {}
+    }
+}

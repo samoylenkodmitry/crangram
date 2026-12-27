@@ -106,6 +106,11 @@ pub(crate) fn handle_load_more_dialogs(c: &mut TelegramClient) {
 pub(crate) fn handle_open_chat(c: &mut TelegramClient, chat: Option<ChatId>) {
     if c.active_chat != chat {
         super::discussion::close(c);
+        super::chat_info::handle_close_chat_info(c);
+        c.in_chat_search = None;
+        c.jump_target_message_id = None;
+        c.message_read_by = None;
+        c.active_forum_topic_id = None;
     }
     c.active_chat = chat;
     c.first_unread_id = None;
@@ -122,6 +127,8 @@ pub(crate) fn handle_open_chat(c: &mut TelegramClient, chat: Option<ChatId>) {
         }
         compute_first_unread_id(c, chat_id);
         queue_peer_avatar(c, chat_id);
+        super::chat_tools::fetch_pinned_messages(c, chat_id);
+        super::expressions::fetch_forum_topics(c, chat_id);
         if !c.history_loaded.contains(&key) && c.history_loading != Some(chat_id) {
             fetch_history(c, chat_id, 0);
         }
@@ -1016,6 +1023,26 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
         enums::Update::ReadMessagesContents(u) => {
             c.sync.apply_pts(u.pts);
         }
+        enums::Update::PinnedMessages(u) => {
+            let chat = peer_to_chat_id(&u.peer);
+            let action = if u.pinned {
+                crate::model::MessagePinAction::Pin
+            } else {
+                crate::model::MessagePinAction::Unpin
+            };
+            super::chat_tools::apply_pin_change(c, chat, &u.messages, action);
+            c.sync.apply_pts(u.pts);
+        }
+        enums::Update::PinnedChannelMessages(u) => {
+            let chat = ChatId::Channel(u.channel_id);
+            let action = if u.pinned {
+                crate::model::MessagePinAction::Pin
+            } else {
+                crate::model::MessagePinAction::Unpin
+            };
+            super::chat_tools::apply_pin_change(c, chat, &u.messages, action);
+            record_channel_pts(c, u.channel_id, u.pts);
+        }
         enums::Update::DialogPinned(u) => {
             if let enums::DialogPeer::DialogPeer(dp) = &u.peer {
                 let key = peer_to_chat_id(&dp.peer).stable_key();
@@ -1118,11 +1145,17 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
                     } else if let Some(crate::model::MessageAttachment::Poll {
                         ref mut options,
                         ref mut total_voters,
+                        ref mut solution,
                         ..
                     }) = msg.attachment
                     {
                         if let Some(total) = u.results.total_voters {
                             *total_voters = total;
+                        }
+                        if let Some(ref sol) = u.results.solution
+                            && !sol.is_empty()
+                        {
+                            *solution = Some(sol.clone());
                         }
                         if let Some(ref res_list) = u.results.results {
                             for opt in options.iter_mut() {

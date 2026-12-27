@@ -44,6 +44,7 @@ fn unread_conversation(count: i64, read_inbox_max_id: i64) -> AppSnapshot {
             is_service: false,
             views: None,
             post_author: None,
+            grouped_id: None,
         })
         .collect();
     snapshot

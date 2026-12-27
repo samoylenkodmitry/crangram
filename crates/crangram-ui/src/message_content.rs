@@ -139,6 +139,7 @@ fn build_rich_text(
 ) -> AnnotatedString {
     enum InteractiveSpan<'a> {
         Url(&'a str),
+        TelegramLink(&'a str),
         Hashtag(&'a str),
         Spoiler,
     }
@@ -152,7 +153,16 @@ fn build_rich_text(
                 return None;
             }
             match &span.kind {
-                TextStyleKind::Link(url) => Some((start, end, InteractiveSpan::Url(url.as_str()))),
+                TextStyleKind::Link(url) => {
+                    if crangram_client::parse_telegram_link(url).is_some() {
+                        Some((start, end, InteractiveSpan::TelegramLink(url.as_str())))
+                    } else {
+                        Some((start, end, InteractiveSpan::Url(url.as_str())))
+                    }
+                }
+                TextStyleKind::Mention => {
+                    Some((start, end, InteractiveSpan::TelegramLink(&text[start..end])))
+                }
                 TextStyleKind::Hashtag => {
                     Some((start, end, InteractiveSpan::Hashtag(&text[start..end])))
                 }
@@ -175,6 +185,15 @@ fn build_rich_text(
         let slice = &text[start..end];
         let annotation = match kind {
             InteractiveSpan::Url(url) => LinkAnnotation::Url(url.to_string()),
+            InteractiveSpan::TelegramLink(target) => {
+                let target_owned = target.to_string();
+                LinkAnnotation::Clickable {
+                    tag: format!("tglink-{message_id}-{start}"),
+                    handler: Rc::new(move || {
+                        vm.get().on_open_telegram_link(target_owned.clone());
+                    }),
+                }
+            }
             InteractiveSpan::Hashtag(tag) => {
                 let tag_owned = tag.to_string();
                 LinkAnnotation::Clickable {
@@ -486,6 +505,8 @@ pub(crate) fn AttachmentView(
             total_voters,
             closed,
             quiz,
+            multiple_choice,
+            solution,
             ..
         } => PollAttachment(
             PollViewData {
@@ -496,6 +517,8 @@ pub(crate) fn AttachmentView(
                 total_voters,
                 closed,
                 quiz,
+                multiple_choice,
+                solution,
                 outgoing: ctx.outgoing,
             },
             palette,

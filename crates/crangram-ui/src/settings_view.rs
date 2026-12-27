@@ -1,8 +1,8 @@
 // Settings dialog showing account profile, edit profile, connection info, theme, and API credentials.
 
-use std::rc::Rc;
+use std::{rc::Rc, sync::Arc};
 
-use crangram_client::model::AccountProfile;
+use crangram_client::model::{AccountProfile, ActiveSessionSummary};
 use crangram_mtproto::Environment;
 use cranpose::{
     prelude::{
@@ -12,7 +12,7 @@ use cranpose::{
         remember, rememberMutableStateOf,
     },
     text::FontWeight,
-    widgets::{Dialog, DialogSpec},
+    widgets::{CircularProgressIndicator, Dialog, DialogSpec},
 };
 use cranpose_coroflow::{Handle, StateFlowCollect, viewModel};
 
@@ -41,6 +41,8 @@ pub(crate) fn SettingsDialog(
     let show_api_editor = rememberMutableStateOf(|| false);
     let show_profile_editor = rememberMutableStateOf(|| false);
     let reveal_api_id = rememberMutableStateOf(|| false);
+    let show_sessions = rememberMutableStateOf(|| false);
+    let confirm_terminate_others = rememberMutableStateOf(|| false);
     let confirm_clear_cache = rememberMutableStateOf(|| false);
     let confirm_logout = rememberMutableStateOf(|| false);
     let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
@@ -102,9 +104,23 @@ pub(crate) fn SettingsDialog(
                                 },
                             );
                             if let Some(profile) = info.profile.clone() {
+                                let saved_uid = profile.user_id;
+                                let close_saved = close.clone();
                                 ProfileCard(profile.clone(), palette, move || {
                                     show_profile_editor.set(!show_profile_editor.get());
                                 });
+                                PillButton(
+                                    "Saved Messages".to_string(),
+                                    palette.accent_soft,
+                                    palette.accent_text,
+                                    Modifier::empty()
+                                        .fill_max_width()
+                                        .test_tag("settings-saved-messages"),
+                                    move || {
+                                        vm.get().on_open_saved_messages(saved_uid);
+                                        close_saved.call();
+                                    },
+                                );
                                 if show_profile_editor.get() {
                                     ProfileEditorCard(profile.clone(), palette, vm, move || {
                                         show_profile_editor.set(false);
@@ -120,6 +136,14 @@ pub(crate) fn SettingsDialog(
                                 );
                             }
                             ThemeSelector(info.dark_theme_override, palette, vm);
+                            ActiveSessionsSection(
+                                Arc::clone(&info.sessions),
+                                info.sessions_loading,
+                                show_sessions,
+                                confirm_terminate_others,
+                                palette,
+                                vm,
+                            );
                             if show_api_editor.get() {
                                 ApiReconfigCard(info.saved_api_id, palette, vm, move || {
                                     show_api_editor.set(false);
@@ -597,6 +621,178 @@ fn ThemeSelector(current: Option<bool>, palette: CrangramPalette, vm: Handle<Set
                     }
                 },
             );
+        },
+    );
+}
+
+#[composable]
+fn ActiveSessionsSection(
+    sessions: Arc<[ActiveSessionSummary]>,
+    loading: bool,
+    expanded: cranpose::MutableState<bool>,
+    confirm_others: cranpose::MutableState<bool>,
+    palette: CrangramPalette,
+    vm: Handle<SettingsViewModel>,
+) {
+    let is_open = expanded.get();
+    let other_count = sessions.iter().filter(|s| !s.current).count();
+    Column(
+        Modifier::empty()
+            .fill_max_width()
+            .background(palette.surface)
+            .rounded_corners(12.0)
+            .padding(12.0),
+        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
+        move || {
+            let list = Arc::clone(&sessions);
+            Row(
+                Modifier::empty()
+                    .fill_max_width()
+                    .clickable(move |_: Point| {
+                        let next = !expanded.get_non_reactive();
+                        expanded.set(next);
+                        if next {
+                            vm.get().on_load_sessions();
+                        }
+                    })
+                    .test_tag("settings-sessions-toggle"),
+                RowSpec::new()
+                    .horizontal_arrangement(LinearArrangement::SpaceBetween)
+                    .vertical_alignment(VerticalAlignment::CenterVertically),
+                move || {
+                    Text(
+                        if list.is_empty() {
+                            "Active Sessions (Devices)".to_string()
+                        } else {
+                            format!("Active Sessions ({})", list.len())
+                        },
+                        Modifier::empty(),
+                        text_style(13.5, FontWeight::SEMI_BOLD, palette.text_primary),
+                    );
+                    Text(
+                        if is_open { "Hide" } else { "Manage" },
+                        Modifier::empty(),
+                        text_style(12.0, FontWeight::SEMI_BOLD, palette.accent_text),
+                    );
+                },
+            );
+            if !is_open {
+                return;
+            }
+            if loading {
+                Row(
+                    Modifier::empty().fill_max_width(),
+                    RowSpec::new()
+                        .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
+                        .vertical_alignment(VerticalAlignment::CenterVertically),
+                    move || {
+                        CircularProgressIndicator(
+                            Modifier::empty().size_points(14.0, 14.0),
+                            palette.accent,
+                            2.0,
+                        );
+                        Text(
+                            "Loading active sessions…",
+                            Modifier::empty(),
+                            text_style(12.0, FontWeight::NORMAL, palette.text_secondary),
+                        );
+                    },
+                );
+            } else if sessions.is_empty() {
+                Text(
+                    "No active sessions reported yet.",
+                    Modifier::empty(),
+                    text_style(12.0, FontWeight::NORMAL, palette.text_muted),
+                );
+            } else {
+                for session in sessions.iter().cloned() {
+                    let hash = session.hash;
+                    let is_current = session.current;
+                    let title = if session.device_model.is_empty() {
+                        session.app_name.clone()
+                    } else {
+                        format!("{} · {}", session.device_model, session.app_name)
+                    };
+                    let detail = format!(
+                        "{} {} · {} ({})",
+                        session.platform, session.app_version, session.country, session.ip
+                    );
+                    Row(
+                        Modifier::empty()
+                            .fill_max_width()
+                            .background(palette.sidebar_bg)
+                            .rounded_corners(10.0)
+                            .padding_symmetric(10.0, 8.0),
+                        RowSpec::new()
+                            .horizontal_arrangement(LinearArrangement::SpaceBetween)
+                            .vertical_alignment(VerticalAlignment::CenterVertically),
+                        move || {
+                            let t = title.clone();
+                            let d = detail.clone();
+                            Column(
+                                Modifier::empty().weight(1.0),
+                                ColumnSpec::new()
+                                    .vertical_arrangement(LinearArrangement::SpacedBy(2.0)),
+                                move || {
+                                    Text(
+                                        t.clone(),
+                                        Modifier::empty(),
+                                        text_style(
+                                            12.5,
+                                            FontWeight::SEMI_BOLD,
+                                            palette.text_primary,
+                                        ),
+                                    );
+                                    Text(
+                                        d.clone(),
+                                        Modifier::empty(),
+                                        text_style(11.0, FontWeight::NORMAL, palette.text_muted),
+                                    );
+                                },
+                            );
+                            if is_current {
+                                Text(
+                                    "Current",
+                                    Modifier::empty(),
+                                    text_style(11.5, FontWeight::BOLD, palette.secret_text),
+                                );
+                            } else {
+                                PillButton(
+                                    "Terminate".to_string(),
+                                    palette.danger_soft,
+                                    palette.danger_red,
+                                    Modifier::empty().test_tag(format!("session-terminate-{hash}")),
+                                    move || vm.get().on_terminate_session(hash),
+                                );
+                            }
+                        },
+                    );
+                }
+                if other_count > 0 {
+                    if confirm_others.get() {
+                        ConfirmActionRow(
+                            "Terminate all other devices?",
+                            "Confirm Terminate All",
+                            palette,
+                            move || {
+                                vm.get().on_terminate_other_sessions();
+                                confirm_others.set(false);
+                            },
+                            move || confirm_others.set(false),
+                        );
+                    } else {
+                        PillButton(
+                            "Terminate All Other Sessions".to_string(),
+                            palette.danger_soft,
+                            palette.danger_red,
+                            Modifier::empty()
+                                .fill_max_width()
+                                .test_tag("settings-terminate-others"),
+                            move || confirm_others.set(true),
+                        );
+                    }
+                }
+            }
         },
     );
 }

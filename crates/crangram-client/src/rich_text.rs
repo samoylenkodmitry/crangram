@@ -445,3 +445,182 @@ pub fn encode_entities(text: &str, spans: &[TextSpan]) -> Vec<enums::MessageEnti
     }
     out
 }
+
+/// Parses Telegram-flavored Markdown (`**bold**`, `__italic__`, `~~strike~~`, `` `code` ``,
+/// fenced ```` ```lang ```` blocks, `||spoiler||`, and `[label](url)`) into plain text and
+/// UTF-8 byte-offset [`TextSpan`]s.
+///
+/// Unclosed delimiters are preserved verbatim so everyday prose is never corrupted.
+#[must_use]
+pub fn parse_markdown(input: &str) -> RichText {
+    if !input.contains(['*', '_', '~', '|', '`', '[']) {
+        return RichText {
+            text: input.to_owned(),
+            entities: Vec::new(),
+        };
+    }
+    let mut text = String::with_capacity(input.len());
+    let mut spans = Vec::new();
+    let bytes = input.as_bytes();
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        // 1. Fenced code block: ```lang\n...\n```
+        if input[i..].starts_with("```")
+            && let Some(rel_close) = input[i + 3..].find("```")
+        {
+            let inner = &input[i + 3..i + 3 + rel_close];
+            let (language, body) = if let Some(nl) = inner.find('\n') {
+                let first_line = inner[..nl].trim();
+                let is_lang = !first_line.is_empty()
+                    && first_line.len() <= 24
+                    && first_line.bytes().all(|b| {
+                        b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'+' | b'#')
+                    });
+                if is_lang {
+                    (
+                        first_line.to_owned(),
+                        inner[nl + 1..].trim_end_matches('\n'),
+                    )
+                } else {
+                    (String::new(), inner.trim_matches('\n'))
+                }
+            } else {
+                (String::new(), inner)
+            };
+            if !body.is_empty() {
+                let start = text.len();
+                text.push_str(body);
+                let end = text.len();
+                spans.push(TextSpan {
+                    start,
+                    end,
+                    kind: TextStyleKind::Pre { language },
+                });
+                i += 3 + rel_close + 3;
+                continue;
+            }
+        }
+
+        // 2. Inline code: `...` (single line)
+        if bytes[i] == b'`'
+            && let Some(rel_close) = input[i + 1..].find('`')
+        {
+            let inner = &input[i + 1..i + 1 + rel_close];
+            if !inner.is_empty() && !inner.contains('\n') {
+                let start = text.len();
+                text.push_str(inner);
+                let end = text.len();
+                spans.push(TextSpan {
+                    start,
+                    end,
+                    kind: TextStyleKind::Code,
+                });
+                i += 1 + rel_close + 1;
+                continue;
+            }
+        }
+
+        // 3. Inline link: [label](url)
+        if bytes[i] == b'['
+            && let Some((label, url, consumed)) = parse_markdown_link(&input[i..])
+        {
+            let start = text.len();
+            text.push_str(label);
+            let end = text.len();
+            spans.push(TextSpan {
+                start,
+                end,
+                kind: TextStyleKind::Link(url.to_owned()),
+            });
+            i += consumed;
+            continue;
+        }
+
+        // 4. Two-character paired inline styles: **bold**, __italic__, ~~strike~~, ||spoiler||
+        if let Some((delim, kind)) = paired_markdown_delimiter(&input[i..])
+            && let Some(rel_close) = find_closing_delimiter(&input[i + 2..], delim)
+        {
+            let inner = &input[i + 2..i + 2 + rel_close];
+            if !inner.is_empty()
+                && !inner.starts_with(char::is_whitespace)
+                && !inner.ends_with(char::is_whitespace)
+            {
+                let start = text.len();
+                let nested = parse_markdown(inner);
+                text.push_str(&nested.text);
+                let end = text.len();
+                if end > start {
+                    spans.push(TextSpan { start, end, kind });
+                    for mut child in nested.entities {
+                        child.start += start;
+                        child.end += start;
+                        spans.push(child);
+                    }
+                    i += 2 + rel_close + 2;
+                    continue;
+                }
+            }
+        }
+
+        let Some(ch) = input[i..].chars().next() else {
+            break;
+        };
+        text.push(ch);
+        i += ch.len_utf8();
+    }
+
+    RichText {
+        text,
+        entities: spans,
+    }
+}
+
+fn paired_markdown_delimiter(rest: &str) -> Option<(&'static str, TextStyleKind)> {
+    if rest.starts_with("**") {
+        Some(("**", TextStyleKind::Bold))
+    } else if rest.starts_with("__") {
+        Some(("__", TextStyleKind::Italic))
+    } else if rest.starts_with("~~") {
+        Some(("~~", TextStyleKind::Strike))
+    } else if rest.starts_with("||") {
+        Some(("||", TextStyleKind::Spoiler))
+    } else {
+        None
+    }
+}
+
+fn find_closing_delimiter(rest: &str, delim: &str) -> Option<usize> {
+    let mut offset = 0usize;
+    while let Some(pos) = rest[offset..].find(delim) {
+        let abs = offset + pos;
+        if abs > 0 {
+            return Some(abs);
+        }
+        offset = abs + delim.len();
+    }
+    None
+}
+
+fn parse_markdown_link(rest: &str) -> Option<(&str, &str, usize)> {
+    let close_bracket = rest[1..].find(']')? + 1;
+    let label = &rest[1..close_bracket];
+    if label.is_empty() || label.contains('\n') || label.contains('[') {
+        return None;
+    }
+    let after_bracket = &rest[close_bracket + 1..];
+    if !after_bracket.starts_with('(') {
+        return None;
+    }
+    let close_paren = after_bracket[1..].find(')')? + 1;
+    let url = after_bracket[1..close_paren].trim();
+    let valid_scheme = url.starts_with("https://")
+        || url.starts_with("http://")
+        || url.starts_with("tg://")
+        || url.starts_with("mailto:");
+    if !valid_scheme || url.contains(char::is_whitespace) {
+        return None;
+    }
+    let consumed = close_bracket + 1 + close_paren + 1;
+    Some((label, url, consumed))
+}

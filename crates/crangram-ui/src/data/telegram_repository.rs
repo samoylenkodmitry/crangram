@@ -6,9 +6,10 @@ use coroflow::{MainScope, MutableSharedFlow, MutableStateFlow, SharedFlow, State
 use crangram_client::{
     Discussion, TelegramClient,
     model::{
-        AccountProfile, AppSnapshot, AuthStage, ChatId, ChatMessage, ClientCommand,
-        ConnectionStatus, ContactSummary, DialogSummary, DirtySlices, FolderTab, SecretChatInfo,
-        VoipCallView,
+        AccountProfile, ActiveSessionSummary, AppSnapshot, AuthStage, ChatId, ChatInfoView,
+        ChatMessage, ClientCommand, ConnectionStatus, ContactSummary, DialogSummary, DirtySlices,
+        ExpressionPickerState, FolderTab, ForumTopicSummary, InChatSearchState, MessageReadByState,
+        PinnedMessageSummary, SecretChatInfo, VoipCallView,
     },
 };
 
@@ -54,6 +55,25 @@ pub(crate) struct MessagesSlice {
     pub(crate) first_unread_id: Option<i64>,
     pub(crate) read_inbox_max_id: i64,
     pub(crate) voice_playback_speed: f32,
+    pub(crate) pinned_messages: Arc<[PinnedMessageSummary]>,
+    pub(crate) in_chat_search: Option<InChatSearchState>,
+    pub(crate) jump_target_message_id: Option<i64>,
+    pub(crate) message_read_by: Option<MessageReadByState>,
+    pub(crate) forum_topics: Arc<[ForumTopicSummary]>,
+    pub(crate) active_forum_topic_id: Option<i32>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct SessionsSlice {
+    pub(crate) sessions: Arc<[ActiveSessionSummary]>,
+    pub(crate) loading: bool,
+}
+
+fn sessions_slice_from(snap: &AppSnapshot) -> SessionsSlice {
+    SessionsSlice {
+        sessions: Arc::from(snap.active_sessions.as_slice()),
+        loading: snap.sessions_loading,
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -98,6 +118,12 @@ fn messages_slice_from(snap: &AppSnapshot) -> MessagesSlice {
         first_unread_id: snap.first_unread_id,
         read_inbox_max_id: snap.read_inbox_max_id,
         voice_playback_speed: snap.voice_playback_speed,
+        pinned_messages: Arc::from(snap.pinned_messages.as_slice()),
+        in_chat_search: snap.in_chat_search.clone(),
+        jump_target_message_id: snap.jump_target_message_id,
+        message_read_by: snap.message_read_by.clone(),
+        forum_topics: Arc::from(snap.forum_topics.as_slice()),
+        active_forum_topic_id: snap.active_forum_topic_id,
     }
 }
 
@@ -117,6 +143,9 @@ struct TelegramRepositoryInner {
     dialogs: MutableStateFlow<DialogsSlice>,
     active_chat: MutableStateFlow<Option<ChatId>>,
     discussion: MutableStateFlow<Option<Arc<Discussion>>>,
+    chat_info: MutableStateFlow<Option<ChatInfoView>>,
+    sessions: MutableStateFlow<SessionsSlice>,
+    expression_picker: MutableStateFlow<Arc<ExpressionPickerState>>,
     messages: MutableStateFlow<MessagesSlice>,
     call: MutableStateFlow<Option<VoipCallView>>,
     recording: MutableStateFlow<RecordingSlice>,
@@ -141,6 +170,9 @@ impl TelegramRepository {
         let dialogs = dialogs_slice_from(client.snapshot_ref());
         let active_chat = client.snapshot_ref().active_chat;
         let discussion = client.snapshot_ref().discussion.clone();
+        let chat_info = client.snapshot_ref().chat_info.clone();
+        let sessions = sessions_slice_from(client.snapshot_ref());
+        let expression_picker = Arc::new(client.snapshot_ref().expression_picker.clone());
         let messages = messages_slice_from(client.snapshot_ref());
         let call = client.snapshot_ref().active_call.clone();
         let recording = recording_slice_from(client.snapshot_ref());
@@ -156,6 +188,9 @@ impl TelegramRepository {
                 dialogs: MutableStateFlow::new(dialogs),
                 active_chat: MutableStateFlow::new(active_chat),
                 discussion: MutableStateFlow::new(discussion),
+                chat_info: MutableStateFlow::new(chat_info),
+                sessions: MutableStateFlow::new(sessions),
+                expression_picker: MutableStateFlow::new(expression_picker),
                 messages: MutableStateFlow::new(messages),
                 call: MutableStateFlow::new(call),
                 recording: MutableStateFlow::new(recording),
@@ -180,6 +215,11 @@ impl TelegramRepository {
                 dialogs: MutableStateFlow::new(dialogs_slice_from(&initial)),
                 active_chat: MutableStateFlow::new(initial.active_chat),
                 discussion: MutableStateFlow::new(initial.discussion.clone()),
+                chat_info: MutableStateFlow::new(initial.chat_info.clone()),
+                sessions: MutableStateFlow::new(sessions_slice_from(&initial)),
+                expression_picker: MutableStateFlow::new(Arc::new(
+                    initial.expression_picker.clone(),
+                )),
                 messages: MutableStateFlow::new(messages_slice_from(&initial)),
                 call: MutableStateFlow::new(initial.active_call.clone()),
                 recording: MutableStateFlow::new(recording_slice_from(&initial)),
@@ -286,6 +326,17 @@ impl TelegramRepository {
         if dirty.intersects(DirtySlices::DISCUSSION) {
             self.inner.discussion.set(snap.discussion.clone());
         }
+        if dirty.intersects(DirtySlices::CHAT_INFO) {
+            self.inner.chat_info.set(snap.chat_info.clone());
+        }
+        if dirty.intersects(DirtySlices::SESSIONS) {
+            self.inner.sessions.set(sessions_slice_from(snap));
+        }
+        if dirty.intersects(DirtySlices::EXPRESSION) {
+            self.inner
+                .expression_picker
+                .set(Arc::new(snap.expression_picker.clone()));
+        }
         if dirty.intersects(DirtySlices::CALL) {
             self.inner.call.set(snap.active_call.clone());
         }
@@ -324,6 +375,18 @@ impl TelegramRepository {
 
     pub(crate) fn discussion(&self) -> StateFlow<Option<Arc<Discussion>>> {
         self.inner.discussion.as_state_flow()
+    }
+
+    pub(crate) fn chat_info(&self) -> StateFlow<Option<ChatInfoView>> {
+        self.inner.chat_info.as_state_flow()
+    }
+
+    pub(crate) fn sessions(&self) -> StateFlow<SessionsSlice> {
+        self.inner.sessions.as_state_flow()
+    }
+
+    pub(crate) fn expression_picker(&self) -> StateFlow<Arc<ExpressionPickerState>> {
+        self.inner.expression_picker.as_state_flow()
     }
 
     pub(crate) fn messages(&self) -> StateFlow<MessagesSlice> {
