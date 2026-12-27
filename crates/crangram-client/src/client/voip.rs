@@ -21,8 +21,9 @@ use crangram_voip::{
     },
 };
 use cranpose_services::{
-    AccessUnit, DecoderConfig, DecoderOutput, UdpSocketHandle, VideoCodec, VideoDecoder,
-    acquire_background_work, fill_random, latest_camera_frame, sockets, start_camera, stop_camera,
+    AccessUnit, CameraError, CameraState, DecoderConfig, DecoderOutput, LensFacing,
+    UdpSocketHandle, VideoCodec, VideoDecoder, acquire_background_work, camera, camera_lenses,
+    camera_state, fill_random, latest_camera_frame, sockets, start_camera, stop_camera,
     unix_time_ms,
 };
 use zeroize::Zeroize;
@@ -70,11 +71,60 @@ pub(crate) fn handle_start_call(
     secret::request_dh_config(c);
 }
 
+fn format_camera_error(err: &CameraError) -> String {
+    match err {
+        CameraError::PermissionDenied => {
+            "Camera permission denied — allow camera access for CranGram in system settings."
+                .to_string()
+        }
+        CameraError::Unsupported => "No compatible camera is available on this device.".to_string(),
+        CameraError::NotRunning => "Camera is not running.".to_string(),
+        CameraError::Failed(msg) => format!("Camera unavailable: {msg}"),
+    }
+}
+
+fn ensure_call_camera_started(call: &mut ActiveCall) -> Option<String> {
+    if call.camera_started {
+        return None;
+    }
+    let lenses = camera_lenses();
+    if lenses.active.is_none()
+        && let Some(front) = lenses
+            .lenses
+            .iter()
+            .find(|lens| lens.facing == LensFacing::Front)
+        && let Some(cam) = camera()
+    {
+        let _ = cam.use_lens(&front.id);
+    }
+    match start_camera() {
+        Ok(()) => {
+            call.camera_started = true;
+            None
+        }
+        Err(err) => {
+            log::warn!("call camera unavailable: {err}");
+            call.local_video_active = false;
+            call.camera_started = false;
+            if let Some(ref mut tg) = call.tgcalls {
+                tg.set_local_video_active(false);
+            }
+            Some(format_camera_error(&err))
+        }
+    }
+}
+
 pub(crate) fn handle_accept_call(c: &mut TelegramClient) {
     c.send_rpc_tracked(&functions::phone::GetCallConfig, PendingRpc::GetCallConfig);
     let action_res = c.active_call.as_mut().map(|call| call.session.accept());
     match action_res {
         Some(Ok(action)) => {
+            if let Some(ref mut call) = c.active_call
+                && call.local_video_active
+                && let Some(banner) = ensure_call_camera_started(call)
+            {
+                c.status_banner = Some(banner);
+            }
             dispatch_call_action(c, action);
             c.mark_dirty();
         }
@@ -123,24 +173,26 @@ pub(crate) fn handle_toggle_call_speaker(c: &mut TelegramClient) {
 }
 
 pub(crate) fn handle_toggle_call_video(c: &mut TelegramClient) {
-    let Some(ref mut call) = c.active_call else {
-        return;
-    };
-    let next = !call.local_video_active;
-    call.local_video_active = next;
-    if next {
-        if !call.camera_started {
-            match start_camera() {
-                Ok(()) => call.camera_started = true,
-                Err(err) => log::warn!("call camera unavailable: {err}"),
-            }
+    let banner = {
+        let Some(ref mut call) = c.active_call else {
+            return;
+        };
+        let next = !call.local_video_active;
+        call.local_video_active = next;
+        let mut error_banner = None;
+        if next {
+            error_banner = ensure_call_camera_started(call);
+        } else if call.camera_started {
+            stop_camera();
+            call.camera_started = false;
         }
-    } else if call.camera_started {
-        stop_camera();
-        call.camera_started = false;
-    }
-    if let Some(ref mut tg) = call.tgcalls {
-        tg.set_local_video_active(next);
+        if let Some(ref mut tg) = call.tgcalls {
+            tg.set_local_video_active(call.local_video_active);
+        }
+        error_banner
+    };
+    if let Some(msg) = banner {
+        c.status_banner = Some(msg);
     }
     c.mark_dirty();
 }
@@ -216,6 +268,18 @@ fn begin_outgoing_call(
         end_reason: None,
         last_ui_state: None,
     });
+    let mut camera_banner = None;
+    {
+        let Some(ref mut call) = c.active_call else {
+            return;
+        };
+        if call.local_video_active && !call.camera_started {
+            camera_banner = ensure_call_camera_started(call);
+        }
+    }
+    if let Some(msg) = camera_banner {
+        c.status_banner = Some(msg);
+    }
     dispatch_call_action(c, action);
     c.mark_dirty();
 }
@@ -542,6 +606,7 @@ fn dispatch_call_action(c: &mut TelegramClient, action: CallAction) {
 fn start_call_media(c: &mut TelegramClient, webrtc_servers: Vec<WebRtcIceServer>) {
     c.voice_player.stop(&mut c.audio);
     let mut initial_signaling: Option<(i64, i64, Vec<Vec<u8>>)> = None;
+    let mut camera_banner: Option<String> = None;
     {
         let Some(ref mut call) = c.active_call else {
             return;
@@ -616,14 +681,14 @@ fn start_call_media(c: &mut TelegramClient, webrtc_servers: Vec<WebRtcIceServer>
             );
         }
         if call.local_video_active && !call.camera_started {
-            match start_camera() {
-                Ok(()) => call.camera_started = true,
-                Err(err) => log::warn!("failed to start call camera: {err}"),
-            }
+            camera_banner = ensure_call_camera_started(call);
         }
         if call.bg_lease.is_none() {
             call.bg_lease = Some(acquire_background_work("Active Telegram call"));
         }
+    }
+    if let Some(msg) = camera_banner {
+        c.status_banner = Some(msg);
     }
     if let Some((call_id, access_hash, payloads)) = initial_signaling {
         dispatch_tgcalls_signaling(c, call_id, access_hash, payloads);
@@ -707,11 +772,24 @@ pub(crate) fn tick_active_call(c: &mut TelegramClient, now_ms: u64) {
     }
     let mut out_signaling: Option<(i64, i64, Vec<Vec<u8>>)> = None;
     let mut fatal_disconnect: Option<String> = None;
+    let mut camera_banner: Option<String> = None;
     let mut mark_dirty = false;
     {
         let Some(ref mut call) = c.active_call else {
             return;
         };
+        if call.camera_started
+            && call.local_video_active
+            && let CameraState::Failed(err) = camera_state()
+        {
+            call.local_video_active = false;
+            call.camera_started = false;
+            if let Some(ref mut tg) = call.tgcalls {
+                tg.set_local_video_active(false);
+            }
+            camera_banner = Some(format_camera_error(&err));
+            mark_dirty = true;
+        }
         if let Some(ref mut tg) = call.tgcalls {
             let local_addr = call
                 .udp
@@ -919,6 +997,9 @@ pub(crate) fn tick_active_call(c: &mut TelegramClient, now_ms: u64) {
                 mark_dirty = true;
             }
         }
+    }
+    if let Some(msg) = camera_banner {
+        c.status_banner = Some(msg);
     }
     if let Some((call_id, access_hash, payloads)) = out_signaling {
         dispatch_tgcalls_signaling(c, call_id, access_hash, payloads);

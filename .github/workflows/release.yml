@@ -1,6 +1,7 @@
 name: Release
 
 on:
+  workflow_dispatch:
   push:
     tags: ["v*"]
 
@@ -12,6 +13,7 @@ env:
 
 jobs:
   create-release:
+    if: github.event_name == 'push'
     name: Create GitHub Release
     runs-on: ubuntu-latest
     outputs:
@@ -27,6 +29,7 @@ jobs:
           generate_release_notes: true
 
   desktop:
+    if: github.event_name == 'push'
     name: Desktop ${{ matrix.platform }}
     needs: create-release
     runs-on: ${{ matrix.runner }}
@@ -40,7 +43,7 @@ jobs:
             executable: crangram
             extension: tar.gz
           - platform: macos-aarch64
-            runner: macos-15
+            runner: macos-latest
             target: aarch64-apple-darwin
             executable: crangram
             extension: tar.gz
@@ -65,6 +68,13 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: ./scripts/curl-github-token.sh
+      - name: Import Developer ID signing certificate
+        if: matrix.platform == 'macos-aarch64'
+        shell: bash
+        env:
+          P12_BASE64: ${{ secrets.CRANGRAM_MACOS_DEVID_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.CRANGRAM_MACOS_DEVID_P12_PASSWORD }}
+        run: bash scripts/release/macos-signing.sh prepare
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.100.0"
@@ -73,19 +83,49 @@ jobs:
         with:
           key: release-${{ matrix.platform }}
       - name: Build release binary
-        run: cargo build --release -p crangram-app --bin crangram --target ${{ matrix.target }}
-      - name: Package release binary
+        shell: bash
+        env:
+          CRANGRAM_API_ID: ${{ secrets.CRANGRAM_API_ID }}
+          CRANGRAM_API_HASH: ${{ secrets.CRANGRAM_API_HASH }}
+        run: |
+          test -n "$CRANGRAM_API_ID" && test -n "$CRANGRAM_API_HASH" || { echo "CRANGRAM_API_ID and CRANGRAM_API_HASH secrets must be set for release builds" >&2; exit 1; }
+          cargo build --locked --release -p crangram-app --bin crangram --target ${{ matrix.target }}
+      - name: Package and sign release bundle
         shell: bash
         env:
           VERSION: ${{ needs.create-release.outputs.version }}
+          CRANGRAM_VERSION: ${{ needs.create-release.outputs.version }}
           PLATFORM: ${{ matrix.platform }}
           EXECUTABLE: ${{ matrix.executable }}
           EXTENSION: ${{ matrix.extension }}
           TARGET: ${{ matrix.target }}
+          ASC_P8_BASE64: ${{ secrets.CRANGRAM_ASC_API_KEY_P8_BASE64 }}
+          ASC_KEY_ID: ${{ secrets.CRANGRAM_ASC_API_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.CRANGRAM_ASC_API_ISSUER_ID }}
         run: |
+          set -euo pipefail
           package="crangram-${VERSION}-${PLATFORM}"
           mkdir -p release-assets "$package"
-          cp "target/${TARGET}/release/${EXECUTABLE}" "$package/"
+          if [ "$PLATFORM" = "macos-aarch64" ]; then
+            app="$package/CranGram.app"
+            mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+            cp "target/${TARGET}/release/${EXECUTABLE}" "$app/Contents/MacOS/crangram"
+            cp platform/macos/Info.plist "$app/Contents/Info.plist"
+            python3 scripts/release/apple-version.py "$app/Contents/Info.plist"
+            if [ -f target/cranpose/crangram-app-usage.plist ]; then
+              /usr/libexec/PlistBuddy -c "Merge target/cranpose/crangram-app-usage.plist" "$app/Contents/Info.plist" >/dev/null
+            fi
+            cp assets/icon/CranGram.icns "$app/Contents/Resources/CranGram.icns"
+            cp platform/apple/PrivacyInfo.xcprivacy "$app/Contents/Resources/PrivacyInfo.xcprivacy"
+            bash scripts/release/macos-signing.sh sign "$app"
+          elif [ "$PLATFORM" = "linux-x86_64" ]; then
+            cp "target/${TARGET}/release/${EXECUTABLE}" "$package/"
+            cp assets/icon/crangram-512.png "$package/dev.cranpose.crangram.png"
+            cp platform/linux/dev.cranpose.crangram.desktop "$package/"
+          else
+            cp "target/${TARGET}/release/${EXECUTABLE}" "$package/"
+            cp assets/icon/crangram.ico "$package/"
+          fi
           cp README.md LICENSE* "$package/"
           if [ "$EXTENSION" = zip ]; then
             powershell -Command "Compress-Archive -Path '$package/*' -DestinationPath 'release-assets/$package.zip'"
@@ -97,11 +137,91 @@ jobs:
         with:
           files: release-assets/*
           fail_on_unmatched_files: true
+      - name: Restore keychain search list
+        if: always() && matrix.platform == 'macos-aarch64'
+        shell: bash
+        run: bash scripts/release/macos-signing.sh cleanup
+
+  android:
+    if: github.event_name == 'push'
+    name: Android APK
+    needs: create-release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.0"
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-android
+          cache-bin: false
+      - name: Install Android NDK and cargo-ndk
+        shell: bash
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-36" "platforms;android-37" "build-tools;37.0.0" "ndk;29.0.14206865"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
+          echo "$ANDROID_HOME/ndk/29.0.14206865/toolchains/llvm/prebuilt/linux-x86_64/bin" >> "$GITHUB_PATH"
+          cargo install cargo-ndk --locked
+      - name: Materialize release keystore
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.CRANGRAM_RELEASE_KEYSTORE_BASE64 }}
+        run: |
+          test -n "$KEYSTORE_BASE64" || { echo "CRANGRAM_RELEASE_KEYSTORE_BASE64 secret is missing" >&2; exit 1; }
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/crangram-release.jks"
+          echo "CRANGRAM_RELEASE_KEYSTORE=$RUNNER_TEMP/crangram-release.jks" >> "$GITHUB_ENV"
+      - name: Build signed release APKs
+        working-directory: platform/android
+        shell: bash
+        env:
+          CRANGRAM_VERSION: ${{ needs.create-release.outputs.version }}
+          CRANGRAM_API_ID: ${{ secrets.CRANGRAM_API_ID }}
+          CRANGRAM_API_HASH: ${{ secrets.CRANGRAM_API_HASH }}
+          CRANGRAM_RELEASE_KEYSTORE_PASSWORD: ${{ secrets.CRANGRAM_RELEASE_KEYSTORE_PASSWORD }}
+          CRANGRAM_RELEASE_KEY_ALIAS: ${{ secrets.CRANGRAM_RELEASE_KEY_ALIAS }}
+          CRANGRAM_RELEASE_KEY_PASSWORD: ${{ secrets.CRANGRAM_RELEASE_KEY_PASSWORD }}
+        run: |
+          test -n "$CRANGRAM_API_ID" && test -n "$CRANGRAM_API_HASH" || { echo "CRANGRAM_API_ID and CRANGRAM_API_HASH secrets must be set for release builds" >&2; exit 1; }
+          ./gradlew --no-daemon :app:assembleRelease
+      - name: Verify APK signatures
+        shell: bash
+        run: |
+          set -euo pipefail
+          for apk in platform/android/app/build/outputs/apk/release/app-*-release.apk; do
+            "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --print-certs "$apk" | tee -a certs.txt
+          done
+          grep -q "CN=CranGram" certs.txt || { echo "APK is not signed with the CranGram release key" >&2; exit 1; }
+      - name: Stage Android APKs
+        shell: bash
+        env:
+          VERSION: ${{ needs.create-release.outputs.version }}
+        run: |
+          mkdir -p release-assets
+          for apk in platform/android/app/build/outputs/apk/release/app-*-release.apk; do
+            abi=$(basename "$apk" | sed 's/^app-\(.*\)-release\.apk$/\1/')
+            cp "$apk" "release-assets/crangram-${VERSION}-android-${abi}.apk"
+          done
+      - name: Publish Android artifacts
+        uses: softprops/action-gh-release@v3
+        with:
+          files: release-assets/*
+          fail_on_unmatched_files: true
 
   ios:
+    if: github.event_name == 'push'
     name: iOS device and simulator
     needs: create-release
-    runs-on: macos-15
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@master
@@ -111,31 +231,88 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: release-ios
-      - name: Build iOS release binaries
+      - name: Build iOS device and simulator bundles
+        shell: bash
         env:
-          IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+          PROFILE: release
+          CRANGRAM_VERSION: ${{ needs.create-release.outputs.version }}
+          CRANGRAM_API_ID: ${{ secrets.CRANGRAM_API_ID }}
+          CRANGRAM_API_HASH: ${{ secrets.CRANGRAM_API_HASH }}
         run: |
-          cargo build --release -p crangram-app --bin crangram-ios --no-default-features --features ios --target aarch64-apple-ios
-          cargo build --release -p crangram-app --bin crangram-ios --no-default-features --features ios --target aarch64-apple-ios-sim
+          test -n "$CRANGRAM_API_ID" && test -n "$CRANGRAM_API_HASH" || { echo "CRANGRAM_API_ID and CRANGRAM_API_HASH secrets must be set for release builds" >&2; exit 1; }
+          platform/ios/build-app.sh aarch64-apple-ios
+          platform/ios/build-app.sh aarch64-apple-ios-sim
       - name: Package iOS artifacts
         shell: bash
         env:
           VERSION: ${{ needs.create-release.outputs.version }}
         run: |
-          mkdir -p release-assets staging/Payload
-          for target in aarch64-apple-ios aarch64-apple-ios-sim; do
-            app="target/${target}/release/CranGram.app"
-            rm -rf "$app"
-            mkdir -p "$app"
-            cp "target/${target}/release/crangram-ios" "$app/CranGram"
-            cp ios/Info.plist "$app/Info.plist"
-            codesign --force --sign - "$app"
-          done
-          cp -R target/aarch64-apple-ios/release/CranGram.app staging/Payload/
-          (cd staging && zip -qry "../release-assets/crangram-${VERSION}-ios-unsigned.ipa" Payload)
-          (cd target/aarch64-apple-ios-sim/release && zip -qry "../../../release-assets/crangram-${VERSION}-ios-simulator.app.zip" CranGram.app)
+          set -euo pipefail
+          mkdir -p release-assets
+          payload="$RUNNER_TEMP/Payload"
+          rm -rf "$payload"
+          mkdir -p "$payload"
+          cp -R target/aarch64-apple-ios/release/CranGram.app "$payload/"
+          (cd "$RUNNER_TEMP" && zip -qry "ipa.zip" Payload)
+          mv "$RUNNER_TEMP/ipa.zip" "release-assets/crangram-${VERSION}-ios.ipa"
+          (cd target/aarch64-apple-ios-sim/release && zip -qry "$RUNNER_TEMP/sim.zip" CranGram.app)
+          mv "$RUNNER_TEMP/sim.zip" "release-assets/crangram-${VERSION}-ios-simulator.app.zip"
       - name: Publish iOS artifacts
         uses: softprops/action-gh-release@v3
         with:
           files: release-assets/*
           fail_on_unmatched_files: true
+
+  verify-macos-signing:
+    if: github.event_name == 'workflow_dispatch'
+    name: Verify macOS signing and notarization
+    runs-on: macos-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+      - name: Import Developer ID signing certificate
+        env:
+          P12_BASE64: ${{ secrets.CRANGRAM_MACOS_DEVID_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.CRANGRAM_MACOS_DEVID_P12_PASSWORD }}
+        run: bash scripts/release/macos-signing.sh prepare
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.0"
+          targets: aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-macos-aarch64
+      - name: Build, sign, notarize, and validate CranGram.app
+        env:
+          CRANGRAM_API_ID: ${{ secrets.CRANGRAM_API_ID }}
+          CRANGRAM_API_HASH: ${{ secrets.CRANGRAM_API_HASH }}
+          ASC_P8_BASE64: ${{ secrets.CRANGRAM_ASC_API_KEY_P8_BASE64 }}
+          ASC_KEY_ID: ${{ secrets.CRANGRAM_ASC_API_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.CRANGRAM_ASC_API_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          test -n "$CRANGRAM_API_ID" && test -n "$CRANGRAM_API_HASH" || { echo "CRANGRAM_API_ID and CRANGRAM_API_HASH secrets must be set for release builds" >&2; exit 1; }
+          cargo build --locked --release -p crangram-app --bin crangram --target aarch64-apple-darwin
+          app="$RUNNER_TEMP/CranGram.app"
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+          cp target/aarch64-apple-darwin/release/crangram "$app/Contents/MacOS/crangram"
+          cp platform/macos/Info.plist "$app/Contents/Info.plist"
+          python3 scripts/release/apple-version.py "$app/Contents/Info.plist"
+          if [ -f target/cranpose/crangram-app-usage.plist ]; then
+            /usr/libexec/PlistBuddy -c "Merge target/cranpose/crangram-app-usage.plist" "$app/Contents/Info.plist" >/dev/null
+          fi
+          cp assets/icon/CranGram.icns "$app/Contents/Resources/CranGram.icns"
+          cp platform/apple/PrivacyInfo.xcprivacy "$app/Contents/Resources/PrivacyInfo.xcprivacy"
+          bash scripts/release/macos-signing.sh sign "$app"
+      - name: Save notarization receipt
+        uses: actions/upload-artifact@v5
+        with:
+          name: macos-notarization-receipt
+          path: ${{ env.CRANGRAM_SIGN_STATE }}/notarization.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: Restore keychain search list
+        if: always()
+        run: bash scripts/release/macos-signing.sh cleanup

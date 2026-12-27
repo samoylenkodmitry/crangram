@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=CranGram
+GenericName=Telegram Messenger
+Comment=Pure-Rust Telegram client built with Cranpose
+Exec=crangram
+Icon=dev.cranpose.crangram
+Terminal=false
+Categories=Network;InstantMessaging;Chat;
+StartupWMClass=dev.cranpose.crangram
+Keywords=telegram;messenger;chat;voip;secret;

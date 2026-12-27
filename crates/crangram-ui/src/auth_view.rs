@@ -21,7 +21,7 @@ use cranpose_coroflow::{CollectFlow, Handle, StateFlowCollect, viewModel};
 
 use crate::{
     data::AppServices,
-    icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButton},
+    icons::{BrandMark, IconButtonSpec, IconKind, VectorIcon, VectorIconButton},
     presentation::AuthViewModel,
     theme::{CrangramPalette, centered_text_style, link_style, text_style},
     widgets::{
@@ -114,16 +114,7 @@ fn AuthHeader(connection: ConnectionStatus, conn_label: &'static str, palette: C
             .horizontal_alignment(HorizontalAlignment::CenterHorizontally),
         move || {
             let conn = connection.clone();
-            Box(
-                Modifier::empty()
-                    .size_points(60.0, 60.0)
-                    .background(palette.accent)
-                    .rounded_corners(30.0),
-                BoxSpec::new().content_alignment(Alignment::CENTER),
-                move || {
-                    VectorIcon(IconKind::Send, palette.text_on_accent, 28.0);
-                },
-            );
+            BrandMark(68.0);
             Text(
                 "CranGram",
                 Modifier::empty(),

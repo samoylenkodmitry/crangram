@@ -12,14 +12,18 @@ use cranpose::{
     DisposableEffect,
     modal::register_modal,
     prelude::{
-        Alignment, Box, BoxSpec, Brush, Canvas, Color, Column, ColumnSpec, CornerRadii,
-        HorizontalAlignment, LinearArrangement, Modifier, Point, Rect, RoundedCornerShape, Row,
-        RowSpec, ScrollState, Size, Stroke, Text, VerticalAlignment, composable, remember,
-        rememberMutableStateOf, window_insets,
+        Alignment, Box, BoxSpec, Brush, Canvas, CollectEvents, Color, Column, ColumnSpec,
+        CornerRadii, HorizontalAlignment, ImageBitmap, LinearArrangement, Modifier, Point, Rect,
+        RoundedCornerShape, Row, RowSpec, ScrollState, Size, Stroke, Text, VerticalAlignment,
+        composable, remember, rememberMutableStateOf, window_insets,
     },
     text::FontWeight,
 };
 use cranpose_coroflow::{CollectFlow, Handle, StateFlowCollect};
+use cranpose_services::{
+    CameraFrame, CameraState, camera, camera_state, latest_camera_frame, rememberCameraFrames,
+    rememberCameraLenses,
+};
 
 use crate::{
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButton},
@@ -291,6 +295,10 @@ fn FullScreenCallView(call: VoipCallView, palette: CrangramPalette, vm: Handle<C
                         },
                     );
 
+                    if call_inner.local_video_active {
+                        LocalCameraPreviewCard(palette);
+                    }
+
                     let call_col = call_inner.clone();
                     let status_col = status_inner.clone();
                     Column(
@@ -352,18 +360,241 @@ fn FullScreenCallView(call: VoipCallView, palette: CrangramPalette, vm: Handle<C
                                 CallMetricsPill(&call_col, palette);
                                 MicLevelMeter(call_col.mic_level, palette.secret_green);
                             }
-                            CallActionButtons(
-                                CallControlsState {
-                                    state: call_col.state,
-                                    muted: call_col.muted,
-                                    speaker: call_col.speaker,
-                                    video_active: call_col.local_video_active,
+                            Box(
+                                if show_video_stage {
+                                    Modifier::empty()
+                                        .background(Color::from_rgba_u8(0x08, 0x10, 0x1A, 0xB8))
+                                        .rounded_corners(24.0)
+                                        .border(
+                                            1.0,
+                                            Brush::solid(Color::from_rgba_u8(255, 255, 255, 32)),
+                                            RoundedCornerShape::uniform(24.0),
+                                        )
+                                        .padding_symmetric(14.0, 12.0)
+                                } else {
+                                    Modifier::empty()
                                 },
-                                palette,
-                                vm,
+                                BoxSpec::new(),
+                                move || {
+                                    CallActionButtons(
+                                        CallControlsState {
+                                            state: call_col.state,
+                                            muted: call_col.muted,
+                                            speaker: call_col.speaker,
+                                            video_active: call_col.local_video_active,
+                                        },
+                                        palette,
+                                        vm,
+                                    );
+                                },
                             );
                         },
                     );
+                },
+            );
+        },
+    );
+}
+
+fn downscale_camera_frame(frame: &CameraFrame) -> Option<ImageBitmap> {
+    let upright = frame.upright_rgba8();
+    let sw = upright.width as usize;
+    let sh = upright.height as usize;
+    if sw == 0 || sh == 0 || upright.rgba.len() < sw.saturating_mul(sh).saturating_mul(4) {
+        return None;
+    }
+    const MAX_EDGE: usize = 240;
+    let (dw, dh) = if sw.max(sh) <= MAX_EDGE {
+        (sw, sh)
+    } else if sw >= sh {
+        (MAX_EDGE, ((sh * MAX_EDGE) / sw).max(1))
+    } else {
+        (((sw * MAX_EDGE) / sh).max(1), MAX_EDGE)
+    };
+    let mut pixels = vec![0u8; dw * dh * 4];
+    for dy in 0..dh {
+        let sy = (dy * sh) / dh;
+        for dx in 0..dw {
+            // Mirror horizontally for natural selfie framing.
+            let sx = ((dw - 1 - dx) * sw) / dw;
+            let src = (sy * sw + sx) * 4;
+            let dst = (dy * dw + dx) * 4;
+            pixels[dst..dst + 4].copy_from_slice(&upright.rgba[src..src + 4]);
+        }
+    }
+    ImageBitmap::from_rgba8(dw as u32, dh as u32, pixels).ok()
+}
+
+fn crop_src_rect(src_w: f32, src_h: f32, dst_w: f32, dst_h: f32) -> Rect {
+    if src_w <= 0.0 || src_h <= 0.0 || dst_w <= 0.0 || dst_h <= 0.0 {
+        return Rect::from_origin_size(
+            Point { x: 0.0, y: 0.0 },
+            Size {
+                width: src_w.max(1.0),
+                height: src_h.max(1.0),
+            },
+        );
+    }
+    let src_aspect = src_w / src_h;
+    let dst_aspect = dst_w / dst_h;
+    if src_aspect > dst_aspect {
+        let crop_w = src_h * dst_aspect;
+        Rect::from_origin_size(
+            Point {
+                x: (src_w - crop_w) * 0.5,
+                y: 0.0,
+            },
+            Size {
+                width: crop_w,
+                height: src_h,
+            },
+        )
+    } else {
+        let crop_h = src_w / dst_aspect;
+        Rect::from_origin_size(
+            Point {
+                x: 0.0,
+                y: (src_h - crop_h) * 0.5,
+            },
+            Size {
+                width: src_w,
+                height: crop_h,
+            },
+        )
+    }
+}
+
+#[composable]
+fn LocalCameraPreviewCard(palette: CrangramPalette) {
+    let preview = rememberMutableStateOf(|| {
+        latest_camera_frame()
+            .and_then(|frame| downscale_camera_frame(&frame).map(|bmp| (frame.sequence, bmp)))
+    });
+    CollectEvents(rememberCameraFrames(), (), move |frame| {
+        let prev_seq = preview.get_non_reactive().map(|(seq, _)| seq);
+        if prev_seq == Some(frame.sequence) {
+            return;
+        }
+        if let Some(bmp) = downscale_camera_frame(&frame) {
+            preview.set(Some((frame.sequence, bmp)));
+        }
+    });
+    let lenses_state = rememberCameraLenses().get();
+    let has_multiple_lenses = lenses_state.lenses.len() > 1;
+    let status_hint = match camera_state() {
+        CameraState::Starting => "Starting camera…",
+        CameraState::Failed(_) => "Camera unavailable",
+        _ => "You",
+    };
+    let current_bitmap = preview.get().map(|(_, bmp)| bmp);
+
+    Box(
+        Modifier::empty()
+            .align(Alignment::TOP_END)
+            .padding_each(0.0, 56.0, 0.0, 0.0),
+        BoxSpec::new(),
+        move || {
+            let bmp = current_bitmap.clone();
+            let lenses = lenses_state.clone();
+            Box(
+                Modifier::empty()
+                    .size_points(116.0, 154.0)
+                    .background(Color::from_rgb_u8(0x13, 0x22, 0x33))
+                    .rounded_corners(16.0)
+                    .clip_to_bounds()
+                    .border(
+                        1.5,
+                        Brush::solid(Color::from_rgba_u8(255, 255, 255, 76)),
+                        RoundedCornerShape::uniform(16.0),
+                    ),
+                BoxSpec::new().content_alignment(Alignment::CENTER),
+                move || {
+                    if let Some(bitmap) = bmp.clone() {
+                        Canvas(Modifier::empty().fill_max_size(), move |scope| {
+                            let size = scope.size();
+                            let src = crop_src_rect(
+                                bitmap.width() as f32,
+                                bitmap.height() as f32,
+                                size.width,
+                                size.height,
+                            );
+                            let dst = Rect::from_origin_size(Point { x: 0.0, y: 0.0 }, size);
+                            scope.draw_image_src(bitmap.clone(), src, dst, 1.0, None);
+                        });
+                    } else {
+                        Column(
+                            Modifier::empty().padding(10.0),
+                            ColumnSpec::new()
+                                .vertical_arrangement(LinearArrangement::SpacedBy(6.0))
+                                .horizontal_alignment(HorizontalAlignment::CenterHorizontally),
+                            move || {
+                                VectorIcon(IconKind::Video, palette.accent_text, 24.0);
+                                Text(
+                                    status_hint,
+                                    Modifier::empty(),
+                                    text_style(
+                                        11.0,
+                                        FontWeight::MEDIUM,
+                                        Color::from_rgb_u8(206, 222, 238),
+                                    ),
+                                );
+                            },
+                        );
+                    }
+                    Box(
+                        Modifier::empty()
+                            .align(Alignment::BOTTOM_START)
+                            .padding(6.0)
+                            .background(Color::from_rgba_u8(0x0B, 0x15, 0x20, 0xB0))
+                            .rounded_corners(8.0)
+                            .padding_symmetric(7.0, 2.0),
+                        BoxSpec::new(),
+                        move || {
+                            Text(
+                                "You",
+                                Modifier::empty(),
+                                text_style(
+                                    10.5,
+                                    FontWeight::SEMI_BOLD,
+                                    Color::from_rgb_u8(245, 248, 252),
+                                ),
+                            );
+                        },
+                    );
+                    if has_multiple_lenses {
+                        let lenses_click = lenses.clone();
+                        Box(
+                            Modifier::empty().align(Alignment::BOTTOM_END).padding(4.0),
+                            BoxSpec::new(),
+                            move || {
+                                let l = lenses_click.clone();
+                                VectorIconButton(
+                                    IconKind::SwitchCamera,
+                                    IconButtonSpec::compact(
+                                        Color::from_rgba_u8(0x0B, 0x15, 0x20, 0xC8),
+                                        Color::from_rgb_u8(245, 248, 252),
+                                        30.0,
+                                    ),
+                                    move || {
+                                        if l.lenses.len() < 2 {
+                                            return;
+                                        }
+                                        let current_idx = l
+                                            .active
+                                            .as_deref()
+                                            .and_then(|active| {
+                                                l.lenses.iter().position(|item| item.id == active)
+                                            })
+                                            .unwrap_or(0);
+                                        let next = &l.lenses[(current_idx + 1) % l.lenses.len()];
+                                        if let Some(cam) = camera() {
+                                            let _ = cam.use_lens(&next.id);
+                                        }
+                                    },
+                                );
+                            },
+                        );
+                    }
                 },
             );
         },

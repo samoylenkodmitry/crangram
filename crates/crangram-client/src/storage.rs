@@ -74,6 +74,19 @@ pub struct StoredSecretMessage {
     pub expires_at_ms: Option<u64>,
 }
 
+/// Returns compile-time Telegram API credentials embedded via `CRANGRAM_API_ID`
+/// and `CRANGRAM_API_HASH` (used by release binaries), if both are valid.
+#[must_use]
+pub fn bundled_api_credentials() -> Option<(i32, &'static str)> {
+    let raw_id = option_env!("CRANGRAM_API_ID")?.trim();
+    let raw_hash = option_env!("CRANGRAM_API_HASH")?.trim();
+    let api_id = raw_id.parse::<i32>().ok()?;
+    if api_id <= 0 || raw_hash.len() < 16 {
+        return None;
+    }
+    Some((api_id, raw_hash))
+}
+
 /// Persisted MTProto session credentials, home DC, clock offset, and updates cursor.
 ///
 /// Sensitive fields (`api_hash` and `auth_key`) are zeroized on drop and redacted from `Debug`.
@@ -151,6 +164,16 @@ impl Drop for SessionRecord {
 }
 
 impl SessionRecord {
+    /// Populates missing API credentials from compile-time release defaults when available.
+    pub fn apply_bundled_api_credentials(&mut self) {
+        if !self.has_api_credentials()
+            && let Some((api_id, api_hash)) = bundled_api_credentials()
+        {
+            self.api_id = api_id;
+            api_hash.clone_into(&mut self.api_hash);
+        }
+    }
+
     /// Encodes this record into the versioned `CGSN` v1 binary format.
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
