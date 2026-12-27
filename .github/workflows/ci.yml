@@ -59,7 +59,7 @@ jobs:
       - name: Clippy (crangram-ui preview)
         run: cargo clippy -p crangram-ui --features preview -- -D warnings
       - name: Headless chat tests
-        run: cargo test --locked -p crangram-ui --features preview --tests
+        run: cargo test --locked -p crangram-client -p crangram-ui --features crangram-ui/preview --tests
 
   desktop:
     name: Desktop ${{ matrix.os }}

@@ -6,6 +6,7 @@
 pub mod audio_bridge;
 pub mod client;
 pub mod dc_link;
+pub mod discussion;
 pub mod error;
 pub mod media;
 pub mod model;
@@ -15,6 +16,10 @@ pub mod storage;
 pub mod updates;
 
 pub use client::TelegramClient;
+pub use discussion::{
+    Discussion, DiscussionAction, DiscussionMessage, DiscussionStatus, DiscussionTarget,
+    PostComments,
+};
 pub use error::ClientError;
 pub use model::*;
 pub use qr::QrMatrix;

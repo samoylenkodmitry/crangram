@@ -101,6 +101,9 @@ pub(crate) fn handle_load_more_dialogs(c: &mut TelegramClient) {
 }
 
 pub(crate) fn handle_open_chat(c: &mut TelegramClient, chat: Option<ChatId>) {
+    if c.active_chat != chat {
+        super::discussion::close(c);
+    }
     c.active_chat = chat;
     c.first_unread_id = None;
     if let Some(chat_id) = chat {
@@ -966,6 +969,7 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
             c.mark_dirty();
         }
         enums::Update::DeleteChannelMessages(u) => {
+            super::discussion::on_delete(c, u.channel_id, &u.messages);
             record_channel_pts(c, u.channel_id, u.pts);
             let key = ChatId::Channel(u.channel_id).stable_key();
             if let Some(list) = c.messages.get_mut(&key) {
@@ -1325,6 +1329,7 @@ pub(crate) fn ingest_message(
             extracted.chat,
         );
     }
+    super::discussion::on_message(c, msg, &extracted.message, origin);
     messaging::append_message(c, extracted.chat, extracted.message, origin);
 }
 

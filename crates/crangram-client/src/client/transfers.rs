@@ -309,6 +309,7 @@ fn push_optimistic_media(
         c.cached_media_keys.insert(media_blob_key(&cache_key));
     }
     let msg = ChatMessage {
+        comments: None,
         id: random_id,
         sender_name: "You".to_owned(),
         outgoing: true,

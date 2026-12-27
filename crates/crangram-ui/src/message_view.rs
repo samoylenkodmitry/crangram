@@ -283,7 +283,7 @@ pub(crate) fn MessagePane(
         rememberClipboardPastes(),
         (chat_id, can_post_for_keys, composer_state.id()),
         move |data| {
-            if can_post_for_keys {
+            if can_post_for_keys && !vm.get().discussion_open() {
                 let _ = handle_clipboard_payload(
                     data,
                     PasteOrigin::PlatformEvent,
@@ -296,6 +296,9 @@ pub(crate) fn MessagePane(
 
     let unhandled_paste_ctx = paste_ctx.clone();
     UnhandledKeyEvents(move |event| {
+        if vm.get().discussion_open() {
+            return false;
+        }
         if can_post_for_keys
             && try_shortcut_paste(event, PasteOrigin::PaneShortcut, &unhandled_paste_ctx)
         {
@@ -441,7 +444,7 @@ pub(crate) fn MessagePane(
     let can_post = dialog.as_ref().is_none_or(|d| d.can_post);
     let is_muted = dialog.as_ref().is_some_and(|d| d.muted);
     let recording = state.recording;
-    let has_secret_info = secret_info.is_some();
+    let has_discussion = msgs_slice.has_discussion;
     let chat_title = dialog
         .as_ref()
         .map_or_else(String::new, |d| d.title.clone());
@@ -507,7 +510,7 @@ pub(crate) fn MessagePane(
                 ChatHeader(
                     chat_id,
                     dialog_col.clone(),
-                    has_secret_info,
+                    has_discussion,
                     secret_ttl,
                     layout.show_back,
                     palette,
@@ -931,7 +934,7 @@ pub(crate) fn EmptyChatPlaceholder(modifier: Modifier, palette: CrangramPalette)
 fn ChatHeader(
     chat_id: ChatId,
     dialog: Option<DialogSummary>,
-    has_secret_info: bool,
+    has_discussion: bool,
     secret_ttl: i32,
     show_back: bool,
     palette: CrangramPalette,
@@ -1077,6 +1080,15 @@ fn ChatHeader(
                     );
                 },
             );
+            if has_discussion && let ChatId::Channel(channel_id) = chat_id {
+                PillButton(
+                    "Discuss".into(),
+                    palette.accent_soft,
+                    palette.accent_text,
+                    Modifier::empty(),
+                    move || vm.get().on_open_discussion(channel_id, None),
+                );
+            }
             if supports_calls && let ChatId::User(uid) = chat_id {
                 let name_a = peer_name_call.clone();
                 VectorIconButton(
@@ -1097,7 +1109,7 @@ fn ChatHeader(
                     },
                 );
             }
-            if has_secret_info || is_secret {
+            if is_secret {
                 VectorIconButton(
                     IconKind::Shield,
                     IconButtonSpec::round(palette.secret_soft, palette.secret_text, 36.0),
@@ -1335,6 +1347,22 @@ fn MessageItemRow(
                             }
                         },
                     );
+                    if let (ChatId::Channel(channel_id), Some(info), Ok(post_id)) =
+                        (chat_id, msg_outer.comments, i32::try_from(msg_id))
+                    {
+                        let label = match info.count {
+                            0 => "Leave a comment".to_owned(),
+                            1 => "1 comment".to_owned(),
+                            n => format!("{n} comments"),
+                        };
+                        PillButton(
+                            label,
+                            palette.accent_soft,
+                            palette.accent_text,
+                            Modifier::empty(),
+                            move || vm.get().on_open_discussion(channel_id, Some(post_id)),
+                        );
+                    }
                     if !msg_outer.reactions.is_empty() {
                         ReactionsStrip(chat_id, msg_id, msg_outer.reactions.clone(), palette, vm);
                     }

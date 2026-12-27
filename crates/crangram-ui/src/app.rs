@@ -26,6 +26,7 @@ use cranpose_navigation::{NavController, NavHost, NavOptions, rememberNavControl
 use crate::{
     auth_view::AuthView,
     call_view::CallOverlaySlot,
+    comment_thread_view::DiscussionSlot,
     data::{AppServices, TelegramRepository},
     dialog_list::{DialogListPane, NewChatDialog, SidebarEdgeMode},
     drop_handler::{DropDispatchGate, dropped_text_payload, send_dropped_items},
@@ -240,7 +241,8 @@ fn AuthorizedShell(
     let export_buffer = rememberHandle(ExportBuffer::default);
     let export_scope = rememberCoroutineScope();
     CollectEvents(rememberDragAndDropDrops(), (), move |dropped| {
-        if drop_gate.get().take_handled() {
+        if drop_gate.get().take_handled() || services.get().telegram.discussion().value().is_some()
+        {
             return;
         }
         let Some(chat_id) = services.get().telegram.active_chat().value() else {
@@ -467,6 +469,7 @@ fn AuthorizedShell(
                 },
             );
 
+            DiscussionSlot(services, colors);
             CallOverlaySlot(call_vm, CallPresentation::FullScreen, colors);
             if show_settings.get() {
                 ViewModelStoreOwner(move || {

@@ -76,6 +76,7 @@ pub(crate) fn handle_send_text(
     let tl_entities = encode_entities(&body, &adjusted_entities);
     let reply_preview = reply_to_id.and_then(|id| resolve_reply_preview(c, chat, id));
     let local_msg = ChatMessage {
+        comments: None,
         id: random_id,
         sender_name: "You".to_owned(),
         outgoing: true,
@@ -99,9 +100,26 @@ pub(crate) fn handle_send_text(
     };
     c.pending_random_ids.insert(random_id, (chat, random_id));
     append_message(c, chat, local_msg, MessageOrigin::Live);
+    let req = text_request(
+        peer,
+        body,
+        tl_entities,
+        reply_to_id.map(|id| id as i32),
+        random_id,
+    );
+    c.send_rpc_tracked(&req, PendingRpc::SendText { chat, random_id });
+}
+
+pub(super) fn text_request(
+    peer: enums::InputPeer,
+    body: String,
+    tl_entities: Vec<enums::MessageEntity>,
+    reply_to_id: Option<i32>,
+    random_id: i64,
+) -> functions::messages::SendMessage {
     let reply_to = reply_to_id.map(|id| {
         enums::InputReplyTo::Message(Box::new(types::InputReplyToMessage {
-            reply_to_msg_id: id as i32,
+            reply_to_msg_id: id,
             top_msg_id: None,
             reply_to_peer_id: None,
             quote_text: None,
@@ -113,7 +131,7 @@ pub(crate) fn handle_send_text(
             quote_rich: None,
         }))
     });
-    let req = functions::messages::SendMessage {
+    functions::messages::SendMessage {
         no_webpage: false,
         silent: false,
         background: false,
@@ -136,8 +154,7 @@ pub(crate) fn handle_send_text(
         allow_paid_stars: None,
         suggested_post: None,
         rich_message: None,
-    };
-    c.send_rpc_tracked(&req, PendingRpc::SendText { chat, random_id });
+    }
 }
 
 pub(crate) fn handle_edit_message(
@@ -745,6 +762,7 @@ pub(crate) fn ingest_short_user_message(
     let forwarded_from = extract_forwarded_from(m.fwd_from.as_ref(), &c.users, &c.chats);
     let reply_to_id = extract_reply_to_id(m.reply_to.as_ref());
     let chat_msg = ChatMessage {
+        comments: None,
         id: i64::from(m.id),
         sender_name: sender_name.clone(),
         outgoing: m.out,
@@ -798,6 +816,7 @@ pub(crate) fn ingest_short_chat_message(
     let forwarded_from = extract_forwarded_from(m.fwd_from.as_ref(), &c.users, &c.chats);
     let reply_to_id = extract_reply_to_id(m.reply_to.as_ref());
     let chat_msg = ChatMessage {
+        comments: None,
         id: i64::from(m.id),
         sender_name: sender_name.clone(),
         outgoing: m.out,

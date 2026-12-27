@@ -122,6 +122,8 @@ impl UserRecord {
 /// Cached minimal group or channel metadata indexed by chat/channel ID.
 #[derive(Clone, Debug)]
 pub struct ChatRecord {
+    /// Whether the broadcast channel has an associated discussion group.
+    pub has_discussion: bool,
     /// Group or channel ID.
     pub id: i64,
     /// Access hash (zero for basic groups).
@@ -481,6 +483,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
         enums::Chat::Chat(c) => {
             let (photo_id, photo_dc_id, stripped_thumb) = extract_chat_photo(&c.photo);
             Some(ChatRecord {
+                has_discussion: false,
                 id: c.id,
                 access_hash: 0,
                 title: c.title.clone(),
@@ -504,6 +507,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 !c.left
             };
             Some(ChatRecord {
+                has_discussion: c.broadcast && c.has_link,
                 id: c.id,
                 access_hash: c.access_hash.unwrap_or(0),
                 title: c.title.clone(),
@@ -520,6 +524,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             })
         }
         enums::Chat::Forbidden(c) => Some(ChatRecord {
+            has_discussion: false,
             id: c.id,
             access_hash: 0,
             title: c.title.clone(),
@@ -535,6 +540,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             stripped_thumb: None,
         }),
         enums::Chat::ChannelForbidden(c) => Some(ChatRecord {
+            has_discussion: false,
             id: c.id,
             access_hash: c.access_hash,
             title: c.title.clone(),
@@ -1083,6 +1089,10 @@ pub fn extract_chat_message(
                 DeliveryState::Read
             };
             let chat_msg = ChatMessage {
+                comments: m
+                    .replies
+                    .as_ref()
+                    .and_then(crate::PostComments::from_replies),
                 id: i64::from(m.id),
                 sender_name,
                 outgoing: m.out,
@@ -1119,6 +1129,7 @@ pub fn extract_chat_message(
                 .map_or_else(String::new, |peer| peer_display_name(users, chats, peer));
             let text = format_message_action(&s.action, users, chats);
             let chat_msg = ChatMessage {
+                comments: None,
                 id: i64::from(s.id),
                 sender_name,
                 outgoing: s.out,

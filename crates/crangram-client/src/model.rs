@@ -1,10 +1,13 @@
 //! Shared reactive view-model types and commands between `crangram-client` and `crangram-ui`.
 
 use core::fmt;
+use std::sync::Arc;
 
 use crangram_mtproto::Environment;
 use crangram_voip::protocol::{CallEndReason, CallMedia, CallState, EndpointKind};
 use cranpose_services::DecodedFrames;
+
+use crate::{Discussion, DiscussionAction, DiscussionTarget, PostComments};
 
 /// Unified identifier for cloud users, groups, channels, and E2E secret chats.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -398,6 +401,8 @@ pub enum DeliveryState {
 /// One message rendered inside a conversation timeline.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChatMessage {
+    /// Comment section for a broadcast post.
+    pub comments: Option<PostComments>,
     /// Server message ID (or `random_id` for secret chat / pending local messages).
     pub id: i64,
     /// Sender display name.
@@ -587,6 +592,10 @@ pub struct ContactSummary {
 /// Complete immutable snapshot published to Cranpose UI after each client tick.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AppSnapshot {
+    /// Whether the active channel has a linked discussion group.
+    pub has_discussion: bool,
+    /// Open channel discussion, if any.
+    pub discussion: Option<Arc<Discussion>>,
     /// Connection status badge.
     pub connection: ConnectionStatus,
     /// Current authentication stage.
@@ -650,6 +659,8 @@ pub struct AppSnapshot {
 /// User actions dispatched from `crangram-ui` into `TelegramClient`.
 #[derive(Clone, Debug)]
 pub enum ClientCommand {
+    /// Perform an action in a specific channel discussion.
+    Discussion(DiscussionTarget, DiscussionAction),
     /// Saves Telegram developer API credentials and connects to the initial DC.
     SetApiCredentials {
         /// Numeric `api_id` from `my.telegram.org`.

@@ -4,7 +4,7 @@ use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use coroflow::{FlowExt, MainScope, MutableStateFlow, SharingStarted, StateFlow, combine4};
 use crangram_client::{
-    RichText,
+    DiscussionAction, DiscussionTarget, RichText,
     model::{ChatId, ClientCommand, DialogSummary},
     rebase_spans,
 };
@@ -235,6 +235,20 @@ impl ChatViewModel {
         }
         self.composer_mode.set(ComposerMode::Normal);
         true
+    }
+
+    pub(crate) fn on_open_discussion(&self, channel_id: i64, post_id: Option<i32>) {
+        self.telegram.dispatch(ClientCommand::Discussion(
+            DiscussionTarget {
+                channel_id,
+                post_id,
+            },
+            DiscussionAction::Open,
+        ));
+    }
+
+    pub(crate) fn discussion_open(&self) -> bool {
+        self.telegram.discussion().value().is_some()
     }
 
     pub(crate) fn on_pick_attachment(&self, chat: ChatId, kind: AttachmentKind) {

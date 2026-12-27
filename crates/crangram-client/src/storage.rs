@@ -734,6 +734,7 @@ fn decode_stored_secret_msg(r: &mut SliceReader<'_>) -> Result<StoredSecretMessa
     };
     Ok(StoredSecretMessage {
         message: ChatMessage {
+            comments: None,
             id,
             sender_name,
             outgoing,
