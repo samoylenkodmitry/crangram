@@ -1,0 +1,165 @@
+//! Headless UI tests for creating groups/channels, opening Telegram links, and managing active sessions.
+
+#![cfg(feature = "preview")]
+
+use std::{cell::RefCell, rc::Rc};
+
+mod support;
+
+use crangram_client::{
+    AccountProfile, ActiveSessionSummary, ClientCommand, CreateChatKind, TextSpan, TextStyleKind,
+};
+use support::{conversation, render};
+
+#[test]
+fn new_chat_dialog_creates_group_channel_and_opens_telegram_link() {
+    let mut snap = conversation();
+    snap.active_chat = None;
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+
+    // Create Group
+    assert!(robot.find_by_tag("open-new-chat-btn").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("newchat-tab-group").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("new-group-title").click());
+    assert!(robot.shell_mut().on_paste("Rust Builders"));
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("create-group-submit").click());
+    robot.wait_for_motion();
+
+    assert!(commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::CreateGroup { title, .. } if title == "Rust Builders"
+    )));
+
+    // Create Channel
+    assert!(robot.find_by_tag("open-new-chat-btn").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("newchat-tab-channel").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("new-channel-title").click());
+    assert!(robot.shell_mut().on_paste("Daily Updates"));
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("new-channel-about").click());
+    assert!(robot.shell_mut().on_paste("Pure Rust news"));
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("create-channel-submit").click());
+    robot.wait_for_motion();
+
+    assert!(commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::CreateChannel {
+            title,
+            about,
+            kind: CreateChatKind::Channel,
+        } if title == "Daily Updates" && about == "Pure Rust news"
+    )));
+
+    // Open Telegram invite link
+    assert!(robot.find_by_tag("open-new-chat-btn").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("newchat-tab-link").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("join-link-input").click());
+    assert!(robot.shell_mut().on_paste("https://t.me/leetcode_daily/42"));
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("join-link-submit").click());
+    robot.wait_for_motion();
+
+    assert!(commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::OpenTelegramLink(link) if link == "https://t.me/leetcode_daily/42"
+    )));
+}
+
+#[test]
+fn settings_active_sessions_loads_and_terminates_remote_device() {
+    let mut snap = conversation();
+    snap.active_chat = None;
+    snap.profile = Some(AccountProfile {
+        user_id: 7,
+        first_name: "Dmitry".into(),
+        last_name: String::new(),
+        username: Some("notmyname2".into()),
+        phone: None,
+        dc_id: 2,
+        environment: "Production".into(),
+        secret_chat_count: 0,
+        cached_blobs: 0,
+        push_status: "Inactive".into(),
+        avatar_bytes: None,
+    });
+    snap.active_sessions = vec![
+        ActiveSessionSummary {
+            hash: 0,
+            current: true,
+            device_model: "MacBook Pro".into(),
+            platform: "macOS".into(),
+            app_name: "CranGram".into(),
+            app_version: "0.1.2".into(),
+            country: "US".into(),
+            ip: "127.0.0.1".into(),
+            date_active: 1_700_000_100,
+        },
+        ActiveSessionSummary {
+            hash: 99_887,
+            current: false,
+            device_model: "Old Laptop".into(),
+            platform: "Linux".into(),
+            app_name: "Telegram Desktop".into(),
+            app_version: "5.0".into(),
+            country: "DE".into(),
+            ip: "10.0.0.2".into(),
+            date_active: 1_700_000_000,
+        },
+    ];
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+
+    assert!(robot.find_by_tag("open-settings-btn").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("settings-sessions-toggle").click());
+    robot.wait_for_motion();
+
+    assert!(
+        commands
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::LoadActiveSessions))
+    );
+    robot.find_by_text("Current").assert_exists();
+    assert!(robot.find_by_tag("session-terminate-99887").click());
+    robot.wait_for_motion();
+
+    assert!(
+        commands
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::TerminateSession(99_887)))
+    );
+}
+
+#[test]
+fn telegram_mention_in_message_renders_and_dispatches_open_link() {
+    let mut snap = conversation();
+    snap.active_messages[0].text = "@leetcode_daily".into();
+    snap.active_messages[0].entities = vec![TextSpan {
+        start: 0,
+        end: "@leetcode_daily".len(),
+        kind: TextStyleKind::Mention,
+    }];
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+
+    assert!(robot.find_by_text("@leetcode_daily").click());
+    robot.wait_for_motion();
+    assert!(commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::OpenTelegramLink(link) if link == "@leetcode_daily"
+    )));
+}

@@ -1,9 +1,11 @@
 // Dialog list sidebar with debounced search, folder tabs, quick actions, and new-chat picker.
 
-use std::{rc::Rc, sync::Arc};
+use std::{collections::BTreeSet, rc::Rc, sync::Arc};
 
 use coroflow::{FlowExt, MainScope};
-use crangram_client::model::{ChatId, ConnectionStatus, ContactSummary, DialogSummary, FolderTab};
+use crangram_client::model::{
+    ChatId, ConnectionStatus, ContactSummary, CreateChatKind, DialogSummary, FolderTab,
+};
 use cranpose::{
     MutableState,
     prelude::{
@@ -15,7 +17,7 @@ use cranpose::{
         rememberMutableStateOf, window_insets,
     },
     text::FontWeight,
-    widgets::{CircularProgressIndicator, Dialog, DialogSpec},
+    widgets::{CircularProgressIndicator, Dialog, DialogSpec, FlowRow, FlowSpec},
 };
 use cranpose_coroflow::{
     CollectFlow, Handle, StateFlowCollect, rememberCoroutineScope, snapshotFlow, viewModel,
@@ -30,7 +32,8 @@ use crate::{
     theme::{CrangramPalette, text_style},
     widgets::{
         Avatar, AvatarSpec, Callback, ConnectionDot, CrangramVerticalScrollbar, FocusRef,
-        PillButton, StyledSearchField, format_compact_u32, single_line_options,
+        InputFieldSpec, PillButton, StyledSearchField, StyledTextField, format_compact_u32,
+        single_line_options,
     },
 };
 
@@ -253,10 +256,16 @@ fn DialogListHeader(
             .vertical_alignment(VerticalAlignment::CenterVertically),
         move || {
             let conn = connection.clone();
-            VectorIconButton(
-                IconKind::Menu,
-                IconButtonSpec::round(palette.surface, palette.text_primary, 36.0),
-                move || vm.get().on_open_settings(),
+            Box(
+                Modifier::empty().test_tag("open-settings-btn"),
+                BoxSpec::new(),
+                move || {
+                    VectorIconButton(
+                        IconKind::Menu,
+                        IconButtonSpec::round(palette.surface, palette.text_primary, 36.0),
+                        move || vm.get().on_open_settings(),
+                    );
+                },
             );
             Row(
                 Modifier::empty().weight(1.0).padding_horizontal(4.0),
@@ -279,10 +288,16 @@ fn DialogListHeader(
                 IconButtonSpec::round(palette.secret_soft, palette.secret_text, 36.0),
                 move || vm.get().on_open_new_chat(true),
             );
-            VectorIconButton(
-                IconKind::Compose,
-                IconButtonSpec::round(palette.accent_soft, palette.accent_text, 36.0),
-                move || vm.get().on_open_new_chat(false),
+            Box(
+                Modifier::empty().test_tag("open-new-chat-btn"),
+                BoxSpec::new(),
+                move || {
+                    VectorIconButton(
+                        IconKind::Compose,
+                        IconButtonSpec::round(palette.accent_soft, palette.accent_text, 36.0),
+                        move || vm.get().on_open_new_chat(false),
+                    );
+                },
             );
         },
     );
@@ -926,6 +941,14 @@ fn QuickMenuItem(
     );
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NewChatTab {
+    Contacts,
+    Group,
+    Channel,
+    Link,
+}
+
 #[composable]
 pub(crate) fn NewChatDialog(
     services: Handle<AppServices>,
@@ -937,7 +960,13 @@ pub(crate) fn NewChatDialog(
         NewChatViewModel::new(scope, services.get().telegram.clone())
     });
     let state = vm.get().ui_state().collectAsStateWithLifecycle().get();
+    let active_tab = rememberMutableStateOf(|| NewChatTab::Contacts);
     let query_state = remember(|| TextFieldState::new(vm.get().query())).with(|s| *s);
+    let group_title_state = remember(|| TextFieldState::new("")).with(|s| *s);
+    let group_members = rememberMutableStateOf(BTreeSet::<i64>::new);
+    let channel_title_state = remember(|| TextFieldState::new("")).with(|s| *s);
+    let channel_about_state = remember(|| TextFieldState::new("")).with(|s| *s);
+    let link_state = remember(|| TextFieldState::new("")).with(|s| *s);
     let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
     let list_state = rememberLazyListState();
 
@@ -957,11 +986,11 @@ pub(crate) fn NewChatDialog(
             let dismiss_btn = on_dismiss.clone();
             let list = contacts.clone();
             let remote = remote_results.clone();
-            Column(
+            let current_tab = active_tab.get();
+            Box(
                 Modifier::empty()
                     .width_in(300.0, 440.0)
-                    .height_in(220.0, 560.0)
-                    .vertical_scroll(scroll, false)
+                    .height_in(260.0, 580.0)
                     .background(palette.sidebar_bg)
                     .rounded_corners(16.0)
                     .border(
@@ -969,122 +998,357 @@ pub(crate) fn NewChatDialog(
                         Brush::solid(palette.divider),
                         RoundedCornerShape::uniform(16.0),
                     )
-                    .padding(18.0),
-                ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(12.0)),
+                    .clip_to_bounds(),
+                BoxSpec::new(),
                 move || {
-                    let close_hdr = dismiss_btn.clone();
-                    Row(
-                        Modifier::empty().fill_max_width(),
-                        RowSpec::new()
-                            .horizontal_arrangement(LinearArrangement::SpaceBetween)
-                            .vertical_alignment(VerticalAlignment::CenterVertically),
+                    let dismiss_col = dismiss_btn.clone();
+                    let list_col = list.clone();
+                    let remote_col = remote.clone();
+                    Column(
+                        Modifier::empty()
+                            .fill_max_width()
+                            .vertical_scroll(scroll, false)
+                            .padding(18.0),
+                        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(12.0)),
                         move || {
-                            Text(
-                                if highlight_secret {
-                                    "New Secret Chat"
-                                } else {
-                                    "New Chat"
+                            let close_hdr = dismiss_col.clone();
+                            Row(
+                                Modifier::empty().fill_max_width(),
+                                RowSpec::new()
+                                    .horizontal_arrangement(LinearArrangement::SpaceBetween)
+                                    .vertical_alignment(VerticalAlignment::CenterVertically),
+                                move || {
+                                    Text(
+                                        if highlight_secret {
+                                            "New Secret Chat"
+                                        } else {
+                                            match current_tab {
+                                                NewChatTab::Contacts => "New Chat",
+                                                NewChatTab::Group => "New Group",
+                                                NewChatTab::Channel => "New Channel",
+                                                NewChatTab::Link => "Open Link / @user",
+                                            }
+                                        },
+                                        Modifier::empty(),
+                                        text_style(17.0, FontWeight::BOLD, palette.text_primary),
+                                    );
+                                    let close = close_hdr.clone();
+                                    VectorIconButton(
+                                        IconKind::Close,
+                                        IconButtonSpec::round(
+                                            palette.surface,
+                                            palette.text_secondary,
+                                            34.0,
+                                        ),
+                                        move || close.call(),
+                                    );
                                 },
-                                Modifier::empty(),
-                                text_style(17.0, FontWeight::BOLD, palette.text_primary),
                             );
-                            let close = close_hdr.clone();
-                            VectorIconButton(
-                                IconKind::Close,
-                                IconButtonSpec::round(
-                                    palette.surface,
-                                    palette.text_secondary,
-                                    34.0,
-                                ),
-                                move || close.call(),
-                            );
-                        },
-                    );
-                    StyledSearchField(
-                        query_state,
-                        "Search @username or contact…".to_string(),
-                        None,
-                        Modifier::empty().fill_max_width(),
-                        palette,
-                        Some(Callback::new(move || {
-                            query_state.edit(|buf| buf.clear());
-                            vm.get().on_query_changed(String::new());
-                        })),
-                    );
-                    if searching_remote {
-                        Text(
-                            "Global results",
-                            Modifier::empty(),
-                            text_style(12.0, FontWeight::SEMI_BOLD, palette.text_secondary),
-                        );
-                        if remote.is_empty() {
-                            Text(
-                                "No matching users found.",
-                                Modifier::empty().padding_vertical(8.0),
-                                text_style(13.0, FontWeight::NORMAL, palette.text_muted),
-                            );
-                        } else {
-                            for contact in remote.clone() {
-                                let c1 = dismiss_btn.clone();
-                                let c2 = dismiss_btn.clone();
-                                ContactRow(
-                                    contact,
-                                    highlight_secret,
-                                    palette,
-                                    move |uid| {
-                                        vm.get().on_open_user_chat(uid);
-                                        c1.call();
-                                    },
-                                    move |uid, hash| {
-                                        vm.get().on_start_secret_chat(uid, hash);
-                                        c2.call();
+                            if !highlight_secret {
+                                FlowRow(
+                                    Modifier::empty().fill_max_width(),
+                                    FlowSpec::new()
+                                        .main_axis_spacing(6.0)
+                                        .cross_axis_spacing(6.0),
+                                    move || {
+                                        for (tab, label, tag) in [
+                                            (
+                                                NewChatTab::Contacts,
+                                                "Contacts",
+                                                "newchat-tab-contacts",
+                                            ),
+                                            (NewChatTab::Group, "Group", "newchat-tab-group"),
+                                            (NewChatTab::Channel, "Channel", "newchat-tab-channel"),
+                                            (NewChatTab::Link, "Join Link", "newchat-tab-link"),
+                                        ] {
+                                            let selected = current_tab == tab;
+                                            PillButton(
+                                                label.to_string(),
+                                                if selected {
+                                                    palette.accent
+                                                } else {
+                                                    palette.surface
+                                                },
+                                                if selected {
+                                                    palette.text_on_accent
+                                                } else {
+                                                    palette.text_secondary
+                                                },
+                                                Modifier::empty().test_tag(tag),
+                                                move || active_tab.set(tab),
+                                            );
+                                        }
                                     },
                                 );
                             }
-                        }
-                    }
-                    if !list.is_empty() {
-                        Text(
-                            "Contacts",
-                            Modifier::empty(),
-                            text_style(12.0, FontWeight::SEMI_BOLD, palette.text_secondary),
-                        );
-                        let items = list.clone();
-                        let close_item = dismiss_btn.clone();
-                        LazyColumn(
-                            Modifier::empty().fill_max_width().height_in(60.0, 320.0),
-                            list_state,
-                            LazyColumnSpec::new()
-                                .vertical_arrangement(LinearArrangement::SpacedBy(6.0)),
-                            move |scope| {
-                                let count = items.len();
-                                scope.items(count, move |idx| {
-                                    let contact = items[idx].clone();
-                                    let c1 = close_item.clone();
-                                    let c2 = close_item.clone();
-                                    ContactRow(
-                                        contact,
-                                        highlight_secret,
+                            match current_tab {
+                                NewChatTab::Group => {
+                                    let close_grp = dismiss_col.clone();
+                                    let group_contacts = list_col.clone();
+                                    StyledTextField(
+                                        group_title_state,
+                                        InputFieldSpec::single_line("Group name"),
+                                        Modifier::empty()
+                                            .fill_max_width()
+                                            .test_tag("new-group-title"),
                                         palette,
-                                        move |uid| {
-                                            vm.get().on_open_user_chat(uid);
-                                            c1.call();
-                                        },
-                                        move |uid, hash| {
-                                            vm.get().on_start_secret_chat(uid, hash);
-                                            c2.call();
+                                    );
+                                    if !group_contacts.is_empty() {
+                                        Text(
+                                            "Select members (optional)",
+                                            Modifier::empty(),
+                                            text_style(
+                                                12.0,
+                                                FontWeight::SEMI_BOLD,
+                                                palette.text_secondary,
+                                            ),
+                                        );
+                                        let picked = group_members.get();
+                                        FlowRow(
+                                            Modifier::empty().fill_max_width(),
+                                            FlowSpec::new()
+                                                .main_axis_spacing(6.0)
+                                                .cross_axis_spacing(6.0),
+                                            move || {
+                                                for contact in group_contacts.iter().take(24) {
+                                                    let uid = contact.user_id;
+                                                    let is_picked = picked.contains(&uid);
+                                                    PillButton(
+                                                        contact.name.clone(),
+                                                        if is_picked {
+                                                            palette.accent
+                                                        } else {
+                                                            palette.surface
+                                                        },
+                                                        if is_picked {
+                                                            palette.text_on_accent
+                                                        } else {
+                                                            palette.text_primary
+                                                        },
+                                                        Modifier::empty(),
+                                                        move || {
+                                                            let mut next =
+                                                                group_members.get_non_reactive();
+                                                            if !next.remove(&uid) {
+                                                                next.insert(uid);
+                                                            }
+                                                            group_members.set(next);
+                                                        },
+                                                    );
+                                                }
+                                            },
+                                        );
+                                    }
+                                    PillButton(
+                                        "Create Group".to_string(),
+                                        palette.accent,
+                                        palette.text_on_accent,
+                                        Modifier::empty()
+                                            .fill_max_width()
+                                            .test_tag("create-group-submit"),
+                                        move || {
+                                            let title = group_title_state.text();
+                                            if !title.trim().is_empty() {
+                                                let members: Vec<i64> = group_members
+                                                    .get_non_reactive()
+                                                    .into_iter()
+                                                    .collect();
+                                                vm.get().on_create_group(title, members);
+                                                close_grp.call();
+                                            }
                                         },
                                     );
-                                });
-                            },
-                        );
-                    } else if !searching_remote {
-                        Text(
-                            "No contacts synced yet. Search by @username above.",
-                            Modifier::empty().padding_vertical(16.0),
-                            text_style(13.5, FontWeight::NORMAL, palette.text_muted),
-                        );
-                    }
+                                }
+                                NewChatTab::Channel => {
+                                    let close_ch = dismiss_col.clone();
+                                    StyledTextField(
+                                        channel_title_state,
+                                        InputFieldSpec::single_line("Channel name"),
+                                        Modifier::empty()
+                                            .fill_max_width()
+                                            .test_tag("new-channel-title"),
+                                        palette,
+                                    );
+                                    StyledTextField(
+                                        channel_about_state,
+                                        InputFieldSpec::single_line("Description (optional)"),
+                                        Modifier::empty()
+                                            .fill_max_width()
+                                            .test_tag("new-channel-about"),
+                                        palette,
+                                    );
+                                    PillButton(
+                                        "Create Channel".to_string(),
+                                        palette.accent,
+                                        palette.text_on_accent,
+                                        Modifier::empty()
+                                            .fill_max_width()
+                                            .test_tag("create-channel-submit"),
+                                        move || {
+                                            let title = channel_title_state.text();
+                                            if !title.trim().is_empty() {
+                                                vm.get().on_create_channel(
+                                                    title,
+                                                    channel_about_state.text(),
+                                                    CreateChatKind::Channel,
+                                                );
+                                                close_ch.call();
+                                            }
+                                        },
+                                    );
+                                }
+                                NewChatTab::Link => {
+                                    let close_lnk = dismiss_col.clone();
+                                    Text(
+                                        "Enter a public @username, t.me/channel link, or private t.me/+invite link.",
+                                        Modifier::empty(),
+                                        text_style(
+                                            12.5,
+                                            FontWeight::NORMAL,
+                                            palette.text_secondary,
+                                        ),
+                                    );
+                                    StyledTextField(
+                                        link_state,
+                                        InputFieldSpec::single_line(
+                                            "https://t.me/leetcode_daily or @username",
+                                        ),
+                                        Modifier::empty()
+                                            .fill_max_width()
+                                            .test_tag("join-link-input"),
+                                        palette,
+                                    );
+                                    PillButton(
+                                        "Open / Join".to_string(),
+                                        palette.accent,
+                                        palette.text_on_accent,
+                                        Modifier::empty()
+                                            .fill_max_width()
+                                            .test_tag("join-link-submit"),
+                                        move || {
+                                            let link = link_state.text();
+                                            if !link.trim().is_empty() {
+                                                vm.get().on_open_telegram_link(link);
+                                                close_lnk.call();
+                                            }
+                                        },
+                                    );
+                                }
+                                NewChatTab::Contacts => {
+                                    StyledSearchField(
+                                        query_state,
+                                        "Search @username or contact…".to_string(),
+                                        None,
+                                        Modifier::empty().fill_max_width(),
+                                        palette,
+                                        Some(Callback::new(move || {
+                                            query_state.edit(|buf| buf.clear());
+                                            vm.get().on_query_changed(String::new());
+                                        })),
+                                    );
+                                    if searching_remote {
+                                        Text(
+                                            "Global results",
+                                            Modifier::empty(),
+                                            text_style(
+                                                12.0,
+                                                FontWeight::SEMI_BOLD,
+                                                palette.text_secondary,
+                                            ),
+                                        );
+                                        if remote_col.is_empty() {
+                                            Text(
+                                                "No matching users found.",
+                                                Modifier::empty().padding_vertical(8.0),
+                                                text_style(
+                                                    13.0,
+                                                    FontWeight::NORMAL,
+                                                    palette.text_muted,
+                                                ),
+                                            );
+                                        } else {
+                                            for contact in remote_col.clone() {
+                                                let c1 = dismiss_col.clone();
+                                                let c2 = dismiss_col.clone();
+                                                ContactRow(
+                                                    contact,
+                                                    highlight_secret,
+                                                    palette,
+                                                    move |uid| {
+                                                        vm.get().on_open_user_chat(uid);
+                                                        c1.call();
+                                                    },
+                                                    move |uid, hash| {
+                                                        vm.get().on_start_secret_chat(uid, hash);
+                                                        c2.call();
+                                                    },
+                                                );
+                                            }
+                                        }
+                                    }
+                                    if !list_col.is_empty() {
+                                        Text(
+                                            "Contacts",
+                                            Modifier::empty(),
+                                            text_style(
+                                                12.0,
+                                                FontWeight::SEMI_BOLD,
+                                                palette.text_secondary,
+                                            ),
+                                        );
+                                        let items = list_col.clone();
+                                        let close_item = dismiss_col.clone();
+                                        LazyColumn(
+                                            Modifier::empty()
+                                                .fill_max_width()
+                                                .height_in(60.0, 320.0),
+                                            list_state,
+                                            LazyColumnSpec::new().vertical_arrangement(
+                                                LinearArrangement::SpacedBy(6.0),
+                                            ),
+                                            move |scope| {
+                                                let count = items.len();
+                                                scope.items(count, move |idx| {
+                                                    let contact = items[idx].clone();
+                                                    let c1 = close_item.clone();
+                                                    let c2 = close_item.clone();
+                                                    ContactRow(
+                                                        contact,
+                                                        highlight_secret,
+                                                        palette,
+                                                        move |uid| {
+                                                            vm.get().on_open_user_chat(uid);
+                                                            c1.call();
+                                                        },
+                                                        move |uid, hash| {
+                                                            vm.get()
+                                                                .on_start_secret_chat(uid, hash);
+                                                            c2.call();
+                                                        },
+                                                    );
+                                                });
+                                            },
+                                        );
+                                    } else if !searching_remote {
+                                        Text(
+                                            "No contacts synced yet. Search by @username above.",
+                                            Modifier::empty().padding_vertical(16.0),
+                                            text_style(
+                                                13.5,
+                                                FontWeight::NORMAL,
+                                                palette.text_muted,
+                                            ),
+                                        );
+                                    }
+                                }
+                            }
+                        },
+                    );
+                    CrangramVerticalScrollbar(
+                        scroll,
+                        palette,
+                        Modifier::empty().align(Alignment::CENTER_END),
+                    );
                 },
             );
         },

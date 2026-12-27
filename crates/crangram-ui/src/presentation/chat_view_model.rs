@@ -360,6 +360,11 @@ impl ChatViewModel {
         self.messages.send(AppEvent::SearchQuery(hashtag));
     }
 
+    pub(crate) fn on_open_telegram_link(&self, link: String) {
+        self.telegram
+            .dispatch(ClientCommand::OpenTelegramLink(link));
+    }
+
     pub(crate) fn on_load_older(&self) {
         self.telegram.dispatch(ClientCommand::LoadOlderHistory);
     }

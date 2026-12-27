@@ -96,6 +96,8 @@ pub(crate) fn conversation() -> AppSnapshot {
         in_chat_search: None,
         jump_target_message_id: None,
         chat_info: None,
+        active_sessions: vec![],
+        sessions_loading: false,
         contact_search_results: vec![],
         pending_export: None,
         dark_theme_override: None,

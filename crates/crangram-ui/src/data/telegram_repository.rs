@@ -6,9 +6,9 @@ use coroflow::{MainScope, MutableSharedFlow, MutableStateFlow, SharedFlow, State
 use crangram_client::{
     Discussion, TelegramClient,
     model::{
-        AccountProfile, AppSnapshot, AuthStage, ChatId, ChatInfoView, ChatMessage, ClientCommand,
-        ConnectionStatus, ContactSummary, DialogSummary, DirtySlices, FolderTab, InChatSearchState,
-        PinnedMessageSummary, SecretChatInfo, VoipCallView,
+        AccountProfile, ActiveSessionSummary, AppSnapshot, AuthStage, ChatId, ChatInfoView,
+        ChatMessage, ClientCommand, ConnectionStatus, ContactSummary, DialogSummary, DirtySlices,
+        FolderTab, InChatSearchState, PinnedMessageSummary, SecretChatInfo, VoipCallView,
     },
 };
 
@@ -57,6 +57,19 @@ pub(crate) struct MessagesSlice {
     pub(crate) pinned_messages: Arc<[PinnedMessageSummary]>,
     pub(crate) in_chat_search: Option<InChatSearchState>,
     pub(crate) jump_target_message_id: Option<i64>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct SessionsSlice {
+    pub(crate) sessions: Arc<[ActiveSessionSummary]>,
+    pub(crate) loading: bool,
+}
+
+fn sessions_slice_from(snap: &AppSnapshot) -> SessionsSlice {
+    SessionsSlice {
+        sessions: Arc::from(snap.active_sessions.as_slice()),
+        loading: snap.sessions_loading,
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -124,6 +137,7 @@ struct TelegramRepositoryInner {
     active_chat: MutableStateFlow<Option<ChatId>>,
     discussion: MutableStateFlow<Option<Arc<Discussion>>>,
     chat_info: MutableStateFlow<Option<ChatInfoView>>,
+    sessions: MutableStateFlow<SessionsSlice>,
     messages: MutableStateFlow<MessagesSlice>,
     call: MutableStateFlow<Option<VoipCallView>>,
     recording: MutableStateFlow<RecordingSlice>,
@@ -149,6 +163,7 @@ impl TelegramRepository {
         let active_chat = client.snapshot_ref().active_chat;
         let discussion = client.snapshot_ref().discussion.clone();
         let chat_info = client.snapshot_ref().chat_info.clone();
+        let sessions = sessions_slice_from(client.snapshot_ref());
         let messages = messages_slice_from(client.snapshot_ref());
         let call = client.snapshot_ref().active_call.clone();
         let recording = recording_slice_from(client.snapshot_ref());
@@ -165,6 +180,7 @@ impl TelegramRepository {
                 active_chat: MutableStateFlow::new(active_chat),
                 discussion: MutableStateFlow::new(discussion),
                 chat_info: MutableStateFlow::new(chat_info),
+                sessions: MutableStateFlow::new(sessions),
                 messages: MutableStateFlow::new(messages),
                 call: MutableStateFlow::new(call),
                 recording: MutableStateFlow::new(recording),
@@ -190,6 +206,7 @@ impl TelegramRepository {
                 active_chat: MutableStateFlow::new(initial.active_chat),
                 discussion: MutableStateFlow::new(initial.discussion.clone()),
                 chat_info: MutableStateFlow::new(initial.chat_info.clone()),
+                sessions: MutableStateFlow::new(sessions_slice_from(&initial)),
                 messages: MutableStateFlow::new(messages_slice_from(&initial)),
                 call: MutableStateFlow::new(initial.active_call.clone()),
                 recording: MutableStateFlow::new(recording_slice_from(&initial)),
@@ -299,6 +316,9 @@ impl TelegramRepository {
         if dirty.intersects(DirtySlices::CHAT_INFO) {
             self.inner.chat_info.set(snap.chat_info.clone());
         }
+        if dirty.intersects(DirtySlices::SESSIONS) {
+            self.inner.sessions.set(sessions_slice_from(snap));
+        }
         if dirty.intersects(DirtySlices::CALL) {
             self.inner.call.set(snap.active_call.clone());
         }
@@ -341,6 +361,10 @@ impl TelegramRepository {
 
     pub(crate) fn chat_info(&self) -> StateFlow<Option<ChatInfoView>> {
         self.inner.chat_info.as_state_flow()
+    }
+
+    pub(crate) fn sessions(&self) -> StateFlow<SessionsSlice> {
+        self.inner.sessions.as_state_flow()
     }
 
     pub(crate) fn messages(&self) -> StateFlow<MessagesSlice> {

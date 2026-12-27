@@ -284,6 +284,8 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     c.in_chat_search = None;
     c.jump_target_message_id = None;
     c.chat_info = None;
+    c.active_sessions.clear();
+    c.sessions_loading = false;
     c.channel_pts.clear();
     c.pending_random_ids.clear();
     c.pending_webpages.clear();

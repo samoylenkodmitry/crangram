@@ -5,7 +5,7 @@ mod telegram_repository;
 #[cfg(feature = "preview")]
 use crangram_client::model::AppSnapshot;
 pub(crate) use telegram_repository::{
-    AuthSlice, DialogsSlice, MessagesSlice, RecordingSlice, TelegramRepository,
+    AuthSlice, DialogsSlice, MessagesSlice, RecordingSlice, SessionsSlice, TelegramRepository,
 };
 
 pub(crate) struct AppServices {

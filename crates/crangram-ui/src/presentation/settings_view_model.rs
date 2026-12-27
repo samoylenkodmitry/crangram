@@ -1,12 +1,14 @@
-// ViewModel for the Settings dialog: profile, connection metadata, theme, and API credentials.
+// ViewModel for the Settings dialog: profile, connection metadata, active sessions, theme, and API credentials.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
-use coroflow::{FlowExt, MainScope, SharingStarted, StateFlow, combine3};
-use crangram_client::model::{AccountProfile, ClientCommand, ConnectionStatus};
+use coroflow::{FlowExt, MainScope, SharingStarted, StateFlow, combine4};
+use crangram_client::model::{
+    AccountProfile, ActiveSessionSummary, ClientCommand, ConnectionStatus,
+};
 use crangram_mtproto::Environment;
 
-use crate::data::{AuthSlice, TelegramRepository};
+use crate::data::{AuthSlice, SessionsSlice, TelegramRepository};
 
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -18,12 +20,15 @@ pub(crate) struct SettingsViewData {
     pub(crate) active_layer: i32,
     pub(crate) saved_api_id: Option<i32>,
     pub(crate) dark_theme_override: Option<bool>,
+    pub(crate) sessions: Arc<[ActiveSessionSummary]>,
+    pub(crate) sessions_loading: bool,
 }
 
 fn build_settings_state(
     profile: &Option<AccountProfile>,
     connection: &ConnectionStatus,
     auth: &AuthSlice,
+    sessions: &SessionsSlice,
 ) -> SettingsViewData {
     SettingsViewData {
         profile: profile.clone(),
@@ -32,6 +37,8 @@ fn build_settings_state(
         active_layer: auth.active_layer,
         saved_api_id: auth.saved_api_id,
         dark_theme_override: auth.dark_theme_override,
+        sessions: Arc::clone(&sessions.sessions),
+        sessions_loading: sessions.loading,
     }
 }
 
@@ -47,11 +54,13 @@ impl SettingsViewModel {
             &telegram.profile().value(),
             &telegram.connection().value(),
             &telegram.auth().value(),
+            &telegram.sessions().value(),
         );
-        let ui_state = combine3(
+        let ui_state = combine4(
             telegram.profile(),
             telegram.connection(),
             telegram.auth(),
+            telegram.sessions(),
             build_settings_state,
         )
         .state_in(
@@ -90,6 +99,20 @@ impl SettingsViewModel {
             api_hash,
             env,
         });
+    }
+
+    pub(crate) fn on_load_sessions(&self) {
+        self.telegram.dispatch(ClientCommand::LoadActiveSessions);
+    }
+
+    pub(crate) fn on_terminate_session(&self, hash: i64) {
+        self.telegram
+            .dispatch(ClientCommand::TerminateSession(hash));
+    }
+
+    pub(crate) fn on_terminate_other_sessions(&self) {
+        self.telegram
+            .dispatch(ClientCommand::TerminateOtherSessions);
     }
 
     pub(crate) fn on_clear_cache(&self) {
