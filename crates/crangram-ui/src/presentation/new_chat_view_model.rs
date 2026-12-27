@@ -41,11 +41,11 @@ fn build_new_chat_state(dialogs: &DialogsSlice, query: &str) -> NewChatUiState {
             .cloned()
             .collect()
     } else {
-        dialogs.contacts.clone()
+        dialogs.contacts.to_vec()
     };
     NewChatUiState {
         contacts,
-        remote_results: dialogs.contact_search_results.clone(),
+        remote_results: dialogs.contact_search_results.to_vec(),
         searching_remote,
     }
 }

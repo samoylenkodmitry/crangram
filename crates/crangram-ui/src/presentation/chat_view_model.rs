@@ -32,22 +32,24 @@ pub(crate) struct ChatUiState {
     pub(crate) recording: RecordingSlice,
 }
 
-fn build_chat_state(
-    chat_id: ChatId,
-    active_chat: &Option<ChatId>,
-    messages: &MessagesSlice,
-    dialogs: &DialogsSlice,
-    recording: &RecordingSlice,
-) -> ChatUiState {
-    let dialog = dialogs
+fn find_dialog(dialogs: &DialogsSlice, chat_id: ChatId) -> Option<DialogSummary> {
+    dialogs
         .dialogs
         .iter()
         .chain(dialogs.search_results.iter())
         .find(|d| d.id == chat_id)
-        .cloned();
+        .cloned()
+}
+
+fn build_chat_state(
+    active_chat: &Option<ChatId>,
+    messages: &MessagesSlice,
+    dialog: &Option<DialogSummary>,
+    recording: &RecordingSlice,
+) -> ChatUiState {
     ChatUiState {
         active_chat: *active_chat,
-        dialog,
+        dialog: dialog.clone(),
         messages: messages.clone(),
         recording: *recording,
     }
@@ -72,21 +74,24 @@ impl ChatViewModel {
         telegram: TelegramRepository,
         messages: Rc<AppMessages>,
     ) -> Self {
+        let initial_dialog = find_dialog(&telegram.dialogs().value(), chat_id);
         let initial = build_chat_state(
-            chat_id,
             &telegram.active_chat().value(),
             &telegram.messages().value(),
-            &telegram.dialogs().value(),
+            &initial_dialog,
             &telegram.recording().value(),
         );
+        // Scope dialog observation to this chat_id so unrelated sidebar updates never wake this pane.
+        let scoped_dialog = telegram
+            .dialogs()
+            .map(move |slice| find_dialog(&slice, chat_id))
+            .distinct_until_changed();
         let ui_state = combine4(
             telegram.active_chat(),
             telegram.messages(),
-            telegram.dialogs(),
+            scoped_dialog,
             telegram.recording(),
-            move |active_chat, messages, dialogs, recording| {
-                build_chat_state(chat_id, active_chat, messages, dialogs, recording)
-            },
+            build_chat_state,
         )
         .state_in(
             &scope,

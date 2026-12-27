@@ -1,6 +1,6 @@
 // ViewModel for the dialog list sidebar with debounced search and folder filtering.
 
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
 use coroflow::{FlowExt, MainScope, MutableStateFlow, SharingStarted, StateFlow, combine4};
 use crangram_client::model::{ChatId, ClientCommand, ConnectionStatus, DialogSummary, FolderTab};
@@ -13,9 +13,9 @@ const SEARCH_DEBOUNCE: Duration = Duration::from_millis(250);
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct DialogListUiState {
-    pub(crate) folders: Vec<FolderTab>,
+    pub(crate) folders: Arc<[FolderTab]>,
     pub(crate) active_folder_id: i32,
-    pub(crate) visible_dialogs: Vec<DialogSummary>,
+    pub(crate) visible_dialogs: Arc<[DialogSummary]>,
     pub(crate) showing_search: bool,
     pub(crate) active_chat: Option<ChatId>,
     pub(crate) connection: ConnectionStatus,
@@ -30,14 +30,14 @@ fn build_dialog_list_state(
     query: &str,
 ) -> DialogListUiState {
     let showing_search = !query.trim().is_empty();
-    // TelegramClient::rebuild_snapshot already filters dialogs by active_folder_id (including custom filter rules).
+    // TelegramClient already filters dialogs by active_folder_id (including custom filter rules).
     let visible_dialogs = if showing_search {
-        dialogs.search_results.clone()
+        Arc::clone(&dialogs.search_results)
     } else {
-        dialogs.dialogs.clone()
+        Arc::clone(&dialogs.dialogs)
     };
     DialogListUiState {
-        folders: dialogs.folders.clone(),
+        folders: Arc::clone(&dialogs.folders),
         active_folder_id: dialogs.active_folder_id,
         visible_dialogs,
         showing_search,
@@ -169,9 +169,10 @@ impl DialogListViewModel {
         let slice = self.telegram.dialogs().value();
         slice
             .dialogs
-            .into_iter()
-            .chain(slice.search_results)
+            .iter()
+            .chain(slice.search_results.iter())
             .find(|d| d.id == chat)
+            .cloned()
     }
 
     pub(crate) fn on_toggle_pin(&self, chat: ChatId) {

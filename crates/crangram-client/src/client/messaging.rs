@@ -16,8 +16,8 @@ use crate::{
     audio_bridge::AudioMode,
     media::encode_ogg_voice,
     model::{
-        ChatId, ChatMessage, DeliveryState, DialogSummary, MessageAttachment, MessageReaction,
-        TextSpan,
+        ChatId, ChatMessage, DeliveryState, DialogSummary, DirtySlices, MessageAttachment,
+        MessageReaction, TextSpan,
     },
     rich_text::encode_entities,
     storage::{load_media, media_blob_key, save_drafts, save_secrets},
@@ -475,24 +475,26 @@ pub(crate) fn handle_send_typing(c: &mut TelegramClient, chat: ChatId) {
 }
 
 pub(crate) fn handle_mark_read(c: &mut TelegramClient, chat: ChatId, max_id: i64) {
-    if let Some(dialog) = c.dialogs.get_mut(&chat.stable_key()) {
-        dialog.unread_count = 0;
-    }
-    if c.active_chat == Some(chat) {
-        c.first_unread_id = None;
-    }
-    // Telegram interprets max_id == 0 as "mark all messages read"; clamp out-of-range sentinel IDs.
-    let tl_max_id = if max_id <= 0 || max_id > i64::from(i32::MAX) {
-        0
-    } else {
-        max_id as i32
-    };
+    let key = chat.stable_key();
+    let mark_all = max_id <= 0 || max_id > i64::from(i32::MAX);
+    let tl_max_id = if mark_all { 0 } else { max_id as i32 };
+
     match chat {
-        ChatId::Channel(id) => {
-            if tl_max_id > 0 {
-                c.dialog_read_inbox_max_id
-                    .insert(chat.stable_key(), tl_max_id);
+        ChatId::Secret(secret_id) => {
+            if let Some(dialog) = c.dialogs.get_mut(&key) {
+                dialog.unread_count = 0;
             }
+            if c.active_chat == Some(chat) {
+                c.first_unread_id = None;
+            }
+            mark_secret_chat_read(c, secret_id);
+        }
+        ChatId::Channel(id) => {
+            let prev_read = c.dialog_read_inbox_max_id.get(&key).copied().unwrap_or(0);
+            if !mark_all && tl_max_id <= prev_read {
+                return;
+            }
+            update_local_read_state(c, chat, mark_all, tl_max_id);
             if let Some(rec) = c.chats.get(&id) {
                 let req = functions::channels::ReadHistory {
                     channel: enums::InputChannel::InputChannel(types::InputChannel {
@@ -507,10 +509,11 @@ pub(crate) fn handle_mark_read(c: &mut TelegramClient, chat: ChatId, max_id: i64
             }
         }
         ChatId::User(_) | ChatId::Group(_) => {
-            if tl_max_id > 0 {
-                c.dialog_read_inbox_max_id
-                    .insert(chat.stable_key(), tl_max_id);
+            let prev_read = c.dialog_read_inbox_max_id.get(&key).copied().unwrap_or(0);
+            if !mark_all && tl_max_id <= prev_read {
+                return;
             }
+            update_local_read_state(c, chat, mark_all, tl_max_id);
             if let Some(peer) = c.input_peer_for(chat) {
                 let req = functions::messages::ReadHistory {
                     peer,
@@ -521,12 +524,57 @@ pub(crate) fn handle_mark_read(c: &mut TelegramClient, chat: ChatId, max_id: i64
                 }
             }
         }
-        ChatId::Secret(secret_id) => {
-            mark_secret_chat_read(c, secret_id);
-        }
     }
     sync::recompute_folder_unreads(c);
-    c.mark_dirty();
+    let dirty = if c.active_chat == Some(chat) {
+        DirtySlices::DIALOGS.union(DirtySlices::MESSAGES)
+    } else {
+        DirtySlices::DIALOGS
+    };
+    c.mark_dirty_slices(dirty);
+}
+
+fn update_local_read_state(c: &mut TelegramClient, chat: ChatId, mark_all: bool, tl_max_id: i32) {
+    let key = chat.stable_key();
+    if mark_all {
+        if let Some(latest_id) = c
+            .messages
+            .get(&key)
+            .and_then(|list| list.last())
+            .and_then(|m| i32::try_from(m.id).ok())
+            .filter(|&id| id > 0)
+        {
+            c.dialog_read_inbox_max_id.insert(key, latest_id);
+        }
+        if let Some(dialog) = c.dialogs.get_mut(&key) {
+            dialog.unread_count = 0;
+        }
+        if c.active_chat == Some(chat) {
+            c.first_unread_id = None;
+        }
+        return;
+    }
+
+    c.dialog_read_inbox_max_id.insert(key, tl_max_id);
+    let max_i64 = i64::from(tl_max_id);
+    if let Some(dialog) = c.dialogs.get_mut(&key)
+        && dialog.unread_count > 0
+    {
+        if let Some(list) = c.messages.get(&key) {
+            let latest_id = list.last().map_or(0, |m| m.id);
+            if latest_id > 0 && max_i64 >= latest_id {
+                dialog.unread_count = 0;
+            } else {
+                let remaining = list
+                    .iter()
+                    .filter(|m| !m.outgoing && m.id > max_i64 && m.id <= i64::from(i32::MAX))
+                    .count() as u32;
+                dialog.unread_count = remaining.min(dialog.unread_count);
+            }
+        } else {
+            dialog.unread_count = 0;
+        }
+    }
 }
 
 pub(crate) fn mark_secret_chat_read(c: &mut TelegramClient, secret_id: i32) {
@@ -946,7 +994,12 @@ pub(crate) fn append_message(
     if should_bump_unread {
         sync::recompute_folder_unreads(c);
     }
-    c.mark_dirty();
+    let dirty = if c.active_chat == Some(chat) {
+        DirtySlices::DIALOGS.union(DirtySlices::MESSAGES)
+    } else {
+        DirtySlices::DIALOGS
+    };
+    c.mark_dirty_slices(dirty);
 }
 
 pub(crate) fn remove_cloud_message(c: &mut TelegramClient, chat: ChatId, message_id: i64) {
@@ -1030,7 +1083,7 @@ pub(crate) fn update_typing(
             d.activity_label = None;
         }
     }
-    c.mark_dirty();
+    c.mark_dirty_slices(DirtySlices::DIALOGS);
 }
 
 pub(crate) fn prune_typing(c: &mut TelegramClient, now_ms: u64) {
@@ -1040,13 +1093,16 @@ pub(crate) fn prune_typing(c: &mut TelegramClient, now_ms: u64) {
         .filter(|(_, (_, deadline))| now_ms >= *deadline)
         .map(|(&key, _)| key)
         .collect();
+    if expired.is_empty() {
+        return;
+    }
     for key in expired {
         c.typing_labels.remove(&key);
         if let Some(d) = c.dialogs.get_mut(&key) {
             d.activity_label = None;
         }
-        c.mark_dirty();
     }
+    c.mark_dirty_slices(DirtySlices::DIALOGS);
 }
 
 fn clear_local_draft(c: &mut TelegramClient, chat: ChatId) {

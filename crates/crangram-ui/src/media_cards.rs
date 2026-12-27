@@ -1,8 +1,8 @@
 // Rich message attachment cards: stickers, videos/GIFs, audio tracks, web previews, polls, contacts, and maps.
 
-use std::{rc::Rc, sync::Arc};
+use std::rc::Rc;
 
-use crangram_client::model::{ChatId, PollOptionView};
+use crangram_client::model::{ChatId, PollOptionView, SharedBytes};
 use cranpose::{
     AsyncImage,
     prelude::{
@@ -38,7 +38,7 @@ pub(crate) struct VideoViewData {
     pub(crate) is_gif: bool,
     pub(crate) is_round: bool,
     pub(crate) size_bytes: i64,
-    pub(crate) thumb_bytes: Option<Vec<u8>>,
+    pub(crate) thumb_bytes: Option<SharedBytes>,
     pub(crate) downloaded: bool,
     pub(crate) downloading: bool,
     pub(crate) max_width: f32,
@@ -81,7 +81,7 @@ pub(crate) struct WebPageViewData {
     pub(crate) site_name: Option<String>,
     pub(crate) title: Option<String>,
     pub(crate) description: Option<String>,
-    pub(crate) photo_bytes: Option<Vec<u8>>,
+    pub(crate) photo_bytes: Option<SharedBytes>,
     pub(crate) outgoing: bool,
 }
 
@@ -103,7 +103,7 @@ pub(crate) fn StickerAttachment(
     message_id: i64,
     alt: String,
     animated: bool,
-    bytes: Option<Vec<u8>>,
+    bytes: Option<SharedBytes>,
     palette: CrangramPalette,
 ) {
     Column(
@@ -113,7 +113,7 @@ pub(crate) fn StickerAttachment(
             if let Some(raw) = bytes.clone().filter(|b| !b.is_empty()) {
                 let prefix = format!("sticker-{}-{message_id}", chat.stable_key());
                 let key = content_image_key(&prefix, &raw);
-                let request = ImageRequest::bytes(key, Arc::<[u8]>::from(raw.as_slice()));
+                let request = ImageRequest::bytes(key, raw.to_arc());
                 let fallback_alt = alt.clone();
                 let err_alt = alt.clone();
                 AsyncImage(
@@ -228,7 +228,7 @@ pub(crate) fn VideoAttachment(
             if let Some(raw) = data.thumb_bytes.clone().filter(|b| !b.is_empty()) {
                 let prefix = format!("vid-thumb-{}-{message_id}", chat.stable_key());
                 let key = content_image_key(&prefix, &raw);
-                let request = ImageRequest::bytes(key, Arc::<[u8]>::from(raw.as_slice()));
+                let request = ImageRequest::bytes(key, raw.to_arc());
                 AsyncImage(
                     request,
                     Some(data.file_name.clone()),
@@ -428,7 +428,7 @@ pub(crate) fn WebPageAttachment(data: WebPageViewData, palette: CrangramPalette)
                     if let Some(raw) = photo.clone().filter(|b| !b.is_empty()) {
                         let prefix = format!("wp-{}-{message_id}", chat.stable_key());
                         let key = content_image_key(&prefix, &raw);
-                        let request = ImageRequest::bytes(key, Arc::<[u8]>::from(raw.as_slice()));
+                        let request = ImageRequest::bytes(key, raw.to_arc());
                         Box(
                             Modifier::empty()
                                 .padding_each(0.0, 4.0, 0.0, 0.0)

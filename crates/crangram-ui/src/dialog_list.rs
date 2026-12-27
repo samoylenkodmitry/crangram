@@ -1,18 +1,18 @@
 // Dialog list sidebar with debounced search, folder tabs, quick actions, and new-chat picker.
 
-use std::rc::Rc;
+use std::{rc::Rc, sync::Arc};
 
-use coroflow::MainScope;
+use coroflow::{FlowExt, MainScope};
 use crangram_client::model::{ChatId, ConnectionStatus, ContactSummary, DialogSummary, FolderTab};
 use cranpose::{
     MutableState,
     prelude::{
         Alignment, Box, BoxSpec, Brush, Color, Column, ColumnSpec, DragAndDropTarget, DragHover,
-        DroppedData, Key, KeyEventType, LazyColumn, LazyColumnSpec, LazyListScope, LazyRow,
-        LazyRowSpec, LinearArrangement, Modifier, PaddingValues, Point, RoundedCornerShape, Row,
-        RowSpec, ScrollState, Text, TextFieldState, TextWithOptions, UnhandledKeyEvents,
-        VerticalAlignment, composable, remember, rememberLazyListState, rememberMutableStateOf,
-        window_insets,
+        DroppedData, Key, KeyEventType, LazyColumn, LazyColumnSpec, LazyItems, LazyListScope,
+        LazyRow, LazyRowSpec, LinearArrangement, Modifier, PaddingValues, Point,
+        RoundedCornerShape, Row, RowSpec, ScrollState, Text, TextFieldState, TextWithOptions,
+        UnhandledKeyEvents, VerticalAlignment, composable, remember, rememberLazyListState,
+        rememberMutableStateOf, window_insets,
     },
     text::FontWeight,
     widgets::{CircularProgressIndicator, Dialog, DialogSpec},
@@ -29,8 +29,8 @@ use crate::{
     presentation::{AppMessages, DialogListViewModel, NewChatViewModel},
     theme::{CrangramPalette, text_style},
     widgets::{
-        Avatar, AvatarSpec, Callback, ConnectionDot, FocusRef, PillButton, StyledSearchField,
-        format_compact_u32, single_line_options,
+        Avatar, AvatarSpec, Callback, ConnectionDot, CrangramVerticalScrollbar, FocusRef,
+        PillButton, StyledSearchField, format_compact_u32, single_line_options,
     },
 };
 
@@ -116,19 +116,18 @@ pub(crate) fn DialogListPane(
     let dialogs_loading = state.dialogs_loading;
 
     let total_rows = visible_dialogs.len();
-    let first_vis = dialog_list_state.first_visible_item_index();
-    let near_end = has_more_dialogs
-        && !dialogs_loading
-        && total_rows > 0
-        && first_vis.saturating_add(16) >= total_rows;
     CollectFlow(
-        (near_end, total_rows),
-        coroflow::flow(async move |emitter| {
-            if near_end {
-                emitter.emit(()).await;
+        (has_more_dialogs, dialogs_loading, total_rows),
+        snapshotFlow(move || dialog_list_state.first_visible_item_index()).distinct_until_changed(),
+        move |first_vis| {
+            if has_more_dialogs
+                && !dialogs_loading
+                && total_rows > 0
+                && first_vis.saturating_add(16) >= total_rows
+            {
+                vm.get().on_load_more_dialogs();
             }
-        }),
-        move |()| vm.get().on_load_more_dialogs(),
+        },
     );
 
     Column(
@@ -142,7 +141,7 @@ pub(crate) fn DialogListPane(
             SearchBar(search_state, search_focus.clone(), palette, vm);
             if !folders.is_empty() && !showing_search {
                 FolderTabsRow(
-                    folders.clone(),
+                    Arc::clone(&folders),
                     active_folder_id,
                     folder_list_state,
                     palette,
@@ -160,36 +159,69 @@ pub(crate) fn DialogListPane(
             if visible_dialogs.is_empty() {
                 EmptyDialogsState(showing_search, &connection, palette);
             } else {
-                let rows = visible_dialogs.clone();
+                let rows = Arc::clone(&visible_dialogs);
                 let show_footer = has_more_dialogs || dialogs_loading;
-                LazyColumn(
-                    Modifier::empty().fill_max_width().weight(1.0),
-                    dialog_list_state,
-                    LazyColumnSpec::new().content_padding(PaddingValues::symmetric(0.0, 4.0)),
-                    move |scope| {
-                        let count = rows.len();
-                        let total = count + usize::from(show_footer);
-                        scope.items(total, move |idx| {
-                            if idx == count {
-                                LoadMoreDialogsFooter(dialogs_loading, palette, vm);
-                                return;
-                            }
-                            let item = rows[idx].clone();
-                            let item_menu = item.clone();
-                            let selected = active_chat == Some(item.id);
-                            DialogRow(
-                                item,
-                                DialogRowContext {
-                                    selected,
-                                    palette,
-                                    drop,
-                                    drop_scope,
-                                    vm,
-                                },
-                                move |chat_id| vm.get().on_open_chat(chat_id),
-                                move || quick_action_dialog.set(Some(item_menu.clone())),
-                            );
-                        });
+                Box(
+                    Modifier::empty()
+                        .fill_max_width()
+                        .weight(1.0)
+                        .clip_to_bounds(),
+                    BoxSpec::new(),
+                    move || {
+                        let rows_list = Arc::clone(&rows);
+                        LazyColumn(
+                            Modifier::empty().fill_max_size(),
+                            dialog_list_state,
+                            LazyColumnSpec::new()
+                                .content_padding(PaddingValues::symmetric(0.0, 4.0)),
+                            move |scope| {
+                                let count = rows_list.len();
+                                let total = count + usize::from(show_footer);
+                                let rows_key = Arc::clone(&rows_list);
+                                let rows_content = Arc::clone(&rows_list);
+                                scope.items(
+                                    LazyItems::new(total)
+                                        .key(move |idx| {
+                                            if idx == count {
+                                                1
+                                            } else {
+                                                let raw =
+                                                    rows_key[idx].id.stable_key().cast_unsigned();
+                                                (raw & ((1_u64 << 60) - 1)) << 1 | 2
+                                            }
+                                        })
+                                        .content_type(move |idx| u64::from(idx == count)),
+                                    move |idx| {
+                                        if idx == count {
+                                            LoadMoreDialogsFooter(dialogs_loading, palette, vm);
+                                            return;
+                                        }
+                                        let item = rows_content[idx].clone();
+                                        let item_menu = item.clone();
+                                        let selected = active_chat == Some(item.id);
+                                        DialogRow(
+                                            item,
+                                            DialogRowContext {
+                                                selected,
+                                                palette,
+                                                drop,
+                                                drop_scope,
+                                                vm,
+                                            },
+                                            move |chat_id| vm.get().on_open_chat(chat_id),
+                                            move || {
+                                                quick_action_dialog.set(Some(item_menu.clone()));
+                                            },
+                                        );
+                                    },
+                                );
+                            },
+                        );
+                        CrangramVerticalScrollbar(
+                            dialog_list_state,
+                            palette,
+                            Modifier::empty().align(Alignment::CENTER_END),
+                        );
                     },
                 );
             }
@@ -287,7 +319,7 @@ fn SearchBar(
 
 #[composable]
 fn FolderTabsRow(
-    folders: Vec<FolderTab>,
+    folders: Arc<[FolderTab]>,
     active_id: i32,
     list_state: cranpose::prelude::LazyListState,
     palette: CrangramPalette,
@@ -304,69 +336,75 @@ fn FolderTabsRow(
             .horizontal_arrangement(LinearArrangement::SpacedBy(4.0)),
         move |scope| {
             let count = folders.len();
-            scope.items(count, move |idx| {
-                let tab = folders[idx].clone();
-                let active = tab.id == active_id;
-                Row(
-                    Modifier::empty()
-                        .height_in(34.0, f32::INFINITY)
-                        .background(if active {
-                            palette.accent
-                        } else {
-                            palette.surface
-                        })
-                        .rounded_corners(14.0)
-                        .clickable(move |_: Point| vm.get().on_select_folder(tab.id))
-                        .padding_symmetric(9.0, 5.0),
-                    RowSpec::new()
-                        .horizontal_arrangement(LinearArrangement::SpacedBy(4.0))
-                        .vertical_alignment(VerticalAlignment::CenterVertically),
-                    move || {
-                        TextWithOptions(
-                            tab.title.clone(),
-                            Modifier::empty(),
-                            text_style(
-                                12.0,
-                                FontWeight::SEMI_BOLD,
-                                if active {
-                                    palette.text_on_accent
-                                } else {
-                                    palette.text_secondary
-                                },
-                            ),
-                            single_line_options(),
-                        );
-                        if tab.unread_count > 0 {
-                            Box(
-                                Modifier::empty()
-                                    .background(if active {
-                                        Color::from_rgba_u8(255, 255, 255, 65)
+            let folders_key = Arc::clone(&folders);
+            let folders_body = Arc::clone(&folders);
+            scope.items(
+                LazyItems::new(count)
+                    .key(move |idx| u64::from(folders_key[idx].id.cast_unsigned())),
+                move |idx| {
+                    let tab = folders_body[idx].clone();
+                    let active = tab.id == active_id;
+                    Row(
+                        Modifier::empty()
+                            .height_in(34.0, f32::INFINITY)
+                            .background(if active {
+                                palette.accent
+                            } else {
+                                palette.surface
+                            })
+                            .rounded_corners(14.0)
+                            .clickable(move |_: Point| vm.get().on_select_folder(tab.id))
+                            .padding_symmetric(9.0, 5.0),
+                        RowSpec::new()
+                            .horizontal_arrangement(LinearArrangement::SpacedBy(4.0))
+                            .vertical_alignment(VerticalAlignment::CenterVertically),
+                        move || {
+                            TextWithOptions(
+                                tab.title.clone(),
+                                Modifier::empty(),
+                                text_style(
+                                    12.0,
+                                    FontWeight::SEMI_BOLD,
+                                    if active {
+                                        palette.text_on_accent
                                     } else {
-                                        palette.accent_soft
-                                    })
-                                    .rounded_corners(8.0)
-                                    .padding_symmetric(4.5, 1.0),
-                                BoxSpec::new().content_alignment(Alignment::CENTER),
-                                move || {
-                                    Text(
-                                        format_compact_u32(tab.unread_count),
-                                        Modifier::empty(),
-                                        text_style(
-                                            11.0,
-                                            FontWeight::BOLD,
-                                            if active {
-                                                palette.text_on_accent
-                                            } else {
-                                                palette.accent_text
-                                            },
-                                        ),
-                                    );
-                                },
+                                        palette.text_secondary
+                                    },
+                                ),
+                                single_line_options(),
                             );
-                        }
-                    },
-                );
-            });
+                            if tab.unread_count > 0 {
+                                Box(
+                                    Modifier::empty()
+                                        .background(if active {
+                                            Color::from_rgba_u8(255, 255, 255, 65)
+                                        } else {
+                                            palette.accent_soft
+                                        })
+                                        .rounded_corners(8.0)
+                                        .padding_symmetric(4.5, 1.0),
+                                    BoxSpec::new().content_alignment(Alignment::CENTER),
+                                    move || {
+                                        Text(
+                                            format_compact_u32(tab.unread_count),
+                                            Modifier::empty(),
+                                            text_style(
+                                                11.0,
+                                                FontWeight::BOLD,
+                                                if active {
+                                                    palette.text_on_accent
+                                                } else {
+                                                    palette.accent_text
+                                                },
+                                            ),
+                                        );
+                                    },
+                                );
+                            }
+                        },
+                    );
+                },
+            );
         },
     );
 }

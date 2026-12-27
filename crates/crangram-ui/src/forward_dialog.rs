@@ -5,9 +5,9 @@ use std::sync::Arc;
 use crangram_client::model::ChatId;
 use cranpose::{
     prelude::{
-        Alignment, Column, ColumnSpec, LazyColumn, LazyColumnSpec, LazyItems, LazyListScope,
-        LinearArrangement, Modifier, Text, TextFieldState, TextWithOptions, composable, remember,
-        rememberLazyListState, rememberMutableStateOf,
+        Alignment, Box, BoxSpec, Column, ColumnSpec, LazyColumn, LazyColumnSpec, LazyItems,
+        LazyListScope, LinearArrangement, Modifier, Text, TextFieldState, TextWithOptions,
+        composable, remember, rememberLazyListState, rememberMutableStateOf,
     },
     text::FontWeight,
     widgets::{Dialog, DialogSpec},
@@ -20,7 +20,9 @@ use crate::{
     data::AppServices,
     presentation::ForwardViewModel,
     theme::{CrangramPalette, text_style},
-    widgets::{InputFieldSpec, PillButton, StyledTextField, single_line_options},
+    widgets::{
+        CrangramVerticalScrollbar, InputFieldSpec, PillButton, StyledTextField, single_line_options,
+    },
 };
 
 #[composable]
@@ -88,38 +90,51 @@ fn ForwardContents(
                 );
             }
             let recipients = Arc::clone(&rows);
-            LazyColumn(
+            let list_state = rememberLazyListState();
+            Box(
                 Modifier::empty()
                     .fill_max_width()
                     .weight(1.0)
                     .clip_to_bounds(),
-                rememberLazyListState(),
-                LazyColumnSpec::new(),
-                move |scope| {
-                    let keys = Arc::clone(&recipients);
-                    let items = Arc::clone(&recipients);
-                    scope.items(
-                        LazyItems::new(items.len())
-                            .key(move |idx| keys[idx].id.stable_key() as u64)
-                            .content_type(|_| 0),
-                        move |idx| {
-                            let recipient = &items[idx];
-                            let id = recipient.id;
-                            TextWithOptions(
-                                recipient.name.clone(),
-                                Modifier::empty()
-                                    .fill_max_width()
-                                    .background(if chosen == Some(id) {
-                                        palette.accent_soft
-                                    } else {
-                                        palette.surface
-                                    })
-                                    .clickable(move |_| selected.set(Some(id)))
-                                    .padding(12.0),
-                                text_style(15.0, FontWeight::MEDIUM, palette.text_primary),
-                                single_line_options(),
+                BoxSpec::new(),
+                move || {
+                    let recipients_list = Arc::clone(&recipients);
+                    LazyColumn(
+                        Modifier::empty().fill_max_size(),
+                        list_state,
+                        LazyColumnSpec::new(),
+                        move |scope| {
+                            let keys = Arc::clone(&recipients_list);
+                            let items = Arc::clone(&recipients_list);
+                            scope.items(
+                                LazyItems::new(items.len())
+                                    .key(move |idx| keys[idx].id.stable_key() as u64)
+                                    .content_type(|_| 0),
+                                move |idx| {
+                                    let recipient = &items[idx];
+                                    let id = recipient.id;
+                                    TextWithOptions(
+                                        recipient.name.clone(),
+                                        Modifier::empty()
+                                            .fill_max_width()
+                                            .background(if chosen == Some(id) {
+                                                palette.accent_soft
+                                            } else {
+                                                palette.surface
+                                            })
+                                            .clickable(move |_| selected.set(Some(id)))
+                                            .padding(12.0),
+                                        text_style(15.0, FontWeight::MEDIUM, palette.text_primary),
+                                        single_line_options(),
+                                    );
+                                },
                             );
                         },
+                    );
+                    CrangramVerticalScrollbar(
+                        list_state,
+                        palette,
+                        Modifier::empty().align(Alignment::CENTER_END),
                     );
                 },
             );

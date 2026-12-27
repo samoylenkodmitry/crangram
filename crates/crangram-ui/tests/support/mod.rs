@@ -86,6 +86,7 @@ pub(crate) fn conversation() -> AppSnapshot {
         history_loading: false,
         has_more_history: false,
         first_unread_id: None,
+        read_inbox_max_id: 0,
         contact_search_results: vec![],
         pending_export: None,
         dark_theme_override: None,

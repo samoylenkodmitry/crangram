@@ -1,7 +1,8 @@
 // Conversation timeline pane with reversed layout, grouping, dividers, popovers, drafts, and composer.
 
-use std::{collections::BTreeSet, rc::Rc};
+use std::{collections::BTreeSet, rc::Rc, sync::Arc, time::Duration};
 
+use coroflow::FlowExt;
 use crangram_client::model::{
     ChatId, ChatMessage, DeliveryState, DialogSummary, MessageAttachment,
 };
@@ -12,11 +13,12 @@ use cranpose::{
     prelude::{
         Alignment, AnimateScroll, Box, BoxSpec, Brush, Canvas, CollectEvents, Color, Column,
         ColumnSpec, CornerRadii, DragAndDropTarget, DragHover, DroppedData, HorizontalAlignment,
-        ImeAction, Key, KeyEventType, LazyColumn, LazyColumnSpec, LazyListScope, LinearArrangement,
-        Modifier, PaddingValues, Point, Rect, RoundedCornerShape, Row, RowSpec, Size, Text,
-        TextFieldState, TextWithOptions, UnhandledKeyEvents, VerticalAlignment, composable, key,
-        remember, rememberClipboardPastes, rememberDragAndDropHover, rememberLazyListState,
-        rememberMutableStateOf, rich_clipboard_supported, unix_time_secs, window_insets,
+        ImeAction, Key, KeyEventType, LazyColumn, LazyColumnSpec, LazyItems, LazyListScope,
+        LazyListState, LinearArrangement, Modifier, PaddingValues, Point, Rect, RoundedCornerShape,
+        Row, RowSpec, Size, Text, TextFieldState, TextWithOptions, UnhandledKeyEvents,
+        VerticalAlignment, composable, key, remember, rememberClipboardPastes,
+        rememberDragAndDropHover, rememberLazyListState, rememberMutableStateOf,
+        rich_clipboard_supported, unix_time_secs, window_insets,
     },
     text::FontWeight,
     widgets::{CircularProgressIndicator, Dialog, DialogSpec, FlowRow, FlowSpec},
@@ -43,9 +45,9 @@ use crate::{
     presentation::{AppMessages, AttachmentKind, ChatViewModel, ComposerMode},
     theme::{CrangramPalette, text_style},
     widgets::{
-        Avatar, AvatarSpec, Callback, FocusRef, IdCallback, InputFieldSpec, PillButton,
-        StyledTextField, day_bucket, format_compact_u32, format_date_divider, format_duration,
-        format_ttl, single_line_options,
+        Avatar, AvatarSpec, Callback, CrangramVerticalScrollbar, FocusRef, IdCallback,
+        InputFieldSpec, PillButton, StyledTextField, day_bucket, format_compact_u32,
+        format_date_divider, format_duration, format_ttl, single_line_options,
     },
 };
 
@@ -54,6 +56,7 @@ const QUICK_EMOJIS: [&str; 16] = [
     "😀", "😂", "🥰", "😍", "😎", "🤔", "🥳", "🤯", "❤️", "🔥", "👍", "👏", "🎉", "🙏", "✨", "💯",
 ];
 const GROUP_WINDOW_SECS: i32 = 300;
+const READ_RECEIPT_DEBOUNCE: Duration = Duration::from_millis(450);
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct MessagePaneDrop {
@@ -71,13 +74,53 @@ pub(crate) struct MessagePaneLayout {
 #[derive(Clone)]
 enum TimelineItem {
     LoadOlder,
-    DateDivider(String),
+    DateDivider {
+        day: i64,
+        label: String,
+    },
     UnreadDivider,
     Message {
         msg_index: usize,
+        msg_id: i64,
+        content_kind: u64,
         grouped_with_prev: bool,
         grouped_with_next: bool,
     },
+}
+
+impl TimelineItem {
+    fn stable_key(&self) -> u64 {
+        const MASK_58: u64 = (1_u64 << 58) - 1;
+        match self {
+            Self::LoadOlder => 1,
+            Self::UnreadDivider => 2,
+            Self::DateDivider { day, .. } => ((day.cast_unsigned() & MASK_58) << 3) | 3,
+            Self::Message { msg_id, .. } => ((msg_id.cast_unsigned() & MASK_58) << 3) | 4,
+        }
+    }
+
+    fn content_type(&self) -> u64 {
+        match self {
+            Self::LoadOlder => 1,
+            Self::DateDivider { .. } => 2,
+            Self::UnreadDivider => 3,
+            Self::Message { content_kind, .. } => 4 + *content_kind,
+        }
+    }
+}
+
+fn message_content_kind(msg: &ChatMessage) -> u64 {
+    if msg.is_service {
+        return 0;
+    }
+    match msg.attachment {
+        None => 1,
+        Some(MessageAttachment::Photo { .. }) => 2,
+        Some(MessageAttachment::Video { .. }) => 3,
+        Some(MessageAttachment::VoiceNote { .. }) => 4,
+        Some(MessageAttachment::Document { .. } | MessageAttachment::Audio { .. }) => 5,
+        Some(_) => 6,
+    }
 }
 
 fn can_group(prev: &ChatMessage, next: &ChatMessage) -> bool {
@@ -115,9 +158,10 @@ fn build_timeline(
         let day = day_bucket(msg.date);
         let new_day = prev_day != Some(day);
         if new_day {
-            items.push(TimelineItem::DateDivider(format_date_divider(
-                msg.date, now_unix,
-            )));
+            items.push(TimelineItem::DateDivider {
+                day,
+                label: format_date_divider(msg.date, now_unix),
+            });
             prev_day = Some(day);
         }
         if !unread_inserted && first_unread_id == Some(msg.id) {
@@ -133,6 +177,8 @@ fn build_timeline(
             && can_group(msg, &messages[idx + 1]);
         items.push(TimelineItem::Message {
             msg_index: idx,
+            msg_id: msg.id,
+            content_kind: message_content_kind(msg),
             grouped_with_prev,
             grouped_with_next,
         });
@@ -231,6 +277,7 @@ pub(crate) fn MessagePane(
     let unseen_below = rememberMutableStateOf(|| 0_u32);
     let last_marked = rememberMutableStateOf(|| None::<(ChatId, i64)>);
     let last_tail_id = rememberMutableStateOf(|| None::<(ChatId, i64)>);
+    let anchored_unread = rememberMutableStateOf(|| false);
     let composer_focus = remember(FocusRef::new).with(Clone::clone);
     let list_state = rememberLazyListState();
 
@@ -345,16 +392,17 @@ pub(crate) fn MessagePane(
 
     let is_active = state.active_chat == Some(chat_id);
     let msgs_slice = state.messages;
-    let messages_vec = msgs_slice.active_messages;
+    let messages_arc = msgs_slice.active_messages;
     let is_group = matches!(chat_id, ChatId::Group(_) | ChatId::Channel(_));
     let is_secret = chat_id.is_secret();
     let secret_info = msgs_slice.active_secret_info;
     let history_loading = msgs_slice.history_loading;
     let has_more_history = msgs_slice.has_more_history;
     let first_unread_id = msgs_slice.first_unread_id;
+    let read_inbox_max_id = msgs_slice.read_inbox_max_id;
     let unread_count = dialog.as_ref().map_or(0, |d| d.unread_count);
-    let max_msg_id = messages_vec.last().map_or(0, |m| m.id);
-    let tail_outgoing = messages_vec.last().is_some_and(|m| m.outgoing);
+    let max_msg_id = messages_arc.last().map_or(0, |m| m.id);
+    let tail_outgoing = messages_arc.last().is_some_and(|m| m.outgoing);
 
     // Track new messages arriving while scrolled up vs near bottom.
     LaunchedEffect((chat_id, is_active, max_msg_id), async move |_| {
@@ -376,63 +424,148 @@ pub(crate) fn MessagePane(
         }
     });
 
-    let first_visible = list_state.first_visible_item_index();
-    let scrolled_up = first_visible > 0;
-    if !scrolled_up && unseen_below.get_non_reactive() > 0 {
-        unseen_below.set(0);
-    }
-
-    // Mark latest visible messages read once history finishes loading and the user is near the bottom.
-    LaunchedEffect(
-        (
-            chat_id,
-            is_active,
-            max_msg_id,
-            scrolled_up,
-            unread_count,
-            history_loading,
-        ),
-        async move |_| {
-            if !is_active || history_loading || max_msg_id <= 0 || scrolled_up {
-                return;
-            }
-            let already = last_marked.get_non_reactive() == Some((chat_id, max_msg_id));
-            if unread_count > 0 || !already {
-                last_marked.set(Some((chat_id, max_msg_id)));
-                vm.get().on_mark_read(chat_id, max_msg_id);
-            }
-        },
-    );
-
     let now_unix = unix_time_secs() as i64;
     let history_avail = if has_more_history || history_loading {
         HistoryAvailability::HasMore
     } else {
         HistoryAvailability::Exhausted
     };
-    let timeline = build_timeline(&messages_vec, first_unread_id, history_avail, now_unix);
+    let timeline = Rc::new(build_timeline(
+        &messages_arc,
+        first_unread_id,
+        history_avail,
+        now_unix,
+    ));
     let total_items = timeline.len();
 
-    // Auto-fetch older messages when scrolling close to the top of the reversed timeline.
-    let near_top = has_more_history
-        && !is_secret
-        && !history_loading
-        && total_items > 4
-        && first_visible.saturating_add(4) >= total_items;
-    CollectFlow(
-        (near_top, total_items),
-        coroflow::flow(async move |emitter| {
-            if near_top {
-                emitter.emit(()).await;
+    // When opening a chat with many unread messages, anchor near the first unread divider
+    // rather than jumping straight to the bottom and marking everything read.
+    let unread_anchor_rev_idx = if unread_count > 0 {
+        timeline
+            .iter()
+            .position(|item| matches!(item, TimelineItem::UnreadDivider))
+            .or_else(|| {
+                first_unread_id.and_then(|target| {
+                    timeline.iter().position(|item| match item {
+                        TimelineItem::Message { msg_id, .. } => *msg_id == target,
+                        _ => false,
+                    })
+                })
+            })
+            .map(|pos| total_items - 1 - pos)
+    } else {
+        None
+    };
+    LaunchedEffect(
+        (chat_id, is_active, history_loading, unread_anchor_rev_idx),
+        async move |_| {
+            if !is_active || history_loading || total_items == 0 {
+                return;
             }
-        }),
-        move |()| vm.get().on_load_older(),
+            if anchored_unread.get_non_reactive() {
+                return;
+            }
+            anchored_unread.set(true);
+            if let Some(rev_idx) = unread_anchor_rev_idx
+                && rev_idx > 4
+            {
+                list_state.scroll_to_item(rev_idx.saturating_sub(3), 0.0);
+            }
+        },
     );
+
+    // Viewport-based debounced read receipts: only advance read_inbox_max_id for messages
+    // actually visible in the viewport after a brief dwell.
+    let timeline_read = Rc::clone(&timeline);
+    CollectFlow(
+        (
+            chat_id,
+            is_active,
+            history_loading,
+            total_items,
+            max_msg_id,
+            read_inbox_max_id,
+        ),
+        snapshotFlow(move || {
+            if !is_active || history_loading || total_items == 0 {
+                return None::<i64>;
+            }
+            list_state
+                .with_layout_info(|info| {
+                    let vis_start = info.viewport_start_offset + 8.0;
+                    let vis_end = info.viewport_end_offset - 8.0;
+                    let mut max_vis_id = 0_i64;
+                    for item in &info.visible_items_info {
+                        let item_end = item.offset + item.size;
+                        if item_end <= vis_start || item.offset >= vis_end {
+                            continue;
+                        }
+                        if item.index >= total_items {
+                            continue;
+                        }
+                        let fwd_idx = total_items - 1 - item.index;
+                        if let Some(TimelineItem::Message { msg_id, .. }) =
+                            timeline_read.get(fwd_idx)
+                            && *msg_id > 0
+                            && *msg_id <= i64::from(i32::MAX)
+                            && *msg_id > max_vis_id
+                        {
+                            max_vis_id = *msg_id;
+                        }
+                    }
+                    (max_vis_id > 0).then_some(max_vis_id)
+                })
+                .flatten()
+        })
+        .distinct_until_changed()
+        .debounce(READ_RECEIPT_DEBOUNCE),
+        move |max_vis_opt| {
+            let Some(max_vis_id) = max_vis_opt else {
+                return;
+            };
+            let last_sent = last_marked
+                .get_non_reactive()
+                .filter(|(c, _)| *c == chat_id)
+                .map_or(0, |(_, id)| id);
+            let floor = read_inbox_max_id.max(last_sent);
+            if max_vis_id > floor {
+                last_marked.set(Some((chat_id, max_vis_id)));
+                vm.get().on_mark_read(chat_id, max_vis_id);
+            }
+        },
+    );
+
+    // Auto-fetch older messages when scrolling close to the top of the reversed timeline,
+    // without subscribing MessagePane itself to scroll position changes.
+    CollectFlow(
+        (
+            chat_id,
+            has_more_history,
+            is_secret,
+            history_loading,
+            total_items,
+        ),
+        snapshotFlow(move || list_state.first_visible_item_index()).distinct_until_changed(),
+        move |first_visible| {
+            if first_visible == 0 && unseen_below.get_non_reactive() > 0 {
+                unseen_below.set(0);
+            }
+            if has_more_history
+                && !is_secret
+                && !history_loading
+                && total_items > 4
+                && first_visible.saturating_add(4) >= total_items
+            {
+                vm.get().on_load_older();
+            }
+        },
+    );
+
     let bubble_max_w = (layout.max_width_dp * 0.75).clamp(210.0, 500.0);
-    let msgs_for_reply = messages_vec.clone();
-    let msgs_for_list = messages_vec.clone();
-    let messages_for_up = messages_vec;
-    let timeline_for_reply = timeline.clone();
+    let msgs_for_reply = Arc::clone(&messages_arc);
+    let msgs_for_list = Arc::clone(&messages_arc);
+    let messages_for_up = messages_arc;
+    let timeline_for_reply = Rc::clone(&timeline);
 
     let on_up_empty = Callback::new(move || {
         if let Some(target) = find_last_editable_outgoing(&messages_for_up, is_secret) {
@@ -514,8 +647,8 @@ pub(crate) fn MessagePane(
 
     Box(root_modifier, BoxSpec::new(), move || {
         let dialog_col = dialog.clone();
-        let timeline_col = timeline.clone();
-        let msgs_col = msgs_for_list.clone();
+        let timeline_col = Rc::clone(&timeline);
+        let msgs_col = Arc::clone(&msgs_for_list);
         let jump_col = on_jump_to_reply.clone();
         let composer_mode_col = composer_mode.clone();
         let composer_focus_col = composer_focus.clone();
@@ -544,12 +677,9 @@ pub(crate) fn MessagePane(
                 if pending_secret && let ChatId::Secret(secret_id) = chat_id {
                     PendingSecretRequestBanner(secret_id, palette, vm);
                 }
-                let timeline_view = timeline_col.clone();
-                let msgs_box = msgs_col.clone();
+                let timeline_view = Rc::clone(&timeline_col);
+                let msgs_box = Arc::clone(&msgs_col);
                 let jump_cb = jump_col.clone();
-                let fab_badge = unseen_below
-                    .get()
-                    .max(if scrolled_up { unread_count } else { 0 });
 
                 Box(
                     Modifier::empty()
@@ -558,8 +688,8 @@ pub(crate) fn MessagePane(
                         .clip_to_bounds(),
                     BoxSpec::new(),
                     move || {
-                        let tl = timeline_view.clone();
-                        let msgs_view = msgs_box.clone();
+                        let tl = Rc::clone(&timeline_view);
+                        let msgs_view = Arc::clone(&msgs_box);
                         let jump_inner = jump_cb.clone();
                         LazyColumn(
                             Modifier::empty().fill_max_size(),
@@ -568,70 +698,86 @@ pub(crate) fn MessagePane(
                                 .reverse_layout(true)
                                 .content_padding(PaddingValues::symmetric(16.0, 6.0)),
                             move |scope| {
-                                scope.items(total_items, move |rev_idx| {
-                                    let item = tl[total_items - 1 - rev_idx].clone();
-                                    match item {
-                                        TimelineItem::LoadOlder => {
-                                            LoadOlderRow(history_loading, palette, vm);
+                                let tl_key = Rc::clone(&tl);
+                                let tl_type = Rc::clone(&tl);
+                                let tl_body = Rc::clone(&tl);
+                                let msgs_body = Arc::clone(&msgs_view);
+                                scope.items(
+                                    LazyItems::new(total_items)
+                                        .key(move |rev_idx| {
+                                            tl_key[total_items - 1 - rev_idx].stable_key()
+                                        })
+                                        .content_type(move |rev_idx| {
+                                            tl_type[total_items - 1 - rev_idx].content_type()
+                                        }),
+                                    move |rev_idx| {
+                                        let item = tl_body[total_items - 1 - rev_idx].clone();
+                                        match item {
+                                            TimelineItem::LoadOlder => {
+                                                LoadOlderRow(history_loading, palette, vm);
+                                            }
+                                            TimelineItem::DateDivider { label, .. } => {
+                                                CenteredPillDivider(
+                                                    label,
+                                                    palette.sidebar_bg,
+                                                    palette.text_secondary,
+                                                );
+                                            }
+                                            TimelineItem::UnreadDivider => {
+                                                UnreadDividerRow(palette);
+                                            }
+                                            TimelineItem::Message {
+                                                msg_index,
+                                                grouped_with_prev,
+                                                grouped_with_next,
+                                                ..
+                                            } => {
+                                                let Some(msg) = msgs_body.get(msg_index).cloned()
+                                                else {
+                                                    return;
+                                                };
+                                                let top_gap =
+                                                    if grouped_with_prev { 2.0 } else { 6.0 };
+                                                let is_highlighted =
+                                                    highlighted_msg == Some(msg.id);
+                                                let jump_msg = jump_inner.clone();
+                                                Box(
+                                                    Modifier::empty()
+                                                        .fill_max_width()
+                                                        .padding_each(0.0, top_gap, 0.0, 0.0),
+                                                    BoxSpec::new(),
+                                                    move || {
+                                                        MessageItemRow(
+                                                            MessageRowData {
+                                                                chat_id,
+                                                                msg: msg.clone(),
+                                                                is_group,
+                                                                grouped_with_prev,
+                                                                grouped_with_next,
+                                                                highlighted: is_highlighted,
+                                                                bubble_max_w,
+                                                            },
+                                                            selected_msg,
+                                                            revealed_spoilers,
+                                                            lightbox_photo,
+                                                            jump_msg.clone(),
+                                                            palette,
+                                                            vm,
+                                                        );
+                                                    },
+                                                );
+                                            }
                                         }
-                                        TimelineItem::DateDivider(label) => {
-                                            CenteredPillDivider(
-                                                label,
-                                                palette.sidebar_bg,
-                                                palette.text_secondary,
-                                            );
-                                        }
-                                        TimelineItem::UnreadDivider => {
-                                            UnreadDividerRow(palette);
-                                        }
-                                        TimelineItem::Message {
-                                            msg_index,
-                                            grouped_with_prev,
-                                            grouped_with_next,
-                                        } => {
-                                            let Some(msg) = msgs_view.get(msg_index).cloned()
-                                            else {
-                                                return;
-                                            };
-                                            let top_gap = if grouped_with_prev { 2.0 } else { 6.0 };
-                                            let is_highlighted = highlighted_msg == Some(msg.id);
-                                            let jump_msg = jump_inner.clone();
-                                            Box(
-                                                Modifier::empty()
-                                                    .fill_max_width()
-                                                    .padding_each(0.0, top_gap, 0.0, 0.0),
-                                                BoxSpec::new(),
-                                                move || {
-                                                    MessageItemRow(
-                                                        MessageRowData {
-                                                            chat_id,
-                                                            msg: msg.clone(),
-                                                            is_group,
-                                                            grouped_with_prev,
-                                                            grouped_with_next,
-                                                            highlighted: is_highlighted,
-                                                            bubble_max_w,
-                                                        },
-                                                        selected_msg,
-                                                        revealed_spoilers,
-                                                        lightbox_photo,
-                                                        jump_msg.clone(),
-                                                        palette,
-                                                        vm,
-                                                    );
-                                                },
-                                            );
-                                        }
-                                    }
-                                });
+                                    },
+                                );
                             },
                         );
-                        if scrolled_up {
-                            ScrollToBottomFab(fab_badge, palette, move || {
-                                list_state.animate_scroll_to_item(0, 0.0);
-                                unseen_below.set(0);
-                            });
-                        }
+                        CrangramVerticalScrollbar(
+                            list_state,
+                            palette,
+                            Modifier::empty().align(Alignment::CENTER_END),
+                        );
+                        ScrollToBottomOverlay(list_state, unseen_below, unread_count, palette);
                     },
                 );
                 if !can_post && !pending_secret {
@@ -777,6 +923,23 @@ fn UnreadDividerRow(palette: CrangramPalette) {
             );
         },
     );
+}
+
+#[composable]
+fn ScrollToBottomOverlay(
+    list_state: LazyListState,
+    unseen_below: MutableState<u32>,
+    unread_count: u32,
+    palette: CrangramPalette,
+) {
+    if list_state.first_visible_item_index() == 0 {
+        return;
+    }
+    let badge = unseen_below.get().max(unread_count);
+    ScrollToBottomFab(badge, palette, move || {
+        list_state.animate_scroll_to_item(0, 0.0);
+        unseen_below.set(0);
+    });
 }
 
 #[composable]

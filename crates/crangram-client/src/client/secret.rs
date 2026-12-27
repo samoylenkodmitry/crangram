@@ -1170,7 +1170,8 @@ fn extract_secret_media(
             } else {
                 None
             };
-            let thumb = (!p.thumb.is_empty()).then(|| p.thumb.clone());
+            let thumb =
+                (!p.thumb.is_empty()).then(|| crate::model::SharedBytes::from(p.thumb.as_slice()));
             let downloading = target.is_some();
             (
                 Some(MessageAttachment::Photo {
