@@ -592,6 +592,7 @@ fn ingest_decrypted_secret_message(
         .and_then(|rid| messaging::resolve_reply_preview(c, ChatId::Secret(chat_id), rid));
     let is_open = c.active_chat == Some(ChatId::Secret(chat_id));
     let chat_msg = ChatMessage {
+        comments: None,
         id: random_id,
         sender_name: peer_name.clone(),
         outgoing: false,
@@ -664,6 +665,7 @@ pub(crate) fn send_secret_text(
     let reply_preview = reply_to_id
         .and_then(|rid| messaging::resolve_reply_preview(c, ChatId::Secret(chat_id), rid));
     let local = ChatMessage {
+        comments: None,
         id: random_id,
         sender_name: "You".to_owned(),
         outgoing: true,
@@ -892,6 +894,7 @@ pub(crate) fn send_encrypted_service(
 
 fn push_secret_service_notice(c: &mut TelegramClient, chat_id: i32, text: String, date: i32) {
     let msg = ChatMessage {
+        comments: None,
         id: random_i64(),
         sender_name: String::new(),
         outgoing: false,

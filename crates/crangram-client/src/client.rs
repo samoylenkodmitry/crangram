@@ -1,6 +1,9 @@
 //! Cooperative pure-Rust Telegram client wired exclusively to Cranpose unified services.
 
 mod auth;
+mod discussion;
+mod discussion_peer;
+pub use discussion_peer::DiscussionPeer;
 mod messaging;
 mod secret;
 mod sync;
@@ -59,6 +62,7 @@ const TTL_TICK_MS: u64 = 500;
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub(crate) enum PendingRpc {
+    Discussion(discussion::Request),
     SendCode {
         phone: String,
     },
@@ -198,6 +202,7 @@ pub(crate) struct ActiveCall {
 
 /// Pure-Rust cooperative Telegram client exposing an immutable [`AppSnapshot`] for Cranpose UI.
 pub struct TelegramClient {
+    discussion: Option<discussion::Session>,
     pub(crate) session: SessionRecord,
     pub(crate) link: DcLink,
     pub(crate) media_links: HashMap<i16, MediaDcLink>,
@@ -385,6 +390,7 @@ impl TelegramClient {
             messages: HashMap::new(),
             history_loaded: HashSet::new(),
             history_exhausted: HashSet::new(),
+            discussion: None,
             history_loading: None,
             first_unread_id: None,
             channel_pts: HashMap::new(),
@@ -455,6 +461,7 @@ impl TelegramClient {
                 self.active_folder_id = folder_id;
                 self.mark_dirty();
             }
+            ClientCommand::Discussion(target, action) => discussion::dispatch(self, target, action),
             ClientCommand::OpenChat(chat) => sync::handle_open_chat(self, chat),
             ClientCommand::RefreshDialogs => sync::request_initial_sync(self),
             ClientCommand::LoadMoreDialogs => sync::handle_load_more_dialogs(self),
@@ -733,6 +740,7 @@ impl TelegramClient {
             }
             DcEvent::Disconnected { reason, .. } => {
                 self.connection = ConnectionStatus::Error(reason);
+                discussion::disconnected(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
                 self.dialogs_loading = false;
@@ -753,6 +761,7 @@ impl TelegramClient {
 
     fn handle_rpc_result(&mut self, pending: PendingRpc, body: &[u8], now_ms: u64) {
         match pending {
+            PendingRpc::Discussion(request) => discussion::on_result(self, request, body, now_ms),
             PendingRpc::SendCode { phone } => auth::on_send_code(self, phone, body),
             PendingRpc::SignIn { .. } | PendingRpc::CheckPassword => auth::on_sign_in(self, body),
             PendingRpc::GetPasswordForLogin => auth::on_get_password(self, body),
@@ -885,6 +894,10 @@ impl TelegramClient {
             return;
         }
         match pending {
+            PendingRpc::Discussion(_) => {
+                discussion::fail(self, format_rpc_error(&error));
+                return;
+            }
             PendingRpc::DownloadPart { job_id } => {
                 if let Some(target_dc) = self.media.on_download_error(job_id, &error) {
                     transfers::ensure_media_link(self, target_dc);
@@ -1210,6 +1223,8 @@ impl TelegramClient {
             folders: self.folders.clone(),
             active_folder_id: self.active_folder_id,
             dialogs,
+            has_discussion: matches!(self.active_chat, Some(ChatId::Channel(id)) if self.chats.get(&id).is_some_and(|r| r.has_discussion)),
+            discussion: self.discussion.as_ref().map(|s| Arc::clone(&s.view)),
             active_chat: self.active_chat,
             active_messages,
             active_secret_info,
@@ -1266,6 +1281,8 @@ fn empty_snapshot() -> AppSnapshot {
         folders: Vec::new(),
         active_folder_id: 0,
         dialogs: Vec::new(),
+        discussion: None,
+        has_discussion: false,
         active_chat: None,
         active_messages: Vec::new(),
         active_secret_info: None,

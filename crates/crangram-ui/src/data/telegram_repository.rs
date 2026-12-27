@@ -1,10 +1,10 @@
 // Reactive repository bridging TelegramClient ticks and commands into fine-grained coroflow streams.
 
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
 use coroflow::{MainScope, MutableSharedFlow, MutableStateFlow, SharedFlow, StateFlow};
 use crangram_client::{
-    TelegramClient,
+    Discussion, TelegramClient,
     model::{
         AccountProfile, AppSnapshot, AuthStage, ChatId, ChatMessage, ClientCommand,
         ConnectionStatus, ContactSummary, DialogSummary, FolderTab, SecretChatInfo, VoipCallView,
@@ -45,6 +45,7 @@ pub(crate) struct DialogsSlice {
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct MessagesSlice {
+    pub(crate) has_discussion: bool,
     pub(crate) active_messages: Vec<ChatMessage>,
     pub(crate) active_secret_info: Option<SecretChatInfo>,
     pub(crate) history_loading: bool,
@@ -65,6 +66,7 @@ struct SnapshotSlices {
     profile: Option<AccountProfile>,
     dialogs: DialogsSlice,
     active_chat: Option<ChatId>,
+    discussion: Option<Arc<Discussion>>,
     messages: MessagesSlice,
     call: Option<VoipCallView>,
     recording: RecordingSlice,
@@ -96,7 +98,9 @@ fn split_snapshot(snap: AppSnapshot) -> SnapshotSlices {
             dialogs_loading: snap.dialogs_loading,
         },
         active_chat: snap.active_chat,
+        discussion: snap.discussion,
         messages: MessagesSlice {
+            has_discussion: snap.has_discussion,
             active_messages: snap.active_messages,
             active_secret_info: snap.active_secret_info,
             history_loading: snap.history_loading,
@@ -121,6 +125,7 @@ struct TelegramRepositoryInner {
     profile: MutableStateFlow<Option<AccountProfile>>,
     dialogs: MutableStateFlow<DialogsSlice>,
     active_chat: MutableStateFlow<Option<ChatId>>,
+    discussion: MutableStateFlow<Option<Arc<Discussion>>>,
     messages: MutableStateFlow<MessagesSlice>,
     call: MutableStateFlow<Option<VoipCallView>>,
     recording: MutableStateFlow<RecordingSlice>,
@@ -165,6 +170,7 @@ impl TelegramRepository {
                 profile: MutableStateFlow::new(slices.profile),
                 dialogs: MutableStateFlow::new(slices.dialogs),
                 active_chat: MutableStateFlow::new(slices.active_chat),
+                discussion: MutableStateFlow::new(slices.discussion),
                 messages: MutableStateFlow::new(slices.messages),
                 call: MutableStateFlow::new(slices.call),
                 recording: MutableStateFlow::new(slices.recording),
@@ -250,6 +256,7 @@ impl TelegramRepository {
         self.inner.dialogs.set(next.dialogs);
         self.inner.active_chat.set(next.active_chat);
         self.inner.messages.set(next.messages);
+        self.inner.discussion.set(next.discussion);
         self.inner.call.set(next.call);
         self.inner.recording.set(next.recording);
         self.inner.banner.set(next.banner);
@@ -274,6 +281,10 @@ impl TelegramRepository {
 
     pub(crate) fn active_chat(&self) -> StateFlow<Option<ChatId>> {
         self.inner.active_chat.as_state_flow()
+    }
+
+    pub(crate) fn discussion(&self) -> StateFlow<Option<Arc<Discussion>>> {
+        self.inner.discussion.as_state_flow()
     }
 
     pub(crate) fn messages(&self) -> StateFlow<MessagesSlice> {
