@@ -128,6 +128,23 @@ pub(crate) fn on_config_error(c: &mut TelegramClient, error: &RpcErrorInfo) {
     log::warn!("help.getConfig failed: {error}");
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct UploadReplyOptions {
+    pub(crate) reply_to_id: Option<i64>,
+    pub(crate) top_msg_id: Option<i32>,
+    pub(crate) clear_draft: bool,
+}
+
+impl Default for UploadReplyOptions {
+    fn default() -> Self {
+        Self {
+            reply_to_id: None,
+            top_msg_id: None,
+            clear_draft: true,
+        }
+    }
+}
+
 pub(crate) fn handle_send_attachment(
     c: &mut TelegramClient,
     chat: ChatId,
@@ -135,6 +152,35 @@ pub(crate) fn handle_send_attachment(
     mime_type: String,
     bytes: Vec<u8>,
     caption: String,
+) {
+    let top_msg_id = if c.active_chat == Some(chat) {
+        c.active_forum_topic_id
+    } else {
+        None
+    };
+    handle_send_attachment_with_reply(
+        c,
+        chat,
+        file_name,
+        mime_type,
+        bytes,
+        caption,
+        UploadReplyOptions {
+            reply_to_id: None,
+            top_msg_id,
+            clear_draft: true,
+        },
+    );
+}
+
+pub(crate) fn handle_send_attachment_with_reply(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    file_name: String,
+    mime_type: String,
+    bytes: Vec<u8>,
+    caption: String,
+    reply: UploadReplyOptions,
 ) {
     let is_image = matches!(
         mime_type.as_str(),
@@ -211,7 +257,9 @@ pub(crate) fn handle_send_attachment(
         other if is_image => UploadPayload::CloudPhoto {
             chat: other,
             caption,
-            reply_to_id: None,
+            reply_to_id: reply.reply_to_id,
+            top_msg_id: reply.top_msg_id,
+            clear_draft: reply.clear_draft,
             random_id,
         },
         other => UploadPayload::CloudDocument {
@@ -219,7 +267,9 @@ pub(crate) fn handle_send_attachment(
             file_name: file_name.clone(),
             mime_type,
             caption,
-            reply_to_id: None,
+            reply_to_id: reply.reply_to_id,
+            top_msg_id: reply.top_msg_id,
+            clear_draft: reply.clear_draft,
             random_id,
         },
     };
@@ -238,6 +288,29 @@ pub(crate) fn enqueue_voice_upload(
     c: &mut TelegramClient,
     chat: ChatId,
     encoded: crangram_voip::audio::VoiceNoteEncoded,
+) {
+    let top_msg_id = if c.active_chat == Some(chat) {
+        c.active_forum_topic_id
+    } else {
+        None
+    };
+    enqueue_voice_upload_with_reply(
+        c,
+        chat,
+        encoded,
+        UploadReplyOptions {
+            reply_to_id: None,
+            top_msg_id,
+            clear_draft: true,
+        },
+    );
+}
+
+pub(crate) fn enqueue_voice_upload_with_reply(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    encoded: crangram_voip::audio::VoiceNoteEncoded,
+    reply: UploadReplyOptions,
 ) {
     let random_id = random_i64();
     let waveform_bars = extract_waveform_bars(&encoded.waveform, 32);
@@ -269,6 +342,9 @@ pub(crate) fn enqueue_voice_upload(
             chat: other,
             duration_secs: encoded.duration_secs,
             waveform: encoded.waveform,
+            reply_to_id: reply.reply_to_id,
+            top_msg_id: reply.top_msg_id,
+            clear_draft: reply.clear_draft,
             random_id,
         },
     };
@@ -729,14 +805,16 @@ fn apply_completed_download(c: &mut TelegramClient, done: CompletedDownload) -> 
             let key = chat.stable_key();
             c.avatar_cache.insert(key, shared.clone());
             if let Some(dialog) = c.dialogs.get_mut(&key) {
-                dialog.avatar_bytes = Some(shared);
+                dialog.avatar_bytes = Some(shared.clone());
             }
-            let is_self = c.session.user_id.map(ChatId::User) == Some(chat);
-            if is_self {
-                DirtySlices::DIALOGS.union(DirtySlices::PROFILE)
-            } else {
-                DirtySlices::DIALOGS
+            let mut dirty = DirtySlices::DIALOGS;
+            if super::discussion::on_avatar_loaded(c, chat, &shared) {
+                dirty.insert(DirtySlices::DISCUSSION);
             }
+            if c.session.user_id.map(ChatId::User) == Some(chat) {
+                dirty.insert(DirtySlices::PROFILE);
+            }
+            dirty
         }
         DownloadTarget::CloudPhoto {
             chat, message_id, ..
@@ -744,29 +822,19 @@ fn apply_completed_download(c: &mut TelegramClient, done: CompletedDownload) -> 
             if let Some(list) = c.messages.get_mut(&chat.stable_key())
                 && let Some(msg) = list.iter_mut().find(|m| m.id == message_id)
             {
-                match msg.attachment {
-                    Some(MessageAttachment::Photo {
-                        ref mut bytes,
-                        ref mut downloading,
-                        ..
-                    }) => {
-                        *bytes = Some(shared);
-                        *downloading = false;
-                    }
-                    Some(MessageAttachment::WebPage {
-                        ref mut photo_bytes,
-                        ..
-                    }) => {
-                        *photo_bytes = Some(shared);
-                    }
-                    _ => {}
-                }
+                apply_photo_download(msg, &shared);
             }
+            let disc_hit = super::discussion::for_message_mut(c, chat, message_id, |msg| {
+                apply_photo_download(msg, &shared);
+            });
+            let mut dirty = DirtySlices::PROFILE;
             if c.active_chat == Some(chat) {
-                DirtySlices::MESSAGES.union(DirtySlices::PROFILE)
-            } else {
-                DirtySlices::PROFILE
+                dirty.insert(DirtySlices::MESSAGES);
             }
+            if disc_hit {
+                dirty.insert(DirtySlices::DISCUSSION);
+            }
+            dirty
         }
         DownloadTarget::CloudDocument {
             chat,
@@ -777,48 +845,19 @@ fn apply_completed_download(c: &mut TelegramClient, done: CompletedDownload) -> 
             if let Some(list) = c.messages.get_mut(&chat.stable_key())
                 && let Some(msg) = list.iter_mut().find(|m| m.id == message_id)
             {
-                match (&mut msg.attachment, kind) {
-                    (Some(MessageAttachment::VoiceNote { ogg_bytes, .. }), CloudDocKind::Voice) => {
-                        *ogg_bytes = Some(shared);
-                    }
-                    (Some(MessageAttachment::Sticker { bytes, .. }), CloudDocKind::Sticker) => {
-                        *bytes = Some(shared);
-                    }
-                    (
-                        Some(MessageAttachment::Document {
-                            downloaded,
-                            downloading,
-                            ..
-                        }),
-                        CloudDocKind::File,
-                    )
-                    | (
-                        Some(MessageAttachment::Video {
-                            downloaded,
-                            downloading,
-                            ..
-                        }),
-                        CloudDocKind::Video,
-                    )
-                    | (
-                        Some(MessageAttachment::Audio {
-                            downloaded,
-                            downloading,
-                            ..
-                        }),
-                        CloudDocKind::Audio,
-                    ) => {
-                        *downloaded = true;
-                        *downloading = false;
-                    }
-                    _ => {}
-                }
+                apply_document_download(msg, kind, &shared);
             }
+            let disc_hit = super::discussion::for_message_mut(c, chat, message_id, |msg| {
+                apply_document_download(msg, kind, &shared);
+            });
+            let mut dirty = DirtySlices::PROFILE;
             if c.active_chat == Some(chat) {
-                DirtySlices::MESSAGES.union(DirtySlices::PROFILE)
-            } else {
-                DirtySlices::PROFILE
+                dirty.insert(DirtySlices::MESSAGES);
             }
+            if disc_hit {
+                dirty.insert(DirtySlices::DISCUSSION);
+            }
+            dirty
         }
         DownloadTarget::CloudDocumentThumb {
             chat, message_id, ..
@@ -826,24 +865,19 @@ fn apply_completed_download(c: &mut TelegramClient, done: CompletedDownload) -> 
             if let Some(list) = c.messages.get_mut(&chat.stable_key())
                 && let Some(msg) = list.iter_mut().find(|m| m.id == message_id)
             {
-                match msg.attachment {
-                    Some(MessageAttachment::Video {
-                        ref mut thumb_bytes,
-                        ..
-                    }) => {
-                        *thumb_bytes = Some(shared);
-                    }
-                    Some(MessageAttachment::Sticker { ref mut bytes, .. }) => {
-                        *bytes = Some(shared);
-                    }
-                    _ => {}
-                }
+                apply_thumb_download(msg, &shared);
             }
+            let disc_hit = super::discussion::for_message_mut(c, chat, message_id, |msg| {
+                apply_thumb_download(msg, &shared);
+            });
+            let mut dirty = DirtySlices::PROFILE;
             if c.active_chat == Some(chat) {
-                DirtySlices::MESSAGES.union(DirtySlices::PROFILE)
-            } else {
-                DirtySlices::PROFILE
+                dirty.insert(DirtySlices::MESSAGES);
             }
+            if disc_hit {
+                dirty.insert(DirtySlices::DISCUSSION);
+            }
+            dirty
         }
         DownloadTarget::SecretFile {
             chat_id,
@@ -894,6 +928,80 @@ fn apply_completed_download(c: &mut TelegramClient, done: CompletedDownload) -> 
     }
 }
 
+fn apply_photo_download(msg: &mut ChatMessage, shared: &SharedBytes) {
+    match msg.attachment {
+        Some(MessageAttachment::Photo {
+            ref mut bytes,
+            ref mut downloading,
+            ..
+        }) => {
+            *bytes = Some(shared.clone());
+            *downloading = false;
+        }
+        Some(MessageAttachment::WebPage {
+            ref mut photo_bytes,
+            ..
+        }) => {
+            *photo_bytes = Some(shared.clone());
+        }
+        _ => {}
+    }
+}
+
+fn apply_document_download(msg: &mut ChatMessage, kind: CloudDocKind, shared: &SharedBytes) {
+    match (&mut msg.attachment, kind) {
+        (Some(MessageAttachment::VoiceNote { ogg_bytes, .. }), CloudDocKind::Voice) => {
+            *ogg_bytes = Some(shared.clone());
+        }
+        (Some(MessageAttachment::Sticker { bytes, .. }), CloudDocKind::Sticker) => {
+            *bytes = Some(shared.clone());
+        }
+        (
+            Some(MessageAttachment::Document {
+                downloaded,
+                downloading,
+                ..
+            }),
+            CloudDocKind::File,
+        )
+        | (
+            Some(MessageAttachment::Video {
+                downloaded,
+                downloading,
+                ..
+            }),
+            CloudDocKind::Video,
+        )
+        | (
+            Some(MessageAttachment::Audio {
+                downloaded,
+                downloading,
+                ..
+            }),
+            CloudDocKind::Audio,
+        ) => {
+            *downloaded = true;
+            *downloading = false;
+        }
+        _ => {}
+    }
+}
+
+fn apply_thumb_download(msg: &mut ChatMessage, shared: &SharedBytes) {
+    match msg.attachment {
+        Some(MessageAttachment::Video {
+            ref mut thumb_bytes,
+            ..
+        }) => {
+            *thumb_bytes = Some(shared.clone());
+        }
+        Some(MessageAttachment::Sticker { ref mut bytes, .. }) => {
+            *bytes = Some(shared.clone());
+        }
+        _ => {}
+    }
+}
+
 fn clear_downloading_flag(c: &mut TelegramClient, target: DownloadTarget) -> DirtySlices {
     let mut dirty = DirtySlices::NONE;
     match target {
@@ -908,6 +1016,13 @@ fn clear_downloading_flag(c: &mut TelegramClient, target: DownloadTarget) -> Dir
                 if c.active_chat == Some(chat) {
                     dirty.insert(DirtySlices::MESSAGES);
                 }
+            }
+            if super::discussion::for_message_mut(c, chat, message_id, |msg| {
+                if let Some(MessageAttachment::Photo { downloading, .. }) = &mut msg.attachment {
+                    *downloading = false;
+                }
+            }) {
+                dirty.insert(DirtySlices::DISCUSSION);
             }
         }
         DownloadTarget::CloudDocument {
@@ -928,6 +1043,18 @@ fn clear_downloading_flag(c: &mut TelegramClient, target: DownloadTarget) -> Dir
                 if c.active_chat == Some(chat) {
                     dirty.insert(DirtySlices::MESSAGES);
                 }
+            }
+            if super::discussion::for_message_mut(c, chat, message_id, |msg| {
+                if let Some(
+                    MessageAttachment::Document { downloading, .. }
+                    | MessageAttachment::Video { downloading, .. }
+                    | MessageAttachment::Audio { downloading, .. },
+                ) = &mut msg.attachment
+                {
+                    *downloading = false;
+                }
+            }) {
+                dirty.insert(DirtySlices::DISCUSSION);
             }
         }
         DownloadTarget::SecretFile {
@@ -982,12 +1109,14 @@ fn send_uploaded_cloud_media(
     input_file: enums::InputFile,
     payload: UploadPayload,
 ) {
-    let (chat, media, caption, random_id) = match payload {
+    let (chat, media, caption, random_id, reply_to_id, top_msg_id, clear_draft) = match payload {
         UploadPayload::CloudPhoto {
             chat,
             caption,
+            reply_to_id,
+            top_msg_id,
+            clear_draft,
             random_id,
-            ..
         } => (
             chat,
             enums::InputMedia::UploadedPhoto(Box::new(types::InputMediaUploadedPhoto {
@@ -1000,14 +1129,19 @@ fn send_uploaded_cloud_media(
             })),
             caption,
             random_id,
+            reply_to_id,
+            top_msg_id,
+            clear_draft,
         ),
         UploadPayload::CloudDocument {
             chat,
             file_name,
             mime_type,
             caption,
+            reply_to_id,
+            top_msg_id,
+            clear_draft,
             random_id,
-            ..
         } => {
             let mut attributes = vec![enums::DocumentAttribute::Filename(
                 types::DocumentAttributeFilename {
@@ -1060,12 +1194,18 @@ fn send_uploaded_cloud_media(
                 })),
                 caption,
                 random_id,
+                reply_to_id,
+                top_msg_id,
+                clear_draft,
             )
         }
         UploadPayload::CloudVoice {
             chat,
             duration_secs,
             waveform,
+            reply_to_id,
+            top_msg_id,
+            clear_draft,
             random_id,
         } => (
             chat,
@@ -1092,22 +1232,42 @@ fn send_uploaded_cloud_media(
             })),
             String::new(),
             random_id,
+            reply_to_id,
+            top_msg_id,
+            clear_draft,
         ),
         _ => return,
     };
     let Some(peer) = c.input_peer_for(chat) else {
         return;
     };
+    let reply_to = reply_to_id
+        .and_then(|id| i32::try_from(id).ok().filter(|&n| n > 0))
+        .or(top_msg_id)
+        .map(|reply_to_msg_id| {
+            enums::InputReplyTo::Message(Box::new(types::InputReplyToMessage {
+                reply_to_msg_id,
+                top_msg_id,
+                reply_to_peer_id: None,
+                quote_text: None,
+                quote_entities: None,
+                quote_offset: None,
+                monoforum_peer_id: None,
+                todo_item_id: None,
+                poll_option: None,
+                quote_rich: None,
+            }))
+        });
     let req = functions::messages::SendMedia {
         silent: false,
         background: false,
-        clear_draft: true,
+        clear_draft,
         noforwards: false,
         update_stickersets_order: false,
         invert_media: false,
         allow_paid_floodskip: false,
         peer,
-        reply_to: None,
+        reply_to,
         media,
         message: caption,
         random_id,

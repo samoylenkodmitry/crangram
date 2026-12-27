@@ -1,7 +1,7 @@
 // Root one-shot event bus coordinating overlays, chat dismissal, and search focus across ViewModels.
 
 use coroflow::{MutableSharedFlow, SharedFlow};
-use crangram_client::ChatId;
+use crangram_client::{ChatId, DiscussionTarget};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AttachmentKind {
@@ -14,8 +14,15 @@ const EVENT_BUFFER: usize = 16;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AppEvent {
     PickAttachment(ChatId, AttachmentKind),
+    PickDiscussionAttachment {
+        target: DiscussionTarget,
+        kind: AttachmentKind,
+        reply_to_id: Option<i64>,
+    },
     OpenSettings,
-    OpenNewChat { highlight_secret: bool },
+    OpenNewChat {
+        highlight_secret: bool,
+    },
     OpenSecretSheet,
     CloseActiveChat,
     FocusSearch,

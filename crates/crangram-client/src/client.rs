@@ -873,7 +873,12 @@ impl TelegramClient {
         }
 
         if self.voice_player.pump(&mut self.audio) {
-            self.mark_dirty_slices(DirtySlices::MESSAGES);
+            let dirty = if self.discussion.is_some() {
+                DirtySlices::MESSAGES.union(DirtySlices::DISCUSSION)
+            } else {
+                DirtySlices::MESSAGES
+            };
+            self.mark_dirty_slices(dirty);
         }
 
         voip::tick_active_call(self, now_ms);
@@ -1072,9 +1077,12 @@ impl TelegramClient {
                 chat_info::on_channel_membership_updated(self, chat, action, body, now_ms);
             }
             PendingRpc::SearchGlobal => sync::on_search_global(self, body),
-            PendingRpc::SendText { chat, random_id }
-            | PendingRpc::SendMedia { chat, random_id } => {
+            PendingRpc::SendText { chat, random_id } => {
                 messaging::on_sent_message(self, chat, random_id, body, now_ms);
+            }
+            PendingRpc::SendMedia { chat, random_id } => {
+                messaging::on_sent_message(self, chat, random_id, body, now_ms);
+                discussion::on_media_sent(self, chat);
             }
             PendingRpc::EditMessage {
                 chat,
@@ -1649,7 +1657,7 @@ impl TelegramClient {
                 .is_some_and(|chat| scheduled_text::can_send_when_online(self, chat));
         }
         if mask.intersects(DirtySlices::DISCUSSION) {
-            self.cached_snapshot.discussion = self.discussion.as_ref().map(|s| Arc::clone(&s.view));
+            self.cached_snapshot.discussion = discussion::snapshot_with_voice(self);
         }
 
         if mask.intersects(DirtySlices::CHAT_INFO) {

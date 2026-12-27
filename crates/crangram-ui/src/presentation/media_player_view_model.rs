@@ -1,10 +1,11 @@
 // Shell-scoped ViewModel coordinating video fullscreen, inline round video notes, persistent cross-chat audio, and one-tap download-to-play.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use coroflow::{FlowExt, MainScope, MutableStateFlow, StateFlow};
 use crangram_client::{
-    model::{ChatId, ClientCommand, MessageAttachment, SharedBytes},
+    Discussion,
+    model::{ChatId, ChatMessage, ClientCommand, MessageAttachment, SharedBytes},
     storage::{load_cached_message_media, sniff_media_mime},
 };
 
@@ -109,40 +110,33 @@ impl MediaPlayerViewModel {
         scope.launch(async move {
             messages_flow
                 .collect(move |slice: MessagesSlice| {
-                    let target = pending_watch.borrow().clone();
-                    let Some(target) = target else {
+                    check_pending_media(
+                        &slice.active_messages,
+                        &pending_watch,
+                        &state_watch,
+                        &telegram_watch,
+                    );
+                })
+                .await;
+        });
+
+        let discussion_flow = telegram.discussion();
+        let state_disc = state.clone();
+        let pending_disc = Rc::clone(&pending);
+        let telegram_disc = telegram.clone();
+        scope.launch(async move {
+            discussion_flow
+                .collect(move |disc: Option<Arc<Discussion>>| {
+                    let Some(view) = disc else {
                         return;
                     };
-                    let (chat, msg_id) = target.target_key();
-                    let Some(msg) = slice.active_messages.iter().find(|m| m.id == msg_id) else {
-                        return;
-                    };
-                    let Some(
-                        MessageAttachment::Video {
-                            downloaded,
-                            downloading,
-                            ..
-                        }
-                        | MessageAttachment::Audio {
-                            downloaded,
-                            downloading,
-                            ..
-                        },
-                    ) = msg.attachment
-                    else {
-                        return;
-                    };
-                    if downloaded {
-                        *pending_watch.borrow_mut() = None;
-                        activate_downloaded(&state_watch, &telegram_watch, target);
-                    } else if !downloading {
-                        *pending_watch.borrow_mut() = None;
-                        let mut next = state_watch.value();
-                        if next.pending_play == Some((chat, msg_id)) {
-                            next.pending_play = None;
-                            state_watch.set(next);
-                        }
-                    }
+                    check_pending_media(&view.messages, &pending_disc, &state_disc, &telegram_disc);
+                    check_pending_media(
+                        &view.root_messages,
+                        &pending_disc,
+                        &state_disc,
+                        &telegram_disc,
+                    );
                 })
                 .await;
         });
@@ -372,4 +366,46 @@ fn start_audio(
         duration_secs: req.duration_secs,
     });
     state.set(next);
+}
+
+fn check_pending_media(
+    messages: &[ChatMessage],
+    pending_watch: &Rc<RefCell<Option<PendingTarget>>>,
+    state_watch: &MutableStateFlow<MediaPlaybackState>,
+    telegram_watch: &TelegramRepository,
+) {
+    let target = pending_watch.borrow().clone();
+    let Some(target) = target else {
+        return;
+    };
+    let (chat, msg_id) = target.target_key();
+    let Some(msg) = messages.iter().find(|m| m.id == msg_id) else {
+        return;
+    };
+    let Some(
+        MessageAttachment::Video {
+            downloaded,
+            downloading,
+            ..
+        }
+        | MessageAttachment::Audio {
+            downloaded,
+            downloading,
+            ..
+        },
+    ) = msg.attachment
+    else {
+        return;
+    };
+    if downloaded {
+        *pending_watch.borrow_mut() = None;
+        activate_downloaded(state_watch, telegram_watch, target);
+    } else if !downloading {
+        *pending_watch.borrow_mut() = None;
+        let mut next = state_watch.value();
+        if next.pending_play == Some((chat, msg_id)) {
+            next.pending_play = None;
+            state_watch.set(next);
+        }
+    }
 }

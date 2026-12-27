@@ -1,8 +1,9 @@
 //! Discussion routing and paging against synthetic Telegram wire records.
 
 use crangram_client::{
-    Discussion, DiscussionMessage, DiscussionStatus, DiscussionTarget, PostComments,
-    client::DiscussionPeer, updates::extract_chat_message,
+    ChatId, ChatMessage, DeliveryState, Discussion, DiscussionStatus, DiscussionTarget,
+    PostComments, SendDeliveryMode, TextSpan, TextStyleKind, client::DiscussionPeer,
+    updates::extract_chat_message,
 };
 use crangram_tl::{
     TlDeserialize, TlSerialize, TlWriter,
@@ -111,6 +112,35 @@ fn reading_and_posting_use_the_forward_in_the_linked_group() {
 }
 
 #[test]
+fn nested_comment_replies_set_both_reply_to_and_top_msg_id_with_entities() {
+    let info = post(Some(GROUP)).expect("comment section");
+    let thread = DiscussionPeer::from_forward(info, &forward(0)).expect("thread");
+    let rpc = thread
+        .send_rich_text(
+            "Nice fix",
+            vec![TextSpan {
+                start: 0,
+                end: 4,
+                kind: TextStyleKind::Bold,
+            }],
+            Some(47),
+            SendDeliveryMode::Silent,
+            99,
+        )
+        .expect("rich send");
+    assert!(rpc.silent);
+    assert!(!rpc.clear_draft);
+    assert_eq!(rpc.entities.as_ref().map(Vec::len), Some(1));
+    let Some(enums::InputReplyTo::Message(header)) = rpc.reply_to else {
+        panic!("missing nested reply header")
+    };
+    assert_eq!(header.reply_to_msg_id, 47);
+    assert_eq!(header.top_msg_id, Some(32));
+    assert_eq!(thread.upload_reply_ids(Some(47)), (Some(47), Some(32)));
+    assert_eq!(thread.upload_reply_ids(None), (Some(32), None));
+}
+
+#[test]
 fn missing_and_mismatched_forwards_are_rejected() {
     let info = post(Some(GROUP)).expect("comment section");
     let mut result = forward(0);
@@ -125,17 +155,36 @@ fn a_group_with_join_to_send_allows_reading_without_posting() {
     let info = post(Some(GROUP)).expect("comment section");
     let thread =
         DiscussionPeer::from_forward(info, &forward((1 << 2) | (1 << 28))).expect("thread");
+    assert!(thread.needs_join());
     assert!(thread.replies(None).is_some());
     assert!(thread.send_text("Comment", 7).is_none());
 }
 
-fn row(id: i32) -> DiscussionMessage {
-    DiscussionMessage {
+fn row(id: i64, reply_to_id: Option<i64>) -> ChatMessage {
+    ChatMessage {
         id,
-        author: String::new(),
-        text: id.to_string(),
-        time: String::new(),
+        sender_name: "Alex".into(),
         outgoing: false,
+        text: format!("msg {id}"),
+        entities: Vec::new(),
+        date: 1_700_000_000 + id as i32,
+        time_label: "12:00".into(),
+        edited: false,
+        pinned: false,
+        protected: false,
+        comments: None,
+        forwarded_from: None,
+        reply_to_id,
+        reply_preview: None,
+        delivery: DeliveryState::Read,
+        reactions: Vec::new(),
+        attachment: None,
+        ttl_seconds: 0,
+        ttl_remaining_secs: None,
+        is_service: false,
+        views: None,
+        post_author: None,
+        grouped_id: None,
     }
 }
 
@@ -146,20 +195,34 @@ fn older_pages_and_refresh_keep_chronological_unique_rows() {
             channel_id: CHANNEL,
             post_id: Some(9),
         },
+        group_chat: Some(ChatId::Channel(GROUP)),
+        root_chat: Some(ChatId::Channel(CHANNEL)),
+        root_id: Some(32),
         title: String::new(),
+        avatar_bytes: None,
         post: None,
+        root_messages: vec![],
         messages: vec![],
         has_more: false,
         can_send: true,
+        needs_join: false,
         status: DiscussionStatus::Loading,
         sent: 0,
     };
-    view.merge_page([row(5), row(4), row(4)], None, 4);
+    view.merge_page(
+        [row(5, Some(4)), row(4, Some(32)), row(4, Some(32))],
+        None,
+        4,
+    );
     assert!(view.has_more);
-    view.merge_page([row(4), row(3), row(2)], Some(4), 4);
+    assert_eq!(view.messages[0].reply_to_id, None);
+    assert_eq!(view.messages[1].reply_to_id, Some(4));
+    assert_eq!(view.messages[1].reply_preview.as_deref(), Some("msg 4"));
+    view.merge_page([row(4, None), row(3, None), row(2, None)], Some(4), 4);
     assert!(!view.has_more);
-    view.merge_page([row(6), row(4)], None, 4);
-    assert_eq!(view.messages, [row(2), row(3), row(4), row(6)]);
+    view.merge_page([row(6, None), row(4, None)], None, 4);
+    let ids: Vec<i64> = view.messages.iter().map(|m| m.id).collect();
+    assert_eq!(ids, [2, 3, 4, 6]);
     view.merge_page([], None, 0);
     assert!(view.messages.is_empty());
     assert!(!view.has_more);

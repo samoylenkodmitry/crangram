@@ -61,6 +61,7 @@ fn build_chat_state(
 pub(crate) struct ChatViewModel {
     telegram: TelegramRepository,
     messages: Rc<AppMessages>,
+    discussion_target: Option<DiscussionTarget>,
     ui_state: StateFlow<ChatUiState>,
     composer_mode: MutableStateFlow<ComposerMode>,
     delivery_mode: MutableStateFlow<SendDeliveryMode>,
@@ -76,6 +77,26 @@ impl ChatViewModel {
     pub(crate) fn new(
         scope: MainScope,
         chat_id: ChatId,
+        telegram: TelegramRepository,
+        messages: Rc<AppMessages>,
+    ) -> Self {
+        Self::new_inner(scope, chat_id, None, telegram, messages)
+    }
+
+    pub(crate) fn new_for_discussion(
+        scope: MainScope,
+        target: DiscussionTarget,
+        chat_id: ChatId,
+        telegram: TelegramRepository,
+        messages: Rc<AppMessages>,
+    ) -> Self {
+        Self::new_inner(scope, chat_id, Some(target), telegram, messages)
+    }
+
+    fn new_inner(
+        scope: MainScope,
+        chat_id: ChatId,
+        discussion_target: Option<DiscussionTarget>,
         telegram: TelegramRepository,
         messages: Rc<AppMessages>,
     ) -> Self {
@@ -123,6 +144,7 @@ impl ChatViewModel {
         Self {
             telegram,
             messages,
+            discussion_target,
             ui_state,
             composer_mode,
             delivery_mode: MutableStateFlow::new(SendDeliveryMode::Normal),
@@ -162,8 +184,13 @@ impl ChatViewModel {
     }
 
     pub(crate) fn mention_candidates(&self) -> Vec<crate::composer_assist::MentionCandidate> {
-        let messages = self.telegram.messages().value().active_messages;
         let dialogs = self.telegram.dialogs().value().dialogs;
+        if self.discussion_target.is_some()
+            && let Some(disc) = self.telegram.discussion().value()
+        {
+            return crate::composer_assist::collect_mention_candidates(&disc.messages, &dialogs);
+        }
+        let messages = self.telegram.messages().value().active_messages;
         crate::composer_assist::collect_mention_candidates(&messages, &dialogs)
     }
 
@@ -309,6 +336,28 @@ impl ChatViewModel {
                     }
                 };
                 let delivery_mode = self.delivery_mode.value();
+                if let Some(target) = self.discussion_target {
+                    let action = if reply_to_id.is_none()
+                        && entities.is_empty()
+                        && delivery_mode == SendDeliveryMode::Normal
+                        && final_text == raw_text.trim()
+                    {
+                        DiscussionAction::Send(final_text)
+                    } else {
+                        DiscussionAction::SendRich {
+                            text: final_text,
+                            entities,
+                            reply_to_id,
+                            delivery_mode,
+                        }
+                    };
+                    self.telegram
+                        .dispatch(ClientCommand::Discussion(target, action));
+                    self.on_clear_pasted_rich();
+                    self.delivery_mode.set(SendDeliveryMode::Normal);
+                    self.composer_mode.set(ComposerMode::Normal);
+                    return false;
+                }
                 self.telegram.dispatch(ClientCommand::SendText {
                     chat,
                     text: final_text,
@@ -357,6 +406,18 @@ impl ChatViewModel {
     }
 
     pub(crate) fn on_pick_attachment(&self, chat: ChatId, kind: AttachmentKind) {
+        if let Some(target) = self.discussion_target {
+            let reply_to_id = match self.composer_mode.value() {
+                ComposerMode::Reply { message_id, .. } => Some(message_id),
+                _ => None,
+            };
+            self.messages.send(AppEvent::PickDiscussionAttachment {
+                target,
+                kind,
+                reply_to_id,
+            });
+            return;
+        }
         self.messages.send(AppEvent::PickAttachment(chat, kind));
     }
 
@@ -367,6 +428,26 @@ impl ChatViewModel {
         mime_type: String,
         bytes: Vec<u8>,
     ) {
+        if let Some(target) = self.discussion_target {
+            let reply_to_id = match self.composer_mode.value() {
+                ComposerMode::Reply { message_id, .. } => Some(message_id),
+                _ => None,
+            };
+            if reply_to_id.is_some() {
+                self.composer_mode.set(ComposerMode::Normal);
+            }
+            self.telegram.dispatch(ClientCommand::Discussion(
+                target,
+                DiscussionAction::SendAttachment {
+                    file_name,
+                    mime_type,
+                    bytes,
+                    caption: String::new(),
+                    reply_to_id,
+                },
+            ));
+            return;
+        }
         self.telegram.dispatch(ClientCommand::SendAttachment {
             chat,
             file_name,
@@ -462,6 +543,18 @@ impl ChatViewModel {
         if reply_to_id.is_some() {
             self.composer_mode.set(ComposerMode::Normal);
         }
+        if let Some(target) = self.discussion_target {
+            self.telegram.dispatch(ClientCommand::Discussion(
+                target,
+                DiscussionAction::SendExistingDocument {
+                    doc_id,
+                    access_hash,
+                    file_reference,
+                    reply_to_id,
+                },
+            ));
+            return;
+        }
         self.telegram.dispatch(ClientCommand::SendExistingDocument {
             chat,
             doc_id,
@@ -486,6 +579,11 @@ impl ChatViewModel {
     }
 
     pub(crate) fn on_load_older(&self) {
+        if let Some(target) = self.discussion_target {
+            self.telegram
+                .dispatch(ClientCommand::Discussion(target, DiscussionAction::Older));
+            return;
+        }
         self.telegram.dispatch(ClientCommand::LoadOlderHistory);
     }
 
@@ -508,6 +606,20 @@ impl ChatViewModel {
     }
 
     pub(crate) fn on_stop_and_send_voice_recording(&self, chat: ChatId) {
+        if let Some(target) = self.discussion_target {
+            let reply_to_id = match self.composer_mode.value() {
+                ComposerMode::Reply { message_id, .. } => Some(message_id),
+                _ => None,
+            };
+            if reply_to_id.is_some() {
+                self.composer_mode.set(ComposerMode::Normal);
+            }
+            self.telegram.dispatch(ClientCommand::Discussion(
+                target,
+                DiscussionAction::SendVoice { reply_to_id },
+            ));
+            return;
+        }
         self.telegram
             .dispatch(ClientCommand::StopAndSendVoiceRecording { chat });
     }

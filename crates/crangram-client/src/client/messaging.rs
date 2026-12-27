@@ -331,6 +331,7 @@ pub(crate) fn handle_toggle_reaction(
         .messages
         .get(&chat.stable_key())
         .and_then(|list| list.iter().find(|msg| msg.id == message_id))
+        .or_else(|| super::discussion::find_message(c, chat, message_id))
         .is_some_and(|msg| msg.reactions.iter().any(|r| r.emoji == emoji && r.chosen));
     let reaction = if already_chosen {
         Some(Vec::new())
@@ -430,6 +431,7 @@ pub(crate) fn handle_toggle_voice_playback(c: &mut TelegramClient, chat: ChatId,
         c.messages
             .get(&chat.stable_key())
             .and_then(|list| list.iter().find(|msg| msg.id == message_id))
+            .or_else(|| super::discussion::find_message(c, chat, message_id))
     };
     let ogg_opt = msg_opt.and_then(|msg| match &msg.attachment {
         Some(MessageAttachment::VoiceNote { ogg_bytes, .. }) => ogg_bytes.clone(),
@@ -458,13 +460,13 @@ pub(crate) fn handle_seek_voice_playback(
     if c.voice_player
         .seek(chat, message_id, fraction, &mut c.audio)
     {
-        c.mark_dirty_slices(DirtySlices::MESSAGES);
+        c.mark_dirty_slices(DirtySlices::MESSAGES.union(DirtySlices::DISCUSSION));
     }
 }
 
 pub(crate) fn handle_set_voice_playback_speed(c: &mut TelegramClient, speed: f32) {
     if c.voice_player.set_speed(speed, &mut c.audio) {
-        c.mark_dirty_slices(DirtySlices::MESSAGES);
+        c.mark_dirty_slices(DirtySlices::MESSAGES.union(DirtySlices::DISCUSSION));
     }
 }
 
@@ -495,6 +497,25 @@ pub(crate) fn handle_download_document(c: &mut TelegramClient, chat: ChatId, mes
     {
         *downloading = true;
     }
+    super::discussion::for_message_mut(c, chat, message_id, |msg| {
+        if let Some(
+            MessageAttachment::Document {
+                ref mut downloading,
+                ..
+            }
+            | MessageAttachment::Video {
+                ref mut downloading,
+                ..
+            }
+            | MessageAttachment::Audio {
+                ref mut downloading,
+                ..
+            },
+        ) = msg.attachment
+        {
+            *downloading = true;
+        }
+    });
     c.media.enqueue_download(cache_key, target);
     c.mark_dirty();
 }
@@ -512,6 +533,7 @@ pub(crate) fn handle_request_export_media(c: &mut TelegramClient, chat: ChatId, 
             .messages
             .get(&other.stable_key())
             .and_then(|list| list.iter().find(|m| m.id == message_id))
+            .or_else(|| super::discussion::find_message(c, other, message_id))
             .and_then(|m| export_name_for(m.id, m.attachment.as_ref()))
             .unwrap_or_else(|| format!("media_{message_id}.bin")),
     };
@@ -855,6 +877,7 @@ pub(crate) fn on_edited_message(
     text: String,
     entities: Vec<TextSpan>,
 ) {
+    super::discussion::on_message_edited(c, chat, message_id, &text, &entities);
     if let Some(list) = c.messages.get_mut(&chat.stable_key())
         && let Some(msg) = list.iter_mut().find(|m| m.id == message_id)
     {
@@ -1079,12 +1102,13 @@ pub(crate) fn append_message(
 }
 
 pub(crate) fn remove_cloud_messages(c: &mut TelegramClient, chat: ChatId, message_ids: &[i64]) {
+    for &message_id in message_ids {
+        c.pending_doc_downloads
+            .remove(&(chat.stable_key(), message_id));
+    }
+    super::discussion::on_local_delete(c, chat, message_ids);
     if let Some(list) = c.messages.get_mut(&chat.stable_key()) {
         list.retain(|m| !message_ids.contains(&m.id));
-        for &message_id in message_ids {
-            c.pending_doc_downloads
-                .remove(&(chat.stable_key(), message_id));
-        }
         c.mark_dirty();
     }
 }
@@ -1095,6 +1119,7 @@ pub(crate) fn apply_local_reaction(
     message_id: i64,
     emoji: String,
 ) {
+    super::discussion::on_local_reaction(c, chat, message_id, &emoji);
     if let Some(list) = c.messages.get_mut(&chat.stable_key())
         && let Some(msg) = list.iter_mut().find(|m| m.id == message_id)
     {
@@ -1213,7 +1238,7 @@ fn dialog_title_for(c: &TelegramClient, chat: ChatId) -> String {
     }
 }
 
-fn preserve_local_bytes(
+pub(crate) fn preserve_local_bytes(
     target: &mut Option<MessageAttachment>,
     previous: Option<MessageAttachment>,
 ) {

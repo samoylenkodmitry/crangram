@@ -29,9 +29,7 @@ impl DiscussionViewModel {
             .dispatch(ClientCommand::Discussion(self.target, action));
     }
 
-    pub(crate) fn on_send(&self, text: String) {
-        if !text.trim().is_empty() {
-            self.on_action(DiscussionAction::Send(text));
-        }
+    pub(crate) fn on_join_group(&self) {
+        self.on_action(DiscussionAction::JoinGroup);
     }
 }

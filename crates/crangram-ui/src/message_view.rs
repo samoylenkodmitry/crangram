@@ -86,7 +86,7 @@ pub(crate) struct MessagePaneLayout {
 }
 
 #[derive(Clone)]
-enum TimelineItem {
+pub(crate) enum TimelineItem {
     LoadOlder,
     DateDivider {
         day: i64,
@@ -111,7 +111,7 @@ enum TimelineItem {
 }
 
 impl TimelineItem {
-    fn stable_key(&self) -> u64 {
+    pub(crate) fn stable_key(&self) -> u64 {
         const MASK_58: u64 = (1_u64 << 58) - 1;
         match self {
             Self::LoadOlder => 1,
@@ -122,7 +122,7 @@ impl TimelineItem {
         }
     }
 
-    fn content_type(&self) -> u64 {
+    pub(crate) fn content_type(&self) -> u64 {
         match self {
             Self::LoadOlder => 1,
             Self::DateDivider { .. } => 2,
@@ -166,12 +166,12 @@ fn can_group(prev: &ChatMessage, next: &ChatMessage) -> bool {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum HistoryAvailability {
+pub(crate) enum HistoryAvailability {
     HasMore,
     Exhausted,
 }
 
-fn build_timeline(
+pub(crate) fn build_timeline(
     messages: &[ChatMessage],
     first_unread_id: Option<i64>,
     history: HistoryAvailability,
@@ -257,8 +257,11 @@ fn build_timeline(
     items
 }
 
-fn find_last_editable_outgoing(messages: &[ChatMessage], is_secret: bool) -> Option<ChatMessage> {
-    if is_secret {
+pub(crate) fn find_last_editable_outgoing(
+    messages: &[ChatMessage],
+    chat_id: ChatId,
+) -> Option<ChatMessage> {
+    if chat_id.is_secret() {
         return None;
     }
     messages
@@ -277,12 +280,12 @@ fn field_with_cursor_at_end(text: &str) -> TextFieldState {
 }
 
 #[derive(Clone, PartialEq, Eq)]
-enum MessageSelection {
+pub(crate) enum MessageSelection {
     Actions(i64),
     Forward(Vec<i32>),
 }
 
-fn toggle_selected_id(selected_ids: MutableState<BTreeSet<i64>>, msg_id: i64) {
+pub(crate) fn toggle_selected_id(selected_ids: MutableState<BTreeSet<i64>>, msg_id: i64) {
     let mut set = selected_ids.get_non_reactive();
     if !set.remove(&msg_id) {
         set.insert(msg_id);
@@ -290,7 +293,10 @@ fn toggle_selected_id(selected_ids: MutableState<BTreeSet<i64>>, msg_id: i64) {
     selected_ids.set(set);
 }
 
-fn format_selected_copy_text(messages: &[ChatMessage], selected: &BTreeSet<i64>) -> String {
+pub(crate) fn format_selected_copy_text(
+    messages: &[ChatMessage],
+    selected: &BTreeSet<i64>,
+) -> String {
     let picked: Vec<&ChatMessage> = messages
         .iter()
         .filter(|m| selected.contains(&m.id) && !m.text.is_empty())
@@ -724,7 +730,7 @@ pub(crate) fn MessagePane(
     let timeline_for_reply = Rc::clone(&timeline);
 
     let on_up_empty = Callback::new(move || {
-        if let Some(target) = find_last_editable_outgoing(&messages_for_up, is_secret) {
+        if let Some(target) = find_last_editable_outgoing(&messages_for_up, chat_id) {
             vm.get().on_set_composer_mode(ComposerMode::Edit {
                 message_id: target.id,
                 original: target.text,
@@ -1156,6 +1162,10 @@ pub(crate) fn MessagePane(
                             show_emojis,
                             show_attach,
                             recording,
+                            input_placeholder: "Message…",
+                            input_test_tag: "composer",
+                            send_override: None,
+                            schedule_mode: ComposerScheduleMode::Enabled,
                         },
                         palette,
                         vm,
@@ -1249,7 +1259,7 @@ fn LoadOlderRow(loading: bool, palette: CrangramPalette, vm: Handle<ChatViewMode
 }
 
 #[composable]
-fn CenteredPillDivider(label: String, bg: Color, fg: Color) {
+pub(crate) fn CenteredPillDivider(label: String, bg: Color, fg: Color) {
     Box(
         Modifier::empty().fill_max_width().padding_vertical(5.0),
         BoxSpec::new().content_alignment(Alignment::CENTER),
@@ -1301,7 +1311,7 @@ fn UnreadDividerRow(palette: CrangramPalette) {
 }
 
 #[composable]
-fn ScrollToBottomOverlay(
+pub(crate) fn ScrollToBottomOverlay(
     list_state: LazyListState,
     unseen_below: MutableState<u32>,
     unread_count: u32,
@@ -1744,23 +1754,23 @@ fn ChatHeader(
 }
 
 #[derive(Clone, PartialEq)]
-struct MessageRowData {
-    chat_id: ChatId,
-    msg: ChatMessage,
-    is_group: bool,
-    grouped_with_prev: bool,
-    grouped_with_next: bool,
-    highlighted: bool,
-    checked: bool,
-    bubble_max_w: f32,
-    media_vm: Handle<MediaPlayerViewModel>,
-    voice_speed: f32,
-    selected_msg: MutableState<Option<MessageSelection>>,
-    selected_ids: MutableState<BTreeSet<i64>>,
+pub(crate) struct MessageRowData {
+    pub(crate) chat_id: ChatId,
+    pub(crate) msg: ChatMessage,
+    pub(crate) is_group: bool,
+    pub(crate) grouped_with_prev: bool,
+    pub(crate) grouped_with_next: bool,
+    pub(crate) highlighted: bool,
+    pub(crate) checked: bool,
+    pub(crate) bubble_max_w: f32,
+    pub(crate) media_vm: Handle<MediaPlayerViewModel>,
+    pub(crate) voice_speed: f32,
+    pub(crate) selected_msg: MutableState<Option<MessageSelection>>,
+    pub(crate) selected_ids: MutableState<BTreeSet<i64>>,
 }
 
 #[composable]
-fn MessageItemRow(
+pub(crate) fn MessageItemRow(
     data: MessageRowData,
     revealed_spoilers: MutableState<BTreeSet<i64>>,
     lightbox_photo: MutableState<Option<LightboxPhoto>>,
@@ -2030,18 +2040,18 @@ fn MessageItemRow(
 }
 
 #[derive(Clone, PartialEq)]
-struct MessageActionsContext {
-    chat_id: ChatId,
-    msg: ChatMessage,
-    is_secret: bool,
-    can_post: bool,
-    selected_msg: MutableState<Option<MessageSelection>>,
-    selected_ids: MutableState<BTreeSet<i64>>,
-    read_by: Option<MessageReadByState>,
+pub(crate) struct MessageActionsContext {
+    pub(crate) chat_id: ChatId,
+    pub(crate) msg: ChatMessage,
+    pub(crate) is_secret: bool,
+    pub(crate) can_post: bool,
+    pub(crate) selected_msg: MutableState<Option<MessageSelection>>,
+    pub(crate) selected_ids: MutableState<BTreeSet<i64>>,
+    pub(crate) read_by: Option<MessageReadByState>,
 }
 
 #[composable]
-fn MessageActionsDialog(
+pub(crate) fn MessageActionsDialog(
     ctx: MessageActionsContext,
     palette: CrangramPalette,
     vm: Handle<ChatViewModel>,
@@ -2346,16 +2356,26 @@ fn ActionChip(
     );
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ComposerScheduleMode {
+    Enabled,
+    Disabled,
+}
+
 #[derive(Clone, PartialEq)]
-struct ComposerBindings {
-    chat_id: ChatId,
-    composer_state: TextFieldState,
-    composer_mode: ComposerMode,
-    composer_focus: FocusRef,
-    on_up_empty: Callback,
-    show_emojis: MutableState<bool>,
-    show_attach: MutableState<bool>,
-    recording: RecordingSlice,
+pub(crate) struct ComposerBindings {
+    pub(crate) chat_id: ChatId,
+    pub(crate) composer_state: TextFieldState,
+    pub(crate) composer_mode: ComposerMode,
+    pub(crate) composer_focus: FocusRef,
+    pub(crate) on_up_empty: Callback,
+    pub(crate) show_emojis: MutableState<bool>,
+    pub(crate) show_attach: MutableState<bool>,
+    pub(crate) recording: RecordingSlice,
+    pub(crate) input_placeholder: &'static str,
+    pub(crate) input_test_tag: &'static str,
+    pub(crate) send_override: Option<Callback>,
+    pub(crate) schedule_mode: ComposerScheduleMode,
 }
 
 #[composable]
@@ -2421,7 +2441,11 @@ fn ReadOnlyChannelBar(
 }
 
 #[composable]
-fn ComposerArea(bindings: ComposerBindings, palette: CrangramPalette, vm: Handle<ChatViewModel>) {
+pub(crate) fn ComposerArea(
+    bindings: ComposerBindings,
+    palette: CrangramPalette,
+    vm: Handle<ChatViewModel>,
+) {
     let chat_id = bindings.chat_id;
     let composer_state = bindings.composer_state;
     let composer_mode = bindings.composer_mode;
@@ -2430,6 +2454,10 @@ fn ComposerArea(bindings: ComposerBindings, palette: CrangramPalette, vm: Handle
     let show_emojis = bindings.show_emojis;
     let show_attach = bindings.show_attach;
     let recording = bindings.recording;
+    let input_placeholder = bindings.input_placeholder;
+    let input_test_tag = bindings.input_test_tag;
+    let send_override = bindings.send_override;
+    let schedule_enabled = bindings.schedule_mode == ComposerScheduleMode::Enabled;
 
     let scope = rememberCoroutineScope();
     let has_pasted_rich = vm
@@ -2444,8 +2472,10 @@ fn ComposerArea(bindings: ComposerBindings, palette: CrangramPalette, vm: Handle
         .collectAsStateWithLifecycle()
         .get()
         == crangram_client::ScheduledSend::Pending;
-    let can_schedule =
-        !chat_id.is_secret() && !pending && !matches!(composer_mode, ComposerMode::Edit { .. });
+    let can_schedule = schedule_enabled
+        && !chat_id.is_secret()
+        && !pending
+        && !matches!(composer_mode, ComposerMode::Edit { .. });
     let when_online = vm
         .get()
         .can_send_when_online()
@@ -2477,10 +2507,12 @@ fn ComposerArea(bindings: ComposerBindings, palette: CrangramPalette, vm: Handle
     let insets = window_insets();
     let bottom_pad = insets.safe_area.bottom.max(insets.ime.bottom);
 
-    let send_cb = Callback::new(move || {
-        if vm.get().on_submit_composer(chat_id, &composer_state.text()) {
-            composer_state.edit(|buf| buf.clear());
-        }
+    let send_cb = send_override.unwrap_or_else(|| {
+        Callback::new(move || {
+            if vm.get().on_submit_composer(chat_id, &composer_state.text()) {
+                composer_state.edit(|buf| buf.clear());
+            }
+        })
     });
 
     Column(
@@ -2659,7 +2691,7 @@ fn ComposerArea(bindings: ComposerBindings, palette: CrangramPalette, vm: Handle
                                 },
                             );
                         }
-                        if !chat_id.is_secret() {
+                        if schedule_enabled && !chat_id.is_secret() {
                             PillButton(
                                 "Scheduled".into(),
                                 palette.accent_soft,
@@ -2726,6 +2758,8 @@ fn ComposerArea(bindings: ComposerBindings, palette: CrangramPalette, vm: Handle
                     show_emojis,
                     show_attach,
                     recording,
+                    input_placeholder,
+                    input_test_tag,
                 },
                 palette,
                 vm,
@@ -2744,6 +2778,8 @@ struct ComposerInputSlot {
     show_emojis: MutableState<bool>,
     show_attach: MutableState<bool>,
     recording: RecordingSlice,
+    input_placeholder: &'static str,
+    input_test_tag: &'static str,
 }
 
 #[composable]
@@ -2770,6 +2806,8 @@ fn ComposerInputOrRecordingSlot(
     let send_cb = slot.send_cb;
     let show_emojis = slot.show_emojis;
     let show_attach = slot.show_attach;
+    let input_placeholder = slot.input_placeholder;
+    let input_test_tag = slot.input_test_tag;
 
     Row(
         Modifier::empty()
@@ -2793,12 +2831,12 @@ fn ComposerInputOrRecordingSlot(
             key(composer_state.id(), || {
                 StyledTextField(
                     composer_state,
-                    InputFieldSpec::multiline("Message…", 5)
+                    InputFieldSpec::multiline(input_placeholder, 5)
                         .with_ime_action(ImeAction::Send)
                         .with_submit(send_cb.clone())
                         .with_up_when_empty(on_up_empty.clone())
                         .with_focus(composer_focus.clone()),
-                    Modifier::empty().weight(1.0).test_tag("composer"),
+                    Modifier::empty().weight(1.0).test_tag(input_test_tag),
                     palette,
                 );
             });

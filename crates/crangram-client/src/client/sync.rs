@@ -1177,18 +1177,23 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
                     }
                 }
             }
+            if super::discussion::on_poll_update(c, u) {
+                updated = true;
+            }
             if updated {
                 c.mark_dirty();
             }
         }
         enums::Update::MessageReactions(u) => {
             let chat = peer_to_chat_id(&u.peer);
+            let reactions = extract_reactions(&u.reactions);
             if let Some(list) = c.messages.get_mut(&chat.stable_key())
                 && let Some(msg) = list.iter_mut().find(|m| m.id == i64::from(u.msg_id))
             {
-                msg.reactions = extract_reactions(&u.reactions);
+                msg.reactions.clone_from(&reactions);
                 c.mark_dirty();
             }
+            super::discussion::on_remote_reactions(c, chat, i64::from(u.msg_id), &reactions);
         }
         enums::Update::WebPage(u) => {
             c.sync.apply_pts(u.pts);
@@ -1240,19 +1245,20 @@ fn apply_resolved_webpage(c: &mut TelegramClient, page: &types::WebPage) {
     let mut updated = false;
     for (chat, msg_id) in targets {
         let key = chat.stable_key();
-        let Some(list) = c.messages.get_mut(&key) else {
-            continue;
-        };
-        let Some(msg) = list.iter_mut().find(|m| m.id == msg_id) else {
-            continue;
-        };
-        let (attachment, auto_dl) = extract_webpage_from_page(chat, msg_id, page);
-        msg.attachment = Some(attachment);
-        if let Some(target) = auto_dl {
-            let cache_key = format!("cloud_{key}_{msg_id}");
-            c.media.enqueue_download(cache_key, target);
+        if let Some(list) = c.messages.get_mut(&key)
+            && let Some(msg) = list.iter_mut().find(|m| m.id == msg_id)
+        {
+            let (attachment, auto_dl) = extract_webpage_from_page(chat, msg_id, page);
+            msg.attachment = Some(attachment);
+            if let Some(target) = auto_dl {
+                let cache_key = format!("cloud_{key}_{msg_id}");
+                c.media.enqueue_download(cache_key, target);
+            }
+            updated = true;
         }
-        updated = true;
+        if super::discussion::on_webpage_resolved(c, chat, msg_id, page) {
+            updated = true;
+        }
     }
     if updated {
         c.mark_dirty();
@@ -1332,6 +1338,44 @@ pub(crate) fn queue_peer_avatar(c: &mut TelegramClient, chat: ChatId) {
         .enqueue_download_with_cache(cache_key, target, crate::media::CacheLookup::SkipDisk);
 }
 
+pub(crate) fn register_extracted_media(
+    c: &mut TelegramClient,
+    extracted: &mut crate::updates::ExtractedMessage,
+) {
+    let cache_key = format!(
+        "cloud_{}_{}",
+        extracted.chat.stable_key(),
+        extracted.message.id
+    );
+    if let Some(target) = extracted.auto_download.take() {
+        let dl_key = match target {
+            crate::media::DownloadTarget::CloudDocumentThumb { .. } => {
+                format!(
+                    "cloud_thumb_{}_{}",
+                    extracted.chat.stable_key(),
+                    extracted.message.id
+                )
+            }
+            _ => cache_key.clone(),
+        };
+        let lookup = if c.cached_media_keys.contains(&media_blob_key(&dl_key)) {
+            crate::media::CacheLookup::CheckDisk
+        } else {
+            crate::media::CacheLookup::SkipDisk
+        };
+        c.media.enqueue_download_with_cache(dl_key, target, lookup);
+    }
+    if let Some(target) = extracted.deferred_download.take() {
+        let doc_key = (extracted.chat.stable_key(), extracted.message.id);
+        c.pending_doc_downloads.insert(doc_key, target);
+        messaging::mark_media_downloaded_from_cache(
+            c,
+            &cache_key,
+            &mut extracted.message.attachment,
+        );
+    }
+}
+
 pub(crate) fn ingest_message(
     c: &mut TelegramClient,
     msg: &enums::Message,
@@ -1350,38 +1394,7 @@ pub(crate) fn ingest_message(
             .or_default()
             .push((extracted.chat, extracted.message.id));
     }
-    let cache_key = format!(
-        "cloud_{}_{}",
-        extracted.chat.stable_key(),
-        extracted.message.id
-    );
-    if let Some(target) = extracted.auto_download {
-        let dl_key = match target {
-            crate::media::DownloadTarget::CloudDocumentThumb { .. } => {
-                format!(
-                    "cloud_thumb_{}_{}",
-                    extracted.chat.stable_key(),
-                    extracted.message.id
-                )
-            }
-            _ => cache_key.clone(),
-        };
-        let lookup = if c.cached_media_keys.contains(&media_blob_key(&dl_key)) {
-            crate::media::CacheLookup::CheckDisk
-        } else {
-            crate::media::CacheLookup::SkipDisk
-        };
-        c.media.enqueue_download_with_cache(dl_key, target, lookup);
-    }
-    if let Some(target) = extracted.deferred_download {
-        let doc_key = (extracted.chat.stable_key(), extracted.message.id);
-        c.pending_doc_downloads.insert(doc_key, target);
-        messaging::mark_media_downloaded_from_cache(
-            c,
-            &cache_key,
-            &mut extracted.message.attachment,
-        );
-    }
+    register_extracted_media(c, &mut extracted);
     if notify == SyncNotify::Notify && !extracted.message.outgoing {
         c.maybe_notify(
             &extracted.message.sender_name,

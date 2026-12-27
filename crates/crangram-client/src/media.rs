@@ -244,6 +244,10 @@ pub enum UploadPayload {
         caption: String,
         /// Optional replied message ID.
         reply_to_id: Option<i64>,
+        /// Optional thread/topic root message ID (`top_msg_id`).
+        top_msg_id: Option<i32>,
+        /// Whether Telegram should clear the peer's cloud draft.
+        clear_draft: bool,
         /// Client random correlation ID.
         random_id: i64,
     },
@@ -259,6 +263,10 @@ pub enum UploadPayload {
         caption: String,
         /// Optional replied message ID.
         reply_to_id: Option<i64>,
+        /// Optional thread/topic root message ID (`top_msg_id`).
+        top_msg_id: Option<i32>,
+        /// Whether Telegram should clear the peer's cloud draft.
+        clear_draft: bool,
         /// Client random correlation ID.
         random_id: i64,
     },
@@ -270,6 +278,12 @@ pub enum UploadPayload {
         duration_secs: i32,
         /// Packed 5-bit Telegram waveform.
         waveform: Vec<u8>,
+        /// Optional replied message ID.
+        reply_to_id: Option<i64>,
+        /// Optional thread/topic root message ID (`top_msg_id`).
+        top_msg_id: Option<i32>,
+        /// Whether Telegram should clear the peer's cloud draft.
+        clear_draft: bool,
         /// Client random correlation ID.
         random_id: i64,
     },
