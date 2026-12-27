@@ -6,10 +6,9 @@ use crangram_client::model::{AccountProfile, ActiveSessionSummary};
 use crangram_mtproto::Environment;
 use cranpose::{
     prelude::{
-        Alignment, Box, BoxSpec, Brush, Column, ColumnSpec, ImeAction, KeyboardOptions,
-        KeyboardType, LinearArrangement, Modifier, Point, RoundedCornerShape, Row, RowSpec,
-        ScrollState, Text, TextFieldState, TextObfuscationMode, VerticalAlignment, composable,
-        remember, rememberMutableStateOf,
+        Alignment, Box, BoxSpec, Column, ColumnSpec, ImeAction, KeyboardOptions, KeyboardType,
+        LinearArrangement, Modifier, Point, Row, RowSpec, ScrollState, Text, TextFieldState,
+        TextObfuscationMode, VerticalAlignment, composable, remember, rememberMutableStateOf,
     },
     text::FontWeight,
     widgets::{CircularProgressIndicator, Dialog, DialogSpec},
@@ -24,7 +23,7 @@ use crate::{
     widgets::{
         Avatar, AvatarSpec, Callback, ConfirmActionRow, ConnectionDot, CrangramVerticalScrollbar,
         FocusRef, InputFieldSpec, PillButton, SecureFieldSpec, StyledSecureField, StyledTextField,
-        connection_label,
+        connection_label, glass_modal_modifier,
     },
 };
 
@@ -55,17 +54,14 @@ pub(crate) fn SettingsDialog(
             let info = data.clone();
             let close = on_dismiss.clone();
             Box(
-                Modifier::empty()
-                    .width_in(300.0, 440.0)
-                    .height_in(0.0, 640.0)
-                    .background(palette.sidebar_bg)
-                    .rounded_corners(18.0)
-                    .border(
-                        1.0,
-                        Brush::solid(palette.divider),
-                        RoundedCornerShape::uniform(18.0),
-                    )
-                    .clip_to_bounds(),
+                glass_modal_modifier(
+                    Modifier::empty()
+                        .width_in(300.0, 440.0)
+                        .height_in(0.0, 640.0),
+                    20.0,
+                    palette,
+                )
+                .clip_to_bounds(),
                 BoxSpec::new(),
                 move || {
                     let info_col = info.clone();

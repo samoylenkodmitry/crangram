@@ -163,6 +163,7 @@ fn a_group_with_join_to_send_allows_reading_without_posting() {
 fn row(id: i64, reply_to_id: Option<i64>) -> ChatMessage {
     ChatMessage {
         id,
+        sender_id: Some(ChatId::User(501)),
         sender_name: "Alex".into(),
         outgoing: false,
         text: format!("msg {id}"),
@@ -174,6 +175,7 @@ fn row(id: i64, reply_to_id: Option<i64>) -> ChatMessage {
         protected: false,
         comments: None,
         forwarded_from: None,
+        forwarded_from_chat: None,
         reply_to_id,
         reply_preview: None,
         delivery: DeliveryState::Read,

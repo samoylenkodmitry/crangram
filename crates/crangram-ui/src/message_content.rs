@@ -14,9 +14,7 @@ use cranpose::{
         TextWithOptions, VerticalAlignment, composable, local_uri_handler, remember,
     },
     text::{AnnotatedString, FontFamily, FontStyle, FontWeight, TextDecoration},
-    widgets::{
-        CircularProgressIndicator, Dialog, DialogSpec, FlowRow, FlowSpec, SelectionContainer,
-    },
+    widgets::{CircularProgressIndicator, FlowRow, FlowSpec, SelectionContainer},
 };
 use cranpose_coroflow::Handle;
 
@@ -31,8 +29,7 @@ use crate::{
     presentation::{ChatViewModel, MediaPlayerViewModel},
     theme::{CrangramPalette, text_style},
     widgets::{
-        Callback, PillButton, content_image_key, format_bytes, format_compact_u32, format_duration,
-        single_line_options,
+        content_image_key, format_bytes, format_compact_u32, format_duration, single_line_options,
     },
 };
 
@@ -613,6 +610,7 @@ fn PhotoAttachment(
                             .size_points(box_w, box_h)
                             .rounded_corners(10.0)
                             .clip_to_bounds()
+                            .test_tag(format!("photo-attachment-{message_id}"))
                             .clickable(move |_: Point| {
                                 lightbox.set(Some(LightboxPhoto {
                                     chat,
@@ -740,95 +738,6 @@ fn PhotoPlaceholder(
                         Modifier::empty(),
                         text_style(12.0, FontWeight::MEDIUM, palette.text_muted),
                     );
-                },
-            );
-        },
-    );
-}
-
-#[composable]
-pub(crate) fn PhotoLightboxDialog(
-    photo: LightboxPhoto,
-    palette: CrangramPalette,
-    on_dismiss: Callback,
-    vm: Handle<ChatViewModel>,
-) {
-    let dismiss_bg = on_dismiss.clone();
-    Dialog(
-        DialogSpec::default()
-            .with_alignment(Alignment::CENTER)
-            .with_window_insets(true),
-        move |_| dismiss_bg.call(),
-        move || {
-            let p = photo.clone();
-            let close = on_dismiss.clone();
-            Column(
-                Modifier::empty()
-                    .fill_max_size()
-                    .background(Color::from_rgba_u8(0x06, 0x0A, 0x0F, 0xF2))
-                    .padding(16.0),
-                ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(12.0)),
-                move || {
-                    let close_btn = close.clone();
-                    Row(
-                        Modifier::empty().fill_max_width(),
-                        RowSpec::new()
-                            .horizontal_arrangement(LinearArrangement::SpaceBetween)
-                            .vertical_alignment(VerticalAlignment::CenterVertically),
-                        move || {
-                            let p_chat = p.chat;
-                            let p_msg = p.message_id;
-                            PillButton(
-                                "Save".to_string(),
-                                Color::from_rgba_u8(255, 255, 255, 36),
-                                Color::from_rgb_u8(255, 255, 255),
-                                Modifier::empty(),
-                                move || vm.get().on_export_media(p_chat, p_msg),
-                            );
-                            let close_click = close_btn.clone();
-                            VectorIconButton(
-                                IconKind::Close,
-                                IconButtonSpec::round(
-                                    Color::from_rgba_u8(255, 255, 255, 36),
-                                    Color::from_rgb_u8(255, 255, 255),
-                                    38.0,
-                                ),
-                                move || close_click.call(),
-                            );
-                        },
-                    );
-                    let prefix = format!("lightbox-{}-{}", p.chat.stable_key(), p.message_id);
-                    let key = content_image_key(&prefix, &p.bytes);
-                    let request = ImageRequest::bytes(key, p.bytes.to_arc());
-                    Box(
-                        Modifier::empty().fill_max_width().weight(1.0),
-                        BoxSpec::new().content_alignment(Alignment::CENTER),
-                        move || {
-                            AsyncImage(
-                                request.clone(),
-                                Some("Full-screen photo".to_string()),
-                                Modifier::empty().fill_max_size(),
-                                ContentScale::Fit,
-                                move || PhotoPlaceholder("Loading…", true, 180.0, 120.0, palette),
-                                move |_| {
-                                    PhotoPlaceholder(
-                                        "Unable to display photo",
-                                        false,
-                                        180.0,
-                                        120.0,
-                                        palette,
-                                    );
-                                },
-                            );
-                        },
-                    );
-                    if !p.caption.is_empty() {
-                        Text(
-                            p.caption.clone(),
-                            Modifier::empty().fill_max_width().padding_horizontal(8.0),
-                            text_style(14.0, FontWeight::NORMAL, Color::from_rgb_u8(240, 244, 248)),
-                        );
-                    }
                 },
             );
         },

@@ -112,7 +112,9 @@ pub(crate) fn MediaAlbumBubble(
         meta_color,
     };
     let sender_name = first.sender_name.clone();
+    let sender_id = first.sender_id;
     let forwarded_from = first.forwarded_from.clone();
+    let forwarded_from_chat = first.forwarded_from_chat;
     let chat_id = data.chat_id;
     let is_group = data.is_group;
     let grouped_with_prev = data.grouped_with_prev;
@@ -166,16 +168,32 @@ pub(crate) fn MediaAlbumBubble(
                                 && !grouped_with_prev
                                 && !sender_body.is_empty()
                             {
+                                let mut sender_mod = Modifier::empty().padding_horizontal(4.0);
+                                if let Some(target_sender) = sender_id {
+                                    sender_mod = sender_mod
+                                        .test_tag(format!("msg-sender-{first_id}"))
+                                        .clickable(move |_: Point| {
+                                            vm.get().on_open_chat_info(target_sender);
+                                        });
+                                }
                                 Text(
                                     sender_body.clone(),
-                                    Modifier::empty().padding_horizontal(4.0),
+                                    sender_mod,
                                     text_style(12.0, FontWeight::BOLD, palette.accent_text),
                                 );
                             }
                             if let Some(fwd) = &fwd_body {
+                                let mut fwd_mod = Modifier::empty().padding_horizontal(4.0);
+                                if let Some(target_fwd) = forwarded_from_chat {
+                                    fwd_mod = fwd_mod
+                                        .test_tag(format!("msg-forwarded-{first_id}"))
+                                        .clickable(move |_: Point| {
+                                            vm.get().on_open_chat_info(target_fwd);
+                                        });
+                                }
                                 Text(
                                     format!("Forwarded from {fwd}"),
-                                    Modifier::empty().padding_horizontal(4.0),
+                                    fwd_mod,
                                     text_style(
                                         11.5,
                                         FontWeight::MEDIUM,

@@ -21,8 +21,8 @@ use crate::{
         AccountKind, SyncState, build_poll_attachment, extract_chat_message, extract_chat_record,
         extract_contact_summary, extract_dialog_filter_rule, extract_dialog_summary,
         extract_peer_avatar_target, extract_reactions, extract_typing_label, extract_user_record,
-        extract_webpage_from_page, format_user_status, message_preview, peer_to_chat_id,
-        pending_webpage_id,
+        extract_webpage_from_page, format_user_status, message_date, message_preview,
+        peer_to_chat_id, pending_webpage_id,
     },
 };
 
@@ -40,6 +40,14 @@ pub(crate) enum SyncNotify {
 pub(crate) enum DialogPageMode {
     Initial,
     Append,
+    ArchivedInitial,
+    ArchivedAppend,
+}
+
+impl DialogPageMode {
+    const fn is_archived(self) -> bool {
+        matches!(self, Self::ArchivedInitial | Self::ArchivedAppend)
+    }
 }
 
 pub(crate) fn request_initial_sync(c: &mut TelegramClient) {
@@ -50,10 +58,16 @@ pub(crate) fn request_initial_sync(c: &mut TelegramClient) {
     c.dialogs_offset_date = 0;
     c.dialogs_offset_id = 0;
     c.dialogs_offset_peer = enums::InputPeer::Empty(types::InputPeerEmpty);
+    c.archived_dialogs_loading = true;
+    c.archived_dialogs_loaded = false;
+    c.has_more_archived_dialogs = false;
+    c.archived_offset_date = 0;
+    c.archived_offset_id = 0;
+    c.archived_offset_peer = enums::InputPeer::Empty(types::InputPeerEmpty);
     c.send_rpc_tracked(&functions::updates::GetState, PendingRpc::GetState);
     let dialogs_req = functions::messages::GetDialogs {
         exclude_pinned: false,
-        folder_id: None,
+        folder_id: Some(0),
         offset_date: 0,
         offset_id: 0,
         offset_peer: enums::InputPeer::Empty(types::InputPeerEmpty),
@@ -64,6 +78,21 @@ pub(crate) fn request_initial_sync(c: &mut TelegramClient) {
         &dialogs_req,
         PendingRpc::GetDialogs {
             mode: DialogPageMode::Initial,
+        },
+    );
+    let archived_req = functions::messages::GetDialogs {
+        exclude_pinned: false,
+        folder_id: Some(1),
+        offset_date: 0,
+        offset_id: 0,
+        offset_peer: enums::InputPeer::Empty(types::InputPeerEmpty),
+        limit: DIALOGS_LIMIT,
+        hash: 0,
+    };
+    c.send_rpc_tracked(
+        &archived_req,
+        PendingRpc::GetDialogs {
+            mode: DialogPageMode::ArchivedInitial,
         },
     );
     c.send_rpc_tracked(
@@ -77,17 +106,39 @@ pub(crate) fn request_initial_sync(c: &mut TelegramClient) {
 }
 
 pub(crate) fn handle_load_more_dialogs(c: &mut TelegramClient) {
-    if !c.link.is_ready()
-        || !matches!(c.auth_stage, AuthStage::Authorized)
-        || c.dialogs_loading
-        || !c.has_more_dialogs
-    {
+    if !c.link.is_ready() || !matches!(c.auth_stage, AuthStage::Authorized) {
+        return;
+    }
+    if c.active_folder_id == 1 {
+        if c.archived_dialogs_loading || !c.has_more_archived_dialogs {
+            return;
+        }
+        c.archived_dialogs_loading = true;
+        let req = functions::messages::GetDialogs {
+            exclude_pinned: true,
+            folder_id: Some(1),
+            offset_date: c.archived_offset_date,
+            offset_id: c.archived_offset_id,
+            offset_peer: c.archived_offset_peer.clone(),
+            limit: DIALOGS_LIMIT,
+            hash: 0,
+        };
+        c.send_rpc_tracked(
+            &req,
+            PendingRpc::GetDialogs {
+                mode: DialogPageMode::ArchivedAppend,
+            },
+        );
+        c.mark_dirty();
+        return;
+    }
+    if c.dialogs_loading || !c.has_more_dialogs {
         return;
     }
     c.dialogs_loading = true;
     let req = functions::messages::GetDialogs {
         exclude_pinned: true,
-        folder_id: None,
+        folder_id: Some(0),
         offset_date: c.dialogs_offset_date,
         offset_id: c.dialogs_offset_id,
         offset_peer: c.dialogs_offset_peer.clone(),
@@ -354,30 +405,115 @@ fn record_channel_pts(c: &mut TelegramClient, channel_id: i64, pts: i32) {
 }
 
 pub(crate) fn on_dialogs(c: &mut TelegramClient, body: &[u8], mode: DialogPageMode) {
-    c.dialogs_loading = false;
+    let archived = mode.is_archived();
+    if archived {
+        c.archived_dialogs_loading = false;
+        c.archived_dialogs_loaded = true;
+    } else {
+        c.dialogs_loading = false;
+    }
     let Ok(dialogs_enum) = enums::messages::Dialogs::from_bytes(body) else {
         c.mark_dirty();
         return;
     };
-    let (dialogs, messages, chats, users, total_count_opt) = match dialogs_enum {
-        enums::messages::Dialogs::Dialogs(d) => (d.dialogs, d.messages, d.chats, d.users, None),
-        enums::messages::Dialogs::Slice(d) => {
-            (d.dialogs, d.messages, d.chats, d.users, Some(d.count))
-        }
+    let (dialogs, messages, chats, users, is_slice) = match dialogs_enum {
+        enums::messages::Dialogs::Dialogs(d) => (d.dialogs, d.messages, d.chats, d.users, false),
+        enums::messages::Dialogs::Slice(d) => (d.dialogs, d.messages, d.chats, d.users, true),
         enums::messages::Dialogs::NotModified(_) => {
             c.mark_dirty();
             return;
         }
     };
-    let page_len = dialogs.len();
-    ingest_users_chats(c, &users, &chats);
+    let (ingested_count, last_cursor) =
+        ingest_dialog_entries(c, &dialogs, &messages, &chats, &users, archived);
+    let cursor_advanced = if let Some((offset_date, offset_id, offset_peer)) = last_cursor {
+        if archived {
+            let changed =
+                offset_date != c.archived_offset_date || offset_id != c.archived_offset_id;
+            c.archived_offset_date = offset_date;
+            c.archived_offset_id = offset_id;
+            c.archived_offset_peer = offset_peer;
+            changed
+        } else {
+            let changed = offset_date != c.dialogs_offset_date || offset_id != c.dialogs_offset_id;
+            c.dialogs_offset_date = offset_date;
+            c.dialogs_offset_id = offset_id;
+            c.dialogs_offset_peer = offset_peer;
+            changed
+        }
+    } else {
+        false
+    };
+    let has_more = is_slice && ingested_count > 0 && cursor_advanced;
+    if archived {
+        c.has_more_archived_dialogs = has_more;
+    } else {
+        c.has_more_dialogs = has_more;
+    }
+    if mode == DialogPageMode::Initial {
+        secret::seed_secret_dialogs(c);
+    }
+    recompute_folder_unreads(c);
+    c.connection = ConnectionStatus::Connected;
+    c.mark_dirty();
+}
+
+pub(crate) fn on_peer_dialogs(c: &mut TelegramClient, body: &[u8]) {
+    let Ok(resp) = types::messages::PeerDialogs::from_bytes(body) else {
+        return;
+    };
+    let _ = ingest_dialog_entries(
+        c,
+        &resp.dialogs,
+        &resp.messages,
+        &resp.chats,
+        &resp.users,
+        false,
+    );
+    recompute_folder_unreads(c);
+    c.mark_dirty_slices(DirtySlices::DIALOGS);
+}
+
+fn ingest_dialog_entries(
+    c: &mut TelegramClient,
+    dialogs: &[enums::Dialog],
+    messages: &[enums::Message],
+    chats: &[enums::Chat],
+    users: &[enums::User],
+    force_archived: bool,
+) -> (usize, Option<(i32, i32, enums::InputPeer)>) {
+    ingest_users_chats(c, users, chats);
     let now_secs = unix_time_secs() as i32;
-    for msg in &messages {
+    let mut top_dates = std::collections::HashMap::with_capacity(messages.len());
+    for msg in messages {
+        if let Some((chat, id, date)) = message_date(msg) {
+            top_dates.insert((chat.stable_key(), id), date);
+        }
         ingest_message(c, msg, now_secs, SyncNotify::Silent, MessageOrigin::History);
     }
-    let mut last_cursor: Option<(i32, i32, enums::InputPeer)> = None;
-    for dialog in &dialogs {
+    let mut count = 0usize;
+    let mut last_unpinned: Option<(i32, i32, enums::InputPeer)> = None;
+    let mut last_any: Option<(i32, i32, enums::InputPeer)> = None;
+    for dialog in dialogs {
         let enums::Dialog::Dialog(raw) = dialog else {
+            if !force_archived && !c.archived_dialogs_loaded && !c.archived_dialogs_loading {
+                c.archived_dialogs_loading = true;
+                let archived_req = functions::messages::GetDialogs {
+                    exclude_pinned: false,
+                    folder_id: Some(1),
+                    offset_date: 0,
+                    offset_id: 0,
+                    offset_peer: enums::InputPeer::Empty(types::InputPeerEmpty),
+                    limit: DIALOGS_LIMIT,
+                    hash: 0,
+                };
+                c.send_rpc_tracked(
+                    &archived_req,
+                    PendingRpc::GetDialogs {
+                        mode: DialogPageMode::ArchivedInitial,
+                    },
+                );
+            }
             continue;
         };
         let chat_id = peer_to_chat_id(&raw.peer);
@@ -395,38 +531,36 @@ pub(crate) fn on_dialogs(c: &mut TelegramClient, body: &[u8], mode: DialogPageMo
             .and_then(|list| list.iter().find(|m| m.id == i64::from(raw.top_message)));
         if let Some(mut summary) = extract_dialog_summary(dialog, top, &c.users, &c.chats, now_secs)
         {
+            if summary.last_date == 0
+                && let Some(&date) = top_dates.get(&(key, raw.top_message))
+            {
+                summary.last_date = date;
+                summary.time_label = crate::updates::format_time_label(date, now_secs);
+            }
+            if force_archived {
+                summary.folder_id = 1;
+            }
             if let Some(cached) = c.avatar_cache.get(&key) {
                 summary.avatar_bytes = Some(cached.clone());
             }
             if let Some(local_draft) = c.drafts.get(&key) {
                 summary.draft = Some(local_draft.clone());
             }
-            if !summary.pinned
-                && summary.last_date > 0
+            if summary.last_date > 0
                 && let Some(peer) = c.input_peer_for(chat_id)
             {
-                last_cursor = Some((summary.last_date, raw.top_message, peer));
+                let cursor = (summary.last_date, raw.top_message, peer);
+                if !summary.pinned {
+                    last_unpinned = Some(cursor.clone());
+                }
+                last_any = Some(cursor);
             }
             c.dialogs.insert(key, summary);
             queue_peer_avatar(c, chat_id);
+            count += 1;
         }
     }
-    if let Some((offset_date, offset_id, offset_peer)) = last_cursor {
-        c.dialogs_offset_date = offset_date;
-        c.dialogs_offset_id = offset_id;
-        c.dialogs_offset_peer = offset_peer;
-    }
-    let loaded_cloud = c.dialogs.values().filter(|d| !d.is_secret).count();
-    c.has_more_dialogs = match total_count_opt {
-        Some(total) => page_len > 0 && (loaded_cloud < usize::try_from(total.max(0)).unwrap_or(0)),
-        None => false,
-    };
-    if mode == DialogPageMode::Initial {
-        secret::seed_secret_dialogs(c);
-    }
-    recompute_folder_unreads(c);
-    c.connection = ConnectionStatus::Connected;
-    c.mark_dirty();
+    (count, last_unpinned.or(last_any))
 }
 
 pub(crate) fn on_dialog_filters(c: &mut TelegramClient, body: &[u8]) {
@@ -439,6 +573,8 @@ pub(crate) fn on_dialog_filters(c: &mut TelegramClient, body: &[u8]) {
         title: "All Chats".to_owned(),
         unread_count: 0,
     }];
+    let mut missing_input_peers: Vec<enums::InputDialogPeer> = Vec::new();
+    let mut seen_missing: std::collections::HashSet<i64> = std::collections::HashSet::new();
     for filter in &resp.filters {
         if let Some(rule) = extract_dialog_filter_rule(filter, c.session.user_id)
             && rule.id() != 0
@@ -450,6 +586,37 @@ pub(crate) fn on_dialog_filters(c: &mut TelegramClient, body: &[u8]) {
             });
             c.dialog_filters.push(rule);
         }
+        let raw_peers: Vec<&enums::InputPeer> = match filter {
+            enums::DialogFilter::DialogFilter(f) => f
+                .pinned_peers
+                .iter()
+                .chain(f.include_peers.iter())
+                .collect(),
+            enums::DialogFilter::Chatlist(f) => f
+                .pinned_peers
+                .iter()
+                .chain(f.include_peers.iter())
+                .collect(),
+            enums::DialogFilter::Default(_) => Vec::new(),
+        };
+        for peer in raw_peers {
+            let Some(chat_id) = crate::updates::input_peer_to_chat_id(peer, c.session.user_id)
+            else {
+                continue;
+            };
+            let key = chat_id.stable_key();
+            if !c.dialogs.contains_key(&key) && seen_missing.insert(key) {
+                missing_input_peers.push(enums::InputDialogPeer::InputDialogPeer(
+                    types::InputDialogPeer { peer: peer.clone() },
+                ));
+            }
+        }
+    }
+    for chunk in missing_input_peers.chunks(40) {
+        let req = functions::messages::GetPeerDialogs {
+            peers: chunk.to_vec(),
+        };
+        c.send_rpc_tracked(&req, PendingRpc::GetPeerDialogs);
     }
     c.folders = tabs;
     recompute_folder_unreads(c);
@@ -785,7 +952,7 @@ pub(crate) fn on_history(c: &mut TelegramClient, chat: ChatId, body: &[u8]) {
             return;
         }
     };
-    if is_complete_variant || messages.len() < INITIAL_HISTORY_LIMIT as usize {
+    if is_complete_variant || messages.is_empty() {
         c.history_exhausted.insert(chat.stable_key());
     }
     ingest_users_chats(c, &users, &chats);

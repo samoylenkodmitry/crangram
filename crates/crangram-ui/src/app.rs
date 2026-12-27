@@ -11,6 +11,7 @@ use crangram_client::{
 };
 use cranpose::{
     MutableState,
+    liquid::{LiquidTheme, LiquidThemeSpec, SchemeMode},
     prelude::{
         BackHandler, Box, BoxSpec, CollectEvents, Color, Column, ColumnSpec, FileFilter,
         FilePickerOptions, Key, KeyEvent, KeyEventType, LinearArrangement, Modifier, Row, RowSpec,
@@ -145,16 +146,26 @@ fn CrangramRoot(services: Handle<AppServices>, initial_overlays: InitialOverlays
         .collectAsStateWithLifecycle()
         .get();
     let colors = palette(auth_slice.dark_theme_override);
+    let scheme = if colors.is_dark {
+        SchemeMode::Dark
+    } else {
+        SchemeMode::Light
+    };
     ApplySystemBars(colors.is_dark);
 
-    if !matches!(auth_slice.auth, AuthStage::Authorized) {
-        ViewModelStoreOwner(move || {
-            AuthView(services, colors);
-        });
-        return;
-    }
+    LiquidTheme(
+        LiquidThemeSpec::system_with_accent(scheme, colors.accent),
+        move || {
+            if !matches!(auth_slice.auth, AuthStage::Authorized) {
+                ViewModelStoreOwner(move || {
+                    AuthView(services, colors);
+                });
+                return;
+            }
 
-    AuthorizedShell(services, initial_overlays, colors);
+            AuthorizedShell(services, initial_overlays, colors);
+        },
+    );
 }
 
 #[derive(Clone, Copy, PartialEq)]

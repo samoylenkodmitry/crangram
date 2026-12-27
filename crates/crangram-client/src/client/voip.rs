@@ -39,8 +39,8 @@ const CALL_AUDIO_TARGET_BUFFER: usize = FRAME_SAMPLES_20MS * 5;
 const MAX_UDP_READS_PER_TICK: usize = 128;
 const CALL_ENDED_DISPLAY_MS: u64 = 2_500;
 const CALL_UI_TICK_INTERVAL_MS: u64 = 100;
-const VIDEO_TX_INTERVAL_MS: u64 = 200;
-const VIDEO_TX_RTP_STEP_90KHZ: u32 = 18_000;
+const VIDEO_TX_INTERVAL_MS: u64 = 100;
+const VIDEO_TX_RTP_STEP_90KHZ: u32 = 9_000;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CallUiState {
@@ -50,6 +50,7 @@ pub(crate) struct CallUiState {
     peer_muted: bool,
     local_video_active: bool,
     peer_video_active: bool,
+    peer_video_rotation: i32,
     active_endpoint: Option<EndpointKind>,
 }
 
@@ -66,7 +67,12 @@ pub(crate) fn handle_start_call(
     if c.call_ended_at_ms.is_some() {
         clear_call(c);
     }
-    c.pending_call_request = Some((user_id, access_hash, peer_name, media));
+    let resolved_hash = if access_hash != 0 {
+        access_hash
+    } else {
+        c.users.get(&user_id).map_or(0, |u| u.access_hash)
+    };
+    c.pending_call_request = Some((user_id, resolved_hash, peer_name, media));
     c.send_rpc_tracked(&functions::phone::GetCallConfig, PendingRpc::GetCallConfig);
     secret::request_dh_config(c);
 }
@@ -921,6 +927,7 @@ pub(crate) fn tick_active_call(c: &mut TelegramClient, now_ms: u64) {
                 peer_muted: tg.is_peer_muted(),
                 local_video_active: call.local_video_active,
                 peer_video_active: tg.is_peer_video_active(),
+                peer_video_rotation: tg.peer_video_rotation(),
                 active_endpoint: if connected {
                     Some(if tg.is_relayed() {
                         EndpointKind::Reflector
@@ -986,6 +993,7 @@ pub(crate) fn tick_active_call(c: &mut TelegramClient, now_ms: u64) {
                 peer_muted: call.session.is_peer_muted(),
                 local_video_active: call.local_video_active,
                 peer_video_active: false,
+                peer_video_rotation: 0,
                 active_endpoint: metrics.active_endpoint,
             };
             let state_changed = call.last_ui_state != Some(ui_state);

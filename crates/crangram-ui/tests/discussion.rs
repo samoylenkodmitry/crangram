@@ -22,6 +22,7 @@ const THREAD: DiscussionTarget = DiscussionTarget {
 fn sample_comment(id: i64, author: &str, text: &str, time: &str) -> ChatMessage {
     ChatMessage {
         id,
+        sender_id: None,
         sender_name: author.into(),
         outgoing: false,
         text: text.into(),
@@ -33,6 +34,7 @@ fn sample_comment(id: i64, author: &str, text: &str, time: &str) -> ChatMessage 
         protected: false,
         comments: None,
         forwarded_from: None,
+        forwarded_from_chat: None,
         reply_to_id: None,
         reply_preview: None,
         delivery: DeliveryState::Read,
