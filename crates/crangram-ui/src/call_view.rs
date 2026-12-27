@@ -4,10 +4,6 @@ use std::rc::Rc;
 
 use crangram_client::model::VoipCallView;
 use crangram_voip::protocol::{CallEndReason, CallMedia, CallState, EndpointKind};
-#[cfg(feature = "video")]
-use cranpose::PlayerSurface;
-#[cfg(feature = "video")]
-use cranpose::prelude::{BoxWithConstraints, BoxWithConstraintsScope, ContentScale, GraphicsLayer};
 use cranpose::{
     DisposableEffect,
     liquid::{Glass, LiquidModifierExt, LiquidShape},
@@ -20,13 +16,20 @@ use cranpose::{
     },
     text::FontWeight,
 };
+#[cfg(feature = "video")]
+use cranpose::{
+    PlayerSurfaceIntake,
+    prelude::{BoxWithConstraints, BoxWithConstraintsScope, ContentScale},
+};
 use cranpose_animation::{
     AnimationSpec, RepeatMode, StartOffset, infiniteRepeatable, rememberInfiniteTransition,
 };
 use cranpose_coroflow::{Handle, StateFlowCollect};
+#[cfg(feature = "video")]
+use cranpose_services::VideoRotation;
 use cranpose_services::{
-    CameraFrame, CameraState, camera, camera_state, latest_camera_frame, rememberCameraFrames,
-    rememberCameraLenses,
+    CameraFrame, CameraState, FrameFormat, LensFacing, camera, camera_state, latest_camera_frame,
+    rememberCameraFrames, rememberCameraLenses,
 };
 
 use crate::{
@@ -162,56 +165,44 @@ fn FullScreenCallView(call: VoipCallView, palette: CrangramPalette, vm: Handle<C
         move || {
             #[cfg(feature = "video")]
             if let Some(frames) = remote_frames.clone() {
-                let rotation_deg = call.peer_video_rotation_deg.rem_euclid(360);
-                if rotation_deg == 0 {
-                    PlayerSurface(
-                        frames,
-                        Modifier::empty().fill_max_size(),
-                        ContentScale::Crop,
-                    );
-                } else {
-                    BoxWithConstraints(
-                        Modifier::empty().fill_max_size().clip_to_bounds(),
-                        move |scope| {
-                            let constraints = scope.constraints();
-                            let w = constraints.max_width.max(1.0);
-                            let h = constraints.max_height.max(1.0);
-                            let quarter_turn = (rotation_deg % 180) != 0;
-                            let (surf_w, surf_h) = if quarter_turn { (h, w) } else { (w, h) };
-                            let f = frames.clone();
-                            Box(
-                                Modifier::empty()
-                                    .fill_max_size()
-                                    .wrap_content_size(Alignment::CENTER, true),
-                                BoxSpec::new().content_alignment(Alignment::CENTER),
-                                move || {
-                                    PlayerSurface(
-                                        f.clone(),
-                                        Modifier::empty()
-                                            .required_size(Size {
-                                                width: surf_w,
-                                                height: surf_h,
-                                            })
-                                            .graphics_layer(move || GraphicsLayer {
-                                                rotation_z: rotation_deg as f32,
-                                                ..Default::default()
-                                            }),
-                                        ContentScale::Crop,
-                                    );
-                                },
-                            );
-                        },
-                    );
-                }
-                if show_video_stage {
-                    Box(
-                        Modifier::empty()
-                            .fill_max_size()
-                            .background(Color::from_rgba_u8(0x0B, 0x15, 0x20, 72)),
-                        BoxSpec::new(),
-                        || {},
-                    );
-                }
+                let video_display_size = rememberMutableStateOf(|| None::<(u32, u32)>);
+                BoxWithConstraints(
+                    Modifier::empty().fill_max_size().clip_to_bounds(),
+                    move |scope| {
+                        let constraints = scope.constraints();
+                        let view_landscape = constraints.max_width >= constraints.max_height;
+                        let scale = match video_display_size.get() {
+                            Some((vw, vh)) if vw > 0 && vh > 0 => {
+                                let video_landscape = vw >= vh;
+                                if view_landscape == video_landscape {
+                                    ContentScale::Crop
+                                } else {
+                                    ContentScale::Fit
+                                }
+                            }
+                            _ => ContentScale::Fit,
+                        };
+                        let size_state = video_display_size;
+                        PlayerSurfaceIntake(
+                            frames.clone(),
+                            Modifier::empty().fill_max_size(),
+                            scale,
+                            move |decoded, presenter| {
+                                if let Some(frame) = decoded.latest_frame() {
+                                    let rot =
+                                        VideoRotation::from_degrees(frame.info().metadata as i32)
+                                            .unwrap_or_else(|| frame.rotation());
+                                    let rotated = frame.with_rotation(rot);
+                                    let disp = rotated.display_size();
+                                    if size_state.get_non_reactive() != Some(disp) {
+                                        size_state.set(Some(disp));
+                                    }
+                                    let _ = presenter.present(rotated, None);
+                                }
+                            },
+                        );
+                    },
+                );
             }
             let call_inner = call.clone();
             let status_inner = status.clone();
@@ -369,13 +360,24 @@ fn FullScreenCallView(call: VoipCallView, palette: CrangramPalette, vm: Handle<C
                             let peer_uid = call_col.peer_user_id;
                             let status_lbl = status_col.clone();
                             Column(
-                                Modifier::empty()
-                                    .rounded_corners(12.0)
-                                    .test_tag("call-peer-profile-btn")
-                                    .clickable(move |_: Point| {
-                                        vm.get().on_open_peer_info(peer_uid);
-                                    })
-                                    .padding_symmetric(10.0, 4.0),
+                                if show_video_stage {
+                                    Modifier::empty()
+                                        .background(Color::from_rgba_u8(0x08, 0x10, 0x1A, 0x88))
+                                        .rounded_corners(14.0)
+                                        .test_tag("call-peer-profile-btn")
+                                        .clickable(move |_: Point| {
+                                            vm.get().on_open_peer_info(peer_uid);
+                                        })
+                                        .padding_symmetric(14.0, 6.0)
+                                } else {
+                                    Modifier::empty()
+                                        .rounded_corners(12.0)
+                                        .test_tag("call-peer-profile-btn")
+                                        .clickable(move |_: Point| {
+                                            vm.get().on_open_peer_info(peer_uid);
+                                        })
+                                        .padding_symmetric(10.0, 4.0)
+                                },
                                 ColumnSpec::new()
                                     .vertical_arrangement(LinearArrangement::SpacedBy(4.0))
                                     .horizontal_alignment(HorizontalAlignment::CenterHorizontally),
@@ -446,43 +448,96 @@ fn FullScreenCallView(call: VoipCallView, palette: CrangramPalette, vm: Handle<C
     );
 }
 
-fn downscale_camera_frame(frame: &CameraFrame) -> Option<ImageBitmap> {
-    let upright = frame.upright_rgba8();
-    let sw = upright.width as usize;
-    let sh = upright.height as usize;
-    if sw == 0 || sh == 0 || upright.rgba.len() < sw.saturating_mul(sh).saturating_mul(4) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PreviewMirror {
+    Mirror,
+    Normal,
+}
+
+#[inline]
+fn preview_inverse_rotate(rot: u16, sw: usize, sh: usize, ux: usize, uy: usize) -> (usize, usize) {
+    match rot {
+        90 => (uy, sh - 1 - ux),
+        180 => (sw - 1 - ux, sh - 1 - uy),
+        270 => (sw - 1 - uy, ux),
+        _ => (ux, uy),
+    }
+}
+
+fn downscale_camera_frame(frame: &CameraFrame, mirror: PreviewMirror) -> Option<ImageBitmap> {
+    let sw = frame.width as usize;
+    let sh = frame.height as usize;
+    if sw == 0 || sh == 0 {
         return None;
     }
-    const MAX_EDGE: usize = 480;
-    let (dw, dh) = if sw.max(sh) <= MAX_EDGE {
-        (sw, sh)
-    } else if sw >= sh {
-        (MAX_EDGE, ((sh * MAX_EDGE) / sw).max(1))
+    let rot = frame.rotation_degrees % 360;
+    let (uw, uh) = match rot {
+        90 | 270 => (sh, sw),
+        _ => (sw, sh),
+    };
+    const MAX_EDGE: usize = 320;
+    let (dw, dh) = if uw.max(uh) <= MAX_EDGE {
+        (uw, uh)
+    } else if uw >= uh {
+        (MAX_EDGE, ((uh * MAX_EDGE) / uw).max(1))
     } else {
-        (((sw * MAX_EDGE) / sh).max(1), MAX_EDGE)
+        (((uw * MAX_EDGE) / uh).max(1), MAX_EDGE)
     };
     let mut pixels = vec![0u8; dw * dh * 4];
-    for dy in 0..dh {
-        let y0 = (dy * sh) / dh;
-        let y1 = (((dy + 1) * sh) / dh).max(y0 + 1).min(sh);
-        let ym = ((y0 + y1) / 2).min(sh - 1);
-        for dx in 0..dw {
-            // Mirror horizontally for natural selfie framing and 2x2 area-average for crisp edges.
-            let mx = dw - 1 - dx;
-            let x0 = (mx * sw) / dw;
-            let x1 = (((mx + 1) * sw) / dw).max(x0 + 1).min(sw);
-            let xm = ((x0 + x1) / 2).min(sw - 1);
-            let p00 = (y0 * sw + x0) * 4;
-            let p10 = (y0 * sw + xm) * 4;
-            let p01 = (ym * sw + x0) * 4;
-            let p11 = (ym * sw + xm) * 4;
-            let dst = (dy * dw + dx) * 4;
-            for c in 0..4 {
-                let sum = u16::from(upright.rgba[p00 + c])
-                    + u16::from(upright.rgba[p10 + c])
-                    + u16::from(upright.rgba[p01 + c])
-                    + u16::from(upright.rgba[p11 + c]);
-                pixels[dst + c] = ((sum + 2) >> 2) as u8;
+    match frame.format {
+        FrameFormat::Nv12 => {
+            let y_len = sw.saturating_mul(sh);
+            if frame.bytes.len() < y_len + y_len / 2 {
+                return None;
+            }
+            let (luma, chroma) = frame.bytes.split_at(y_len);
+            for dy in 0..dh {
+                let uy = ((dy * uh + uh / 2) / dh).min(uh - 1);
+                for dx in 0..dw {
+                    let target_x = match mirror {
+                        PreviewMirror::Mirror => dw - 1 - dx,
+                        PreviewMirror::Normal => dx,
+                    };
+                    let ux = ((target_x * uw + uw / 2) / dw).min(uw - 1);
+                    let (sx, sy) = preview_inverse_rotate(rot, sw, sh, ux, uy);
+                    let y_val = i32::from(luma[sy * sw + sx]);
+                    let uv_idx = (sy / 2) * sw + (sx & !1);
+                    let cb = i32::from(chroma[uv_idx]) - 128;
+                    let cr = i32::from(chroma[uv_idx + 1]) - 128;
+                    let dst = (dy * dw + dx) * 4;
+                    pixels[dst] = (y_val + ((91881 * cr) >> 16)).clamp(0, 255) as u8;
+                    pixels[dst + 1] =
+                        (y_val - ((22554 * cb + 46802 * cr) >> 16)).clamp(0, 255) as u8;
+                    pixels[dst + 2] = (y_val + ((116130 * cb) >> 16)).clamp(0, 255) as u8;
+                    pixels[dst + 3] = 255;
+                }
+            }
+        }
+        FrameFormat::Rgba8 | FrameFormat::Rgb8 => {
+            let stride = if frame.format == FrameFormat::Rgba8 {
+                4
+            } else {
+                3
+            };
+            if frame.bytes.len() < sw.saturating_mul(sh).saturating_mul(stride) {
+                return None;
+            }
+            for dy in 0..dh {
+                let uy = ((dy * uh + uh / 2) / dh).min(uh - 1);
+                for dx in 0..dw {
+                    let target_x = match mirror {
+                        PreviewMirror::Mirror => dw - 1 - dx,
+                        PreviewMirror::Normal => dx,
+                    };
+                    let ux = ((target_x * uw + uw / 2) / dw).min(uw - 1);
+                    let (sx, sy) = preview_inverse_rotate(rot, sw, sh, ux, uy);
+                    let p = (sy * sw + sx) * stride;
+                    let dst = (dy * dw + dx) * 4;
+                    pixels[dst] = frame.bytes[p];
+                    pixels[dst + 1] = frame.bytes[p + 1];
+                    pixels[dst + 2] = frame.bytes[p + 2];
+                    pixels[dst + 3] = 255;
+                }
             }
         }
     }
@@ -530,20 +585,36 @@ fn crop_src_rect(src_w: f32, src_h: f32, dst_w: f32, dst_h: f32) -> Rect {
 
 #[composable]
 fn LocalCameraPreviewCard(palette: CrangramPalette) {
+    let lenses_state = rememberCameraLenses().get();
+    let active_facing = lenses_state
+        .active
+        .as_deref()
+        .and_then(|id| lenses_state.lenses.iter().find(|lens| lens.id == id))
+        .map(|lens| lens.facing);
+    let desired_mirror = if matches!(active_facing, Some(LensFacing::Back)) {
+        PreviewMirror::Normal
+    } else {
+        PreviewMirror::Mirror
+    };
+    let mirror_state = rememberMutableStateOf(|| desired_mirror);
+    if mirror_state.get_non_reactive() != desired_mirror {
+        mirror_state.set(desired_mirror);
+    }
     let preview = rememberMutableStateOf(|| {
-        latest_camera_frame()
-            .and_then(|frame| downscale_camera_frame(&frame).map(|bmp| (frame.sequence, bmp)))
+        latest_camera_frame().and_then(|frame| {
+            downscale_camera_frame(&frame, desired_mirror).map(|bmp| (frame.sequence, bmp))
+        })
     });
     CollectEvents(rememberCameraFrames(), (), move |frame| {
         let prev_seq = preview.get_non_reactive().map(|(seq, _)| seq);
         if prev_seq == Some(frame.sequence) {
             return;
         }
-        if let Some(bmp) = downscale_camera_frame(&frame) {
+        let mirror = mirror_state.get_non_reactive();
+        if let Some(bmp) = downscale_camera_frame(&frame, mirror) {
             preview.set(Some((frame.sequence, bmp)));
         }
     });
-    let lenses_state = rememberCameraLenses().get();
     let has_multiple_lenses = lenses_state.lenses.len() > 1;
     let status_hint = match camera_state() {
         CameraState::Starting => "Starting camera…",

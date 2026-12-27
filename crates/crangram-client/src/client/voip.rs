@@ -16,15 +16,16 @@ use crangram_voip::{
         EndpointKind, OutboundDatagram, VOIP_MAX_LAYER, VOIP_MIN_LAYER, VoipCallSession,
     },
     tgcalls::{
-        BaselineH264Encoder, TgCallsConfig, TgCallsOutput, TgCallsSession, VideoRxCodec,
-        WebRtcIceServer,
+        BaselineH264Encoder, TgCallsConfig, TgCallsOutput, TgCallsSession, VideoAccessUnit,
+        VideoRxCodec, WebRtcIceServer,
     },
 };
 use cranpose_services::{
-    AccessUnit, CameraError, CameraState, DecoderConfig, DecoderOutput, LensFacing,
-    UdpSocketHandle, VideoCodec, VideoDecoder, acquire_background_work, camera, camera_lenses,
-    camera_state, fill_random, latest_camera_frame, sockets, start_camera, stop_camera,
-    unix_time_ms,
+    AccessUnit, CameraError, CameraFrame, CameraState, DecodeOrder, DecodedFrames, DecoderConfig,
+    DecoderOutput, EncodeFrame, EncoderConfig, EncoderError, EncoderInputFormat, FrameFormat,
+    KeyframeRequest, LensFacing, UdpSocketHandle, VideoCodec, VideoDecoder, VideoEncoder,
+    VideoRotation, acquire_background_work, camera, camera_lenses, camera_state, fill_random,
+    latest_camera_frame, sockets, start_camera, stop_camera, unix_time_ms,
 };
 use zeroize::Zeroize;
 
@@ -36,11 +37,245 @@ use crate::{
 };
 
 const CALL_AUDIO_TARGET_BUFFER: usize = FRAME_SAMPLES_20MS * 5;
-const MAX_UDP_READS_PER_TICK: usize = 128;
+const MAX_UDP_READS_PER_TICK: usize = 256;
 const CALL_ENDED_DISPLAY_MS: u64 = 2_500;
 const CALL_UI_TICK_INTERVAL_MS: u64 = 100;
-const VIDEO_TX_INTERVAL_MS: u64 = 100;
-const VIDEO_TX_RTP_STEP_90KHZ: u32 = 9_000;
+const VIDEO_TX_INTERVAL_MS: u64 = 33;
+const VIDEO_TX_MAX_EDGE: u32 = 720;
+const VIDEO_TX_DEFAULT_BITRATE_BPS: u32 = 1_000_000;
+const VIDEO_TX_BITRATE_STEP_BPS: u32 = 64_000;
+const VIDEO_TX_FALLBACK_RTP_STEP_90KHZ: u32 = 3_000;
+
+pub(crate) struct CallVideoPipeline {
+    decoder: Option<VideoDecoder>,
+    decoder_codec: Option<VideoCodec>,
+    remote_frames: Option<DecodedFrames>,
+    rx_pts_us: u64,
+    last_rx_rtp_ts: Option<u32>,
+    rx_submitted: u64,
+    encoder: Option<(VideoEncoder, u32, u32)>,
+    encoder_unavailable: bool,
+    tx_nv12_buf: Vec<u8>,
+    tx_bitrate_bps: u32,
+    fallback_h264: BaselineH264Encoder,
+    tx_start_ms: Option<u64>,
+    tx_rtp_ts: u32,
+}
+
+impl CallVideoPipeline {
+    pub(crate) fn new() -> Self {
+        Self {
+            decoder: None,
+            decoder_codec: None,
+            remote_frames: None,
+            rx_pts_us: 0,
+            last_rx_rtp_ts: None,
+            rx_submitted: 0,
+            encoder: None,
+            encoder_unavailable: false,
+            tx_nv12_buf: Vec::new(),
+            tx_bitrate_bps: VIDEO_TX_DEFAULT_BITRATE_BPS,
+            fallback_h264: BaselineH264Encoder::new(),
+            tx_start_ms: None,
+            tx_rtp_ts: 0,
+        }
+    }
+
+    pub(crate) fn remote_frames(&self) -> Option<&DecodedFrames> {
+        self.remote_frames.as_ref()
+    }
+
+    pub(crate) fn ensure_decoder(&mut self, codec: VideoCodec) {
+        if self.decoder.is_none() {
+            open_call_video_decoder(
+                &mut self.decoder,
+                &mut self.decoder_codec,
+                &mut self.remote_frames,
+                codec,
+            );
+        }
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.decoder = None;
+        self.decoder_codec = None;
+        self.remote_frames = None;
+        self.encoder = None;
+        self.encoder_unavailable = false;
+        self.tx_nv12_buf.clear();
+        self.tx_start_ms = None;
+        self.last_rx_rtp_ts = None;
+    }
+
+    pub(crate) fn submit_rx(
+        &mut self,
+        tg: &mut TgCallsSession,
+        au: &VideoAccessUnit,
+        now_ms: u64,
+    ) -> bool {
+        let target_codec = match au.codec {
+            VideoRxCodec::H264 => VideoCodec::H264,
+            VideoRxCodec::Vp9 => VideoCodec::Vp9,
+        };
+        let mut reopened = false;
+        if self.decoder_codec != Some(target_codec) {
+            open_call_video_decoder(
+                &mut self.decoder,
+                &mut self.decoder_codec,
+                &mut self.remote_frames,
+                target_codec,
+            );
+            reopened = true;
+        }
+        let Some(ref mut decoder) = self.decoder else {
+            return reopened;
+        };
+        let rot = VideoRotation::from_degrees(au.rotation_deg).unwrap_or(VideoRotation::Degrees0);
+        decoder.set_rotation(rot);
+        if self.rx_submitted == 0 && !au.is_keyframe {
+            tg.request_keyframe(now_ms);
+        }
+        let delta_90khz = match self.last_rx_rtp_ts {
+            Some(prev) => {
+                let diff = au.rtp_timestamp.wrapping_sub(prev);
+                if diff == 0 || diff > 180_000 {
+                    3_000
+                } else {
+                    diff
+                }
+            }
+            None => 3_000,
+        };
+        self.last_rx_rtp_ts = Some(au.rtp_timestamp);
+        self.rx_pts_us = self
+            .rx_pts_us
+            .saturating_add(u64::from(delta_90khz) * 1_000 / 90);
+        let unit = AccessUnit {
+            data: &au.data,
+            timestamp: Duration::from_micros(self.rx_pts_us),
+            metadata: u64::from(rot.degrees()),
+        };
+        match decoder.submit(unit) {
+            Ok(()) => {
+                self.rx_submitted += 1;
+                if self.rx_submitted == 1 {
+                    log::info!(
+                        "call video decoder submitted first {:?} frame ({} bytes, keyframe={}, rot={})",
+                        target_codec,
+                        au.data.len(),
+                        au.is_keyframe,
+                        rot.degrees()
+                    );
+                }
+            }
+            Err(cranpose_services::DecoderError::NeedsKeyframe) => {
+                tg.request_keyframe(now_ms);
+            }
+            Err(err) => {
+                log::debug!("call video decoder submit skipped: {err}");
+            }
+        }
+        reopened
+    }
+
+    pub(crate) fn send_tx(
+        &mut self,
+        tg: &mut TgCallsSession,
+        cam_frame: &CameraFrame,
+        now_ms: u64,
+    ) {
+        let start_ms = *self.tx_start_ms.get_or_insert(now_ms);
+        let elapsed_ms = now_ms.saturating_sub(start_ms);
+        let force_keyframe = tg.take_tx_keyframe_requested();
+
+        if !self.encoder_unavailable
+            && let Some((tw, th)) = prepare_tx_nv12(cam_frame, &mut self.tx_nv12_buf)
+        {
+            let target_bps = tg.tx_target_bitrate_bps();
+            let needs_open = !matches!(self.encoder, Some((_, w, h)) if w == tw && h == th);
+            if needs_open {
+                self.tx_bitrate_bps = target_bps;
+                let cfg = EncoderConfig::new(VideoCodec::H264, tw, th)
+                    .with_fps(30)
+                    .with_bitrate_bps(target_bps)
+                    .with_keyframe_interval(60);
+                match VideoEncoder::new(cfg) {
+                    Ok(enc) => {
+                        log::info!(
+                            "call hardware H.264 encoder opened ({tw}x{th} @ {target_bps} bps)"
+                        );
+                        self.encoder = Some((enc, tw, th));
+                    }
+                    Err(EncoderError::Unavailable) => {
+                        log::info!("hardware H.264 encoder unavailable; using fallback encoder");
+                        self.encoder_unavailable = true;
+                        self.encoder = None;
+                    }
+                    Err(err) => {
+                        log::warn!("call hardware H.264 encoder init failed: {err}");
+                        self.encoder = None;
+                    }
+                }
+            }
+            if let Some((ref mut enc, _, _)) = self.encoder {
+                if target_bps.abs_diff(self.tx_bitrate_bps) >= VIDEO_TX_BITRATE_STEP_BPS
+                    && enc.set_bitrate(target_bps).is_ok()
+                {
+                    self.tx_bitrate_bps = target_bps;
+                }
+                let frame = EncodeFrame {
+                    width: tw,
+                    height: th,
+                    format: EncoderInputFormat::Nv12,
+                    data: &self.tx_nv12_buf,
+                    timestamp: Duration::from_millis(elapsed_ms),
+                    keyframe: if force_keyframe {
+                        KeyframeRequest::Force
+                    } else {
+                        KeyframeRequest::Auto
+                    },
+                };
+                match enc.encode(frame) {
+                    Ok(units) => {
+                        for unit in units {
+                            if unit.data.is_empty() {
+                                continue;
+                            }
+                            let rtp_ts =
+                                (unit.timestamp.as_millis() as u64).wrapping_mul(90) as u32;
+                            self.tx_rtp_ts = rtp_ts;
+                            if let Err(err) = tg.push_video_annex_b(&unit.data, rtp_ts, now_ms) {
+                                log::debug!("tgcalls video push failed: {err}");
+                            }
+                        }
+                        return;
+                    }
+                    Err(err) => {
+                        log::warn!("call hardware H.264 encode failed, reopening: {err}");
+                        self.encoder = None;
+                    }
+                }
+            }
+        }
+
+        let upright = cam_frame.upright_rgba8();
+        let annex_b = self
+            .fallback_h264
+            .encode_rgba(&upright.rgba, upright.width, upright.height);
+        if !annex_b.is_empty() {
+            let rtp_ts = if elapsed_ms > 0 {
+                elapsed_ms.wrapping_mul(90) as u32
+            } else {
+                self.tx_rtp_ts
+                    .wrapping_add(VIDEO_TX_FALLBACK_RTP_STEP_90KHZ)
+            };
+            self.tx_rtp_ts = rtp_ts;
+            if let Err(err) = tg.push_video_annex_b(&annex_b, rtp_ts, now_ms) {
+                log::debug!("tgcalls video push failed: {err}");
+            }
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CallUiState {
@@ -93,15 +328,24 @@ fn ensure_call_camera_started(call: &mut ActiveCall) -> Option<String> {
     if call.camera_started {
         return None;
     }
-    let lenses = camera_lenses();
-    if lenses.active.is_none()
-        && let Some(front) = lenses
-            .lenses
-            .iter()
-            .find(|lens| lens.facing == LensFacing::Front)
-        && let Some(cam) = camera()
+    if let Some(cam) = camera()
+        && cam.lens().is_none()
     {
-        let _ = cam.use_lens(&front.id);
+        // Query platform lenses directly because camera_lenses() stays empty before start_camera().
+        let lenses = cam.lenses();
+        if let Some(front) = lenses.iter().find(|lens| lens.facing == LensFacing::Front) {
+            let _ = cam.use_lens(&front.id);
+        } else {
+            let cached = camera_lenses();
+            if cached.active.is_none()
+                && let Some(front) = cached
+                    .lenses
+                    .iter()
+                    .find(|lens| lens.facing == LensFacing::Front)
+            {
+                let _ = cam.use_lens(&front.id);
+            }
+        }
     }
     match start_camera() {
         Ok(()) => {
@@ -252,17 +496,11 @@ fn begin_outgoing_call(
         session,
         tgcalls: None,
         tgcalls_connected_at_ms: None,
-        video_decoder: None,
-        video_decoder_codec: None,
-        remote_video_frames: None,
-        video_rx_pts_us: 0,
-        video_rx_submitted: 0,
-        h264_encoder: BaselineH264Encoder::new(),
+        video: CallVideoPipeline::new(),
         local_video_active: media.is_video(),
         camera_started: false,
         last_camera_seq: 0,
         last_video_tx_ms: 0,
-        video_tx_ts: 0,
         pending_signaling: Vec::new(),
         peer_name,
         media,
@@ -329,17 +567,11 @@ fn begin_incoming_call(c: &mut TelegramClient, req: types::PhoneCallRequested, p
         session,
         tgcalls: None,
         tgcalls_connected_at_ms: None,
-        video_decoder: None,
-        video_decoder_codec: None,
-        remote_video_frames: None,
-        video_rx_pts_us: 0,
-        video_rx_submitted: 0,
-        h264_encoder: BaselineH264Encoder::new(),
+        video: CallVideoPipeline::new(),
         local_video_active: media.is_video(),
         camera_started: false,
         last_camera_seq: 0,
         last_video_tx_ms: 0,
-        video_tx_ts: 0,
         pending_signaling: Vec::new(),
         peer_name,
         media,
@@ -678,14 +910,7 @@ fn start_call_media(c: &mut TelegramClient, webrtc_servers: Vec<WebRtcIceServer>
                 }
             }
         }
-        if call.video_decoder.is_none() {
-            open_call_video_decoder(
-                &mut call.video_decoder,
-                &mut call.video_decoder_codec,
-                &mut call.remote_video_frames,
-                VideoCodec::H264,
-            );
-        }
+        call.video.ensure_decoder(VideoCodec::H264);
         if call.local_video_active && !call.camera_started {
             camera_banner = ensure_call_camera_started(call);
         }
@@ -740,9 +965,7 @@ fn end_call_with_reason(c: &mut TelegramClient, reason: CallEndReason, banner: O
             call.camera_started = false;
         }
         call.local_video_active = false;
-        call.video_decoder = None;
-        call.video_decoder_codec = None;
-        call.remote_video_frames = None;
+        call.video.reset();
         call.udp = None;
         call.tgcalls = None;
         call.bg_lease = None;
@@ -835,45 +1058,8 @@ pub(crate) fn tick_active_call(c: &mut TelegramClient, now_ms: u64) {
                 }
             }
             for au in tg.drain_video_access_units() {
-                let target_codec = match au.codec {
-                    VideoRxCodec::H264 => VideoCodec::H264,
-                    VideoRxCodec::Vp9 => VideoCodec::Vp9,
-                };
-                if call.video_decoder_codec != Some(target_codec) {
-                    open_call_video_decoder(
-                        &mut call.video_decoder,
-                        &mut call.video_decoder_codec,
-                        &mut call.remote_video_frames,
-                        target_codec,
-                    );
+                if call.video.submit_rx(tg, &au, now_ms) {
                     mark_dirty = true;
-                }
-                if let Some(ref mut decoder) = call.video_decoder {
-                    call.video_rx_pts_us = call.video_rx_pts_us.saturating_add(33_333);
-                    let unit = AccessUnit {
-                        data: &au.data,
-                        timestamp: Duration::from_micros(call.video_rx_pts_us),
-                        metadata: 0,
-                    };
-                    match decoder.submit(unit) {
-                        Ok(()) => {
-                            call.video_rx_submitted += 1;
-                            if call.video_rx_submitted == 1 {
-                                log::info!(
-                                    "call video decoder submitted first {:?} frame ({} bytes, keyframe={})",
-                                    target_codec,
-                                    au.data.len(),
-                                    au.is_keyframe
-                                );
-                            }
-                        }
-                        Err(cranpose_services::DecoderError::NeedsKeyframe) => {
-                            tg.request_keyframe(now_ms);
-                        }
-                        Err(err) => {
-                            log::debug!("call video decoder submit skipped: {err}");
-                        }
-                    }
                 }
             }
             if call.local_video_active
@@ -884,16 +1070,7 @@ pub(crate) fn tick_active_call(c: &mut TelegramClient, now_ms: u64) {
             {
                 call.last_camera_seq = cam_frame.sequence;
                 call.last_video_tx_ms = now_ms;
-                let upright = cam_frame.upright_rgba8();
-                let annex_b =
-                    call.h264_encoder
-                        .encode_rgba(&upright.rgba, upright.width, upright.height);
-                if !annex_b.is_empty() {
-                    call.video_tx_ts = call.video_tx_ts.wrapping_add(VIDEO_TX_RTP_STEP_90KHZ);
-                    if let Err(err) = tg.push_video_annex_b(&annex_b, call.video_tx_ts, now_ms) {
-                        log::debug!("tgcalls video push failed: {err}");
-                    }
-                }
+                call.video.send_tx(tg, &cam_frame, now_ms);
             }
             tg.tick(now_ms);
             send_tgcalls_udp(&mut call.udp, &tg.drain_udp());
@@ -1019,14 +1196,135 @@ pub(crate) fn tick_active_call(c: &mut TelegramClient, now_ms: u64) {
     }
 }
 
+fn target_tx_dimensions(uw: u32, uh: u32) -> Option<(u32, u32)> {
+    if uw < 16 || uh < 16 {
+        return None;
+    }
+    let long = uw.max(uh);
+    let (scaled_w, scaled_h) = if long <= VIDEO_TX_MAX_EDGE {
+        (uw, uh)
+    } else if uw >= uh {
+        (VIDEO_TX_MAX_EDGE, (uh * VIDEO_TX_MAX_EDGE) / uw)
+    } else {
+        ((uw * VIDEO_TX_MAX_EDGE) / uh, VIDEO_TX_MAX_EDGE)
+    };
+    let tw = ((scaled_w + 8) & !15).clamp(16, VIDEO_TX_MAX_EDGE);
+    let th = ((scaled_h + 8) & !15).clamp(16, VIDEO_TX_MAX_EDGE);
+    Some((tw, th))
+}
+
+#[inline]
+fn inverse_rotate_coords(rot: u16, sw: usize, sh: usize, ux: usize, uy: usize) -> (usize, usize) {
+    match rot {
+        90 => (uy, sh - 1 - ux),
+        180 => (sw - 1 - ux, sh - 1 - uy),
+        270 => (sw - 1 - uy, ux),
+        _ => (ux, uy),
+    }
+}
+
+fn prepare_tx_nv12(frame: &CameraFrame, out: &mut Vec<u8>) -> Option<(u32, u32)> {
+    let sw = frame.width as usize;
+    let sh = frame.height as usize;
+    if sw < 16 || sh < 16 {
+        return None;
+    }
+    let rot = frame.rotation_degrees % 360;
+    let (uw_u32, uh_u32) = match rot {
+        90 | 270 => (frame.height, frame.width),
+        _ => (frame.width, frame.height),
+    };
+    let (tw_u32, th_u32) = target_tx_dimensions(uw_u32, uh_u32)?;
+    let (uw, uh) = (uw_u32 as usize, uh_u32 as usize);
+    let (tw, th) = (tw_u32 as usize, th_u32 as usize);
+    let y_len = tw * th;
+    out.resize(y_len + y_len / 2, 128);
+    let (y_plane, uv_plane) = out.split_at_mut(y_len);
+
+    match frame.format {
+        FrameFormat::Nv12 => {
+            let src_y_len = sw * sh;
+            if frame.bytes.len() < src_y_len + src_y_len / 2 {
+                return None;
+            }
+            let (src_y, src_uv) = frame.bytes.split_at(src_y_len);
+            for dy in 0..th {
+                let uy = ((dy * uh + uh / 2) / th).min(uh - 1);
+                let dst_row = &mut y_plane[dy * tw..(dy + 1) * tw];
+                for (dx, dst) in dst_row.iter_mut().enumerate() {
+                    let ux = ((dx * uw + uw / 2) / tw).min(uw - 1);
+                    let (sx, sy) = inverse_rotate_coords(rot, sw, sh, ux, uy);
+                    *dst = src_y[sy * sw + sx];
+                }
+            }
+            let half_w = tw / 2;
+            let half_h = th / 2;
+            for cy in 0..half_h {
+                let uy = (((cy * 2 + 1) * uh) / th).min(uh - 1);
+                let uv_row = &mut uv_plane[cy * tw..(cy + 1) * tw];
+                for cx in 0..half_w {
+                    let ux = (((cx * 2 + 1) * uw) / tw).min(uw - 1);
+                    let (sx, sy) = inverse_rotate_coords(rot, sw, sh, ux, uy);
+                    let uv_idx = (sy / 2) * sw + (sx & !1);
+                    uv_row[cx * 2] = src_uv[uv_idx];
+                    uv_row[cx * 2 + 1] = src_uv[uv_idx + 1];
+                }
+            }
+        }
+        FrameFormat::Rgba8 | FrameFormat::Rgb8 => {
+            let stride = if frame.format == FrameFormat::Rgba8 {
+                4
+            } else {
+                3
+            };
+            if frame.bytes.len() < sw * sh * stride {
+                return None;
+            }
+            for dy in 0..th {
+                let uy = ((dy * uh + uh / 2) / th).min(uh - 1);
+                let dst_row = &mut y_plane[dy * tw..(dy + 1) * tw];
+                for (dx, dst) in dst_row.iter_mut().enumerate() {
+                    let ux = ((dx * uw + uw / 2) / tw).min(uw - 1);
+                    let (sx, sy) = inverse_rotate_coords(rot, sw, sh, ux, uy);
+                    let p = (sy * sw + sx) * stride;
+                    let r = i32::from(frame.bytes[p]);
+                    let g = i32::from(frame.bytes[p + 1]);
+                    let b = i32::from(frame.bytes[p + 2]);
+                    *dst = ((77 * r + 150 * g + 29 * b + 128) >> 8).clamp(0, 255) as u8;
+                }
+            }
+            let half_w = tw / 2;
+            let half_h = th / 2;
+            for cy in 0..half_h {
+                let uy = (((cy * 2 + 1) * uh) / th).min(uh - 1);
+                let uv_row = &mut uv_plane[cy * tw..(cy + 1) * tw];
+                for cx in 0..half_w {
+                    let ux = (((cx * 2 + 1) * uw) / tw).min(uw - 1);
+                    let (sx, sy) = inverse_rotate_coords(rot, sw, sh, ux, uy);
+                    let p = (sy * sw + sx) * stride;
+                    let r = i32::from(frame.bytes[p]);
+                    let g = i32::from(frame.bytes[p + 1]);
+                    let b = i32::from(frame.bytes[p + 2]);
+                    let u = ((-43 * r - 84 * g + 127 * b + 128) >> 8) + 128;
+                    let v = ((127 * r - 106 * g - 21 * b + 128) >> 8) + 128;
+                    uv_row[cx * 2] = u.clamp(0, 255) as u8;
+                    uv_row[cx * 2 + 1] = v.clamp(0, 255) as u8;
+                }
+            }
+        }
+    }
+    Some((tw_u32, th_u32))
+}
+
 fn open_call_video_decoder(
     decoder_slot: &mut Option<VideoDecoder>,
     codec_slot: &mut Option<VideoCodec>,
-    frames_slot: &mut Option<cranpose_services::DecodedFrames>,
+    frames_slot: &mut Option<DecodedFrames>,
     codec: VideoCodec,
 ) {
     let mut dec_cfg = DecoderConfig::new(codec, 1280, 720, DecoderOutput::Frames { depth: 4 });
     dec_cfg.input_wait = Duration::ZERO;
+    dec_cfg.order = DecodeOrder::LowLatency;
     match VideoDecoder::new(dec_cfg) {
         Ok(decoder) => {
             *frames_slot = Some(decoder.frames());
