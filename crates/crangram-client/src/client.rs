@@ -4,6 +4,7 @@ mod auth;
 mod discussion;
 mod discussion_peer;
 pub use discussion_peer::DiscussionPeer;
+mod forwarding;
 mod messaging;
 mod secret;
 mod sync;
@@ -63,6 +64,7 @@ const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub(crate) enum PendingRpc {
     Discussion(discussion::Request),
+    ForwardMessage,
     SendCode {
         phone: String,
     },
@@ -474,6 +476,13 @@ impl TelegramClient {
                 entities,
                 reply_to_id,
             } => messaging::handle_send_text(self, chat, text, entities, reply_to_id),
+            ClientCommand::ForwardMessage {
+                source,
+                message_id,
+                destination,
+            } => {
+                forwarding::send(self, source, message_id, destination);
+            }
             ClientCommand::EditMessage {
                 chat,
                 message_id,
@@ -761,6 +770,7 @@ impl TelegramClient {
 
     fn handle_rpc_result(&mut self, pending: PendingRpc, body: &[u8], now_ms: u64) {
         match pending {
+            PendingRpc::ForwardMessage => forwarding::on_result(self, body, now_ms),
             PendingRpc::Discussion(request) => discussion::on_result(self, request, body, now_ms),
             PendingRpc::SendCode { phone } => auth::on_send_code(self, phone, body),
             PendingRpc::SignIn { .. } | PendingRpc::CheckPassword => auth::on_sign_in(self, body),

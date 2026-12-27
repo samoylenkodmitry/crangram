@@ -1,0 +1,155 @@
+// A second tap confirms the destination before the client receives a forward command.
+
+use std::sync::Arc;
+
+use crangram_client::model::ChatId;
+use cranpose::{
+    prelude::{
+        Alignment, Column, ColumnSpec, LazyColumn, LazyColumnSpec, LazyItems, LazyListScope,
+        LinearArrangement, Modifier, Text, TextFieldState, TextWithOptions, composable, remember,
+        rememberLazyListState, rememberMutableStateOf,
+    },
+    text::FontWeight,
+    widgets::{Dialog, DialogSpec},
+};
+use cranpose_coroflow::{
+    CollectFlow, Handle, StateFlowCollect, ViewModelStoreOwner, snapshotFlow, viewModel,
+};
+
+use crate::{
+    data::AppServices,
+    presentation::ForwardViewModel,
+    theme::{CrangramPalette, text_style},
+    widgets::{InputFieldSpec, PillButton, StyledTextField, single_line_options},
+};
+
+#[composable]
+pub(crate) fn ForwardDialog(
+    source: ChatId,
+    message_id: i32,
+    services: Handle<AppServices>,
+    palette: CrangramPalette,
+    close: impl Fn() + Copy + 'static,
+) {
+    ViewModelStoreOwner(move || {
+        let vm = viewModel((source, message_id), move |scope| {
+            ForwardViewModel::new(scope, source, message_id, services.get().telegram.clone())
+        });
+        Dialog(
+            DialogSpec::default().with_alignment(Alignment::CENTER),
+            move |_| close(),
+            move || ForwardContents(vm, palette, close),
+        );
+    });
+}
+
+#[composable]
+fn ForwardContents(
+    vm: Handle<ForwardViewModel>,
+    palette: CrangramPalette,
+    close: impl Fn() + Copy + 'static,
+) {
+    let field = remember(|| TextFieldState::new("")).with(|s| *s);
+    let selected = rememberMutableStateOf(|| None::<ChatId>);
+    CollectFlow((), snapshotFlow(move || field.text()), move |query| {
+        selected.set(None);
+        vm.get().on_search(query);
+    });
+    let rows = vm.get().recipients().collectAsStateWithLifecycle().get();
+    Column(
+        Modifier::empty()
+            .width_in(0.0, 420.0)
+            .height_in(0.0, 560.0)
+            .fill_max_size()
+            .background(palette.sidebar_bg)
+            .rounded_corners(18.0)
+            .padding(14.0),
+        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
+        move || {
+            Text(
+                "Forward message",
+                Modifier::empty(),
+                text_style(18.0, FontWeight::BOLD, palette.text_primary),
+            );
+            StyledTextField(
+                field,
+                InputFieldSpec::single_line("Search this folder"),
+                Modifier::empty()
+                    .fill_max_width()
+                    .test_tag("forward-search"),
+                palette,
+            );
+            let chosen = selected.get();
+            if rows.is_empty() {
+                Text(
+                    "No matching chats in this folder",
+                    Modifier::empty(),
+                    text_style(14.0, FontWeight::NORMAL, palette.text_secondary),
+                );
+            }
+            let recipients = Arc::clone(&rows);
+            LazyColumn(
+                Modifier::empty()
+                    .fill_max_width()
+                    .weight(1.0)
+                    .clip_to_bounds(),
+                rememberLazyListState(),
+                LazyColumnSpec::new(),
+                move |scope| {
+                    let keys = Arc::clone(&recipients);
+                    let items = Arc::clone(&recipients);
+                    scope.items(
+                        LazyItems::new(items.len())
+                            .key(move |idx| keys[idx].id.stable_key() as u64)
+                            .content_type(|_| 0),
+                        move |idx| {
+                            let recipient = &items[idx];
+                            let id = recipient.id;
+                            TextWithOptions(
+                                recipient.name.clone(),
+                                Modifier::empty()
+                                    .fill_max_width()
+                                    .background(if chosen == Some(id) {
+                                        palette.accent_soft
+                                    } else {
+                                        palette.surface
+                                    })
+                                    .clickable(move |_| selected.set(Some(id)))
+                                    .padding(12.0),
+                                text_style(15.0, FontWeight::MEDIUM, palette.text_primary),
+                                single_line_options(),
+                            );
+                        },
+                    );
+                },
+            );
+            if let Some(recipient) = rows.iter().find(|recipient| Some(recipient.id) == chosen) {
+                let destination = recipient.id;
+                Text(
+                    format!("Forward to {}?", recipient.name),
+                    Modifier::empty(),
+                    text_style(15.0, FontWeight::MEDIUM, palette.text_primary),
+                );
+                PillButton(
+                    "Send".into(),
+                    palette.accent,
+                    palette.text_on_accent,
+                    Modifier::empty()
+                        .fill_max_width()
+                        .test_tag("confirm-forward"),
+                    move || {
+                        vm.get().on_confirm(destination);
+                        close();
+                    },
+                );
+            }
+            PillButton(
+                "Cancel".into(),
+                palette.surface,
+                palette.text_primary,
+                Modifier::empty().fill_max_width(),
+                close,
+            );
+        },
+    );
+}

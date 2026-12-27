@@ -10,6 +10,7 @@ mod comment_thread_view;
 mod data;
 mod dialog_list;
 mod drop_handler;
+mod forward_dialog;
 mod icons;
 mod media_cards;
 mod message_content;

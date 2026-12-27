@@ -154,6 +154,14 @@ pub struct DialogSummary {
     pub status_subtitle: String,
 }
 
+impl DialogSummary {
+    /// Whether this dialog can receive a cloud forward.
+    #[must_use]
+    pub const fn accepts_forwards(&self) -> bool {
+        self.can_post && !self.id.is_secret() && !self.is_secret
+    }
+}
+
 /// Formatting kind for a UTF-16/UTF-8 text entity span.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TextStyleKind {
@@ -401,6 +409,8 @@ pub enum DeliveryState {
 /// One message rendered inside a conversation timeline.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChatMessage {
+    /// Whether the source message or chat restricts forwarding.
+    pub protected: bool,
     /// Comment section for a broadcast post.
     pub comments: Option<PostComments>,
     /// Server message ID (or `random_id` for secret chat / pending local messages).
@@ -443,6 +453,21 @@ pub struct ChatMessage {
     pub views: Option<i32>,
     /// Optional broadcast channel post author signature.
     pub post_author: Option<String>,
+}
+
+impl ChatMessage {
+    /// Returns a server ID only for cloud messages eligible for forwarding.
+    #[must_use]
+    pub fn forward_id(&self, source: ChatId) -> Option<i32> {
+        if source.is_secret()
+            || self.protected
+            || self.is_service
+            || !matches!(self.delivery, DeliveryState::Sent | DeliveryState::Read)
+        {
+            return None;
+        }
+        i32::try_from(self.id).ok().filter(|id| *id > 0)
+    }
 }
 
 /// Metadata shown in the Secret Chat verification & controls sheet.
@@ -713,6 +738,15 @@ pub enum ClientCommand {
         entities: Vec<TextSpan>,
         /// Optional message ID being replied to.
         reply_to_id: Option<i64>,
+    },
+    /// Forwards one cloud message with its original attribution.
+    ForwardMessage {
+        /// Chat containing the original message.
+        source: ChatId,
+        /// Server ID in the source chat.
+        message_id: i32,
+        /// Writable cloud chat selected by the user.
+        destination: ChatId,
     },
     /// Edits an existing outgoing cloud message.
     EditMessage {

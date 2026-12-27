@@ -159,6 +159,12 @@ fn field_with_cursor_at_end(text: &str) -> TextFieldState {
     field
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MessageSelection {
+    Actions(i64),
+    Forward(i32),
+}
+
 #[composable]
 pub(crate) fn MessagePane(
     chat_id: ChatId,
@@ -206,7 +212,18 @@ pub(crate) fn MessagePane(
         ComposerMode::Normal | ComposerMode::Reply { .. } => draft,
     };
 
-    let selected_msg = rememberMutableStateOf(|| None::<ChatMessage>);
+    let selected_msg = rememberMutableStateOf(|| None::<MessageSelection>);
+    let selection = selected_msg.get();
+    let action_message = if let Some(MessageSelection::Actions(id)) = selection {
+        state
+            .messages
+            .active_messages
+            .iter()
+            .find(|msg| msg.id == id)
+            .cloned()
+    } else {
+        None
+    };
     let lightbox_photo = rememberMutableStateOf(|| None::<LightboxPhoto>);
     let revealed_spoilers = rememberMutableStateOf(BTreeSet::<i64>::new);
     let show_emojis = rememberMutableStateOf(|| false);
@@ -642,7 +659,11 @@ pub(crate) fn MessagePane(
         }
     });
 
-    if let Some(msg) = selected_msg.get() {
+    if let Some(MessageSelection::Forward(id)) = selection {
+        crate::forward_dialog::ForwardDialog(chat_id, id, services, palette, move || {
+            selected_msg.set(None);
+        });
+    } else if let Some(msg) = action_message {
         MessageActionsDialog(chat_id, msg, is_secret, can_post, selected_msg, palette, vm);
     }
 
@@ -1134,7 +1155,7 @@ struct MessageRowData {
 #[composable]
 fn MessageItemRow(
     data: MessageRowData,
-    selected_msg: MutableState<Option<ChatMessage>>,
+    selected_msg: MutableState<Option<MessageSelection>>,
     revealed_spoilers: MutableState<BTreeSet<i64>>,
     lightbox_photo: MutableState<Option<LightboxPhoto>>,
     on_jump_to_reply: IdCallback,
@@ -1188,14 +1209,13 @@ fn MessageItemRow(
     let is_group = data.is_group;
     let grouped_with_prev = data.grouped_with_prev;
     let highlighted = data.highlighted;
-    let msg_for_action = data.msg.clone();
 
     Row(
         Modifier::empty().fill_max_width(),
         RowSpec::new().horizontal_arrangement(alignment),
         move || {
             let msg_outer = data.msg.clone();
-            let msg_tap = msg_for_action.clone();
+
             let jump = on_jump_to_reply.clone();
 
             Column(
@@ -1210,7 +1230,7 @@ fn MessageItemRow(
                 move || {
                     let msg_body = msg_outer.clone();
                     let jump_reply = jump.clone();
-                    let tap_msg = msg_tap.clone();
+
                     let mut bubble_mod = Modifier::empty()
                         .background(bubble_bg)
                         .rounded_corner_shape(bubble_shape);
@@ -1221,7 +1241,7 @@ fn MessageItemRow(
                     Column(
                         bubble_mod
                             .clickable(move |_: Point| {
-                                selected_msg.set(Some(tap_msg.clone()));
+                                selected_msg.set(Some(MessageSelection::Actions(msg_id)));
                             })
                             .padding_symmetric(12.0, 6.0),
                         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(4.0)),
@@ -1378,11 +1398,12 @@ fn MessageActionsDialog(
     msg: ChatMessage,
     is_secret: bool,
     can_post: bool,
-    selected_msg: MutableState<Option<ChatMessage>>,
+    selected_msg: MutableState<Option<MessageSelection>>,
     palette: CrangramPalette,
     vm: Handle<ChatViewModel>,
 ) {
     let msg_id = msg.id;
+    let forward_id = msg.forward_id(chat_id);
     let text_copy = msg.text.clone();
     let preview_reply = if msg.text.is_empty() {
         "Attachment".to_string()
@@ -1468,6 +1489,15 @@ fn MessageActionsDialog(
                                         });
                                         selected_msg.set(None);
                                     },
+                                );
+                            }
+                            if let Some(id) = forward_id {
+                                ActionChip(
+                                    IconKind::Send,
+                                    "Forward",
+                                    palette.text_primary,
+                                    palette,
+                                    move || selected_msg.set(Some(MessageSelection::Forward(id))),
                                 );
                             }
                             if !tc_inner.is_empty() {

@@ -76,6 +76,7 @@ pub(crate) fn handle_send_text(
     let tl_entities = encode_entities(&body, &adjusted_entities);
     let reply_preview = reply_to_id.and_then(|id| resolve_reply_preview(c, chat, id));
     let local_msg = ChatMessage {
+        protected: crate::updates::chat_protected(chat, &c.chats),
         comments: None,
         id: random_id,
         sender_name: "You".to_owned(),
@@ -762,6 +763,7 @@ pub(crate) fn ingest_short_user_message(
     let forwarded_from = extract_forwarded_from(m.fwd_from.as_ref(), &c.users, &c.chats);
     let reply_to_id = extract_reply_to_id(m.reply_to.as_ref());
     let chat_msg = ChatMessage {
+        protected: crate::updates::chat_protected(chat, &c.chats),
         comments: None,
         id: i64::from(m.id),
         sender_name: sender_name.clone(),
@@ -816,6 +818,7 @@ pub(crate) fn ingest_short_chat_message(
     let forwarded_from = extract_forwarded_from(m.fwd_from.as_ref(), &c.users, &c.chats);
     let reply_to_id = extract_reply_to_id(m.reply_to.as_ref());
     let chat_msg = ChatMessage {
+        protected: crate::updates::chat_protected(chat, &c.chats),
         comments: None,
         id: i64::from(m.id),
         sender_name: sender_name.clone(),

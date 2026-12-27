@@ -122,6 +122,8 @@ impl UserRecord {
 /// Cached minimal group or channel metadata indexed by chat/channel ID.
 #[derive(Clone, Debug)]
 pub struct ChatRecord {
+    /// Whether this group or channel restricts forwarding.
+    pub protected: bool,
     /// Whether the broadcast channel has an associated discussion group.
     pub has_discussion: bool,
     /// Group or channel ID.
@@ -483,6 +485,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
         enums::Chat::Chat(c) => {
             let (photo_id, photo_dc_id, stripped_thumb) = extract_chat_photo(&c.photo);
             Some(ChatRecord {
+                protected: c.noforwards,
                 has_discussion: false,
                 id: c.id,
                 access_hash: 0,
@@ -507,6 +510,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 !c.left
             };
             Some(ChatRecord {
+                protected: c.noforwards,
                 has_discussion: c.broadcast && c.has_link,
                 id: c.id,
                 access_hash: c.access_hash.unwrap_or(0),
@@ -524,6 +528,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             })
         }
         enums::Chat::Forbidden(c) => Some(ChatRecord {
+            protected: true,
             has_discussion: false,
             id: c.id,
             access_hash: 0,
@@ -540,6 +545,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             stripped_thumb: None,
         }),
         enums::Chat::ChannelForbidden(c) => Some(ChatRecord {
+            protected: true,
             has_discussion: false,
             id: c.id,
             access_hash: c.access_hash,
@@ -1089,6 +1095,7 @@ pub fn extract_chat_message(
                 DeliveryState::Read
             };
             let chat_msg = ChatMessage {
+                protected: m.noforwards || chat_protected(chat, chats),
                 comments: m
                     .replies
                     .as_ref()
@@ -1129,6 +1136,7 @@ pub fn extract_chat_message(
                 .map_or_else(String::new, |peer| peer_display_name(users, chats, peer));
             let text = format_message_action(&s.action, users, chats);
             let chat_msg = ChatMessage {
+                protected: true,
                 comments: None,
                 id: i64::from(s.id),
                 sender_name,
@@ -2119,4 +2127,14 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     (y + i64::from(m <= 2), m as u32, d as u32)
+}
+
+pub(crate) fn chat_protected(chat: ChatId, chats: &HashMap<i64, ChatRecord>) -> bool {
+    match chat {
+        ChatId::Group(id) | ChatId::Channel(id) => {
+            chats.get(&id).is_some_and(|record| record.protected)
+        }
+        ChatId::Secret(_) => true,
+        ChatId::User(_) => false,
+    }
 }

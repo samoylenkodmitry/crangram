@@ -47,6 +47,7 @@ pub(crate) fn conversation() -> AppSnapshot {
         }],
         active_chat: Some(CHAT),
         active_messages: vec![ChatMessage {
+            protected: false,
             comments: None,
             id: 1,
             sender_name: "You".into(),
