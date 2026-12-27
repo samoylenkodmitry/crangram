@@ -2,15 +2,16 @@
 
 #![cfg(feature = "preview")]
 
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{cell::RefCell, rc::Rc};
 
 mod support;
 
+use coroflow::TestScheduler;
 use crangram_client::{
     ChatSearchHit, ClientCommand, InChatSearchState, MessagePinAction, PinnedMessageSummary,
 };
 use cranpose::prelude::{Key, KeyEvent};
-use support::{CHAT, conversation, render};
+use support::{CHAT, conversation, render, render_with_scheduler};
 
 #[test]
 fn pinned_banner_shows_preview_and_unpins_on_button_tap() {
@@ -95,26 +96,46 @@ fn in_chat_search_opens_searches_navigates_and_closes_on_escape() {
         total_count: 1,
     });
 
-    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+    let time = Rc::new(TestScheduler::new());
+    let mut robot = render_with_scheduler(
+        snap,
+        move |cmd| sink.borrow_mut().push(cmd),
+        Some(Rc::clone(&time)),
+    );
     assert!(robot.find_by_tag("chat-search-btn").click());
+    time.run_current();
     robot.wait_for_motion();
     robot.find_by_tag("in-chat-search-bar").assert_exists();
     robot.find_by_tag("search-next").assert_exists();
 
     assert!(robot.find_by_tag("in-chat-search-input").click());
     assert!(robot.shell_mut().on_paste("leetcode"));
-    let commands_wait = Rc::clone(&commands);
-    robot.wait_until(Duration::from_secs(2), move |_| {
-        commands_wait.borrow().iter().any(|cmd| {
-            matches!(
-                cmd,
-                ClientCommand::SearchChatMessages {
-                    chat: CHAT,
-                    query,
-                } if query == "leetcode"
-            )
-        })
-    });
+    time.run_current();
+    robot.wait_for_motion();
+    assert!(
+        !commands.borrow().iter().any(|cmd| matches!(
+            cmd,
+            ClientCommand::SearchChatMessages {
+                chat: CHAT,
+                query,
+            } if query == "leetcode"
+        )),
+        "search query must wait for debounce before dispatching"
+    );
+
+    time.advance_until_idle();
+    robot.wait_for_motion();
+    assert!(
+        commands.borrow().iter().any(|cmd| matches!(
+            cmd,
+            ClientCommand::SearchChatMessages {
+                chat: CHAT,
+                query,
+            } if query == "leetcode"
+        )),
+        "expected debounced SearchChatMessages(leetcode), got: {:?}",
+        commands.borrow()
+    );
 
     assert!(
         robot
