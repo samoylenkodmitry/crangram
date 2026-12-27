@@ -18,8 +18,7 @@ pub mod updates;
 
 pub use client::TelegramClient;
 pub use discussion::{
-    Discussion, DiscussionAction, DiscussionMessage, DiscussionStatus, DiscussionTarget,
-    PostComments,
+    Discussion, DiscussionAction, DiscussionStatus, DiscussionTarget, PostComments,
 };
 pub use error::ClientError;
 pub use model::*;

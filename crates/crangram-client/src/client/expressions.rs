@@ -183,12 +183,6 @@ pub(crate) fn handle_send_existing_document(
     file_reference: Vec<u8>,
     reply_to_id: Option<i64>,
 ) {
-    if chat.is_secret() || !c.link.is_ready() {
-        return;
-    }
-    let Some(peer) = c.input_peer_for(chat) else {
-        return;
-    };
     let top_msg_id = if c.active_chat == Some(chat) {
         c.active_forum_topic_id
     } else {
@@ -211,6 +205,30 @@ pub(crate) fn handle_send_existing_document(
                 quote_rich: None,
             }))
         });
+    handle_send_existing_document_with_reply(
+        c,
+        chat,
+        doc_id,
+        access_hash,
+        file_reference,
+        reply_to,
+    );
+}
+
+pub(crate) fn handle_send_existing_document_with_reply(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    doc_id: i64,
+    access_hash: i64,
+    file_reference: Vec<u8>,
+    reply_to: Option<enums::InputReplyTo>,
+) {
+    if chat.is_secret() || !c.link.is_ready() {
+        return;
+    }
+    let Some(peer) = c.input_peer_for(chat) else {
+        return;
+    };
     let random_id = random_i64();
     let media = enums::InputMedia::Document(Box::new(types::InputMediaDocument {
         spoiler: false,

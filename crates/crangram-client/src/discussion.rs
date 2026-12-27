@@ -2,7 +2,10 @@
 
 use crangram_tl::api::{enums, types};
 
-use crate::{ChatId, updates::peer_to_chat_id};
+use crate::{
+    ChatId, ChatMessage, SendDeliveryMode, SharedBytes, TextSpan,
+    updates::{message_preview, peer_to_chat_id},
+};
 
 /// A post with comments enabled, including posts with no comments yet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,8 +57,50 @@ pub enum DiscussionAction {
     Older,
     /// Refresh the latest page or retry a failed lookup.
     Refresh,
-    /// Post a text message to the group or a comment to the thread.
+    /// Post a plain text message to the group or a comment to the thread.
     Send(String),
+    /// Post formatted text with optional reply target and delivery mode.
+    SendRich {
+        /// Plain text body (entities use UTF-8 byte offsets into this body).
+        text: String,
+        /// Formatting spans for `text`.
+        entities: Vec<TextSpan>,
+        /// Optional specific comment ID to reply to within the thread.
+        reply_to_id: Option<i64>,
+        /// Normal, silent, or scheduled delivery mode.
+        delivery_mode: SendDeliveryMode,
+    },
+    /// Upload and send a photo, video, audio, or document attachment into the thread.
+    SendAttachment {
+        /// Original filename.
+        file_name: String,
+        /// MIME type of the file.
+        mime_type: String,
+        /// Raw payload bytes.
+        bytes: Vec<u8>,
+        /// Optional caption text.
+        caption: String,
+        /// Optional specific comment ID to reply to within the thread.
+        reply_to_id: Option<i64>,
+    },
+    /// Finish active voice recording and upload it as a voice note into the thread.
+    SendVoice {
+        /// Optional specific comment ID to reply to within the thread.
+        reply_to_id: Option<i64>,
+    },
+    /// Send an existing Telegram sticker or saved GIF document into the thread.
+    SendExistingDocument {
+        /// Telegram document ID.
+        doc_id: i64,
+        /// Document access hash.
+        access_hash: i64,
+        /// Document file reference bytes.
+        file_reference: Vec<u8>,
+        /// Optional specific comment ID to reply to within the thread.
+        reply_to_id: Option<i64>,
+    },
+    /// Join the linked discussion group when `join_to_send` prevents commenting.
+    JoinGroup,
 }
 
 /// The request in progress or a recoverable error in the discussion.
@@ -71,36 +116,33 @@ pub enum DiscussionStatus {
     Failed(String),
 }
 
-/// A row in a channel discussion.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DiscussionMessage {
-    /// Unique message ID in the discussion group.
-    pub id: i32,
-    /// Display name of the author.
-    pub author: String,
-    /// Text, caption or media description.
-    pub text: String,
-    /// Local display time.
-    pub time: String,
-    /// Whether the current user sent the message.
-    pub outgoing: bool,
-}
-
 /// Visible discussion state, independent of the channel timeline.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Discussion {
     /// Channel and optional post from which this discussion opened.
     pub target: DiscussionTarget,
+    /// Resolved linked supergroup chat ID once loaded.
+    pub group_chat: Option<ChatId>,
+    /// Chat that owns `root_messages` (the source channel or the linked group fallback).
+    pub root_chat: Option<ChatId>,
+    /// Forwarded root message ID inside the linked group when viewing a post thread.
+    pub root_id: Option<i32>,
     /// Linked group name.
     pub title: String,
-    /// Preview of the post at the top of a comment thread.
+    /// Cached avatar image bytes for the linked discussion group.
+    pub avatar_bytes: Option<SharedBytes>,
+    /// Short preview of the post at the top of a comment thread.
     pub post: Option<String>,
-    /// Loaded rows ordered by increasing message ID.
-    pub messages: Vec<DiscussionMessage>,
+    /// Full channel post message(s) (multiple entries when the post is a media album).
+    pub root_messages: Vec<ChatMessage>,
+    /// Loaded messages ordered by increasing message ID.
+    pub messages: Vec<ChatMessage>,
     /// Whether another page of older messages may exist.
     pub has_more: bool,
     /// Whether this account may post plain text to the linked group.
     pub can_send: bool,
+    /// Whether joining the linked group would unlock posting (`join_to_send`).
+    pub needs_join: bool,
     /// Most recent request state.
     pub status: DiscussionStatus,
     /// Number of messages acknowledged during this visit.
@@ -112,19 +154,20 @@ impl Discussion {
     /// the newest message. An older page starts below its exclusive cursor.
     pub fn merge_page(
         &mut self,
-        page: impl IntoIterator<Item = DiscussionMessage>,
+        page: impl IntoIterator<Item = ChatMessage>,
         before: Option<i32>,
         total: usize,
     ) {
+        let limit = before.map(i64::from);
         let mut page: Vec<_> = page
             .into_iter()
-            .filter(|row| before.is_none_or(|limit| row.id < limit))
+            .filter(|row| limit.is_none_or(|cursor| row.id < cursor))
             .collect();
         page.sort_unstable_by_key(|row| row.id);
         page.dedup_by_key(|row| row.id);
         let oldest = page.first().map(|row| row.id);
         self.messages.retain(|row| {
-            before.is_some_and(|limit| row.id >= limit)
+            limit.is_some_and(|cursor| row.id >= cursor)
                 || oldest.is_some_and(|start| row.id < start)
         });
         self.messages.extend(page);
@@ -132,7 +175,35 @@ impl Discussion {
         if self.messages.len() > total {
             self.messages.drain(..self.messages.len() - total);
         }
+        self.resolve_reply_previews();
         self.has_more = oldest.is_some() && self.messages.len() < total;
         self.status = DiscussionStatus::Ready;
+    }
+
+    /// Resolves `reply_preview` for comments that reply to other comments in this thread,
+    /// and hides redundant reply headers pointing directly at the thread's root post.
+    pub fn resolve_reply_previews(&mut self) {
+        let root_i64 = self.root_id.map(i64::from);
+        let previews: Vec<(i64, String)> = self
+            .messages
+            .iter()
+            .filter_map(|m| {
+                let preview = message_preview(m);
+                (!preview.is_empty()).then_some((m.id, preview))
+            })
+            .collect();
+        for msg in &mut self.messages {
+            if root_i64.is_some_and(|root| msg.reply_to_id == Some(root)) {
+                msg.reply_to_id = None;
+                msg.reply_preview = None;
+                continue;
+            }
+            if msg.reply_preview.is_none()
+                && let Some(parent_id) = msg.reply_to_id
+                && let Ok(pos) = previews.binary_search_by_key(&parent_id, |(id, _)| *id)
+            {
+                msg.reply_preview = Some(previews[pos].1.clone());
+            }
+        }
     }
 }

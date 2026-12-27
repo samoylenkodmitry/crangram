@@ -5,7 +5,10 @@ use std::cell::RefCell;
 use coroflow::MainScope;
 #[cfg(feature = "preview")]
 use crangram_client::model::AppSnapshot;
-use crangram_client::model::{AuthStage, ChatId, ClientCommand};
+use crangram_client::{
+    DiscussionAction, DiscussionTarget,
+    model::{AuthStage, ChatId, ClientCommand},
+};
 use cranpose::{
     MutableState,
     prelude::{
@@ -253,7 +256,42 @@ fn AuthorizedShell(
     let export_buffer = rememberHandle(ExportBuffer::default);
     let export_scope = rememberCoroutineScope();
     CollectEvents(rememberDragAndDropDrops(), (), move |dropped| {
-        if drop_gate.get().take_handled() || services.get().telegram.chat_dialog_open() {
+        if drop_gate.get().take_handled() {
+            return;
+        }
+        if let Some(disc) = services.get().telegram.discussion().value() {
+            if !disc.can_send {
+                return;
+            }
+            let target = disc.target;
+            let group_chat = disc
+                .group_chat
+                .unwrap_or(ChatId::Channel(target.channel_id));
+            if !dropped.items.is_empty() {
+                let repo = services.get().telegram.clone();
+                send_dropped_items(
+                    export_scope,
+                    group_chat,
+                    dropped.items,
+                    move |_, file_name, mime_type, bytes| {
+                        repo.dispatch(ClientCommand::Discussion(
+                            target,
+                            DiscussionAction::SendAttachment {
+                                file_name,
+                                mime_type,
+                                bytes,
+                                caption: String::new(),
+                                reply_to_id: None,
+                            },
+                        ));
+                    },
+                );
+            } else if let Some(text) = dropped_text_payload(&dropped) {
+                pending_dropped_text.set(Some((group_chat, text)));
+            }
+            return;
+        }
+        if services.get().telegram.chat_dialog_open() {
             return;
         }
         let Some(chat_id) = services.get().telegram.active_chat().value() else {
@@ -309,11 +347,19 @@ fn AuthorizedShell(
 
     // A layout change can briefly mount two chat panes. Keep the picker and its
     // original destination alive across the transition.
-    let pick_target = rememberMutableStateOf(|| None::<(ChatId, AttachmentKind)>);
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum PickDestination {
+        Chat(ChatId),
+        Discussion {
+            target: DiscussionTarget,
+            reply_to_id: Option<i64>,
+        },
+    }
+    let pick_target = rememberMutableStateOf(|| None::<(PickDestination, AttachmentKind)>);
     let attachment = rememberOpenFileLauncher("crangram.attach-file", move |picked| {
         let target = pick_target.get_non_reactive();
         pick_target.set(None);
-        let (Some((chat, kind)), Ok(Some(handle))) = (target, picked) else {
+        let (Some((dest, kind)), Ok(Some(handle))) = (target, picked) else {
             return;
         };
         let repo = services.get().telegram.clone();
@@ -323,18 +369,35 @@ fn AuthorizedShell(
                 AttachmentKind::Photo => ("photo.jpg", "image/jpeg"),
                 AttachmentKind::File => ("attachment", "application/octet-stream"),
             };
+            let file_name = if meta.name.is_empty() {
+                name.into()
+            } else {
+                meta.name
+            };
+            let mime_type = meta.mime_type.unwrap_or_else(|| mime.into());
             match handle.read_all().await {
-                Ok(bytes) => repo.dispatch(ClientCommand::SendAttachment {
-                    chat,
-                    file_name: if meta.name.is_empty() {
-                        name.into()
-                    } else {
-                        meta.name
-                    },
-                    mime_type: meta.mime_type.unwrap_or_else(|| mime.into()),
-                    bytes,
-                    caption: String::new(),
-                }),
+                Ok(bytes) => match dest {
+                    PickDestination::Chat(chat) => repo.dispatch(ClientCommand::SendAttachment {
+                        chat,
+                        file_name,
+                        mime_type,
+                        bytes,
+                        caption: String::new(),
+                    }),
+                    PickDestination::Discussion {
+                        target,
+                        reply_to_id,
+                    } => repo.dispatch(ClientCommand::Discussion(
+                        target,
+                        DiscussionAction::SendAttachment {
+                            file_name,
+                            mime_type,
+                            bytes,
+                            caption: String::new(),
+                            reply_to_id,
+                        },
+                    )),
+                },
                 Err(err) => log::warn!("failed to read picked attachment: {err}"),
             }
         });
@@ -344,7 +407,35 @@ fn AuthorizedShell(
             if attachment.is_in_flight() {
                 return;
             }
-            pick_target.set(Some((chat, kind)));
+            pick_target.set(Some((PickDestination::Chat(chat), kind)));
+            let options = FilePickerOptions::default();
+            attachment.launch(match kind {
+                AttachmentKind::Photo => {
+                    options
+                        .with_title("Choose photo")
+                        .with_filter(FileFilter::new(
+                            "Images",
+                            &["jpg", "jpeg", "png", "webp", "gif", "bmp"],
+                        ))
+                }
+                AttachmentKind::File => options.with_title("Choose file"),
+            });
+        }
+        AppEvent::PickDiscussionAttachment {
+            target,
+            kind,
+            reply_to_id,
+        } => {
+            if attachment.is_in_flight() {
+                return;
+            }
+            pick_target.set(Some((
+                PickDestination::Discussion {
+                    target,
+                    reply_to_id,
+                },
+                kind,
+            )));
             let options = FilePickerOptions::default();
             attachment.launch(match kind {
                 AttachmentKind::Photo => {
@@ -428,7 +519,10 @@ fn AuthorizedShell(
             return true;
         }
         let is_split = shell_size.get_non_reactive().width >= SPLIT_BREAKPOINT_DP;
-        if !is_split && services.get().telegram.active_chat().value().is_some() {
+        if !is_split
+            && services.get().telegram.discussion().value().is_none()
+            && services.get().telegram.active_chat().value().is_some()
+        {
             messages.get().send(AppEvent::CloseActiveChat);
             return true;
         }
@@ -495,7 +589,6 @@ fn AuthorizedShell(
 
             VideoPlayerSlot(media_vm, colors);
             ChatInfoSlot(services, colors);
-            DiscussionSlot(services, colors);
             ScheduledSlot(services, colors);
             CallOverlaySlot(call_vm, CallPresentation::FullScreen, colors);
             if show_settings.get() {
@@ -534,6 +627,16 @@ fn AuthorizedShell(
 fn SplitShell(ctx: ShellContext) {
     let destination = ctx.nav.current_route().unwrap_or(Route::List);
     BackHandler(matches!(destination, Route::Chat(_)), move || {
+        if let Some(disc) = ctx.services.get().telegram.discussion().value() {
+            ctx.services
+                .get()
+                .telegram
+                .dispatch(ClientCommand::Discussion(
+                    disc.target,
+                    DiscussionAction::Close,
+                ));
+            return;
+        }
         ctx.messages.get().send(AppEvent::CloseActiveChat);
     });
     let sidebar_width = (ctx.width_dp * 0.34).clamp(SIDEBAR_MIN_DP, SIDEBAR_MAX_DP);
@@ -574,35 +677,50 @@ fn SplitShell(ctx: ShellContext) {
             Box(
                 Modifier::empty().weight(1.0).fill_max_height(),
                 BoxSpec::new(),
-                move || match destination {
-                    Route::List => {
-                        EmptyChatPlaceholder(Modifier::empty().fill_max_size(), ctx.colors);
-                    }
-                    Route::Chat(chat_id) => {
-                        key(chat_id, move || {
-                            ViewModelStoreOwner(move || {
-                                MessagePane(
-                                    chat_id,
-                                    MessagePaneDeps {
-                                        services: ctx.services,
-                                        messages: ctx.messages,
-                                        media_vm: ctx.media_vm,
-                                    },
-                                    MessagePaneDrop {
-                                        gate: ctx.drop_gate,
-                                        pending_text: ctx.pending_dropped_text,
-                                    },
-                                    MessagePaneLayout {
-                                        show_back: false,
-                                        auto_focus_composer: true,
-                                        max_width_dp: msg_width,
-                                    },
-                                    ctx.colors,
-                                    Modifier::empty().fill_max_size(),
-                                );
+                move || {
+                    match destination {
+                        Route::List => {
+                            EmptyChatPlaceholder(Modifier::empty().fill_max_size(), ctx.colors);
+                        }
+                        Route::Chat(chat_id) => {
+                            key(chat_id, move || {
+                                ViewModelStoreOwner(move || {
+                                    MessagePane(
+                                        chat_id,
+                                        MessagePaneDeps {
+                                            services: ctx.services,
+                                            messages: ctx.messages,
+                                            media_vm: ctx.media_vm,
+                                        },
+                                        MessagePaneDrop {
+                                            gate: ctx.drop_gate,
+                                            pending_text: ctx.pending_dropped_text,
+                                        },
+                                        MessagePaneLayout {
+                                            show_back: false,
+                                            auto_focus_composer: true,
+                                            max_width_dp: msg_width,
+                                        },
+                                        ctx.colors,
+                                        Modifier::empty().fill_max_size(),
+                                    );
+                                });
                             });
-                        });
+                        }
                     }
+                    DiscussionSlot(
+                        MessagePaneDeps {
+                            services: ctx.services,
+                            messages: ctx.messages,
+                            media_vm: ctx.media_vm,
+                        },
+                        MessagePaneDrop {
+                            gate: ctx.drop_gate,
+                            pending_text: ctx.pending_dropped_text,
+                        },
+                        msg_width,
+                        ctx.colors,
+                    );
                 },
             );
         },
@@ -629,25 +747,65 @@ fn StackedShell(ctx: ShellContext) {
             Modifier::empty().fill_max_size(),
             ctx.colors,
         ),
-        Route::Chat(chat_id) => MessagePane(
-            chat_id,
-            MessagePaneDeps {
-                services: ctx.services,
-                messages: ctx.messages,
-                media_vm: ctx.media_vm,
-            },
-            MessagePaneDrop {
-                gate: ctx.drop_gate,
-                pending_text: ctx.pending_dropped_text,
-            },
-            MessagePaneLayout {
-                show_back: true,
-                auto_focus_composer: false,
-                max_width_dp: msg_width,
-            },
-            ctx.colors,
-            Modifier::empty().fill_max_size(),
-        ),
+        Route::Chat(chat_id) => {
+            Box(
+                Modifier::empty().fill_max_size(),
+                BoxSpec::new(),
+                move || {
+                    let disc_open = ctx
+                        .services
+                        .get()
+                        .telegram
+                        .discussion()
+                        .collectAsStateWithLifecycle()
+                        .get()
+                        .is_some();
+                    BackHandler(disc_open, move || {
+                        if let Some(disc) = ctx.services.get().telegram.discussion().value() {
+                            ctx.services
+                                .get()
+                                .telegram
+                                .dispatch(ClientCommand::Discussion(
+                                    disc.target,
+                                    DiscussionAction::Close,
+                                ));
+                        }
+                    });
+                    MessagePane(
+                        chat_id,
+                        MessagePaneDeps {
+                            services: ctx.services,
+                            messages: ctx.messages,
+                            media_vm: ctx.media_vm,
+                        },
+                        MessagePaneDrop {
+                            gate: ctx.drop_gate,
+                            pending_text: ctx.pending_dropped_text,
+                        },
+                        MessagePaneLayout {
+                            show_back: true,
+                            auto_focus_composer: false,
+                            max_width_dp: msg_width,
+                        },
+                        ctx.colors,
+                        Modifier::empty().fill_max_size(),
+                    );
+                    DiscussionSlot(
+                        MessagePaneDeps {
+                            services: ctx.services,
+                            messages: ctx.messages,
+                            media_vm: ctx.media_vm,
+                        },
+                        MessagePaneDrop {
+                            gate: ctx.drop_gate,
+                            pending_text: ctx.pending_dropped_text,
+                        },
+                        msg_width,
+                        ctx.colors,
+                    );
+                },
+            );
+        }
     });
 }
 

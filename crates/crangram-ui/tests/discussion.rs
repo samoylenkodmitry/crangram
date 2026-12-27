@@ -7,16 +7,45 @@ mod support;
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use crangram_client::{
-    AppSnapshot, ChatId, ClientCommand, Discussion, DiscussionAction, DiscussionMessage,
-    DiscussionStatus, DiscussionTarget, PostComments,
+    AppSnapshot, ChatId, ChatMessage, ClientCommand, DeliveryState, Discussion, DiscussionAction,
+    DiscussionStatus, DiscussionTarget, MessageAttachment, PostComments,
 };
 use cranpose::prelude::ImeAction;
 use support::{SENT, conversation, render};
 
+const GROUP: i64 = 91;
 const THREAD: DiscussionTarget = DiscussionTarget {
     channel_id: 45,
     post_id: Some(1),
 };
+
+fn sample_comment(id: i64, author: &str, text: &str, time: &str) -> ChatMessage {
+    ChatMessage {
+        id,
+        sender_name: author.into(),
+        outgoing: false,
+        text: text.into(),
+        entities: Vec::new(),
+        date: 1_700_000_000 + id as i32,
+        time_label: time.into(),
+        edited: false,
+        pinned: false,
+        protected: false,
+        comments: None,
+        forwarded_from: None,
+        reply_to_id: None,
+        reply_preview: None,
+        delivery: DeliveryState::Read,
+        reactions: Vec::new(),
+        attachment: None,
+        ttl_seconds: 0,
+        ttl_remaining_secs: None,
+        is_service: false,
+        views: None,
+        post_author: None,
+        grouped_id: None,
+    }
+}
 
 fn channel() -> AppSnapshot {
     let mut snapshot = conversation();
@@ -30,7 +59,7 @@ fn channel() -> AppSnapshot {
     let post = &mut snapshot.active_messages[0];
     post.outgoing = false;
     post.comments = Some(PostComments {
-        group_id: 91,
+        group_id: GROUP,
         count: 0,
     });
     snapshot
@@ -38,18 +67,20 @@ fn channel() -> AppSnapshot {
 
 fn with_comments(status: DiscussionStatus) -> AppSnapshot {
     let mut snapshot = channel();
+    let mut root_post = snapshot.active_messages[0].clone();
+    root_post.comments = None;
     snapshot.discussion = Some(Arc::new(Discussion {
         target: THREAD,
+        group_chat: Some(ChatId::Channel(GROUP)),
+        root_chat: Some(ChatId::Channel(THREAD.channel_id)),
+        root_id: Some(32),
         title: "Study group".into(),
+        avatar_bytes: None,
         post: Some(SENT.into()),
-        messages: vec![DiscussionMessage {
-            id: 71,
-            author: "Alex".into(),
-            text: "Example reply".into(),
-            time: "12:05".into(),
-            outgoing: false,
-        }],
+        root_messages: vec![root_post],
+        messages: vec![sample_comment(71, "Alex", "Example reply", "12:05")],
         can_send: true,
+        needs_join: false,
         has_more: true,
         sent: 0,
         status,
@@ -138,6 +169,29 @@ fn read_only_discussion_has_no_composer() {
 }
 
 #[test]
+fn join_to_send_discussion_offers_join_button() {
+    let joined = Rc::new(RefCell::new(false));
+    let sink = Rc::clone(&joined);
+    let mut snapshot = with_comments(DiscussionStatus::Ready);
+    let disc = Arc::make_mut(snapshot.discussion.as_mut().expect("discussion"));
+    disc.can_send = false;
+    disc.needs_join = true;
+    let mut robot = render(snapshot, move |cmd| {
+        if let ClientCommand::Discussion(target, DiscussionAction::JoinGroup) = cmd
+            && target == THREAD
+        {
+            *sink.borrow_mut() = true;
+        }
+    });
+    assert!(
+        robot.find_by_tag("discussion-join-btn").click(),
+        "{:?}",
+        robot.get_all_text()
+    );
+    assert!(*joined.borrow());
+}
+
+#[test]
 fn closing_a_thread_leaves_the_channel_open() {
     let closed = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&closed);
@@ -187,4 +241,109 @@ fn retry_and_older_page_keep_the_original_target() {
         calls.borrow().as_slice(),
         [(THREAD, "refresh"), (THREAD, "older")]
     );
+}
+
+#[test]
+fn comment_media_cards_render_and_trigger_downloads_and_reply_actions() {
+    let downloads = Rc::new(RefCell::new(Vec::new()));
+    let replies = Rc::new(RefCell::new(Vec::new()));
+    let dl_sink = Rc::clone(&downloads);
+    let rep_sink = Rc::clone(&replies);
+
+    let mut snapshot = with_comments(DiscussionStatus::Ready);
+    let disc = Arc::make_mut(snapshot.discussion.as_mut().expect("discussion"));
+    let mut photo_comment = sample_comment(72, "D NeverAsk", "", "11:33");
+    photo_comment.attachment = Some(MessageAttachment::Photo {
+        bytes: None,
+        width: 800,
+        height: 600,
+        caption: "Diagram".into(),
+        downloading: false,
+    });
+    let mut audio_comment = sample_comment(73, "D NeverAsk", "", "11:37");
+    audio_comment.attachment = Some(MessageAttachment::Audio {
+        title: "Why_Engineers_Overengineer_a_Traffic_Light.m4a".into(),
+        performer: Some("Podcast".into()),
+        duration_secs: 185,
+        size_bytes: 2_400_000,
+        downloaded: false,
+        downloading: false,
+    });
+    disc.messages.push(photo_comment);
+    disc.messages.push(audio_comment);
+
+    let mut robot = render(snapshot, move |cmd| match cmd {
+        ClientCommand::DownloadDocument { chat, message_id } => {
+            dl_sink.borrow_mut().push((chat, message_id));
+        }
+        ClientCommand::Discussion(
+            target,
+            DiscussionAction::SendRich {
+                text, reply_to_id, ..
+            },
+        ) => {
+            rep_sink.borrow_mut().push((target, text, reply_to_id));
+        }
+        _ => {}
+    });
+
+    // Real photo attachment & audio card render instead of placeholder "Audio: ..." strings.
+    robot.find_by_text("Diagram").assert_exists();
+    robot.find_by_text("Photo · 800×600").assert_exists();
+    robot
+        .find_by_text("Why_Engineers_Overengineer_a_Traffic_Light.m4a")
+        .assert_exists();
+    robot.find_by_text("Podcast").assert_exists();
+    assert!(
+        !robot
+            .find_by_text("Audio: Why_Engineers_Overengineer_a_Traffic_Light.m4a")
+            .exists()
+    );
+
+    // Tapping the audio card dispatches DownloadDocument against the linked discussion group.
+    assert!(
+        robot
+            .find_by_text("Why_Engineers_Overengineer_a_Traffic_Light.m4a")
+            .click()
+    );
+    robot.wait_for_idle();
+    assert_eq!(
+        downloads.borrow().as_slice(),
+        [(ChatId::Channel(GROUP), 73)]
+    );
+
+    // Opening actions on a comment and replying routes SendRich with reply_to_id into the thread.
+    assert!(robot.find_by_text("12:05").click());
+    robot.wait_for_idle();
+    assert!(robot.find_by_text("Reply").click());
+    robot.wait_for_idle();
+    assert!(robot.find_by_tag("discussion-input").click());
+    assert!(robot.shell_mut().on_paste("Great point"));
+    assert!(robot.shell_mut().on_ime_action(ImeAction::Send));
+    robot.wait_for_idle();
+    assert_eq!(
+        replies.borrow().as_slice(),
+        [(THREAD, "Great point".to_owned(), Some(71))]
+    );
+}
+
+#[test]
+fn discussion_header_opens_group_info_and_hides_scheduling() {
+    let opened_info = Rc::new(RefCell::new(Vec::new()));
+    let info_sink = Rc::clone(&opened_info);
+    let mut robot = render(with_comments(DiscussionStatus::Ready), move |cmd| {
+        if let ClientCommand::OpenChatInfo(chat) = cmd {
+            info_sink.borrow_mut().push(chat);
+        }
+    });
+    assert!(robot.find_by_text("Study group").click());
+    robot.wait_for_idle();
+    assert_eq!(opened_info.borrow().as_slice(), [ChatId::Channel(GROUP)]);
+
+    // Scheduling buttons stay hidden inside discussion threads while regular attach options work.
+    assert!(robot.find_by_tag("composer-attach-btn").click());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("composer-pick-date").exists());
+    assert!(!robot.find_by_tag("composer-outbox").exists());
+    robot.find_by_text("Photo").assert_exists();
 }
