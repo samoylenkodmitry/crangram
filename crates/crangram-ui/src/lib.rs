@@ -25,6 +25,8 @@ mod paste_handler;
 mod presentation;
 #[cfg(feature = "preview")]
 mod preview;
+mod schedule_picker;
+mod scheduled_view;
 mod secret_sheet;
 mod settings_view;
 mod theme;

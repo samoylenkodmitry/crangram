@@ -1,0 +1,234 @@
+//! Keep schedule requests separate from chat history, including across chat switches.
+
+use std::sync::Arc;
+
+use crangram_tl::{
+    TlDeserialize, TlFunction,
+    api::{enums, functions::messages},
+};
+
+use super::{PendingRpc, TelegramClient, sync};
+use crate::{
+    ChatId, DirtySlices, OutboxStatus, ScheduledAction, ScheduledOutbox, ScheduledSend,
+    schedule_now, scheduled_timestamp,
+};
+
+pub(super) struct Session {
+    pub(super) view: Arc<ScheduledOutbox>,
+    pending: Option<i64>,
+    changed_during_load: bool,
+}
+
+pub(super) fn close(c: &mut TelegramClient) {
+    if let Some(session) = c.outbox.take() {
+        // Let outstanding writes deliver their updates to the normal sync path.
+        if session.view.status == OutboxStatus::Loading
+            && let Some(id) = session.pending
+        {
+            c.pending_rpcs.remove(&id);
+        }
+        c.mark_dirty_slices(DirtySlices::SCHEDULED);
+    }
+}
+
+pub(super) fn switch_chat(c: &mut TelegramClient, chat: Option<ChatId>) {
+    close(c);
+    c.scheduled_send = if c
+        .pending_rpcs
+        .values()
+        .any(|p| matches!(p, PendingRpc::ScheduleText{chat:peer,..} if Some(*peer) == chat))
+    {
+        ScheduledSend::Pending
+    } else {
+        ScheduledSend::Idle
+    };
+    c.mark_dirty_slices(DirtySlices::SCHEDULED);
+}
+
+pub(super) fn disconnected(c: &mut TelegramClient) {
+    if let Some(id) = c.outbox.as_ref().and_then(|s| s.pending) {
+        fail(c, id, "Connection lost. Refresh scheduled messages.".into());
+    }
+    if let Some(chat) = c.active_chat
+        && c.scheduled_send == ScheduledSend::Pending
+    {
+        super::scheduled_text::failed(
+            c,
+            chat,
+            "Connection lost. Check scheduled messages before retrying.".into(),
+        );
+    }
+}
+
+pub(super) fn fail(c: &mut TelegramClient, id: i64, reason: String) {
+    if let Some(session) = &mut c.outbox
+        && session.pending == Some(id)
+    {
+        session.pending = None;
+        Arc::make_mut(&mut session.view).status = OutboxStatus::Failed(reason);
+        c.mark_dirty_slices(DirtySlices::SCHEDULED);
+    } else {
+        c.status_banner = Some(reason);
+        c.mark_dirty_slices(DirtySlices::BANNER);
+    }
+}
+
+fn request(c: &mut TelegramClient, rpc: &impl TlFunction, status: OutboxStatus) {
+    let Some(session) = &mut c.outbox else { return };
+    let pending = if status == OutboxStatus::Loading {
+        PendingRpc::ScheduledHistory
+    } else {
+        PendingRpc::ScheduledChange
+    };
+    let view = Arc::make_mut(&mut session.view);
+    session.changed_during_load = false;
+    view.status = match super::tracked_rpc(&mut c.link, &mut c.pending_rpcs, rpc, pending) {
+        Ok(id) => {
+            session.pending = Some(id);
+            status
+        }
+        Err(reason) => OutboxStatus::Failed(reason),
+    };
+    c.mark_dirty_slices(DirtySlices::SCHEDULED);
+}
+
+fn load(c: &mut TelegramClient, peer: enums::InputPeer) {
+    request(
+        c,
+        &messages::GetScheduledHistory { peer, hash: 0 },
+        OutboxStatus::Loading,
+    );
+}
+
+pub(super) fn dispatch(c: &mut TelegramClient, chat: ChatId, action: ScheduledAction) {
+    if c.active_chat != Some(chat) {
+        return;
+    }
+    let Some(peer) = c.input_peer_for(chat) else {
+        return;
+    };
+    if action == ScheduledAction::Open && c.outbox.is_none() {
+        let Some(view) = ScheduledOutbox::open(chat) else {
+            return;
+        };
+        c.outbox = Some(Session {
+            view: Arc::new(view),
+            pending: None,
+            changed_during_load: false,
+        });
+        load(c, peer);
+        return;
+    }
+    let Some(session) = c.outbox.as_ref().filter(|s| s.view.chat == chat) else {
+        return;
+    };
+    if action == ScheduledAction::Close {
+        close(c);
+        return;
+    }
+    if session.pending.is_some() {
+        return;
+    }
+    let id = match action {
+        ScheduledAction::Refresh => return load(c, peer),
+        ScheduledAction::Delete(id)
+        | ScheduledAction::SendNow(id)
+        | ScheduledAction::Reschedule(id, _) => id,
+        _ => return,
+    };
+    let Some(row) = session.view.messages.iter().find(|row| row.id == id) else {
+        return;
+    };
+    if session.view.status != OutboxStatus::Ready {
+        return;
+    }
+    let updating = OutboxStatus::Updating(id);
+    match action {
+        ScheduledAction::SendNow(_) => request(
+            c,
+            &messages::SendScheduledMessages {
+                peer,
+                id: vec![id.0],
+            },
+            updating,
+        ),
+        ScheduledAction::Delete(_) => request(
+            c,
+            &messages::DeleteScheduledMessages {
+                peer,
+                id: vec![id.0],
+            },
+            updating,
+        ),
+        ScheduledAction::Reschedule(_, at) => {
+            if scheduled_timestamp(i64::from(at), schedule_now()).is_none() {
+                c.status_banner = Some("Choose a later delivery time.".into());
+                c.mark_dirty_slices(DirtySlices::BANNER);
+                return;
+            }
+            let edit = messages::EditMessage {
+                no_webpage: false,
+                invert_media: row.invert_media,
+                peer,
+                id: id.0,
+                message: None,
+                media: None,
+                reply_markup: None,
+                entities: None,
+                schedule_date: Some(at),
+                schedule_repeat_period: row.repeat_period,
+                quick_reply_shortcut_id: None,
+                rich_message: None,
+            };
+            request(c, &edit, updating);
+        }
+        _ => {}
+    }
+}
+
+pub(super) fn on_history(c: &mut TelegramClient, id: i64, body: &[u8]) {
+    let Some(session) = c.outbox.as_mut().filter(|s| s.pending == Some(id)) else {
+        return;
+    };
+    // A push may overtake an older server snapshot, including a deletion of an unseen row.
+    if session.changed_during_load {
+        let chat = session.view.chat;
+        session.pending = None;
+        dispatch(c, chat, ScheduledAction::Refresh);
+        return;
+    }
+    if enums::messages::Messages::from_bytes(body)
+        .is_ok_and(|h| Arc::make_mut(&mut session.view).replace_history(h))
+    {
+        session.pending = None;
+        c.mark_dirty_slices(DirtySlices::SCHEDULED);
+    } else {
+        fail(c, id, "Telegram did not return scheduled messages.".into());
+    }
+}
+
+pub(super) fn on_change(c: &mut TelegramClient, id: i64, body: &[u8], now_ms: u64) {
+    let Ok(updates) = enums::Updates::from_bytes(body) else {
+        fail(
+            c,
+            id,
+            "Telegram did not confirm the change. Refresh before retrying.".into(),
+        );
+        return;
+    };
+    sync::process_updates(c, updates, now_ms);
+    if let Some(session) = c.outbox.as_mut().filter(|s| s.pending == Some(id)) {
+        session.pending = None;
+        let chat = session.view.chat;
+        dispatch(c, chat, ScheduledAction::Refresh);
+    }
+}
+
+pub(super) fn on_update(c: &mut TelegramClient, update: &enums::Update) {
+    if let Some(session) = &mut c.outbox
+        && Arc::make_mut(&mut session.view).apply_update(update)
+    {
+        session.changed_during_load |= session.view.status == OutboxStatus::Loading;
+        c.mark_dirty_slices(DirtySlices::SCHEDULED);
+    }
+}

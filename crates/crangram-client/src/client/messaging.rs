@@ -69,7 +69,14 @@ pub(crate) fn handle_send_text(
         .collect();
     let random_id = random_i64();
     let now_secs = unix_time_secs() as i32;
-    clear_local_draft(c, chat);
+    let schedule = delivery_mode.schedule_date();
+    if schedule.is_some() && chat.is_secret() {
+        super::scheduled_text::failed(c, chat, "Scheduled messages require a cloud chat.".into());
+        return;
+    }
+    if schedule.is_none() {
+        clear_local_draft(c, chat);
+    }
     if let ChatId::Secret(secret_id) = chat {
         secret::send_secret_text(c, secret_id, body, reply_to_id, random_id, now_secs);
         return;
@@ -78,8 +85,7 @@ pub(crate) fn handle_send_text(
         return;
     };
     let tl_entities = encode_entities(&body, &adjusted_entities);
-    let is_scheduled = matches!(delivery_mode, SendDeliveryMode::Scheduled(_));
-    if !is_scheduled {
+    if schedule.is_none() {
         let reply_preview = reply_to_id.and_then(|id| resolve_reply_preview(c, chat, id));
         let local_msg = ChatMessage {
             protected: crate::updates::chat_protected(chat, &c.chats),
@@ -108,9 +114,6 @@ pub(crate) fn handle_send_text(
         };
         c.pending_random_ids.insert(random_id, (chat, random_id));
         append_message(c, chat, local_msg, MessageOrigin::Live);
-    } else {
-        c.status_banner = Some("Message scheduled".into());
-        c.mark_dirty_slices(DirtySlices::BANNER);
     }
     let mut req = text_request(
         peer,
@@ -138,7 +141,11 @@ pub(crate) fn handle_send_text(
             },
         )));
     }
-    c.send_rpc_tracked(&req, PendingRpc::SendText { chat, random_id });
+    if let Some(date) = schedule {
+        super::scheduled_text::send(c, chat, date, req);
+    } else {
+        c.send_rpc_tracked(&req, PendingRpc::SendText { chat, random_id });
+    }
 }
 
 pub(super) fn text_request(
@@ -178,10 +185,9 @@ pub(super) fn text_request(
         random_id,
         reply_markup: None,
         entities: (!tl_entities.is_empty()).then_some(tl_entities),
-        schedule_date: match delivery_mode {
-            SendDeliveryMode::Scheduled(ts) => Some(ts),
-            SendDeliveryMode::Normal | SendDeliveryMode::Silent => None,
-        },
+        schedule_date: delivery_mode
+            .schedule_date()
+            .map(crate::ScheduleDate::wire_date),
         schedule_repeat_period: None,
         send_as: None,
         quick_reply_shortcut: None,
@@ -1177,7 +1183,7 @@ pub(crate) fn prune_typing(c: &mut TelegramClient, now_ms: u64) {
     c.mark_dirty_slices(DirtySlices::DIALOGS);
 }
 
-fn clear_local_draft(c: &mut TelegramClient, chat: ChatId) {
+pub(super) fn clear_local_draft(c: &mut TelegramClient, chat: ChatId) {
     let key = chat.stable_key();
     if c.drafts.remove(&key).is_some() {
         if let Some(dialog) = c.dialogs.get_mut(&key) {

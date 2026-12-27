@@ -80,6 +80,8 @@ pub struct UserRecord {
     pub phone: Option<String>,
     /// Whether the user is currently online.
     pub online: bool,
+    /// True when Telegram reports an exact offline timestamp.
+    pub visible_offline: bool,
     /// Human-readable user presence subtitle (e.g. `"online"`, `"last seen recently"`).
     pub status_label: String,
     /// Whether Telegram verified this user/bot.
@@ -98,7 +100,17 @@ pub struct UserRecord {
     pub stripped_thumb: Option<Vec<u8>>,
 }
 
+pub(crate) fn visible_offline(status: Option<&enums::UserStatus>) -> bool {
+    matches!(status, Some(enums::UserStatus::Offline(o)) if o.was_online > 0)
+}
+
 impl UserRecord {
+    /// Whether Telegram currently exposes the presence information required for scheduling.
+    #[must_use]
+    pub const fn can_send_when_online(&self) -> bool {
+        self.visible_offline && !self.is_self && !self.is_bot
+    }
+
     /// Full display name falling back to username or `"Telegram User"`.
     #[must_use]
     pub fn display_name(&self) -> String {
@@ -472,6 +484,7 @@ pub fn extract_user_record(user: &enums::User, now_secs: i32) -> Option<UserReco
         online,
         status_label,
         verified: u.verified,
+        visible_offline: visible_offline(u.status.as_ref()),
         is_self: u.self_,
         is_bot: u.bot,
         is_contact: u.contact || u.mutual_contact,
@@ -1300,7 +1313,11 @@ pub fn message_preview(msg: &ChatMessage) -> String {
     if !msg.text.is_empty() {
         return msg.text.lines().next().unwrap_or_default().to_owned();
     }
-    match &msg.attachment {
+    attachment_preview(&msg.attachment)
+}
+
+pub(crate) fn attachment_preview(attachment: &Option<MessageAttachment>) -> String {
+    match attachment {
         Some(MessageAttachment::Photo { caption, .. }) => {
             if caption.is_empty() {
                 "Photo".to_owned()

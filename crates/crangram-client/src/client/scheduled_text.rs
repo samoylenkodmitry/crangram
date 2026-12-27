@@ -1,0 +1,112 @@
+//! A scheduled send has no optimistic bubble. Only a matching server update confirms it.
+
+use crangram_tl::{
+    TlDeserialize,
+    api::{enums, functions::messages::SendMessage},
+};
+
+use super::{PendingRpc, TelegramClient, messaging, sync};
+use crate::{ChatId, DirtySlices, ScheduledSend, schedule_now, scheduled_timestamp};
+
+pub(super) fn can_send_when_online(c: &TelegramClient, chat: ChatId) -> bool {
+    matches!(chat,ChatId::User(id) if c.users.get(&id).is_some_and(crate::updates::UserRecord::can_send_when_online))
+}
+
+pub(super) fn send(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    date: crate::ScheduleDate,
+    req: SendMessage,
+) {
+    if c.active_chat != Some(chat) || c.scheduled_send == ScheduledSend::Pending {
+        return;
+    }
+    match date {
+        crate::ScheduleDate::At(at)
+            if scheduled_timestamp(i64::from(at), schedule_now()).is_none() =>
+        {
+            failed(c, chat, "Choose a later delivery time.".into());
+            return;
+        }
+        crate::ScheduleDate::WhenOnline if !can_send_when_online(c, chat) => {
+            failed(
+                c,
+                chat,
+                "This chat no longer supports sending when online. Pick a delivery time.".into(),
+            );
+            return;
+        }
+        _ => {}
+    }
+    match super::request_id(&mut c.link, &req) {
+        Ok(id) => {
+            c.pending_rpcs.insert(
+                id,
+                PendingRpc::ScheduleText {
+                    chat,
+                    text: req.message,
+                },
+            );
+            c.scheduled_send = ScheduledSend::Pending;
+            c.mark_dirty_slices(DirtySlices::SCHEDULED);
+        }
+        Err(reason) => failed(c, chat, reason),
+    }
+}
+
+pub(super) fn failed(c: &mut TelegramClient, chat: ChatId, reason: String) {
+    if c.active_chat == Some(chat) {
+        c.scheduled_send = ScheduledSend::Failed;
+        c.mark_dirty_slices(DirtySlices::SCHEDULED);
+    }
+    c.status_banner = Some(reason);
+    c.mark_dirty_slices(DirtySlices::BANNER);
+}
+
+pub(super) fn on_result(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    text: &str,
+    body: &[u8],
+    now_ms: u64,
+) {
+    let receipt = enums::Updates::from_bytes(body).ok().and_then(|updates| {
+        let receipt = crate::schedule_receipt(chat, &updates);
+        if let enums::Updates::UpdateShortSentMessage(short) = updates {
+            // The short reply lacks a message body. This send has no optimistic bubble.
+            c.sync.apply_pts(short.pts);
+            c.persist_sync();
+            sync::fetch_history(c, chat, 0);
+        } else {
+            sync::process_updates(c, updates, now_ms);
+        }
+        receipt
+    });
+    let Some(receipt) = receipt else {
+        failed(
+            c,
+            chat,
+            "Check scheduled messages before retrying. Telegram did not confirm delivery.".into(),
+        );
+        return;
+    };
+    // Switching chats can persist newer edits before Telegram replies.
+    if c.drafts.get(&chat.stable_key()).is_some_and(|draft| {
+        draft.trim() == text || crate::parse_markdown(draft.trim()).text == text
+    }) {
+        messaging::clear_local_draft(c, chat);
+    }
+    if c.active_chat == Some(chat) {
+        c.scheduled_send = ScheduledSend::Confirmed;
+        c.mark_dirty_slices(DirtySlices::SCHEDULED);
+    }
+    c.status_banner = Some(
+        match receipt {
+            crate::ScheduleReceipt::Queued => "Message scheduled",
+            crate::ScheduleReceipt::Sent => "Telegram sent the message immediately",
+        }
+        .into(),
+    );
+    c.mark_dirty_slices(DirtySlices::BANNER);
+    c.mark_dirty_slices(DirtySlices::DIALOGS);
+}

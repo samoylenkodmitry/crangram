@@ -32,4 +32,4 @@ cranpose-services = { workspace = true, features = ["image-loading"] }
 log.workspace = true
 
 [dev-dependencies]
-cranpose-testing = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "ce39516e41eaaf0d0f388881b90a9ad905237ecc" }
+cranpose-testing = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "1db38c0d51468f59bab208bf25af376b1d7f0002" }

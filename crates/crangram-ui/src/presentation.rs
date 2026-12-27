@@ -9,6 +9,7 @@ mod discussion_view_model;
 mod forward_view_model;
 mod media_player_view_model;
 mod new_chat_view_model;
+mod outbox_view_model;
 mod secret_sheet_view_model;
 mod settings_view_model;
 
@@ -24,5 +25,6 @@ pub(crate) use media_player_view_model::{
     VideoPlayRequest,
 };
 pub(crate) use new_chat_view_model::NewChatViewModel;
+pub(crate) use outbox_view_model::{OutboxViewModel, Selection};
 pub(crate) use secret_sheet_view_model::SecretSheetViewModel;
 pub(crate) use settings_view_model::{SettingsViewData, SettingsViewModel};

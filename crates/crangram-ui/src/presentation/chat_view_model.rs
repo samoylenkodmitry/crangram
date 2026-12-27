@@ -4,12 +4,12 @@ use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
 use coroflow::{FlowExt, MainScope, MutableStateFlow, SharingStarted, StateFlow, combine4};
 use crangram_client::{
-    DiscussionAction, DiscussionTarget, RichText,
+    DiscussionAction, DiscussionTarget, RichText, ScheduledAction, ScheduledSend,
     model::{
         ChatId, ClientCommand, DialogSummary, ExpressionPickerState, MessagePinAction,
         SendDeliveryMode,
     },
-    parse_markdown, rebase_spans,
+    parse_markdown, rebase_spans, schedule_now, scheduled_timestamp,
 };
 use crangram_voip::protocol::CallMedia;
 
@@ -64,6 +64,7 @@ pub(crate) struct ChatViewModel {
     ui_state: StateFlow<ChatUiState>,
     composer_mode: MutableStateFlow<ComposerMode>,
     delivery_mode: MutableStateFlow<SendDeliveryMode>,
+    pending_text: RefCell<Option<String>>,
     highlighted_msg_id: MutableStateFlow<Option<i64>>,
     has_pasted_rich: MutableStateFlow<bool>,
     last_typing_sent: RefCell<Option<(ChatId, i64)>>,
@@ -125,6 +126,7 @@ impl ChatViewModel {
             ui_state,
             composer_mode,
             delivery_mode: MutableStateFlow::new(SendDeliveryMode::Normal),
+            pending_text: RefCell::new(None),
             highlighted_msg_id,
             has_pasted_rich: MutableStateFlow::new(false),
             last_typing_sent: RefCell::new(None),
@@ -148,7 +150,9 @@ impl ChatViewModel {
     pub(crate) fn on_toggle_silent_send(&self) {
         let next = match self.delivery_mode.value() {
             SendDeliveryMode::Silent => SendDeliveryMode::Normal,
-            SendDeliveryMode::Normal | SendDeliveryMode::Scheduled(_) => SendDeliveryMode::Silent,
+            SendDeliveryMode::Normal
+            | SendDeliveryMode::Scheduled(_)
+            | SendDeliveryMode::WhenOnline => SendDeliveryMode::Silent,
         };
         self.delivery_mode.set(next);
     }
@@ -226,7 +230,50 @@ impl ChatViewModel {
         }
     }
 
+    pub(crate) fn on_open_outbox(&self, chat: ChatId) {
+        self.telegram
+            .dispatch(ClientCommand::Scheduled(chat, ScheduledAction::Open));
+    }
+
+    pub(crate) fn can_send_when_online(&self) -> StateFlow<bool> {
+        self.telegram.can_send_when_online()
+    }
+
+    pub(crate) fn scheduled_send(&self) -> StateFlow<ScheduledSend> {
+        self.telegram.scheduled_send()
+    }
+
+    pub(crate) fn on_schedule_at(&self, seconds: i64) {
+        if let Some(at) = scheduled_timestamp(seconds, schedule_now()) {
+            self.on_set_delivery_mode(SendDeliveryMode::Scheduled(at));
+        }
+    }
+
+    pub(crate) fn on_schedule_result(&self, result: ScheduledSend, text: &str) -> bool {
+        if result == ScheduledSend::Pending {
+            return false;
+        }
+        let Some(pending) = self.pending_text.take() else {
+            return false;
+        };
+        if result != ScheduledSend::Confirmed {
+            return false;
+        }
+        self.delivery_mode.set(SendDeliveryMode::Normal);
+        if text != pending {
+            return false;
+        }
+        self.on_clear_pasted_rich();
+        self.on_clear_composer_mode();
+        true
+    }
+
     pub(crate) fn on_submit_composer(&self, chat: ChatId, raw_text: &str) -> bool {
+        if self.scheduled_send().value() == ScheduledSend::Pending
+            || self.pending_text.borrow().is_some()
+        {
+            return false;
+        }
         let text = raw_text.trim().to_string();
         if text.is_empty() {
             return false;
@@ -244,7 +291,7 @@ impl ChatViewModel {
                     ComposerMode::Reply { message_id, .. } => Some(message_id),
                     _ => None,
                 };
-                let pasted_entities = self.pasted_rich.borrow_mut().take().and_then(|rich| {
+                let pasted_entities = self.pasted_rich.borrow().as_ref().and_then(|rich| {
                     if rich.text.is_empty() || rich.entities.is_empty() {
                         return None;
                     }
@@ -261,9 +308,7 @@ impl ChatViewModel {
                         (parsed.text, parsed.entities)
                     }
                 };
-                self.has_pasted_rich.set(false);
                 let delivery_mode = self.delivery_mode.value();
-                self.delivery_mode.set(SendDeliveryMode::Normal);
                 self.telegram.dispatch(ClientCommand::SendText {
                     chat,
                     text: final_text,
@@ -271,6 +316,18 @@ impl ChatViewModel {
                     reply_to_id,
                     delivery_mode,
                 });
+                if delivery_mode.schedule_date().is_some() {
+                    match self.scheduled_send().value() {
+                        ScheduledSend::Pending => {
+                            self.pending_text.replace(Some(raw_text.to_owned()));
+                            return false;
+                        }
+                        ScheduledSend::Failed | ScheduledSend::Idle => return false,
+                        ScheduledSend::Confirmed => {}
+                    }
+                }
+                self.on_clear_pasted_rich();
+                self.delivery_mode.set(SendDeliveryMode::Normal);
             }
         }
         self.composer_mode.set(ComposerMode::Normal);
@@ -287,8 +344,8 @@ impl ChatViewModel {
         ));
     }
 
-    pub(crate) fn discussion_open(&self) -> bool {
-        self.telegram.discussion().value().is_some()
+    pub(crate) fn chat_dialog_open(&self) -> bool {
+        self.telegram.chat_dialog_open()
     }
 
     pub(crate) fn chat_info_open(&self) -> bool {

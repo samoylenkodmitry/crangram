@@ -7,7 +7,6 @@ use cranpose::{
     prelude::{
         Alignment, Box, BoxSpec, Color, Key, KeyEvent, KeyEventType, LinearArrangement, Modifier,
         Point, Row, RowSpec, Text, TextFieldState, TextWithOptions, VerticalAlignment, composable,
-        unix_time_secs,
     },
     text::FontWeight,
     widgets::{FlowRow, FlowSpec},
@@ -394,7 +393,7 @@ pub(crate) fn ComposerAutocompleteBar(
 pub(crate) fn ComposerFormatStrip(
     composer_state: TextFieldState,
     delivery_mode: SendDeliveryMode,
-    on_set_delivery: crate::widgets::IdCallback,
+    on_set_delivery: Option<crate::widgets::IdCallback>,
     on_toggle_silent: Callback,
     palette: CrangramPalette,
 ) {
@@ -473,6 +472,9 @@ pub(crate) fn ComposerFormatStrip(
                     );
                 },
             );
+            let Some(on_set_delivery) = &on_set_delivery else {
+                return;
+            };
             for (label, delta_secs, tag) in [
                 ("+15m", 15_i64 * 60, "composer-schedule-15m"),
                 ("+1h", 60_i64 * 60, "composer-schedule-1h"),
@@ -495,7 +497,7 @@ pub(crate) fn ComposerFormatStrip(
                         .background(s_bg)
                         .rounded_corners(8.0)
                         .clickable(move |_: Point| {
-                            let target = (unix_time_secs() as i64).saturating_add(delta_secs);
+                            let target = crangram_client::schedule_now() + delta_secs;
                             set_sched.call(target);
                         })
                         .padding_symmetric(9.0, 5.0)
