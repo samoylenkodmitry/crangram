@@ -12,7 +12,7 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 rust-version = "1.100"
 license = "Apache-2.0 OR MIT"
@@ -22,13 +22,13 @@ keywords = ["telegram", "mtproto", "cranpose", "cranos", "messenger"]
 categories = ["network-programming", "gui"]
 
 [workspace.dependencies]
-crangram-tl = { path = "crates/crangram-tl", version = "0.1.1" }
-crangram-crypto = { path = "crates/crangram-crypto", version = "0.1.1" }
-crangram-mtproto = { path = "crates/crangram-mtproto", version = "0.1.1" }
-crangram-secret = { path = "crates/crangram-secret", version = "0.1.1" }
-crangram-voip = { path = "crates/crangram-voip", version = "0.1.1" }
-crangram-client = { path = "crates/crangram-client", version = "0.1.1" }
-crangram-ui = { path = "crates/crangram-ui", version = "0.1.1" }
+crangram-tl = { path = "crates/crangram-tl", version = "0.1.2" }
+crangram-crypto = { path = "crates/crangram-crypto", version = "0.1.2" }
+crangram-mtproto = { path = "crates/crangram-mtproto", version = "0.1.2" }
+crangram-secret = { path = "crates/crangram-secret", version = "0.1.2" }
+crangram-voip = { path = "crates/crangram-voip", version = "0.1.2" }
+crangram-client = { path = "crates/crangram-client", version = "0.1.2" }
+crangram-ui = { path = "crates/crangram-ui", version = "0.1.2" }
 
 cranpose = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "795c0c9652509d8bef6d0e92d141df7e95dd631d", default-features = false }
 cranpose-capabilities = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "795c0c9652509d8bef6d0e92d141df7e95dd631d" }
