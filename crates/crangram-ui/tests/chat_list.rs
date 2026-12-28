@@ -5,6 +5,8 @@
 mod support;
 
 use crangram_client::{AppSnapshot, ChatId, ConnectionStatus, DialogSummary, FolderTab};
+use cranpose::{LayoutBox, execute_draw_commands};
+use cranpose_ui_graphics::{Brush, Color, DrawPrimitive, Size};
 use support::{Robot, conversation, render};
 
 const TITLES: [&str; 9] = [
@@ -114,5 +116,50 @@ fn the_name_lies_in_the_middle_of_the_header() {
         let name = robot.find_by_tag("dialog-list-title").center();
         let off = name.expect("a name").x - 240.0;
         assert!(off.abs() < 1.0, "the name lies {off} dp beside the middle");
+    }
+}
+
+// The colours of the strips over the page, from the edge of the screen to where each strip ends.
+fn fades(node: &LayoutBox, found: &mut Vec<(f32, Vec<Color>)>) {
+    let size = Size::new(node.rect.width, node.rect.height);
+    let slices = node.node_data.modifier_slices();
+    for primitive in execute_draw_commands(slices.draw_commands(), size) {
+        if let DrawPrimitive::Rect {
+            brush: Brush::LinearGradient { colors, .. },
+            ..
+        } = primitive
+            && size.width >= 480.0
+        {
+            found.push((node.rect.y, colors.to_vec()));
+        }
+    }
+    for child in &node.children {
+        fades(child, found);
+    }
+}
+
+#[test]
+fn the_rows_fade_into_the_page_under_the_title_and_the_composer() {
+    let pages = [
+        (true, Color::from_rgb_u8(0x02, 0x0E, 0x22)),
+        (false, Color::from_rgb_u8(0xD2, 0xE7, 0xF7)),
+    ];
+    for (dark, page) in pages {
+        for (mut snapshot, strips_expected) in [(many_chats(), 1), (conversation(), 2)] {
+            snapshot.dark_theme_override = Some(dark);
+            let mut robot = render(snapshot, |_| {});
+            let mut strips = Vec::new();
+            robot.shell_mut().with_layout_tree(|tree| {
+                fades(tree.expect("a laid out screen").root(), &mut strips);
+            });
+            assert_eq!(strips.len(), strips_expected, "a strip per covered edge");
+            assert_eq!(strips[0].0, 0.0, "the first one starts at the top");
+            for (_, colors) in strips {
+                let (edge, end) = (colors[0], colors[colors.len() - 1]);
+                assert_eq!(edge.with_alpha(1.0), page, "the colour of the page");
+                assert!(edge.a() > 0.8, "the page hides the rows at the edge");
+                assert_eq!(end.a(), 0.0, "the strip ends without a line");
+            }
+        }
     }
 }
