@@ -186,6 +186,8 @@ impl GlassKnob {
             // the crests bend at its rim and saves two blur passes for each bubble.
             (Self::Blur, Bubbles) => 0.0,
             (Self::Blur, Accents) => 2.0,
+            // Rows and messages pass under a bar. Their words must not read through its own.
+            (Self::Blur, Bars) => 14.0,
             (Self::Blur, _) => 6.0,
             (Self::Saturation, _) => 1.6,
             (Self::Contrast, _) => 1.0,
