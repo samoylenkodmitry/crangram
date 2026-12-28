@@ -946,6 +946,12 @@ fn apply_photo_download(msg: &mut ChatMessage, shared: &SharedBytes) {
         }) => {
             *photo_bytes = Some(shared.clone());
         }
+        Some(MessageAttachment::Video {
+            ref mut thumb_bytes,
+            ..
+        }) => {
+            *thumb_bytes = Some(shared.clone());
+        }
         _ => {}
     }
 }

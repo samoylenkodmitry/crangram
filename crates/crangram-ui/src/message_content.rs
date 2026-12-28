@@ -105,7 +105,7 @@ pub(crate) fn MessageMetaRow(meta: VoiceMeta, palette: CrangramPalette) {
             }
             if meta.edited {
                 Text(
-                    "edited",
+                    "edited ·",
                     Modifier::empty(),
                     text_style(10.5, FontWeight::NORMAL, meta.meta_color),
                 );

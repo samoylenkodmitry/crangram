@@ -68,7 +68,7 @@ cranpose-capabilities.workspace = true
 [dependencies]
 crangram-client.workspace = true
 crangram-ui.workspace = true
-cranpose.workspace = true
+cranpose = { workspace = true, features = ["installed-fonts"] }
 cranpose-services.workspace = true
 log.workspace = true
 

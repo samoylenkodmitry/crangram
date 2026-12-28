@@ -10,12 +10,13 @@ use crangram_voip::protocol::CallMedia;
 use cranpose::{
     AsyncImage,
     clipboard_session::clipboard_write_text,
+    liquid::LiquidScrollEdge,
     prelude::{
-        Alignment, Box, BoxSpec, Color, Column, ColumnSpec, ContentScale, HorizontalAlignment,
-        ImageRequest, LazyColumn, LazyColumnSpec, LazyItems, LazyListScope, LinearArrangement,
-        Modifier, PaddingValues, Point, Row, RowSpec, ScrollState, Text, TextWithOptions,
-        VerticalAlignment, composable, remember, rememberLazyListState, rememberMutableStateOf,
-        window_insets,
+        Alignment, Box, BoxSpec, Brush, Color, Column, ColumnSpec, ContentScale,
+        HorizontalAlignment, ImageRequest, LazyColumn, LazyColumnSpec, LazyItems, LazyListScope,
+        LinearArrangement, Modifier, PaddingValues, Point, RoundedCornerShape, Row, RowSpec,
+        ScrollState, Text, TextOptions, TextOverflow, TextWithOptions, VerticalAlignment,
+        composable, remember, rememberLazyListState, rememberMutableStateOf, window_insets,
     },
     text::FontWeight,
     widgets::{CircularProgressIndicator, Dialog, DialogSpec, FlowRow, FlowSpec},
@@ -29,8 +30,9 @@ use crate::{
     presentation::{AppEvent, AppMessages, MediaPlayerViewModel},
     theme::{CrangramPalette, text_style},
     widgets::{
-        Avatar, AvatarSpec, Callback, CrangramVerticalScrollbar, PillButton, content_image_key,
-        format_compact_u32, single_line_options,
+        Avatar, AvatarSpec, Callback, CrangramVerticalScrollbar, GlassHairline,
+        GlassVerticalDivider, PillButton, content_image_key, format_compact_u32,
+        glass_modal_modifier, single_line_options,
     },
 };
 
@@ -38,6 +40,55 @@ use crate::{
 enum InfoTabMode {
     Shared,
     Members,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TabSelection {
+    Selected,
+    Idle,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GroupRowPosition {
+    Single,
+    First,
+    Middle,
+    Last,
+}
+
+impl GroupRowPosition {
+    fn from_index(index: usize, total: usize) -> Self {
+        match (index == 0, index + 1 >= total) {
+            (true, true) => Self::Single,
+            (true, false) => Self::First,
+            (false, true) => Self::Last,
+            (false, false) => Self::Middle,
+        }
+    }
+
+    fn top_radius(self) -> f32 {
+        match self {
+            Self::Single | Self::First => 20.0,
+            Self::Middle | Self::Last => 0.0,
+        }
+    }
+
+    fn bottom_radius(self) -> f32 {
+        match self {
+            Self::Single | Self::Last => 20.0,
+            Self::First | Self::Middle => 0.0,
+        }
+    }
+
+    fn has_trailing_divider(self) -> bool {
+        matches!(self, Self::First | Self::Middle)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SharedRowKind {
+    Audio,
+    Generic,
 }
 
 #[composable]
@@ -117,6 +168,7 @@ fn ChatInfoContents(
     let list = rememberLazyListState();
     let insets = window_insets().safe_area;
     let info = Arc::new(info);
+    let _ = is_open;
     Box(
         Modifier::empty()
             .fill_max_size()
@@ -132,15 +184,14 @@ fn ChatInfoContents(
                 Modifier::empty()
                     .width_in(0.0, 600.0)
                     .fill_max_size()
-                    .padding_each(
-                        insets.left + 10.0,
-                        insets.top,
-                        insets.right + 10.0,
-                        insets.bottom,
-                    )
                     .clip_to_bounds(),
                 list,
-                LazyColumnSpec::new().content_padding(PaddingValues::symmetric(0.0, 10.0)),
+                LazyColumnSpec::new().content_padding(PaddingValues::new(
+                    insets.left + 14.0,
+                    insets.top + 14.0,
+                    insets.right + 14.0,
+                    insets.bottom + 18.0,
+                )),
                 move |scope| {
                     let header = Arc::clone(&info);
                     let sub = subtitle.clone();
@@ -150,9 +201,9 @@ fn ChatInfoContents(
                         Column(
                             Modifier::empty()
                                 .fill_max_width()
-                                .padding_symmetric(0.0, 6.0),
+                                .padding_each(0.0, 4.0, 0.0, 10.0),
                             ColumnSpec::new()
-                                .vertical_arrangement(LinearArrangement::SpacedBy(9.0)),
+                                .vertical_arrangement(LinearArrangement::SpacedBy(12.0)),
                             move || {
                                 let title_hdr = info.title.clone();
                                 let avatar_bytes = info.avatar_bytes.clone();
@@ -160,117 +211,80 @@ fn ChatInfoContents(
                                 let avatar_size = 138.0;
                                 let verified = info.verified;
                                 let sub = sub_hdr.clone();
-                                Box(
-                                    Modifier::empty().fill_max_width(),
-                                    BoxSpec::new().content_alignment(Alignment::TOP_CENTER),
+                                Column(
+                                    Modifier::empty()
+                                        .fill_max_width()
+                                        .padding_symmetric(46.0, 0.0),
+                                    ColumnSpec::new()
+                                        .horizontal_alignment(
+                                            HorizontalAlignment::CenterHorizontally,
+                                        )
+                                        .vertical_arrangement(LinearArrangement::SpacedBy(6.0)),
                                     move || {
-                                        VectorIconButtonWithModifier(
-                                            IconKind::Back,
-                                            IconButtonSpec::round(
-                                                palette.surface,
-                                                palette.text_primary,
-                                                42.0,
-                                            ),
-                                            Modifier::empty().align(Alignment::TOP_START),
-                                            move || {
-                                                services
-                                                    .get()
-                                                    .telegram
-                                                    .dispatch(ClientCommand::CloseChatInfo);
-                                            },
-                                        );
-                                        VectorIconButtonWithModifier(
-                                            IconKind::More,
-                                            IconButtonSpec::round(
-                                                palette.surface,
-                                                palette.text_primary,
-                                                42.0,
-                                            ),
-                                            Modifier::empty()
-                                                .align(Alignment::TOP_END)
-                                                .test_tag("info-more"),
-                                            move || {
-                                                more.set(!more.get_non_reactive());
-                                                confirm_clear.set(false);
-                                            },
-                                        );
-                                        let title = title_hdr.clone();
-                                        let sub = sub.clone();
-                                        let avatar_bytes = avatar_bytes.clone();
-                                        Column(
-                                            Modifier::empty().padding_symmetric(46.0, 0.0),
-                                            ColumnSpec::new()
-                                                .horizontal_alignment(
-                                                    HorizontalAlignment::CenterHorizontally,
-                                                )
-                                                .vertical_arrangement(LinearArrangement::SpacedBy(
-                                                    5.0,
+                                        let title_av = title_hdr.clone();
+                                        let av_bytes_inner = avatar_bytes.clone();
+                                        let mut av_mod = Modifier::empty()
+                                            .rounded_corners(avatar_size * 0.5)
+                                            .border(
+                                                1.5,
+                                                Brush::solid(Color::from_rgba_u8(
+                                                    185, 236, 255, 165,
                                                 )),
-                                            move || {
-                                                let title_hdr = title.clone();
-                                                let av_bytes_click = avatar_bytes.clone();
-                                                let mut av_mod = Modifier::empty()
-                                                    .rounded_corners(avatar_size * 0.5);
-                                                if av_bytes_click
-                                                    .as_ref()
-                                                    .is_some_and(|b| !b.is_empty())
-                                                {
-                                                    av_mod = av_mod
-                                                        .test_tag("info-avatar-btn")
-                                                        .clickable(move |_: Point| {
-                                                            show_avatar_gallery.set(true);
-                                                        });
-                                                }
-                                                let title_av = title_hdr;
-                                                let av_bytes_inner = avatar_bytes.clone();
-                                                Box(av_mod, BoxSpec::new(), move || {
-                                                    Avatar(
-                                                        title_av.clone(),
-                                                        AvatarSpec {
-                                                            color_index: avatar_color,
-                                                            size: avatar_size,
-                                                            online: false,
-                                                            is_secret: chat.is_secret(),
-                                                            ring_color: palette.sidebar_bg,
-                                                            cache_key: Some(format!(
-                                                                "info-avatar-{}",
-                                                                chat.stable_key()
-                                                            )),
-                                                            image_bytes: av_bytes_inner.clone(),
-                                                        },
-                                                        palette,
-                                                    );
-                                                });
+                                                RoundedCornerShape::uniform(avatar_size * 0.5),
+                                            );
+                                        if avatar_bytes.as_ref().is_some_and(|b| !b.is_empty()) {
+                                            av_mod = av_mod.test_tag("info-avatar-btn").clickable(
+                                                move |_: Point| {
+                                                    show_avatar_gallery.set(true);
+                                                },
+                                            );
+                                        }
+                                        Box(av_mod, BoxSpec::new(), move || {
+                                            Avatar(
+                                                title_av.clone(),
+                                                AvatarSpec {
+                                                    color_index: avatar_color,
+                                                    size: avatar_size,
+                                                    online: false,
+                                                    is_secret: chat.is_secret(),
+                                                    ring_color: palette.sidebar_bg,
+                                                    cache_key: Some(format!(
+                                                        "info-avatar-{}",
+                                                        chat.stable_key()
+                                                    )),
+                                                    image_bytes: av_bytes_inner.clone(),
+                                                },
+                                                palette,
+                                            );
+                                        });
 
-                                                let label = if verified {
-                                                    format!("{title} ✓")
-                                                } else {
-                                                    title.clone()
-                                                };
-                                                TextWithOptions(
-                                                    label,
-                                                    Modifier::empty(),
-                                                    text_style(
-                                                        22.0,
-                                                        FontWeight::BOLD,
-                                                        palette.text_primary,
-                                                    ),
-                                                    single_line_options(),
-                                                );
-                                                if !sub.is_empty() {
-                                                    TextWithOptions(
-                                                        sub.clone(),
-                                                        Modifier::empty(),
-                                                        text_style(
-                                                            14.0,
-                                                            FontWeight::MEDIUM,
-                                                            palette.text_secondary,
-                                                        ),
-                                                        single_line_options(),
-                                                    );
-                                                }
-                                            },
+                                        let label = if verified {
+                                            format!("{title_hdr} ✓")
+                                        } else {
+                                            title_hdr.clone()
+                                        };
+                                        TextWithOptions(
+                                            label,
+                                            Modifier::empty(),
+                                            text_style(
+                                                22.0,
+                                                FontWeight::BOLD,
+                                                palette.text_primary,
+                                            ),
+                                            single_line_options(),
                                         );
+                                        if !sub.is_empty() {
+                                            TextWithOptions(
+                                                sub.clone(),
+                                                Modifier::empty(),
+                                                text_style(
+                                                    14.0,
+                                                    FontWeight::MEDIUM,
+                                                    palette.text_secondary,
+                                                ),
+                                                single_line_options(),
+                                            );
+                                        }
                                     },
                                 );
                                 let blocked = info.blocked;
@@ -282,14 +296,20 @@ fn ChatInfoContents(
                                     .username
                                     .as_ref()
                                     .filter(|name| !name.is_empty())
-                                    .map(|name| format!("https://t.me/{name}"));
+                                    .map(|name| format!("https://t.me/{name}"))
+                                    .or_else(|| {
+                                        info.invite_link
+                                            .as_ref()
+                                            .filter(|link| !link.is_empty())
+                                            .cloned()
+                                    });
                                 Row(
                                     crate::glass::panel(
                                         Modifier::empty().fill_max_width(),
-                                        25.0,
+                                        26.0,
                                         palette.surface,
                                     )
-                                    .padding_symmetric(7.0, 4.0),
+                                    .padding_symmetric(6.0, 5.0),
                                     RowSpec::new()
                                         .vertical_alignment(VerticalAlignment::CenterVertically),
                                     move || {
@@ -311,23 +331,25 @@ fn ChatInfoContents(
                                                 );
                                             },
                                         );
-                                        if is_open {
-                                            ProfileAction(
-                                                IconKind::Search,
-                                                "Search",
-                                                "info-search",
-                                                palette,
-                                                move || {
-                                                    messages
-                                                        .get()
-                                                        .send(AppEvent::SearchInChat(chat));
-                                                },
-                                            );
-                                        }
+                                        GlassVerticalDivider(palette, 26.0);
+                                        ProfileAction(
+                                            IconKind::Search,
+                                            "Search",
+                                            "info-search",
+                                            palette,
+                                            move || {
+                                                services
+                                                    .get()
+                                                    .telegram
+                                                    .dispatch(ClientCommand::CloseChatInfo);
+                                                messages.get().send(AppEvent::SearchInChat(chat));
+                                            },
+                                        );
                                         if let Some(url) = public_link.clone() {
+                                            GlassVerticalDivider(palette, 26.0);
                                             ProfileAction(
-                                                IconKind::Copy,
-                                                "Copy link",
+                                                IconKind::Share,
+                                                "Share",
                                                 "info-copy-link",
                                                 palette,
                                                 move || clipboard_write_text(&url),
@@ -527,157 +549,247 @@ fn ChatInfoContents(
                                     );
                                 }
 
-                                if !info.bio.is_empty() {
-                                    let bio = info.bio.clone();
+                                let bio = info.bio.clone();
+                                let username = info.username.clone().filter(|u| !u.is_empty());
+                                let phone = info.phone.clone().filter(|p| !p.is_empty());
+                                let invite = info.invite_link.clone().filter(|l| !l.is_empty());
+                                let linked_id = info.linked_chat_id;
+                                let linked_label = info
+                                    .linked_chat_title
+                                    .clone()
+                                    .unwrap_or_else(|| "Linked chat".to_string());
+                                let linked_kind = if info.is_channel {
+                                    "Linked discussion group"
+                                } else {
+                                    "Linked channel"
+                                };
+                                let has_info_card = !bio.is_empty()
+                                    || username.is_some()
+                                    || phone.is_some()
+                                    || invite.is_some()
+                                    || linked_id.is_some();
+                                if has_info_card {
                                     Column(
-                                        crate::glass::panel(
+                                        glass_modal_modifier(
                                             Modifier::empty().fill_max_width(),
-                                            16.0,
-                                            palette.surface,
+                                            20.0,
+                                            palette,
                                         )
-                                        .padding(10.0),
-                                        ColumnSpec::new()
-                                            .vertical_arrangement(LinearArrangement::SpacedBy(2.0)),
+                                        .padding_symmetric(14.0, 4.0),
+                                        ColumnSpec::new(),
                                         move || {
-                                            Text(
-                                                "About",
-                                                Modifier::empty(),
-                                                text_style(
-                                                    11.0,
-                                                    FontWeight::SEMI_BOLD,
-                                                    palette.accent_text,
-                                                ),
-                                            );
-                                            Text(
-                                                bio.clone(),
-                                                Modifier::empty(),
-                                                text_style(
-                                                    13.0,
-                                                    FontWeight::NORMAL,
-                                                    palette.text_primary,
-                                                ),
-                                            );
-                                        },
-                                    );
-                                }
-
-                                let username = info.username.clone();
-                                let phone = info.phone.clone();
-                                let invite = info.invite_link.clone();
-                                if username.is_some() || phone.is_some() || invite.is_some() {
-                                    FlowRow(
-                                        Modifier::empty().fill_max_width(),
-                                        FlowSpec::new()
-                                            .main_axis_spacing(8.0)
-                                            .cross_axis_spacing(6.0),
-                                        move || {
+                                            let mut has_prev = false;
+                                            if !bio.is_empty() {
+                                                has_prev = true;
+                                                let bio_text = bio.clone();
+                                                Column(
+                                                    Modifier::empty()
+                                                        .fill_max_width()
+                                                        .padding_vertical(10.0),
+                                                    ColumnSpec::new().vertical_arrangement(
+                                                        LinearArrangement::SpacedBy(3.0),
+                                                    ),
+                                                    move || {
+                                                        Text(
+                                                            "About",
+                                                            Modifier::empty(),
+                                                            text_style(
+                                                                12.0,
+                                                                FontWeight::SEMI_BOLD,
+                                                                palette.accent_text,
+                                                            ),
+                                                        );
+                                                        Text(
+                                                            bio_text.clone(),
+                                                            Modifier::empty(),
+                                                            text_style(
+                                                                14.0,
+                                                                FontWeight::NORMAL,
+                                                                palette.text_primary,
+                                                            ),
+                                                        );
+                                                    },
+                                                );
+                                            }
                                             if let Some(handle) = username.clone() {
+                                                if has_prev {
+                                                    GlassHairline(palette, 0.0, 0.0);
+                                                }
+                                                has_prev = true;
                                                 let label = format!("@{handle}");
                                                 let copy_val = label.clone();
-                                                PillButton(
-                                                    label,
-                                                    palette.accent_soft,
-                                                    palette.accent_text,
-                                                    Modifier::empty(),
-                                                    move || clipboard_write_text(&copy_val),
+                                                Row(
+                                                    Modifier::empty()
+                                                        .fill_max_width()
+                                                        .clickable(move |_: Point| {
+                                                            clipboard_write_text(&copy_val);
+                                                        })
+                                                        .padding_vertical(11.0),
+                                                    RowSpec::new()
+                                                        .horizontal_arrangement(
+                                                            LinearArrangement::SpaceBetween,
+                                                        )
+                                                        .vertical_alignment(
+                                                            VerticalAlignment::CenterVertically,
+                                                        ),
+                                                    move || {
+                                                        TextWithOptions(
+                                                            label.clone(),
+                                                            Modifier::empty().weight(1.0),
+                                                            text_style(
+                                                                14.5,
+                                                                FontWeight::SEMI_BOLD,
+                                                                palette.accent_text,
+                                                            ),
+                                                            single_line_options(),
+                                                        );
+                                                        VectorIcon(
+                                                            IconKind::Copy,
+                                                            palette.text_primary,
+                                                            18.0,
+                                                        );
+                                                    },
                                                 );
                                             }
                                             if let Some(ph) = phone.clone() {
+                                                if has_prev {
+                                                    GlassHairline(palette, 0.0, 0.0);
+                                                }
+                                                has_prev = true;
                                                 let copy_val = ph.clone();
-                                                PillButton(
-                                                    ph,
-                                                    palette.surface,
-                                                    palette.text_primary,
-                                                    Modifier::empty(),
-                                                    move || clipboard_write_text(&copy_val),
+                                                Row(
+                                                    Modifier::empty()
+                                                        .fill_max_width()
+                                                        .clickable(move |_: Point| {
+                                                            clipboard_write_text(&copy_val);
+                                                        })
+                                                        .padding_vertical(11.0),
+                                                    RowSpec::new()
+                                                        .horizontal_arrangement(
+                                                            LinearArrangement::SpaceBetween,
+                                                        )
+                                                        .vertical_alignment(
+                                                            VerticalAlignment::CenterVertically,
+                                                        ),
+                                                    move || {
+                                                        TextWithOptions(
+                                                            ph.clone(),
+                                                            Modifier::empty().weight(1.0),
+                                                            text_style(
+                                                                14.0,
+                                                                FontWeight::MEDIUM,
+                                                                palette.text_primary,
+                                                            ),
+                                                            single_line_options(),
+                                                        );
+                                                        VectorIcon(
+                                                            IconKind::Copy,
+                                                            palette.text_secondary,
+                                                            17.0,
+                                                        );
+                                                    },
                                                 );
                                             }
                                             if let Some(link) = invite.clone() {
-                                                PillButton(
-                                                    "Copy invite link".to_string(),
-                                                    palette.surface,
-                                                    palette.accent_text,
-                                                    Modifier::empty(),
-                                                    move || clipboard_write_text(&link),
+                                                if has_prev {
+                                                    GlassHairline(palette, 0.0, 0.0);
+                                                }
+                                                has_prev = true;
+                                                let copy_link = link.clone();
+                                                Row(
+                                                    Modifier::empty()
+                                                        .fill_max_width()
+                                                        .clickable(move |_: Point| {
+                                                            clipboard_write_text(&copy_link);
+                                                        })
+                                                        .padding_vertical(11.0),
+                                                    RowSpec::new()
+                                                        .horizontal_arrangement(
+                                                            LinearArrangement::SpaceBetween,
+                                                        )
+                                                        .vertical_alignment(
+                                                            VerticalAlignment::CenterVertically,
+                                                        ),
+                                                    move || {
+                                                        TextWithOptions(
+                                                            link.clone(),
+                                                            Modifier::empty().weight(1.0),
+                                                            text_style(
+                                                                13.5,
+                                                                FontWeight::MEDIUM,
+                                                                palette.accent_text,
+                                                            ),
+                                                            single_line_options(),
+                                                        );
+                                                        VectorIcon(
+                                                            IconKind::Copy,
+                                                            palette.text_secondary,
+                                                            17.0,
+                                                        );
+                                                    },
                                                 );
                                             }
-                                        },
-                                    );
-                                }
-
-                                if let Some(linked_id) = info.linked_chat_id {
-                                    let linked_label = info
-                                        .linked_chat_title
-                                        .clone()
-                                        .unwrap_or_else(|| "Linked chat".to_string());
-                                    let linked_kind = if info.is_channel {
-                                        "Linked discussion group"
-                                    } else {
-                                        "Linked channel"
-                                    };
-                                    Row(
-                                        crate::glass::panel(
-                                            Modifier::empty().fill_max_width(),
-                                            16.0,
-                                            palette.surface,
-                                        )
-                                        .test_tag("info-linked-chat")
-                                        .clickable(move |_: Point| {
-                                            services
-                                                .get()
-                                                .telegram
-                                                .dispatch(ClientCommand::OpenChatInfo(linked_id));
-                                        })
-                                        .padding_symmetric(12.0, 8.0),
-                                        RowSpec::new()
-                                            .horizontal_arrangement(LinearArrangement::SpaceBetween)
-                                            .vertical_alignment(
-                                                VerticalAlignment::CenterVertically,
-                                            ),
-                                        move || {
-                                            let lbl = linked_label.clone();
-                                            Column(
-                                                Modifier::empty().weight(1.0),
-                                                ColumnSpec::new().vertical_arrangement(
-                                                    LinearArrangement::SpacedBy(2.0),
-                                                ),
-                                                move || {
-                                                    Text(
-                                                        linked_kind,
-                                                        Modifier::empty(),
-                                                        text_style(
-                                                            11.0,
-                                                            FontWeight::SEMI_BOLD,
-                                                            palette.accent_text,
+                                            if let Some(target_id) = linked_id {
+                                                if has_prev {
+                                                    GlassHairline(palette, 0.0, 0.0);
+                                                }
+                                                let lbl = linked_label.clone();
+                                                Row(
+                                                    Modifier::empty()
+                                                        .fill_max_width()
+                                                        .test_tag("info-linked-chat")
+                                                        .clickable(move |_: Point| {
+                                                            services.get().telegram.dispatch(
+                                                                ClientCommand::OpenChatInfo(
+                                                                    target_id,
+                                                                ),
+                                                            );
+                                                        })
+                                                        .padding_vertical(10.0),
+                                                    RowSpec::new()
+                                                        .horizontal_arrangement(
+                                                            LinearArrangement::SpaceBetween,
+                                                        )
+                                                        .vertical_alignment(
+                                                            VerticalAlignment::CenterVertically,
                                                         ),
-                                                    );
-                                                    TextWithOptions(
-                                                        lbl.clone(),
-                                                        Modifier::empty(),
-                                                        text_style(
-                                                            13.5,
-                                                            FontWeight::SEMI_BOLD,
-                                                            palette.text_primary,
-                                                        ),
-                                                        single_line_options(),
-                                                    );
-                                                },
-                                            );
-                                            PillButton(
-                                                "Open".to_string(),
-                                                palette.accent_soft,
-                                                palette.accent_text,
-                                                Modifier::empty(),
-                                                move || {
-                                                    services
-                                                        .get()
-                                                        .telegram
-                                                        .dispatch(ClientCommand::CloseChatInfo);
-                                                    services.get().telegram.dispatch(
-                                                        ClientCommand::OpenChat(Some(linked_id)),
-                                                    );
-                                                },
-                                            );
+                                                    move || {
+                                                        let lbl_inner = lbl.clone();
+                                                        Column(
+                                                            Modifier::empty().weight(1.0),
+                                                            ColumnSpec::new().vertical_arrangement(
+                                                                LinearArrangement::SpacedBy(2.0),
+                                                            ),
+                                                            move || {
+                                                                Text(
+                                                                    linked_kind,
+                                                                    Modifier::empty(),
+                                                                    text_style(
+                                                                        12.0,
+                                                                        FontWeight::SEMI_BOLD,
+                                                                        palette.accent_text,
+                                                                    ),
+                                                                );
+                                                                TextWithOptions(
+                                                                    lbl_inner.clone(),
+                                                                    Modifier::empty(),
+                                                                    text_style(
+                                                                        14.5,
+                                                                        FontWeight::BOLD,
+                                                                        palette.text_primary,
+                                                                    ),
+                                                                    single_line_options(),
+                                                                );
+                                                            },
+                                                        );
+                                                        VectorIcon(
+                                                            IconKind::ChevronRight,
+                                                            palette.text_secondary,
+                                                            17.0,
+                                                        );
+                                                    },
+                                                );
+                                            }
                                         },
                                     );
                                 }
@@ -691,26 +803,23 @@ fn ChatInfoContents(
                                         22.0,
                                         palette.surface,
                                     )
+                                    .padding(3.0)
                                     .clip_to_bounds()
                                     .horizontal_scroll(tabs, false),
                                     RowSpec::new()
-                                        .horizontal_arrangement(LinearArrangement::SpacedBy(3.0)),
+                                        .horizontal_arrangement(LinearArrangement::SpaceEvenly)
+                                        .vertical_alignment(VerticalAlignment::CenterVertically),
                                     move || {
                                         if has_members {
-                                            let selected = active_mode == InfoTabMode::Members;
-                                            PillButton(
-                                                "Members".to_owned(),
-                                                if selected {
-                                                    palette.accent
+                                            ProfileSegmentTab(
+                                                "Members",
+                                                "shared-tab-members",
+                                                if active_mode == InfoTabMode::Members {
+                                                    TabSelection::Selected
                                                 } else {
-                                                    palette.surface
+                                                    TabSelection::Idle
                                                 },
-                                                if selected {
-                                                    palette.text_on_accent
-                                                } else {
-                                                    palette.text_secondary
-                                                },
-                                                Modifier::empty().test_tag("shared-tab-members"),
+                                                palette,
                                                 move || tab_mode.set(InfoTabMode::Members),
                                             );
                                         }
@@ -720,21 +829,18 @@ fn ChatInfoContents(
                                             (SharedMediaTab::Links, "Links", "shared-tab-links"),
                                             (SharedMediaTab::Audio, "Audio", "shared-tab-audio"),
                                         ] {
-                                            let selected = active_mode == InfoTabMode::Shared
-                                                && active_tab == tab;
-                                            PillButton(
-                                                label.to_string(),
-                                                if selected {
-                                                    palette.accent
-                                                } else {
-                                                    palette.surface
-                                                },
-                                                if selected {
-                                                    palette.text_on_accent
-                                                } else {
-                                                    palette.text_secondary
-                                                },
-                                                Modifier::empty().test_tag(tag),
+                                            let selection = if active_mode == InfoTabMode::Shared
+                                                && active_tab == tab
+                                            {
+                                                TabSelection::Selected
+                                            } else {
+                                                TabSelection::Idle
+                                            };
+                                            ProfileSegmentTab(
+                                                label,
+                                                tag,
+                                                selection,
+                                                palette,
                                                 move || {
                                                     tab_mode.set(InfoTabMode::Shared);
                                                     services.get().telegram.dispatch(
@@ -754,38 +860,67 @@ fn ChatInfoContents(
                     if active_mode == InfoTabMode::Members {
                         let rows = Arc::clone(&members);
                         let keys = Arc::clone(&members);
+                        let total = rows.len();
                         scope.items(
-                            LazyItems::new(rows.len())
+                            LazyItems::new(total)
                                 .key(move |i| keys[i].user_id.cast_unsigned())
                                 .content_type(|_| 1),
-                            move |i| MemberInfoRow(rows[i].clone(), services, palette),
+                            move |i| {
+                                MemberInfoRow(
+                                    rows[i].clone(),
+                                    GroupRowPosition::from_index(i, total),
+                                    services,
+                                    palette,
+                                );
+                            },
                         );
                     } else if shared_items.is_empty() {
                         let loading = info.shared_loading;
                         scope.items(LazyItems::new(1).content_type(|_| 3), move |_| {
-                            Text(
-                                if loading {
-                                    "Loading shared items…"
-                                } else {
-                                    "Nothing shared in this tab yet"
+                            Box(
+                                glass_modal_modifier(
+                                    Modifier::empty().fill_max_width(),
+                                    20.0,
+                                    palette,
+                                )
+                                .padding(16.0),
+                                BoxSpec::new().content_alignment(Alignment::CENTER),
+                                move || {
+                                    Text(
+                                        if loading {
+                                            "Loading shared items…"
+                                        } else {
+                                            "Nothing shared in this tab yet"
+                                        },
+                                        Modifier::empty(),
+                                        text_style(
+                                            13.0,
+                                            FontWeight::NORMAL,
+                                            palette.text_secondary,
+                                        ),
+                                    );
                                 },
-                                Modifier::empty().padding(10.0),
-                                text_style(13.0, FontWeight::NORMAL, palette.text_secondary),
                             );
                         });
                     } else {
                         let rows = Arc::clone(&shared_items);
                         let keys = Arc::clone(&shared_items);
-                        let audio = info.active_tab == SharedMediaTab::Audio;
+                        let row_kind = if info.active_tab == SharedMediaTab::Audio {
+                            SharedRowKind::Audio
+                        } else {
+                            SharedRowKind::Generic
+                        };
+                        let total = rows.len();
                         scope.items(
-                            LazyItems::new(rows.len())
+                            LazyItems::new(total)
                                 .key(move |i| keys[i].message_id.cast_unsigned())
                                 .content_type(|_| 0),
                             move |i| {
                                 SharedMediaRow(
                                     chat,
                                     rows[i].clone(),
-                                    audio,
+                                    row_kind,
+                                    GroupRowPosition::from_index(i, total),
                                     services,
                                     media,
                                     palette,
@@ -795,10 +930,53 @@ fn ChatInfoContents(
                     }
                 },
             );
+            crate::glass::ScrollEdgeOverlay(LiquidScrollEdge::Top, insets.top + 56.0);
+            Box(
+                Modifier::empty()
+                    .width_in(0.0, 600.0)
+                    .fill_max_width()
+                    .align(Alignment::TOP_CENTER)
+                    .padding_each(
+                        insets.left + 12.0,
+                        insets.top + 8.0,
+                        insets.right + 12.0,
+                        0.0,
+                    ),
+                BoxSpec::new(),
+                move || {
+                    VectorIconButtonWithModifier(
+                        IconKind::Back,
+                        IconButtonSpec::round(palette.surface, palette.text_primary, 42.0),
+                        Modifier::empty().align(Alignment::TOP_START),
+                        move || {
+                            services
+                                .get()
+                                .telegram
+                                .dispatch(ClientCommand::CloseChatInfo);
+                        },
+                    );
+                    VectorIconButtonWithModifier(
+                        IconKind::More,
+                        IconButtonSpec::round(palette.surface, palette.text_primary, 42.0),
+                        Modifier::empty()
+                            .align(Alignment::TOP_END)
+                            .test_tag("info-more"),
+                        move || {
+                            more.set(!more.get_non_reactive());
+                            confirm_clear.set(false);
+                        },
+                    );
+                },
+            );
             CrangramVerticalScrollbar(
                 list,
                 palette,
-                Modifier::empty().align(Alignment::CENTER_END),
+                Modifier::empty().align(Alignment::CENTER_END).padding_each(
+                    0.0,
+                    insets.top + 54.0,
+                    0.0,
+                    insets.bottom,
+                ),
             );
         },
     );
@@ -854,8 +1032,80 @@ fn ProfileAction(
 }
 
 #[composable]
+fn ProfileSegmentTab(
+    label: &'static str,
+    tag: &'static str,
+    selection: TabSelection,
+    palette: CrangramPalette,
+    on_click: impl Fn() + 'static,
+) {
+    let selected = selection == TabSelection::Selected;
+    let base = Modifier::empty()
+        .height_in(36.0, f32::INFINITY)
+        .test_tag(tag);
+    let tab_mod = if selected {
+        crate::glass::accent_capsule(base, palette)
+    } else {
+        base.rounded_corners(18.0)
+    };
+    Box(
+        tab_mod
+            .clickable(move |_: Point| on_click())
+            .padding_symmetric(10.5, 7.0),
+        BoxSpec::new().content_alignment(Alignment::CENTER),
+        move || {
+            TextWithOptions(
+                label,
+                Modifier::empty(),
+                text_style(
+                    13.0,
+                    if selected {
+                        FontWeight::BOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    },
+                    if selected {
+                        palette.text_on_accent
+                    } else {
+                        palette.text_primary
+                    },
+                ),
+                single_line_options(),
+            );
+        },
+    );
+}
+
+fn grouped_row_modifier(position: GroupRowPosition, palette: CrangramPalette) -> Modifier {
+    let top = position.top_radius();
+    let bottom = position.bottom_radius();
+    let shape = RoundedCornerShape::new(top, top, bottom, bottom);
+    let tint = if palette.is_dark {
+        Color(
+            palette.sidebar_bg.0,
+            palette.sidebar_bg.1,
+            palette.sidebar_bg.2,
+            0.40,
+        )
+    } else {
+        Color(1.0, 1.0, 1.0, 0.56)
+    };
+    let border = if palette.is_dark {
+        Color::from_rgba_u8(152, 224, 255, 52)
+    } else {
+        Color::from_rgba_u8(255, 255, 255, 196)
+    };
+    Modifier::empty()
+        .fill_max_width()
+        .background(tint)
+        .rounded_corner_shape(shape)
+        .border(0.65, Brush::solid(border), shape)
+}
+
+#[composable]
 fn MemberInfoRow(
     member: ChatMemberSummary,
+    position: GroupRowPosition,
     services: Handle<AppServices>,
     palette: CrangramPalette,
 ) {
@@ -876,59 +1126,66 @@ fn MemberInfoRow(
             }
         }
     };
-    Row(
-        crate::glass::panel(
-            Modifier::empty()
-                .fill_max_width()
-                .padding_symmetric(0.0, 1.0),
-            14.0,
-            palette.surface,
-        )
-        .test_tag(format!("info-member-{uid}"))
-        .clickable(move |_: Point| {
-            services
-                .get()
-                .telegram
-                .dispatch(ClientCommand::OpenChatInfo(ChatId::User(uid)));
-        })
-        .padding_symmetric(10.0, 8.0),
-        RowSpec::new()
-            .horizontal_arrangement(LinearArrangement::SpacedBy(10.0))
-            .vertical_alignment(VerticalAlignment::CenterVertically),
+    Column(
+        grouped_row_modifier(position, palette),
+        ColumnSpec::new(),
         move || {
-            let name_col = name.clone();
-            let sub_col = subtitle.clone();
-            Avatar(
-                name_col.clone(),
-                AvatarSpec {
-                    color_index,
-                    size: 36.0,
-                    online: member.online,
-                    is_secret: false,
-                    ring_color: palette.surface,
-                    cache_key: Some(format!("member-avatar-{uid}")),
-                    image_bytes: member.avatar_bytes.clone(),
-                },
-                palette,
-            );
-            Column(
-                Modifier::empty().weight(1.0),
-                ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(1.0)),
+            let name_row = name.clone();
+            let sub_row = subtitle.clone();
+            let av_bytes = member.avatar_bytes.clone();
+            Row(
+                Modifier::empty()
+                    .fill_max_width()
+                    .test_tag(format!("info-member-{uid}"))
+                    .clickable(move |_: Point| {
+                        services
+                            .get()
+                            .telegram
+                            .dispatch(ClientCommand::OpenChatInfo(ChatId::User(uid)));
+                    })
+                    .padding_symmetric(12.0, 9.0),
+                RowSpec::new()
+                    .horizontal_arrangement(LinearArrangement::SpacedBy(10.0))
+                    .vertical_alignment(VerticalAlignment::CenterVertically),
                 move || {
-                    TextWithOptions(
+                    let name_col = name_row.clone();
+                    let sub_col = sub_row.clone();
+                    Avatar(
                         name_col.clone(),
-                        Modifier::empty(),
-                        text_style(13.5, FontWeight::SEMI_BOLD, palette.text_primary),
-                        single_line_options(),
+                        AvatarSpec {
+                            color_index,
+                            size: 40.0,
+                            online: member.online,
+                            is_secret: false,
+                            ring_color: palette.surface,
+                            cache_key: Some(format!("member-avatar-{uid}")),
+                            image_bytes: av_bytes.clone(),
+                        },
+                        palette,
                     );
-                    TextWithOptions(
-                        sub_col.clone(),
-                        Modifier::empty(),
-                        text_style(11.5, FontWeight::NORMAL, palette.text_secondary),
-                        single_line_options(),
+                    Column(
+                        Modifier::empty().weight(1.0),
+                        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(1.5)),
+                        move || {
+                            TextWithOptions(
+                                name_col.clone(),
+                                Modifier::empty(),
+                                text_style(14.0, FontWeight::SEMI_BOLD, palette.text_primary),
+                                single_line_options(),
+                            );
+                            TextWithOptions(
+                                sub_col.clone(),
+                                Modifier::empty(),
+                                text_style(12.0, FontWeight::NORMAL, palette.text_secondary),
+                                single_line_options(),
+                            );
+                        },
                     );
                 },
             );
+            if position.has_trailing_divider() {
+                GlassHairline(palette, 62.0, 12.0);
+            }
         },
     );
 }
@@ -937,11 +1194,13 @@ fn MemberInfoRow(
 fn SharedMediaRow(
     chat: ChatId,
     item: SharedMediaItem,
-    audio: bool,
+    row_kind: SharedRowKind,
+    position: GroupRowPosition,
     services: Handle<AppServices>,
     media: Handle<MediaPlayerViewModel>,
     palette: CrangramPalette,
 ) {
+    let audio = row_kind == SharedRowKind::Audio;
     let msg_id = item.message_id;
     let title = if audio {
         item.title
@@ -959,87 +1218,146 @@ fn SharedMediaRow(
     let subtitle = item.subtitle;
     let time = item.time_label;
     let thumb = item.thumb_bytes;
-    Row(
-        crate::glass::panel(
-            Modifier::empty()
-                .fill_max_width()
-                .padding_symmetric(0.0, 1.0),
-            14.0,
-            palette.surface,
-        )
-        .test_tag(format!("shared-item-{msg_id}"))
-        .clickable(move |_: Point| {
-            services
-                .get()
-                .telegram
-                .dispatch(ClientCommand::CloseChatInfo);
-            if audio && media.get().on_play_shared_audio(chat, msg_id) {
-                return;
-            }
-            services
-                .get()
-                .telegram
-                .dispatch(ClientCommand::JumpToMessage {
-                    chat,
-                    message_id: msg_id,
-                });
-        })
-        .padding(8.0),
-        RowSpec::new()
-            .horizontal_arrangement(LinearArrangement::SpacedBy(10.0))
-            .vertical_alignment(VerticalAlignment::CenterVertically),
+    let tile_color = crate::theme::avatar_color((msg_id.unsigned_abs() % 8) as u8);
+    Column(
+        grouped_row_modifier(position, palette),
+        ColumnSpec::new(),
         move || {
-            if let Some(raw) = thumb.clone().filter(|b| !b.is_empty()) {
-                let prefix = format!("shared-thumb-{}-{msg_id}", chat.stable_key());
-                let key = content_image_key(&prefix, &raw);
-                Box(
-                    Modifier::empty()
-                        .size_points(40.0, 40.0)
-                        .rounded_corners(8.0)
-                        .clip_to_bounds(),
-                    BoxSpec::new(),
-                    move || {
-                        AsyncImage(
-                            ImageRequest::bytes(key.clone(), raw.to_arc()),
-                            Some("Shared item".to_string()),
-                            Modifier::empty().fill_max_size(),
-                            ContentScale::Crop,
-                            || {},
-                            |_| {},
-                        );
-                    },
-                );
-            }
-            if audio && thumb.is_none() {
-                VectorIcon(IconKind::Play, palette.accent_text, 26.0);
-            }
-            let title_col = title.clone();
-            let sub_col = subtitle.clone();
-            Column(
-                Modifier::empty().weight(1.0),
-                ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(2.0)),
+            let title_row = title.clone();
+            let sub_row = subtitle.clone();
+            let time_row = time.clone();
+            let thumb_row = thumb.clone();
+            Row(
+                Modifier::empty()
+                    .fill_max_width()
+                    .test_tag(format!("shared-item-{msg_id}"))
+                    .clickable(move |_: Point| {
+                        services
+                            .get()
+                            .telegram
+                            .dispatch(ClientCommand::CloseChatInfo);
+                        if audio && media.get().on_play_shared_audio(chat, msg_id) {
+                            return;
+                        }
+                        services
+                            .get()
+                            .telegram
+                            .dispatch(ClientCommand::JumpToMessage {
+                                chat,
+                                message_id: msg_id,
+                            });
+                    })
+                    .padding_symmetric(12.0, 10.0),
+                RowSpec::new()
+                    .horizontal_arrangement(LinearArrangement::SpacedBy(11.0))
+                    .vertical_alignment(VerticalAlignment::CenterVertically),
                 move || {
-                    TextWithOptions(
-                        title_col.clone(),
-                        Modifier::empty(),
-                        text_style(13.0, FontWeight::SEMI_BOLD, palette.text_primary),
-                        single_line_options(),
-                    );
-                    if !sub_col.is_empty() {
-                        TextWithOptions(
-                            sub_col.clone(),
-                            Modifier::empty(),
-                            text_style(11.5, FontWeight::NORMAL, palette.text_secondary),
-                            single_line_options(),
+                    let has_thumb = thumb_row.as_ref().is_some_and(|b| !b.is_empty());
+                    if has_thumb || audio {
+                        let raw_opt = thumb_row.clone();
+                        Box(
+                            Modifier::empty().size_points(46.0, 46.0),
+                            BoxSpec::new(),
+                            move || {
+                                let raw_inner = raw_opt.clone();
+                                Box(
+                                    Modifier::empty()
+                                        .size_points(44.0, 44.0)
+                                        .background(Color(
+                                            tile_color.0,
+                                            tile_color.1,
+                                            tile_color.2,
+                                            0.36,
+                                        ))
+                                        .rounded_corners(10.0)
+                                        .clip_to_bounds(),
+                                    BoxSpec::new().content_alignment(Alignment::CENTER),
+                                    move || {
+                                        if let Some(raw) =
+                                            raw_inner.clone().filter(|b| !b.is_empty())
+                                        {
+                                            let prefix = format!(
+                                                "shared-thumb-{}-{msg_id}",
+                                                chat.stable_key()
+                                            );
+                                            let key = content_image_key(&prefix, &raw);
+                                            AsyncImage(
+                                                ImageRequest::bytes(key, raw.to_arc()),
+                                                Some("Shared item".to_string()),
+                                                Modifier::empty().fill_max_size(),
+                                                ContentScale::Crop,
+                                                || {},
+                                                |_| {},
+                                            );
+                                        } else {
+                                            VectorIcon(
+                                                IconKind::Speaker,
+                                                palette.text_primary,
+                                                20.0,
+                                            );
+                                        }
+                                    },
+                                );
+                                if audio {
+                                    Box(
+                                        crate::glass::panel(
+                                            Modifier::empty()
+                                                .align(Alignment::BOTTOM_END)
+                                                .size_points(20.0, 20.0),
+                                            10.0,
+                                            Color::from_rgba_u8(10, 24, 42, 200),
+                                        ),
+                                        BoxSpec::new().content_alignment(Alignment::CENTER),
+                                        move || {
+                                            VectorIcon(
+                                                IconKind::Play,
+                                                Color::from_rgb_u8(255, 255, 255),
+                                                10.0,
+                                            );
+                                        },
+                                    );
+                                }
+                            },
                         );
                     }
+                    let title_col = title_row.clone();
+                    let sub_col = sub_row.clone();
+                    Column(
+                        Modifier::empty().weight(1.0),
+                        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(2.0)),
+                        move || {
+                            TextWithOptions(
+                                title_col.clone(),
+                                Modifier::empty(),
+                                text_style(14.0, FontWeight::SEMI_BOLD, palette.text_primary),
+                                TextOptions {
+                                    overflow: TextOverflow::Ellipsis,
+                                    soft_wrap: true,
+                                    max_lines: Some(2),
+                                    min_lines: 1,
+                                },
+                            );
+                            if !sub_col.is_empty() {
+                                TextWithOptions(
+                                    sub_col.clone(),
+                                    Modifier::empty(),
+                                    text_style(12.0, FontWeight::NORMAL, palette.text_secondary),
+                                    single_line_options(),
+                                );
+                            }
+                        },
+                    );
+                    Text(
+                        time_row.clone(),
+                        Modifier::empty(),
+                        text_style(11.5, FontWeight::NORMAL, palette.text_muted),
+                    );
+                    VectorIcon(IconKind::More, palette.text_muted, 16.0);
                 },
             );
-            Text(
-                time.clone(),
-                Modifier::empty(),
-                text_style(10.5, FontWeight::NORMAL, palette.text_muted),
-            );
+            if position.has_trailing_divider() {
+                GlassHairline(palette, 68.0, 12.0);
+            }
         },
     );
 }

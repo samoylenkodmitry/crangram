@@ -13,7 +13,7 @@ use cranpose::{
     MutableState,
     liquid::{LiquidTheme, LiquidThemeSpec, SchemeMode},
     prelude::{
-        BackHandler, Box, BoxSpec, CollectEvents, Color, Column, ColumnSpec, FileFilter,
+        Alignment, BackHandler, Box, BoxSpec, CollectEvents, Color, Column, ColumnSpec, FileFilter,
         FilePickerOptions, Key, KeyEvent, KeyEventType, LinearArrangement, Modifier, Row, RowSpec,
         SaveDocumentRequest, Size, Text, UnhandledKeyEvents, VerticalAlignment, composable, key,
         rememberDragAndDropDrops, rememberMutableStateOf, rememberOpenFileLauncher,
@@ -575,38 +575,27 @@ fn AuthorizedShell(
         move || {
             crate::glass::Wallpaper(colors);
             Box(
-                crate::glass::edge_blur(
-                    Modifier::empty()
-                        .fill_max_width()
-                        .height(insets.safe_area.top + 54.0),
-                ),
-                BoxSpec::new(),
-                || {},
-            );
-            Column(
                 Modifier::empty()
                     .fill_max_size()
-                    .padding_each(
-                        insets.safe_area.left,
-                        insets.safe_area.top,
-                        insets.safe_area.right,
-                        0.0,
-                    )
+                    .padding_each(insets.safe_area.left, 0.0, insets.safe_area.right, 0.0)
                     .report_size_state(shell_size),
-                ColumnSpec::new(),
+                BoxSpec::new(),
                 move || {
-                    CallOverlaySlot(call_vm, CallPresentation::Minimized, colors);
-                    StatusBannerSlot(services, colors);
-                    GlobalAudioBar(media_vm, colors);
-                    Box(
-                        Modifier::empty().fill_max_width().weight(1.0),
-                        BoxSpec::new(),
+                    if split {
+                        SplitShell(ctx);
+                    } else {
+                        StackedShell(ctx);
+                    }
+                    Column(
+                        Modifier::empty()
+                            .fill_max_width()
+                            .align(Alignment::TOP_CENTER)
+                            .padding_each(0.0, insets.safe_area.top, 0.0, 0.0),
+                        ColumnSpec::new(),
                         move || {
-                            if split {
-                                SplitShell(ctx);
-                            } else {
-                                StackedShell(ctx);
-                            }
+                            CallOverlaySlot(call_vm, CallPresentation::Minimized, colors);
+                            StatusBannerSlot(services, colors);
+                            GlobalAudioBar(media_vm, colors);
                         },
                     );
                 },

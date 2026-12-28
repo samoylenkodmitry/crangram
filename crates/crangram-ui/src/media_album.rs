@@ -20,7 +20,7 @@ use crate::{
     message_content::{LightboxPhoto, MessageMetaRow, ReactionsStrip, RichMessageBody, VoiceMeta},
     presentation::{ChatViewModel, MediaPlayerViewModel, VideoPlayRequest},
     theme::{CrangramPalette, text_style},
-    widgets::{IdCallback, PillButton, content_image_key, format_duration},
+    widgets::{GlassHairline, IdCallback, content_image_key, format_duration},
 };
 
 #[derive(Clone, PartialEq)]
@@ -229,36 +229,86 @@ pub(crate) fn MediaAlbumBubble(
                             }
                             let meta_row = meta_body.clone();
                             let open_actions = actions_meta.clone();
-                            Box(
-                                Modifier::empty()
-                                    .padding_horizontal(4.0)
-                                    .clickable(move |_: Point| open_actions.call(action_msg_id)),
-                                BoxSpec::new(),
-                                move || {
-                                    MessageMetaRow(meta_row.clone(), palette);
-                                },
-                            );
+                            if let (ChatId::Channel(channel_id), Some((post_msg_id, info))) =
+                                (chat_id, comments_info)
+                                && let Ok(post_id) = i32::try_from(post_msg_id)
+                            {
+                                let label = match info.count {
+                                    0 => "Leave a comment".to_owned(),
+                                    1 => "1 comment".to_owned(),
+                                    n => format!("{n} comments"),
+                                };
+                                GlassHairline(palette, 4.0, 4.0);
+                                Row(
+                                    Modifier::empty()
+                                        .fill_max_width()
+                                        .padding_symmetric(4.0, 2.0),
+                                    RowSpec::new()
+                                        .horizontal_arrangement(LinearArrangement::SpaceBetween)
+                                        .vertical_alignment(
+                                            cranpose::prelude::VerticalAlignment::CenterVertically,
+                                        ),
+                                    move || {
+                                        let lbl = label.clone();
+                                        Row(
+                                            Modifier::empty()
+                                                .clickable(move |_: Point| {
+                                                    vm.get()
+                                                        .on_open_discussion(channel_id, Some(post_id));
+                                                })
+                                                .padding_symmetric(2.0, 3.0),
+                                            RowSpec::new()
+                                                .horizontal_arrangement(
+                                                    LinearArrangement::SpacedBy(4.0),
+                                                )
+                                                .vertical_alignment(
+                                                    cranpose::prelude::VerticalAlignment::CenterVertically,
+                                                ),
+                                            move || {
+                                                Text(
+                                                    lbl.clone(),
+                                                    Modifier::empty(),
+                                                    text_style(
+                                                        13.0,
+                                                        FontWeight::SEMI_BOLD,
+                                                        palette.accent_text,
+                                                    ),
+                                                );
+                                                VectorIcon(
+                                                    IconKind::ChevronRight,
+                                                    palette.accent_text,
+                                                    13.0,
+                                                );
+                                            },
+                                        );
+                                        let open_a = open_actions.clone();
+                                        let meta_r = meta_row.clone();
+                                        Box(
+                                            Modifier::empty().clickable(move |_: Point| {
+                                                open_a.call(action_msg_id);
+                                            }),
+                                            BoxSpec::new(),
+                                            move || {
+                                                MessageMetaRow(meta_r.clone(), palette);
+                                            },
+                                        );
+                                    },
+                                );
+                            } else {
+                                Box(
+                                    Modifier::empty().padding_horizontal(4.0).clickable(
+                                        move |_: Point| open_actions.call(action_msg_id),
+                                    ),
+                                    BoxSpec::new(),
+                                    move || {
+                                        MessageMetaRow(meta_row.clone(), palette);
+                                    },
+                                );
+                            }
                         },
                     );
                     if let Some((react_msg_id, reactions)) = reactions_col.clone() {
                         ReactionsStrip(chat_id, react_msg_id, reactions, palette, vm);
-                    }
-                    if let (ChatId::Channel(channel_id), Some((post_msg_id, info))) =
-                        (chat_id, comments_info)
-                        && let Ok(post_id) = i32::try_from(post_msg_id)
-                    {
-                        let label = match info.count {
-                            0 => "Leave a comment".to_owned(),
-                            1 => "1 comment".to_owned(),
-                            n => format!("{n} comments"),
-                        };
-                        PillButton(
-                            label,
-                            palette.surface,
-                            palette.accent_text,
-                            Modifier::empty(),
-                            move || vm.get().on_open_discussion(channel_id, Some(post_id)),
-                        );
                     }
                 },
             );

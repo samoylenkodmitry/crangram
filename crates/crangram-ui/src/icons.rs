@@ -47,10 +47,13 @@ pub(crate) enum IconKind {
     EyeOff,
     Copy,
     Reply,
+    Forward,
     Edit,
     Trash,
     More,
     SwitchCamera,
+    ChevronRight,
+    ChevronDown,
 }
 
 impl IconKind {
@@ -94,10 +97,13 @@ impl IconKind {
             Self::EyeOff => "Hidden",
             Self::Copy => "Copy",
             Self::Reply => "Reply",
+            Self::Forward => "Forward",
             Self::Edit => "Edit",
             Self::Trash => "Delete",
             Self::More => "More options",
             Self::SwitchCamera => "Switch camera",
+            Self::ChevronRight => "Open",
+            Self::ChevronDown => "More",
         }
     }
 }
@@ -646,6 +652,20 @@ fn draw_icon(scope: &mut dyn DrawScope, kind: IconKind, color: Color) {
                 PI * 0.5,
                 stroke,
             );
+        }
+        IconKind::Forward => {
+            scope.draw_line(brush.clone(), pt(s, 0.58, 0.26), pt(s, 0.82, 0.48), stroke);
+            scope.draw_line(brush.clone(), pt(s, 0.58, 0.70), pt(s, 0.82, 0.48), stroke);
+            scope.draw_line(brush.clone(), pt(s, 0.80, 0.48), pt(s, 0.36, 0.48), stroke);
+            scope.draw_arc(brush, pt(s, 0.36, 0.66), s * 0.18, PI, PI * 0.5, stroke);
+        }
+        IconKind::ChevronRight => {
+            scope.draw_line(brush.clone(), pt(s, 0.36, 0.24), pt(s, 0.64, 0.50), stroke);
+            scope.draw_line(brush, pt(s, 0.64, 0.50), pt(s, 0.36, 0.76), stroke);
+        }
+        IconKind::ChevronDown => {
+            scope.draw_line(brush.clone(), pt(s, 0.24, 0.38), pt(s, 0.50, 0.64), stroke);
+            scope.draw_line(brush, pt(s, 0.50, 0.64), pt(s, 0.76, 0.38), stroke);
         }
         IconKind::Trash => {
             scope.draw_line(brush.clone(), pt(s, 0.18, 0.28), pt(s, 0.82, 0.28), thin);

@@ -34,7 +34,8 @@ pub fn build_launcher() -> AppLauncher<AppFonts> {
         .with_title("CranGram")
         .with_application_id(APP_ID)
         .with_size(INITIAL_WIDTH, INITIAL_HEIGHT)
-        .with_fonts(CRANGRAM_FONTS);
+        .with_fonts(CRANGRAM_FONTS)
+        .with_system_fallback_fonts();
     if let Ok(icon) = ImageBitmap::from_rgba8(
         WINDOW_ICON_SIZE,
         WINDOW_ICON_SIZE,

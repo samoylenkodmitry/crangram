@@ -1155,14 +1155,84 @@ pub fn extract_chat_message(
             } else {
                 peer_display_name(users, chats, &m.peer_id)
             };
-            let entities = m
+            let mut text = m.message.clone();
+            let mut entities = m
                 .entities
                 .as_deref()
-                .map_or_else(Vec::new, |list| parse_entities(&m.message, list));
-            let (attachment, auto_download, deferred_download) =
+                .map_or_else(Vec::new, |list| parse_entities(&text, list));
+            let (mut attachment, mut auto_download, mut deferred_download) =
                 m.media.as_ref().map_or((None, None, None), |media| {
                     extract_media(chat, i64::from(m.id), media)
                 });
+            if let Some(rich) = m.rich_message.as_ref() {
+                if text.trim().is_empty() {
+                    let (rich_text, rich_entities) =
+                        crate::rich_message::extract_rich_message_text(rich);
+                    if !rich_text.is_empty() {
+                        text = rich_text;
+                        entities = rich_entities;
+                    }
+                }
+                if attachment.is_none() {
+                    if let Some(enums::Photo::Photo(photo)) = rich
+                        .photos
+                        .iter()
+                        .find(|p| matches!(p, enums::Photo::Photo(_)))
+                    {
+                        let (bytes, download, width, height) =
+                            photo_source(chat, i64::from(m.id), photo);
+                        attachment = Some(MessageAttachment::Photo {
+                            bytes,
+                            width,
+                            height,
+                            caption: String::new(),
+                            downloading: download.is_some(),
+                        });
+                        auto_download = download;
+                    } else if let Some(doc) = rich
+                        .documents
+                        .iter()
+                        .find(|d| matches!(d, enums::Document::Document(_)))
+                    {
+                        let synth = types::MessageMediaDocument {
+                            nopremium: false,
+                            spoiler: false,
+                            video: false,
+                            round: false,
+                            voice: false,
+                            document: Some(doc.clone()),
+                            alt_documents: None,
+                            video_cover: None,
+                            video_timestamp: None,
+                            ttl_seconds: None,
+                        };
+                        let (att, auto, def) =
+                            extract_document_media(chat, i64::from(m.id), &synth);
+                        attachment = att;
+                        auto_download = auto;
+                        deferred_download = def;
+                    }
+                }
+            }
+            if text.trim().is_empty()
+                && attachment.is_none()
+                && let Some(enums::MessageMedia::WebPage(wp)) = m.media.as_ref()
+            {
+                let fallback_url = match &wp.webpage {
+                    enums::WebPage::Empty(e) => e.url.clone(),
+                    enums::WebPage::Pending(p) => p.url.clone(),
+                    _ => None,
+                };
+                if let Some(url) = fallback_url.filter(|u| !u.is_empty()) {
+                    attachment = Some(MessageAttachment::WebPage {
+                        url,
+                        site_name: None,
+                        title: None,
+                        description: None,
+                        photo_bytes: None,
+                    });
+                }
+            }
             let reactions = m
                 .reactions
                 .as_ref()
@@ -1190,7 +1260,7 @@ pub fn extract_chat_message(
                 sender_id,
                 sender_name,
                 outgoing: m.out,
-                text: m.message.clone(),
+                text,
                 entities,
                 date: m.date,
                 time_label: format_time_label(m.date, now_secs),
@@ -1381,10 +1451,17 @@ pub fn extract_typing_label(action: &enums::SendMessageAction) -> Option<String>
 /// Produces a single-line preview label for a dialog list row.
 #[must_use]
 pub fn message_preview(msg: &ChatMessage) -> String {
-    if !msg.text.is_empty() {
-        return msg.text.lines().next().unwrap_or_default().to_owned();
+    if let Some(line) = msg.text.lines().map(str::trim).find(|l| !l.is_empty()) {
+        return line.to_owned();
     }
-    attachment_preview(&msg.attachment)
+    let att = attachment_preview(&msg.attachment);
+    if !att.is_empty() {
+        return att;
+    }
+    if let Some(fwd) = msg.forwarded_from.as_deref().filter(|s| !s.is_empty()) {
+        return format!("Forwarded from {fwd}");
+    }
+    String::new()
 }
 
 pub(crate) fn attachment_preview(attachment: &Option<MessageAttachment>) -> String {
@@ -1600,7 +1677,20 @@ pub(crate) fn extract_media(
     match media {
         enums::MessageMedia::Photo(p) => {
             let Some(enums::Photo::Photo(photo)) = p.photo.as_ref() else {
-                return (None, None, None);
+                let card = if p.ttl_seconds.is_some() {
+                    MessageAttachment::InfoCard {
+                        badge: "PHOTO".to_owned(),
+                        title: "Self-destructing photo".to_owned(),
+                        subtitle: "Expired".to_owned(),
+                    }
+                } else {
+                    MessageAttachment::InfoCard {
+                        badge: "PHOTO".to_owned(),
+                        title: "Photo unavailable".to_owned(),
+                        subtitle: String::new(),
+                    }
+                };
+                return (Some(card), None, None);
             };
             let (bytes, download, width, height) = photo_source(chat, message_id, photo);
             let attachment = MessageAttachment::Photo {
@@ -1789,7 +1879,16 @@ pub(crate) fn extract_media(
             None,
             None,
         ),
-        enums::MessageMedia::Empty(_) | enums::MessageMedia::Widget(_) => (None, None, None),
+        enums::MessageMedia::Widget(w) => (
+            Some(MessageAttachment::InfoCard {
+                badge: "WIDGET".to_owned(),
+                title: "Interactive widget".to_owned(),
+                subtitle: w.public_data.clone().unwrap_or_default(),
+            }),
+            None,
+            None,
+        ),
+        enums::MessageMedia::Empty(_) => (None, None, None),
     }
 }
 
@@ -1812,10 +1911,29 @@ pub fn extract_webpage_from_page(
 ) -> (MessageAttachment, Option<DownloadTarget>) {
     let (photo_bytes, auto_dl) = match page.photo.as_ref() {
         Some(enums::Photo::Photo(photo)) => {
-            let (stripped, dl, _, _) = photo_source(chat, message_id, photo);
-            (stripped, dl)
+            let (preview, dl, _, _) = photo_source(chat, message_id, photo);
+            (preview, dl)
         }
-        _ => (None, None),
+        _ => match page.document.as_ref() {
+            Some(enums::Document::Document(doc)) => {
+                let inline = inline_photo_preview(doc.thumbs.as_deref().unwrap_or(&[]));
+                let dl = doc
+                    .thumbs
+                    .as_deref()
+                    .and_then(pick_doc_thumb_size)
+                    .map(|thumb_size| DownloadTarget::CloudDocumentThumb {
+                        chat,
+                        message_id,
+                        doc_id: doc.id,
+                        access_hash: doc.access_hash,
+                        file_reference: doc.file_reference.clone(),
+                        thumb_size,
+                        dc_id: doc.dc_id as i16,
+                    });
+                (inline, dl)
+            }
+            _ => (None, None),
+        },
     };
     let attachment = MessageAttachment::WebPage {
         url: page.url.clone(),
@@ -1893,7 +2011,20 @@ fn extract_document_media(
     Option<DownloadTarget>,
 ) {
     let Some(enums::Document::Document(doc)) = media.document.as_ref() else {
-        return (None, None, None);
+        let card = if media.ttl_seconds.is_some() {
+            MessageAttachment::InfoCard {
+                badge: "MEDIA".to_owned(),
+                title: "Self-destructing media".to_owned(),
+                subtitle: "Expired".to_owned(),
+            }
+        } else {
+            MessageAttachment::InfoCard {
+                badge: "MEDIA".to_owned(),
+                title: "Attachment unavailable".to_owned(),
+                subtitle: String::new(),
+            }
+        };
+        return (Some(card), None, None);
     };
     let mut file_name = String::new();
     let mut voice_info: Option<(i32, Vec<f32>)> = None;
@@ -1933,25 +2064,32 @@ fn extract_document_media(
             _ => {}
         }
     }
-    let thumb_bytes = doc.thumbs.as_deref().and_then(|thumbs| {
-        thumbs.iter().find_map(|t| match t {
-            enums::PhotoSize::PhotoStrippedSize(st) => expand_stripped_jpeg(&st.bytes),
-            _ => None,
-        })
-    });
-    let doc_thumb_dl = doc
+    let cover_source = match media.video_cover.as_ref() {
+        Some(enums::Photo::Photo(photo)) => {
+            let (preview, dl, _, _) = photo_source(chat, message_id, photo);
+            (preview, dl)
+        }
+        _ => (None, None),
+    };
+    let thumb_bytes = doc
         .thumbs
         .as_deref()
-        .and_then(pick_doc_thumb_size)
-        .map(|thumb_size| DownloadTarget::CloudDocumentThumb {
-            chat,
-            message_id,
-            doc_id: doc.id,
-            access_hash: doc.access_hash,
-            file_reference: doc.file_reference.clone(),
-            thumb_size,
-            dc_id: doc.dc_id as i16,
-        });
+        .and_then(inline_photo_preview)
+        .or(cover_source.0);
+    let doc_thumb_dl = cover_source.1.or_else(|| {
+        doc.thumbs
+            .as_deref()
+            .and_then(pick_doc_thumb_size)
+            .map(|thumb_size| DownloadTarget::CloudDocumentThumb {
+                chat,
+                message_id,
+                doc_id: doc.id,
+                access_hash: doc.access_hash,
+                file_reference: doc.file_reference.clone(),
+                thumb_size,
+                dc_id: doc.dc_id as i16,
+            })
+    });
     if let Some((duration_secs, waveform)) = voice_info {
         let attachment = MessageAttachment::VoiceNote {
             duration_secs,
@@ -1978,8 +2116,10 @@ fn extract_document_media(
         return (Some(attachment), download, None);
     }
     if let Some(alt) = sticker_alt {
+        let is_animated_sticker =
+            animated || doc.mime_type == "application/x-tgsticker" || doc.mime_type == "video/webm";
         let is_static_image =
-            !animated && (doc.mime_type == "image/webp" || doc.mime_type == "image/png");
+            !is_animated_sticker && (doc.mime_type == "image/webp" || doc.mime_type == "image/png");
         let auto_dl = if is_static_image && doc.size <= 512 * 1024 {
             Some(DownloadTarget::CloudDocument {
                 chat,
@@ -2002,7 +2142,7 @@ fn extract_document_media(
         return (
             Some(MessageAttachment::Sticker {
                 alt,
-                animated,
+                animated: is_animated_sticker,
                 bytes: thumb_bytes,
             }),
             auto_dl,
@@ -2107,18 +2247,35 @@ fn extract_document_media(
     (Some(attachment), None, deferred)
 }
 
+fn inline_photo_preview(sizes: &[enums::PhotoSize]) -> Option<SharedBytes> {
+    sizes
+        .iter()
+        .find_map(|size| match size {
+            enums::PhotoSize::PhotoCachedSize(c) if !c.bytes.is_empty() => {
+                Some(SharedBytes::from(c.bytes.clone()))
+            }
+            _ => None,
+        })
+        .or_else(|| {
+            sizes.iter().find_map(|size| match size {
+                enums::PhotoSize::PhotoStrippedSize(st) => expand_stripped_jpeg(&st.bytes),
+                _ => None,
+            })
+        })
+}
+
 fn pick_doc_thumb_size(thumbs: &[enums::PhotoSize]) -> Option<String> {
     let mut fallback: Option<String> = None;
     for thumb in thumbs {
         let size_type = match thumb {
-            enums::PhotoSize::PhotoSize(s) => s.r#type.as_str(),
-            enums::PhotoSize::Progressive(s) => s.r#type.as_str(),
+            enums::PhotoSize::PhotoSize(s) if !s.r#type.is_empty() => s.r#type.as_str(),
+            enums::PhotoSize::Progressive(s) if !s.r#type.is_empty() => s.r#type.as_str(),
             _ => continue,
         };
         if size_type == "m" {
             return Some(size_type.to_owned());
         }
-        if size_type == "s" || fallback.is_none() {
+        if matches!(size_type, "s" | "i" | "j") || fallback.is_none() {
             fallback = Some(size_type.to_owned());
         }
     }
@@ -2130,10 +2287,7 @@ fn photo_source(
     message_id: i64,
     photo: &types::Photo,
 ) -> (Option<SharedBytes>, Option<DownloadTarget>, i32, i32) {
-    let preview = photo.sizes.iter().find_map(|size| match size {
-        enums::PhotoSize::PhotoStrippedSize(st) => expand_stripped_jpeg(&st.bytes),
-        _ => None,
-    });
+    let preview = inline_photo_preview(&photo.sizes);
     let best = photo
         .sizes
         .iter()
