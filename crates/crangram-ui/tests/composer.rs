@@ -357,7 +357,18 @@ fn selecting_a_word_opens_one_quote_menu_and_submits_only_that_excerpt() {
     assert!(!robot.find_by_text("Forward").exists());
     assert!(robot.find_by_text("Quote").click());
     robot.wait_for_motion();
-    robot.find_by_text("Quoting").assert_exists();
+    let top = robot
+        .find_by_text("Quoting")
+        .bounds()
+        .expect("quote header");
+    let latest = robot
+        .find_by_text("12:00")
+        .bounds()
+        .expect("latest message");
+    assert!(
+        latest.y + latest.height <= top.y,
+        "Latest {latest:?} touches quote {top:?}"
+    );
     assert!(!robot.find_by_text("Select all").exists());
     assert_eq!(editor_text(&mut robot), DRAFT);
     assert!(robot.shell_mut().on_ime_action(ImeAction::Send));
@@ -419,4 +430,22 @@ fn protected_text_cannot_be_quoted_or_copied_from_either_menu() {
     robot.wait_for_motion();
     robot.find_by_tag("selection-bar").assert_exists();
     assert!(!robot.find_by_tag("selection-copy").exists());
+}
+
+#[test]
+fn a_global_banner_leaves_the_chat_header_visible() {
+    let mut snap = conversation();
+    let error = "Connection lost";
+    snap.dialogs[0].title = "Test conversation".into();
+    snap.status_banner = Some(error.into());
+    let mut robot = render(snap, |_| {});
+    let title = robot
+        .find_by_text("Test conversation")
+        .bounds()
+        .expect("title");
+    let status = robot.find_by_text(error).bounds().expect("status");
+    assert!(
+        status.y + status.height <= title.y || title.y + title.height <= status.y,
+        "Status {status:?} covers title {title:?}"
+    );
 }

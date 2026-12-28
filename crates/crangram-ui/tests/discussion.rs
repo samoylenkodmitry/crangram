@@ -373,7 +373,18 @@ fn moving_selection_from_the_post_to_a_comment_quotes_only_that_comment() {
     );
     assert!(robot.find_by_text("Quote").click());
     robot.wait_for_motion();
-    robot.find_by_text("Quoting").assert_exists();
+    let top = robot
+        .find_by_text("Quoting")
+        .bounds()
+        .expect("quote header");
+    let latest = robot
+        .find_by_text("12:05")
+        .bounds()
+        .expect("latest message");
+    assert!(
+        latest.y + latest.height <= top.y,
+        "Latest {latest:?} touches quote {top:?}"
+    );
     assert!(!robot.find_by_text("Copy").exists());
     assert!(robot.shell_mut().on_paste("A comment"));
     assert!(robot.shell_mut().on_ime_action(ImeAction::Send));

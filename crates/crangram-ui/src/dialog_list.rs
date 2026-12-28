@@ -176,17 +176,24 @@ pub(crate) fn DialogListPane(
         },
     );
 
+    let top_overlay_size = rememberMutableStateOf(|| cranpose::prelude::Size::ZERO);
     let top_inset = insets.safe_area.top;
     let has_folder_tabs = !folders.is_empty() && !showing_search;
     let has_retry_banner =
         showing_search && matches!(search_phase, SearchPhase::Offline | SearchPhase::Failed);
     let has_archived_banner = active_folder_id == 1 && !showing_search;
-    let top_chrome_h = top_inset
+    let top_estimate = top_inset
         + 56.0
         + 54.0
         + if has_folder_tabs { 44.0 } else { 0.0 }
         + if has_retry_banner { 48.0 } else { 0.0 }
         + if has_archived_banner { 46.0 } else { 0.0 };
+    let measured_top = top_overlay_size.get().height;
+    let top_chrome_h = if measured_top > 0.0 {
+        measured_top
+    } else {
+        top_estimate
+    };
 
     Box(modifier.fill_max_height(), BoxSpec::new(), move || {
         let rows = Arc::clone(&visible_dialogs);
@@ -322,6 +329,7 @@ pub(crate) fn DialogListPane(
             Modifier::empty()
                 .fill_max_width()
                 .align(Alignment::TOP_CENTER)
+                .report_size_state(top_overlay_size)
                 .padding_each(0.0, top_inset, 0.0, 0.0),
             ColumnSpec::new(),
             move || {

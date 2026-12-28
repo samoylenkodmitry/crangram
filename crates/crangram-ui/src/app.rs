@@ -13,9 +13,10 @@ use cranpose::{
     MutableState,
     liquid::{LiquidTheme, LiquidThemeSpec, SchemeMode},
     prelude::{
-        Alignment, BackHandler, Box, BoxSpec, CollectEvents, Color, Column, ColumnSpec, FileFilter,
-        FilePickerOptions, Key, KeyEvent, KeyEventType, LinearArrangement, Modifier, Row, RowSpec,
-        SaveDocumentRequest, Size, Text, UnhandledKeyEvents, VerticalAlignment, composable, key,
+        Alignment, BackHandler, Box, BoxSpec, CollectEvents, Color, Column, ColumnSpec,
+        CompositionLocalProvider, EdgeInsets, FileFilter, FilePickerOptions, Key, KeyEvent,
+        KeyEventType, LinearArrangement, Modifier, Row, RowSpec, SaveDocumentRequest, Size, Text,
+        UnhandledKeyEvents, VerticalAlignment, composable, key, local_safe_area_insets,
         rememberDragAndDropDrops, rememberMutableStateOf, rememberOpenFileLauncher,
         rememberSaveDocumentLauncher, window_insets, write_all,
     },
@@ -560,6 +561,7 @@ fn AuthorizedShell(
         colors,
     };
     let insets = window_insets();
+    let global_top_size = rememberMutableStateOf(|| Size::ZERO);
 
     Box(
         Modifier::empty()
@@ -581,16 +583,27 @@ fn AuthorizedShell(
                     .report_size_state(shell_size),
                 BoxSpec::new(),
                 move || {
-                    if split {
-                        SplitShell(ctx);
-                    } else {
-                        StackedShell(ctx);
-                    }
+                    let global_top_h = global_top_size.get().height;
+                    let content_safe = EdgeInsets {
+                        top: insets.safe_area.top + global_top_h,
+                        ..insets.safe_area
+                    };
+                    CompositionLocalProvider(
+                        [local_safe_area_insets().provides(content_safe)],
+                        move || {
+                            if split {
+                                SplitShell(ctx);
+                            } else {
+                                StackedShell(ctx);
+                            }
+                        },
+                    );
                     Column(
                         Modifier::empty()
                             .fill_max_width()
                             .align(Alignment::TOP_CENTER)
-                            .padding_each(0.0, insets.safe_area.top, 0.0, 0.0),
+                            .padding_each(0.0, insets.safe_area.top, 0.0, 0.0)
+                            .report_size_state(global_top_size),
                         ColumnSpec::new(),
                         move || {
                             CallOverlaySlot(call_vm, CallPresentation::Minimized, colors);

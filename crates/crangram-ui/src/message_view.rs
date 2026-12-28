@@ -931,11 +931,13 @@ pub(crate) fn MessagePane(
         root_modifier = root_modifier.drag_and_drop_target(target);
     }
 
+    let top_overlay_size = rememberMutableStateOf(|| Size::ZERO);
+    let bottom_overlay_size = rememberMutableStateOf(|| Size::ZERO);
     let insets = window_insets();
     let safe_top = insets.safe_area.top;
     let safe_bottom = insets.safe_area.bottom.max(insets.ime.bottom);
     let search_open = show_chat_search.get();
-    let top_chrome_h = safe_top
+    let top_estimate = safe_top
         + 66.0
         + if history_error.is_some() { 54.0 } else { 0.0 }
         + if !forum_topics.is_empty() { 48.0 } else { 0.0 }
@@ -950,7 +952,18 @@ pub(crate) fn MessagePane(
         } else {
             0.0
         };
-    let bottom_chrome_h = safe_bottom + 72.0;
+    let measured_top = top_overlay_size.get().height;
+    let top_chrome_h = if measured_top > 0.0 {
+        measured_top
+    } else {
+        top_estimate
+    };
+    let measured_bottom = bottom_overlay_size.get().height;
+    let bottom_chrome_h = if measured_bottom > 0.0 {
+        measured_bottom
+    } else {
+        safe_bottom + 72.0
+    };
 
     Box(root_modifier, BoxSpec::new(), move || {
         let dialog_col = dialog.clone();
@@ -997,9 +1010,9 @@ pub(crate) fn MessagePane(
                         .reverse_layout(true)
                         .content_padding(PaddingValues::new(
                             12.0,
-                            top_chrome_h,
+                            top_chrome_h + 4.0,
                             12.0,
-                            bottom_chrome_h,
+                            bottom_chrome_h + 6.0,
                         )),
                     move |scope| {
                         let tl_key = Rc::clone(&tl);
@@ -1168,6 +1181,7 @@ pub(crate) fn MessagePane(
             Modifier::empty()
                 .fill_max_width()
                 .align(Alignment::TOP_CENTER)
+                .report_size_state(top_overlay_size)
                 .padding_each(0.0, safe_top, 0.0, 0.0),
             ColumnSpec::new(),
             move || {
@@ -1283,7 +1297,8 @@ pub(crate) fn MessagePane(
         Column(
             Modifier::empty()
                 .fill_max_width()
-                .align(Alignment::BOTTOM_CENTER),
+                .align(Alignment::BOTTOM_CENTER)
+                .report_size_state(bottom_overlay_size),
             ColumnSpec::new(),
             move || {
                 let active_selection = selected_ids.get();
