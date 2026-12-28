@@ -1,5 +1,7 @@
 //! Cloud message send/edit/delete/react, optimistic correlation, drafts, typing, and voice notes.
 
+use std::sync::Arc;
+
 use crangram_tl::{
     TlDeserialize,
     api::{enums, functions, types},
@@ -496,6 +498,7 @@ pub(crate) fn handle_stream_media(c: &mut TelegramClient, stream: &MediaStream) 
     if c.cached_media_keys.contains(&media_blob_key(&stored)) {
         stream.use_stored(stored);
     } else if let Some(target) = c.pending_doc_downloads.get(&message) {
+        stream.use_cache(Arc::clone(&c.stream_cache));
         c.media.open_stream(stream, target.clone());
     } else {
         stream.fail("the message has no file");
@@ -594,6 +597,15 @@ pub(crate) fn handle_request_export_media(c: &mut TelegramClient, chat: ChatId, 
     match data {
         Ok(Some(bytes)) => {
             c.pending_export = Some((fallback_name, bytes));
+        }
+        // A file that only played is not in the store as a whole.
+        Ok(None)
+            if c.pending_doc_downloads
+                .contains_key(&(chat.stable_key(), message_id)) =>
+        {
+            c.export_after_download = Some((chat, message_id));
+            c.status_banner = Some("Saving after the download".to_owned());
+            handle_download_document(c, chat, message_id);
         }
         Ok(None) => {
             c.status_banner = Some("Media is not downloaded yet".to_owned());

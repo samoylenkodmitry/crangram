@@ -1,13 +1,20 @@
 //! The bytes of a file in a chat, which arrive while a player reads them.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fmt, io,
     sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak},
     time::Duration,
 };
 
-use crate::{media::DOWNLOAD_PART_BYTES, model::ChatId, storage::load_media};
+use cranpose_services::MediaByteSource;
+
+use crate::{
+    media::DOWNLOAD_PART_BYTES,
+    model::ChatId,
+    storage::{load_media, message_media_cache_key},
+    stream_cache::StreamCache,
+};
 
 /// The bytes of one part. A request to a data center asks for one part.
 pub(crate) const PART_BYTES: u64 = DOWNLOAD_PART_BYTES as u64;
@@ -20,6 +27,7 @@ const KEPT_BEHIND: u64 = 8;
 const MOST_CURSORS: usize = 4;
 // A place that nobody reads during this many reads elsewhere gets no new parts.
 const IDLE_AFTER: u64 = 64;
+const PARTS_IN_PIECE: u64 = 8;
 const MOST_PARTS: usize = MOST_CURSORS * (MOST_AHEAD / PART_BYTES + KEPT_BEHIND) as usize;
 
 /// A video or an audio file of a chat that plays before all of it is here.
@@ -46,7 +54,18 @@ struct State {
     cursors: Vec<Cursor>,
     reads: u64,
     whole: Whole,
+    disk: Disk,
     failure: Option<String>,
+}
+
+/// The pieces of the file that an earlier playback left on the disk.
+#[derive(Default)]
+enum Disk {
+    #[default]
+    Unused,
+    /// The thread of the player has to look first.
+    Unknown(Arc<StreamCache>),
+    Known(Arc<StreamCache>, BTreeSet<u64>),
 }
 
 /// The complete file, when an earlier download left it in the store.
@@ -125,8 +144,14 @@ impl MediaStream {
         }
         self.load_whole();
         let part = offset / PART_BYTES;
+        self.0.lock().follow(offset);
+        if patience.is_zero() {
+            // A reader that cannot wait is on the UI thread, which stays away from the disk.
+            self.0.lock().disk = Disk::Unused;
+        } else {
+            self.0.load_piece(part);
+        }
         let mut state = self.0.lock();
-        state.follow(offset);
         if !patience.is_zero() && !state.answers(part) {
             state = self
                 .0
@@ -153,7 +178,13 @@ impl MediaStream {
         state.advance(offset, len as u64);
         drop(state);
         out[..len].copy_from_slice(&rest[..len]);
+        self.0.save_piece(part);
         Ok(len)
+    }
+
+    /// Keeps the parts in `cache` and takes the ones that are there already.
+    pub(crate) fn use_cache(&self, cache: Arc<StreamCache>) {
+        self.0.lock().disk = Disk::Unknown(cache);
     }
 
     /// Takes the bytes from the media file that the store keeps under `key`.
@@ -191,6 +222,16 @@ impl MediaStream {
     }
 }
 
+impl MediaByteSource for MediaStream {
+    fn size(&self) -> u64 {
+        Self::size(self)
+    }
+
+    fn read_at(&self, offset: u64, out: &mut [u8], patience: Duration) -> io::Result<usize> {
+        Self::read_at(self, offset, out, patience)
+    }
+}
+
 impl StreamFeed {
     pub(crate) fn is_read(&self) -> bool {
         self.0.strong_count() > 0
@@ -200,10 +241,10 @@ impl StreamFeed {
     pub(crate) fn wanted(&self, on_the_way: impl Fn(u64) -> bool) -> Option<u64> {
         let shared = self.0.upgrade()?;
         let state = shared.lock();
-        if state.failure.is_some() {
+        if state.failure.is_some() || matches!(state.disk, Disk::Unknown(_)) {
             return None;
         }
-        let parts = shared.size.div_ceil(PART_BYTES);
+        let parts = shared.parts();
         state
             .cursors
             .iter()
@@ -211,8 +252,11 @@ impl StreamFeed {
             .filter_map(|cursor| {
                 let window = cursor.window();
                 let end = window.end.min(parts);
-                let missing = (window.start..end)
-                    .find(|part| !state.parts.contains_key(part) && !on_the_way(*part))?;
+                let missing = (window.start..end).find(|part| {
+                    !state.parts.contains_key(part)
+                        && !state.disk.has(part / PARTS_IN_PIECE)
+                        && !on_the_way(*part)
+                })?;
                 Some((missing - window.start, missing))
             })
             .min()
@@ -250,6 +294,90 @@ impl Shared {
     fn fail(&self, reason: &str) {
         self.lock().failure = Some(reason.to_owned());
         self.arrived.notify_all();
+    }
+
+    fn parts(&self) -> u64 {
+        self.size.div_ceil(PART_BYTES)
+    }
+
+    fn cache_key(&self) -> String {
+        let message = message_media_cache_key(self.chat, self.message_id);
+        format!("{message}_{}", self.size)
+    }
+
+    // Both ways to the disk run on the thread of the player and without the lock.
+    fn load_piece(&self, part: u64) {
+        let mut state = self.lock();
+        if let Disk::Unknown(cache) = &state.disk {
+            let cache = Arc::clone(cache);
+            drop(state);
+            let pieces = cache.open(&self.cache_key());
+            state = self.lock();
+            state.disk = Disk::Known(cache, pieces);
+        }
+        let piece = part / PARTS_IN_PIECE;
+        let Disk::Known(cache, pieces) = &state.disk else {
+            return;
+        };
+        if state.parts.contains_key(&part) || !pieces.contains(&piece) {
+            return;
+        }
+        let cache = Arc::clone(cache);
+        drop(state);
+        let from = piece * PARTS_IN_PIECE * PART_BYTES;
+        let expected = (self.size - from).min(PARTS_IN_PIECE * PART_BYTES);
+        let bytes = cache
+            .load(&self.cache_key(), piece)
+            .filter(|bytes| bytes.len() as u64 == expected);
+        let mut state = self.lock();
+        match (bytes, &mut state.disk) {
+            (Some(bytes), _) => {
+                let numbers = piece * PARTS_IN_PIECE..;
+                for (part, bytes) in numbers.zip(bytes.chunks(DOWNLOAD_PART_BYTES as usize)) {
+                    state.parts.insert(part, Arc::from(bytes));
+                }
+                state.forget_far_parts();
+            }
+            (None, Disk::Known(_, pieces)) => {
+                pieces.remove(&piece);
+            }
+            (None, _) => {}
+        }
+    }
+
+    fn save_piece(&self, part: u64) {
+        let piece = part / PARTS_IN_PIECE;
+        let state = self.lock();
+        let Disk::Known(cache, pieces) = &state.disk else {
+            return;
+        };
+        if pieces.contains(&piece) {
+            return;
+        }
+        let from = piece * PARTS_IN_PIECE;
+        let bytes: Option<Vec<_>> = (from..(from + PARTS_IN_PIECE).min(self.parts()))
+            .map(|part| state.parts.get(&part).cloned())
+            .collect();
+        let Some(bytes) = bytes else {
+            return;
+        };
+        let cache = Arc::clone(cache);
+        drop(state);
+        let saved = cache.save(&self.cache_key(), piece, &bytes.concat());
+        let mut state = self.lock();
+        match &mut state.disk {
+            Disk::Known(_, pieces) if saved => {
+                pieces.insert(piece);
+            }
+            // The disk is full or broken, so the player goes on without it.
+            disk => *disk = Disk::Unused,
+        }
+    }
+}
+
+impl Disk {
+    fn has(&self, piece: u64) -> bool {
+        matches!(self, Self::Known(_, pieces) if pieces.contains(&piece))
     }
 }
 

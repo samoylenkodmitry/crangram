@@ -23,7 +23,7 @@ use crate::{
         UploadPayload,
     },
     model::{ChatId, ChatMessage, DeliveryState, DirtySlices, MessageAttachment, SharedBytes},
-    storage::{media_blob_key, save_media},
+    storage::{media_blob_key, message_media_cache_key, save_media},
     updates::format_time_label,
 };
 
@@ -765,7 +765,23 @@ pub(crate) fn drain_completed_downloads(c: &mut TelegramClient) {
         c.cached_media_keys.insert(media_blob_key(&done.cache_key));
         dirty.insert(apply_completed_download(c, done));
     }
+    if let Some((chat, message_id)) = c.export_after_download
+        && c.cached_media_keys
+            .contains(&media_blob_key(&message_media_cache_key(chat, message_id)))
+    {
+        c.export_after_download = None;
+        c.status_banner = None;
+        messaging::handle_request_export_media(c, chat, message_id);
+    }
     while let Some(failed) = c.media.pop_failed_download() {
+        if let DownloadTarget::CloudDocument {
+            chat, message_id, ..
+        } = failed
+            && c.export_after_download == Some((chat, message_id))
+        {
+            c.export_after_download = None;
+            c.status_banner = Some("The file did not arrive".to_owned());
+        }
         dirty.insert(clear_downloading_flag(c, failed));
     }
     if !dirty.is_empty() {

@@ -62,6 +62,7 @@ use crate::{
         SessionRecord, clear_media_cache, list_media_keys, load_drafts, load_secrets, load_session,
         load_theme_override, save_session, save_theme_override,
     },
+    stream_cache::StreamCache,
     updates::{
         ChatRecord, DialogFilterRule, SyncState, UserRecord, extract_account_profile,
         format_rpc_error,
@@ -383,6 +384,9 @@ pub struct TelegramClient {
     pub(crate) pending_rpcs: HashMap<i64, PendingRpc>,
     pub(crate) typing_labels: HashMap<i64, (String, u64)>,
     pub(crate) pending_export: Option<(String, Vec<u8>)>,
+    // The file of this message goes to the Save dialog as soon as it is here.
+    pub(crate) export_after_download: Option<(ChatId, i64)>,
+    pub(crate) stream_cache: Arc<StreamCache>,
     pub(crate) registered_push_token: Option<String>,
     incoming_push_flag: Arc<AtomicBool>,
     _push_observer: InboxObserver,
@@ -562,6 +566,8 @@ impl TelegramClient {
             pending_rpcs: HashMap::new(),
             typing_labels: HashMap::new(),
             pending_export: None,
+            export_after_download: None,
+            stream_cache: Arc::default(),
             registered_push_token: None,
             incoming_push_flag,
             _push_observer: push_observer,
@@ -882,6 +888,7 @@ impl TelegramClient {
                 if let Err(err) = clear_media_cache() {
                     log::warn!("failed to clear media cache: {err}");
                 }
+                self.stream_cache.clear();
                 self.cached_media_keys.clear();
                 self.status_banner = Some("Media cache cleared".to_owned());
                 self.mark_dirty();

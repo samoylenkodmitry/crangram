@@ -32,6 +32,10 @@ fn film(range: std::ops::Range<usize>) -> Vec<u8> {
 }
 
 fn film_message(size: usize) -> enums::MessageMedia {
+    film_message_of(FILM, size)
+}
+
+fn film_message_of(id: i32, size: usize) -> enums::MessageMedia {
     enums::MessageMedia::Document(Box::new(types::MessageMediaDocument {
         nopremium: false,
         spoiler: false,
@@ -39,7 +43,7 @@ fn film_message(size: usize) -> enums::MessageMedia {
         round: false,
         voice: false,
         document: Some(enums::Document::Document(Box::new(types::Document {
-            id: i64::from(FILM),
+            id: i64::from(id),
             access_hash: 1,
             file_reference: vec![1],
             date: 1_700_000_000,
@@ -272,6 +276,86 @@ fn a_file_of_an_earlier_download_plays_from_the_store() {
     let end = size - 1000;
     assert_eq!(read(&mut app, &stream, end, 2000).unwrap(), film(end..size));
     assert_eq!(*lock(&asked), [0_usize; 0]);
+}
+
+fn stream(app: &mut SignedIn, message_id: i32, size: usize) -> MediaStream {
+    let stream = MediaStream::new(CHAT, i64::from(message_id), size as u64);
+    app.client
+        .dispatch(ClientCommand::StreamMedia(stream.clone()));
+    stream
+}
+
+#[test]
+fn a_film_that_played_before_plays_again_without_a_request() {
+    let size = (5 << 20) + 5;
+    let (asked, answer) = cinema(size, |_| None);
+    let mut app = SignedIn::new(answer);
+    let first = play(&mut app, size);
+    assert!(read(&mut app, &first, 0, size).unwrap() == film(0..size));
+    drop(first);
+    lock(&asked).clear();
+
+    let again = stream(&mut app, FILM, size);
+    assert!(read(&mut app, &again, 0, size).unwrap() == film(0..size));
+    assert_eq!(*lock(&asked), [0_usize; 0]);
+    drop(again);
+
+    app.client.dispatch(ClientCommand::ClearCache);
+    let cleared = stream(&mut app, FILM, size);
+    assert_eq!(read(&mut app, &cleared, 0, 10).unwrap(), film(0..10));
+    assert_eq!(lock(&asked)[0], 0);
+}
+
+#[test]
+fn the_oldest_files_leave_the_disk_when_it_holds_too_much() {
+    // Each of these files is one piece on the disk, which holds 512 pieces.
+    const FILES: i32 = 513;
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&asked);
+    let mut app = SignedIn::new(move |query: &[u8]| {
+        if calls::<functions::messages::GetHistory>(query) {
+            let messages: Vec<_> = (1..=FILES)
+                .map(|id| (id, film_message_of(id, 1000)))
+                .collect();
+            return Reply::Result(history(&messages));
+        }
+        let Some((id, ..)) = file_part(query) else {
+            return Reply::unknown();
+        };
+        lock(&log).push(id);
+        file(film(0..1000))
+    });
+    wait_for_film(&mut app, false);
+    for id in 1..=FILES {
+        let stream = stream(&mut app, id, 1000);
+        read(&mut app, &stream, 0, 1000).unwrap();
+    }
+    lock(&asked).clear();
+
+    for id in [2, FILES, 1] {
+        let stream = stream(&mut app, id, 1000);
+        assert_eq!(read(&mut app, &stream, 0, 1000).unwrap(), film(0..1000));
+    }
+
+    assert_eq!(*lock(&asked), [1]);
+}
+
+#[test]
+fn a_film_that_only_played_is_saved_after_its_download() {
+    let size = 300_000;
+    let (_, answer) = cinema(size, |_| None);
+    let mut app = SignedIn::new(answer);
+    let stream = play(&mut app, size);
+    read(&mut app, &stream, 0, 1000).unwrap();
+
+    app.client.dispatch(ClientCommand::RequestExportMedia {
+        chat: CHAT,
+        message_id: i64::from(FILM),
+    });
+
+    assert!(app.tick_until(|client| client.snapshot_ref().pending_export.is_some()));
+    let export = app.client.snapshot_ref().pending_export.clone();
+    assert!(export.is_some_and(|(_, bytes)| bytes == film(0..size)));
 }
 
 struct Cdn {
