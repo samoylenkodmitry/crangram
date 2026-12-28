@@ -279,7 +279,7 @@ mod gif {
             _: LoadControl,
             _: AudioRole,
         ) -> Result<Arc<dyn PlayerBackend>, PlayerError> {
-            Ok(Arc::new(Clips(Arc::clone(&self.0))))
+            Ok(Arc::new(Self(Arc::clone(&self.0))))
         }
     }
 
@@ -330,7 +330,7 @@ mod gif {
 
         let start = Instant::now();
         while !plays() && start.elapsed().as_secs() < 5 {
-            thread::sleep(Duration::from_millis(1));
+            thread::yield_now();
             robot.wait_for_motion();
         }
 

@@ -783,9 +783,9 @@ pub(crate) fn drain_completed_downloads(c: &mut TelegramClient) {
 }
 
 fn apply_completed_download(c: &mut TelegramClient, done: CompletedDownload) -> DirtySlices {
-    let shared = SharedBytes::from(done.bytes);
     match done.target {
         DownloadTarget::PeerAvatar { chat, .. } => {
+            let shared = SharedBytes::from(done.bytes);
             let key = chat.stable_key();
             c.avatar_cache.insert(key, shared.clone());
             if let Some(dialog) = c.dialogs.get_mut(&key) {
@@ -803,6 +803,7 @@ fn apply_completed_download(c: &mut TelegramClient, done: CompletedDownload) -> 
         DownloadTarget::CloudPhoto {
             chat, message_id, ..
         } => {
+            let shared = SharedBytes::from(done.bytes);
             if let Some(list) = c.messages.get_mut(&chat.stable_key())
                 && let Some(msg) = list.iter_mut().find(|m| m.id == message_id)
             {
@@ -826,13 +827,17 @@ fn apply_completed_download(c: &mut TelegramClient, done: CompletedDownload) -> 
             kind,
             ..
         } => {
+            // A player or an export reads a file from the store, so its message keeps no bytes.
+            // The bytes of a large file take tens of milliseconds to copy and to hash.
+            let shared = matches!(kind, CloudDocKind::Voice | CloudDocKind::Sticker)
+                .then(|| SharedBytes::from(done.bytes));
             if let Some(list) = c.messages.get_mut(&chat.stable_key())
                 && let Some(msg) = list.iter_mut().find(|m| m.id == message_id)
             {
-                apply_document_download(msg, kind, &shared);
+                apply_document_download(msg, kind, shared.as_ref());
             }
             let disc_hit = super::discussion::for_message_mut(c, chat, message_id, |msg| {
-                apply_document_download(msg, kind, &shared);
+                apply_document_download(msg, kind, shared.as_ref());
             });
             let mut dirty = DirtySlices::PROFILE;
             if c.active_chat == Some(chat) {
@@ -846,6 +851,7 @@ fn apply_completed_download(c: &mut TelegramClient, done: CompletedDownload) -> 
         DownloadTarget::CloudDocumentThumb {
             chat, message_id, ..
         } => {
+            let shared = SharedBytes::from(done.bytes);
             if let Some(list) = c.messages.get_mut(&chat.stable_key())
                 && let Some(msg) = list.iter_mut().find(|m| m.id == message_id)
             {
@@ -870,6 +876,7 @@ fn apply_completed_download(c: &mut TelegramClient, done: CompletedDownload) -> 
             is_voice,
             ..
         } => {
+            let shared = (is_photo || is_voice).then(|| SharedBytes::from(done.bytes));
             if let Some(list) = c.secret_messages.get_mut(&chat_id)
                 && let Some(msg) = list.iter_mut().find(|m| m.id == message_id)
             {
@@ -881,11 +888,11 @@ fn apply_completed_download(c: &mut TelegramClient, done: CompletedDownload) -> 
                         true,
                         _,
                     ) => {
-                        *bytes = Some(shared);
+                        *bytes = shared;
                         *downloading = false;
                     }
                     (Some(MessageAttachment::VoiceNote { ogg_bytes, .. }), _, true) => {
-                        *ogg_bytes = Some(shared);
+                        *ogg_bytes = shared;
                     }
                     (
                         Some(MessageAttachment::Document {
@@ -938,13 +945,17 @@ fn apply_photo_download(msg: &mut ChatMessage, shared: &SharedBytes) {
     }
 }
 
-fn apply_document_download(msg: &mut ChatMessage, kind: CloudDocKind, shared: &SharedBytes) {
+fn apply_document_download(
+    msg: &mut ChatMessage,
+    kind: CloudDocKind,
+    shared: Option<&SharedBytes>,
+) {
     match (&mut msg.attachment, kind) {
         (Some(MessageAttachment::VoiceNote { ogg_bytes, .. }), CloudDocKind::Voice) => {
-            *ogg_bytes = Some(shared.clone());
+            *ogg_bytes = shared.cloned();
         }
         (Some(MessageAttachment::Sticker { bytes, .. }), CloudDocKind::Sticker) => {
-            *bytes = Some(shared.clone());
+            *bytes = shared.cloned();
         }
         (
             Some(MessageAttachment::Document {
