@@ -159,9 +159,19 @@ fn a_message_confirmed_while_it_rises_goes_on_rising() {
 }
 
 #[test]
-fn a_chat_holds_still_when_nothing_happens() {
+fn the_tray_folds_away_when_its_button_is_pressed_again() {
     let mut robot = render(conversation(), |_| {});
-    let place = top(&mut robot, SENT);
-    robot.advance_time(60 * FRAME);
-    assert_eq!(top(&mut robot, SENT), place);
+    let field = robot.find_by_tag("composer").bounds();
+    assert!(robot.find_by_tag("composer-attach-btn").click());
+    robot.wait_for_motion();
+    robot.find_by_tag("composer-pick-date").assert_exists();
+    let message = top(&mut robot, SENT);
+    assert!(robot.find_by_tag("composer-attach-btn").click());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("composer-pick-date").exists());
+    assert_eq!(robot.find_by_tag("composer").bounds(), field);
+    assert!(
+        top(&mut robot, SENT) > message,
+        "the chat takes the room back"
+    );
 }
