@@ -8,13 +8,16 @@ use std::{
 
 use coroflow::FlowExt;
 use crangram_client::model::FolderTab;
-use cranpose::prelude::{
-    AnimateScroll, Box, BoxSpec, Color, LaunchedEffect, LazyItems, LazyListScope, LazyListState,
-    LazyRow, LazyRowSpec, LinearArrangement, Modifier, MutableState, PaddingValues, PagerState,
-    Point, Row, RowSpec, TextWithOptions, VerticalAlignment, composable, derivedStateOf, remember,
-    rememberLazyListState, rememberMutableStateOf, rememberPagerState,
+use cranpose::{
+    prelude::{
+        AnimateScroll, Box, BoxSpec, Color, LaunchedEffect, LazyItems, LazyListScope,
+        LazyListState, LazyRow, LazyRowSpec, LinearArrangement, Modifier, MutableState,
+        PaddingValues, PagerState, Point, Row, RowSpec, TextWithOptions, VerticalAlignment,
+        composable, derivedStateOf, remember, rememberLazyListState, rememberMutableStateOf,
+        rememberPagerState,
+    },
+    text::FontWeight,
 };
-use cranpose::text::FontWeight;
 use cranpose_animation::animateColorAsState;
 use cranpose_coroflow::{CollectFlow, Handle, snapshotFlow};
 
