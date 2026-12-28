@@ -35,8 +35,8 @@ use crate::{
     search_header::{DialogListHeader, HEADER_HEIGHT, SearchField},
     theme::{CrangramPalette, text_style},
     widgets::{
-        Avatar, AvatarSpec, Callback, CrangramVerticalScrollbar, FocusRef, InputFieldSpec,
-        PillButton, StyledSearchField, StyledTextField, glass_modal_modifier, single_line_options,
+        Avatar, AvatarSpec, Callback, CrangramVerticalScrollbar, InputFieldSpec, PillButton,
+        StyledSearchField, StyledTextField, glass_modal_modifier, single_line_options,
     },
 };
 
@@ -67,12 +67,7 @@ pub(crate) fn DialogListPane(
     let drop_scope = rememberCoroutineScope();
     let state = vm.get().ui_state().collectAsStateWithLifecycle().get();
     let quick_actions = rememberMutableStateOf(|| None::<DialogSummary>);
-    let search = SearchField {
-        text: remember(|| TextFieldState::new(vm.get().query())).with(|text| *text),
-        focus: remember(FocusRef::new).with(Clone::clone),
-        open: rememberMutableStateOf(|| !vm.get().query().is_empty()),
-        wants_focus: rememberMutableStateOf(|| false),
-    };
+    let search = remember(|| SearchField::new(&vm.get().query())).with(Clone::clone);
 
     let search_text = search.text;
     CollectFlow((), snapshotFlow(move || search_text.text()), move |text| {

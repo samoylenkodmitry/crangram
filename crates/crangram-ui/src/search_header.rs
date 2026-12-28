@@ -8,7 +8,7 @@ use cranpose::{
         Alignment, BackHandler, Box, BoxSpec, BoxWithConstraints, BoxWithConstraintsScope, Color,
         Constraints, GraphicsLayer, LaunchedEffect, LayoutModifierMeasureResult, Modifier, Row,
         RowSpec, Size, Spacer, TextFieldState, TextWithOptions, VerticalAlignment, composable,
-        derivedStateOf, local_focus_manager,
+        derivedStateOf, local_focus_manager, mutableStateOf,
     },
     text::FontWeight,
 };
@@ -54,6 +54,16 @@ impl PartialEq for SearchField {
 }
 
 impl SearchField {
+    /// A field that holds `query`. It is open when there is one.
+    pub(crate) fn new(query: &str) -> Self {
+        Self {
+            text: TextFieldState::new(query),
+            focus: FocusRef::new(),
+            open: mutableStateOf(!query.is_empty()),
+            wants_focus: mutableStateOf(false),
+        }
+    }
+
     /// Opens the field and gives it the focus.
     pub(crate) fn start(&self) {
         self.open.set(true);
