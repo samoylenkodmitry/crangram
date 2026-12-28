@@ -89,6 +89,11 @@ enum Question {
 
 impl StreamQueue {
     pub(crate) fn open(&mut self, id: u64, stream: &MediaStream, target: DownloadTarget) {
+        // The parts of a file from a secret chat are encrypted, and a player cannot read them.
+        if !matches!(target, DownloadTarget::CloudDocument { .. }) {
+            stream.fail("the file has to load whole");
+            return;
+        }
         self.jobs.push(StreamJob {
             id,
             feed: stream.feed(),

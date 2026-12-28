@@ -597,6 +597,7 @@ impl MediaQueue {
 
     /// Feeds `stream` with the parts of `target` that its reader needs. The parts of a stream have
     /// their own share of the requests, so the pictures of a chat still arrive beside a video.
+    /// A stream fails at once when `target` is no cloud document.
     pub fn open_stream(&mut self, stream: &MediaStream, target: DownloadTarget) {
         self.streams.open(self.ids.next(), stream, target);
     }

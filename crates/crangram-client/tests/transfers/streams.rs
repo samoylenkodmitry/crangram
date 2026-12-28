@@ -10,9 +10,10 @@ use std::{
 use crangram_client::{
     MediaStream,
     media::{CloudDocKind, DownloadTarget, MediaQueue},
-    model::{ClientCommand, MessageAttachment},
+    model::{ChatId, ClientCommand, MessageAttachment},
 };
 use crangram_crypto::{Aes256Ctr, sha256};
+use crangram_secret::EncryptedMediaMeta;
 use crangram_tl::api::{enums, functions, types};
 
 use crate::support::{
@@ -517,6 +518,36 @@ fn cdn_stream(queue: &mut MediaQueue) -> MediaStream {
     };
     queue.open_stream(&stream, target);
     stream
+}
+
+#[test]
+fn the_encrypted_bytes_of_a_secret_file_never_reach_a_player() {
+    let chat = ChatId::Secret(7);
+    let mut queue = MediaQueue::new();
+    let stream = MediaStream::new(chat, 1, 4096);
+    queue.open_stream(
+        &stream,
+        DownloadTarget::SecretFile {
+            chat_id: 7,
+            message_id: 1,
+            file_id: 1,
+            access_hash: 1,
+            dc_id: 2,
+            meta: EncryptedMediaMeta {
+                key: [1; 32],
+                iv: [2; 32],
+                key_fingerprint: 0,
+                original_size: 4096,
+            },
+            is_photo: false,
+            is_voice: false,
+        },
+    );
+
+    let error = stream.read_at(0, &mut [0; 16], Duration::ZERO);
+
+    assert_eq!(error.unwrap_err().kind(), io::ErrorKind::Other);
+    assert!(queue.idle_download_dcs().is_empty());
 }
 
 #[test]
