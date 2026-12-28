@@ -9,8 +9,8 @@ use cranpose::{
     AsyncImage, MutableState,
     prelude::{
         Alignment, Box, BoxSpec, Brush, Canvas, Color, Column, ColumnSpec, ContentScale,
-        CornerRadii, ImageRequest, LinearArrangement, LinkAnnotation, LinkedText, Modifier, Point,
-        Rect, Row, RowSpec, Size, SpanStyle, Text, TextOptions, TextOverflow, TextWithOptions,
+        CornerRadii, LinearArrangement, LinkAnnotation, LinkedText, Modifier, Point, Rect, Row,
+        RowSpec, Size, SpanStyle, Text, TextOptions, TextOverflow, TextWithOptions,
         VerticalAlignment, composable, key, local_uri_handler, remember,
     },
     text::{AnnotatedString, FontFamily, FontStyle, FontWeight, TextDecoration},
@@ -33,9 +33,7 @@ use crate::{
     motion::{Entrance, colour_shift, entering, popping, rememberTouch},
     presentation::{ChatViewModel, MediaPlayerViewModel},
     theme::{CrangramPalette, text_style},
-    widgets::{
-        content_image_key, format_bytes, format_compact_u32, format_duration, single_line_options,
-    },
+    widgets::{format_bytes, format_compact_u32, format_duration, single_line_options},
 };
 
 #[derive(Clone, PartialEq)]
@@ -635,9 +633,7 @@ fn PhotoAttachment(
         move || {
             match data.bytes.clone() {
                 Some(raw) if !raw.is_empty() => {
-                    let prefix = format!("photo-{}-{message_id}", chat.stable_key());
-                    let key = content_image_key(&prefix, &raw);
-                    let request = ImageRequest::bytes(key, raw.to_arc());
+                    let request = crate::photo_request(chat, message_id, &raw);
                     let caption_lb = lb_caption.clone();
                     Box(
                         Modifier::empty()
