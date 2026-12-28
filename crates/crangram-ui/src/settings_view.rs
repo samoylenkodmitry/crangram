@@ -13,15 +13,13 @@ use cranpose::{
     text::FontWeight,
     widgets::{CircularProgressIndicator, DialogSpec},
 };
-use cranpose_animation::animateColorAsState;
 use cranpose_coroflow::{Handle, StateFlowCollect, viewModel};
 
 use crate::{
     data::AppServices,
     icons::{BrandMark, IconButtonSpec, IconKind, VectorIconButton},
-    motion::{colour_shift, rememberTouch},
     presentation::{SettingsViewData, SettingsViewModel},
-    tab_lens::SegmentLens,
+    tab_lens::SegmentedChoice,
     theme::{CrangramPalette, text_style},
     widgets::{
         Avatar, AvatarSpec, Callback, ConfirmActionRow, ConnectionDot, CrangramVerticalScrollbar,
@@ -35,6 +33,7 @@ pub(crate) fn SettingsDialog(
     services: Handle<AppServices>,
     palette: CrangramPalette,
     on_dismiss: Callback,
+    on_tune_glass: Callback,
 ) {
     let vm = viewModel((), move |scope| {
         SettingsViewModel::new(scope, services.get().telegram.clone())
@@ -56,6 +55,7 @@ pub(crate) fn SettingsDialog(
         move || {
             let info = data.clone();
             let close = on_dismiss.clone();
+            let tune_glass = on_tune_glass.clone();
             Box(
                 glass_modal_modifier(
                     Modifier::empty()
@@ -69,6 +69,7 @@ pub(crate) fn SettingsDialog(
                 move || {
                     let info_col = info.clone();
                     let close_col = close.clone();
+                    let tune_glass = tune_glass.clone();
                     Column(
                         Modifier::empty()
                             .fill_max_width()
@@ -135,6 +136,16 @@ pub(crate) fn SettingsDialog(
                                 );
                             }
                             ThemeSelector(info.dark_theme_override, palette, vm);
+                            let tune = tune_glass.clone();
+                            PillButton(
+                                "Tune Glass".to_string(),
+                                palette.surface,
+                                palette.accent_text,
+                                Modifier::empty()
+                                    .fill_max_width()
+                                    .test_tag("settings-tune-glass"),
+                                move || tune.call(),
+                            );
                             ActiveSessionsSection(
                                 Arc::clone(&info.sessions),
                                 info.sessions_loading,
@@ -564,45 +575,6 @@ fn StatRow(label: &'static str, value: String, palette: CrangramPalette) {
     );
 }
 
-const SEGMENT_HEIGHT: f32 = 42.0;
-
-#[composable]
-fn ThemeSegment(
-    label: &'static str,
-    selected: bool,
-    palette: CrangramPalette,
-    on_click: impl Fn() + 'static,
-) {
-    let touch = rememberTouch();
-    let ink = animateColorAsState(
-        if selected {
-            palette.text_on_accent
-        } else {
-            palette.text_primary
-        },
-        colour_shift(),
-        "segment ink",
-    )
-    .get();
-    Box(
-        touch.clickable(
-            touch
-                .lift(Modifier::empty(), 0.08)
-                .weight(1.0)
-                .fill_max_height(),
-            move |_: Point| on_click(),
-        ),
-        BoxSpec::new().content_alignment(Alignment::CENTER),
-        move || {
-            Text(
-                label,
-                Modifier::empty(),
-                text_style(13.0, FontWeight::SEMI_BOLD, ink),
-            );
-        },
-    );
-}
-
 #[composable]
 fn ThemeSelector(current: Option<bool>, palette: CrangramPalette, vm: Handle<SettingsViewModel>) {
     let options: [(&'static str, Option<bool>); 3] = [
@@ -619,31 +591,11 @@ fn ThemeSelector(current: Option<bool>, palette: CrangramPalette, vm: Handle<Set
                 Modifier::empty(),
                 text_style(12.5, FontWeight::MEDIUM, palette.text_secondary),
             );
-            let selected = options.iter().position(|(_, value)| *value == current);
-            Box(
-                crate::glass::pebble(
-                    Modifier::empty().fill_max_width().height(SEGMENT_HEIGHT),
-                    SEGMENT_HEIGHT * 0.5,
-                    palette.surface,
-                    palette.divider,
-                ),
-                BoxSpec::new(),
-                move || {
-                    if let Some(selected) = selected {
-                        SegmentLens(options.len(), selected, palette);
-                    }
-                    Row(
-                        Modifier::empty().fill_max_size(),
-                        RowSpec::new(),
-                        move || {
-                            for (label, value) in options {
-                                ThemeSegment(label, value == current, palette, move || {
-                                    vm.get().on_set_theme(value);
-                                });
-                            }
-                        },
-                    );
-                },
+            SegmentedChoice(
+                options.iter().map(|(label, _)| *label).collect(),
+                options.iter().position(|(_, value)| *value == current),
+                palette,
+                move |at| vm.get().on_set_theme(options[at].1),
             );
         },
     );

@@ -5,13 +5,19 @@ use std::{cell::Cell, rc::Rc};
 use cranpose::{
     liquid::LiquidMotion,
     prelude::{
-        Box, BoxSpec, Constraints, LayoutModifierMeasureResult, LazyListState, Modifier, Size,
-        composable, key, remember,
+        Alignment, Box, BoxSpec, Color, Constraints, LayoutModifierMeasureResult, LazyListState,
+        Modifier, Point, Row, RowSpec, Size, Text, composable, key, remember,
     },
+    text::FontWeight,
 };
-use cranpose_animation::{animate_float_as_state_with_initial, animateFloatAsState};
+use cranpose_animation::{
+    animate_float_as_state_with_initial, animateColorAsState, animateFloatAsState,
+};
 
-use crate::theme::CrangramPalette;
+use crate::{
+    motion::{colour_shift, rememberTouch},
+    theme::{CrangramPalette, text_style},
+};
 
 #[derive(Clone, Copy)]
 struct Edges {
@@ -88,9 +94,9 @@ pub(crate) fn TabLens(row: TabRow, selected: usize, palette: CrangramPalette) {
     });
 }
 
-/// Lies under one of `count` equal segments and slides to the next choice.
+// Lies under one of `count` equal segments and slides to the next choice.
 #[composable]
-pub(crate) fn SegmentLens(count: usize, selected: usize, palette: CrangramPalette) {
+fn SegmentLens(count: usize, selected: usize, palette: CrangramPalette) {
     let at = animateFloatAsState(selected as f32, LiquidMotion::snappy(), "segment lens");
     let place = Modifier::empty()
         .z_index(-1.0)
@@ -104,5 +110,70 @@ pub(crate) fn SegmentLens(count: usize, selected: usize, palette: CrangramPalett
         crate::glass::accent_capsule(place, palette),
         BoxSpec::new(),
         || {},
+    );
+}
+
+const SEGMENT_HEIGHT: f32 = 42.0;
+
+/// A row of equal segments with one choice. The lens lies under `selected`.
+#[composable]
+pub(crate) fn SegmentedChoice(
+    labels: Vec<&'static str>,
+    selected: Option<usize>,
+    palette: CrangramPalette,
+    on_select: impl Fn(usize) + Copy + 'static,
+) {
+    Box(
+        crate::glass::pebble(
+            Modifier::empty().fill_max_width().height(SEGMENT_HEIGHT),
+            SEGMENT_HEIGHT * 0.5,
+            palette.surface,
+            palette.divider,
+        ),
+        BoxSpec::new(),
+        move || {
+            if let Some(selected) = selected {
+                SegmentLens(labels.len(), selected, palette);
+            }
+            let labels = labels.clone();
+            Row(
+                Modifier::empty().fill_max_size(),
+                RowSpec::new(),
+                move || {
+                    let size = if labels.len() > 4 { 12.0 } else { 13.0 };
+                    for (at, label) in labels.iter().enumerate() {
+                        let ink = if selected == Some(at) {
+                            palette.text_on_accent
+                        } else {
+                            palette.text_primary
+                        };
+                        Segment(label, size, ink, move || on_select(at));
+                    }
+                },
+            );
+        },
+    );
+}
+
+#[composable]
+fn Segment(label: &'static str, size: f32, ink: Color, on_click: impl Fn() + 'static) {
+    let touch = rememberTouch();
+    let ink = animateColorAsState(ink, colour_shift(), "segment ink").get();
+    Box(
+        touch.clickable(
+            touch
+                .lift(Modifier::empty(), 0.08)
+                .weight(1.0)
+                .fill_max_height(),
+            move |_: Point| on_click(),
+        ),
+        BoxSpec::new().content_alignment(Alignment::CENTER),
+        move || {
+            Text(
+                label,
+                Modifier::empty(),
+                text_style(size, FontWeight::SEMI_BOLD, ink),
+            );
+        },
     );
 }

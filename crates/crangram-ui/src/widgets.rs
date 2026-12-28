@@ -5,7 +5,7 @@ use std::{rc::Rc, time::Duration};
 use crangram_client::model::{ConnectionStatus, SharedBytes};
 use cranpose::{
     AsyncImage, MutableState,
-    liquid::{Glass, LiquidModifierExt, LiquidMotion, LiquidShape},
+    liquid::LiquidMotion,
     prelude::{
         Alignment, AnimatedVisibility, Axis, BasicSecureTextField, BasicTextFieldDecorated,
         BasicTextFieldOptions, Box, BoxSpec, Brush, Canvas, Color, ContentScale, CornerRadii,
@@ -416,40 +416,12 @@ fn AvatarInitials(label: String, size: f32, font_size: f32, bg: Color) {
     );
 }
 
-pub(crate) fn glass_chrome_material(palette: CrangramPalette, shape: LiquidShape) -> Glass {
-    let tint = if palette.is_dark {
-        Color(
-            palette.sidebar_bg.0,
-            palette.sidebar_bg.1,
-            palette.sidebar_bg.2,
-            0.35,
-        )
-    } else {
-        Color(1.0, 1.0, 1.0, 0.52)
-    };
-    crate::glass::material().shape(shape).tint(tint)
-}
-
 pub(crate) fn glass_modal_modifier(
     modifier: Modifier,
     radius: f32,
     palette: CrangramPalette,
 ) -> Modifier {
-    let border_color = if palette.is_dark {
-        Color::from_rgba_u8(155, 224, 255, 72)
-    } else {
-        Color::from_rgba_u8(255, 255, 255, 210)
-    };
-    modifier
-        .glass_effect(glass_chrome_material(
-            palette,
-            LiquidShape::RoundedRect(radius),
-        ))
-        .border(
-            0.85,
-            Brush::solid(border_color),
-            RoundedCornerShape::uniform(radius),
-        )
+    crate::glass::card(modifier, radius, palette)
 }
 
 #[composable]
@@ -485,13 +457,10 @@ pub(crate) fn PillButton(
     on_click: impl Fn() + 'static,
 ) {
     let touch = rememberTouch();
-    let glass = crate::glass::material()
-        .shape(LiquidShape::Capsule)
-        .tint(bg);
-    let surface = touch.glass(
+    let surface = crate::glass::pill(
+        touch,
         touch.lift(modifier, 0.035).height_in(44.0, f32::INFINITY),
-        glass,
-        None,
+        bg,
     );
     Box(
         touch
@@ -534,13 +503,10 @@ pub(crate) fn PillButtonEnabled(
         "pill text",
     )
     .get();
-    let glass = crate::glass::material()
-        .shape(LiquidShape::Capsule)
-        .tint(eff_bg);
-    let mut mod_chain = touch.glass(
+    let mut mod_chain = crate::glass::pill(
+        touch,
         touch.lift(modifier, 0.035).height_in(40.0, f32::INFINITY),
-        glass,
-        None,
+        eff_bg,
     );
     if enabled {
         mod_chain = touch.clickable(mod_chain, move |_: Point| on_click());
@@ -943,30 +909,23 @@ pub(crate) fn StyledSearchField(
     let glow = rememberFieldGlow();
     let field_mod = wire_key_handlers(
         glow.lit(
-            modifier
-                .content_description(placeholder.clone())
-                .on_preview_key_event(move |event| {
-                    if event.type_() == KeyEventType::KeyDown
-                        && event.key() == Key::Escape
-                        && !state.with_text(str::is_empty)
-                        && let Some(clear) = &clear_key
-                    {
-                        clear.call();
-                        return true;
-                    }
-                    false
-                })
-                .height_in(44.0, f32::INFINITY)
-                .glass_effect(
-                    crate::glass::material()
-                        .shape(LiquidShape::Capsule)
-                        .tint(search_tint),
-                )
-                .border(
-                    1.0,
-                    Brush::solid(Color::from_rgba_u8(178, 225, 255, 82)),
-                    RoundedCornerShape::uniform(22.0),
-                ),
+            crate::glass::field(
+                modifier
+                    .content_description(placeholder.clone())
+                    .on_preview_key_event(move |event| {
+                        if event.type_() == KeyEventType::KeyDown
+                            && event.key() == Key::Escape
+                            && !state.with_text(str::is_empty)
+                            && let Some(clear) = &clear_key
+                        {
+                            clear.call();
+                            return true;
+                        }
+                        false
+                    })
+                    .height_in(44.0, f32::INFINITY),
+                search_tint,
+            ),
             22.0,
             palette,
         )

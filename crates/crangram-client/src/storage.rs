@@ -36,6 +36,9 @@ const TOPIC_DRAFTS_MAGIC: [u8; 4] = *b"CGTD";
 /// Blob key for persisted client UI preferences (`CGPR` v1).
 pub const PREFS_KEY: &str = "prefs";
 
+/// Blob key for the glass that the user tuned, as UTF-8 text.
+pub const GLASS_KEY: &str = "glass";
+
 /// Key prefix for cached downloaded media blobs.
 pub const MEDIA_KEY_PREFIX: &str = "media_";
 
@@ -511,6 +514,21 @@ pub fn load_theme_override() -> Result<Option<bool>, ClientError> {
         _ => return Err(ClientError::InvalidState("invalid theme override flag")),
     };
     Ok(value)
+}
+
+/// Loads the text of the glass settings, or `None` when the user never changed them.
+pub fn load_glass_tuning() -> Result<Option<String>, ClientError> {
+    let Some(bytes) = blob_store().read(STORE_NAMESPACE, GLASS_KEY)? else {
+        return Ok(None);
+    };
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|_| ClientError::InvalidState("glass settings are not text"))
+}
+
+/// Persists the text of the glass settings and flushes durable storage.
+pub fn save_glass_tuning(text: &str) -> Result<(), ClientError> {
+    write_and_flush(GLASS_KEY, text.as_bytes())
 }
 
 /// Persists the dark theme override (`CGPR` v1) and flushes durable storage.

@@ -17,6 +17,8 @@ use cranpose_animation::{Easing, animate_float_as_state_with_initial, animateFlo
 use cranpose_ui_graphics::{RUNTIME_SHADER_PRELUDE_WGSL, request_shader_warm_ups};
 
 use crate::{
+    data::GlassSurface,
+    live_glass::{border_colour, material},
     motion::{Entrance, Touch, colour_shift, entering},
     theme::CrangramPalette,
     tide::local_tide,
@@ -87,54 +89,99 @@ pub(crate) fn ScrollEdgeOverlay(edge: LiquidScrollEdge, height: f32) {
     );
 }
 
-pub(crate) fn material() -> Glass {
-    Glass::lens()
-        .edge_refraction(9.5)
-        .blur_radius(10.0)
-        .saturation(1.32)
-        .highlight(0.76)
-        .rim_reflection(0.68)
-        .dispersion(0.12)
-}
-
-// A bubble lies on the wallpaper alone, which is smooth already. A clear lens shows the crests
-// bend at its rim and saves two blur passes for each bubble.
 pub(crate) fn bubble(modifier: Modifier, shape: RoundedCornerShape, tint: Color) -> Modifier {
-    let tint = panel_tint(tint);
-    modifier
-        .glass_effect(
-            material()
-                .blur_radius(0.0)
-                .edge_refraction(13.0)
-                .dispersion(0.26)
-                .shape(LiquidShape::RoundedRect(18.0))
-                .tint(tint),
+    let surface = GlassSurface::Bubbles;
+    let material = material(surface);
+    let glass = material.glass(surface, LiquidShape::RoundedRect(18.0), tint);
+    let modifier = modifier.glass_effect(glass).rounded_corner_shape(shape);
+    material.border(modifier, border_colour(tint), shape)
+}
+
+/// A glass with the border of its surface. `touch` lights it from `centre`.
+#[derive(Clone, Copy)]
+struct Pane {
+    surface: GlassSurface,
+    shape: LiquidShape,
+    tint: Color,
+    border: Color,
+    /// The corner radius of the border.
+    radius: f32,
+}
+
+impl Pane {
+    fn draw(self, place: impl FnOnce(Glass) -> Modifier) -> Modifier {
+        let material = material(self.surface);
+        material.border(
+            place(material.glass(self.surface, self.shape, self.tint)),
+            self.border,
+            RoundedCornerShape::uniform(self.radius),
         )
-        .rounded_corner_shape(shape)
-        .border(0.75, Brush::solid(rim_border(tint)), shape)
-}
+    }
 
-fn panel_tint(tint: Color) -> Color {
-    let max_alpha = if luma(tint) > 0.65 { 0.52 } else { 0.42 };
-    Color(tint.0, tint.1, tint.2, tint.3.min(max_alpha))
-}
-
-fn luma(color: Color) -> f32 {
-    0.299 * color.0 + 0.587 * color.1 + 0.114 * color.2
-}
-
-fn rim_border(tint: Color) -> Color {
-    if luma(tint) > 0.65 {
-        Color::from_rgba_u8(255, 255, 255, 190)
-    } else {
-        Color::from_rgba_u8(152, 224, 255, 76)
+    fn panel(radius: f32, tint: Color) -> Self {
+        Self {
+            surface: GlassSurface::Bars,
+            shape: LiquidShape::RoundedRect(radius),
+            tint,
+            border: border_colour(tint),
+            radius,
+        }
     }
 }
 
-fn panel_glass(radius: f32, tint: Color) -> Glass {
-    material()
-        .shape(LiquidShape::RoundedRect(radius))
-        .tint(panel_tint(tint))
+pub(crate) fn panel(modifier: Modifier, radius: f32, tint: Color) -> Modifier {
+    Pane::panel(radius, tint).draw(|glass| modifier.glass_effect(glass))
+}
+
+/// The glass of a search field.
+pub(crate) fn field(modifier: Modifier, tint: Color) -> Modifier {
+    Pane {
+        shape: LiquidShape::Capsule,
+        border: Color::from_rgba_u8(178, 225, 255, 82),
+        ..Pane::panel(999.0, tint)
+    }
+    .draw(|glass| modifier.glass_effect(glass))
+}
+
+/// The glass of the chat list and of dialogs.
+pub(crate) fn card(modifier: Modifier, radius: f32, palette: CrangramPalette) -> Modifier {
+    let (tint, border) = if palette.is_dark {
+        (palette.sidebar_bg, Color::from_rgba_u8(155, 224, 255, 72))
+    } else {
+        (Color::WHITE, Color::from_rgba_u8(255, 255, 255, 210))
+    };
+    Pane {
+        surface: GlassSurface::Cards,
+        shape: LiquidShape::RoundedRect(radius),
+        tint,
+        border,
+        radius,
+    }
+    .draw(|glass| modifier.glass_effect(glass))
+}
+
+/// The glass of a button with a label.
+pub(crate) fn pill(touch: Touch, modifier: Modifier, tint: Color) -> Modifier {
+    Pane {
+        surface: GlassSurface::Pills,
+        shape: LiquidShape::Capsule,
+        tint,
+        border: border_colour(tint),
+        radius: 999.0,
+    }
+    .draw(|glass| touch.glass(modifier, glass, None))
+}
+
+/// The glass of a row that acts as a button.
+pub(crate) fn row(modifier: Modifier, radius: f32, tint: Color) -> Modifier {
+    Pane {
+        surface: GlassSurface::Pills,
+        shape: LiquidShape::RoundedRect(radius),
+        tint,
+        border: border_colour(tint),
+        radius,
+    }
+    .draw(|glass| modifier.glass_effect(glass))
 }
 
 fn rim(modifier: Modifier, width: f32, color: Color, radius: f32) -> Modifier {
@@ -142,15 +189,6 @@ fn rim(modifier: Modifier, width: f32, color: Color, radius: f32) -> Modifier {
         width,
         Brush::solid(color),
         RoundedCornerShape::uniform(radius),
-    )
-}
-
-pub(crate) fn panel(modifier: Modifier, radius: f32, tint: Color) -> Modifier {
-    rim(
-        modifier.glass_effect(panel_glass(radius, tint)),
-        0.75,
-        rim_border(tint),
-        radius,
     )
 }
 
@@ -171,45 +209,39 @@ pub(crate) fn touch_panel(
     tint: Color,
     centre: Option<(f32, f32)>,
 ) -> Modifier {
-    rim(
-        touch.glass(modifier, panel_glass(radius, tint), centre),
-        0.75,
-        rim_border(tint),
-        radius,
-    )
-}
-
-fn accent_glass(fill: Color) -> Glass {
-    material()
-        .tint(Color(fill.0, fill.1, fill.2, fill.3.min(0.84)))
-        .highlight(0.92)
-        .rim_reflection(0.86)
+    Pane::panel(radius, tint).draw(|glass| touch.glass(modifier, glass, centre))
 }
 
 /// The bright edge of an accent surface.
 pub(crate) const ACCENT_RIM: Color = Color::from_rgba_u8(188, 239, 255, 150);
 
 pub(crate) fn accent_capsule(modifier: Modifier, palette: CrangramPalette) -> Modifier {
-    rim(
-        modifier.glass_effect(accent_glass(palette.accent).shape(LiquidShape::Capsule)),
-        1.0,
-        ACCENT_RIM,
-        999.0,
-    )
+    Pane {
+        surface: GlassSurface::Accents,
+        shape: LiquidShape::Capsule,
+        tint: palette.accent,
+        border: ACCENT_RIM,
+        radius: 999.0,
+    }
+    .draw(|glass| modifier.glass_effect(glass))
 }
 
 /// A round button filled with colour. It answers `touch` with light.
 pub(crate) fn accent_circle(touch: Touch, modifier: Modifier, size: f32, fill: Color) -> Modifier {
-    rim(
+    Pane {
+        surface: GlassSurface::Accents,
+        shape: LiquidShape::Circle,
+        tint: fill,
+        border: ACCENT_RIM,
+        radius: size * 0.5,
+    }
+    .draw(|glass| {
         touch.glass(
             modifier.size_points(size, size),
-            accent_glass(fill).shape(LiquidShape::Circle),
+            glass,
             Some((size * 0.5, size * 0.5)),
-        ),
-        1.0,
-        ACCENT_RIM,
-        size * 0.5,
-    )
+        )
+    })
 }
 
 /// The hover and press light of a control that has no glass of its own.

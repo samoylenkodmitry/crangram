@@ -8,7 +8,7 @@ use crangram_client::model::{
 };
 use cranpose::{
     LaunchedEffect, MutableState, SaveableStorage, Saver, delay,
-    liquid::{LiquidModifierExt, LiquidScrollEdge, LiquidShape},
+    liquid::LiquidScrollEdge,
     prelude::{
         Alignment, Box, BoxSpec, Color, Column, ColumnSpec, DragAndDropTarget, DragHover,
         DroppedData, Key, KeyEventType, LazyColumn, LazyColumnSpec, LazyItems, LazyListScope,
@@ -690,22 +690,21 @@ fn FolderTabLabel(
 fn ArchivedChatsRow(tab: FolderTab, palette: CrangramPalette, vm: Handle<DialogListViewModel>) {
     let unread = tab.unread_count;
     Row(
-        Modifier::empty()
-            .fill_max_width()
-            .padding_symmetric(6.0, 2.0)
-            .glass_effect(
-                crate::glass::material()
-                    .shape(LiquidShape::RoundedRect(14.0))
-                    .tint(Color(
-                        palette.surface.0,
-                        palette.surface.1,
-                        palette.surface.2,
-                        0.72,
-                    )),
-            )
-            .test_tag("archived-chats-banner")
-            .clickable(move |_: Point| vm.get().on_select_folder(1))
-            .padding_symmetric(10.0, 8.0),
+        crate::glass::row(
+            Modifier::empty()
+                .fill_max_width()
+                .padding_symmetric(6.0, 2.0),
+            14.0,
+            Color(
+                palette.surface.0,
+                palette.surface.1,
+                palette.surface.2,
+                0.72,
+            ),
+        )
+        .test_tag("archived-chats-banner")
+        .clickable(move |_: Point| vm.get().on_select_folder(1))
+        .padding_symmetric(10.0, 8.0),
         RowSpec::new()
             .horizontal_arrangement(LinearArrangement::SpacedBy(10.0))
             .vertical_alignment(VerticalAlignment::CenterVertically),

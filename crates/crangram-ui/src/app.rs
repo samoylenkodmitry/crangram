@@ -37,15 +37,17 @@ use crate::{
     dialog_list::{DialogListPane, NewChatDialog, SidebarEdgeMode},
     drop_handler::{DropDispatchGate, dropped_text_payload, send_dropped_items},
     glass::{Wallpaper, soft_indication},
+    glass_panel::GlassPanelSlot,
     icons::{IconButtonSpec, IconKind, VectorIconButton},
+    live_glass::{LiveGlass, provide_live_glass},
     media_player::{GlobalAudioBar, VideoPlayerSlot},
     message_view::{
         EmptyChatPlaceholder, MessagePane, MessagePaneDeps, MessagePaneDrop, MessagePaneLayout,
     },
     motion::{Entrance, Unfolding, entering, rememberLatest, screen_fade},
     presentation::{
-        AppEvent, AppMessages, AttachmentKind, CallPresentation, CallViewModel,
-        MediaPlayerViewModel,
+        AppEvent, AppMessages, AttachmentKind, CallPresentation, CallViewModel, GlassPanel,
+        GlassViewModel, MediaPlayerViewModel,
     },
     scheduled_view::ScheduledSlot,
     secret_sheet::SecretChatSheet,
@@ -143,6 +145,10 @@ fn CrangramRoot(services: Handle<AppServices>, initial_overlays: InitialOverlays
         AppDriver::start(scope, &services.get().telegram)
     });
 
+    let glass_vm = viewModel((), move |scope| {
+        GlassViewModel::new(scope, services.get().as_ref())
+    });
+
     let auth_slice = services
         .get()
         .telegram
@@ -161,18 +167,24 @@ fn CrangramRoot(services: Handle<AppServices>, initial_overlays: InitialOverlays
         LiquidThemeSpec::system_with_accent(scheme, colors.accent),
         move || {
             let signed_in = matches!(auth_slice.auth, AuthStage::Authorized);
+            let live = LiveGlass {
+                tuning: glass_vm.get().glass().collectAsState(),
+                is_dark: colors.is_dark,
+            };
             TideSurface(move || {
                 Wallpaper(colors);
-                CompositionLocalProvider(
-                    [local_indication().provides(soft_indication(colors))],
-                    move || {
-                        if signed_in {
-                            AuthorizedShell(services, initial_overlays, colors);
-                        } else {
-                            ViewModelStoreOwner(move || AuthView(services, colors));
-                        }
-                    },
-                );
+                provide_live_glass(live, || {
+                    CompositionLocalProvider(
+                        [local_indication().provides(soft_indication(colors))],
+                        move || {
+                            if signed_in {
+                                AuthorizedShell(services, glass_vm, initial_overlays, colors);
+                            } else {
+                                ViewModelStoreOwner(move || AuthView(services, colors));
+                            }
+                        },
+                    );
+                });
             });
         },
     );
@@ -194,6 +206,7 @@ struct ShellContext {
 #[composable]
 fn AuthorizedShell(
     services: Handle<AppServices>,
+    glass_vm: Handle<GlassViewModel>,
     initial_overlays: InitialOverlays,
     colors: CrangramPalette,
 ) {
@@ -522,6 +535,10 @@ fn AuthorizedShell(
             media_vm.get().on_close_video();
             return true;
         }
+        if glass_vm.get().state().value().panel != GlassPanel::Closed {
+            glass_vm.get().on_show(GlassPanel::Closed);
+            return true;
+        }
         if services.get().telegram.chat_info().value().is_some() {
             services
                 .get()
@@ -632,6 +649,10 @@ fn AuthorizedShell(
                         services,
                         colors,
                         Callback::new(move || show_settings.set(false)),
+                        Callback::new(move || {
+                            show_settings.set(false);
+                            glass_vm.get().on_show(GlassPanel::Open);
+                        }),
                     );
                 });
             }
@@ -654,6 +675,16 @@ fn AuthorizedShell(
                     );
                 });
             }
+            GlassPanelSlot(
+                glass_vm,
+                shell_size.get(),
+                colors,
+                Modifier::empty().align(if split {
+                    Alignment::BOTTOM_END
+                } else {
+                    Alignment::BOTTOM_CENTER
+                }),
+            );
         },
     );
 }
