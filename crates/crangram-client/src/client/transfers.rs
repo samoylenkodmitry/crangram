@@ -135,6 +135,17 @@ pub(crate) struct UploadReplyOptions {
     pub(crate) clear_draft: bool,
 }
 
+impl UploadReplyOptions {
+    fn active(c: &TelegramClient, chat: ChatId) -> Self {
+        let (reply_to_id, top_msg_id) = super::DraftTarget::active(c, chat).upload_reply_ids(None);
+        Self {
+            reply_to_id,
+            top_msg_id,
+            ..Self::default()
+        }
+    }
+}
+
 impl Default for UploadReplyOptions {
     fn default() -> Self {
         Self {
@@ -153,24 +164,8 @@ pub(crate) fn handle_send_attachment(
     bytes: Vec<u8>,
     caption: String,
 ) {
-    let top_msg_id = if c.active_chat == Some(chat) {
-        c.topic_id()
-    } else {
-        None
-    };
-    handle_send_attachment_with_reply(
-        c,
-        chat,
-        file_name,
-        mime_type,
-        bytes,
-        caption,
-        UploadReplyOptions {
-            reply_to_id: None,
-            top_msg_id,
-            clear_draft: true,
-        },
-    );
+    let reply = UploadReplyOptions::active(c, chat);
+    handle_send_attachment_with_reply(c, chat, file_name, mime_type, bytes, caption, reply);
 }
 
 pub(crate) fn handle_send_attachment_with_reply(
@@ -289,21 +284,8 @@ pub(crate) fn enqueue_voice_upload(
     chat: ChatId,
     encoded: crangram_voip::audio::VoiceNoteEncoded,
 ) {
-    let top_msg_id = if c.active_chat == Some(chat) {
-        c.topic_id()
-    } else {
-        None
-    };
-    enqueue_voice_upload_with_reply(
-        c,
-        chat,
-        encoded,
-        UploadReplyOptions {
-            reply_to_id: None,
-            top_msg_id,
-            clear_draft: true,
-        },
-    );
+    let reply = UploadReplyOptions::active(c, chat);
+    enqueue_voice_upload_with_reply(c, chat, encoded, reply);
 }
 
 pub(crate) fn enqueue_voice_upload_with_reply(

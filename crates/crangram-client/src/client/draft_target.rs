@@ -39,6 +39,24 @@ impl DraftTarget {
         }
     }
 
+    fn thread_root(self) -> Option<i32> {
+        self.topic_id
+            .filter(|&id| id > crate::TopicHistory::GENERAL)
+    }
+
+    /// Captures the addressed message and optional thread root for a pending upload.
+    #[must_use]
+    pub fn upload_reply_ids(self, parent: Option<i64>) -> (Option<i64>, Option<i32>) {
+        messaging::reply_ids(self.thread_root(), parent)
+    }
+
+    /// Addresses a message or a quote within the selected forum topic.
+    #[must_use]
+    pub fn reply_header(self, parent: Option<i64>) -> Option<enums::InputReplyTo> {
+        let (reply, root) = self.upload_reply_ids(parent);
+        messaging::reply_header(reply.and_then(|id| i32::try_from(id).ok()), root)
+    }
+
     fn valid(self) -> bool {
         self.topic_id
             .is_none_or(|id| id > 0 && matches!(self.chat, ChatId::Channel(_)))
@@ -57,7 +75,7 @@ impl DraftTarget {
         Some(functions::messages::SaveDraft {
             no_webpage: false,
             invert_media: false,
-            reply_to: messaging::reply_header(None, self.topic_id),
+            reply_to: messaging::reply_header(None, self.thread_root()),
             peer,
             message: text,
             entities: None,

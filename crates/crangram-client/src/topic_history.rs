@@ -24,6 +24,10 @@ pub struct TopicHistory {
 }
 
 impl TopicHistory {
+    /// Telegram reserves topic 1 for the ordinary messages of a forum.
+    /// See <https://core.telegram.org/api/forum>.
+    pub const GENERAL: i32 = 1;
+
     /// Builds a thread view at the latest page or around a linked post.
     #[must_use]
     pub fn new(chat: ChatId, topic_id: i32, anchor: Option<i32>) -> Self {
@@ -103,10 +107,13 @@ impl TopicHistory {
         if peer_to_chat_id(peer) != self.chat {
             return;
         }
-        let Some(enums::MessageReplyHeader::MessageReplyHeader(h)) = reply else {
-            return;
+        let belongs = if self.topic_id == Self::GENERAL {
+            !matches!(reply, Some(enums::MessageReplyHeader::MessageReplyHeader(h)) if h.forum_topic)
+        } else {
+            matches!(reply, Some(enums::MessageReplyHeader::MessageReplyHeader(h))
+                if matches_thread(h, self.chat, self.topic_id))
         };
-        if matches_thread(h, self.chat, self.topic_id) {
+        if belongs {
             self.include(i64::from(id));
         }
     }
