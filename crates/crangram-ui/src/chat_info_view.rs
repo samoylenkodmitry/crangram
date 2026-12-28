@@ -10,13 +10,13 @@ use crangram_voip::protocol::CallMedia;
 use cranpose::{
     AsyncImage,
     clipboard_session::clipboard_write_text,
-    liquid::LiquidScrollEdge,
     prelude::{
         Alignment, Box, BoxSpec, Brush, Color, Column, ColumnSpec, ContentScale,
         HorizontalAlignment, ImageRequest, LazyColumn, LazyColumnSpec, LazyItems, LazyListScope,
         LinearArrangement, Modifier, PaddingValues, Point, RoundedCornerShape, Row, RowSpec,
-        ScrollState, Text, TextOptions, TextOverflow, TextWithOptions, VerticalAlignment,
-        composable, remember, rememberLazyListState, rememberMutableStateOf, window_insets,
+        ScrollState, Size, Text, TextOptions, TextOverflow, TextWithOptions, VerticalAlignment,
+        composable, derivedStateOf, remember, rememberLazyListState, rememberMutableStateOf,
+        window_insets,
     },
     text::FontWeight,
     widgets::{CircularProgressIndicator, DialogSpec, FlowRow, FlowSpec},
@@ -166,6 +166,7 @@ fn ChatInfoContents(
 
     let more = rememberMutableStateOf(|| false);
     let list = rememberLazyListState();
+    let controls = rememberMutableStateOf(|| Size::ZERO);
     let insets = window_insets().safe_area;
     let info = Arc::new(info);
     let _ = is_open;
@@ -930,9 +931,19 @@ fn ChatInfoContents(
                     }
                 },
             );
-            crate::glass::ScrollEdgeOverlay(LiquidScrollEdge::Top, insets.top + 56.0);
+            // The avatar occupies the space between the controls at rest.
+            let covered = derivedStateOf(move || {
+                let height = controls.get().height;
+                if list.first_visible_item_index() == 0 {
+                    height.min(insets.top + list.first_visible_item_scroll_offset())
+                } else {
+                    height
+                }
+            });
+            crate::header_blur::HeaderBlur(covered.get(), palette);
             Box(
                 Modifier::empty()
+                    .report_size_state(controls)
                     .width_in(0.0, 600.0)
                     .fill_max_width()
                     .align(Alignment::TOP_CENTER)

@@ -22,6 +22,7 @@ mod forum_topics;
 mod forward_dialog;
 mod glass;
 mod glass_panel;
+mod header_blur;
 mod icons;
 mod live_glass;
 mod media_album;

@@ -6,6 +6,7 @@ use crangram_client::{
     DialogSummary,
 };
 use crangram_ui::{CrangramPreview, PreviewCommands, PreviewOverlays};
+use cranpose::prelude::{CompositionLocalProvider, EdgeInsets, local_safe_area_insets};
 use cranpose_coroflow::{ProvideTestScheduler, ProvideViewModelStore, ViewModelStore};
 use cranpose_testing::{RobotTestRule, TestRenderer, create_headless_robot_test};
 
@@ -139,12 +140,23 @@ pub(crate) fn render_commands(
     commands: PreviewCommands,
     scheduler: Option<Rc<TestScheduler>>,
 ) -> Robot {
+    render_with_insets(snapshot, commands, scheduler, EdgeInsets::default())
+}
+
+pub(crate) fn render_with_insets(
+    snapshot: AppSnapshot,
+    commands: PreviewCommands,
+    scheduler: Option<Rc<TestScheduler>>,
+    insets: EdgeInsets,
+) -> Robot {
     let store = ViewModelStore::default();
     store.put((), commands);
     let mut robot = create_headless_robot_test(480, 800, move || {
         let content = || {
-            ProvideViewModelStore(store.clone(), || {
-                CrangramPreview(snapshot.clone(), PreviewOverlays::default());
+            CompositionLocalProvider([local_safe_area_insets().provides(insets)], || {
+                ProvideViewModelStore(store.clone(), || {
+                    CrangramPreview(snapshot.clone(), PreviewOverlays::default());
+                });
             });
         };
         match &scheduler {

@@ -2,6 +2,8 @@
 
 #![cfg(feature = "preview")]
 
+#[path = "support/header_blur.rs"]
+mod header_blur;
 mod support;
 
 use std::{cell::RefCell, rc::Rc};
@@ -11,7 +13,8 @@ use crangram_client::{
     AppSnapshot, ChatId, ClientCommand, ForumPaging, ForumTopicSummary, TopicHistory,
 };
 use crangram_ui::PreviewCommands;
-use support::{Robot, SENT, conversation, render, render_commands};
+use cranpose::prelude::EdgeInsets;
+use support::{Robot, SENT, conversation, render, render_with_insets};
 
 const FORUM: ChatId = ChatId::Channel(700);
 
@@ -52,6 +55,10 @@ struct Forum {
 
 // A forum whose server opens the topic that the client asks for.
 fn open(snapshot: AppSnapshot) -> Forum {
+    open_with_insets(snapshot, EdgeInsets::default())
+}
+
+fn open_with_insets(snapshot: AppSnapshot, insets: EdgeInsets) -> Forum {
     let server = MutableStateFlow::new(snapshot.clone());
     let sent = Rc::new(RefCell::new(Vec::new()));
     let (replies, log) = (server.clone(), Rc::clone(&sent));
@@ -69,7 +76,7 @@ fn open(snapshot: AppSnapshot) -> Forum {
         log.borrow_mut().push(command);
     })
     .with_snapshots(server.as_state_flow());
-    let robot = render_commands(snapshot, commands, None);
+    let robot = render_with_insets(snapshot, commands, None, insets);
     Forum {
         robot,
         server,
@@ -333,4 +340,26 @@ fn a_topic_announces_unread_count_and_the_state_of_its_icons() {
         tree.root(),
         "Releases, pinned, closed, 17 unread"
     ));
+}
+
+#[test]
+fn the_header_protects_the_member_count_on_a_scrolled_forum_and_in_its_thread() {
+    for insets in header_blur::insets() {
+        let mut view = open_with_insets(long_forum(), insets);
+        scroll_topics(&mut view);
+        header_blur::check_header(&mut view.robot, "chat-header-info", insets.top);
+        let middle = view.robot.viewport_size().1 as f32 / 2.0;
+        let row = (1..=40)
+            .map(|id| format!("forum-topic-{id}"))
+            .find(|tag| {
+                view.robot
+                    .find_by_tag(tag)
+                    .bounds()
+                    .is_some_and(|bounds| bounds.y <= middle && middle < bounds.y + bounds.height)
+            })
+            .expect("a topic at the middle of the list");
+        view.tap(&row);
+        assert!(!view.shows_topics());
+        header_blur::check_header(&mut view.robot, "chat-header-info", insets.top);
+    }
 }

@@ -2,6 +2,8 @@
 
 #![cfg(feature = "preview")]
 
+#[path = "support/header_blur.rs"]
+mod header_blur;
 #[path = "support/search.rs"]
 mod search;
 mod support;
@@ -372,4 +374,18 @@ fn the_search_is_a_round_button_until_it_is_asked_for() {
     assert!(!robot.find_by_tag("dialog-search-input").exists());
     robot.find_by_tag("open-search-btn").assert_exists();
     assert!(on_screen(&mut robot, "Chat 1"), "all the chats are back");
+}
+
+#[test]
+fn scrolling_chats_stay_blurred_behind_the_folder_tabs() {
+    for insets in header_blur::insets() {
+        let mut robot =
+            support::render_with_insets(many_chats(), PreviewCommands::default(), None, insets);
+        robot.set_viewport(320, 640);
+        robot.wait_for_motion();
+        let from = robot.find_by_text("Chat 6").center().expect("sixth row");
+        let to = robot.find_by_text("Chat 1").center().expect("first row");
+        robot.drag(from.x, from.y, to.x, to.y);
+        header_blur::check_header(&mut robot, "tab-lens", insets.top);
+    }
 }
