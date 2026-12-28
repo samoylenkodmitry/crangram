@@ -63,6 +63,7 @@ pub(crate) struct MessagesSlice {
     pub(crate) jump_target_message_id: Option<i64>,
     pub(crate) message_read_by: Option<MessageReadByState>,
     pub(crate) forum_topics: Arc<[ForumTopicSummary]>,
+    pub(crate) forum_paging: crangram_client::ForumPaging,
     pub(crate) active_forum_topic_id: Option<i32>,
 }
 
@@ -129,6 +130,7 @@ fn messages_slice_from(snap: &AppSnapshot) -> MessagesSlice {
         jump_target_message_id: snap.jump_target_message_id,
         message_read_by: snap.message_read_by.clone(),
         forum_topics: Arc::from(snap.forum_topics.as_slice()),
+        forum_paging: snap.forum_paging,
         active_forum_topic_id: snap.active_forum_topic_id,
     }
 }

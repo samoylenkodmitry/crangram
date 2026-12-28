@@ -7,7 +7,9 @@ mod support;
 use std::{cell::RefCell, rc::Rc};
 
 use coroflow::MutableStateFlow;
-use crangram_client::{AppSnapshot, ChatId, ClientCommand, ForumTopicSummary};
+use crangram_client::{
+    AppSnapshot, ChatId, ClientCommand, ForumPaging, ForumTopicSummary, TopicHistory,
+};
 use crangram_ui::PreviewCommands;
 use support::{Robot, SENT, conversation, render, render_commands};
 
@@ -57,6 +59,11 @@ fn open(snapshot: AppSnapshot) -> Forum {
         if let ClientCommand::SelectForumTopic { topic_id, .. } = command {
             let mut state = replies.value();
             state.active_forum_topic_id = topic_id;
+            replies.set(state);
+        }
+        if let ClientCommand::LoadMoreForumTopics(FORUM) = command {
+            let mut state = replies.value();
+            state.forum_paging = ForumPaging::Loading;
             replies.set(state);
         }
         log.borrow_mut().push(command);
@@ -144,4 +151,186 @@ fn a_link_to_a_topic_or_to_a_message_opens_the_messages() {
     forum.server.set(state);
     forum.robot.wait_for_motion();
     assert!(!forum.shows_topics());
+}
+
+fn long_forum() -> AppSnapshot {
+    let mut snapshot = forum();
+    snapshot.forum_topics = (1..=40)
+        .map(|id| topic(id, &format!("Topic {id}")))
+        .collect();
+    snapshot
+}
+
+#[test]
+fn back_from_a_topic_preserves_the_position_in_a_long_forum() {
+    let mut forum = open(long_forum());
+    let (upper, lower) = scroll_topics(&mut forum);
+    let (tag, before) = (1..=40)
+        .find_map(|id| {
+            let tag = format!("forum-topic-{id}");
+            let rect = forum.robot.find_by_tag(&tag).bounds()?;
+            (rect.y > upper && rect.y < lower).then_some((tag, rect))
+        })
+        .expect("visible topic");
+    assert!(
+        !forum.robot.find_by_tag("forum-topic-all").exists(),
+        "the list scrolled"
+    );
+    forum.tap(&tag);
+    assert!(!forum.shows_topics());
+    forum.tap("chat-back");
+    let after = forum
+        .robot
+        .find_by_tag(&tag)
+        .bounds()
+        .expect("same topic is visible after Back");
+    assert!(
+        (before.y - after.y).abs() < 1.0,
+        "{tag} moved from {} to {}",
+        before.y,
+        after.y
+    );
+}
+
+fn page_requests(forum: &Forum) -> usize {
+    forum
+        .sent
+        .borrow()
+        .iter()
+        .filter(|cmd| matches!(cmd, ClientCommand::LoadMoreForumTopics(FORUM)))
+        .count()
+}
+
+#[test]
+fn the_last_visible_row_requests_one_more_page_and_a_retry_is_explicit() {
+    let mut snap = forum();
+    snap.forum_paging = ForumPaging::More { after_topic: 61 };
+    let mut view = open(snap.clone());
+    assert_eq!(page_requests(&view), 1);
+    snap = view.server.value();
+    assert_eq!(snap.forum_paging, ForumPaging::Loading);
+    snap.forum_topics[1].unread_count = 18;
+    view.server.set(snap.clone());
+    view.robot.wait_for_motion();
+    view.robot
+        .find_by_tag("loading-forum-topics")
+        .assert_exists();
+    snap.forum_paging = ForumPaging::Retry;
+    view.server.set(snap.clone());
+    view.robot.wait_for_motion();
+    assert_eq!(page_requests(&view), 1);
+    view.tap("retry-forum-topics");
+    assert_eq!(page_requests(&view), 2);
+    snap.forum_paging = ForumPaging::Complete;
+    snap.forum_topics.push(topic(82, "Photos"));
+    view.server.set(snap);
+    view.robot.wait_for_motion();
+    view.tap("forum-topic-82");
+    view.robot.find_by_text("Photos").assert_exists();
+    view.tap("chat-back");
+    assert_eq!(page_requests(&view), 2);
+    view.robot.find_by_tag("forum-topic-82").assert_exists();
+}
+
+#[test]
+fn offscreen_pages_and_hidden_forum_lists_do_not_request_topics() {
+    let mut snap = long_forum();
+    snap.forum_paging = ForumPaging::More { after_topic: 40 };
+    let mut view = open(snap.clone());
+    assert_eq!(page_requests(&view), 0);
+    view.tap("forum-topic-all");
+    snap.forum_topics.truncate(2);
+    view.server.set(snap);
+    view.robot.wait_for_motion();
+    assert_eq!(page_requests(&view), 0);
+}
+
+fn scroll_topics(forum: &mut Forum) -> (f32, f32) {
+    let from = forum
+        .robot
+        .find_by_tag("forum-topic-9")
+        .center()
+        .expect("lower row");
+    let to = forum
+        .robot
+        .find_by_tag("forum-topic-2")
+        .center()
+        .expect("upper row");
+    forum.robot.drag(from.x, from.y, to.x, to.y);
+    forum.robot.wait_for_motion();
+    (to.y, from.y)
+}
+
+#[test]
+fn scrolling_into_the_last_topic_requests_the_next_page_once() {
+    let mut snap = long_forum();
+    snap.forum_topics.truncate(14);
+    snap.forum_paging = ForumPaging::More { after_topic: 14 };
+    let mut view = open(snap);
+    assert_eq!(page_requests(&view), 0);
+    scroll_topics(&mut view);
+    assert_eq!(page_requests(&view), 1);
+    let mut reply = view.server.value();
+    reply.forum_topics.push(topic(81, "Archive"));
+    reply.forum_paging = ForumPaging::Complete;
+    view.server.set(reply);
+    view.robot.wait_for_motion();
+    view.robot.find_by_tag("forum-topic-14").assert_exists();
+    assert_eq!(page_requests(&view), 1);
+}
+
+#[test]
+fn a_failed_first_page_still_offers_retry_and_all_messages() {
+    let mut snap = forum();
+    snap.forum_topics.clear();
+    snap.forum_paging = ForumPaging::Retry;
+    let mut view = open(snap);
+    assert_eq!(page_requests(&view), 0);
+    view.robot.find_by_tag("forum-topic-all").assert_exists();
+    view.tap("retry-forum-topics");
+    assert_eq!(page_requests(&view), 1);
+    view.server.set(forum());
+    view.robot.wait_for_motion();
+    view.robot.find_by_tag("forum-topic-1").assert_exists();
+}
+
+#[test]
+fn general_and_all_messages_select_different_histories() {
+    let mut view = open(forum());
+    view.tap("forum-topic-1");
+    view.robot.find_by_text("General").assert_exists();
+    view.tap("chat-back");
+    view.tap("forum-topic-all");
+    view.robot.find_by_text("All messages").assert_exists();
+    let histories: Vec<_> = view
+        .sent
+        .borrow()
+        .iter()
+        .filter_map(|cmd| match cmd {
+            ClientCommand::SelectForumTopic {
+                chat: FORUM,
+                topic_id,
+            } => Some(*topic_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(histories, [Some(TopicHistory::GENERAL), None]);
+}
+
+#[test]
+fn a_topic_announces_unread_count_and_the_state_of_its_icons() {
+    use cranpose_testing::robot_assertions::semantics_contain_text;
+    let mut snap = forum();
+    let row = &mut snap.forum_topics[1];
+    row.pinned = true;
+    row.closed = true;
+    row.unread_count = 17;
+    let mut robot = render(snap, |_| {});
+    robot.shell_mut().set_semantics_enabled(true);
+    robot.wait_for_motion();
+    let tree = robot.shell_mut().semantics_tree().expect("forum semantics");
+    assert!(semantics_contain_text(
+        tree.root(),
+        "Releases, pinned, closed, 17 unread"
+    ));
 }

@@ -633,11 +633,34 @@ pub(crate) fn MessagePane(
     let in_chat_search = msgs_slice.in_chat_search;
     let jump_target_id = msgs_slice.jump_target_message_id;
     let message_read_by = msgs_slice.message_read_by;
+    // Keep the topic position while the message timeline occupies the pane.
+    let topic_list = rememberLazyListState();
     let forum_topics = msgs_slice.forum_topics;
     let active_forum_topic_id = msgs_slice.active_forum_topic_id;
     let forum_page = vm.get().forum_page().collectAsStateWithLifecycle().get();
-    let in_forum = is_active && !forum_topics.is_empty();
+    let forum_paging = msgs_slice.forum_paging;
+    let in_forum = is_active
+        && (!forum_topics.is_empty() || forum_paging != crangram_client::ForumPaging::Complete);
     let topics_open = in_forum && forum_page == ForumPage::Topics;
+    if topics_open && let crangram_client::ForumPaging::More { after_topic } = forum_paging {
+        // Index zero is All messages. The last topic therefore has index forum_topics.len().
+        let last = forum_topics.len();
+        CollectFlow(
+            (chat_id, after_topic, last),
+            snapshotFlow(move || {
+                topic_list
+                    .with_layout_info(|info| {
+                        info.visible_items_info
+                            .last()
+                            .is_some_and(|row| row.index >= last)
+                    })
+                    .unwrap_or_default()
+            })
+            .filter(|visible| *visible)
+            .take(1),
+            move |_| vm.get().on_load_more_topics(chat_id, forum_paging),
+        );
+    }
     let in_topic = in_forum && !topics_open;
     BackHandler(in_topic, move || vm.get().on_show_topics(chat_id));
     let unread_count = dialog.as_ref().map_or(0, |d| d.unread_count);
@@ -813,12 +836,13 @@ pub(crate) fn MessagePane(
         },
     );
 
-    let last_older_total = rememberMutableStateOf(|| None::<(ChatId, usize)>);
+    let last_older_total = rememberMutableStateOf(|| None::<(DraftTarget, usize)>);
     // Auto-fetch older messages when scrolling close to the top of the reversed timeline,
     // using the actual last visible item index rather than only the first visible index.
     CollectFlow(
         (
-            chat_id,
+            target,
+            is_reading,
             has_more_history,
             is_secret,
             history_loading,
@@ -836,15 +860,16 @@ pub(crate) fn MessagePane(
             if first_visible == 0 && unseen_below.get_non_reactive() > 0 {
                 unseen_below.set(0);
             }
-            if has_more_history
+            if is_reading
+                && has_more_history
                 && !is_secret
                 && !history_loading
                 && first_visible > 0
                 && total_items > 4
                 && last_visible.is_some_and(|idx| idx.saturating_add(6) >= total_items)
-                && last_older_total.get_non_reactive() != Some((chat_id, total_items))
+                && last_older_total.get_non_reactive() != Some((target, total_items))
             {
-                last_older_total.set(Some((chat_id, total_items)));
+                last_older_total.set(Some((target, total_items)));
                 vm.get().on_load_older();
             }
         },
@@ -1050,6 +1075,8 @@ pub(crate) fn MessagePane(
                     ForumTopicsPage(
                         chat_id,
                         Arc::clone(&forum_topics_page),
+                        topic_list,
+                        forum_paging,
                         CoveredEdges {
                             top: top_chrome_h,
                             bottom: bottom_chrome_h,

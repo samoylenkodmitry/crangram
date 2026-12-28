@@ -109,6 +109,7 @@ pub(crate) fn conversation() -> AppSnapshot {
         expression_picker: Default::default(),
         message_read_by: None,
         forum_topics: vec![],
+        forum_paging: crangram_client::ForumPaging::Complete,
         active_forum_topic_id: None,
         contact_search_results: vec![],
         pending_export: None,
