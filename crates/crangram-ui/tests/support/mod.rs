@@ -95,6 +95,7 @@ pub(crate) fn conversation() -> AppSnapshot {
         active_dc_id: 2,
         active_layer: 237,
         history_loading: false,
+        history_error: None,
         has_more_history: false,
         first_unread_id: None,
         read_inbox_max_id: 0,

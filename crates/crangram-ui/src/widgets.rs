@@ -384,12 +384,12 @@ pub(crate) fn glass_chrome_material(palette: CrangramPalette, shape: LiquidShape
             palette.sidebar_bg.0,
             palette.sidebar_bg.1,
             palette.sidebar_bg.2,
-            0.72,
+            0.35,
         )
     } else {
-        Color(1.0, 1.0, 1.0, 0.68)
+        Color(1.0, 1.0, 1.0, 0.52)
     };
-    Glass::regular().shape(shape).tint(tint)
+    crate::glass::material().shape(shape).tint(tint)
 }
 
 pub(crate) fn glass_modal_modifier(
@@ -436,10 +436,12 @@ pub(crate) fn PillButton(
     on_click: impl Fn() + 'static,
 ) {
     let click = Rc::new(on_click);
-    let glass = Glass::regular().shape(LiquidShape::Capsule).tint(bg);
+    let glass = crate::glass::material()
+        .shape(LiquidShape::Capsule)
+        .tint(bg);
     Box(
         modifier
-            .height_in(38.0, f32::INFINITY)
+            .height_in(44.0, f32::INFINITY)
             .glass_effect(glass)
             .clickable(move |_: Point| click())
             .padding_symmetric(14.0, 8.0),
@@ -475,7 +477,9 @@ pub(crate) fn PillButtonEnabled(
     } else {
         Color(fg.0, fg.1, fg.2, fg.3 * 0.72)
     };
-    let glass = Glass::regular().shape(LiquidShape::Capsule).tint(eff_bg);
+    let glass = crate::glass::material()
+        .shape(LiquidShape::Capsule)
+        .tint(eff_bg);
     let mut mod_chain = modifier.height_in(40.0, f32::INFINITY).glass_effect(glass);
     if enabled {
         mod_chain = mod_chain.clickable(move |_: Point| click());
@@ -740,15 +744,7 @@ pub(crate) fn StyledTextField(
     let pad_h = spec.pad_h;
     let pad_v = spec.pad_v;
     let field_mod = wire_key_handlers(
-        modifier
-            .height_in(40.0, f32::INFINITY)
-            .background(palette.surface)
-            .rounded_corners(radius)
-            .border(
-                1.0,
-                Brush::solid(palette.divider),
-                RoundedCornerShape::uniform(radius),
-            )
+        glass_modal_modifier(modifier.height_in(44.0, f32::INFINITY), radius, palette)
             .padding_symmetric(pad_h, pad_v),
         state,
         spec.on_submit,
@@ -799,14 +795,14 @@ pub(crate) fn StyledSearchField(
             palette.surface.0,
             palette.surface.1,
             palette.surface.2,
-            0.68,
+            0.39,
         )
     } else {
         Color(
             palette.surface.0,
             palette.surface.1,
             palette.surface.2,
-            0.78,
+            0.41,
         )
     };
     let clear_key = on_clear.clone();
@@ -823,16 +819,16 @@ pub(crate) fn StyledSearchField(
                 }
                 false
             })
-            .height_in(38.0, f32::INFINITY)
+            .height_in(44.0, f32::INFINITY)
             .glass_effect(
-                Glass::regular()
+                crate::glass::material()
                     .shape(LiquidShape::Capsule)
                     .tint(search_tint),
             )
             .border(
                 1.0,
-                Brush::solid(palette.divider),
-                RoundedCornerShape::uniform(19.0),
+                Brush::solid(Color::from_rgba_u8(178, 225, 255, 82)),
+                RoundedCornerShape::uniform(22.0),
             )
             .padding_each(12.0, 6.0, 8.0, 6.0),
         state,

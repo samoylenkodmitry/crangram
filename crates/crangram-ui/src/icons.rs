@@ -2,12 +2,9 @@
 
 use std::{f32::consts::PI, rc::Rc};
 
-use cranpose::{
-    liquid::{Glass, LiquidModifierExt, LiquidShape},
-    prelude::{
-        Alignment, Box, BoxSpec, Brush, Canvas, Color, DrawScope, DrawStyle, Modifier, Path, Point,
-        Rect, Size, Stroke, StrokeCap, StrokeJoin, composable,
-    },
+use cranpose::prelude::{
+    Alignment, Box, BoxSpec, Brush, Canvas, Color, DrawScope, DrawStyle, Modifier, Path, Point,
+    Rect, Size, Stroke, StrokeCap, StrokeJoin, composable,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,6 +35,8 @@ pub(crate) enum IconKind {
     Clock,
     Alert,
     Download,
+    Share,
+    Refresh,
     Photo,
     Document,
     Location,
@@ -82,6 +81,8 @@ impl IconKind {
             Self::DoubleCheck => "Read",
             Self::Clock => "Pending",
             Self::Alert => "Alert",
+            Self::Share => "Share",
+            Self::Refresh => "Refresh",
             Self::Download => "Download",
             Self::Photo => "Photo",
             Self::Document => "Document",
@@ -215,19 +216,31 @@ pub(crate) fn VectorIconButton(
     spec: IconButtonSpec,
     on_click: impl Fn() + 'static,
 ) {
+    VectorIconButtonWithModifier(kind, spec, Modifier::empty(), on_click);
+}
+
+#[composable]
+pub(crate) fn VectorIconButtonWithModifier(
+    kind: IconKind,
+    spec: IconButtonSpec,
+    modifier: Modifier,
+    on_click: impl Fn() + 'static,
+) {
     let click = Rc::new(on_click);
     let icon_size = (spec.visual_size * 0.50).max(12.0);
     Box(
-        Modifier::empty()
+        modifier
             .size_points(spec.hit_size, spec.hit_size)
             .content_description(kind.label())
             .clickable(move |_: Point| click()),
         BoxSpec::new().content_alignment(Alignment::CENTER),
         move || {
             let visual_mod = if spec.bg.3 > 0.01 {
-                Modifier::empty()
-                    .size_points(spec.visual_size, spec.visual_size)
-                    .glass_effect(Glass::regular().shape(LiquidShape::Capsule).tint(spec.bg))
+                crate::glass::panel(
+                    Modifier::empty().size_points(spec.visual_size, spec.visual_size),
+                    spec.visual_size * 0.5,
+                    spec.bg,
+                )
             } else {
                 Modifier::empty().size_points(spec.visual_size, spec.visual_size)
             };
@@ -274,6 +287,32 @@ fn draw_icon(scope: &mut dyn DrawScope, kind: IconKind, color: Color) {
     let radii = cranpose::prelude::CornerRadii::uniform(s * 0.10);
 
     match kind {
+        IconKind::Share => {
+            for (a, b, c, d) in [
+                (0.50, 0.59, 0.50, 0.07),
+                (0.50, 0.07, 0.31, 0.26),
+                (0.50, 0.07, 0.69, 0.26),
+                (0.32, 0.42, 0.16, 0.42),
+                (0.16, 0.42, 0.16, 0.89),
+                (0.16, 0.89, 0.84, 0.89),
+                (0.84, 0.89, 0.84, 0.42),
+                (0.84, 0.42, 0.68, 0.42),
+            ] {
+                scope.draw_line(brush.clone(), pt(s, a, b), pt(s, c, d), thin);
+            }
+        }
+        IconKind::Refresh => {
+            scope.draw_arc(
+                brush.clone(),
+                pt(s, 0.5, 0.54),
+                s * 0.35,
+                -PI * 0.30,
+                PI * 1.86,
+                stroke,
+            );
+            scope.draw_line(brush.clone(), pt(s, 0.44, 0.055), pt(s, 0.61, 0.19), thin);
+            scope.draw_line(brush, pt(s, 0.61, 0.19), pt(s, 0.45, 0.34), thin);
+        }
         IconKind::Menu => {
             for y in [0.26, 0.50, 0.74] {
                 scope.draw_line(brush.clone(), pt(s, 0.16, y), pt(s, 0.84, y), stroke);

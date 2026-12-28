@@ -144,6 +144,25 @@ pub enum DownloadTarget {
 }
 
 impl DownloadTarget {
+    /// Identifies the actual Telegram photo variant, including replacements on edits.
+    #[must_use]
+    pub fn photo_cache_key(&self) -> Option<String> {
+        let Self::CloudPhoto {
+            chat,
+            message_id,
+            photo_id,
+            thumb_size,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        Some(format!(
+            "photo_{}_{message_id}_{photo_id}_{thumb_size}",
+            chat.stable_key()
+        ))
+    }
+
     /// Returns the storage DC ID advertised by the server.
     #[must_use]
     pub const fn dc_id(&self) -> i16 {

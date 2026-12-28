@@ -15,6 +15,7 @@ mod dialog_list;
 mod drop_handler;
 mod expression_picker;
 mod forward_dialog;
+mod glass;
 mod icons;
 mod media_album;
 mod media_cards;

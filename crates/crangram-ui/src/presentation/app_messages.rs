@@ -26,6 +26,7 @@ pub(crate) enum AppEvent {
     OpenSecretSheet,
     CloseActiveChat,
     FocusSearch,
+    SearchInChat(ChatId),
     SearchQuery(String),
 }
 

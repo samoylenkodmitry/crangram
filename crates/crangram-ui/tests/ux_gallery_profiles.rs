@@ -75,8 +75,14 @@ fn gallery_navigates_across_chat_photos_zooms_saves_and_closes() {
     robot.find_by_tag("media-gallery-modal").assert_exists();
     robot.find_by_text("1 of 2 · 12:11").assert_exists();
 
-    // Advance to the second photo via the Liquid Glass Next button.
-    assert!(robot.find_by_tag("gallery-next-btn").click());
+    assert!(!robot.find_by_tag("gallery-next-btn").exists());
+    let stage = robot
+        .find_by_tag("gallery-stage")
+        .bounds()
+        .expect("photo surface");
+    assert!(stage.width >= 479.0 && stage.height >= 799.0, "{stage:?}");
+    let (x, y) = (stage.width / 2.0, stage.height / 2.0);
+    robot.drag(x * 1.8, y, x * 0.2, y);
     robot.wait_for_motion();
     robot.find_by_text("2 of 2 · 12:12").assert_exists();
     robot.find_by_text("Second shot").assert_exists();
@@ -90,10 +96,22 @@ fn gallery_navigates_across_chat_photos_zooms_saves_and_closes() {
     robot.wait_for_motion();
     robot.find_by_text("1 of 2 · 12:11").assert_exists();
 
-    // Cycle zoom and trigger Save export.
-    assert!(robot.find_by_tag("gallery-zoom-btn").click());
+    assert!(!robot.find_by_tag("gallery-zoom-btn").exists());
+    robot.find_by_text("100%").assert_exists();
+    for time in [1000, 1200] {
+        let shell = robot.shell_mut();
+        let mut event = shell.exact_pointer_event_time(None);
+        event.platform_time_ms = Some(time);
+        shell.set_cursor_at_event_time(x, y, event);
+        assert!(shell.pointer_pressed_at_event_time(event));
+        event.platform_time_ms = Some(time + 30);
+        shell.pointer_released_at_event_time(event);
+    }
     robot.wait_for_motion();
-    robot.find_by_text("2x").assert_exists();
+    robot.find_by_text("200%").assert_exists();
+    robot.drag(x * 1.8, y, x * 0.2, y);
+    robot.wait_for_motion();
+    robot.find_by_text("1 of 2 · 12:11").assert_exists();
 
     assert!(robot.find_by_tag("gallery-save-btn").click());
     robot.wait_for_motion();

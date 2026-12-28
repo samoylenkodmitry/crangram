@@ -8,7 +8,7 @@ use crangram_client::model::{
 };
 use cranpose::{
     MutableState,
-    liquid::{Glass, LiquidModifierExt, LiquidShape},
+    liquid::{LiquidModifierExt, LiquidShape},
     prelude::{
         Alignment, Box, BoxSpec, Color, Column, ColumnSpec, DragAndDropTarget, DragHover,
         DroppedData, Key, KeyEventType, LazyColumn, LazyColumnSpec, LazyItems, LazyListScope,
@@ -27,14 +27,14 @@ use cranpose_coroflow::{
 use crate::{
     data::AppServices,
     drop_handler::{dropped_text_payload, send_dropped_items},
-    icons::{BrandMark, IconButtonSpec, IconKind, VectorIcon, VectorIconButton},
+    icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButton},
     message_view::MessagePaneDrop,
     presentation::{AppMessages, DialogListViewModel, NewChatViewModel},
     theme::{CrangramPalette, text_style},
     widgets::{
         Avatar, AvatarSpec, Callback, ConnectionDot, CrangramVerticalScrollbar, FocusRef,
         InputFieldSpec, PillButton, StyledSearchField, StyledTextField, format_compact_u32,
-        glass_bar_modifier, glass_modal_modifier, single_line_options,
+        glass_modal_modifier, single_line_options,
     },
 };
 
@@ -179,7 +179,6 @@ pub(crate) fn DialogListPane(
     Column(
         modifier
             .fill_max_height()
-            .background(palette.sidebar_bg)
             .padding_each(0.0, 0.0, 0.0, bottom_pad),
         ColumnSpec::new(),
         move || {
@@ -201,14 +200,6 @@ pub(crate) fn DialogListPane(
             if active_folder_id == 1 && !showing_search {
                 ArchivedFolderBanner(palette, vm);
             }
-            Box(
-                Modifier::empty()
-                    .fill_max_width()
-                    .height(1.0)
-                    .background(palette.divider),
-                BoxSpec::new(),
-                || {},
-            );
             if visible_dialogs.is_empty() && archived_tab.is_none() {
                 EmptyDialogsState(showing_search.then_some(search_phase), &connection, palette);
             } else {
@@ -216,10 +207,15 @@ pub(crate) fn DialogListPane(
                 let archived_row = archived_tab.clone();
                 let show_footer = has_more_dialogs || dialogs_loading;
                 Box(
-                    Modifier::empty()
-                        .fill_max_width()
-                        .weight(1.0)
-                        .clip_to_bounds(),
+                    glass_modal_modifier(
+                        Modifier::empty()
+                            .fill_max_width()
+                            .weight(1.0)
+                            .padding_each(6.0, 3.0, 6.0, 8.0),
+                        26.0,
+                        palette,
+                    )
+                    .clip_to_bounds(),
                     BoxSpec::new(),
                     move || {
                         let rows_list = Arc::clone(&rows);
@@ -287,6 +283,17 @@ pub(crate) fn DialogListPane(
                                                 quick_action_dialog.set(Some(item_menu.clone()));
                                             },
                                         );
+                                        if idx + 1 < offset + count {
+                                            Box(
+                                                Modifier::empty()
+                                                    .fill_max_width()
+                                                    .padding_each(64.0, 0.0, 12.0, 0.0)
+                                                    .height(0.7)
+                                                    .background(palette.divider),
+                                                BoxSpec::new(),
+                                                || {},
+                                            );
+                                        }
                                     },
                                 );
                             },
@@ -319,7 +326,8 @@ fn DialogListHeader(
     vm: Handle<DialogListViewModel>,
 ) {
     Row(
-        glass_bar_modifier(Modifier::empty().fill_max_width(), 0.0, palette)
+        Modifier::empty()
+            .fill_max_width()
             .padding_symmetric(8.0, 6.0),
         RowSpec::new()
             .horizontal_arrangement(LinearArrangement::SpacedBy(4.0))
@@ -332,7 +340,7 @@ fn DialogListHeader(
                 move || {
                     VectorIconButton(
                         IconKind::Menu,
-                        IconButtonSpec::round(palette.surface, palette.text_primary, 36.0),
+                        IconButtonSpec::round(palette.surface, palette.text_primary, 42.0),
                         move || vm.get().on_open_settings(),
                     );
                 },
@@ -340,23 +348,24 @@ fn DialogListHeader(
             Row(
                 Modifier::empty().weight(1.0).padding_horizontal(4.0),
                 RowSpec::new()
-                    .horizontal_arrangement(LinearArrangement::SpacedBy(7.0))
+                    .horizontal_arrangement(LinearArrangement::Center)
                     .vertical_alignment(VerticalAlignment::CenterVertically),
                 move || {
-                    BrandMark(24.0);
                     TextWithOptions(
                         "CranGram",
                         Modifier::empty(),
-                        text_style(17.0, FontWeight::BOLD, palette.text_primary),
+                        text_style(21.0, FontWeight::BOLD, palette.text_primary),
                         single_line_options(),
                     );
-                    ConnectionDot(conn.clone(), palette);
+                    if conn != ConnectionStatus::Connected {
+                        ConnectionDot(conn.clone(), palette);
+                    }
+                    VectorIconButton(
+                        IconKind::Lock,
+                        IconButtonSpec::round(Color::TRANSPARENT, palette.text_primary, 30.0),
+                        move || vm.get().on_open_new_chat(true),
+                    );
                 },
-            );
-            VectorIconButton(
-                IconKind::Lock,
-                IconButtonSpec::round(palette.secret_soft, palette.secret_text, 36.0),
-                move || vm.get().on_open_new_chat(true),
             );
             Box(
                 Modifier::empty().test_tag("open-new-chat-btn"),
@@ -364,7 +373,7 @@ fn DialogListHeader(
                 move || {
                     VectorIconButton(
                         IconKind::Compose,
-                        IconButtonSpec::round(palette.accent_soft, palette.accent_text, 36.0),
+                        IconButtonSpec::round(palette.accent_soft, palette.text_primary, 42.0),
                         move || vm.get().on_open_new_chat(false),
                     );
                 },
@@ -392,7 +401,7 @@ fn SearchBar(
         move || {
             StyledSearchField(
                 state,
-                "Search chats… (⌘K)".to_string(),
+                "Search chats".to_string(),
                 Some(focus.clone()),
                 Modifier::empty()
                     .fill_max_width()
@@ -445,7 +454,9 @@ fn FolderTabsRow(
                         Modifier::empty()
                             .height_in(34.0, f32::INFINITY)
                             .glass_effect(
-                                Glass::regular().shape(LiquidShape::Capsule).tint(chip_tint),
+                                crate::glass::material()
+                                    .shape(LiquidShape::Capsule)
+                                    .tint(chip_tint),
                             )
                             .clickable(move |_: Point| vm.get().on_select_folder(tab.id))
                             .padding_symmetric(11.0, 5.0),
@@ -511,7 +522,7 @@ fn ArchivedChatsRow(tab: FolderTab, palette: CrangramPalette, vm: Handle<DialogL
             .fill_max_width()
             .padding_symmetric(6.0, 2.0)
             .glass_effect(
-                Glass::regular()
+                crate::glass::material()
                     .shape(LiquidShape::RoundedRect(14.0))
                     .tint(Color(
                         palette.surface.0,
@@ -739,7 +750,7 @@ fn DialogRow(
     let draft_prefix_color = if selected && !is_drop_hover {
         palette.text_on_accent
     } else {
-        palette.accent_text
+        palette.danger_red
     };
     let menu_cb = Rc::new(on_menu);
 
@@ -832,7 +843,7 @@ fn DialogRow(
                             TextWithOptions(
                                 dlg_top.title.clone(),
                                 Modifier::empty().weight(1.0),
-                                text_style(14.5, FontWeight::SEMI_BOLD, title_color),
+                                text_style(15.5, FontWeight::SEMI_BOLD, title_color),
                                 single_line_options(),
                             );
                             if dlg_top.muted {
@@ -895,7 +906,7 @@ fn DialogRow(
                                         TextWithOptions(
                                             draft_owned.clone(),
                                             Modifier::empty().weight(1.0),
-                                            text_style(13.0, FontWeight::NORMAL, sub_color),
+                                            text_style(14.0, FontWeight::NORMAL, sub_color),
                                             single_line_options(),
                                         );
                                     },
@@ -904,7 +915,7 @@ fn DialogRow(
                                 TextWithOptions(
                                     dlg_bot.preview.clone(),
                                     Modifier::empty().weight(1.0),
-                                    text_style(13.0, FontWeight::NORMAL, sub_color),
+                                    text_style(14.0, FontWeight::NORMAL, sub_color),
                                     single_line_options(),
                                 );
                             }

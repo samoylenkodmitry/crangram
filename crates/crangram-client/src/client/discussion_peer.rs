@@ -116,20 +116,7 @@ impl DiscussionPeer {
     pub fn reply_header(self, reply_to_id: Option<i64>) -> Option<enums::InputReplyTo> {
         let (reply_id, top_msg_id) = self.upload_reply_ids(reply_to_id);
         let reply_to_msg_id = reply_id.and_then(|id| i32::try_from(id).ok())?;
-        Some(enums::InputReplyTo::Message(Box::new(
-            types::InputReplyToMessage {
-                reply_to_msg_id,
-                top_msg_id,
-                reply_to_peer_id: None,
-                quote_text: None,
-                quote_entities: None,
-                quote_offset: None,
-                monoforum_peer_id: None,
-                todo_item_id: None,
-                poll_option: None,
-                quote_rich: None,
-            },
-        )))
+        messaging::reply_header(Some(reply_to_msg_id), top_msg_id)
     }
 
     /// Matches new messages by group and by thread, including replies to other comments.
@@ -193,6 +180,19 @@ impl DiscussionPeer {
         delivery_mode: SendDeliveryMode,
         random_id: i64,
     ) -> Option<functions::messages::SendMessage> {
+        self.send_reply(text, entities, reply_to_id, None, delivery_mode, random_id)
+    }
+
+    /// Builds a comment or a threaded reply with an optional selected excerpt.
+    pub fn send_reply(
+        self,
+        text: &str,
+        entities: Vec<TextSpan>,
+        reply_to_id: Option<i64>,
+        quote: Option<crate::MessageQuote>,
+        delivery_mode: SendDeliveryMode,
+        random_id: i64,
+    ) -> Option<functions::messages::SendMessage> {
         if !self.can_send {
             return None;
         }
@@ -225,6 +225,9 @@ impl DiscussionPeer {
             random_id,
             delivery_mode,
         );
+        if let Some(quote) = quote {
+            quote.apply(&mut rpc.reply_to);
+        }
         rpc.clear_draft = false;
         Some(rpc)
     }

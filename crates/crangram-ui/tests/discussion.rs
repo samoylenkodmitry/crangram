@@ -2,6 +2,8 @@
 
 #![cfg(feature = "preview")]
 
+#[path = "support/selection.rs"]
+mod selection;
 mod support;
 
 use std::{cell::RefCell, rc::Rc, sync::Arc};
@@ -237,7 +239,7 @@ fn retry_and_older_page_keep_the_original_target() {
         },
     );
     robot.find_by_text("Unavailable").assert_exists();
-    assert!(robot.find_by_text("Refresh").click());
+    assert!(robot.find_by_tag("discussion-refresh").click());
     assert!(robot.find_by_text("Load older").click());
     assert_eq!(
         calls.borrow().as_slice(),
@@ -348,4 +350,33 @@ fn discussion_header_opens_group_info_and_hides_scheduling() {
     assert!(!robot.find_by_tag("composer-pick-date").exists());
     assert!(!robot.find_by_tag("composer-outbox").exists());
     robot.find_by_text("Photo").assert_exists();
+}
+
+#[test]
+fn moving_selection_from_the_post_to_a_comment_quotes_only_that_comment() {
+    let mut snapshot = with_comments(DiscussionStatus::Ready);
+    let thread = Arc::make_mut(snapshot.discussion.as_mut().expect("thread"));
+    thread.root_messages[0].text = "a message b".into();
+    thread.messages[0].text = "a цитата b".into();
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let record = Rc::clone(&commands);
+    let mut robot = render(snapshot, move |cmd| record.borrow_mut().push(cmd));
+    selection::hold_message(&mut robot, "a message b");
+    selection::hold_message(&mut robot, "a цитата b");
+    assert_eq!(
+        robot
+            .get_all_text()
+            .iter()
+            .filter(|t| t.as_str() == "Copy")
+            .count(),
+        1
+    );
+    assert!(robot.find_by_text("Quote").click());
+    robot.wait_for_motion();
+    robot.find_by_text("Quoting").assert_exists();
+    assert!(!robot.find_by_text("Copy").exists());
+    assert!(robot.shell_mut().on_paste("A comment"));
+    assert!(robot.shell_mut().on_ime_action(ImeAction::Send));
+    robot.wait_for_idle();
+    assert!(commands.borrow().iter().any(|cmd| matches!(cmd, ClientCommand::Discussion(THREAD,DiscussionAction::SendRich{reply_to_id:Some(71),quote:Some(q),text,..}) if q.text()=="цитата" && q.offset()==2 && text=="A comment")));
 }

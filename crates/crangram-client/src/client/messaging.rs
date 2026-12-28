@@ -44,6 +44,7 @@ pub(crate) fn handle_send_text(
     text: String,
     entities: Vec<TextSpan>,
     reply_to_id: Option<i64>,
+    quote: Option<crate::MessageQuote>,
     delivery_mode: SendDeliveryMode,
 ) {
     let trimmed_start = text.trim_start();
@@ -86,7 +87,10 @@ pub(crate) fn handle_send_text(
     };
     let tl_entities = encode_entities(&body, &adjusted_entities);
     if schedule.is_none() {
-        let reply_preview = reply_to_id.and_then(|id| resolve_reply_preview(c, chat, id));
+        let reply_preview = quote
+            .as_ref()
+            .map(|quote| quote.text().to_owned())
+            .or_else(|| reply_to_id.and_then(|id| resolve_reply_preview(c, chat, id)));
         let local_msg = ChatMessage {
             protected: crate::updates::chat_protected(chat, &c.chats),
             comments: None,
@@ -117,10 +121,13 @@ pub(crate) fn handle_send_text(
         c.pending_random_ids.insert(random_id, (chat, random_id));
         append_message(c, chat, local_msg, MessageOrigin::Live);
     }
-    let reply_to = reply_header(
+    let mut reply_to = reply_header(
         reply_to_id.and_then(|id| i32::try_from(id).ok()),
         super::DraftTarget::active(c, chat).topic_id,
     );
+    if let Some(quote) = quote {
+        quote.apply(&mut reply_to);
+    }
     let req = text_request(peer, body, tl_entities, reply_to, random_id, delivery_mode);
     if let Some(date) = schedule {
         super::scheduled_text::send(c, chat, date, req);
@@ -508,23 +515,40 @@ pub(crate) fn handle_download_document(c: &mut TelegramClient, chat: ChatId, mes
 }
 
 pub(crate) fn handle_request_export_media(c: &mut TelegramClient, chat: ChatId, message_id: i64) {
-    let cache_key = message_media_cache_key(chat, message_id);
-    let fallback_name = match chat {
-        ChatId::Secret(chat_id) => c
+    let message = match chat {
+        ChatId::Secret(id) => c
             .secret_messages
-            .get(&chat_id)
-            .and_then(|list| list.iter().find(|m| m.id == message_id))
-            .and_then(|m| export_name_for(m.id, m.attachment.as_ref()))
-            .unwrap_or_else(|| format!("secret_{message_id}.bin")),
+            .get(&id)
+            .and_then(|rows| rows.iter().find(|m| m.id == message_id)),
         other => c
             .messages
             .get(&other.stable_key())
-            .and_then(|list| list.iter().find(|m| m.id == message_id))
-            .or_else(|| super::discussion::find_message(c, other, message_id))
-            .and_then(|m| export_name_for(m.id, m.attachment.as_ref()))
-            .unwrap_or_else(|| format!("media_{message_id}.bin")),
+            .and_then(|rows| rows.iter().find(|m| m.id == message_id))
+            .or_else(|| super::discussion::find_message(c, other, message_id)),
     };
-    match load_media(&cache_key) {
+    if message.is_some_and(|m| m.protected) {
+        return;
+    }
+    let attachment = message.and_then(|m| m.attachment.as_ref());
+    let fallback_name = export_name_for(message_id, attachment).unwrap_or_else(|| {
+        if chat.is_secret() {
+            format!("secret_{message_id}.bin")
+        } else {
+            format!("media_{message_id}.bin")
+        }
+    });
+    // A gallery photo has already resolved the original variant. An older
+    // message-only cache entry can be a smaller preview or a replaced photo.
+    let data = match attachment {
+        Some(MessageAttachment::Photo {
+            bytes,
+            downloading: false,
+            ..
+        }) => Ok(bytes.as_ref().filter(|b| !b.is_empty()).map(|b| b.to_vec())),
+        Some(MessageAttachment::Photo { .. }) => Ok(None),
+        _ => load_media(&message_media_cache_key(chat, message_id)),
+    };
+    match data {
         Ok(Some(bytes)) => {
             c.pending_export = Some((fallback_name, bytes));
         }
@@ -861,6 +885,7 @@ pub(crate) fn ingest_short_user_message(
         .and_then(|fwd| fwd.from_id.as_ref())
         .map(crate::updates::peer_to_chat_id);
     let reply_to_id = extract_reply_to_id(m.reply_to.as_ref());
+    let excerpt = crate::updates::reply_quote(m.reply_to.as_ref());
     let chat_msg = ChatMessage {
         protected: crate::updates::chat_protected(chat, &c.chats),
         comments: None,
@@ -881,7 +906,7 @@ pub(crate) fn ingest_short_user_message(
         forwarded_from,
         forwarded_from_chat,
         reply_to_id,
-        reply_preview: None,
+        reply_preview: excerpt,
         delivery: if m.out {
             DeliveryState::Sent
         } else {
@@ -928,6 +953,7 @@ pub(crate) fn ingest_short_chat_message(
         .and_then(|fwd| fwd.from_id.as_ref())
         .map(crate::updates::peer_to_chat_id);
     let reply_to_id = extract_reply_to_id(m.reply_to.as_ref());
+    let excerpt = crate::updates::reply_quote(m.reply_to.as_ref());
     let chat_msg = ChatMessage {
         protected: crate::updates::chat_protected(chat, &c.chats),
         comments: None,
@@ -944,7 +970,7 @@ pub(crate) fn ingest_short_chat_message(
         forwarded_from,
         forwarded_from_chat,
         reply_to_id,
-        reply_preview: None,
+        reply_preview: excerpt,
         delivery: if m.out {
             DeliveryState::Sent
         } else {

@@ -387,6 +387,7 @@ pub(crate) fn handle_select_forum_topic(
     if c.active_chat != Some(chat) {
         return;
     }
+    c.history_error = None;
     if c.active_forum_topic_id != topic_id {
         c.active_forum_topic_id = topic_id;
         let previous = c.in_chat_search.take();
@@ -400,7 +401,7 @@ pub(crate) fn handle_select_forum_topic(
         return;
     };
     if let Some(tid) = topic_id {
-        c.history_loading = Some(chat);
+        c.history_loading = Some((chat, Some(tid)));
         c.mark_dirty_slices(DirtySlices::MESSAGES);
         let req = functions::messages::GetReplies {
             peer,
@@ -433,7 +434,7 @@ pub(crate) fn on_forum_topic_messages(
     topic_id: i32,
     body: &[u8],
 ) {
-    if c.history_loading == Some(chat) {
+    if c.history_loading == Some((chat, Some(topic_id))) {
         c.history_loading = None;
     }
     if c.active_chat != Some(chat) || c.active_forum_topic_id != Some(topic_id) {

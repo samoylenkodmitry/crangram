@@ -126,11 +126,17 @@ pub(super) fn dispatch(c: &mut TelegramClient, target: DiscussionTarget, action:
             text,
             entities,
             reply_to_id,
+            quote,
             delivery_mode,
         } => {
-            if let Some(rpc) =
-                endpoint.send_rich_text(&text, entities, reply_to_id, delivery_mode, random_i64())
-            {
+            if let Some(rpc) = endpoint.send_reply(
+                &text,
+                entities,
+                reply_to_id,
+                quote,
+                delivery_mode,
+                random_i64(),
+            ) {
                 request(c, &rpc, Request::Send);
             }
         }

@@ -186,6 +186,36 @@ impl MediaPlayerViewModel {
         self.queue_download_and_play(PendingTarget::VideoFullscreen(req));
     }
 
+    pub(crate) fn on_play_shared_audio(&self, chat: ChatId, message_id: i64) -> bool {
+        if self.telegram.active_chat().value() != Some(chat) {
+            return false;
+        }
+        let messages = self.telegram.messages().value();
+        let Some(MessageAttachment::Audio {
+            title,
+            performer,
+            duration_secs,
+            downloaded,
+            ..
+        }) = messages
+            .active_messages
+            .iter()
+            .find(|m| m.id == message_id)
+            .and_then(|m| m.attachment.as_ref())
+        else {
+            return false;
+        };
+        self.on_play_audio(AudioPlayRequest {
+            chat,
+            message_id,
+            title: title.clone(),
+            performer: performer.clone(),
+            duration_secs: *duration_secs,
+            downloaded: *downloaded,
+        });
+        true
+    }
+
     pub(crate) fn on_play_audio(&self, req: AudioPlayRequest) {
         let current = self.state.value();
         if current

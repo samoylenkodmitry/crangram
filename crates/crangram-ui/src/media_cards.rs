@@ -108,6 +108,12 @@ pub(crate) fn StickerAttachment(
     bytes: Option<SharedBytes>,
     palette: CrangramPalette,
 ) {
+    let alt = if alt.trim().is_empty() {
+        "Sticker".to_owned()
+    } else {
+        alt
+    };
+    let fallback_size = if alt.chars().count() > 4 { 16.0 } else { 52.0 };
     Column(
         Modifier::empty().padding(4.0),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(2.0)),
@@ -127,14 +133,14 @@ pub(crate) fn StickerAttachment(
                         Text(
                             fallback_alt.clone(),
                             Modifier::empty(),
-                            text_style(52.0, FontWeight::NORMAL, palette.text_primary),
+                            text_style(fallback_size, FontWeight::NORMAL, palette.text_primary),
                         );
                     },
                     move |_| {
                         Text(
                             err_alt.clone(),
                             Modifier::empty(),
-                            text_style(52.0, FontWeight::NORMAL, palette.text_primary),
+                            text_style(fallback_size, FontWeight::NORMAL, palette.text_primary),
                         );
                     },
                 );
@@ -142,7 +148,7 @@ pub(crate) fn StickerAttachment(
                 Text(
                     alt.clone(),
                     Modifier::empty(),
-                    text_style(52.0, FontWeight::NORMAL, palette.text_primary),
+                    text_style(fallback_size, FontWeight::NORMAL, palette.text_primary),
                 );
             }
             if animated {

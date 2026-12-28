@@ -22,10 +22,28 @@ const TYPING_THROTTLE_SECS: i64 = 4;
 const HIGHLIGHT_DURATION: Duration = Duration::from_millis(1200);
 
 #[derive(Clone, PartialEq, Eq)]
+pub(crate) enum ReplyPreview {
+    Message(String),
+    Quote(crangram_client::MessageQuote),
+}
+
+impl From<String> for ReplyPreview {
+    fn from(text: String) -> Self {
+        Self::Message(text)
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) enum ComposerMode {
     Normal,
-    Reply { message_id: i64, preview: String },
-    Edit { message_id: i64, original: String },
+    Reply {
+        message_id: i64,
+        preview: ReplyPreview,
+    },
+    Edit {
+        message_id: i64,
+        original: String,
+    },
 }
 
 #[derive(Clone, PartialEq)]
@@ -230,6 +248,33 @@ impl ChatViewModel {
         self.telegram.recording().value().recording_voice
     }
 
+    pub(crate) fn quote_target(&self, chat: ChatId, id: i64) -> Option<i64> {
+        if chat.is_secret() || id <= 0 || i32::try_from(id).is_err() {
+            return None;
+        }
+        if let Some(target) = self.discussion_target {
+            let discussion = self.telegram.discussion().value()?;
+            if discussion.target != target || !discussion.can_send {
+                return None;
+            }
+            if discussion.root_chat == Some(chat)
+                && discussion.root_messages.iter().any(|msg| msg.id == id)
+            {
+                return discussion.root_id.map(i64::from);
+            }
+            return (discussion.group_chat == Some(chat)).then_some(id);
+        }
+        let state = self.ui_state.value();
+        (state.active_chat == Some(chat) && state.dialog.is_none_or(|d| d.can_post)).then_some(id)
+    }
+
+    pub(crate) fn on_quote(&self, message_id: i64, quote: crangram_client::MessageQuote) {
+        self.composer_mode.set(ComposerMode::Reply {
+            message_id,
+            preview: ReplyPreview::Quote(quote),
+        });
+    }
+
     pub(crate) fn on_set_composer_mode(&self, mode: ComposerMode) {
         self.composer_mode.set(mode);
     }
@@ -343,9 +388,18 @@ impl ChatViewModel {
                 });
             }
             mode => {
-                let reply_to_id = match mode {
-                    ComposerMode::Reply { message_id, .. } => Some(message_id),
-                    _ => None,
+                let (reply_to_id, quote) = match mode {
+                    ComposerMode::Reply {
+                        message_id,
+                        preview,
+                    } => (
+                        Some(message_id),
+                        match preview {
+                            ReplyPreview::Message(_) => None,
+                            ReplyPreview::Quote(quote) => Some(quote),
+                        },
+                    ),
+                    _ => (None, None),
                 };
                 let pasted_entities = self.pasted_rich.borrow().as_ref().and_then(|rich| {
                     if rich.text.is_empty() || rich.entities.is_empty() {
@@ -377,6 +431,7 @@ impl ChatViewModel {
                             text: final_text,
                             entities,
                             reply_to_id,
+                            quote,
                             delivery_mode,
                         }
                     };
@@ -392,6 +447,7 @@ impl ChatViewModel {
                     text: final_text,
                     entities,
                     reply_to_id,
+                    quote,
                     delivery_mode,
                 });
                 if delivery_mode.schedule_date().is_some() {
@@ -613,6 +669,14 @@ impl ChatViewModel {
         }
         self.telegram
             .dispatch(ClientCommand::SelectForumTopic { chat, topic_id });
+    }
+
+    pub(crate) fn on_retry_history(&self) {
+        self.telegram.dispatch(ClientCommand::RetryHistory);
+    }
+
+    pub(crate) fn on_dismiss_history_error(&self) {
+        self.telegram.dispatch(ClientCommand::DismissHistoryError);
     }
 
     pub(crate) fn on_load_older(&self) {

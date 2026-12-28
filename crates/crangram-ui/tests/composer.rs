@@ -4,6 +4,8 @@
 
 use std::{cell::RefCell, rc::Rc};
 
+#[path = "support/selection.rs"]
+mod selection;
 mod support;
 
 use crangram_client::ClientCommand;
@@ -332,4 +334,89 @@ fn confirming_a_scheduled_message_preserves_identical_text_in_a_different_topic(
     robot.wait_for_motion();
     assert_eq!(editor_text(&mut robot), "First");
     assert!(!robot.find_by_tag("composer-scheduled-banner").exists());
+}
+
+#[test]
+fn selecting_a_word_opens_one_quote_menu_and_submits_only_that_excerpt() {
+    let mut snap = conversation();
+    snap.active_messages[0].text = "🦀 цитата конце".to_owned();
+    let sends = Rc::new(RefCell::new(Vec::new()));
+    let record = Rc::clone(&sends);
+    let mut robot = render(snap, move |cmd| {
+        if let ClientCommand::SendText {
+            reply_to_id,
+            quote,
+            text,
+            ..
+        } = cmd
+        {
+            record.borrow_mut().push((reply_to_id, quote, text));
+        }
+    });
+    selection::hold_message(&mut robot, "🦀 цитата конце");
+    assert!(!robot.find_by_text("Forward").exists());
+    assert!(robot.find_by_text("Quote").click());
+    robot.wait_for_motion();
+    robot.find_by_text("Quoting").assert_exists();
+    assert!(!robot.find_by_text("Select all").exists());
+    assert_eq!(editor_text(&mut robot), DRAFT);
+    assert!(robot.shell_mut().on_ime_action(ImeAction::Send));
+    robot.wait_for_motion();
+    let sent = sends.borrow();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].0, Some(1));
+    let quote = sent[0].1.as_ref().expect("selected words");
+    assert_eq!(quote.text(), "цитата");
+    assert_eq!(quote.offset(), 3);
+    assert_eq!(sent[0].2, DRAFT);
+}
+
+#[test]
+fn retry_belongs_to_the_conversation_with_the_failure() {
+    let mut snap = conversation();
+    snap.history_error = Some("Channel unavailable".into());
+    let retried = Rc::new(std::cell::Cell::new(false));
+    let sink = Rc::clone(&retried);
+    let mut robot = render(snap, move |cmd| {
+        if matches!(cmd, ClientCommand::RetryHistory) {
+            sink.set(true);
+        }
+    });
+    robot.find_by_text("Channel unavailable").assert_exists();
+    assert!(robot.find_by_tag("retry-history").click());
+    assert!(retried.get());
+}
+
+#[test]
+fn a_sticker_without_an_alt_or_a_preview_never_leaves_an_empty_bubble() {
+    let mut snap = conversation();
+    let m = &mut snap.active_messages[0];
+    m.text.clear();
+    m.attachment = Some(crangram_client::MessageAttachment::Sticker {
+        alt: String::new(),
+        animated: false,
+        bytes: None,
+    });
+    let mut robot = render(snap, |_| {});
+    robot.find_by_text("Sticker").assert_exists();
+}
+
+#[test]
+fn protected_text_cannot_be_quoted_or_copied_from_either_menu() {
+    let mut snap = conversation();
+    snap.active_messages[0].protected = true;
+    let mut robot = render(snap, |_| {});
+    assert!(!robot.find_by_tag("message-text-1").exists());
+    assert!(robot.find_by_text("12:00").click());
+    robot.wait_for_motion();
+    robot.find_by_tag("action-preview").assert_exists();
+    assert!(!robot.find_by_text("Copy").exists());
+    assert!(!robot.find_by_text("Quote").exists());
+    let reply = robot.find_by_text("Reply").center().expect("reply");
+    let select = robot.find_by_text("Select").center().expect("select");
+    assert!(select.y > reply.y);
+    assert!(robot.find_by_text("Select").click());
+    robot.wait_for_motion();
+    robot.find_by_tag("selection-bar").assert_exists();
+    assert!(!robot.find_by_tag("selection-copy").exists());
 }
