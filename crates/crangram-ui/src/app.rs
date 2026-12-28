@@ -202,7 +202,7 @@ fn AuthorizedShell(
     });
 
     let show_settings = rememberMutableStateOf(|| initial_overlays.show_settings);
-    let show_new_chat = rememberMutableStateOf(|| None::<bool>);
+    let show_new_chat = rememberMutableStateOf(|| None::<crate::presentation::NewChatStart>);
     let show_secret_sheet = rememberMutableStateOf(|| initial_overlays.show_secret_sheet);
     let pending_search = rememberMutableStateOf(|| None::<String>);
     let pending_dropped_text = rememberMutableStateOf(|| None::<(ChatId, String)>);
@@ -462,7 +462,7 @@ fn AuthorizedShell(
             });
         }
         AppEvent::OpenSettings => show_settings.set(true),
-        AppEvent::OpenNewChat { highlight_secret } => show_new_chat.set(Some(highlight_secret)),
+        AppEvent::OpenNewChat(start) => show_new_chat.set(Some(start)),
         AppEvent::OpenSecretSheet => show_secret_sheet.set(true),
         AppEvent::CloseActiveChat => {
             nav.pop_back_stack_to(&Route::List, false);
@@ -627,11 +627,11 @@ fn AuthorizedShell(
                     );
                 });
             }
-            if let Some(highlight_secret) = show_new_chat.get() {
+            if let Some(start) = show_new_chat.get() {
                 ViewModelStoreOwner(move || {
                     NewChatDialog(
                         services,
-                        highlight_secret,
+                        start.clone(),
                         colors,
                         Callback::new(move || show_new_chat.set(None)),
                     );

@@ -184,7 +184,7 @@ pub(crate) fn handle_send_existing_document(
     reply_to_id: Option<i64>,
 ) {
     let top_msg_id = if c.active_chat == Some(chat) {
-        c.active_forum_topic_id
+        c.topic_id()
     } else {
         None
     };
@@ -384,48 +384,55 @@ pub(crate) fn handle_select_forum_topic(
     chat: ChatId,
     topic_id: Option<i32>,
 ) {
+    let next = topic_id.map(|id| crate::TopicHistory::new(chat, id, None));
+    show_topic(c, chat, next);
+}
+
+pub(super) fn show_topic(c: &mut TelegramClient, chat: ChatId, next: Option<crate::TopicHistory>) {
     if c.active_chat != Some(chat) {
         return;
     }
     c.history_error = None;
-    if c.active_forum_topic_id != topic_id {
-        c.active_forum_topic_id = topic_id;
+    if c.topic_id() != next.as_ref().map(|target| target.topic_id) {
+        c.active_topic = next;
         let previous = c.in_chat_search.take();
         super::chat_tools::cancel_chat_navigation(c);
         if let Some(search) = previous {
             super::chat_tools::handle_search_chat_messages(c, chat, search.query);
         }
+    } else if let (Some(current), Some(target)) = (&mut c.active_topic, next) {
+        current.seek(target.anchor());
     }
-    let Some(peer) = c.input_peer_for(chat) else {
-        c.mark_dirty_slices(DirtySlices::MESSAGES);
-        return;
-    };
-    if let Some(tid) = topic_id {
-        c.history_loading = Some((chat, Some(tid)));
-        c.mark_dirty_slices(DirtySlices::MESSAGES);
-        let req = functions::messages::GetReplies {
-            peer,
-            msg_id: tid,
-            offset_id: 0,
-            offset_date: 0,
-            add_offset: 0,
-            limit: 40,
-            max_id: 0,
-            min_id: 0,
-            hash: 0,
-        };
-        c.send_rpc_tracked(
-            &req,
-            PendingRpc::GetForumTopicMessages {
-                chat,
-                topic_id: tid,
-            },
-        );
+    if c.active_topic.is_some() {
+        request_topic(c, chat);
     } else {
-        c.messages.remove(&chat.stable_key());
-        c.history_loaded.remove(&chat.stable_key());
         sync::handle_open_chat(c, Some(chat));
     }
+}
+
+pub(super) fn request_topic(c: &mut TelegramClient, chat: ChatId) {
+    let Some(topic) = c.active_topic.as_ref().filter(|topic| topic.chat == chat) else {
+        return;
+    };
+    let Some(peer) = c.input_peer_for(chat) else {
+        return;
+    };
+    let topic_id = topic.topic_id;
+    let req = topic.request(peer);
+    c.pending_rpcs
+        .retain(|_, rpc| !matches!(rpc, PendingRpc::GetForumTopicMessages { .. }));
+    c.history_error = None;
+    c.jump_target_message_id = None;
+    c.first_unread_id = None;
+    let pending = PendingRpc::GetForumTopicMessages { chat, topic_id };
+    match super::tracked_rpc(&mut c.link, &mut c.pending_rpcs, &req, pending) {
+        Ok(_) => c.history_loading = Some((chat, Some(topic_id))),
+        Err(reason) => {
+            c.history_loading = None;
+            c.history_error = Some((req.offset_id, reason));
+        }
+    }
+    c.mark_dirty_slices(DirtySlices::MESSAGES);
 }
 
 pub(crate) fn on_forum_topic_messages(
@@ -437,22 +444,31 @@ pub(crate) fn on_forum_topic_messages(
     if c.history_loading == Some((chat, Some(topic_id))) {
         c.history_loading = None;
     }
-    if c.active_chat != Some(chat) || c.active_forum_topic_id != Some(topic_id) {
+    if c.active_chat != Some(chat) || c.topic_id() != Some(topic_id) {
         c.mark_dirty_slices(DirtySlices::MESSAGES);
         return;
     }
-    let Ok(msgs) = enums::messages::Messages::from_bytes(body) else {
-        c.mark_dirty_slices(DirtySlices::MESSAGES);
-        return;
+    let (raw_msgs, users, chats, extent) = match enums::messages::Messages::from_bytes(body) {
+        Ok(enums::messages::Messages::Messages(m)) => {
+            (m.messages, m.users, m.chats, crate::HistoryExtent::Complete)
+        }
+        Ok(enums::messages::Messages::Slice(m)) => {
+            (m.messages, m.users, m.chats, crate::HistoryExtent::Slice)
+        }
+        Ok(enums::messages::Messages::ChannelMessages(m)) => {
+            (m.messages, m.users, m.chats, crate::HistoryExtent::Slice)
+        }
+        Ok(enums::messages::Messages::NotModified(_)) | Err(_) => {
+            c.history_error = Some((0, "Could not read the topic history".into()));
+            c.mark_dirty_slices(DirtySlices::MESSAGES);
+            return;
+        }
     };
-    let (raw_msgs, users, chats) = match msgs {
-        enums::messages::Messages::Messages(m) => (m.messages, m.users, m.chats),
-        enums::messages::Messages::Slice(m) => (m.messages, m.users, m.chats),
-        enums::messages::Messages::ChannelMessages(m) => (m.messages, m.users, m.chats),
-        enums::messages::Messages::NotModified(_) => return,
-    };
+    let target = c
+        .active_topic
+        .as_mut()
+        .and_then(|topic| topic.apply_page(&raw_msgs, extent));
     sync::ingest_users_chats(c, &users, &chats);
-    c.messages.insert(chat.stable_key(), Vec::new());
     let now_secs = unix_time_secs() as i32;
     for msg in raw_msgs.iter().rev() {
         sync::ingest_message(
@@ -462,6 +478,18 @@ pub(crate) fn on_forum_topic_messages(
             sync::SyncNotify::Silent,
             messaging::MessageOrigin::History,
         );
+    }
+    if let Some(target) = target {
+        let target = i64::from(target);
+        if c.active_topic
+            .as_ref()
+            .is_some_and(|topic| topic.contains(target))
+        {
+            c.jump_target_message_id = Some(target);
+        } else {
+            c.status_banner = Some("Message unavailable in this topic".into());
+            c.mark_dirty_slices(DirtySlices::BANNER);
+        }
     }
     c.mark_dirty_slices(DirtySlices::MESSAGES);
 }

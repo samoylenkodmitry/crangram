@@ -826,7 +826,10 @@ pub struct PinnedMessageSummary {
     pub preview: String,
 }
 
-pub use crate::search::{DirectorySearch, SearchPhase};
+pub use crate::{
+    deep_link::{TelegramDeepLink, parse_telegram_link},
+    search::{DirectorySearch, SearchPhase},
+};
 
 /// One matching message returned by in-chat message search.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1012,131 +1015,6 @@ pub enum CreateChatKind {
     Channel,
     /// Supergroup where members can chat.
     Supergroup,
-}
-
-/// Parsed Telegram `@username`, `t.me/` link, or invite hash target.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum TelegramDeepLink {
-    /// Public `@username` or `t.me/username[/message_id]`.
-    Username {
-        /// Normalized username without leading `@`.
-        username: String,
-        /// Optional message ID to jump to once opened.
-        message_id: Option<i64>,
-    },
-    /// Private invite link hash (`t.me/+HASH`, `t.me/joinchat/HASH`, `tg://join?invite=HASH`).
-    Invite {
-        /// Raw Telegram invite hash without leading `+`.
-        hash: String,
-    },
-}
-
-/// Parses `@username`, `t.me/...`, `telegram.me/...`, and `tg://...` targets.
-#[must_use]
-pub fn parse_telegram_link(raw: &str) -> Option<TelegramDeepLink> {
-    let trimmed = raw.trim().trim_end_matches(['/', '.', ',', ')', ']', ';']);
-    if trimmed.is_empty() {
-        return None;
-    }
-    if let Some(rest) = trimmed.strip_prefix('@') {
-        let user = rest.trim();
-        return is_valid_telegram_username(user).then(|| TelegramDeepLink::Username {
-            username: user.to_owned(),
-            message_id: None,
-        });
-    }
-    if let Some(tg_rest) = trimmed
-        .strip_prefix("tg://")
-        .or_else(|| trimmed.strip_prefix("TG://"))
-    {
-        return parse_tg_scheme(tg_rest);
-    }
-    let without_scheme = trimmed
-        .strip_prefix("https://")
-        .or_else(|| trimmed.strip_prefix("http://"))
-        .unwrap_or(trimmed);
-    let path = without_scheme
-        .strip_prefix("t.me/")
-        .or_else(|| without_scheme.strip_prefix("www.t.me/"))
-        .or_else(|| without_scheme.strip_prefix("telegram.me/"))
-        .or_else(|| without_scheme.strip_prefix("www.telegram.me/"))
-        .or_else(|| without_scheme.strip_prefix("telegram.dog/"))?;
-    let path = path.split('?').next().unwrap_or(path).trim_matches('/');
-    if path.is_empty() {
-        return None;
-    }
-    if let Some(hash) = path
-        .strip_prefix('+')
-        .or_else(|| path.strip_prefix("joinchat/"))
-    {
-        let clean = hash.split('/').next().unwrap_or("").trim();
-        return (!clean.is_empty()).then(|| TelegramDeepLink::Invite {
-            hash: clean.to_owned(),
-        });
-    }
-    let mut parts = path.split('/');
-    let first = parts.next()?;
-    if first == "c" || first == "s" {
-        if first == "s"
-            && let Some(user) = parts.next()
-            && is_valid_telegram_username(user)
-        {
-            let msg_id = parts.next().and_then(|s| s.parse::<i64>().ok());
-            return Some(TelegramDeepLink::Username {
-                username: user.to_owned(),
-                message_id: msg_id,
-            });
-        }
-        return None;
-    }
-    if !is_valid_telegram_username(first) {
-        return None;
-    }
-    let message_id = parts.next().and_then(|s| s.parse::<i64>().ok());
-    Some(TelegramDeepLink::Username {
-        username: first.to_owned(),
-        message_id,
-    })
-}
-
-fn parse_tg_scheme(rest: &str) -> Option<TelegramDeepLink> {
-    let (action, query) = rest.split_once('?')?;
-    if action.eq_ignore_ascii_case("join") {
-        for pair in query.split('&') {
-            if let Some(hash) = pair.strip_prefix("invite=")
-                && !hash.is_empty()
-            {
-                return Some(TelegramDeepLink::Invite {
-                    hash: hash.to_owned(),
-                });
-            }
-        }
-    } else if action.eq_ignore_ascii_case("resolve") {
-        let mut username = None;
-        let mut message_id = None;
-        for pair in query.split('&') {
-            if let Some(domain) = pair.strip_prefix("domain=") {
-                if is_valid_telegram_username(domain) {
-                    username = Some(domain.to_owned());
-                }
-            } else if let Some(post) = pair.strip_prefix("post=") {
-                message_id = post.parse::<i64>().ok();
-            }
-        }
-        return username.map(|u| TelegramDeepLink::Username {
-            username: u,
-            message_id,
-        });
-    }
-    None
-}
-
-fn is_valid_telegram_username(candidate: &str) -> bool {
-    let len = candidate.len();
-    (3..=32).contains(&len)
-        && candidate
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
 /// Summary of an active Telegram device session returned by `account.getAuthorizations`.
@@ -1675,6 +1553,13 @@ pub enum ClientCommand {
         /// Target chat.
         chat: ChatId,
         /// Target message ID.
+        message_id: i64,
+    },
+    /// Consumes a jump after the timeline locates the requested message.
+    AcknowledgeJump {
+        /// Chat containing the visible target.
+        chat: ChatId,
+        /// Message revealed by this jump.
         message_id: i64,
     },
     /// Opens the profile/group/channel info drawer for `chat` and loads full metadata.

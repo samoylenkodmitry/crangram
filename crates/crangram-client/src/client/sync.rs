@@ -155,13 +155,21 @@ pub(crate) fn handle_load_more_dialogs(c: &mut TelegramClient) {
 }
 
 pub(crate) fn handle_open_chat(c: &mut TelegramClient, chat: Option<ChatId>) {
+    open_chat(c, chat, None);
+}
+
+pub(super) fn open_chat(
+    c: &mut TelegramClient,
+    chat: Option<ChatId>,
+    topic: Option<crate::TopicHistory>,
+) {
     if c.active_chat != chat {
         super::discussion::close(c);
         super::scheduled::switch_chat(c, chat);
         super::chat_info::handle_close_chat_info(c);
         super::chat_tools::cancel_chat_navigation(c);
         c.message_read_by = None;
-        c.active_forum_topic_id = None;
+        c.active_topic = None;
         c.history_error = None;
     }
     c.active_chat = chat;
@@ -181,7 +189,12 @@ pub(crate) fn handle_open_chat(c: &mut TelegramClient, chat: Option<ChatId>) {
         queue_peer_avatar(c, chat_id);
         super::chat_tools::fetch_pinned_messages(c, chat_id);
         super::expressions::fetch_forum_topics(c, chat_id);
-        if !c.history_loaded.contains(&key) && c.history_loading != Some((chat_id, None)) {
+        if let Some(topic) = topic {
+            super::expressions::show_topic(c, chat_id, Some(topic));
+        } else if c.active_topic.is_none()
+            && !c.history_pages.contains_key(&key)
+            && c.history_loading != Some((chat_id, None))
+        {
             fetch_history(c, chat_id, 0);
         }
     }
@@ -193,26 +206,31 @@ pub(crate) fn handle_load_older_history(c: &mut TelegramClient) {
         return;
     };
     if chat.is_secret()
-        || c.active_forum_topic_id.is_some()
         || c.history_error.is_some()
-        || c.history_loading == Some((chat, None))
-        || c.history_exhausted.contains(&chat.stable_key())
+        || c.history_loading == Some((chat, c.topic_id()))
     {
         return;
     }
-    let oldest_id = c
-        .messages
+    if let Some(topic) = &c.active_topic {
+        if topic.has_more() {
+            super::expressions::request_topic(c, chat);
+        }
+    } else if let Some(offset) = c
+        .history_pages
         .get(&chat.stable_key())
-        .and_then(|list| list.first())
-        .map_or(0, |msg| msg.id as i32);
-    fetch_history(c, chat, oldest_id);
+        .copied()
+        .unwrap_or_default()
+        .offset()
+    {
+        fetch_history(c, chat, offset);
+    }
 }
 
 pub(super) fn fetch_history(c: &mut TelegramClient, chat: ChatId, offset_id: i32) {
     let Some(peer) = c.input_peer_for(chat) else {
         return;
     };
-    if c.active_chat == Some(chat) && c.active_forum_topic_id.is_none() {
+    if c.active_chat == Some(chat) && c.topic_id().is_none() {
         c.history_error = None;
         c.history_loading = Some((chat, None));
     }
@@ -949,12 +967,15 @@ pub(crate) fn on_history(c: &mut TelegramClient, chat: ChatId, body: &[u8]) {
     if c.history_loading == Some((chat, None)) {
         c.history_loading = None;
     }
-    c.history_loaded.insert(chat.stable_key());
     let Ok(resp) = enums::messages::Messages::from_bytes(body) else {
         c.mark_dirty();
         return;
     };
-    let is_complete_variant = matches!(resp, enums::messages::Messages::Messages(_));
+    let extent = if matches!(resp, enums::messages::Messages::Messages(_)) {
+        crate::HistoryExtent::Complete
+    } else {
+        crate::HistoryExtent::Slice
+    };
     let (messages, chats, users) = match resp {
         enums::messages::Messages::Messages(m) => (m.messages, m.chats, m.users),
         enums::messages::Messages::Slice(m) => (m.messages, m.chats, m.users),
@@ -969,9 +990,10 @@ pub(crate) fn on_history(c: &mut TelegramClient, chat: ChatId, body: &[u8]) {
             return;
         }
     };
-    if is_complete_variant || messages.is_empty() {
-        c.history_exhausted.insert(chat.stable_key());
-    }
+    c.history_pages
+        .entry(chat.stable_key())
+        .or_default()
+        .advance(chat, &messages, extent);
     ingest_users_chats(c, &users, &chats);
     let now_secs = unix_time_secs() as i32;
     for msg in &messages {
@@ -1590,6 +1612,9 @@ pub(crate) fn ingest_message(
             .entry(wp_id)
             .or_default()
             .push((extracted.chat, extracted.message.id));
+    }
+    if let Some(topic) = &mut c.active_topic {
+        topic.observe(msg);
     }
     register_extracted_media(c, &mut extracted);
     if notify == SyncNotify::Notify && !extracted.message.outgoing {

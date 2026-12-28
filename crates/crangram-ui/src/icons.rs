@@ -13,6 +13,7 @@ pub(crate) enum IconKind {
     Lock,
     Compose,
     Close,
+    ClearSearch,
     Search,
     Back,
     Phone,
@@ -63,6 +64,7 @@ impl IconKind {
             Self::Lock => "Secret chat",
             Self::Compose => "New chat",
             Self::Close => "Close",
+            Self::ClearSearch => "Clear search",
             Self::Search => "Search",
             Self::Back => "Back",
             Self::Phone => "Voice call",
@@ -343,7 +345,7 @@ fn draw_icon(scope: &mut dyn DrawScope, kind: IconKind, color: Color) {
             scope.draw_path(&path, brush.clone(), DrawStyle::Stroke(thin));
             scope.draw_line(brush, pt(s, 0.58, 0.26), pt(s, 0.74, 0.42), thin);
         }
-        IconKind::Close => {
+        IconKind::Close | IconKind::ClearSearch => {
             scope.draw_line(brush.clone(), pt(s, 0.24, 0.24), pt(s, 0.76, 0.76), stroke);
             scope.draw_line(brush, pt(s, 0.76, 0.24), pt(s, 0.24, 0.76), stroke);
         }

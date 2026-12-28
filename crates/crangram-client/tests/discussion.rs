@@ -431,3 +431,119 @@ fn a_channel_failure_has_a_readable_message() {
         );
     }
 }
+
+#[test]
+fn linked_topic_history_loads_the_post_and_excludes_other_threads() {
+    use crangram_client::{ChatId, TopicHistory};
+    let peer = enums::InputPeer::Channel(types::InputPeerChannel {
+        channel_id: GROUP,
+        access_hash: 0,
+    });
+    let mut topic = TopicHistory::new(ChatId::Channel(GROUP), 32, Some(80));
+    let request = topic.request(peer.clone());
+    assert_eq!(request.msg_id, 32);
+    assert_eq!(request.offset_id, 81);
+    assert!(request.add_offset < 0);
+    topic.observe(&reply(GROUP + 1, 32, None));
+    topic.observe(&reply(GROUP, 32, Some(33)));
+    assert!(!topic.contains(80));
+    topic.observe(&reply(GROUP, 48, Some(32)));
+    assert!(topic.contains(80));
+    let mut latest = TopicHistory::new(ChatId::Channel(GROUP), 32, None);
+    latest.observe(&reply(GROUP, 32, None));
+    assert!(latest.contains(80));
+    let request = latest.request(peer);
+    assert_eq!(
+        (request.msg_id, request.offset_id, request.add_offset),
+        (32, 0, 0)
+    );
+}
+
+#[test]
+fn an_unrelated_quote_cannot_add_a_post_to_a_topic_or_discussion() {
+    let mut item = reply(GROUP, 32, None);
+    let enums::Message::Message(msg) = &mut item else {
+        panic!("message")
+    };
+    let Some(enums::MessageReplyHeader::MessageReplyHeader(h)) = &mut msg.reply_to else {
+        panic!("reply")
+    };
+    h.reply_to_peer_id = Some(enums::Peer::Channel(types::PeerChannel {
+        channel_id: CHANNEL,
+    }));
+    let mut topic = crangram_client::TopicHistory::new(ChatId::Channel(GROUP), 32, None);
+    topic.observe(&item);
+    assert!(!topic.contains(80));
+    let info = post(Some(GROUP)).expect("comment section");
+    let thread = DiscussionPeer::from_forward(info, &forward(0)).expect("thread");
+    assert!(!thread.contains(&item));
+}
+
+#[test]
+fn one_line_previews_save_space_without_changing_selected_text() {
+    use crangram_client::{MessageQuote, updates::message_preview};
+    let mut msg = row(20, None);
+    msg.text = "https://t.me/public_test/17/82".into();
+    assert_eq!(message_preview(&msg), "t.me/public_test/17/82");
+    let end = msg.text.len();
+    let quote = MessageQuote::selected(&msg.text, &[], 0, end).expect("quote");
+    assert_eq!(quote.text(), "https://t.me/public_test/17/82");
+    for s in [
+        "http://t.me/public_test/17/82",
+        "https://example.org and a label",
+        "https://",
+    ] {
+        msg.text = s.into();
+        assert_eq!(message_preview(&msg), s);
+    }
+    msg.text = "https://t.me/+ExampleInvite".into();
+    assert_eq!(message_preview(&msg), "Telegram invitation");
+}
+
+#[test]
+fn topic_paging_uses_its_own_window_and_search_uses_only_its_posts() {
+    use crangram_client::{InChatSearchState, TopicHistory};
+    let peer = enums::InputPeer::Channel(types::InputPeerChannel {
+        channel_id: GROUP,
+        access_hash: 0,
+    });
+    let mut topic = TopicHistory::new(ChatId::Channel(GROUP), 32, Some(81));
+    let page = [
+        message(GROUP, 81, None),
+        message(GROUP, 77, None),
+        message(CHANNEL, 5, None),
+    ];
+    assert_eq!(
+        topic.apply_page(&page, crangram_client::HistoryExtent::Slice),
+        Some(81)
+    );
+    topic.observe(&reply(GROUP, 32, None));
+    let next = topic.request(peer);
+    assert_eq!((next.msg_id, next.offset_id, next.add_offset), (32, 77, 0));
+    let rows = [
+        row(5, None),
+        row(77, None),
+        row(78, None),
+        row(80, None),
+        row(81, None),
+    ];
+    let result = InChatSearchState::in_history("msg", &rows, Some(&topic));
+    assert_eq!(
+        result
+            .hits
+            .iter()
+            .map(|hit| hit.message_id)
+            .collect::<Vec<_>>(),
+        [81, 80, 77]
+    );
+    assert_eq!(InChatSearchState::local("msg", &rows).hits.len(), 5);
+    assert!(topic.has_more());
+    assert_eq!(
+        topic.apply_page(&page, crangram_client::HistoryExtent::Slice),
+        None
+    );
+    assert!(
+        !topic.has_more(),
+        "an overlapping page cannot advance twice"
+    );
+}

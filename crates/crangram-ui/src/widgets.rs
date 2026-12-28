@@ -19,7 +19,7 @@ use cranpose::{
 };
 
 use crate::{
-    icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButton},
+    icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButton, VectorIconButtonWithModifier},
     theme::{CrangramPalette, avatar_color, text_style},
 };
 
@@ -803,8 +803,12 @@ pub(crate) fn StyledSearchField(
     modifier: Modifier,
     palette: CrangramPalette,
     on_clear: Option<Callback>,
+    on_submit: Option<Callback>,
 ) {
     let options = BasicTextFieldOptions {
+        on_keyboard_action: on_submit
+            .clone()
+            .map(|cb| KeyboardActionHandler::new(move |_| cb.call())),
         text_style: text_style(14.0, FontWeight::NORMAL, palette.text_primary),
         cursor_color: palette.accent,
         line_limits: TextFieldLineLimits::SingleLine,
@@ -832,6 +836,7 @@ pub(crate) fn StyledSearchField(
     let clear_key = on_clear.clone();
     let field_mod = wire_key_handlers(
         modifier
+            .content_description(placeholder.clone())
             .on_preview_key_event(move |event| {
                 if event.type_() == KeyEventType::KeyDown
                     && event.key() == Key::Escape
@@ -854,9 +859,9 @@ pub(crate) fn StyledSearchField(
                 Brush::solid(Color::from_rgba_u8(178, 225, 255, 82)),
                 RoundedCornerShape::uniform(22.0),
             )
-            .padding_each(12.0, 6.0, 8.0, 6.0),
+            .padding_each(12.0, 0.0, 8.0, 0.0),
         state,
-        None,
+        on_submit,
         None,
         focus.as_ref(),
     );
@@ -891,13 +896,14 @@ pub(crate) fn StyledSearchField(
                 if let Some(clear) = clear_cb.clone()
                     && !state.with_text(str::is_empty)
                 {
-                    VectorIconButton(
-                        IconKind::Close,
-                        IconButtonSpec::compact(
+                    VectorIconButtonWithModifier(
+                        IconKind::ClearSearch,
+                        IconButtonSpec::round(
                             Color::from_rgba_u8(0, 0, 0, 0),
                             palette.text_secondary,
                             26.0,
                         ),
+                        Modifier::empty().test_tag("clear-search"),
                         move || clear.call(),
                     );
                 }

@@ -23,8 +23,7 @@ use crate::{
 
 const PINNED_FETCH_LIMIT: i32 = 20;
 const IN_CHAT_SEARCH_LIMIT: i32 = 50;
-const JUMP_CONTEXT_LIMIT: i32 = 40;
-const JUMP_CONTEXT_ADD_OFFSET: i32 = -12;
+use crate::topic_history::{CONTEXT_ADD_OFFSET, CONTEXT_LIMIT};
 
 pub(crate) fn fetch_pinned_messages(c: &mut TelegramClient, chat: ChatId) {
     if chat.is_secret() {
@@ -164,10 +163,16 @@ pub(crate) fn apply_pin_change(
 }
 
 pub(super) fn cancel_chat_navigation(c: &mut TelegramClient) {
+    if matches!(c.history_loading, Some((_, Some(_)))) {
+        c.history_loading = None;
+    }
     c.pending_rpcs.retain(|_, rpc| {
         !matches!(
             rpc,
-            PendingRpc::SearchChatMessages { .. } | PendingRpc::JumpToMessage { .. }
+            PendingRpc::SearchChatMessages { .. }
+                | PendingRpc::JumpToMessage { .. }
+                | PendingRpc::ResolveUsername { .. }
+                | PendingRpc::GetForumTopicMessages { .. }
         )
     });
     c.in_chat_search = None;
@@ -199,13 +204,12 @@ pub(crate) fn handle_search_chat_messages(c: &mut TelegramClient, chat: ChatId, 
     }
     let history = match chat {
         ChatId::Secret(secret_id) => c.secret_messages.get(&secret_id),
-        // The shared history cache does not distinguish forum topics.
-        _ if c.active_forum_topic_id.is_some() => None,
         other => c.messages.get(&other.stable_key()),
     };
-    c.in_chat_search = Some(InChatSearchState::local(
+    c.in_chat_search = Some(InChatSearchState::in_history(
         trimmed,
         history.map_or(&[], Vec::as_slice),
+        c.active_topic.as_ref(),
     ));
     if !chat.is_secret() {
         request_search_page(c, chat);
@@ -227,6 +231,7 @@ pub(super) fn load_older_search_matches(c: &mut TelegramClient, chat: ChatId, qu
 }
 
 fn request_search_page(c: &mut TelegramClient, chat: ChatId) {
+    let topic_id = c.topic_id();
     let peer = c.input_peer_for(chat);
     let Some(search) = &mut c.in_chat_search else {
         return;
@@ -245,7 +250,7 @@ fn request_search_page(c: &mut TelegramClient, chat: ChatId) {
         from_id: None,
         saved_peer_id: None,
         saved_reaction: None,
-        top_msg_id: c.active_forum_topic_id,
+        top_msg_id: topic_id,
         filter: enums::MessagesFilter::InputMessagesFilterEmpty(types::InputMessagesFilterEmpty),
         min_date: 0,
         max_date: 0,
@@ -338,6 +343,17 @@ pub(crate) fn handle_jump_to_message(c: &mut TelegramClient, chat: ChatId, messa
     }
     c.pending_rpcs
         .retain(|_, rpc| !matches!(rpc, PendingRpc::JumpToMessage { .. }));
+    if let Some(topic) = &mut c.active_topic
+        && !topic.contains(message_id)
+    {
+        if let Ok(id) = i32::try_from(message_id)
+            && id > 0
+        {
+            topic.seek(Some(id));
+            super::expressions::request_topic(c, chat);
+        }
+        return;
+    }
     let already_loaded = match chat {
         ChatId::Secret(secret_id) => c
             .secret_messages
@@ -366,8 +382,8 @@ pub(crate) fn handle_jump_to_message(c: &mut TelegramClient, chat: ChatId, messa
         peer,
         offset_id: tl_id.saturating_add(1),
         offset_date: 0,
-        add_offset: JUMP_CONTEXT_ADD_OFFSET,
-        limit: JUMP_CONTEXT_LIMIT,
+        add_offset: CONTEXT_ADD_OFFSET,
+        limit: CONTEXT_LIMIT,
         max_id: 0,
         min_id: 0,
         hash: 0,
@@ -397,7 +413,15 @@ pub(crate) fn on_jump_history(c: &mut TelegramClient, chat: ChatId, target_id: i
         sync::ingest_message(c, raw, now_secs, SyncNotify::Silent, MessageOrigin::History);
     }
     if c.active_chat == Some(chat) {
-        c.jump_target_message_id = Some(target_id);
+        if c.messages
+            .get(&chat.stable_key())
+            .is_some_and(|rows| rows.iter().any(|row| row.id == target_id))
+        {
+            c.jump_target_message_id = Some(target_id);
+        } else {
+            c.status_banner = Some("Message unavailable in this chat".into());
+            c.mark_dirty_slices(DirtySlices::BANNER);
+        }
         c.mark_dirty_slices(DirtySlices::MESSAGES);
     }
 }

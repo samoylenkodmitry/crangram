@@ -132,14 +132,7 @@ impl DiscussionPeer {
         let Some(enums::MessageReplyHeader::MessageReplyHeader(header)) = &message.reply_to else {
             return false;
         };
-        if let Some(parent) = header.reply_to_top_id {
-            return parent == root;
-        }
-        header.reply_to_msg_id == Some(root)
-            && header
-                .reply_to_peer_id
-                .as_ref()
-                .is_none_or(|id| peer_to_chat_id(id) == group)
+        crate::topic_history::matches_thread(header, group, root)
     }
 
     /// Fetches a thread page before an optional exclusive message ID.

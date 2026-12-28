@@ -21,9 +21,7 @@ pub struct DraftTarget {
 
 impl DraftTarget {
     pub(super) fn active(c: &TelegramClient, chat: ChatId) -> Self {
-        let topic_id = c
-            .active_forum_topic_id
-            .filter(|_| c.active_chat == Some(chat));
+        let topic_id = c.topic_id().filter(|_| c.active_chat == Some(chat));
         Self { chat, topic_id }
     }
 

@@ -9,6 +9,13 @@ pub(crate) enum AttachmentKind {
     File,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum NewChatStart {
+    Contacts,
+    Secret,
+    Invite(String),
+}
+
 const EVENT_BUFFER: usize = 16;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -20,9 +27,7 @@ pub(crate) enum AppEvent {
         reply_to_id: Option<i64>,
     },
     OpenSettings,
-    OpenNewChat {
-        highlight_secret: bool,
-    },
+    OpenNewChat(NewChatStart),
     OpenSecretSheet,
     CloseActiveChat,
     FocusSearch,
@@ -45,6 +50,17 @@ impl Default for AppMessages {
 impl AppMessages {
     pub(crate) fn events(&self) -> SharedFlow<AppEvent> {
         self.events.as_shared_flow()
+    }
+
+    pub(crate) fn open_link(&self, telegram: &crate::data::TelegramRepository, input: String) {
+        use crangram_client::{ClientCommand, TelegramDeepLink, parse_telegram_link};
+        match parse_telegram_link(&input) {
+            Some(TelegramDeepLink::Invite { .. }) => {
+                self.send(AppEvent::OpenNewChat(NewChatStart::Invite(input)));
+            }
+            Some(_) => telegram.dispatch(ClientCommand::OpenTelegramLink(input)),
+            None => {}
+        }
     }
 
     pub(crate) fn send(&self, event: AppEvent) {

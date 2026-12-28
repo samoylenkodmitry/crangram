@@ -1452,6 +1452,23 @@ pub fn extract_typing_label(action: &enums::SendMessageAction) -> Option<String>
 #[must_use]
 pub fn message_preview(msg: &ChatMessage) -> String {
     if let Some(line) = msg.text.lines().map(str::trim).find(|l| !l.is_empty()) {
+        if !line.contains(char::is_whitespace) {
+            if crate::TelegramDeepLink::is_telegram_url(line)
+                && matches!(
+                    crate::parse_telegram_link(line),
+                    Some(crate::TelegramDeepLink::Invite { .. })
+                )
+            {
+                return "Telegram invitation".into();
+            }
+            if let Some(address) = line.strip_prefix("https://")
+                && let Some(host) = address.split(['/', '?', '#']).next()
+                && host.contains('.')
+                && !host.contains('@')
+            {
+                return address.to_owned();
+            }
+        }
         return line.to_owned();
     }
     let att = attachment_preview(&msg.attachment);

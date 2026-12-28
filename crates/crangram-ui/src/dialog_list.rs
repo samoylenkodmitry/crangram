@@ -29,7 +29,7 @@ use crate::{
     drop_handler::{dropped_text_payload, send_dropped_items},
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButton},
     message_view::MessagePaneDrop,
-    presentation::{AppMessages, DialogListViewModel, NewChatViewModel},
+    presentation::{AppMessages, DialogListViewModel, NewChatStart, NewChatViewModel, SearchLink},
     theme::{CrangramPalette, text_style},
     widgets::{
         Avatar, AvatarSpec, Callback, ConnectionDot, CrangramVerticalScrollbar, FocusRef,
@@ -111,6 +111,8 @@ pub(crate) fn DialogListPane(
     };
 
     let showing_search = state.showing_search;
+    let link = state.link;
+    let can_submit = link.as_ref().is_some_and(|link| link.can_open);
     let search_phase = state.search_phase;
     let active_chat = state.active_chat;
     let active_folder_id = state.active_folder_id;
@@ -182,25 +184,25 @@ pub(crate) fn DialogListPane(
     let has_retry_banner =
         showing_search && matches!(search_phase, SearchPhase::Offline | SearchPhase::Failed);
     let has_archived_banner = active_folder_id == 1 && !showing_search;
-    let top_estimate = top_inset
-        + 56.0
-        + 54.0
-        + if has_folder_tabs { 44.0 } else { 0.0 }
-        + if has_retry_banner { 48.0 } else { 0.0 }
-        + if has_archived_banner { 46.0 } else { 0.0 };
-    let measured_top = top_overlay_size.get().height;
-    let top_chrome_h = if measured_top > 0.0 {
-        measured_top
-    } else {
-        top_estimate
-    };
+    let top_chrome_h = top_overlay_size.get().height.max(top_inset);
 
     Box(modifier.fill_max_height(), BoxSpec::new(), move || {
         let rows = Arc::clone(&visible_dialogs);
         let archived_row = archived_tab.clone();
         let show_footer = dialogs_loading;
         let conn_empty = connection.clone();
-        if rows.is_empty() && archived_row.is_none() {
+        if let Some(link) = link.clone() {
+            Box(
+                Modifier::empty().fill_max_size().padding_each(
+                    12.0,
+                    top_chrome_h,
+                    12.0,
+                    bottom_pad,
+                ),
+                BoxSpec::new(),
+                move || SearchLinkRow(link.clone(), palette, vm),
+            );
+        } else if rows.is_empty() && archived_row.is_none() {
             Column(
                 Modifier::empty()
                     .fill_max_size()
@@ -334,7 +336,13 @@ pub(crate) fn DialogListPane(
             ColumnSpec::new(),
             move || {
                 DialogListHeader(conn_top.clone(), palette, vm);
-                SearchBar(search_state, search_focus_top.clone(), palette, vm);
+                SearchBar(
+                    search_state,
+                    search_focus_top.clone(),
+                    palette,
+                    vm,
+                    can_submit,
+                );
                 if has_retry_banner {
                     RetryDirectorySearch(palette, move || vm.get().on_retry_search());
                 }
@@ -433,6 +441,7 @@ fn SearchBar(
     focus: FocusRef,
     palette: CrangramPalette,
     vm: Handle<DialogListViewModel>,
+    can_submit: bool,
 ) {
     let on_clear = Callback::new(move || {
         state.edit(|buf| buf.clear());
@@ -453,7 +462,51 @@ fn SearchBar(
                     .test_tag("dialog-search-input"),
                 palette,
                 Some(on_clear.clone()),
+                can_submit.then(|| Callback::new(move || vm.get().on_open_search_link())),
             );
+        },
+    );
+}
+
+#[composable]
+fn SearchLinkRow(link: SearchLink, palette: CrangramPalette, vm: Handle<DialogListViewModel>) {
+    let modifier = crate::glass::panel(Modifier::empty().fill_max_width(), 22.0, palette.surface)
+        .test_tag("search-link")
+        .content_description(format!("{} {}", link.title, link.detail));
+    let modifier = if link.can_open {
+        modifier.clickable(move |_: Point| vm.get().on_open_search_link())
+    } else {
+        modifier
+    };
+    Row(
+        modifier.padding_symmetric(14.0, 12.0),
+        RowSpec::new()
+            .vertical_alignment(VerticalAlignment::CenterVertically)
+            .horizontal_arrangement(LinearArrangement::SpacedBy(10.0)),
+        move || {
+            if link.can_open {
+                VectorIcon(IconKind::Forward, palette.accent_text, 18.0);
+            }
+            let detail = link.detail.clone();
+            Column(
+                Modifier::empty().weight(1.0),
+                ColumnSpec::new(),
+                move || {
+                    Text(
+                        link.title,
+                        Modifier::empty(),
+                        text_style(15.0, FontWeight::SEMI_BOLD, palette.accent_text),
+                    );
+                    Text(
+                        detail.clone(),
+                        Modifier::empty(),
+                        text_style(13.0, FontWeight::NORMAL, palette.text_secondary),
+                    );
+                },
+            );
+            if link.can_open {
+                VectorIcon(IconKind::ChevronRight, palette.text_secondary, 16.0);
+            }
         },
     );
 }
@@ -1196,7 +1249,7 @@ enum NewChatTab {
 #[composable]
 pub(crate) fn NewChatDialog(
     services: Handle<AppServices>,
-    highlight_secret: bool,
+    start: NewChatStart,
     palette: CrangramPalette,
     on_dismiss: Callback,
 ) {
@@ -1204,13 +1257,24 @@ pub(crate) fn NewChatDialog(
         NewChatViewModel::new(scope, services.get().telegram.clone())
     });
     let state = vm.get().ui_state().collectAsStateWithLifecycle().get();
-    let active_tab = rememberMutableStateOf(|| NewChatTab::Contacts);
+    let highlight_secret = matches!(start, NewChatStart::Secret);
+    let invite = match start {
+        NewChatStart::Invite(value) => Some(value),
+        _ => None,
+    };
+    let active_tab = rememberMutableStateOf(|| {
+        if invite.is_some() {
+            NewChatTab::Link
+        } else {
+            NewChatTab::Contacts
+        }
+    });
     let query_state = remember(|| TextFieldState::new(vm.get().query())).with(|s| *s);
     let group_title_state = remember(|| TextFieldState::new("")).with(|s| *s);
     let group_members = rememberMutableStateOf(BTreeSet::<i64>::new);
     let channel_title_state = remember(|| TextFieldState::new("")).with(|s| *s);
     let channel_about_state = remember(|| TextFieldState::new("")).with(|s| *s);
-    let link_state = remember(|| TextFieldState::new("")).with(|s| *s);
+    let link_state = remember(|| TextFieldState::new(invite.unwrap_or_default())).with(|s| *s);
     let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
     let list_state = rememberLazyListState();
 
@@ -1489,6 +1553,7 @@ pub(crate) fn NewChatDialog(
                                             query_state.edit(|buf| buf.clear());
                                             vm.get().on_query_changed(String::new());
                                         })),
+                                        None,
                                     );
                                     if searching_remote
                                         && (!remote_col.is_empty()

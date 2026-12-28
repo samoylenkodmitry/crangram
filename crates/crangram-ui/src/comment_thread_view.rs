@@ -541,29 +541,8 @@ fn DiscussionPane(
     let insets = window_insets();
     let safe_top = insets.safe_area.top;
     let safe_bottom = insets.safe_area.bottom.max(insets.ime.bottom);
-    let has_fallback_post = is_thread && root_col.is_empty() && view_col.post.is_some();
-    let has_status_strip = !matches!(view_col.status, DiscussionStatus::Ready)
-        || (view_col.messages.is_empty() && view_col.status == DiscussionStatus::Ready);
-    let top_estimate = safe_top
-        + 68.0
-        + if has_fallback_post { 38.0 } else { 0.0 }
-        + if has_status_strip { 44.0 } else { 0.0 };
-    let measured_top = top_overlay_size.get().height;
-    let top_chrome_h = if measured_top > 0.0 {
-        measured_top
-    } else {
-        top_estimate
-    };
-    let has_bottom_overlay =
-        !selected_ids.get().is_empty() || can_send || view_col.status == DiscussionStatus::Ready;
-    let measured_bottom = bottom_overlay_size.get().height;
-    let bottom_chrome_h = if !has_bottom_overlay {
-        safe_bottom
-    } else if measured_bottom > 0.0 {
-        measured_bottom
-    } else {
-        safe_bottom + 72.0
-    };
+    let top_chrome_h = top_overlay_size.get().height.max(safe_top);
+    let bottom_chrome_h = bottom_overlay_size.get().height.max(safe_bottom);
 
     Box(root_modifier, BoxSpec::new(), move || {
         crate::glass::Wallpaper(palette);

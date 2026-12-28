@@ -154,7 +154,7 @@ pub(crate) fn handle_send_attachment(
     caption: String,
 ) {
     let top_msg_id = if c.active_chat == Some(chat) {
-        c.active_forum_topic_id
+        c.topic_id()
     } else {
         None
     };
@@ -290,7 +290,7 @@ pub(crate) fn enqueue_voice_upload(
     encoded: crangram_voip::audio::VoiceNoteEncoded,
 ) {
     let top_msg_id = if c.active_chat == Some(chat) {
-        c.active_forum_topic_id
+        c.topic_id()
     } else {
         None
     };

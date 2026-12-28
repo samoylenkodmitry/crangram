@@ -598,9 +598,7 @@ pub(crate) fn MessagePane(
     let secret_info = msgs_slice.active_secret_info;
     let history_loading = msgs_slice.history_loading;
     let history_error = msgs_slice.history_error;
-    let has_more_history = msgs_slice.has_more_history
-        && history_error.is_none()
-        && msgs_slice.active_forum_topic_id.is_none();
+    let has_more_history = msgs_slice.has_more_history && history_error.is_none();
     let first_unread_id = msgs_slice.first_unread_id;
     let read_inbox_max_id = msgs_slice.read_inbox_max_id;
     let voice_speed = msgs_slice.voice_playback_speed;
@@ -850,6 +848,7 @@ pub(crate) fn MessagePane(
     let timeline_jump = Rc::clone(&timeline);
     LaunchedEffect((chat_id, jump_target_id, total_items), async move |_| {
         let Some(target) = jump_target_id else {
+            last_jumped_id.set(None);
             return;
         };
         if last_jumped_id.get_non_reactive() == Some(target) {
@@ -867,7 +866,7 @@ pub(crate) fn MessagePane(
             last_jumped_id.set(Some(target));
             let rev_idx = timeline_jump.len() - 1 - pos;
             list_state.animate_scroll_to_item(rev_idx, 0.0);
-            vm.get().on_highlight_message(target);
+            vm.get().on_jump_handled(chat_id, target);
         }
     });
 
@@ -937,33 +936,8 @@ pub(crate) fn MessagePane(
     let safe_top = insets.safe_area.top;
     let safe_bottom = insets.safe_area.bottom.max(insets.ime.bottom);
     let search_open = show_chat_search.get();
-    let top_estimate = safe_top
-        + 66.0
-        + if history_error.is_some() { 54.0 } else { 0.0 }
-        + if !forum_topics.is_empty() { 48.0 } else { 0.0 }
-        + if search_open { 52.0 } else { 0.0 }
-        + if !pinned_messages.is_empty() {
-            58.0
-        } else {
-            0.0
-        }
-        + if pending_secret && matches!(chat_id, ChatId::Secret(_)) {
-            54.0
-        } else {
-            0.0
-        };
-    let measured_top = top_overlay_size.get().height;
-    let top_chrome_h = if measured_top > 0.0 {
-        measured_top
-    } else {
-        top_estimate
-    };
-    let measured_bottom = bottom_overlay_size.get().height;
-    let bottom_chrome_h = if measured_bottom > 0.0 {
-        measured_bottom
-    } else {
-        safe_bottom + 72.0
-    };
+    let top_chrome_h = top_overlay_size.get().height.max(safe_top);
+    let bottom_chrome_h = bottom_overlay_size.get().height.max(safe_bottom);
 
     Box(root_modifier, BoxSpec::new(), move || {
         let dialog_col = dialog.clone();
