@@ -90,12 +90,20 @@ pub(crate) fn on_chat_created(c: &mut TelegramClient, body: &[u8], now_ms: u64) 
     }
 }
 
+pub(crate) enum Destination {
+    Chat,
+    Post(i64),
+    Topic { topic_id: i32, message_id: i32 },
+}
+
 pub(crate) fn handle_open_telegram_link(c: &mut TelegramClient, raw: String) {
     let Some(link) = parse_telegram_link(&raw) else {
         c.status_banner = Some("Unrecognized Telegram link or @username".into());
         c.mark_dirty_slices(DirtySlices::BANNER);
         return;
     };
+    c.pending_rpcs
+        .retain(|_, rpc| !matches!(rpc, PendingRpc::ResolveUsername { .. }));
     if !c.link.is_ready() {
         c.status_banner = Some("Reconnect before opening Telegram links".into());
         c.mark_dirty_slices(DirtySlices::BANNER);
@@ -106,18 +114,46 @@ pub(crate) fn handle_open_telegram_link(c: &mut TelegramClient, raw: String) {
             username,
             message_id,
         } => {
-            if let Some(local_chat) = find_local_chat_by_username(c, &username) {
-                sync::handle_open_chat(c, Some(local_chat));
-                if let Some(msg_id) = message_id {
-                    chat_tools::handle_jump_to_message(c, local_chat, msg_id);
-                }
+            resolve(
+                c,
+                username,
+                message_id.map_or(Destination::Chat, Destination::Post),
+            );
+        }
+        TelegramDeepLink::Topic {
+            username,
+            topic_id,
+            message_id,
+        } => {
+            resolve(
+                c,
+                username,
+                Destination::Topic {
+                    topic_id,
+                    message_id,
+                },
+            );
+        }
+        TelegramDeepLink::ChannelPost {
+            channel_id,
+            topic_id,
+            message_id,
+        } => {
+            let chat = ChatId::Channel(channel_id);
+            if c.access_hash_for(chat) == 0 {
+                c.status_banner =
+                    Some("Open the group or channel before using this private link".into());
+                c.mark_dirty_slices(DirtySlices::BANNER);
                 return;
             }
-            let req = functions::contacts::ResolveUsername {
-                username,
-                referer: None,
+            let target = match topic_id {
+                Some(topic_id) => Destination::Topic {
+                    topic_id,
+                    message_id,
+                },
+                None => Destination::Post(i64::from(message_id)),
             };
-            c.send_rpc_tracked(&req, PendingRpc::ResolveUsername { message_id });
+            open_destination(c, chat, target);
         }
         TelegramDeepLink::Invite { hash } => {
             let req = functions::messages::ImportChatInvite { hash };
@@ -126,19 +162,63 @@ pub(crate) fn handle_open_telegram_link(c: &mut TelegramClient, raw: String) {
     }
 }
 
-pub(crate) fn on_resolved_username(c: &mut TelegramClient, message_id: Option<i64>, body: &[u8]) {
+fn resolve(c: &mut TelegramClient, username: String, destination: Destination) {
+    if let Some(chat) = find_local_chat_by_username(c, &username)
+        && (!matches!(chat, ChatId::Channel(_)) || c.access_hash_for(chat) != 0)
+    {
+        open_destination(c, chat, destination);
+        return;
+    }
+    let req = functions::contacts::ResolveUsername {
+        username,
+        referer: None,
+    };
+    c.send_rpc_tracked(&req, PendingRpc::ResolveUsername { destination });
+}
+
+pub(super) fn on_resolved_username(c: &mut TelegramClient, destination: Destination, body: &[u8]) {
     let Ok(resolved) = types::contacts::ResolvedPeer::from_bytes(body) else {
         c.status_banner = Some("Could not resolve Telegram username".into());
         c.mark_dirty_slices(DirtySlices::BANNER);
         return;
     };
     sync::ingest_users_chats(c, &resolved.users, &resolved.chats);
-    let chat_id = peer_to_chat_id(&resolved.peer);
-    ensure_dialog_exists(c, chat_id);
+    open_destination(c, peer_to_chat_id(&resolved.peer), destination);
+}
+
+fn open_destination(c: &mut TelegramClient, chat: ChatId, destination: Destination) {
+    ensure_dialog_exists(c, chat);
     c.mark_dirty_slices(DirtySlices::DIALOGS);
-    sync::handle_open_chat(c, Some(chat_id));
-    if let Some(msg_id) = message_id {
-        chat_tools::handle_jump_to_message(c, chat_id, msg_id);
+    super::discussion::close(c);
+    match destination {
+        Destination::Topic {
+            topic_id,
+            message_id,
+        } => {
+            let anchor = (topic_id != message_id).then_some(message_id);
+            let topic = crate::TopicHistory::new(chat, topic_id, anchor);
+            sync::open_chat(c, Some(chat), Some(topic));
+        }
+        Destination::Post(post) => {
+            if let Some(topic) = c
+                .forum_topics
+                .get(&chat.stable_key())
+                .and_then(|topics| topics.iter().find(|t| i64::from(t.id) == post))
+            {
+                let topic = crate::TopicHistory::new(chat, topic.id, None);
+                sync::open_chat(c, Some(chat), Some(topic));
+                return;
+            }
+            if c.active_chat == Some(chat)
+                && c.active_topic.as_ref().is_some_and(|t| !t.contains(post))
+            {
+                super::expressions::show_topic(c, chat, None);
+            } else {
+                sync::handle_open_chat(c, Some(chat));
+            }
+            chat_tools::handle_jump_to_message(c, chat, post);
+        }
+        Destination::Chat => sync::handle_open_chat(c, Some(chat)),
     }
 }
 

@@ -9,7 +9,8 @@ use crangram_client::{
 };
 
 use super::{
-    app_messages::{AppEvent, AppMessages},
+    app_messages::{AppEvent, AppMessages, NewChatStart},
+    search_link::SearchLink,
     search_query::observe_search,
 };
 use crate::data::{DialogsSlice, TelegramRepository};
@@ -22,6 +23,7 @@ pub(crate) struct DialogListUiState {
     pub(crate) active_folder_id: i32,
     pub(crate) visible_dialogs: Arc<[DialogSummary]>,
     pub(crate) showing_search: bool,
+    pub(crate) link: Option<SearchLink>,
     pub(crate) search_phase: SearchPhase,
     pub(crate) active_chat: Option<ChatId>,
     pub(crate) connection: ConnectionStatus,
@@ -37,10 +39,13 @@ fn build_dialog_list_state(
 ) -> DialogListUiState {
     let query = query.trim();
     let showing_search = !query.is_empty();
+    let link = SearchLink::parse(query);
     let current = dialogs.dialog_search.query == query;
     // TelegramClient already filters dialogs by active_folder_id (including custom filter rules).
     let visible_dialogs = if !showing_search {
         Arc::clone(&dialogs.dialogs)
+    } else if link.is_some() {
+        Arc::default()
     } else if current {
         Arc::clone(&dialogs.search_results)
     } else {
@@ -57,11 +62,14 @@ fn build_dialog_list_state(
         active_folder_id: dialogs.active_folder_id,
         visible_dialogs,
         showing_search,
-        search_phase: if current {
+        search_phase: if link.is_some() {
+            SearchPhase::Ready
+        } else if current {
             dialogs.dialog_search.phase
         } else {
             SearchPhase::Loading
         },
+        link,
         active_chat: *active_chat,
         connection: connection.clone(),
         has_more_dialogs: !showing_search && dialogs.has_more_dialogs,
@@ -87,7 +95,13 @@ impl DialogListViewModel {
 
         observe_search(
             &scope,
-            query.as_state_flow(),
+            query.as_state_flow().map(|text| {
+                if crangram_client::TelegramDeepLink::is_telegram_url(&text) {
+                    String::new()
+                } else {
+                    text
+                }
+            }),
             telegram.clone(),
             ClientCommand::Search,
         );
@@ -130,8 +144,16 @@ impl DialogListViewModel {
         self.query.value()
     }
 
+    pub(crate) fn on_open_search_link(&self) {
+        self.messages
+            .open_link(&self.telegram, self.query().trim().to_owned());
+    }
+
     pub(crate) fn on_retry_search(&self) {
-        self.telegram.dispatch(ClientCommand::Search(self.query()));
+        let query = self.query();
+        if !crangram_client::TelegramDeepLink::is_telegram_url(&query) {
+            self.telegram.dispatch(ClientCommand::Search(query));
+        }
     }
 
     pub(crate) fn on_query_changed(&self, query: String) {
@@ -226,6 +248,10 @@ impl DialogListViewModel {
 
     pub(crate) fn on_open_new_chat(&self, highlight_secret: bool) {
         self.messages
-            .send(AppEvent::OpenNewChat { highlight_secret });
+            .send(AppEvent::OpenNewChat(if highlight_secret {
+                NewChatStart::Secret
+            } else {
+                NewChatStart::Contacts
+            }));
     }
 }

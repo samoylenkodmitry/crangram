@@ -6,8 +6,11 @@
 pub mod audio_bridge;
 pub mod client;
 pub mod dc_link;
+mod deep_link;
 pub mod discussion;
 pub mod error;
+mod history_page;
+pub use history_page::HistoryExtent;
 pub mod media;
 mod message_quote;
 pub use message_quote::MessageQuote;
@@ -18,6 +21,8 @@ pub mod rich_text;
 pub mod scheduled;
 mod search;
 pub mod storage;
+mod topic_history;
+pub use topic_history::TopicHistory;
 pub mod updates;
 
 pub use client::TelegramClient;

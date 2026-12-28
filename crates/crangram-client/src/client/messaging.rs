@@ -817,6 +817,11 @@ fn promote_optimistic_message(
     let Some(temp_pos) = list.iter().position(|m| m.id == temp_id) else {
         return;
     };
+    if let Some(topic) = &mut c.active_topic
+        && topic.chat == chat
+    {
+        topic.promote(temp_id, real_id);
+    }
     if let Some(real_pos) = list.iter().position(|m| m.id == real_id) {
         // Server NewMessage arrived before MessageId; preserve local media bytes if still downloading.
         let temp = list.remove(temp_pos);
@@ -1004,6 +1009,13 @@ pub(crate) fn append_message(
         && msg.reply_preview.is_none()
     {
         msg.reply_preview = resolve_reply_preview(c, chat, reply_id);
+    }
+    if msg.outgoing
+        && msg.delivery == DeliveryState::Pending
+        && let Some(topic) = &mut c.active_topic
+        && topic.chat == chat
+    {
+        topic.include(msg.id);
     }
     let preview = message_preview(&msg);
     let date = msg.date;

@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use coroflow::{Flow, FlowExt, MainScope, StateFlow};
+use coroflow::{Flow, FlowExt, MainScope};
 use crangram_client::ClientCommand;
 
 use crate::data::TelegramRepository;
@@ -23,7 +23,7 @@ pub(crate) fn search_queries(input: impl Flow<Item = String>) -> impl Flow<Item 
 
 pub(super) fn observe_search(
     scope: &MainScope,
-    query: StateFlow<String>,
+    query: impl Flow<Item = String> + 'static,
     telegram: TelegramRepository,
     command: fn(String) -> ClientCommand,
 ) {

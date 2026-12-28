@@ -47,12 +47,23 @@ impl InChatSearchState {
     /// Secret message IDs are random and cannot be used to determine recency.
     #[must_use]
     pub fn local(query: &str, history: &[ChatMessage]) -> Self {
+        Self::in_history(query, history, None)
+    }
+
+    /// Restricts local results to the current topic when it shares a parent chat cache.
+    #[must_use]
+    pub fn in_history(
+        query: &str,
+        history: &[ChatMessage],
+        topic: Option<&crate::TopicHistory>,
+    ) -> Self {
         let query = query.trim();
         let needle = query.to_lowercase();
         let hits: Vec<_> = history
             .iter()
             .rev()
             .filter(|message| !needle.is_empty() && !message.is_service)
+            .filter(|message| topic.is_none_or(|topic| topic.contains(message.id)))
             .filter_map(|message| {
                 let preview = message_preview(message);
                 if !message.text.to_lowercase().contains(&needle)

@@ -290,8 +290,7 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     c.archived_offset_id = 0;
     c.archived_offset_peer = enums::InputPeer::Empty(types::InputPeerEmpty);
     c.messages.clear();
-    c.history_loaded.clear();
-    c.history_exhausted.clear();
+    c.history_pages.clear();
     c.history_loading = None;
     c.history_error = None;
     c.first_unread_id = None;
@@ -305,7 +304,7 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     c.expression_picker = Default::default();
     c.message_read_by = None;
     c.forum_topics.clear();
-    c.active_forum_topic_id = None;
+    c.active_topic = None;
     c.channel_pts.clear();
     c.pending_random_ids.clear();
     c.pending_webpages.clear();

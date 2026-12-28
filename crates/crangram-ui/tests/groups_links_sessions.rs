@@ -163,3 +163,47 @@ fn telegram_mention_in_message_renders_and_dispatches_open_link() {
         ClientCommand::OpenTelegramLink(link) if link == "@leetcode_daily"
     )));
 }
+
+#[test]
+fn tapped_rich_links_keep_the_full_post_address_and_review_invites() {
+    for target in [
+        "https://t.me/public_test/17/82",
+        "https://t.me/+ExampleInvite",
+    ] {
+        let mut snap = conversation();
+        let label = "Read more";
+        snap.active_messages[0].text = label.into();
+        snap.active_messages[0].entities = vec![TextSpan {
+            start: 0,
+            end: label.len(),
+            kind: TextStyleKind::Link(target.into()),
+        }];
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&commands);
+        let time = Rc::new(coroflow::TestScheduler::new());
+        let mut robot = support::render_with_scheduler(
+            snap,
+            move |cmd| sink.borrow_mut().push(cmd),
+            Some(Rc::clone(&time)),
+        );
+        time.run_current();
+        assert!(robot.find_by_text(label).click());
+        time.run_current();
+        robot.wait_for_motion();
+        let sent = commands.borrow();
+        if target.contains('+') {
+            robot.find_by_tag("join-link-submit").assert_exists();
+            robot.find_by_text(target).assert_exists();
+            assert!(
+                !sent
+                    .iter()
+                    .any(|cmd| matches!(cmd, ClientCommand::OpenTelegramLink(_)))
+            );
+        } else {
+            assert!(
+                sent.iter()
+                    .any(|cmd| matches!(cmd,ClientCommand::OpenTelegramLink(url) if url == target))
+            );
+        }
+    }
+}

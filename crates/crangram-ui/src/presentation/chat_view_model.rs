@@ -594,8 +594,7 @@ impl ChatViewModel {
     }
 
     pub(crate) fn on_open_telegram_link(&self, link: String) {
-        self.telegram
-            .dispatch(ClientCommand::OpenTelegramLink(link));
+        self.messages.open_link(&self.telegram, link);
     }
 
     pub(crate) fn expression_picker(&self) -> StateFlow<Arc<ExpressionPickerState>> {
@@ -768,6 +767,12 @@ impl ChatViewModel {
     pub(crate) fn on_jump_to_message(&self, chat: ChatId, message_id: i64) {
         self.telegram
             .dispatch(ClientCommand::JumpToMessage { chat, message_id });
+    }
+
+    pub(crate) fn on_jump_handled(&self, chat: ChatId, message_id: i64) {
+        self.on_highlight_message(message_id);
+        self.telegram
+            .dispatch(ClientCommand::AcknowledgeJump { chat, message_id });
     }
 
     pub(crate) fn on_download_document(&self, chat: ChatId, message_id: i64) {

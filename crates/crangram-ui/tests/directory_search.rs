@@ -147,3 +147,123 @@ fn an_empty_contact_query_does_not_display_previous_global_matches() {
     robot.find_by_text("Saved user").assert_exists();
     assert!(!robot.find_by_text("Previous user").exists());
 }
+
+#[test]
+fn pasted_forum_post_is_an_explicit_destination_not_a_global_text_query() {
+    let mut snap = conversation();
+    snap.active_chat = None;
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let time = Rc::new(TestScheduler::new());
+    let mut robot = render_commands(
+        snap,
+        PreviewCommands::new(move |cmd| sink.borrow_mut().push(cmd)),
+        Some(Rc::clone(&time)),
+    );
+    let target = "https://t.me/public_test/17/82";
+    assert!(robot.find_by_tag("dialog-search-input").click());
+    assert!(robot.shell_mut().on_paste(target));
+    robot.wait_for_motion();
+    time.advance_until_idle();
+    robot.wait_for_motion();
+    assert!(!commands.borrow().iter().any(|cmd| matches!(cmd,
+        ClientCommand::Search(query) if !query.is_empty()
+    ) || matches!(
+        cmd,
+        ClientCommand::OpenTelegramLink(_)
+    )));
+    robot.find_by_text("Open message").assert_exists();
+    robot
+        .find_by_text("@public_test · Topic 17 · Message 82")
+        .assert_exists();
+    assert!(robot.find_by_tag("search-link").click());
+    robot.wait_for_motion();
+    assert_eq!(
+        commands
+            .borrow()
+            .iter()
+            .filter(|cmd| matches!(cmd, ClientCommand::OpenTelegramLink(url) if url == target))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn search_field_and_clear_control_keep_accessible_names_while_typing() {
+    use cranpose_testing::robot_assertions::semantics_contain_text;
+    let mut snap = conversation();
+    snap.active_chat = None;
+    let mut robot = support::render(snap, |_| {});
+    robot.shell_mut().set_semantics_enabled(true);
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("dialog-search-input").click());
+    assert!(robot.shell_mut().on_paste("needle"));
+    robot.wait_for_motion();
+    let tree = robot
+        .shell_mut()
+        .semantics_tree()
+        .expect("search semantics");
+    assert!(semantics_contain_text(tree.root(), "Search chats"));
+    assert!(semantics_contain_text(tree.root(), "Clear search"));
+    assert!(robot.find_by_tag("clear-search").click());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("clear-search").exists());
+    robot.find_by_text("Search chats").assert_exists();
+}
+
+#[test]
+fn pasting_invites_requires_explicit_review_and_never_searches_the_hash() {
+    use cranpose::prelude::ImeAction;
+    let mut snap = conversation();
+    snap.active_chat = None;
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&sent);
+    let time = Rc::new(TestScheduler::new());
+    let mut robot = render_commands(
+        snap,
+        PreviewCommands::new(move |cmd| sink.borrow_mut().push(cmd)),
+        Some(Rc::clone(&time)),
+    );
+    assert!(robot.find_by_tag("dialog-search-input").click());
+    assert!(robot.shell_mut().on_paste("https://t.me/+SampleInvite"));
+    robot.wait_for_motion();
+    time.advance_until_idle();
+    robot.wait_for_motion();
+    robot.find_by_text("Review invitation").assert_exists();
+    assert!(robot.shell_mut().on_ime_action(ImeAction::Search));
+    time.run_current();
+    robot.wait_for_motion();
+    robot.find_by_tag("join-link-submit").assert_exists();
+    robot
+        .find_by_text("https://t.me/+SampleInvite")
+        .assert_exists();
+    assert!(!sent.borrow().iter().any(
+        |c| matches!(c, ClientCommand::Search(text) if !text.is_empty())
+            || matches!(c, ClientCommand::OpenTelegramLink(_))
+    ));
+}
+
+#[test]
+fn editing_an_invalid_invite_never_sends_it_as_a_directory_search() {
+    let mut snap = conversation();
+    snap.active_chat = None;
+    let time = Rc::new(TestScheduler::new());
+    let mut robot = support::render_with_scheduler(
+        snap,
+        |event| {
+            assert!(!matches!(event, ClientCommand::OpenTelegramLink(_)));
+            assert!(!matches!(event,ClientCommand::Search(query) if !query.is_empty()));
+        },
+        Some(Rc::clone(&time)),
+    );
+    assert!(robot.find_by_tag("dialog-search-input").click());
+    assert!(
+        robot
+            .shell_mut()
+            .on_paste("tg://join?invite=ExampleInvalid!")
+    );
+    robot.wait_for_motion();
+    time.advance_until_idle();
+    robot.wait_for_motion();
+    robot.find_by_text("Cannot open link").assert_exists();
+}

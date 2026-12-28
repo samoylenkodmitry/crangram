@@ -206,3 +206,23 @@ fn local_search_preserves_recency_for_secret_ids_and_includes_all_matches() {
     assert_eq!(result.hits[74].message_id, -1);
     assert!(result.next_offset.is_none());
 }
+
+#[test]
+fn timeline_consumes_each_request_to_open_the_same_post_once() {
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut snap = conversation();
+    let id = snap.active_messages[0].id;
+    let time = Rc::new(TestScheduler::new());
+    let updates = coroflow::MutableStateFlow::new(snap.clone());
+    let observer = crangram_ui::PreviewCommands::new(move |cmd| sink.borrow_mut().push(cmd))
+        .with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(snap.clone(), observer, Some(Rc::clone(&time)));
+    for (target, count) in [(Some(id), 1), (None, 1), (Some(id), 2)] {
+        snap.jump_target_message_id = target;
+        updates.set(snap.clone());
+        time.run_current();
+        robot.wait_for_motion();
+        assert_eq!(commands.borrow().iter().filter(|cmd| matches!(cmd, ClientCommand::AcknowledgeJump { chat: CHAT, message_id } if *message_id == id)).count(), count);
+    }
+}

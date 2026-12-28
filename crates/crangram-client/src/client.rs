@@ -173,7 +173,7 @@ pub(crate) enum PendingRpc {
     ClearChatHistory,
     CreateChat,
     ResolveUsername {
-        message_id: Option<i64>,
+        destination: social::Destination,
     },
     ImportChatInvite,
     GetAuthorizations,
@@ -344,9 +344,8 @@ pub struct TelegramClient {
     pub(crate) expression_picker: ExpressionPickerState,
     pub(crate) message_read_by: Option<MessageReadByState>,
     pub(crate) forum_topics: HashMap<i64, Vec<ForumTopicSummary>>,
-    pub(crate) active_forum_topic_id: Option<i32>,
-    pub(crate) history_loaded: HashSet<i64>,
-    pub(crate) history_exhausted: HashSet<i64>,
+    pub(crate) active_topic: Option<crate::TopicHistory>,
+    pub(crate) history_pages: HashMap<i64, crate::history_page::HistoryPage>,
     pub(crate) history_loading: Option<(ChatId, Option<i32>)>,
     pub(crate) history_error: Option<(i32, String)>,
     pub(crate) first_unread_id: Option<i64>,
@@ -403,6 +402,10 @@ impl Default for TelegramClient {
 }
 
 impl TelegramClient {
+    pub(crate) fn topic_id(&self) -> Option<i32> {
+        self.active_topic.as_ref().map(|topic| topic.topic_id)
+    }
+
     /// Creates a client, restoring any saved session, drafts, preferences, and Secret Chats from `blob_store()`.
     #[must_use]
     pub fn new() -> Self {
@@ -517,9 +520,8 @@ impl TelegramClient {
             expression_picker: ExpressionPickerState::default(),
             message_read_by: None,
             forum_topics: HashMap::new(),
-            active_forum_topic_id: None,
-            history_loaded: HashSet::new(),
-            history_exhausted: HashSet::new(),
+            active_topic: None,
+            history_pages: HashMap::new(),
             discussion: None,
             outbox: None,
             scheduled_send: crate::ScheduledSend::Idle,
@@ -607,8 +609,8 @@ impl TelegramClient {
                 if let (Some(chat), Some((offset, _))) =
                     (self.active_chat, self.history_error.take())
                 {
-                    if let Some(topic) = self.active_forum_topic_id {
-                        expressions::handle_select_forum_topic(self, chat, Some(topic));
+                    if self.active_topic.is_some() {
+                        expressions::request_topic(self, chat);
                     } else {
                         sync::fetch_history(self, chat, offset);
                     }
@@ -713,6 +715,13 @@ impl TelegramClient {
             }
             ClientCommand::JumpToMessage { chat, message_id } => {
                 chat_tools::handle_jump_to_message(self, chat, message_id);
+            }
+            ClientCommand::AcknowledgeJump { chat, message_id } => {
+                if self.active_chat == Some(chat) && self.jump_target_message_id == Some(message_id)
+                {
+                    self.jump_target_message_id = None;
+                    self.mark_dirty_slices(DirtySlices::MESSAGES);
+                }
             }
             ClientCommand::OpenChatInfo(chat) => chat_info::handle_open_chat_info(self, chat),
             ClientCommand::CloseChatInfo => chat_info::handle_close_chat_info(self),
@@ -1107,8 +1116,8 @@ impl TelegramClient {
             | PendingRpc::ResetAuthorization
             | PendingRpc::ResetAuthorizations => {}
             PendingRpc::CreateChat => social::on_chat_created(self, body, now_ms),
-            PendingRpc::ResolveUsername { message_id } => {
-                social::on_resolved_username(self, message_id, body);
+            PendingRpc::ResolveUsername { destination } => {
+                social::on_resolved_username(self, destination, body);
             }
             PendingRpc::ImportChatInvite => social::on_invite_imported(self, body, now_ms),
             PendingRpc::GetAuthorizations => social::on_active_sessions(self, body),
@@ -1435,7 +1444,7 @@ impl TelegramClient {
             return;
         }
         self.history_loading = None;
-        if self.active_chat == Some(chat) && self.active_forum_topic_id == topic {
+        if self.active_chat == Some(chat) && self.topic_id() == topic {
             self.history_error = Some((offset, format_rpc_error(error)));
             self.mark_dirty_slices(DirtySlices::MESSAGES);
         }
@@ -1585,8 +1594,14 @@ impl TelegramClient {
                 Some(chat) => self
                     .messages
                     .get(&chat.stable_key())
-                    .cloned()
-                    .unwrap_or_default(),
+                    .map_or_else(Vec::new, |rows| match &self.active_topic {
+                        None => rows.clone(),
+                        Some(topic) => rows
+                            .iter()
+                            .filter(|row| topic.contains(row.id))
+                            .cloned()
+                            .collect(),
+                    }),
                 None => Vec::new(),
             };
             if let (Some(open_chat), Some((play_chat, play_msg, progress))) =
@@ -1622,14 +1637,22 @@ impl TelegramClient {
             self.cached_snapshot.active_secret_info = active_secret_info;
             self.cached_snapshot.history_loading =
                 self.history_loading.is_some_and(|(chat, topic)| {
-                    Some(chat) == self.active_chat && topic == self.active_forum_topic_id
+                    Some(chat) == self.active_chat && topic == self.topic_id()
                 });
             self.cached_snapshot.history_error = self
                 .history_error
                 .as_ref()
                 .map(|(_, message)| message.clone());
             self.cached_snapshot.has_more_history = self.active_chat.is_some_and(|chat| {
-                !chat.is_secret() && !self.history_exhausted.contains(&chat.stable_key())
+                !chat.is_secret()
+                    && self.active_topic.as_ref().map_or_else(
+                        || {
+                            self.history_pages
+                                .get(&chat.stable_key())
+                                .is_none_or(|page| page.offset().is_some())
+                        },
+                        crate::TopicHistory::has_more,
+                    )
             });
             self.cached_snapshot.first_unread_id = self.first_unread_id;
             self.cached_snapshot.read_inbox_max_id = read_inbox_max_id;
@@ -1645,7 +1668,7 @@ impl TelegramClient {
                 .active_chat
                 .and_then(|chat| self.forum_topics.get(&chat.stable_key()).cloned())
                 .unwrap_or_default();
-            self.cached_snapshot.active_forum_topic_id = self.active_forum_topic_id;
+            self.cached_snapshot.active_forum_topic_id = self.topic_id();
         }
 
         if mask.intersects(DirtySlices::CALL) {
