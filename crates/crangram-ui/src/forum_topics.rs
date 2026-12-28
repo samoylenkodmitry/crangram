@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use crangram_client::{
-    forum::GENERAL_TOPIC,
+    TopicHistory,
     model::{ChatId, ForumTopicSummary},
 };
 use cranpose::{
@@ -137,7 +137,7 @@ impl TopicLine {
     }
 
     fn of(topic: &ForumTopicSummary, palette: CrangramPalette) -> Self {
-        let letter = if topic.id == GENERAL_TOPIC {
+        let letter = if topic.id == TopicHistory::GENERAL {
             "#".to_owned()
         } else {
             topic
@@ -150,7 +150,7 @@ impl TopicLine {
         Self {
             id: Some(topic.id),
             sign: TopicSign::Letter(letter),
-            colour: if topic.id == GENERAL_TOPIC {
+            colour: if topic.id == TopicHistory::GENERAL {
                 palette.badge_muted
             } else if topic.colour == 0 {
                 avatar_color(topic.id.to_le_bytes()[0])

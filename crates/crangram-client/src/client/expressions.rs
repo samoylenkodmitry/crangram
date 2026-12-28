@@ -8,7 +8,8 @@ use cranpose_services::unix_time_secs;
 
 use super::{PendingRpc, TelegramClient, messaging, random_i64, sync};
 use crate::{
-    forum::{GENERAL_TOPIC, TopicNews, read_topic, receive_message, topic_of, topic_rows},
+    TopicHistory,
+    forum::{TopicNews, read_topic, receive_message, topic_of, topic_rows},
     model::{
         ChatId, ChatMessage, DirtySlices, MessageReadByState, ReadReceiptParticipant, SavedGifItem,
         SharedBytes, StickerItem, StickerSetSummary,
@@ -375,7 +376,7 @@ pub(super) fn observe_topic_message(
     }
     match news {
         TopicNews::Shown => c.mark_dirty_slices(DirtySlices::MESSAGES),
-        TopicNews::UnknownTopic if topic_id != GENERAL_TOPIC => fetch_forum_topics(c, chat),
+        TopicNews::UnknownTopic if topic_id != TopicHistory::GENERAL => fetch_forum_topics(c, chat),
         TopicNews::UnknownTopic => {}
     }
 }
@@ -412,11 +413,11 @@ pub(crate) fn handle_select_forum_topic(
     chat: ChatId,
     topic_id: Option<i32>,
 ) {
-    let next = topic_id.map(|id| crate::TopicHistory::new(chat, id, None));
+    let next = topic_id.map(|id| TopicHistory::new(chat, id, None));
     show_topic(c, chat, next);
 }
 
-pub(super) fn show_topic(c: &mut TelegramClient, chat: ChatId, next: Option<crate::TopicHistory>) {
+pub(super) fn show_topic(c: &mut TelegramClient, chat: ChatId, next: Option<TopicHistory>) {
     if c.active_chat != Some(chat) {
         return;
     }

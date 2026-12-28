@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 
 use crangram_client::{
-    ChatMessage, ForumTopicSummary,
-    forum::{GENERAL_TOPIC, TopicNews, read_topic, receive_message, topic_of, topic_rows},
+    ChatMessage, ForumTopicSummary, TopicHistory,
+    forum::{TopicNews, read_topic, receive_message, topic_of, topic_rows},
     updates::extract_chat_message,
 };
 use crangram_tl::{
@@ -72,7 +72,7 @@ fn rows() -> Vec<ForumTopicSummary> {
         top_icons: None,
         count: 4,
         topics: vec![
-            topic(GENERAL_TOPIC, "General", 90, HIDDEN),
+            topic(TopicHistory::GENERAL, "General", 90, HIDDEN),
             topic(42, "Rules", 60, PINNED),
             topic(61, "Questions", 80, 0),
             topic(77, "Releases", 70, 0),
@@ -134,5 +134,8 @@ fn a_topic_is_read_once_and_only_its_own_messages_leave_the_count() {
 
 #[test]
 fn a_message_without_a_topic_belongs_to_the_general_one() {
-    assert_eq!(topic_of(&message(9, DAY, "hello", None)), GENERAL_TOPIC);
+    assert_eq!(
+        topic_of(&message(9, DAY, "hello", None)),
+        TopicHistory::GENERAL
+    );
 }

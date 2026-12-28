@@ -5,15 +5,13 @@ use std::collections::HashMap;
 use crangram_tl::api::{enums, types};
 
 use crate::{
+    TopicHistory,
     model::{ChatMessage, ForumTopicSummary},
     updates::{
         ChatRecord, UserRecord, draft_text, extract_chat_message, format_time_label,
         message_preview,
     },
 };
-
-/// The topic of a forum that holds the messages without a topic of their own.
-pub const GENERAL_TOPIC: i32 = 1;
 
 /// Builds the rows of `messages.getForumTopics`. Each row previews the last message of its topic.
 #[must_use]
@@ -126,8 +124,8 @@ pub fn topic_of(message: &enums::Message) -> i32 {
         Some(enums::MessageReplyHeader::MessageReplyHeader(reply)) if reply.forum_topic => reply
             .reply_to_top_id
             .or(reply.reply_to_msg_id)
-            .unwrap_or(GENERAL_TOPIC),
-        _ => GENERAL_TOPIC,
+            .unwrap_or(TopicHistory::GENERAL),
+        _ => TopicHistory::GENERAL,
     }
 }
 
