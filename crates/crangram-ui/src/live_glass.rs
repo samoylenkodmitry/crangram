@@ -6,27 +6,13 @@ use std::{
 };
 
 use cranpose::{
-    liquid::{
-        Glass, GlassContourHighlight, GlassKeyFill, GlassShadow, GlassSpecularHighlight,
-        LiquidShape,
-    },
+    liquid::{Glass, GlassContourHighlight, GlassShadow, GlassSpecularHighlight, LiquidShape},
     prelude::*,
 };
 
 use crate::data::{GlassKnob, GlassLook, GlassSurface, GlassTuning};
 
 const OUTLINE_DP: f32 = 0.34;
-
-// The light on the edge of a pressed glass.
-const PRESS_LIGHT: GlassKeyFill = GlassKeyFill {
-    height_dp: 9.0,
-    curvature: 1.0,
-    angle_radians: FRAC_PI_2,
-    saturation: 1.3,
-    luma_gain: 1.1,
-    offset: 0.22,
-    scale_with_surface: true,
-};
 
 /// The glass of the app under this part of the UI.
 #[derive(Clone, Copy, PartialEq)]
@@ -89,7 +75,6 @@ impl Material {
             .tint(self.tint(tint))
             .surface_refraction(self.value(GlassKnob::Bend))
             .refraction_depth_dp(self.value(GlassKnob::Depth))
-            .transmission_refraction(1.0)
             .dispersion(self.value(GlassKnob::Dispersion))
             .optical_zoom(self.value(GlassKnob::Zoom))
             .fold_depth(self.value(GlassKnob::Fold))
@@ -97,8 +82,6 @@ impl Material {
             .saturation(self.value(GlassKnob::Saturation))
             .contrast(self.value(GlassKnob::Contrast))
             .lift(self.value(GlassKnob::Brightness))
-            .key_fill(PRESS_LIGHT)
-            .highlight(0.0)
             .shadow_style(self.shadow());
         glass.adaptive_frost = self.value(GlassKnob::Frost);
         glass.specular_highlight = Some(self.rim());

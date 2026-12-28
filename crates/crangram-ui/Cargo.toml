@@ -30,8 +30,8 @@ cranpose-animation.workspace = true
 cranpose-coroflow.workspace = true
 cranpose-navigation.workspace = true
 cranpose-services = { workspace = true, features = ["image-loading"] }
-cranpose-ui-graphics = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "0aa39183f7b0549abd4909b11fc25217a884afb5", version = "0.35.0" }
+cranpose-ui-graphics = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "16a208c7bc52dbaf77e0624fbce64b42047af17d", version = "0.35.0" }
 log.workspace = true
 
 [dev-dependencies]
-cranpose-testing = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "0aa39183f7b0549abd4909b11fc25217a884afb5" }
+cranpose-testing = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "16a208c7bc52dbaf77e0624fbce64b42047af17d" }

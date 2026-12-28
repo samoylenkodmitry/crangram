@@ -3,7 +3,7 @@
 use crangram_client::{schedule_now, scheduled_timestamp};
 use cranpose::{
     liquid::{
-        CalendarDate, LiquidDatePicker, LiquidTheme, LiquidThemeSpec, LiquidTimePicker, SchemeMode,
+        CalendarDate, LiquidDatePicker, LiquidTheme, LiquidTimePicker,
         rememberLiquidDatePickerState, rememberLiquidTimePickerState,
     },
     prelude::{
@@ -57,17 +57,9 @@ pub(crate) fn SchedulePicker(
             DialogSpec::default().with_alignment(Alignment::CENTER),
             move |_| on_cancel(),
             move || {
-                let scheme = if palette.is_dark {
-                    SchemeMode::Dark
-                } else {
-                    SchemeMode::Light
-                };
-                LiquidTheme(
-                    LiquidThemeSpec::system_with_accent(scheme, palette.accent),
-                    move || {
-                        PickerBody(initial, palette, on_cancel, on_pick);
-                    },
-                );
+                LiquidTheme(palette.liquid_theme(), move || {
+                    PickerBody(initial, palette, on_cancel, on_pick);
+                });
             },
         );
     });

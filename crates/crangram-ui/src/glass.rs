@@ -85,7 +85,7 @@ pub(crate) fn ScrollEdgeOverlay(edge: LiquidScrollEdge, height: f32) {
             .height(height)
             .align(alignment),
         edge,
-        LiquidScrollEdgeEffectStyle::Soft,
+        LiquidScrollEdgeEffectStyle::Fade,
     );
 }
 

@@ -11,7 +11,7 @@ use crangram_client::{
 };
 use cranpose::{
     MutableState,
-    liquid::{LiquidTheme, LiquidThemeSpec, SchemeMode},
+    liquid::LiquidTheme,
     prelude::{
         Alignment, BackHandler, Box, BoxSpec, CollectEvents, Color, Column, ColumnSpec,
         CompositionLocalProvider, EdgeInsets, FileFilter, FilePickerOptions, Key, KeyEvent,
@@ -156,38 +156,30 @@ fn CrangramRoot(services: Handle<AppServices>, initial_overlays: InitialOverlays
         .collectAsStateWithLifecycle()
         .get();
     let colors = palette(auth_slice.dark_theme_override);
-    let scheme = if colors.is_dark {
-        SchemeMode::Dark
-    } else {
-        SchemeMode::Light
-    };
     ApplySystemBars(colors.is_dark);
 
-    LiquidTheme(
-        LiquidThemeSpec::system_with_accent(scheme, colors.accent),
-        move || {
-            let signed_in = matches!(auth_slice.auth, AuthStage::Authorized);
-            let live = LiveGlass {
-                tuning: glass_vm.get().glass().collectAsState(),
-                is_dark: colors.is_dark,
-            };
-            TideSurface(move || {
-                Wallpaper(colors);
-                provide_live_glass(live, || {
-                    CompositionLocalProvider(
-                        [local_indication().provides(soft_indication(colors))],
-                        move || {
-                            if signed_in {
-                                AuthorizedShell(services, glass_vm, initial_overlays, colors);
-                            } else {
-                                ViewModelStoreOwner(move || AuthView(services, colors));
-                            }
-                        },
-                    );
-                });
+    LiquidTheme(colors.liquid_theme(), move || {
+        let signed_in = matches!(auth_slice.auth, AuthStage::Authorized);
+        let live = LiveGlass {
+            tuning: glass_vm.get().glass().collectAsState(),
+            is_dark: colors.is_dark,
+        };
+        TideSurface(move || {
+            Wallpaper(colors);
+            provide_live_glass(live, || {
+                CompositionLocalProvider(
+                    [local_indication().provides(soft_indication(colors))],
+                    move || {
+                        if signed_in {
+                            AuthorizedShell(services, glass_vm, initial_overlays, colors);
+                        } else {
+                            ViewModelStoreOwner(move || AuthView(services, colors));
+                        }
+                    },
+                );
             });
-        },
-    );
+        });
+    });
 }
 
 #[derive(Clone, Copy, PartialEq)]

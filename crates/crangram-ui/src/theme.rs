@@ -1,6 +1,7 @@
 // Telegram-inspired dark and light palettes driven by Cranpose's system theme service.
 
 use cranpose::{
+    liquid::{LiquidColors, LiquidPalette, LiquidThemeSpec},
     prelude::{
         Color, SpanStyle, SystemBarIcons, SystemTheme, TextStyle, ThemeSystemBarAppearance,
         composable, local_system_theme,
@@ -51,6 +52,22 @@ pub(crate) struct CrangramPalette {
 }
 
 impl CrangramPalette {
+    /// The theme of the controls, over a page in the colour of the window.
+    pub(crate) fn liquid_theme(self) -> LiquidThemeSpec {
+        let colors = if self.is_dark {
+            LiquidColors::dark(self.accent)
+        } else {
+            LiquidColors::light(self.accent)
+        };
+        LiquidThemeSpec {
+            palette: LiquidPalette::Custom(LiquidColors {
+                background: self.window_bg,
+                ..colors
+            }),
+            ..LiquidThemeSpec::default()
+        }
+    }
+
     pub(crate) const fn dark() -> Self {
         Self {
             is_dark: true,
