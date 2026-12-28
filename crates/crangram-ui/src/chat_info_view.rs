@@ -930,7 +930,7 @@ fn ChatInfoContents(
                     }
                 },
             );
-            crate::glass::ScrollEdgeOverlay(LiquidScrollEdge::Top, insets.top + 56.0);
+            crate::glass::ScrollEdgeOverlay(LiquidScrollEdge::Top, insets.top + 76.0);
             Box(
                 Modifier::empty()
                     .width_in(0.0, 600.0)

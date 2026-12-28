@@ -177,7 +177,7 @@ pub(crate) fn DialogListPane(
             FolderPager(state.clone(), turn, rows);
         }
 
-        crate::glass::ScrollEdgeOverlay(LiquidScrollEdge::Top, rows.top + 14.0);
+        crate::glass::ScrollEdgeOverlay(LiquidScrollEdge::Top, rows.top + 32.0);
         if bottom > 0.0 {
             crate::glass::ScrollEdgeOverlay(LiquidScrollEdge::Bottom, bottom + 20.0);
         }
