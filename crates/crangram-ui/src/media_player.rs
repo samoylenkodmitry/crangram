@@ -14,7 +14,7 @@ use cranpose::{
         composable,
     },
     text::FontWeight,
-    widgets::{Dialog, DialogSpec},
+    widgets::DialogSpec,
 };
 #[cfg(feature = "video")]
 use cranpose::{
@@ -31,16 +31,16 @@ use cranpose_coroflow::{Handle, StateFlowCollect};
 #[cfg(feature = "video")]
 use cranpose_services::{MediaItem, PlayerState, RepeatMode, rememberPlayerState};
 
+#[cfg(feature = "video")]
+use crate::icons::AccentIconButton;
 #[cfg(not(feature = "video"))]
 use crate::icons::VectorIcon;
 use crate::{
     icons::{IconButtonSpec, IconKind, VectorIconButton},
+    motion::{Entrance, entering},
     presentation::{ActiveAudio, ActiveRoundVideo, ActiveVideo, MediaPlayerViewModel},
     theme::{CrangramPalette, text_style},
-    widgets::{
-        Callback, PillButton, content_image_key, format_duration, glass_bar_modifier,
-        single_line_options,
-    },
+    widgets::{Callback, PillButton, content_image_key, format_duration, single_line_options},
 };
 
 #[cfg(feature = "video")]
@@ -111,7 +111,7 @@ fn GlobalAudioBarContent(
     let performer = audio.performer;
 
     Column(
-        glass_bar_modifier(Modifier::empty().fill_max_width(), 0.0, palette)
+        crate::glass::floating_bar(entering(Modifier::empty(), Entrance::Piece(0)), palette)
             .test_tag("global-audio-bar"),
         ColumnSpec::new(),
         move || {
@@ -132,13 +132,13 @@ fn GlobalAudioBarContent(
                     .vertical_alignment(VerticalAlignment::CenterVertically),
                 move || {
                     let pp_click = pp_btn.clone();
-                    VectorIconButton(
+                    AccentIconButton(
                         if pp_btn.show_play() {
                             IconKind::Play
                         } else {
                             IconKind::Pause
                         },
-                        IconButtonSpec::round(palette.accent, palette.text_on_accent, 34.0),
+                        IconButtonSpec::compact(palette.accent, palette.text_on_accent, 36.0),
                         move || pp_click.on_click(),
                     );
                     let title_col = title_row.clone();
@@ -223,14 +223,6 @@ fn GlobalAudioBarContent(
                     );
                 },
             );
-            Box(
-                Modifier::empty()
-                    .fill_max_width()
-                    .height(1.0)
-                    .background(palette.divider),
-                BoxSpec::new(),
-                || {},
-            );
         },
     );
 }
@@ -251,7 +243,7 @@ fn GlobalAudioBarContent(
     };
     let dur = format_duration(audio.duration_secs.max(0) as u32);
     Column(
-        glass_bar_modifier(Modifier::empty().fill_max_width(), 0.0, palette)
+        crate::glass::floating_bar(entering(Modifier::empty(), Entrance::Piece(0)), palette)
             .test_tag("global-audio-bar"),
         ColumnSpec::new(),
         move || {
@@ -284,14 +276,6 @@ fn GlobalAudioBarContent(
                     );
                 },
             );
-            Box(
-                Modifier::empty()
-                    .fill_max_width()
-                    .height(1.0)
-                    .background(palette.divider),
-                BoxSpec::new(),
-                || {},
-            );
         },
     );
 }
@@ -302,7 +286,7 @@ pub(crate) fn VideoPlayerSlot(media_vm: Handle<MediaPlayerViewModel>, palette: C
     let Some(video) = state.active_video else {
         return;
     };
-    Dialog(
+    crate::glass::GlassDialog(
         DialogSpec::default()
             .with_alignment(Alignment::CENTER)
             .with_window_insets(true),

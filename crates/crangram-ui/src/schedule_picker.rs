@@ -3,7 +3,7 @@
 use crangram_client::{schedule_now, scheduled_timestamp};
 use cranpose::{
     liquid::{
-        CalendarDate, LiquidDatePicker, LiquidTheme, LiquidThemeSpec, LiquidTimePicker, SchemeMode,
+        CalendarDate, LiquidDatePicker, LiquidTheme, LiquidTimePicker,
         rememberLiquidDatePickerState, rememberLiquidTimePickerState,
     },
     prelude::{
@@ -11,7 +11,7 @@ use cranpose::{
         Text, composable, remember, rememberMutableStateOf,
     },
     text::FontWeight,
-    widgets::{Dialog, DialogSpec},
+    widgets::DialogSpec,
 };
 use cranpose_coroflow::ViewModelStoreOwner;
 
@@ -53,21 +53,13 @@ pub(crate) fn SchedulePicker(
     on_pick: impl Fn(i32) + Copy + 'static,
 ) {
     ViewModelStoreOwner(move || {
-        Dialog(
+        crate::glass::GlassDialog(
             DialogSpec::default().with_alignment(Alignment::CENTER),
             move |_| on_cancel(),
             move || {
-                let scheme = if palette.is_dark {
-                    SchemeMode::Dark
-                } else {
-                    SchemeMode::Light
-                };
-                LiquidTheme(
-                    LiquidThemeSpec::system_with_accent(scheme, palette.accent),
-                    move || {
-                        PickerBody(initial, palette, on_cancel, on_pick);
-                    },
-                );
+                LiquidTheme(palette.liquid_theme(), move || {
+                    PickerBody(initial, palette, on_cancel, on_pick);
+                });
             },
         );
     });
@@ -83,15 +75,8 @@ fn PickerBody(
     let now = remember(schedule_now).with(|now| *now);
     let today = parts(now).0;
     let (day, hour, minute) = parts(initial.map_or_else(
-        || {
-            // Use the first whole minute outside Telegram's immediate-send window.
-            let next = (now.div_euclid(MINUTE) + 1) * MINUTE;
-            if scheduled_timestamp(next, now).is_some() {
-                next
-            } else {
-                next + MINUTE
-            }
-        },
+        // The minute after the next one, so that it is still ahead when the user confirms it.
+        || (now.div_euclid(MINUTE) + 2) * MINUTE,
         i64::from,
     ));
     let calendar = rememberLiquidDatePickerState(Some(day), today);

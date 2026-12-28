@@ -1,6 +1,7 @@
 // Telegram-inspired dark and light palettes driven by Cranpose's system theme service.
 
 use cranpose::{
+    liquid::{LiquidColors, LiquidPalette, LiquidThemeSpec},
     prelude::{
         Color, SpanStyle, SystemBarIcons, SystemTheme, TextStyle, ThemeSystemBarAppearance,
         composable, local_system_theme,
@@ -47,9 +48,26 @@ pub(crate) struct CrangramPalette {
     pub(crate) badge_muted: Color,
     pub(crate) selected_chat: Color,
     pub(crate) scrim: Color,
+    pub(crate) reaction_bg: Color,
 }
 
 impl CrangramPalette {
+    /// The theme of the controls, over a page in the colour of the window.
+    pub(crate) fn liquid_theme(self) -> LiquidThemeSpec {
+        let colors = if self.is_dark {
+            LiquidColors::dark(self.accent)
+        } else {
+            LiquidColors::light(self.accent)
+        };
+        LiquidThemeSpec {
+            palette: LiquidPalette::Custom(LiquidColors {
+                background: self.window_bg,
+                ..colors
+            }),
+            ..LiquidThemeSpec::default()
+        }
+    }
+
     pub(crate) const fn dark() -> Self {
         Self {
             is_dark: true,
@@ -62,7 +80,7 @@ impl CrangramPalette {
             accent_text: Color::from_rgb_u8(0x53, 0xD8, 0xFF),
             accent_soft: Color::from_rgba_u8(0x2A, 0xAB, 0xEE, 0x2E),
             bubble_in: Color::from_rgb_u8(0x0A, 0x2C, 0x46),
-            bubble_out: Color::from_rgb_u8(0x2B, 0x52, 0x78),
+            bubble_out: Color::from_rgb_u8(0x0E, 0x62, 0xC4),
             bubble_out_meta: Color::from_rgb_u8(0xB8, 0xD4, 0xF0),
             bubble_out_link: Color::from_rgb_u8(0xD8, 0xEC, 0xFF),
             bubble_out_forwarded: Color::from_rgb_u8(0xB8, 0xDB, 0xFF),
@@ -83,12 +101,13 @@ impl CrangramPalette {
             danger_red: Color::from_rgb_u8(0xEF, 0x53, 0x50),
             danger_soft: Color::from_rgba_u8(0xEF, 0x53, 0x50, 0x28),
             warning_amber: Color::from_rgb_u8(0xF5, 0xA6, 0x23),
-            code_bg: Color::from_rgb_u8(0x0F, 0x19, 0x24),
+            code_bg: Color::from_rgba_u8(0x9C, 0xC8, 0xF0, 0x1F),
             spoiler_cover: Color::from_rgb_u8(0x3D, 0x4F, 0x61),
             spoiler_dot: Color::from_rgba_u8(0xC8, 0xD8, 0xE8, 0x50),
             badge_muted: Color::from_rgb_u8(0x4A, 0x5F, 0x74),
-            selected_chat: Color::from_rgb_u8(0x2B, 0x52, 0x78),
+            selected_chat: Color::from_rgb_u8(0x10, 0x6E, 0xC0),
             scrim: Color::from_rgba_u8(0x00, 0x00, 0x00, 0xA8),
+            reaction_bg: Color::from_rgba_u8(0x8C, 0xD0, 0xFF, 0x20),
         }
     }
 
@@ -104,7 +123,7 @@ impl CrangramPalette {
             accent_text: Color::from_rgb_u8(0x06, 0x6F, 0xB8),
             accent_soft: Color::from_rgba_u8(0x00, 0x98, 0xF0, 0x24),
             bubble_in: Color::from_rgb_u8(0xF7, 0xFB, 0xFF),
-            bubble_out: Color::from_rgb_u8(0xD7, 0xEE, 0xFF),
+            bubble_out: Color::from_rgb_u8(0xA9, 0xDC, 0xFF),
             bubble_out_meta: Color::from_rgb_u8(0x1E, 0x5B, 0x86),
             bubble_out_link: Color::from_rgb_u8(0x0A, 0x4E, 0x8A),
             bubble_out_forwarded: Color::from_rgb_u8(0x11, 0x63, 0x9C),
@@ -125,12 +144,13 @@ impl CrangramPalette {
             danger_red: Color::from_rgb_u8(0xC9, 0x2A, 0x2A),
             danger_soft: Color::from_rgba_u8(0xC9, 0x2A, 0x2A, 0x1A),
             warning_amber: Color::from_rgb_u8(0xB8, 0x70, 0x00),
-            code_bg: Color::from_rgb_u8(0xEB, 0xF0, 0xF5),
+            code_bg: Color::from_rgba_u8(0x0D, 0x57, 0x8C, 0x16),
             spoiler_cover: Color::from_rgb_u8(0xBA, 0xC4, 0xCE),
             spoiler_dot: Color::from_rgba_u8(0x4E, 0x5A, 0x67, 0x48),
             badge_muted: Color::from_rgb_u8(0x70, 0x7D, 0x8B),
             selected_chat: Color::from_rgb_u8(0x2D, 0x88, 0xC4),
             scrim: Color::from_rgba_u8(0x00, 0x00, 0x00, 0x7A),
+            reaction_bg: Color::from_rgba_u8(0xFF, 0xFF, 0xFF, 0xA0),
         }
     }
 }

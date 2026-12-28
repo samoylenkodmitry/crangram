@@ -9,6 +9,7 @@ pub mod dc_link;
 mod deep_link;
 pub mod discussion;
 pub mod error;
+pub mod forum;
 mod history_page;
 pub use history_page::HistoryExtent;
 pub mod media;

@@ -10,7 +10,7 @@ use cranpose::{
         composable, key, rememberLazyListState,
     },
     text::FontWeight,
-    widgets::{Dialog, DialogSpec, FlowRow, FlowSpec},
+    widgets::{DialogSpec, FlowRow, FlowSpec},
 };
 use cranpose_coroflow::{Handle, StateFlowCollect, ViewModelStoreOwner, viewModel};
 
@@ -58,7 +58,7 @@ pub(crate) fn ScheduledSlot(services: Handle<AppServices>, palette: CrangramPale
                     move |at| vm.get().on_confirm(Some(at)),
                 );
             } else {
-                Dialog(
+                crate::glass::GlassDialog(
                     DialogSpec::default().with_alignment(Alignment::CENTER),
                     move |_| vm.get().on_close(),
                     move || {

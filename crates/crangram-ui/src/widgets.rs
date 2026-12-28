@@ -1,25 +1,28 @@
 // Shared composable primitives and formatting utilities for CranGram screens.
 
-use std::rc::Rc;
+use std::{rc::Rc, time::Duration};
 
 use crangram_client::model::{ConnectionStatus, SharedBytes};
 use cranpose::{
     AsyncImage, MutableState,
-    liquid::{Glass, LiquidModifierExt, LiquidShape},
+    liquid::LiquidMotion,
     prelude::{
-        Alignment, Axis, BasicSecureTextField, BasicTextFieldDecorated, BasicTextFieldOptions, Box,
-        BoxSpec, Brush, Color, ContentScale, FocusRequester, ImageRequest, ImeAction, Key,
-        KeyEventType, KeyboardActionHandler, KeyboardOptions, LinearArrangement, Modifier, Point,
-        RoundedCornerShape, Row, RowSpec, Scrollbar, ScrollbarAdapter, ScrollbarColors,
-        ScrollbarSpec, SecureTextFieldOptions, Text, TextFieldLineLimits, TextFieldState,
-        TextObfuscationMode, TextOptions, TextOverflow, TextWithOptions, VerticalAlignment,
-        composable, remember,
+        Alignment, AnimatedVisibility, Axis, BasicSecureTextField, BasicTextFieldDecorated,
+        BasicTextFieldOptions, Box, BoxSpec, Brush, Canvas, Color, ContentScale, CornerRadii,
+        FocusRequester, ImageRequest, ImeAction, Key, KeyEventType, KeyboardActionHandler,
+        KeyboardOptions, LinearArrangement, Modifier, Point, RoundedCornerShape, Row, RowSpec,
+        Scrollbar, ScrollbarAdapter, ScrollbarColors, ScrollbarSpec, SecureTextFieldOptions, State,
+        Stroke, Text, TextFieldLineLimits, TextFieldState, TextObfuscationMode, TextOptions,
+        TextOverflow, TextWithOptions, VerticalAlignment, composable, fade_in, fade_out, remember,
+        rememberMutableStateOf, scale_in, scale_out,
     },
     text::FontWeight,
 };
+use cranpose_animation::animateColorAsState;
 
 use crate::{
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButton, VectorIconButtonWithModifier},
+    motion::{colour_shift, rememberBeat, rememberPresence, rememberTouch},
     theme::{CrangramPalette, avatar_color, text_style},
 };
 
@@ -336,20 +339,11 @@ pub(crate) fn Avatar(title: String, spec: AvatarSpec, palette: CrangramPalette) 
                         );
                     },
                 );
-            } else if online {
+            } else {
                 Box(
-                    Modifier::empty()
-                        .align(Alignment::BOTTOM_END)
-                        .size_points(dot_size, dot_size)
-                        .background(palette.secret_green)
-                        .rounded_corners(dot_size * 0.5)
-                        .border(
-                            1.5,
-                            Brush::solid(ring),
-                            RoundedCornerShape::uniform(dot_size * 0.5),
-                        ),
+                    Modifier::empty().align(Alignment::BOTTOM_END),
                     BoxSpec::new(),
-                    || {},
+                    move || OnlineDot(online, dot_size, ring, palette.secret_green),
                 );
             }
         },
@@ -357,12 +351,56 @@ pub(crate) fn Avatar(title: String, spec: AvatarSpec, palette: CrangramPalette) 
 }
 
 #[composable]
+fn OnlineDot(online: bool, size: f32, ring: Color, fill: Color) {
+    AnimatedVisibility(
+        online,
+        (fade_in() + scale_in(0.0)).with_animation(LiquidMotion::bouncy()),
+        (fade_out() + scale_out(0.0)).with_animation(colour_shift()),
+        move || {
+            Box(
+                Modifier::empty()
+                    .size_points(size, size)
+                    .background(fill)
+                    .rounded_corners(size * 0.5)
+                    .border(
+                        1.5,
+                        Brush::solid(ring),
+                        RoundedCornerShape::uniform(size * 0.5),
+                    ),
+                BoxSpec::new(),
+                || {},
+            );
+        },
+    );
+}
+
+#[composable]
 fn AvatarInitials(label: String, size: f32, font_size: f32, bg: Color) {
+    let lit = crate::glass::lighter(bg, 0.26);
     Box(
         Modifier::empty()
             .size_points(size, size)
-            .background(bg)
-            .rounded_corners(size * 0.5),
+            .draw_behind(move |scope| {
+                let middle = Point::new(size * 0.5, size * 0.5);
+                scope.draw_circle(
+                    Brush::vertical_gradient(vec![lit, bg], 0.0, size),
+                    middle,
+                    size * 0.5,
+                );
+                scope.draw_circle_stroked(
+                    Brush::vertical_gradient(
+                        vec![
+                            Color::from_rgba_u8(255, 255, 255, 120),
+                            Color::from_rgba_u8(255, 255, 255, 18),
+                        ],
+                        0.0,
+                        size,
+                    ),
+                    middle,
+                    size * 0.5 - 0.5,
+                    Stroke::new(1.0),
+                );
+            }),
         BoxSpec::new().content_alignment(Alignment::CENTER),
         move || {
             Text(
@@ -378,40 +416,12 @@ fn AvatarInitials(label: String, size: f32, font_size: f32, bg: Color) {
     );
 }
 
-pub(crate) fn glass_chrome_material(palette: CrangramPalette, shape: LiquidShape) -> Glass {
-    let tint = if palette.is_dark {
-        Color(
-            palette.sidebar_bg.0,
-            palette.sidebar_bg.1,
-            palette.sidebar_bg.2,
-            0.35,
-        )
-    } else {
-        Color(1.0, 1.0, 1.0, 0.52)
-    };
-    crate::glass::material().shape(shape).tint(tint)
-}
-
 pub(crate) fn glass_modal_modifier(
     modifier: Modifier,
     radius: f32,
     palette: CrangramPalette,
 ) -> Modifier {
-    let border_color = if palette.is_dark {
-        Color::from_rgba_u8(155, 224, 255, 72)
-    } else {
-        Color::from_rgba_u8(255, 255, 255, 210)
-    };
-    modifier
-        .glass_effect(glass_chrome_material(
-            palette,
-            LiquidShape::RoundedRect(radius),
-        ))
-        .border(
-            0.85,
-            Brush::solid(border_color),
-            RoundedCornerShape::uniform(radius),
-        )
+    crate::glass::card(modifier, radius, palette)
 }
 
 #[composable]
@@ -438,19 +448,6 @@ pub(crate) fn GlassVerticalDivider(palette: CrangramPalette, height: f32) {
     );
 }
 
-pub(crate) fn glass_bar_modifier(
-    modifier: Modifier,
-    radius: f32,
-    palette: CrangramPalette,
-) -> Modifier {
-    let shape = if radius <= 0.5 {
-        LiquidShape::RoundedRect(0.0)
-    } else {
-        LiquidShape::RoundedRect(radius)
-    };
-    modifier.glass_effect(glass_chrome_material(palette, shape))
-}
-
 #[composable]
 pub(crate) fn PillButton(
     label: String,
@@ -459,15 +456,15 @@ pub(crate) fn PillButton(
     modifier: Modifier,
     on_click: impl Fn() + 'static,
 ) {
-    let click = Rc::new(on_click);
-    let glass = crate::glass::material()
-        .shape(LiquidShape::Capsule)
-        .tint(bg);
+    let touch = rememberTouch();
+    let surface = crate::glass::pill(
+        touch,
+        touch.lift(modifier, 0.035).height_in(44.0, f32::INFINITY),
+        bg,
+    );
     Box(
-        modifier
-            .height_in(44.0, f32::INFINITY)
-            .glass_effect(glass)
-            .clickable(move |_: Point| click())
+        touch
+            .clickable(surface, move |_: Point| on_click())
             .padding_symmetric(14.0, 8.0),
         BoxSpec::new().content_alignment(Alignment::CENTER),
         move || {
@@ -490,23 +487,29 @@ pub(crate) fn PillButtonEnabled(
     modifier: Modifier,
     on_click: impl Fn() + 'static,
 ) {
-    let click = Rc::new(on_click);
+    let touch = rememberTouch();
     let eff_bg = if enabled {
         bg
     } else {
         Color(bg.0, bg.1, bg.2, bg.3 * 0.55)
     };
-    let eff_fg = if enabled {
-        fg
-    } else {
-        Color(fg.0, fg.1, fg.2, fg.3 * 0.72)
-    };
-    let glass = crate::glass::material()
-        .shape(LiquidShape::Capsule)
-        .tint(eff_bg);
-    let mut mod_chain = modifier.height_in(40.0, f32::INFINITY).glass_effect(glass);
+    let eff_fg = animateColorAsState(
+        if enabled {
+            fg
+        } else {
+            Color(fg.0, fg.1, fg.2, fg.3 * 0.72)
+        },
+        colour_shift(),
+        "pill text",
+    )
+    .get();
+    let mut mod_chain = crate::glass::pill(
+        touch,
+        touch.lift(modifier, 0.035).height_in(40.0, f32::INFINITY),
+        eff_bg,
+    );
     if enabled {
-        mod_chain = mod_chain.clickable(move |_: Point| click());
+        mod_chain = touch.clickable(mod_chain, move |_: Point| on_click());
     }
     Box(
         mod_chain.padding_symmetric(14.0, 9.0),
@@ -608,14 +611,40 @@ pub(crate) fn ConnectionDot(status: ConnectionStatus, palette: CrangramPalette) 
         ConnectionStatus::Error(_) => palette.danger_red,
         ConnectionStatus::Disconnected => palette.text_muted,
     };
-    Box(
-        Modifier::empty()
-            .size_points(8.0, 8.0)
-            .background(color)
-            .rounded_corners(4.0),
-        BoxSpec::new(),
-        || {},
-    );
+    let color = animateColorAsState(color, colour_shift(), "connection").get();
+    if matches!(
+        status,
+        ConnectionStatus::Connecting | ConnectionStatus::Syncing | ConnectionStatus::Error(_)
+    ) {
+        PulseDot(color, 8.0);
+    } else {
+        Box(
+            Modifier::empty()
+                .size_points(8.0, 8.0)
+                .background(color)
+                .rounded_corners(4.0),
+            BoxSpec::new(),
+            || {},
+        );
+    }
+}
+
+/// A dot that sends out rings while something goes on.
+#[composable]
+pub(crate) fn PulseDot(color: Color, size: f32) {
+    let beat = rememberBeat(Duration::from_millis(1400));
+    Canvas(Modifier::empty().size_points(size, size), move |scope| {
+        let beat = beat.get();
+        let middle = Point::new(size * 0.5, size * 0.5);
+        let faded = Color(
+            color.0,
+            color.1,
+            color.2,
+            0.55 * (1.0 - beat) * (1.0 - beat),
+        );
+        scope.draw_circle(Brush::solid(faded), middle, size * (0.5 + 0.75 * beat));
+        scope.draw_circle(Brush::solid(color), middle, size * 0.5);
+    });
 }
 
 pub(crate) fn connection_label(status: &ConnectionStatus) -> &'static str {
@@ -742,6 +771,44 @@ fn wire_key_handlers(
     modifier
 }
 
+/// The accent light around a text field that has the focus.
+#[derive(Clone, Copy)]
+struct FieldGlow {
+    focused: MutableState<bool>,
+    presence: State<f32>,
+}
+
+#[composable]
+fn rememberFieldGlow() -> FieldGlow {
+    let focused = rememberMutableStateOf(|| false);
+    FieldGlow {
+        focused,
+        presence: rememberPresence(focused.get()),
+    }
+}
+
+impl FieldGlow {
+    fn lit(self, modifier: Modifier, radius: f32, palette: CrangramPalette) -> Modifier {
+        let accent = palette.accent;
+        modifier
+            .on_focus_changed(move |state| self.focused.set(state.has_focus()))
+            .draw_behind(move |scope| {
+                let presence = self.presence.get();
+                if presence < 0.004 {
+                    return;
+                }
+                let radii = CornerRadii::uniform(radius.min(scope.size().height * 0.5));
+                for (width, alpha) in [(7.0, 0.10), (4.0, 0.18), (1.6, 0.85)] {
+                    scope.draw_round_rect_stroked(
+                        Brush::solid(Color(accent.0, accent.1, accent.2, alpha * presence)),
+                        radii,
+                        Stroke::new(width),
+                    );
+                }
+            })
+    }
+}
+
 #[composable]
 pub(crate) fn StyledTextField(
     state: TextFieldState,
@@ -767,9 +834,14 @@ pub(crate) fn StyledTextField(
     let radius = spec.radius;
     let pad_h = spec.pad_h;
     let pad_v = spec.pad_v;
+    let glow = rememberFieldGlow();
     let field_mod = wire_key_handlers(
-        glass_modal_modifier(modifier.height_in(44.0, f32::INFINITY), radius, palette)
-            .padding_symmetric(pad_h, pad_v),
+        glow.lit(
+            glass_modal_modifier(modifier.height_in(44.0, f32::INFINITY), radius, palette),
+            radius,
+            palette,
+        )
+        .padding_symmetric(pad_h, pad_v),
         state,
         spec.on_submit,
         spec.on_up_when_empty,
@@ -834,32 +906,30 @@ pub(crate) fn StyledSearchField(
         )
     };
     let clear_key = on_clear.clone();
+    let glow = rememberFieldGlow();
     let field_mod = wire_key_handlers(
-        modifier
-            .content_description(placeholder.clone())
-            .on_preview_key_event(move |event| {
-                if event.type_() == KeyEventType::KeyDown
-                    && event.key() == Key::Escape
-                    && !state.with_text(str::is_empty)
-                    && let Some(clear) = &clear_key
-                {
-                    clear.call();
-                    return true;
-                }
-                false
-            })
-            .height_in(44.0, f32::INFINITY)
-            .glass_effect(
-                crate::glass::material()
-                    .shape(LiquidShape::Capsule)
-                    .tint(search_tint),
-            )
-            .border(
-                1.0,
-                Brush::solid(Color::from_rgba_u8(178, 225, 255, 82)),
-                RoundedCornerShape::uniform(22.0),
-            )
-            .padding_each(12.0, 0.0, 8.0, 0.0),
+        glow.lit(
+            crate::glass::field(
+                modifier
+                    .content_description(placeholder.clone())
+                    .on_preview_key_event(move |event| {
+                        if event.type_() == KeyEventType::KeyDown
+                            && event.key() == Key::Escape
+                            && !state.with_text(str::is_empty)
+                            && let Some(clear) = &clear_key
+                        {
+                            clear.call();
+                            return true;
+                        }
+                        false
+                    })
+                    .height_in(44.0, f32::INFINITY),
+                search_tint,
+            ),
+            22.0,
+            palette,
+        )
+        .padding_each(12.0, 0.0, 8.0, 0.0),
         state,
         on_submit,
         None,

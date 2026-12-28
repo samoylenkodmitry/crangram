@@ -11,7 +11,7 @@ use cranpose::{
         Size, Text, TextWithOptions, VerticalAlignment, composable, remember,
     },
     text::FontWeight,
-    widgets::{Dialog, DialogSpec},
+    widgets::DialogSpec,
 };
 use cranpose_coroflow::{Handle, StateFlowCollect, viewModel};
 
@@ -22,7 +22,7 @@ use crate::{
     theme::{CrangramPalette, identicon_shade, mono_style, text_style},
     widgets::{
         Callback, ConfirmActionRow, PillButton, format_fingerprint_blocks, format_ttl,
-        single_line_options,
+        glass_modal_modifier, single_line_options,
     },
 };
 
@@ -49,25 +49,22 @@ pub(crate) fn SecretChatSheet(
     let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
 
     let dismiss_outer = on_dismiss.clone();
-    Dialog(
+    crate::glass::GlassDialog(
         DialogSpec::default().with_alignment(Alignment::CENTER),
         move |_| dismiss_outer.call(),
         move || {
             let info_inner = info.clone();
             let close = on_dismiss.clone();
             Column(
-                Modifier::empty()
-                    .width_in(300.0, 420.0)
-                    .height_in(0.0, 680.0)
-                    .vertical_scroll(scroll, false)
-                    .background(palette.sidebar_bg)
-                    .rounded_corners(18.0)
-                    .border(
-                        1.0,
-                        Brush::solid(palette.divider),
-                        RoundedCornerShape::uniform(18.0),
-                    )
-                    .padding_symmetric(18.0, 14.0),
+                glass_modal_modifier(
+                    Modifier::empty()
+                        .width_in(300.0, 420.0)
+                        .height_in(0.0, 680.0),
+                    26.0,
+                    palette,
+                )
+                .vertical_scroll(scroll, false)
+                .padding_symmetric(18.0, 14.0),
                 ColumnSpec::new()
                     .vertical_arrangement(LinearArrangement::SpacedBy(8.0))
                     .horizontal_alignment(HorizontalAlignment::CenterHorizontally),

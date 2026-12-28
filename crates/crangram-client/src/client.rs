@@ -780,6 +780,9 @@ impl TelegramClient {
             ClientCommand::SelectForumTopic { chat, topic_id } => {
                 expressions::handle_select_forum_topic(self, chat, topic_id);
             }
+            ClientCommand::RefreshForumTopics(chat) => {
+                expressions::fetch_forum_topics(self, chat);
+            }
             ClientCommand::DownloadDocument { chat, message_id } => {
                 messaging::handle_download_document(self, chat, message_id);
             }
@@ -1625,10 +1628,18 @@ impl TelegramClient {
                 Some(ChatId::Secret(id)) => secret::build_secret_info(self, id),
                 _ => None,
             };
-            let read_inbox_max_id = self
-                .active_chat
-                .and_then(|chat| self.dialog_read_inbox_max_id.get(&chat.stable_key()))
-                .map_or(0, |&id| i64::from(id));
+            let read_inbox_max_id = self.active_chat.map_or(0, |chat| {
+                let key = chat.stable_key();
+                let read = match self.topic_id() {
+                    Some(id) => self
+                        .forum_topics
+                        .get(&key)
+                        .and_then(|topics| topics.iter().find(|topic| topic.id == id))
+                        .map(|topic| topic.read_max_id),
+                    None => self.dialog_read_inbox_max_id.get(&key).copied(),
+                };
+                read.map_or(0, i64::from)
+            });
             self.cached_snapshot.has_discussion = matches!(
                 self.active_chat,
                 Some(ChatId::Channel(id)) if self.chats.get(&id).is_some_and(|r| r.has_discussion)

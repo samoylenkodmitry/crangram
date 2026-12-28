@@ -1,6 +1,6 @@
 // Full-screen native Telegram conversation pane for a channel's linked discussion group or a single post's comments.
 
-use std::{collections::BTreeSet, rc::Rc, sync::Arc};
+use std::{cell::RefCell, collections::BTreeSet, rc::Rc, sync::Arc};
 
 use coroflow::FlowExt;
 use crangram_client::{ChatId, ChatMessage, Discussion, DiscussionAction, DiscussionStatus};
@@ -26,6 +26,7 @@ use cranpose_coroflow::{
 };
 
 use crate::{
+    arrivals::Arrivals,
     chat_bars::{SelectionActionBar, SelectionBarProps},
     composer_assist::try_format_shortcut,
     drop_handler::{
@@ -43,8 +44,9 @@ use crate::{
         HistoryAvailability, MessageActionsContext, MessageActionsDialog, MessageItemRow,
         MessagePaneDeps, MessagePaneDrop, MessageRowData, MessageSelection, ScrollToBottomOverlay,
         TimelineItem, build_timeline, find_last_editable_outgoing, format_selected_copy_text,
-        toggle_selected_id,
+        rememberEntrance, toggle_selected_id,
     },
+    motion::arriving,
     paste_handler::{
         PasteContext, PasteOrigin, ShortcutKind, handle_clipboard_payload, try_shortcut_paste,
     },
@@ -52,7 +54,7 @@ use crate::{
     theme::{CrangramPalette, text_style},
     widgets::{
         Avatar, AvatarSpec, Callback, CrangramVerticalScrollbar, FocusRef, IdCallback, PillButton,
-        PillButtonEnabled, glass_bar_modifier, single_line_options,
+        PillButtonEnabled, single_line_options,
     },
 };
 
@@ -65,7 +67,7 @@ enum DiscussionEntry {
 }
 
 impl DiscussionEntry {
-    fn stable_key(&self) -> u64 {
+    fn stable_key(&self, arrivals: &Arrivals) -> u64 {
         const MASK_58: u64 = (1_u64 << 58) - 1;
         match self {
             Self::RootPost { msg_id, .. } => ((msg_id.cast_unsigned() & MASK_58) << 3) | 6,
@@ -73,7 +75,7 @@ impl DiscussionEntry {
                 ((first_msg_id.cast_unsigned() & MASK_58) << 3) | 7
             }
             Self::CommentsDivider { .. } => 8,
-            Self::Timeline(item) => item.stable_key().wrapping_add(16),
+            Self::Timeline(item) => item.stable_key(arrivals).wrapping_add(16),
         }
     }
 
@@ -217,7 +219,7 @@ fn DiscussionPane(
     let show_attach = rememberMutableStateOf(|| false);
     let pane_drag_hover = rememberMutableStateOf(|| None::<DragHover>);
     let unseen_below = rememberMutableStateOf(|| 0_u32);
-    let last_tail_id = rememberMutableStateOf(|| 0_i64);
+    let last_tail_id = rememberMutableStateOf(|| None::<i64>);
     let composer_focus = remember(FocusRef::new).with(Clone::clone);
     let list_state = rememberLazyListState();
     let drop_scope = rememberCoroutineScope();
@@ -225,16 +227,20 @@ fn DiscussionPane(
 
     let messages_arc: Arc<[ChatMessage]> = Arc::from(view.messages.as_slice());
     let root_arc: Arc<[ChatMessage]> = Arc::from(view.root_messages.as_slice());
-    let max_msg_id = messages_arc.last().map_or(0, |m| m.id);
     let tail_outgoing = messages_arc.last().is_some_and(|m| m.outgoing);
+    let arrivals = remember(|| Rc::new(RefCell::new(Arrivals::default()))).with(Rc::clone);
+    arrivals
+        .borrow_mut()
+        .observe(messages_arc.iter().map(|message| message.id));
 
-    LaunchedEffect(max_msg_id, async move |_| {
-        if max_msg_id <= 0 {
-            return;
-        }
+    // The newest bubble. It keeps this id when the server confirms the message.
+    let tail = messages_arc
+        .last()
+        .map(|message| arrivals.borrow().first_id(message.id));
+    LaunchedEffect(tail, async move |_| {
         let prev = last_tail_id.get_non_reactive();
-        last_tail_id.set(max_msg_id);
-        if prev > 0 && prev != max_msg_id {
+        last_tail_id.set(tail);
+        if prev.is_some() && prev != tail {
             if tail_outgoing || list_state.first_visible_item_index_non_reactive() <= 1 {
                 list_state.animate_scroll_to_item(0, 0.0);
                 unseen_below.set(0);
@@ -548,6 +554,7 @@ fn DiscussionPane(
         crate::glass::Wallpaper(palette);
         let view_hdr = Arc::clone(&view_col);
         let entries_list = Rc::clone(&entries_col);
+        let arrivals_list = Rc::clone(&arrivals);
         let msgs_list = Arc::clone(&msgs_col);
         let root_list = Arc::clone(&root_col);
         let msgs_sel = Arc::clone(&msgs_col);
@@ -576,6 +583,7 @@ fn DiscussionPane(
             BoxSpec::new(),
             move || {
                 let entries_lazy = Rc::clone(&entries_list);
+                let arrivals_lazy = Rc::clone(&arrivals_list);
                 let msgs_lazy = Arc::clone(&msgs_list);
                 let root_lazy = Arc::clone(&root_list);
                 let jump_lazy = jump_c.clone();
@@ -593,13 +601,18 @@ fn DiscussionPane(
                         )),
                     move |scope| {
                         let ent_key = Rc::clone(&entries_lazy);
+                        let arrivals_key = Rc::clone(&arrivals_lazy);
+                        let arrivals_body = Rc::clone(&arrivals_lazy);
                         let ent_type = Rc::clone(&entries_lazy);
                         let ent_body = Rc::clone(&entries_lazy);
                         let msgs_body = Arc::clone(&msgs_lazy);
                         let root_body = Arc::clone(&root_lazy);
                         scope.items(
                             LazyItems::new(total_items)
-                                .key(move |rev_idx| ent_key[total_items - 1 - rev_idx].stable_key())
+                                .key(move |rev_idx| {
+                                    ent_key[total_items - 1 - rev_idx]
+                                        .stable_key(&arrivals_key.borrow())
+                                })
                                 .content_type(move |rev_idx| {
                                     ent_type[total_items - 1 - rev_idx].content_type()
                                 }),
@@ -728,6 +741,9 @@ fn DiscussionPane(
                                         let Some(slice) = msgs_body.get(start_index..end) else {
                                             return;
                                         };
+                                        let arrives = slice.last().and_then(|last| {
+                                            rememberEntrance(&arrivals_body, last)
+                                        });
                                         let album_items: Arc<[ChatMessage]> = Arc::from(slice);
                                         let top_gap = if grouped_with_prev { 2.0 } else { 6.0 };
                                         let is_highlighted = highlighted_msg.is_some_and(|id| {
@@ -748,7 +764,7 @@ fn DiscussionPane(
                                             }
                                         });
                                         Box(
-                                            Modifier::empty()
+                                            arriving(Modifier::empty(), arrives)
                                                 .fill_max_width()
                                                 .padding_each(0.0, top_gap, 0.0, 0.0),
                                             BoxSpec::new(),
@@ -785,9 +801,10 @@ fn DiscussionPane(
                                         let top_gap = if grouped_with_prev { 2.0 } else { 6.0 };
                                         let is_highlighted = highlighted_msg == Some(msg.id);
                                         let is_checked = selected_ids.get().contains(&msg.id);
+                                        let arrives = rememberEntrance(&arrivals_body, &msg);
                                         let jump_msg = jump_lazy.clone();
                                         Box(
-                                            Modifier::empty()
+                                            arriving(Modifier::empty(), arrives)
                                                 .fill_max_width()
                                                 .padding_each(0.0, top_gap, 0.0, 0.0),
                                             BoxSpec::new(),
@@ -1251,18 +1268,12 @@ fn DiscussionReadOnlyBar(
     let insets = window_insets();
     let bottom_pad = insets.safe_area.bottom;
     Column(
-        glass_bar_modifier(Modifier::empty().fill_max_width(), 0.0, palette)
-            .padding_each(0.0, 0.0, 0.0, bottom_pad),
+        crate::glass::floating_bar(
+            Modifier::empty().padding_each(0.0, 3.0, 0.0, bottom_pad + 4.0),
+            palette,
+        ),
         ColumnSpec::new(),
         move || {
-            Box(
-                Modifier::empty()
-                    .fill_max_width()
-                    .height(1.0)
-                    .background(palette.divider),
-                BoxSpec::new(),
-                || {},
-            );
             Row(
                 Modifier::empty()
                     .fill_max_width()

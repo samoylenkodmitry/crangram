@@ -10,24 +10,27 @@ use cranpose::{
     prelude::{
         Alignment, Box, BoxSpec, Brush, Canvas, Color, Column, ColumnSpec, ContentScale,
         CornerRadii, ImageRequest, LinearArrangement, LinkAnnotation, LinkedText, Modifier, Point,
-        Rect, RoundedCornerShape, Row, RowSpec, Size, SpanStyle, Text, TextOptions, TextOverflow,
-        TextWithOptions, VerticalAlignment, composable, local_uri_handler, remember,
+        Rect, Row, RowSpec, Size, SpanStyle, Text, TextOptions, TextOverflow, TextWithOptions,
+        VerticalAlignment, composable, key, local_uri_handler, remember,
     },
     text::{AnnotatedString, FontFamily, FontStyle, FontWeight, TextDecoration},
     widgets::{
         CircularProgressIndicator, FlowRow, FlowSpec, SelectionContainerWithActions, TextMenuItem,
     },
 };
+use cranpose_animation::{Easing, animateColorAsState, animateFloatAsState, tween};
 use cranpose_coroflow::Handle;
 
 use crate::{
-    icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButton},
+    glass::mix,
+    icons::{IconKind, MorphingIcon, PlayButton, VectorIcon},
     media_cards::{
         AudioAttachment, AudioViewData, ContactAttachment, GeoLiveAttachment, GeoPointAttachment,
         InfoCardAttachment, InfoCardViewData, PollAttachment, PollViewData, StickerAttachment,
         VenueAttachment, VenueViewData, VideoAttachment, VideoViewData, WebPageAttachment,
         WebPageViewData,
     },
+    motion::{Entrance, colour_shift, entering, popping, rememberTouch},
     presentation::{ChatViewModel, MediaPlayerViewModel},
     theme::{CrangramPalette, text_style},
     widgets::{
@@ -116,7 +119,7 @@ pub(crate) fn MessageMetaRow(meta: VoiceMeta, palette: CrangramPalette) {
                 text_style(10.5, FontWeight::NORMAL, meta.meta_color),
             );
             if meta.outgoing {
-                VectorIcon(meta.delivery_icon, meta.delivery_color, 12.0);
+                MorphingIcon(meta.delivery_icon, meta.delivery_color, 12.0);
             }
         },
     );
@@ -286,9 +289,10 @@ fn build_rich_text(
                 color: Some(link_color),
                 ..SpanStyle::default()
             },
+            // The background of a run ends with each line of it, so a long quote would look torn.
             TextStyleKind::Blockquote => SpanStyle {
                 font_style: Some(FontStyle::Italic),
-                background: Some(code_bg),
+                color: Some(link_color),
                 ..SpanStyle::default()
             },
         };
@@ -814,6 +818,11 @@ fn VoiceNoteAttachment(data: VoiceViewData, palette: CrangramPalette, vm: Handle
     let chat = data.chat;
     let message_id = data.message_id;
     let meta_opt = data.meta;
+    let progress = animateFloatAsState(
+        clamped_progress,
+        tween(240, Easing::LinearEasing),
+        "voice progress",
+    );
     let waveform_size = remember(|| Rc::new(Cell::new(Size::default()))).with(Rc::clone);
 
     Row(
@@ -822,13 +831,14 @@ fn VoiceNoteAttachment(data: VoiceViewData, palette: CrangramPalette, vm: Handle
             .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
             .vertical_alignment(VerticalAlignment::CenterVertically),
         move || {
-            VectorIconButton(
+            PlayButton(
                 if data.playing {
                     IconKind::Pause
                 } else {
                     IconKind::Play
                 },
-                IconButtonSpec::round(palette.accent, palette.text_on_accent, 38.0),
+                40.0,
+                palette,
                 move || vm.get().on_toggle_voice_playback(chat, message_id),
             );
             let bars_col = data.waveform.clone();
@@ -859,6 +869,7 @@ fn VoiceNoteAttachment(data: VoiceViewData, palette: CrangramPalette, vm: Handle
                             }),
                         move |scope| {
                             let size = scope.size();
+                            let head = progress.get();
                             let count = if bars.is_empty() {
                                 24
                             } else {
@@ -873,7 +884,7 @@ fn VoiceNoteAttachment(data: VoiceViewData, palette: CrangramPalette, vm: Handle
                                     bars[idx * bars.len() / count].clamp(0.12, 1.0)
                                 };
                                 let h = (size.height * amp).max(3.0);
-                                let played = (idx as f32 / count as f32) <= clamped_progress;
+                                let played = (head * count as f32 - idx as f32).clamp(0.0, 1.0);
                                 let rect = Rect::from_origin_size(
                                     Point {
                                         x: idx as f32 * step,
@@ -886,7 +897,7 @@ fn VoiceNoteAttachment(data: VoiceViewData, palette: CrangramPalette, vm: Handle
                                 );
                                 scope.draw_round_rect_at(
                                     rect,
-                                    Brush::solid(if played { active_bar } else { idle_bar }),
+                                    Brush::solid(mix(idle_bar, active_bar, played)),
                                     CornerRadii::uniform(bar_w * 0.5),
                                 );
                             }
@@ -1108,11 +1119,24 @@ pub(crate) fn DocumentAttachment(
     );
 }
 
+/// The reactions that a bubble had when it first appeared. Only those that come later pop in.
+#[composable]
+pub(crate) fn rememberFirstReactions(reactions: &[MessageReaction]) -> Rc<[String]> {
+    remember(|| {
+        reactions
+            .iter()
+            .map(|reaction| reaction.emoji.clone())
+            .collect::<Rc<[String]>>()
+    })
+    .with(Rc::clone)
+}
+
 #[composable]
 pub(crate) fn ReactionsStrip(
     chat: ChatId,
     message_id: i64,
     reactions: Vec<MessageReaction>,
+    present_before: Rc<[String]>,
     palette: CrangramPalette,
     vm: Handle<ChatViewModel>,
 ) {
@@ -1127,53 +1151,64 @@ pub(crate) fn ReactionsStrip(
         move || {
             for reaction in &reactions {
                 let emoji = reaction.emoji.clone();
-                let emoji_click = emoji.clone();
-                let chosen = reaction.chosen;
-                let count = reaction.count;
-                Row(
-                    crate::glass::panel(
-                        Modifier::empty().height_in(26.0, f32::INFINITY),
-                        13.0,
-                        if chosen {
-                            palette.accent_soft
-                        } else {
-                            palette.surface_elevated
-                        },
-                    )
-                    .border(
-                        1.0,
-                        Brush::solid(if chosen {
-                            palette.accent
-                        } else {
-                            palette.divider
-                        }),
-                        RoundedCornerShape::uniform(12.0),
-                    )
-                    .clickable(move |_: Point| {
-                        vm.get()
-                            .on_toggle_reaction(chat, message_id, emoji_click.clone());
-                    })
-                    .padding_symmetric(8.0, 2.0),
-                    RowSpec::new()
-                        .horizontal_arrangement(LinearArrangement::SpacedBy(4.0))
-                        .vertical_alignment(VerticalAlignment::CenterVertically),
-                    move || {
-                        Text(
-                            format!("{emoji} {count}"),
-                            Modifier::empty(),
-                            text_style(
-                                11.5,
-                                FontWeight::SEMI_BOLD,
-                                if chosen {
-                                    palette.accent_text
-                                } else {
-                                    palette.text_secondary
-                                },
-                            ),
-                        );
-                    },
-                );
+                let is_new = !present_before.contains(&emoji);
+                key(reaction.emoji.clone(), || {
+                    ReactionChip(reaction.clone(), is_new, palette, move || {
+                        vm.get().on_toggle_reaction(chat, message_id, emoji.clone());
+                    });
+                });
             }
+        },
+    );
+}
+
+#[composable]
+fn ReactionChip(
+    reaction: MessageReaction,
+    is_new: bool,
+    palette: CrangramPalette,
+    on_click: impl Fn() + 'static,
+) {
+    let touch = rememberTouch();
+    let MessageReaction {
+        emoji,
+        count,
+        chosen,
+    } = reaction;
+    let place = if is_new {
+        entering(Modifier::empty(), Entrance::Pop)
+    } else {
+        Modifier::empty()
+    };
+    let shift =
+        |color: Color, label: &'static str| animateColorAsState(color, colour_shift(), label).get();
+    let (tint, rim, ink) = if chosen {
+        (palette.accent_soft, palette.accent, palette.accent_text)
+    } else {
+        (palette.reaction_bg, palette.divider, palette.text_secondary)
+    };
+    let tint = shift(tint, "reaction tint");
+    let rim = shift(rim, "reaction rim");
+    let ink = shift(ink, "reaction ink");
+    let surface = crate::glass::pebble(
+        touch
+            .lift(popping(place, count), 0.14)
+            .height_in(26.0, f32::INFINITY),
+        13.0,
+        tint,
+        rim,
+    );
+    Row(
+        touch
+            .clickable(surface, move |_: Point| on_click())
+            .padding_symmetric(8.0, 2.0),
+        RowSpec::new().vertical_alignment(VerticalAlignment::CenterVertically),
+        move || {
+            Text(
+                format!("{emoji} {count}"),
+                Modifier::empty(),
+                text_style(11.5, FontWeight::SEMI_BOLD, ink),
+            );
         },
     );
 }

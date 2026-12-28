@@ -52,31 +52,23 @@ pub(crate) fn AuthView(services: Handle<AppServices>, palette: CrangramPalette) 
     let bottom_inset = insets.safe_area.bottom.max(insets.ime.bottom);
 
     Box(
-        Modifier::empty()
-            .fill_max_size()
-            .background(palette.window_bg)
-            .padding_each(
-                insets.safe_area.left + 16.0,
-                insets.safe_area.top + 16.0,
-                insets.safe_area.right + 16.0,
-                bottom_inset + 16.0,
-            ),
+        Modifier::empty().fill_max_size().padding_each(
+            insets.safe_area.left + 16.0,
+            insets.safe_area.top + 16.0,
+            insets.safe_area.right + 16.0,
+            bottom_inset + 16.0,
+        ),
         BoxSpec::new().content_alignment(Alignment::CENTER),
         move || {
             let s = state.clone();
             Column(
-                Modifier::empty()
-                    .width_in(280.0, 420.0)
-                    .fill_max_width()
-                    .vertical_scroll(scroll, false)
-                    .background(palette.sidebar_bg)
-                    .rounded_corners(18.0)
-                    .border(
-                        1.0,
-                        Brush::solid(palette.divider),
-                        RoundedCornerShape::uniform(18.0),
-                    )
-                    .padding(24.0),
+                crate::glass::panel(
+                    Modifier::empty().width_in(280.0, 420.0).fill_max_width(),
+                    30.0,
+                    palette.sidebar_bg,
+                )
+                .vertical_scroll(scroll, false)
+                .padding(24.0),
                 ColumnSpec::new()
                     .vertical_arrangement(LinearArrangement::SpacedBy(14.0))
                     .horizontal_alignment(HorizontalAlignment::CenterHorizontally),

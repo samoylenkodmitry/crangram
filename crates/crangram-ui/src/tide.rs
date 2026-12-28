@@ -1,0 +1,385 @@
+// Motion of the wallpaper: a slow drift, a light that follows the pointer and rings that spread
+// from touches and messages.
+
+use std::{
+    cell::{Cell, OnceCell, RefCell},
+    f32::consts::TAU,
+    rc::Rc,
+    time::Duration,
+};
+
+use cranpose::{FrameEffect, prelude::*};
+use cranpose_ui_graphics::accessibility::platform_accessibility_options;
+
+const RINGS: usize = 3;
+// The drift angle turns once in this time while nobody touches the app.
+const DRIFT_PERIOD: f32 = 52.0;
+const RING_LIFE: f32 = 1.15;
+const RING_SPEED: f32 = 1.25;
+// The drift slows down to a stop after this time without input, so a forgotten window costs
+// nothing.
+const REST_AFTER: f32 = 30.0;
+const REST_FADE: f32 = 6.0;
+// The drift alone is slow and needs few frames. It needs more of them while the water is stirred.
+const DRIFT_FRAME: Duration = Duration::from_millis(50);
+const STIRRED_FRAME: Duration = Duration::from_millis(25);
+const LONGEST_STEP: f32 = 0.05;
+
+/// One ring on the water. `at` is a fraction of the wallpaper.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Ring {
+    at: Point,
+    age: f32,
+    strength: f32,
+}
+
+impl Ring {
+    fn is_alive(&self) -> bool {
+        self.strength > 0.0 && self.age < RING_LIFE
+    }
+
+    fn uniform(&self) -> [f32; 4] {
+        if !self.is_alive() {
+            return [0.0; 4];
+        }
+        let left = 1.0 - self.age / RING_LIFE;
+        let rise = (self.age / 0.10).min(1.0);
+        [
+            self.at.x,
+            self.at.y,
+            self.age * RING_SPEED,
+            self.strength * rise * left * left,
+        ]
+    }
+}
+
+/// What the shader draws in one frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct TideFrame {
+    drift: f32,
+    energy: f32,
+    surge: f32,
+    light: [f32; 3],
+    rings: [Ring; RINGS],
+}
+
+impl TideFrame {
+    pub(crate) fn write(&self, shader: &mut RuntimeShader) {
+        shader.set_float(1, self.drift);
+        shader.set_float(2, self.energy);
+        shader.set_float(3, self.surge);
+        for (offset, value) in self.light.into_iter().enumerate() {
+            shader.set_float(4 + offset, value);
+        }
+        for (index, ring) in self.rings.iter().enumerate() {
+            for (offset, value) in ring.uniform().into_iter().enumerate() {
+                shader.set_float(8 + index * 4 + offset, value);
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pace {
+    // Something moves fast: draw every frame.
+    Lively,
+    // Only the drift is left.
+    Drifting,
+    Resting,
+}
+
+#[derive(Debug, Default)]
+struct Motion {
+    frame: TideFrame,
+    light_target: [f32; 3],
+    surge_speed: f32,
+    quiet_for: f32,
+    next_ring: usize,
+    last_nanos: Option<u64>,
+}
+
+impl Motion {
+    fn stir(&mut self, energy: f32) {
+        self.quiet_for = 0.0;
+        self.frame.energy = (self.frame.energy + energy).min(1.0);
+    }
+
+    fn drop_ring(&mut self, at: Point, strength: f32) {
+        self.frame.rings[self.next_ring] = Ring {
+            at,
+            age: 0.0,
+            strength,
+        };
+        self.next_ring = (self.next_ring + 1) % RINGS;
+    }
+
+    fn step(&mut self, seconds: f32) {
+        let frame = &mut self.frame;
+        self.quiet_for += seconds;
+        let drift = 1.0 - ((self.quiet_for - REST_AFTER) / REST_FADE).clamp(0.0, 1.0);
+        let speed = TAU / DRIFT_PERIOD * drift * (1.0 + 4.0 * frame.energy);
+        frame.drift = (frame.drift + speed * seconds) % TAU;
+        frame.energy *= (-seconds / 1.1).exp();
+
+        let follow = 1.0 - (-seconds / 0.09).exp();
+        let fade = 1.0 - (-seconds / 0.22).exp();
+        for (index, target) in self.light_target.into_iter().enumerate() {
+            let rate = if index == 2 { fade } else { follow };
+            frame.light[index] += (target - frame.light[index]) * rate;
+        }
+
+        self.surge_speed += (-90.0 * frame.surge - 11.0 * self.surge_speed) * seconds;
+        frame.surge = (frame.surge + self.surge_speed * seconds).clamp(-0.05, 0.05);
+
+        for ring in &mut frame.rings {
+            if ring.is_alive() {
+                ring.age += seconds;
+            } else {
+                *ring = Ring::default();
+            }
+        }
+    }
+
+    fn drift_frame(&self) -> Duration {
+        if self.frame.energy > 0.05 {
+            STIRRED_FRAME
+        } else {
+            DRIFT_FRAME
+        }
+    }
+
+    fn pace(&self) -> Pace {
+        let frame = &self.frame;
+        let light_moves = self
+            .light_target
+            .iter()
+            .zip(frame.light)
+            .any(|(target, now)| (target - now).abs() > 0.01);
+        if light_moves
+            || frame.surge.abs() > 0.0004
+            || self.surge_speed.abs() > 0.004
+            || frame.rings.iter().any(Ring::is_alive)
+        {
+            Pace::Lively
+        } else if self.quiet_for < REST_AFTER + REST_FADE {
+            Pace::Drifting
+        } else {
+            Pace::Resting
+        }
+    }
+}
+
+/// Where a message enters or leaves the conversation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Splash {
+    Sent,
+    Received,
+}
+
+/// Handle through which the UI moves the wallpaper.
+#[derive(Clone)]
+pub(crate) struct Tide {
+    frame: MutableState<TideFrame>,
+    pace: MutableState<Pace>,
+    motion: Rc<RefCell<Motion>>,
+    size: Rc<Cell<Size>>,
+}
+
+impl PartialEq for Tide {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.motion, &other.motion)
+    }
+}
+
+impl Tide {
+    pub(crate) fn frame(&self) -> TideFrame {
+        self.frame.get()
+    }
+
+    /// Drops a ring where a message appears and stirs the water.
+    pub(crate) fn splash(&self, splash: Splash) {
+        let at = match splash {
+            Splash::Sent => Point::new(0.92, 0.93),
+            Splash::Received => Point::new(0.12, 0.84),
+        };
+        self.nudge(|motion| {
+            motion.stir(0.55);
+            motion.drop_ring(at, 0.95);
+        });
+    }
+
+    /// Makes the water run faster for a moment, as a new screen does.
+    pub(crate) fn swell(&self) {
+        self.nudge(|motion| motion.stir(0.7));
+    }
+
+    fn point(&self, event: &PointerEvent) {
+        let size = self.size.get();
+        let at = Point::new(
+            event.position.x / size.width.max(1.0),
+            event.position.y / size.height.max(1.0),
+        );
+        let pressed = event.buttons != PointerButtons::NONE;
+        match event.kind {
+            PointerEventKind::Down => self.nudge(|motion| {
+                motion.stir(0.22);
+                motion.drop_ring(at, 0.6);
+                motion.light_target = [at.x, at.y, 1.0];
+                if motion.frame.light[2] < 0.05 {
+                    motion.frame.light = [at.x, at.y, motion.frame.light[2]];
+                }
+            }),
+            PointerEventKind::Move | PointerEventKind::Enter => self.nudge(|motion| {
+                let held = pressed || motion.light_target[2] > 0.9;
+                if held {
+                    motion.surge_speed += (at.y - motion.light_target[1]) * 1.4;
+                    motion.stir(0.01);
+                } else {
+                    motion.quiet_for = 0.0;
+                }
+                if motion.frame.light[2] < 0.05 {
+                    motion.frame.light = [at.x, at.y, motion.frame.light[2]];
+                }
+                motion.light_target = [at.x, at.y, if held { 1.0 } else { 0.42 }];
+            }),
+            PointerEventKind::Scroll => self.nudge(|motion| {
+                let travel = event.scroll_delta.y / size.height.max(1.0);
+                motion.surge_speed += (travel * 1.4).clamp(-0.12, 0.12);
+                motion.stir((travel.abs() * 0.8).min(0.08));
+            }),
+            PointerEventKind::Up | PointerEventKind::Cancel | PointerEventKind::Exit => {
+                let rest = match event.source {
+                    PointerSource::Mouse if event.kind == PointerEventKind::Up => 0.42,
+                    _ => 0.0,
+                };
+                self.nudge(|motion| motion.light_target[2] = rest);
+            }
+            _ => {}
+        }
+    }
+
+    fn nudge(&self, change: impl FnOnce(&mut Motion)) {
+        if motion_is_reduced() {
+            return;
+        }
+        change(&mut self.motion.borrow_mut());
+        self.settle_pace();
+    }
+
+    fn advance_to(&self, nanos: u64) {
+        let mut motion = self.motion.borrow_mut();
+        let last = motion.last_nanos.replace(nanos).unwrap_or(nanos);
+        motion.step((nanos.saturating_sub(last) as f32 / 1e9).min(LONGEST_STEP));
+        drop(motion);
+        self.publish();
+    }
+
+    fn drift_frame(&self) -> Duration {
+        self.motion.borrow().drift_frame()
+    }
+
+    fn drift_on(&self, frame: Duration) {
+        self.motion.borrow_mut().step(frame.as_secs_f32());
+        self.publish();
+    }
+
+    fn publish(&self) {
+        let frame = self.motion.borrow().frame;
+        self.frame.set(frame);
+        self.settle_pace();
+    }
+
+    fn settle_pace(&self) {
+        let mut motion = self.motion.borrow_mut();
+        let pace = motion.pace();
+        if pace != Pace::Lively {
+            motion.last_nanos = None;
+        }
+        drop(motion);
+        if self.pace.get_non_reactive() != pace {
+            self.pace.set(pace);
+        }
+    }
+}
+
+fn motion_is_reduced() -> bool {
+    platform_accessibility_options().reduce_motion
+}
+
+fn local_tide_slot() -> CompositionLocal<Option<Tide>> {
+    thread_local! {
+        static TIDE: OnceCell<CompositionLocal<Option<Tide>>> = const { OnceCell::new() };
+    }
+    TIDE.with(|slot| slot.get_or_init(|| compositionLocalOf(|| None)).clone())
+}
+
+/// The wallpaper under this part of the UI. A part rendered alone has none.
+pub(crate) fn local_tide() -> Option<Tide> {
+    local_tide_slot().current()
+}
+
+/// Gives `content` a moving wallpaper and feeds it every pointer event that crosses the window.
+#[composable]
+pub(crate) fn TideSurface(content: impl Fn() + Clone + 'static) {
+    let frame = rememberMutableStateOf(TideFrame::default);
+    let pace = rememberMutableStateOf(|| Pace::Resting);
+    let tide = remember(|| Tide {
+        frame,
+        pace,
+        motion: Rc::new(RefCell::new(Motion::default())),
+        size: Rc::new(Cell::new(Size::ZERO)),
+    })
+    .with(Tide::clone);
+    TideClock(tide.clone());
+
+    let pointer_tide = tide.clone();
+    let size = Rc::clone(&tide.size);
+    Box(
+        Modifier::empty()
+            .fill_max_size()
+            .report_size(size)
+            .pointer_input((), move |scope| {
+                let tide = pointer_tide.clone();
+                async move {
+                    scope
+                        .await_pointer_event_scope(|events| async move {
+                            loop {
+                                tide.point(&events.await_pointer_event().await);
+                            }
+                        })
+                        .await;
+                }
+            }),
+        BoxSpec::new(),
+        move || {
+            let content = content.clone();
+            CompositionLocalProvider([local_tide_slot().provides(Some(tide.clone()))], content);
+        },
+    );
+}
+
+#[composable]
+fn TideClock(tide: Tide) {
+    let pace = tide.pace.get();
+    let in_front = matches!(
+        local_lifecycle_state().current(),
+        LifecycleState::Resumed | LifecycleState::Started | LifecycleState::Created
+    );
+    let start = tide.clone();
+    LaunchedEffect(in_front, async move |_| {
+        if in_front {
+            start.swell();
+        }
+    });
+    let lively = tide.clone();
+    FrameEffect((), in_front && pace == Pace::Lively, move |nanos| {
+        lively.advance_to(nanos);
+    });
+    LaunchedEffect((in_front, pace), async move |_| {
+        while in_front && pace == Pace::Drifting {
+            let frame = tide.drift_frame();
+            delay(frame).await;
+            tide.drift_on(frame);
+        }
+    });
+}

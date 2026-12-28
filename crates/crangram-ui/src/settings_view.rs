@@ -11,7 +11,7 @@ use cranpose::{
         TextObfuscationMode, VerticalAlignment, composable, remember, rememberMutableStateOf,
     },
     text::FontWeight,
-    widgets::{CircularProgressIndicator, Dialog, DialogSpec},
+    widgets::{CircularProgressIndicator, DialogSpec},
 };
 use cranpose_coroflow::{Handle, StateFlowCollect, viewModel};
 
@@ -19,6 +19,7 @@ use crate::{
     data::AppServices,
     icons::{BrandMark, IconButtonSpec, IconKind, VectorIconButton},
     presentation::{SettingsViewData, SettingsViewModel},
+    tab_lens::SegmentedChoice,
     theme::{CrangramPalette, text_style},
     widgets::{
         Avatar, AvatarSpec, Callback, ConfirmActionRow, ConnectionDot, CrangramVerticalScrollbar,
@@ -32,6 +33,7 @@ pub(crate) fn SettingsDialog(
     services: Handle<AppServices>,
     palette: CrangramPalette,
     on_dismiss: Callback,
+    on_tune_glass: Callback,
 ) {
     let vm = viewModel((), move |scope| {
         SettingsViewModel::new(scope, services.get().telegram.clone())
@@ -47,12 +49,13 @@ pub(crate) fn SettingsDialog(
     let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
 
     let dismiss_bg = on_dismiss.clone();
-    Dialog(
+    crate::glass::GlassDialog(
         DialogSpec::default().with_alignment(Alignment::CENTER),
         move |_| dismiss_bg.call(),
         move || {
             let info = data.clone();
             let close = on_dismiss.clone();
+            let tune_glass = on_tune_glass.clone();
             Box(
                 glass_modal_modifier(
                     Modifier::empty()
@@ -66,6 +69,7 @@ pub(crate) fn SettingsDialog(
                 move || {
                     let info_col = info.clone();
                     let close_col = close.clone();
+                    let tune_glass = tune_glass.clone();
                     Column(
                         Modifier::empty()
                             .fill_max_width()
@@ -132,6 +136,16 @@ pub(crate) fn SettingsDialog(
                                 );
                             }
                             ThemeSelector(info.dark_theme_override, palette, vm);
+                            let tune = tune_glass.clone();
+                            PillButton(
+                                "Tune Glass".to_string(),
+                                palette.surface,
+                                palette.accent_text,
+                                Modifier::empty()
+                                    .fill_max_width()
+                                    .test_tag("settings-tune-glass"),
+                                move || tune.call(),
+                            );
                             ActiveSessionsSection(
                                 Arc::clone(&info.sessions),
                                 info.sessions_loading,
@@ -577,45 +591,11 @@ fn ThemeSelector(current: Option<bool>, palette: CrangramPalette, vm: Handle<Set
                 Modifier::empty(),
                 text_style(12.5, FontWeight::MEDIUM, palette.text_secondary),
             );
-            Row(
-                Modifier::empty().fill_max_width(),
-                RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(6.0)),
-                move || {
-                    for (label, value) in options {
-                        let selected = current == value;
-                        Box(
-                            Modifier::empty()
-                                .weight(1.0)
-                                .height_in(40.0, f32::INFINITY)
-                                .background(if selected {
-                                    palette.accent
-                                } else {
-                                    palette.surface
-                                })
-                                .rounded_corners(10.0)
-                                .clickable(move |_: Point| {
-                                    vm.get().on_set_theme(value);
-                                })
-                                .padding_vertical(8.0),
-                            BoxSpec::new().content_alignment(Alignment::CENTER),
-                            move || {
-                                Text(
-                                    label,
-                                    Modifier::empty(),
-                                    text_style(
-                                        13.0,
-                                        FontWeight::SEMI_BOLD,
-                                        if selected {
-                                            palette.text_on_accent
-                                        } else {
-                                            palette.text_primary
-                                        },
-                                    ),
-                                );
-                            },
-                        );
-                    }
-                },
+            SegmentedChoice(
+                options.iter().map(|(label, _)| *label).collect(),
+                options.iter().position(|(_, value)| *value == current),
+                palette,
+                move |at| vm.get().on_set_theme(options[at].1),
             );
         },
     );

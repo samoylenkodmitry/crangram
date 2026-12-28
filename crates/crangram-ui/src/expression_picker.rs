@@ -17,6 +17,7 @@ use cranpose::{
 use cranpose_coroflow::Handle;
 
 use crate::{
+    motion::rememberTouch,
     presentation::ChatViewModel,
     theme::{CrangramPalette, text_style},
     widgets::{CrangramVerticalScrollbar, PillButton, content_image_key, single_line_options},
@@ -50,12 +51,17 @@ pub(crate) fn ExpressionPickerPanel(
     let is_secret = chat_id.is_secret();
 
     Column(
-        Modifier::empty()
-            .fill_max_width()
-            .height(220.0)
-            .background(palette.sidebar_bg)
-            .padding_symmetric(10.0, 6.0)
-            .test_tag("expression-picker"),
+        crate::glass::panel(
+            Modifier::empty()
+                .fill_max_width()
+                .height(236.0)
+                .padding_symmetric(8.0, 3.0),
+            24.0,
+            palette.sidebar_bg,
+        )
+        .clip_to_bounds()
+        .padding_symmetric(12.0, 10.0)
+        .test_tag("expression-picker"),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(6.0)),
         move || {
             Row(
@@ -144,31 +150,38 @@ pub(crate) fn ExpressionPickerPanel(
 }
 
 #[composable]
+fn EmojiKey(glyph: &'static str, composer_state: TextFieldState, palette: CrangramPalette) {
+    let touch = rememberTouch();
+    let key = touch.wash(
+        Modifier::empty().size_points(38.0, 38.0),
+        12.0,
+        palette.accent_soft,
+    );
+    Box(
+        touch.clickable(key, move |_: Point| {
+            composer_state.edit(|buf| buf.insert(glyph));
+        }),
+        BoxSpec::new().content_alignment(Alignment::CENTER),
+        move || {
+            Text(
+                glyph,
+                touch.lift(Modifier::empty(), 0.3),
+                text_style(24.0, FontWeight::NORMAL, palette.text_primary),
+            );
+        },
+    );
+}
+
+#[composable]
 fn EmojiGrid(composer_state: TextFieldState, palette: CrangramPalette) {
     FlowRow(
         Modifier::empty().fill_max_width(),
         FlowSpec::new()
-            .main_axis_spacing(6.0)
-            .cross_axis_spacing(6.0),
+            .main_axis_spacing(4.0)
+            .cross_axis_spacing(4.0),
         move || {
             for glyph in QUICK_EMOJIS {
-                Box(
-                    Modifier::empty()
-                        .size_points(38.0, 38.0)
-                        .background(palette.surface)
-                        .rounded_corners(10.0)
-                        .clickable(move |_: Point| {
-                            composer_state.edit(|buf| buf.insert(glyph));
-                        }),
-                    BoxSpec::new().content_alignment(Alignment::CENTER),
-                    move || {
-                        Text(
-                            glyph,
-                            Modifier::empty(),
-                            text_style(20.0, FontWeight::NORMAL, palette.text_primary),
-                        );
-                    },
-                );
+                EmojiKey(glyph, composer_state, palette);
             }
         },
     );

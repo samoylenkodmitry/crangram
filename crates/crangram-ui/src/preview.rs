@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use coroflow::StateFlow;
+use coroflow::{MutableStateFlow, StateFlow};
 use crangram_client::model::{AppSnapshot, ClientCommand};
 use cranpose::prelude::composable;
 
@@ -25,10 +25,21 @@ pub fn CrangramPreview(snapshot: AppSnapshot, overlays: PreviewOverlays) {
 
 /// Optional observer for commands emitted by the offline preview.
 /// Install it under the unit key in the surrounding view model store.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct PreviewCommands {
     observer: Option<Rc<dyn Fn(ClientCommand)>>,
     pub(crate) snapshots: Option<StateFlow<AppSnapshot>>,
+    pub(crate) glass: MutableStateFlow<String>,
+}
+
+impl Default for PreviewCommands {
+    fn default() -> Self {
+        Self {
+            observer: None,
+            snapshots: None,
+            glass: MutableStateFlow::new(String::new()),
+        }
+    }
 }
 
 impl PreviewCommands {
@@ -36,7 +47,7 @@ impl PreviewCommands {
     pub fn new(record: impl Fn(ClientCommand) + 'static) -> Self {
         Self {
             observer: Some(Rc::new(record)),
-            snapshots: None,
+            ..Self::default()
         }
     }
 
@@ -44,6 +55,14 @@ impl PreviewCommands {
     #[must_use]
     pub fn with_snapshots(mut self, snapshots: StateFlow<AppSnapshot>) -> Self {
         self.snapshots = Some(snapshots);
+        self
+    }
+
+    /// Reads the saved glass settings from `glass` and saves them there. Each line is
+    /// `surface.knob = value`. Without this call a preview starts with the shipped glass.
+    #[must_use]
+    pub fn with_glass(mut self, glass: MutableStateFlow<String>) -> Self {
+        self.glass = glass;
         self
     }
 

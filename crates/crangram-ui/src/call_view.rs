@@ -6,7 +6,7 @@ use crangram_client::model::VoipCallView;
 use crangram_voip::protocol::{CallEndReason, CallMedia, CallState, EndpointKind};
 use cranpose::{
     DisposableEffect,
-    liquid::{Glass, LiquidModifierExt, LiquidShape},
+    liquid::{Glass, LiquidModifierExt, LiquidMotion, LiquidShape},
     modal::register_modal,
     prelude::{
         Alignment, Box, BoxSpec, Brush, Canvas, CollectEvents, Color, Column, ColumnSpec,
@@ -22,7 +22,8 @@ use cranpose::{
     prelude::{BoxWithConstraints, BoxWithConstraintsScope, ContentScale},
 };
 use cranpose_animation::{
-    AnimationSpec, RepeatMode, StartOffset, infiniteRepeatable, rememberInfiniteTransition,
+    AnimationSpec, RepeatMode, StartOffset, animateColorAsState, animateFloatAsState,
+    infiniteRepeatable, rememberInfiniteTransition,
 };
 use cranpose_coroflow::{Handle, StateFlowCollect};
 #[cfg(feature = "video")]
@@ -33,11 +34,15 @@ use cranpose_services::{
 };
 
 use crate::{
-    icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButton},
+    icons::{AccentIconButton, IconButtonSpec, IconKind, VectorIcon, VectorIconButton},
+    motion::{Entrance, Unfolding, colour_shift, entering, rememberLatest},
     presentation::{CallPresentation, CallViewModel},
     theme::{CrangramPalette, text_style},
     widgets::{Avatar, AvatarSpec, PillButton, format_duration},
 };
+
+/// The tint of the glass that lies on the water of a call.
+const CALL_CHIP: Color = Color::from_rgba_u8(12, 30, 66, 110);
 
 #[composable]
 pub(crate) fn CallOverlaySlot(
@@ -45,14 +50,23 @@ pub(crate) fn CallOverlaySlot(
     presentation: CallPresentation,
     palette: CrangramPalette,
 ) {
-    let Some(call) = vm.get().call().collectAsStateWithLifecycle().get() else {
-        return;
-    };
+    let call = vm.get().call().collectAsStateWithLifecycle().get();
     let minimized = vm.get().minimized().collectAsStateWithLifecycle().get();
-    match (presentation, minimized) {
-        (CallPresentation::Minimized, true) => MinimizedCallBanner(call, palette, vm),
-        (CallPresentation::FullScreen, false) => FullScreenCallView(call, palette, vm),
-        _ => {}
+    match presentation {
+        CallPresentation::Minimized => {
+            let shown = minimized && call.is_some();
+            let last = rememberLatest(call);
+            Unfolding(shown, move || {
+                if let Some(call) = last.clone() {
+                    MinimizedCallBanner(call, palette, vm);
+                }
+            });
+        }
+        CallPresentation::FullScreen => {
+            if let Some(call) = call.filter(|_| !minimized) {
+                FullScreenCallView(call, vm);
+            }
+        }
     }
 }
 
@@ -93,13 +107,23 @@ fn banner_color_for_state(state: CallState, palette: CrangramPalette) -> Color {
 #[composable]
 fn MinimizedCallBanner(call: VoipCallView, palette: CrangramPalette, vm: Handle<CallViewModel>) {
     let status = call_status_label(&call);
-    let bg = banner_color_for_state(call.state, palette);
+    let bg = animateColorAsState(
+        banner_color_for_state(call.state, palette),
+        colour_shift(),
+        "call banner",
+    )
+    .get();
     Row(
-        Modifier::empty()
-            .fill_max_width()
-            .background(bg)
-            .clickable(move |_: Point| vm.get().on_toggle_minimized())
-            .padding_symmetric(14.0, 8.0),
+        crate::glass::pebble(
+            Modifier::empty()
+                .fill_max_width()
+                .padding_symmetric(12.0, 4.0),
+            22.0,
+            bg,
+            crate::glass::lighter(bg, 0.4),
+        )
+        .clickable(move |_: Point| vm.get().on_toggle_minimized())
+        .padding_symmetric(14.0, 6.0),
         RowSpec::new()
             .horizontal_arrangement(LinearArrangement::SpacedBy(10.0))
             .vertical_alignment(VerticalAlignment::CenterVertically),
@@ -129,7 +153,9 @@ fn MinimizedCallBanner(call: VoipCallView, palette: CrangramPalette, vm: Handle<
 }
 
 #[composable]
-fn FullScreenCallView(call: VoipCallView, palette: CrangramPalette, vm: Handle<CallViewModel>) {
+fn FullScreenCallView(call: VoipCallView, vm: Handle<CallViewModel>) {
+    // The water of a call is dark in both themes.
+    let palette = crate::theme::palette(Some(true));
     DisposableEffect((), move |disposable| {
         let reg = register_modal(Rc::new(move || vm.get().on_set_minimized(true)));
         disposable.on_dispose(move || drop(reg))
@@ -160,9 +186,14 @@ fn FullScreenCallView(call: VoipCallView, palette: CrangramPalette, vm: Handle<C
     let show_video_stage = false;
 
     Box(
-        Modifier::empty().fill_max_size().background(call_bg),
+        entering(Modifier::empty(), Entrance::Page)
+            .fill_max_size()
+            .background(call_bg),
         BoxSpec::new().content_alignment(Alignment::CENTER),
         move || {
+            if !show_video_stage {
+                crate::glass::Wallpaper(palette);
+            }
             #[cfg(feature = "video")]
             if let Some(frames) = remote_frames.clone() {
                 let video_display_size = rememberMutableStateOf(|| None::<(u32, u32)>);
@@ -237,9 +268,7 @@ fn FullScreenCallView(call: VoipCallView, palette: CrangramPalette, vm: Handle<C
                                     .vertical_alignment(VerticalAlignment::CenterVertically),
                                 move || {
                                     Box(
-                                        Modifier::empty()
-                                            .background(Color::from_rgba_u8(0x2A, 0xAB, 0xEE, 0x38))
-                                            .rounded_corners(12.0)
+                                        crate::glass::panel(Modifier::empty(), 13.0, CALL_CHIP)
                                             .padding_symmetric(10.0, 5.0),
                                         BoxSpec::new(),
                                         move || {
@@ -249,7 +278,7 @@ fn FullScreenCallView(call: VoipCallView, palette: CrangramPalette, vm: Handle<C
                                                 text_style(
                                                     12.0,
                                                     FontWeight::SEMI_BOLD,
-                                                    palette.accent_text,
+                                                    Color::from_rgb_u8(150, 226, 255),
                                                 ),
                                             );
                                         },
@@ -285,18 +314,19 @@ fn FullScreenCallView(call: VoipCallView, palette: CrangramPalette, vm: Handle<C
                                         );
                                     }
                                     Row(
-                                        Modifier::empty()
-                                            .height_in(36.0, f32::INFINITY)
-                                            .background(if show_stats.get() {
-                                                Color::from_rgba_u8(255, 255, 255, 48)
+                                        crate::glass::panel(
+                                            Modifier::empty().height_in(36.0, f32::INFINITY),
+                                            18.0,
+                                            if show_stats.get() {
+                                                palette.accent
                                             } else {
-                                                Color::from_rgba_u8(255, 255, 255, 20)
-                                            })
-                                            .rounded_corners(12.0)
-                                            .clickable(move |_: Point| {
-                                                show_stats.set(!show_stats.get());
-                                            })
-                                            .padding_symmetric(10.0, 5.0),
+                                                CALL_CHIP
+                                            },
+                                        )
+                                        .clickable(move |_: Point| {
+                                            show_stats.set(!show_stats.get());
+                                        })
+                                        .padding_symmetric(12.0, 5.0),
                                         RowSpec::new()
                                             .horizontal_arrangement(LinearArrangement::SpacedBy(
                                                 5.0,
@@ -405,10 +435,22 @@ fn FullScreenCallView(call: VoipCallView, palette: CrangramPalette, vm: Handle<C
                             if let Some(emojis) = call_col.emojis {
                                 EmojiVerificationCard(emojis);
                             }
-                            if show_stats.get() {
-                                CallMetricsPill(&call_col, palette);
-                                MicLevelMeter(call_col.mic_level, palette.secret_green);
-                            }
+                            let stats = call_col.clone();
+                            Unfolding(show_stats.get(), move || {
+                                let stats = stats.clone();
+                                Column(
+                                    Modifier::empty(),
+                                    ColumnSpec::new()
+                                        .vertical_arrangement(LinearArrangement::SpacedBy(12.0))
+                                        .horizontal_alignment(
+                                            HorizontalAlignment::CenterHorizontally,
+                                        ),
+                                    move || {
+                                        CallMetricsPill(&stats, palette);
+                                        MicLevelMeter(stats.mic_level, palette.secret_green);
+                                    },
+                                );
+                            });
                             Box(
                                 if show_video_stage {
                                     Modifier::empty()
@@ -816,15 +858,12 @@ fn CallAvatarWithPulse(
 #[composable]
 fn EmojiVerificationCard(emojis: [&'static str; 4]) {
     Column(
-        Modifier::empty()
-            .background(Color::from_rgba_u8(255, 255, 255, 20))
-            .rounded_corners(14.0)
-            .border(
-                1.0,
-                Brush::solid(Color::from_rgba_u8(255, 255, 255, 36)),
-                RoundedCornerShape::uniform(14.0),
-            )
-            .padding_symmetric(20.0, 12.0),
+        crate::glass::panel(
+            entering(Modifier::empty(), Entrance::Piece(0)),
+            22.0,
+            CALL_CHIP,
+        )
+        .padding_symmetric(20.0, 12.0),
         ColumnSpec::new()
             .vertical_arrangement(LinearArrangement::SpacedBy(4.0))
             .horizontal_alignment(HorizontalAlignment::CenterHorizontally),
@@ -833,10 +872,10 @@ fn EmojiVerificationCard(emojis: [&'static str; 4]) {
                 Modifier::empty(),
                 RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(14.0)),
                 move || {
-                    for glyph in emojis {
+                    for (order, glyph) in (1..).zip(emojis) {
                         Text(
                             glyph,
-                            Modifier::empty(),
+                            entering(Modifier::empty(), Entrance::Piece(order)),
                             text_style(28.0, FontWeight::NORMAL, Color::from_rgb_u8(255, 255, 255)),
                         );
                     }
@@ -863,10 +902,7 @@ fn CallMetricsPill(call: &VoipCallView, palette: CrangramPalette) {
         summary.push_str(" · Peer muted");
     }
     Box(
-        Modifier::empty()
-            .background(Color::from_rgba_u8(255, 255, 255, 16))
-            .rounded_corners(12.0)
-            .padding_symmetric(12.0, 6.0),
+        crate::glass::panel(Modifier::empty(), 14.0, CALL_CHIP).padding_symmetric(12.0, 6.0),
         BoxSpec::new(),
         move || {
             Text(
@@ -880,8 +916,9 @@ fn CallMetricsPill(call: &VoipCallView, palette: CrangramPalette) {
 
 #[composable]
 fn MicLevelMeter(level: f32, active_color: Color) {
-    let clamped = level.clamp(0.0, 1.0);
+    let level = animateFloatAsState(level.clamp(0.0, 1.0), LiquidMotion::snappy(), "mic level");
     Canvas(Modifier::empty().width(200.0).height(8.0), move |scope| {
+        let clamped = level.get().clamp(0.0, 1.0);
         let size = scope.size();
         let radii = CornerRadii::uniform(size.height * 0.5);
         scope.draw_round_rect(Brush::solid(Color::from_rgba_u8(255, 255, 255, 32)), radii);
@@ -920,7 +957,7 @@ fn LabeledCallButton(
             .horizontal_alignment(HorizontalAlignment::CenterHorizontally),
         move || {
             let click_inner = Rc::clone(&click);
-            VectorIconButton(icon, IconButtonSpec::round(bg, white, size), move || {
+            AccentIconButton(icon, IconButtonSpec::round(bg, white, size), move || {
                 click_inner();
             });
             Text(

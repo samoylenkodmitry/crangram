@@ -11,14 +11,14 @@ use crangram_client::{
 };
 use cranpose::{
     MutableState,
-    liquid::{LiquidTheme, LiquidThemeSpec, SchemeMode},
+    liquid::LiquidTheme,
     prelude::{
         Alignment, BackHandler, Box, BoxSpec, CollectEvents, Color, Column, ColumnSpec,
         CompositionLocalProvider, EdgeInsets, FileFilter, FilePickerOptions, Key, KeyEvent,
         KeyEventType, LinearArrangement, Modifier, Row, RowSpec, SaveDocumentRequest, Size, Text,
-        UnhandledKeyEvents, VerticalAlignment, composable, key, local_safe_area_insets,
-        rememberDragAndDropDrops, rememberMutableStateOf, rememberOpenFileLauncher,
-        rememberSaveDocumentLauncher, window_insets, write_all,
+        UnhandledKeyEvents, VerticalAlignment, composable, key, local_indication,
+        local_safe_area_insets, rememberDragAndDropDrops, rememberMutableStateOf,
+        rememberOpenFileLauncher, rememberSaveDocumentLauncher, window_insets, write_all,
     },
     text::FontWeight,
 };
@@ -26,7 +26,7 @@ use cranpose_coroflow::{
     CollectFlow, Handle, StateFlowCollect, ViewModelStoreOwner, rememberCoroutineScope,
     rememberHandle, snapshotFlow, viewModel,
 };
-use cranpose_navigation::{NavController, NavHost, NavOptions, rememberNavController};
+use cranpose_navigation::{NavController, NavHostWith, NavOptions, rememberNavController};
 
 use crate::{
     auth_view::AuthView,
@@ -36,19 +36,24 @@ use crate::{
     data::{AppServices, TelegramRepository},
     dialog_list::{DialogListPane, NewChatDialog, SidebarEdgeMode},
     drop_handler::{DropDispatchGate, dropped_text_payload, send_dropped_items},
+    glass::{Wallpaper, soft_indication},
+    glass_panel::GlassPanelSlot,
     icons::{IconButtonSpec, IconKind, VectorIconButton},
+    live_glass::{LiveGlass, provide_live_glass},
     media_player::{GlobalAudioBar, VideoPlayerSlot},
     message_view::{
         EmptyChatPlaceholder, MessagePane, MessagePaneDeps, MessagePaneDrop, MessagePaneLayout,
     },
+    motion::{Entrance, Unfolding, entering, rememberLatest, screen_fade},
     presentation::{
-        AppEvent, AppMessages, AttachmentKind, CallPresentation, CallViewModel,
-        MediaPlayerViewModel,
+        AppEvent, AppMessages, AttachmentKind, CallPresentation, CallViewModel, GlassPanel,
+        GlassViewModel, MediaPlayerViewModel,
     },
     scheduled_view::ScheduledSlot,
     secret_sheet::SecretChatSheet,
     settings_view::SettingsDialog,
     theme::{ApplySystemBars, CrangramPalette, palette, text_style},
+    tide::TideSurface,
     widgets::{Callback, mime_from_file_name},
 };
 
@@ -140,6 +145,10 @@ fn CrangramRoot(services: Handle<AppServices>, initial_overlays: InitialOverlays
         AppDriver::start(scope, &services.get().telegram)
     });
 
+    let glass_vm = viewModel((), move |scope| {
+        GlassViewModel::new(scope, services.get().as_ref())
+    });
+
     let auth_slice = services
         .get()
         .telegram
@@ -147,26 +156,30 @@ fn CrangramRoot(services: Handle<AppServices>, initial_overlays: InitialOverlays
         .collectAsStateWithLifecycle()
         .get();
     let colors = palette(auth_slice.dark_theme_override);
-    let scheme = if colors.is_dark {
-        SchemeMode::Dark
-    } else {
-        SchemeMode::Light
-    };
     ApplySystemBars(colors.is_dark);
 
-    LiquidTheme(
-        LiquidThemeSpec::system_with_accent(scheme, colors.accent),
-        move || {
-            if !matches!(auth_slice.auth, AuthStage::Authorized) {
-                ViewModelStoreOwner(move || {
-                    AuthView(services, colors);
-                });
-                return;
-            }
-
-            AuthorizedShell(services, initial_overlays, colors);
-        },
-    );
+    LiquidTheme(colors.liquid_theme(), move || {
+        let signed_in = matches!(auth_slice.auth, AuthStage::Authorized);
+        let live = LiveGlass {
+            tuning: glass_vm.get().glass().collectAsState(),
+            is_dark: colors.is_dark,
+        };
+        TideSurface(move || {
+            Wallpaper(colors);
+            provide_live_glass(live, || {
+                CompositionLocalProvider(
+                    [local_indication().provides(soft_indication(colors))],
+                    move || {
+                        if signed_in {
+                            AuthorizedShell(services, glass_vm, initial_overlays, colors);
+                        } else {
+                            ViewModelStoreOwner(move || AuthView(services, colors));
+                        }
+                    },
+                );
+            });
+        });
+    });
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -185,6 +198,7 @@ struct ShellContext {
 #[composable]
 fn AuthorizedShell(
     services: Handle<AppServices>,
+    glass_vm: Handle<GlassViewModel>,
     initial_overlays: InitialOverlays,
     colors: CrangramPalette,
 ) {
@@ -513,6 +527,10 @@ fn AuthorizedShell(
             media_vm.get().on_close_video();
             return true;
         }
+        if glass_vm.get().state().value().panel != GlassPanel::Closed {
+            glass_vm.get().on_show(GlassPanel::Closed);
+            return true;
+        }
         if services.get().telegram.chat_info().value().is_some() {
             services
                 .get()
@@ -575,7 +593,6 @@ fn AuthorizedShell(
             }),
         BoxSpec::new(),
         move || {
-            crate::glass::Wallpaper(colors);
             Box(
                 Modifier::empty()
                     .fill_max_size()
@@ -624,6 +641,10 @@ fn AuthorizedShell(
                         services,
                         colors,
                         Callback::new(move || show_settings.set(false)),
+                        Callback::new(move || {
+                            show_settings.set(false);
+                            glass_vm.get().on_show(GlassPanel::Open);
+                        }),
                     );
                 });
             }
@@ -646,6 +667,16 @@ fn AuthorizedShell(
                     );
                 });
             }
+            GlassPanelSlot(
+                glass_vm,
+                shell_size.get(),
+                colors,
+                Modifier::empty().align(if split {
+                    Alignment::BOTTOM_END
+                } else {
+                    Alignment::BOTTOM_CENTER
+                }),
+            );
         },
     );
 }
@@ -761,7 +792,7 @@ fn StackedShell(ctx: ShellContext) {
     } else {
         360.0
     };
-    NavHost(ctx.nav, move |route| match route {
+    NavHostWith(ctx.nav, screen_fade(), move |route| match route {
         Route::List => DialogListPane(
             ctx.services,
             ctx.messages,
@@ -776,7 +807,7 @@ fn StackedShell(ctx: ShellContext) {
         ),
         Route::Chat(chat_id) => {
             Box(
-                Modifier::empty().fill_max_size(),
+                entering(Modifier::empty(), Entrance::Forward).fill_max_size(),
                 BoxSpec::new(),
                 move || {
                     let disc_open = ctx
@@ -838,15 +869,22 @@ fn StackedShell(ctx: ShellContext) {
 
 #[composable]
 fn StatusBannerSlot(services: Handle<AppServices>, colors: CrangramPalette) {
-    let Some(message) = services
+    let banner = services
         .get()
         .telegram
         .banner()
         .collectAsStateWithLifecycle()
-        .get()
-    else {
-        return;
-    };
+        .get();
+    let last = rememberLatest(banner.clone());
+    Unfolding(banner.is_some(), move || {
+        if let Some(message) = last.clone() {
+            StatusBanner(message, services, colors);
+        }
+    });
+}
+
+#[composable]
+fn StatusBanner(message: String, services: Handle<AppServices>, colors: CrangramPalette) {
     Row(
         crate::glass::panel(
             Modifier::empty()

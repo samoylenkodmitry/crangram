@@ -3,16 +3,15 @@
 use std::sync::Arc;
 
 use crangram_client::model::{
-    ChatId, ForumTopicSummary, InChatSearchState, MessagePinAction, PinnedMessageSummary,
-    SearchPhase,
+    ChatId, InChatSearchState, MessagePinAction, PinnedMessageSummary, SearchPhase,
 };
 use cranpose::{
     LaunchedEffect,
     prelude::{
         Alignment, Box, BoxSpec, Color, Column, ColumnSpec, Key, KeyEventType, LazyColumn,
-        LazyColumnSpec, LazyItems, LazyListScope, LazyRow, LazyRowSpec, LinearArrangement,
-        Modifier, Point, Row, RowSpec, SpanStyle, Text, TextFieldState, TextWithOptions,
-        VerticalAlignment, composable, remember, rememberLazyListState, rememberMutableStateOf,
+        LazyColumnSpec, LazyItems, LazyListScope, LinearArrangement, Modifier, Point, Row, RowSpec,
+        SpanStyle, Text, TextFieldState, TextWithOptions, VerticalAlignment, composable, remember,
+        rememberLazyListState, rememberMutableStateOf,
     },
     text::{AnnotatedString, FontWeight},
     widgets::CircularProgressIndicator,
@@ -20,12 +19,14 @@ use cranpose::{
 use cranpose_coroflow::{CollectFlow, Handle, snapshotFlow};
 
 use crate::{
+    glass::floating_bar,
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButton},
+    motion::{Entrance, entering},
     presentation::{ChatViewModel, search_queries},
     theme::{CrangramPalette, text_style},
     widgets::{
         Callback, CrangramVerticalScrollbar, IdCallback, InputFieldSpec, PillButton,
-        StyledTextField, glass_bar_modifier, single_line_options,
+        StyledTextField, single_line_options,
     },
 };
 
@@ -214,8 +215,7 @@ pub(crate) fn InChatSearchBar(
     });
 
     Column(
-        glass_bar_modifier(Modifier::empty().fill_max_width(), 0.0, palette)
-            .test_tag("in-chat-search-bar"),
+        floating_bar(Modifier::empty(), palette).test_tag("in-chat-search-bar"),
         ColumnSpec::new(),
         move || {
             let hits_ctrl = Arc::clone(&hits);
@@ -513,19 +513,13 @@ pub(crate) fn SelectionActionBar(props: SelectionBarProps, palette: CrangramPale
         format!("{} selected", props.selected_count)
     };
     Column(
-        glass_bar_modifier(Modifier::empty().fill_max_width(), 0.0, palette)
-            .padding_each(0.0, 0.0, 0.0, bottom_pad)
-            .test_tag("selection-bar"),
+        floating_bar(
+            entering(Modifier::empty(), Entrance::Piece(0)).padding_each(0.0, 3.0, 0.0, bottom_pad),
+            palette,
+        )
+        .test_tag("selection-bar"),
         ColumnSpec::new(),
         move || {
-            Box(
-                Modifier::empty()
-                    .fill_max_width()
-                    .height(1.0)
-                    .background(palette.divider),
-                BoxSpec::new(),
-                || {},
-            );
             let label = count_label.clone();
             let on_copy = props.on_copy.clone();
             let on_forward = props.on_forward.clone();
@@ -584,153 +578,6 @@ pub(crate) fn SelectionActionBar(props: SelectionBarProps, palette: CrangramPale
                             move || del_cb.call(),
                         );
                     }
-                },
-            );
-        },
-    );
-}
-
-#[composable]
-pub(crate) fn ForumTopicsStrip(
-    chat_id: ChatId,
-    topics: Arc<[ForumTopicSummary]>,
-    active_topic_id: Option<i32>,
-    palette: CrangramPalette,
-    vm: Handle<ChatViewModel>,
-) {
-    if topics.is_empty() {
-        return;
-    }
-    let list_state = rememberLazyListState();
-    Column(
-        Modifier::empty()
-            .fill_max_width()
-            .test_tag("forum-topics-strip"),
-        ColumnSpec::new(),
-        move || {
-            let items = Arc::clone(&topics);
-            LazyRow(
-                Modifier::empty()
-                    .fill_max_width()
-                    .padding_symmetric(10.0, 6.0),
-                list_state,
-                LazyRowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(6.0)),
-                move |scope| {
-                    let count = items.len() + 1;
-                    let keys = Arc::clone(&items);
-                    let list = Arc::clone(&items);
-                    scope.items(
-                        LazyItems::new(count)
-                            .key(move |idx| {
-                                if idx == 0 {
-                                    0_u64
-                                } else {
-                                    u64::from(keys[idx - 1].id.cast_unsigned()).saturating_add(1)
-                                }
-                            })
-                            .content_type(|_| 0),
-                        move |idx| {
-                            if idx == 0 {
-                                let selected = active_topic_id.is_none();
-                                let base = Modifier::empty()
-                                    .height_in(36.0, f32::INFINITY)
-                                    .test_tag("forum-topic-all");
-                                let pill_mod = if selected {
-                                    crate::glass::accent_capsule(base, palette)
-                                } else {
-                                    crate::glass::panel(base, 18.0, palette.surface)
-                                };
-                                Box(
-                                    pill_mod
-                                        .clickable(move |_: Point| {
-                                            vm.get().on_select_forum_topic(chat_id, None);
-                                        })
-                                        .padding_symmetric(14.0, 6.0),
-                                    BoxSpec::new().content_alignment(Alignment::CENTER),
-                                    move || {
-                                        TextWithOptions(
-                                            "All topics",
-                                            Modifier::empty(),
-                                            text_style(
-                                                13.0,
-                                                FontWeight::SEMI_BOLD,
-                                                if selected {
-                                                    palette.text_on_accent
-                                                } else {
-                                                    palette.text_primary
-                                                },
-                                            ),
-                                            single_line_options(),
-                                        );
-                                    },
-                                );
-                            } else {
-                                let topic = &list[idx - 1];
-                                let tid = topic.id;
-                                let selected = active_topic_id == Some(tid);
-                                let title = topic.title.clone();
-                                let unread = topic.unread_count;
-                                let base = Modifier::empty()
-                                    .height_in(36.0, f32::INFINITY)
-                                    .test_tag(format!("forum-topic-{tid}"));
-                                let pill_mod = if selected {
-                                    crate::glass::accent_capsule(base, palette)
-                                } else {
-                                    crate::glass::panel(base, 18.0, palette.surface)
-                                };
-                                Row(
-                                    pill_mod
-                                        .clickable(move |_: Point| {
-                                            vm.get().on_select_forum_topic(chat_id, Some(tid));
-                                        })
-                                        .padding_symmetric(13.0, 6.0),
-                                    RowSpec::new()
-                                        .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
-                                        .vertical_alignment(VerticalAlignment::CenterVertically),
-                                    move || {
-                                        TextWithOptions(
-                                            title.clone(),
-                                            Modifier::empty(),
-                                            text_style(
-                                                13.0,
-                                                FontWeight::SEMI_BOLD,
-                                                if selected {
-                                                    palette.text_on_accent
-                                                } else {
-                                                    palette.text_primary
-                                                },
-                                            ),
-                                            single_line_options(),
-                                        );
-                                        if unread > 0 {
-                                            Box(
-                                                Modifier::empty()
-                                                    .background(if selected {
-                                                        Color::from_rgba_u8(255, 255, 255, 68)
-                                                    } else {
-                                                        Color::from_rgba_u8(168, 210, 245, 58)
-                                                    })
-                                                    .rounded_corners(9.0)
-                                                    .padding_symmetric(6.0, 1.5),
-                                                BoxSpec::new().content_alignment(Alignment::CENTER),
-                                                move || {
-                                                    Text(
-                                                        crate::widgets::format_compact_u32(unread),
-                                                        Modifier::empty(),
-                                                        text_style(
-                                                            11.0,
-                                                            FontWeight::BOLD,
-                                                            palette.text_primary,
-                                                        ),
-                                                    );
-                                                },
-                                            );
-                                        }
-                                    },
-                                );
-                            }
-                        },
-                    );
                 },
             );
         },

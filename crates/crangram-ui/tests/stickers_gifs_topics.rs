@@ -118,7 +118,7 @@ fn expression_picker_loads_and_sends_stickers_and_saved_gifs() {
 }
 
 #[test]
-fn forum_topics_strip_and_group_seen_by_dispatch_commands() {
+fn a_forum_topic_and_group_seen_by_dispatch_commands() {
     let forum_chat = ChatId::Channel(700);
     let mut snap = conversation();
     snap.dialogs[0].id = forum_chat;
@@ -134,6 +134,10 @@ fn forum_topics_strip_and_group_seen_by_dispatch_commands() {
             unread_count: 3,
             pinned: true,
             closed: false,
+            read_max_id: 47,
+            colour: 0x6F_B9_F0,
+            preview: "Alice: Hello".into(),
+            time_label: "11:58".into(),
         },
         ForumTopicSummary {
             draft: None,
@@ -143,6 +147,10 @@ fn forum_topics_strip_and_group_seen_by_dispatch_commands() {
             unread_count: 0,
             pinned: false,
             closed: false,
+            read_max_id: 49,
+            colour: 0xFF_93_B2,
+            preview: "You: Published".into(),
+            time_label: "Mon".into(),
         },
     ];
     snap.message_read_by = Some(MessageReadByState {
@@ -161,7 +169,7 @@ fn forum_topics_strip_and_group_seen_by_dispatch_commands() {
     let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
 
     // Switch forum topic.
-    robot.find_by_tag("forum-topics-strip").assert_exists();
+    robot.find_by_tag("forum-topics").assert_exists();
     assert!(robot.find_by_tag("forum-topic-42").click());
     robot.wait_for_motion();
     assert!(commands.borrow().iter().any(|cmd| matches!(
