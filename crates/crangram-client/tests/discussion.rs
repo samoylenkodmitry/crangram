@@ -547,3 +547,24 @@ fn topic_paging_uses_its_own_window_and_search_uses_only_its_posts() {
         "an overlapping page cannot advance twice"
     );
 }
+
+#[test]
+fn general_receives_unthreaded_updates_and_ordinary_replies_only_in_its_group() {
+    let mut general = crangram_client::TopicHistory::new(ChatId::Channel(GROUP), 1, None);
+    general.observe(&message(CHANNEL, 51, None));
+    assert!(!general.contains(51));
+    general.observe(&message(GROUP, 52, None));
+    assert!(general.contains(52));
+    let mut threaded = reply(GROUP, 32, None);
+    let enums::Message::Message(m) = &mut threaded else {
+        panic!("message")
+    };
+    let Some(enums::MessageReplyHeader::MessageReplyHeader(header)) = &mut m.reply_to else {
+        panic!("reply header")
+    };
+    header.forum_topic = true;
+    general.observe(&threaded);
+    assert!(!general.contains(80));
+    general.observe(&reply(GROUP, 52, None));
+    assert!(general.contains(80));
+}

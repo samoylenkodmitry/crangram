@@ -121,10 +121,7 @@ pub(crate) fn handle_send_text(
         c.pending_random_ids.insert(random_id, (chat, random_id));
         append_message(c, chat, local_msg, MessageOrigin::Live);
     }
-    let mut reply_to = reply_header(
-        reply_to_id.and_then(|id| i32::try_from(id).ok()),
-        super::DraftTarget::active(c, chat).topic_id,
-    );
+    let mut reply_to = super::DraftTarget::active(c, chat).reply_header(reply_to_id);
     if let Some(quote) = quote {
         quote.apply(&mut reply_to);
     }
@@ -133,6 +130,17 @@ pub(crate) fn handle_send_text(
         super::scheduled_text::send(c, chat, date, req);
     } else {
         c.send_rpc_tracked(&req, PendingRpc::SendText { chat, random_id });
+    }
+}
+
+// A direct post addresses the root. Only a reply below the root needs both IDs.
+pub(super) fn reply_ids(root: Option<i32>, parent_id: Option<i64>) -> (Option<i64>, Option<i32>) {
+    let specific = parent_id.and_then(|id| i32::try_from(id).ok().filter(|&n| n > 0));
+    match (root, specific) {
+        (Some(root), Some(parent)) if parent != root => (Some(i64::from(parent)), Some(root)),
+        (Some(root), _) => (Some(i64::from(root)), None),
+        (None, Some(parent)) => (Some(i64::from(parent)), None),
+        (None, None) => (None, None),
     }
 }
 
