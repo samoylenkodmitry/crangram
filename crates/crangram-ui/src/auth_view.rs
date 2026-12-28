@@ -9,11 +9,11 @@ use crangram_client::{
 use crangram_mtproto::Environment;
 use cranpose::{
     prelude::{
-        Alignment, Box, BoxSpec, Brush, Canvas, Color, Column, ColumnSpec, HorizontalAlignment,
-        ImeAction, KeyboardOptions, KeyboardType, LinearArrangement, Modifier, Point, Rect,
-        RoundedCornerShape, Row, RowSpec, ScrollState, Size, Text, TextFieldState,
-        TextObfuscationMode, VerticalAlignment, composable, local_uri_handler, remember,
-        rememberMutableStateOf, unix_time_secs, window_insets,
+        Alignment, BackHandler, Box, BoxSpec, Brush, Canvas, Color, Column, ColumnSpec,
+        HorizontalAlignment, ImeAction, Key, KeyEventType, KeyboardOptions, KeyboardType,
+        LinearArrangement, Modifier, Point, Rect, RoundedCornerShape, Row, RowSpec, ScrollState,
+        Size, Text, TextFieldState, TextObfuscationMode, UnhandledKeyEvents, VerticalAlignment,
+        composable, key, local_uri_handler, remember, rememberMutableStateOf, window_insets,
     },
     text::FontWeight,
 };
@@ -37,6 +37,16 @@ pub(crate) fn AuthView(services: Handle<AppServices>, palette: CrangramPalette) 
     });
     let state = vm.get().ui_state().collectAsStateWithLifecycle().get();
     let conn_label = connection_label(&state.connection);
+    let can_go_back = state.can_go_back();
+    BackHandler(can_go_back, move || vm.get().on_back());
+    UnhandledKeyEvents(move |event| {
+        if can_go_back && event.type_() == KeyEventType::KeyDown && event.key() == Key::Escape {
+            vm.get().on_back();
+            return true;
+        }
+        false
+    });
+    let phone_input = remember(|| TextFieldState::new("")).with(|s| *s);
     let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
     let insets = window_insets();
     let bottom_inset = insets.safe_area.bottom.max(insets.ime.bottom);
@@ -75,27 +85,60 @@ pub(crate) fn AuthView(services: Handle<AppServices>, palette: CrangramPalette) 
                     if let Some(banner) = &s.status_banner {
                         StatusStrip(banner.clone(), palette, vm);
                     }
-                    if let Some(err) = &s.auth_error {
+                    if !s.editing_api
+                        && let Some(err) = &s.auth_error
+                    {
                         ErrorStrip(err.clone(), palette);
                     }
                     match s.auth.clone() {
                         AuthStage::NeedsApiCredentials { env } => {
-                            ApiCredentialsForm(env, s.saved_api_id, s.auth_busy, palette, vm);
+                            ApiCredentialsForm(
+                                env,
+                                s.saved_api_id,
+                                s.auth_busy,
+                                false,
+                                palette,
+                                vm,
+                            );
                         }
                         AuthStage::EnterPhone { env } => {
-                            PhoneForm(env, s.auth_busy, palette, vm);
+                            if s.editing_api {
+                                ApiCredentialsForm(
+                                    env,
+                                    s.saved_api_id,
+                                    s.auth_busy,
+                                    true,
+                                    palette,
+                                    vm,
+                                );
+                            } else {
+                                PhoneForm(env, phone_input, s.auth_busy, s.waiting(), palette, vm);
+                            }
                         }
                         AuthStage::EnterCode { phone, .. } => {
-                            CodeForm(phone, s.auth_busy, palette, vm);
+                            CodeForm(phone, s.auth_busy, s.can_go_back(), palette, vm);
                         }
                         AuthStage::EnterPassword { hint } => {
-                            PasswordForm(hint, s.auth_busy, palette, vm);
+                            PasswordForm(
+                                hint,
+                                s.auth_busy,
+                                s.connection == ConnectionStatus::Connected,
+                                palette,
+                                vm,
+                            );
                         }
                         AuthStage::QrLogin {
                             token_url,
                             expires_at,
                         } => {
-                            QrLoginForm(token_url, expires_at, s.auth_busy, palette, vm);
+                            QrLoginForm(
+                                token_url,
+                                expires_at,
+                                s.auth_busy,
+                                s.connection == ConnectionStatus::Connected,
+                                palette,
+                                vm,
+                            );
                         }
                         AuthStage::Authorized => {}
                     }
@@ -200,6 +243,7 @@ fn ApiCredentialsForm(
     initial_env: Environment,
     saved_api_id: Option<i32>,
     busy: bool,
+    can_cancel: bool,
     palette: CrangramPalette,
     vm: Handle<AuthViewModel>,
 ) {
@@ -286,7 +330,7 @@ fn ApiCredentialsForm(
             EnvToggleRow(env_state.get(), palette, move |next| env_state.set(next));
             if env_state.get() == Environment::Test {
                 Text(
-                    "Test DCs use separate accounts and phone codes.",
+                    "Telegram test servers use separate accounts and sign-in codes.",
                     Modifier::empty(),
                     text_style(12.0, FontWeight::MEDIUM, palette.warning_amber),
                 );
@@ -311,6 +355,15 @@ fn ApiCredentialsForm(
                 Modifier::empty().fill_max_width(),
                 move || submit_btn.call(),
             );
+            if can_cancel {
+                PillButton(
+                    "Cancel".to_string(),
+                    palette.surface,
+                    palette.text_secondary,
+                    Modifier::empty().fill_max_width(),
+                    move || vm.get().on_back(),
+                );
+            }
             let uri = Rc::clone(&uri_handler);
             Text(
                 "Get credentials at my.telegram.org",
@@ -358,7 +411,7 @@ fn EnvToggleRow(
             let p2 = Rc::clone(&pick);
             let test = selected == Environment::Test;
             PillButton(
-                "Test DC".to_string(),
+                "Test server".to_string(),
                 if test {
                     palette.warning_amber
                 } else {
@@ -377,14 +430,15 @@ fn EnvToggleRow(
 }
 
 #[composable]
-fn PhoneForm(env: Environment, busy: bool, palette: CrangramPalette, vm: Handle<AuthViewModel>) {
-    let phone_state = remember(|| TextFieldState::new("")).with(|s| *s);
+fn PhoneForm(
+    env: Environment,
+    phone_state: TextFieldState,
+    busy: bool,
+    waiting: bool,
+    palette: CrangramPalette,
+    vm: Handle<AuthViewModel>,
+) {
     let error_msg = rememberMutableStateOf(|| None::<String>);
-    let env_badge = match env {
-        Environment::Production => "Production DCs",
-        Environment::Test => "Test DCs",
-    };
-
     let submit = Callback::new(move || {
         if busy {
             return;
@@ -394,7 +448,7 @@ fn PhoneForm(env: Environment, busy: bool, palette: CrangramPalette, vm: Handle<
         let digits = phone.chars().filter(char::is_ascii_digit).count();
         if digits < 7 {
             error_msg.set(Some(
-                "Enter a valid phone number in E.164 format (e.g. +15551234567).".to_string(),
+                "Enter your full phone number with the country code.".to_string(),
             ));
             return;
         }
@@ -407,13 +461,13 @@ fn PhoneForm(env: Environment, busy: bool, palette: CrangramPalette, vm: Handle<
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
         move || {
             Text(
-                format!("Sign in with your phone number ({env_badge})."),
+                "Sign in with your phone number",
                 Modifier::empty(),
                 text_style(13.0, FontWeight::NORMAL, palette.text_secondary),
             );
             StyledTextField(
                 phone_state,
-                InputFieldSpec::single_line("+15551234567")
+                InputFieldSpec::single_line("Phone number")
                     .with_keyboard(KeyboardOptions {
                         keyboard_type: KeyboardType::Phone,
                         ime_action: ImeAction::Send,
@@ -421,14 +475,14 @@ fn PhoneForm(env: Environment, busy: bool, palette: CrangramPalette, vm: Handle<
                         ..KeyboardOptions::default()
                     })
                     .with_submit(submit.clone()),
-                Modifier::empty().fill_max_width(),
+                Modifier::empty().fill_max_width().test_tag("sign-in-phone"),
                 palette,
             );
             Text(
                 if env == Environment::Test {
-                    "Include country code (E.164). Test DCs use separate accounts."
+                    "Telegram test servers use separate accounts. Include the country code."
                 } else {
-                    "Include your country code in E.164 format (e.g. +15551234567)."
+                    "Include the country code."
                 },
                 Modifier::empty(),
                 text_style(11.5, FontWeight::NORMAL, palette.text_muted),
@@ -440,13 +494,20 @@ fn PhoneForm(env: Environment, busy: bool, palette: CrangramPalette, vm: Handle<
                     text_style(12.0, FontWeight::MEDIUM, palette.danger_red),
                 );
             }
+            if busy {
+                Text(
+                    if waiting {
+                        "Waiting for a connection…"
+                    } else {
+                        "Signing in…"
+                    },
+                    Modifier::empty(),
+                    text_style(12.0, FontWeight::MEDIUM, palette.text_secondary),
+                );
+            }
             let submit_btn = submit.clone();
             PillButtonEnabled(
-                if busy {
-                    "Sending…".to_string()
-                } else {
-                    "Send Code".to_string()
-                },
+                "Send Code".to_string(),
                 palette.accent,
                 palette.text_on_accent,
                 !busy,
@@ -454,21 +515,28 @@ fn PhoneForm(env: Environment, busy: bool, palette: CrangramPalette, vm: Handle<
                 move || submit_btn.call(),
             );
             PillButtonEnabled(
-                if busy {
-                    "Fetching QR…".to_string()
-                } else {
-                    "Sign in with QR".to_string()
-                },
+                "Sign in with QR".to_string(),
                 palette.surface_elevated,
                 palette.accent_text,
                 !busy,
                 Modifier::empty().fill_max_width(),
                 move || vm.get().on_start_qr(),
             );
-            PillButton(
+            if waiting {
+                PillButton(
+                    "Cancel".to_string(),
+                    palette.surface,
+                    palette.text_secondary,
+                    Modifier::empty().fill_max_width(),
+                    move || vm.get().on_back(),
+                );
+                return;
+            }
+            PillButtonEnabled(
                 "Change API Credentials".to_string(),
                 Color::from_rgba_u8(0, 0, 0, 0),
                 palette.text_muted,
+                !busy,
                 Modifier::empty().fill_max_width(),
                 move || vm.get().on_reconfigure_api(),
             );
@@ -477,7 +545,13 @@ fn PhoneForm(env: Environment, busy: bool, palette: CrangramPalette, vm: Handle<
 }
 
 #[composable]
-fn CodeForm(phone: String, busy: bool, palette: CrangramPalette, vm: Handle<AuthViewModel>) {
+fn CodeForm(
+    phone: String,
+    busy: bool,
+    can_go_back: bool,
+    palette: CrangramPalette,
+    vm: Handle<AuthViewModel>,
+) {
     let code_state = remember(|| TextFieldState::new("")).with(|s| *s);
     let error_msg = rememberMutableStateOf(|| None::<String>);
 
@@ -540,22 +614,28 @@ fn CodeForm(phone: String, busy: bool, palette: CrangramPalette, vm: Handle<Auth
                 "Back to phone".to_string(),
                 palette.surface,
                 palette.text_secondary,
-                !busy,
+                can_go_back,
                 Modifier::empty().fill_max_width(),
-                move || vm.get().on_cancel_qr(),
+                move || vm.get().on_back(),
             );
         },
     );
 }
 
 #[composable]
-fn PasswordForm(hint: String, busy: bool, palette: CrangramPalette, vm: Handle<AuthViewModel>) {
+fn PasswordForm(
+    hint: String,
+    busy: bool,
+    connected: bool,
+    palette: CrangramPalette,
+    vm: Handle<AuthViewModel>,
+) {
     let pw_state = remember(|| TextFieldState::new("")).with(|s| *s);
     let revealed = rememberMutableStateOf(|| false);
     let error_msg = rememberMutableStateOf(|| None::<String>);
 
     let submit = Callback::new(move || {
-        if busy {
+        if busy || !connected {
             return;
         }
         let password = pw_state.text();
@@ -616,7 +696,7 @@ fn PasswordForm(hint: String, busy: bool, palette: CrangramPalette, vm: Handle<A
                 },
                 palette.accent,
                 palette.text_on_accent,
-                !busy,
+                !busy && connected,
                 Modifier::empty().fill_max_width(),
                 move || submit_btn.call(),
             );
@@ -626,7 +706,7 @@ fn PasswordForm(hint: String, busy: bool, palette: CrangramPalette, vm: Handle<A
                 palette.danger_red,
                 !busy,
                 Modifier::empty().fill_max_width(),
-                move || vm.get().on_reconfigure_api(),
+                move || vm.get().on_log_out(),
             );
         },
     );
@@ -637,10 +717,18 @@ fn QrLoginForm(
     token_url: String,
     expires_at: i32,
     busy: bool,
+    connected: bool,
     palette: CrangramPalette,
     vm: Handle<AuthViewModel>,
 ) {
-    let matrix = QrMatrix::encode(token_url.as_bytes());
+    let expired = key(expires_at, || {
+        rememberMutableStateOf(|| remaining_time(expires_at).is_zero())
+    });
+    let matrix = if expired.get() {
+        None
+    } else {
+        QrMatrix::encode(token_url.as_bytes())
+    };
     Column(
         Modifier::empty().fill_max_width(),
         ColumnSpec::new()
@@ -663,7 +751,11 @@ fn QrLoginForm(
                         BoxSpec::new().content_alignment(Alignment::CENTER),
                         move || {
                             Text(
-                                "Token unavailable",
+                                if expired.get() {
+                                    "QR code expired"
+                                } else {
+                                    "QR code unavailable"
+                                },
                                 Modifier::empty(),
                                 text_style(13.0, FontWeight::MEDIUM, palette.text_muted),
                             );
@@ -671,7 +763,12 @@ fn QrLoginForm(
                     );
                 }
             }
-            QrCountdownText(expires_at, palette);
+            QrCountdownText(expires_at, connected, palette, move || {
+                expired.set(true);
+                if connected {
+                    vm.get().on_qr_expired(expires_at);
+                }
+            });
             Row(
                 Modifier::empty().fill_max_width(),
                 RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(8.0)),
@@ -693,7 +790,7 @@ fn QrLoginForm(
                         palette.surface,
                         palette.text_primary,
                         Modifier::empty().weight(1.0),
-                        move || vm.get().on_cancel_qr(),
+                        move || vm.get().on_back(),
                     );
                 },
             );
@@ -701,42 +798,50 @@ fn QrLoginForm(
     );
 }
 
-// Isolated so the 1-second timer only recomposes this label and never redraws the QR canvas.
+fn remaining_time(expires_at: i32) -> Duration {
+    let deadline = Duration::from_secs(u64::try_from(expires_at).unwrap_or_default());
+    deadline.saturating_sub(Duration::from_millis(cranpose_services::unix_time_ms()))
+}
+
+// Only the label subscribes to the countdown. Each emission targets a whole second before expiry.
 #[composable]
-fn QrCountdownText(expires_at: i32, palette: CrangramPalette) {
-    let now_secs = rememberMutableStateOf(|| unix_time_secs() as i64);
+fn QrCountdownText(
+    expires_at: i32,
+    connected: bool,
+    palette: CrangramPalette,
+    on_expire: impl Fn() + 'static,
+) {
+    let seconds = key(expires_at, || rememberMutableStateOf(|| None::<u64>));
     CollectFlow(
-        expires_at,
+        (expires_at, connected),
         coroflow::flow(async move |emitter| {
-            loop {
-                let now = unix_time_secs() as i64;
-                emitter.emit(now).await;
-                if now >= i64::from(expires_at) {
+            let remaining = remaining_time(expires_at);
+            let initial = remaining.as_secs() + u64::from(remaining.subsec_nanos() != 0);
+            emitter.emit(initial).await;
+            for next in (0..initial).rev() {
+                let until = remaining_time(expires_at).saturating_sub(Duration::from_secs(next));
+                coroflow::delay(until).await;
+                if remaining_time(expires_at).is_zero() {
+                    emitter.emit(0).await;
                     break;
                 }
-                coroflow::delay(Duration::from_secs(1)).await;
+                emitter.emit(next).await;
             }
         }),
-        move |now| now_secs.set(now),
-    );
-    let remaining = (i64::from(expires_at) - now_secs.get()).max(0);
-    Text(
-        if remaining > 0 {
-            format!("Expires in {remaining}s")
-        } else {
-            "QR token expired".to_string()
+        move |remaining| {
+            seconds.set(Some(remaining));
+            if remaining == 0 {
+                on_expire();
+            }
         },
-        Modifier::empty(),
-        text_style(
-            12.5,
-            FontWeight::MEDIUM,
-            if remaining > 5 {
-                palette.text_secondary
-            } else {
-                palette.warning_amber
-            },
-        ),
     );
+    if let Some(remaining) = seconds.get().filter(|&s| s > 0) {
+        Text(
+            format!("Expires in {remaining}s"),
+            Modifier::empty(),
+            text_style(12.5, FontWeight::MEDIUM, palette.text_secondary),
+        );
+    }
 }
 
 #[composable]
