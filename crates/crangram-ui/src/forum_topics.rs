@@ -124,7 +124,7 @@ impl TopicLine {
     fn all_messages(palette: CrangramPalette) -> Self {
         Self {
             id: None,
-            sign: TopicSign::Icon(IconKind::Compose),
+            sign: TopicSign::Icon(IconKind::Menu),
             colour: palette.accent,
             title: "All messages".into(),
             draft: None,
