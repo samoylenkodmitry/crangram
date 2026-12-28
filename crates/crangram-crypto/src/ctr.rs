@@ -4,7 +4,7 @@ use core::hint::black_box;
 
 use aes::{
     Aes256,
-    cipher::{BlockEncrypt, KeyInit, generic_array::GenericArray},
+    cipher::{BlockCipherEncrypt, KeyInit},
 };
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
@@ -23,7 +23,7 @@ impl Aes256Ctr {
     #[must_use]
     pub fn new(key: &[u8; 32], iv: &[u8; 16]) -> Self {
         Self {
-            cipher: Aes256::new(GenericArray::from_slice(key)),
+            cipher: Aes256::new(key.into()),
             counter: *iv,
             keystream: [0u8; BLOCK_SIZE],
             offset: BLOCK_SIZE,
@@ -43,8 +43,7 @@ impl Aes256Ctr {
 
     fn refill(&mut self) {
         self.keystream = self.counter;
-        self.cipher
-            .encrypt_block(GenericArray::from_mut_slice(&mut self.keystream));
+        self.cipher.encrypt_block((&mut self.keystream).into());
         let next = u128::from_be_bytes(self.counter).wrapping_add(1);
         self.counter = next.to_be_bytes();
         self.offset = 0;
@@ -53,7 +52,7 @@ impl Aes256Ctr {
 
 impl Drop for Aes256Ctr {
     fn drop(&mut self) {
-        self.cipher = Aes256::new(&GenericArray::default());
+        self.cipher = Aes256::new(&Default::default());
         let _ = black_box(&mut self.cipher);
         self.counter.zeroize();
         self.keystream.zeroize();

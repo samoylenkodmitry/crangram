@@ -9,6 +9,7 @@ pub use discussion_peer::DiscussionPeer;
 mod draft_target;
 pub use draft_target::DraftTarget;
 mod expressions;
+mod file_reference;
 mod forwarding;
 mod messaging;
 mod scheduled;
@@ -62,6 +63,7 @@ use crate::{
         SessionRecord, clear_media_cache, list_media_keys, load_drafts, load_secrets, load_session,
         load_theme_override, save_session, save_theme_override,
     },
+    stream_cache::StreamCache,
     updates::{
         ChatRecord, DialogFilterRule, SyncState, UserRecord, extract_account_profile,
         format_rpc_error,
@@ -223,6 +225,10 @@ pub(crate) enum PendingRpc {
     DownloadPart {
         job_id: u64,
     },
+    RenewFileReference {
+        job_id: u64,
+        message_id: i64,
+    },
     GetCdnFileHashes {
         job_id: u64,
     },
@@ -383,6 +389,9 @@ pub struct TelegramClient {
     pub(crate) pending_rpcs: HashMap<i64, PendingRpc>,
     pub(crate) typing_labels: HashMap<i64, (String, u64)>,
     pub(crate) pending_export: Option<(String, Vec<u8>)>,
+    // The file of this message goes to the Save dialog as soon as it is here.
+    pub(crate) export_after_download: Option<(ChatId, i64)>,
+    pub(crate) stream_cache: Arc<StreamCache>,
     pub(crate) registered_push_token: Option<String>,
     incoming_push_flag: Arc<AtomicBool>,
     _push_observer: InboxObserver,
@@ -562,6 +571,8 @@ impl TelegramClient {
             pending_rpcs: HashMap::new(),
             typing_labels: HashMap::new(),
             pending_export: None,
+            export_after_download: None,
+            stream_cache: Arc::default(),
             registered_push_token: None,
             incoming_push_flag,
             _push_observer: push_observer,
@@ -783,6 +794,7 @@ impl TelegramClient {
             ClientCommand::RefreshForumTopics(chat) => {
                 expressions::fetch_forum_topics(self, chat);
             }
+            ClientCommand::StreamMedia(stream) => messaging::handle_stream_media(self, &stream),
             ClientCommand::LoadMoreForumTopics(chat) => {
                 if self.active_chat == Some(chat) {
                     expressions::request_forum_page(self, chat, crate::ForumRequest::Continue);
@@ -881,6 +893,7 @@ impl TelegramClient {
                 if let Err(err) = clear_media_cache() {
                     log::warn!("failed to clear media cache: {err}");
                 }
+                self.stream_cache.clear();
                 self.cached_media_keys.clear();
                 self.status_banner = Some("Media cache cleared".to_owned());
                 self.mark_dirty();
@@ -1177,6 +1190,9 @@ impl TelegramClient {
                     self.media.fail_download(job_id);
                 }
             },
+            PendingRpc::RenewFileReference { job_id, message_id } => {
+                file_reference::on_message(self, job_id, message_id, body);
+            }
             PendingRpc::GetCdnFileHashes { job_id } => {
                 match Vec::<types::FileHash>::from_bytes(body) {
                     Ok(hashes) => self.media.on_cdn_hashes_result(job_id, hashes),
@@ -1274,6 +1290,11 @@ impl TelegramClient {
                 if let Some(target_dc) = self.media.on_download_error(job_id, &error) {
                     transfers::ensure_media_link(self, target_dc);
                 }
+                return;
+            }
+            PendingRpc::RenewFileReference { job_id, .. } => {
+                log::warn!("the message of a stream did not come: {error}");
+                self.media.fail_download(job_id);
                 return;
             }
             PendingRpc::GetCdnFileHashes { job_id } | PendingRpc::ReuploadCdnFile { job_id } => {
@@ -1756,6 +1777,7 @@ impl TelegramClient {
                     ),
                 };
                 VoipCallView {
+                    call_id: call.session.call_id(),
                     peer_name: call.peer_name.clone(),
                     peer_user_id: call.session.peer_id(),
                     state,

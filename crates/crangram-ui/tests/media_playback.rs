@@ -7,25 +7,38 @@ use std::{
     collections::BTreeMap,
     rc::Rc,
     sync::{Arc, Mutex, OnceLock},
+    thread::{self, ThreadId},
 };
 
 mod support;
 
 use crangram_client::{
     AppSnapshot, ChatMessage, ClientCommand, DeliveryState, MessageAttachment,
-    storage::{message_media_cache_key, save_media},
+    storage::{media_blob_key, message_media_cache_key, save_media},
 };
-use cranpose::prelude::{Key, KeyEvent};
+use crangram_ui::{CrangramPreview, PreviewCommands, PreviewOverlays};
+use cranpose::prelude::{
+    CompositionLocalProvider, EdgeInsets, Key, KeyEvent, local_safe_area_insets,
+};
+use cranpose_coroflow::{ProvideViewModelStore, ViewModelStore};
 use cranpose_services::{BlobStore, BlobStoreError, set_platform_blob_store};
-use support::{CHAT, conversation, render};
+use cranpose_testing::create_headless_robot_test;
+use support::{CHAT, Robot, conversation, render};
 
 #[derive(Default)]
 struct MemoryBlobStore {
     entries: Mutex<BTreeMap<(String, String), Vec<u8>>>,
 }
 
+// The thread that read the file of the GIF last.
+static GIF_READER: Mutex<Option<ThreadId>> = Mutex::new(None);
+const GIF: i64 = 44;
+
 impl BlobStore for MemoryBlobStore {
     fn read(&self, namespace: &str, key: &str) -> Result<Option<Vec<u8>>, BlobStoreError> {
+        if key == media_blob_key(&message_media_cache_key(CHAT, GIF)) {
+            *GIF_READER.lock().expect("reader") = Some(thread::current().id());
+        }
         let guard = self
             .entries
             .lock()
@@ -108,50 +121,12 @@ fn snapshot_with_message(msg: ChatMessage, voice_speed: f32) -> AppSnapshot {
     snap
 }
 
-#[test]
-fn tapping_undownloaded_video_starts_download_instead_of_export() {
-    ensure_memory_store();
-    let commands = Rc::new(RefCell::new(Vec::<ClientCommand>::new()));
-    let sink = Rc::clone(&commands);
-    let snap = snapshot_with_message(
-        message_with_attachment(
-            41,
-            MessageAttachment::Video {
-                file_name: "clip.mp4".into(),
-                duration_secs: 18,
-                width: 640,
-                height: 360,
-                is_gif: false,
-                is_round: false,
-                size_bytes: 512_000,
-                thumb_bytes: None,
-                downloaded: false,
-                downloading: false,
-            },
-        ),
-        1.0,
-    );
-    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
-
-    assert!(robot.find_by_tag("video-card-41").click());
-
-    let recorded = commands.borrow();
-    assert!(
-        recorded.iter().any(|cmd| matches!(
-            cmd,
-            ClientCommand::DownloadDocument {
-                chat: CHAT,
-                message_id: 41
-            }
-        )),
-        "expected DownloadDocument for uncached video, got: {recorded:?}"
-    );
-    assert!(
-        !recorded
-            .iter()
-            .any(|cmd| matches!(cmd, ClientCommand::RequestExportMedia { .. })),
-        "tapping video must play/download, not immediately export: {recorded:?}"
-    );
+// The spinner of a waiting player never settles, so these tests let half a second pass.
+fn pass_half_a_second(robot: &mut Robot) {
+    for _ in 0..30 {
+        robot.advance_time(16_666_667);
+    }
+    robot.wait_for_idle();
 }
 
 #[test]
@@ -165,6 +140,7 @@ fn tapping_cached_video_opens_modal_and_escape_closes_it() {
             42,
             MessageAttachment::Video {
                 file_name: "demo.mp4".into(),
+                mime_type: "video/mp4".into(),
                 duration_secs: 12,
                 width: 640,
                 height: 360,
@@ -181,7 +157,7 @@ fn tapping_cached_video_opens_modal_and_escape_closes_it() {
     let mut robot = render(snap, |_| {});
 
     assert!(robot.find_by_tag("video-card-42").click());
-    robot.wait_for_motion();
+    pass_half_a_second(&mut robot);
     robot.find_by_tag("video-player-modal").assert_exists();
     robot.find_by_text("demo.mp4").assert_exists();
 
@@ -190,8 +166,52 @@ fn tapping_cached_video_opens_modal_and_escape_closes_it() {
             .shell_mut()
             .on_key_event(&KeyEvent::key_down(Key::Escape, ""))
     );
-    robot.wait_for_motion();
+    pass_half_a_second(&mut robot);
     assert!(!robot.find_by_tag("video-player-modal").exists());
+}
+
+#[test]
+fn the_ground_of_the_video_player_reaches_under_the_bars_of_the_system() {
+    ensure_memory_store();
+    let snap = snapshot_with_message(
+        message_with_attachment(
+            45,
+            MessageAttachment::Video {
+                file_name: "bars.mp4".into(),
+                mime_type: "video/mp4".into(),
+                duration_secs: 12,
+                width: 640,
+                height: 360,
+                is_gif: false,
+                is_round: false,
+                size_bytes: 20,
+                thumb_bytes: None,
+                downloaded: false,
+                downloading: false,
+            },
+        ),
+        1.0,
+    );
+    let bars = EdgeInsets::from_components(0.0, 47.0, 0.0, 34.0);
+    let store = ViewModelStore::default();
+    store.put((), PreviewCommands::new(|_| {}));
+    let mut robot = create_headless_robot_test(480, 800, move || {
+        CompositionLocalProvider([local_safe_area_insets().provides(bars)], || {
+            ProvideViewModelStore(store.clone(), || {
+                CrangramPreview(snap.clone(), PreviewOverlays::default());
+            });
+        });
+    });
+    robot.wait_for_motion();
+
+    assert!(robot.find_by_tag("video-card-45").click());
+    pass_half_a_second(&mut robot);
+
+    let player = robot.find_by_tag("video-player-modal").bounds();
+    let player = player.expect("a player");
+    assert_eq!((player.y, player.height), (0.0, 800.0));
+    let title = robot.find_by_text("bars.mp4").bounds().expect("a title");
+    assert!(title.y > bars.top, "the title is under the status bar");
 }
 
 #[test]
@@ -206,6 +226,7 @@ fn tapping_cached_audio_opens_persistent_global_audio_bar() {
             MessageAttachment::Audio {
                 title: "Synthwave Track".into(),
                 performer: Some("CranArtist".into()),
+                mime_type: "audio/mpeg".into(),
                 duration_secs: 185,
                 size_bytes: 1_234_567,
                 downloaded: true,
@@ -217,7 +238,7 @@ fn tapping_cached_audio_opens_persistent_global_audio_bar() {
     let mut robot = render(snap, |_| {});
 
     assert!(robot.find_by_tag("audio-card-43").click());
-    robot.wait_for_motion();
+    pass_half_a_second(&mut robot);
     robot.find_by_tag("global-audio-bar").assert_exists();
 }
 
@@ -248,4 +269,242 @@ fn voice_note_speed_pill_cycles_speed_command() {
     assert!(robot.find_by_tag("voice-speed-44").click());
     robot.wait_for_motion();
     assert_eq!(speeds.borrow().as_slice(), &[1.5]);
+}
+
+#[cfg(feature = "video")]
+mod players {
+    use std::{
+        cell::Cell,
+        time::{Duration, Instant},
+    };
+
+    use crangram_client::{
+        MediaStream,
+        media::{CloudDocKind, DownloadTarget, MediaQueue},
+    };
+    use cranpose_services::{
+        AudioRole, LoadControl, MediaItem, PlaybackParameters, PlayerBackend, PlayerBackendFactory,
+        PlayerError, PlayerSink, PlayerState, TrackSelectionParameters,
+        set_platform_player_factory,
+    };
+
+    use super::*;
+
+    const FILM: i64 = 45;
+    const TRACK: i64 = 46;
+    const FILM_BYTES: i64 = 3 << 30;
+
+    // What the players of all tests opened: the bytes of a clip or the size of a stream.
+    static CLIPS: Mutex<Vec<Arc<[u8]>>> = Mutex::new(Vec::new());
+    static STREAMS: Mutex<Vec<(u64, PlayerSink)>> = Mutex::new(Vec::new());
+
+    struct Players;
+
+    struct Screen(PlayerSink);
+
+    impl PlayerBackendFactory for Players {
+        fn create(
+            &self,
+            sink: PlayerSink,
+            _: LoadControl,
+            _: AudioRole,
+        ) -> Result<Arc<dyn PlayerBackend>, PlayerError> {
+            Ok(Arc::new(Screen(sink)))
+        }
+    }
+
+    impl PlayerBackend for Screen {
+        fn open(&self, item: &MediaItem, _: Duration) {
+            if let Some(bytes) = &item.bytes {
+                CLIPS.lock().expect("clips").push(Arc::clone(bytes));
+            }
+            if let Some(source) = &item.source {
+                let mut streams = STREAMS.lock().expect("streams");
+                streams.push((source.size(), self.0.clone()));
+            }
+            self.0.set_playback_state(PlayerState::Buffering);
+        }
+        fn play(&self) {}
+        fn pause(&self) {}
+        fn stop(&self) {}
+        fn seek_to(&self, _: Duration) {}
+        fn set_volume(&self, _: f32) {}
+        fn set_playback_parameters(&self, _: PlaybackParameters) {}
+        fn set_track_selection(&self, _: &TrackSelectionParameters) {}
+        fn release(&self) {}
+    }
+
+    fn install_players() {
+        ensure_memory_store();
+        set_platform_player_factory(Arc::new(Players));
+    }
+
+    // The list lets go of the player, for its sink keeps the item.
+    fn player_of(size: i64) -> Option<PlayerSink> {
+        let mut streams = STREAMS.lock().expect("streams");
+        let at = streams
+            .iter()
+            .position(|(bytes, _)| *bytes == size as u64)?;
+        Some(streams.swap_remove(at).1)
+    }
+
+    fn film(is_gif: bool) -> MessageAttachment {
+        MessageAttachment::Video {
+            file_name: "film.mp4".into(),
+            mime_type: "video/mp4".into(),
+            duration_secs: 5400,
+            width: 640,
+            height: 360,
+            is_gif,
+            is_round: false,
+            size_bytes: FILM_BYTES,
+            thumb_bytes: None,
+            downloaded: false,
+            downloading: false,
+        }
+    }
+
+    // Asks for the first part of each stream, like the client does for a player that reads.
+    fn download(queue: &mut MediaQueue, stream: &MediaStream) {
+        stream
+            .read_at(0, &mut [0; 1], Duration::ZERO)
+            .expect_err("a part that is not here");
+        let target = DownloadTarget::CloudDocument {
+            chat: stream.chat(),
+            message_id: stream.message_id(),
+            doc_id: 1,
+            access_hash: 1,
+            file_reference: vec![1],
+            dc_id: 2,
+            kind: CloudDocKind::Video,
+            file_name: "film.mp4".to_owned(),
+            mime_type: "video/mp4".to_owned(),
+        };
+        queue.open_stream(stream, target);
+    }
+
+    #[test]
+    fn a_film_plays_before_it_is_here_and_its_download_ends_with_the_player() {
+        install_players();
+        let queue = Rc::new(RefCell::new(MediaQueue::new()));
+        let whole_file = Rc::new(Cell::new(false));
+        let (sink, asked) = (Rc::clone(&queue), Rc::clone(&whole_file));
+        let message = message_with_attachment(FILM, film(false));
+        let mut robot = render(snapshot_with_message(message, 1.0), move |cmd| match cmd {
+            ClientCommand::StreamMedia(stream) => download(&mut sink.borrow_mut(), &stream),
+            ClientCommand::DownloadDocument { .. } | ClientCommand::RequestExportMedia { .. } => {
+                asked.set(true);
+            }
+            _ => {}
+        });
+
+        assert!(robot.find_by_tag("video-card-45").click());
+        pass_half_a_second(&mut robot);
+
+        let player = player_of(FILM_BYTES).expect("a player with the stream");
+        assert!(!whole_file.get(), "the tap asked for the whole file");
+        assert_eq!(queue.borrow_mut().idle_download_dcs(), [2]);
+        robot.find_by_tag("player-waits").assert_exists();
+        player.set_playback_state(PlayerState::Ready);
+        pass_half_a_second(&mut robot);
+        assert!(!robot.find_by_tag("player-waits").exists());
+        player.report_error(PlayerError::Decoder("an unknown codec".into()));
+        pass_half_a_second(&mut robot);
+        robot.find_by_tag("player-failed").assert_exists();
+
+        let escape = KeyEvent::key_down(Key::Escape, "");
+        assert!(robot.shell_mut().on_key_event(&escape));
+        pass_half_a_second(&mut robot);
+        drop(player);
+        assert!(queue.borrow_mut().idle_download_dcs().is_empty());
+    }
+
+    #[test]
+    fn a_track_plays_before_it_is_here() {
+        install_players();
+        let track = MessageAttachment::Audio {
+            title: "Long mix".into(),
+            performer: None,
+            mime_type: "audio/mpeg".into(),
+            duration_secs: 7200,
+            size_bytes: FILM_BYTES + 1,
+            downloaded: false,
+            downloading: false,
+        };
+        let message = message_with_attachment(TRACK, track);
+        let mut robot = render(snapshot_with_message(message, 1.0), |_| {});
+
+        assert!(robot.find_by_tag("audio-card-46").click());
+        pass_half_a_second(&mut robot);
+
+        robot.find_by_tag("global-audio-bar").assert_exists();
+        robot.find_by_tag("player-waits").assert_exists();
+        assert!(player_of(FILM_BYTES + 1).is_some());
+    }
+
+    #[test]
+    fn a_tap_on_a_gif_brings_its_file_to_the_message() {
+        install_players();
+        let asked = Rc::new(Cell::new(false));
+        let sink = Rc::clone(&asked);
+        let message = message_with_attachment(FILM, film(true));
+        let mut robot = render(snapshot_with_message(message, 1.0), move |cmd| {
+            let gif = matches!(
+                cmd,
+                ClientCommand::DownloadDocument {
+                    message_id: FILM,
+                    ..
+                }
+            );
+            sink.set(sink.get() || gif);
+        });
+
+        assert!(robot.find_by_tag("video-card-45").click());
+        robot.wait_for_motion();
+
+        assert!(asked.get());
+        assert!(!robot.find_by_tag("video-player-modal").exists());
+    }
+
+    #[test]
+    fn a_gif_of_a_chat_plays_from_a_file_that_another_thread_reads() {
+        install_players();
+        let clip = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00wave";
+        let plays = || {
+            let clips = CLIPS.lock().expect("clips");
+            clips.iter().any(|bytes| bytes[..] == clip[..])
+        };
+        save_media(&message_media_cache_key(CHAT, GIF), clip).expect("a cached clip");
+        let gif = MessageAttachment::Video {
+            file_name: "wave.mp4".into(),
+            mime_type: "video/mp4".into(),
+            duration_secs: 2,
+            width: 320,
+            height: 240,
+            is_gif: true,
+            is_round: false,
+            size_bytes: 20,
+            thumb_bytes: None,
+            downloaded: true,
+            downloading: false,
+        };
+        let mut robot = render(
+            snapshot_with_message(message_with_attachment(GIF, gif), 1.0),
+            |_| {},
+        );
+
+        let start = Instant::now();
+        while !plays() && start.elapsed().as_secs() < 5 {
+            thread::yield_now();
+            robot.wait_for_motion();
+        }
+
+        assert!(plays(), "the player got no clip");
+        let reader = GIF_READER.lock().expect("reader").expect("a read");
+        assert_ne!(
+            reader,
+            thread::current().id(),
+            "the UI thread read the file"
+        );
+    }
 }

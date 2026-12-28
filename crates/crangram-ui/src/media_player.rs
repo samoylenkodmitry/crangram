@@ -3,15 +3,21 @@
 #[cfg(feature = "video")]
 use std::{cell::Cell, f32::consts::PI, rc::Rc, time::Duration};
 
+#[cfg(feature = "video")]
+use coroflow::{Dispatchers, with_context};
+#[cfg(feature = "video")]
+use crangram_client::MediaStream;
 use crangram_client::model::{ChatId, SharedBytes};
 #[cfg(feature = "video")]
 use crangram_client::storage::{load_cached_message_media, sniff_media_mime};
+#[cfg(feature = "video")]
+use cranpose::widgets::CircularProgressIndicator;
 use cranpose::{
     AsyncImage,
     prelude::{
         Alignment, Box, BoxSpec, Color, Column, ColumnSpec, ContentScale, ImageRequest,
         LinearArrangement, Modifier, Row, RowSpec, Text, TextWithOptions, VerticalAlignment,
-        composable,
+        composable, window_insets,
     },
     text::FontWeight,
     widgets::DialogSpec,
@@ -21,15 +27,16 @@ use cranpose::{
     LaunchedEffect,
     prelude::{
         Brush, Canvas, ContentFrame, CornerRadii, DrawStyle, Key, KeyEventType, Path, Point, Rect,
-        Size, Stroke, StrokeCap, UnhandledKeyEvents, remember, rememberMuteButtonState,
-        rememberPlayPauseButtonState, rememberPlaybackSpeedState, rememberPlayer,
-        rememberProgressStateWithTickInterval,
+        Size, Stroke, StrokeCap, UnhandledKeyEvents, produceState, remember,
+        rememberMuteButtonState, rememberPlayPauseButtonState, rememberPlaybackSpeedState,
+        rememberPlayer, rememberProgressStateWithTickInterval,
     },
-    rememberKeyed,
 };
 use cranpose_coroflow::{Handle, StateFlowCollect};
 #[cfg(feature = "video")]
-use cranpose_services::{MediaItem, PlayerState, RepeatMode, rememberPlayerState};
+use cranpose_services::{
+    MediaItem, Player, PlayerState, RepeatMode, rememberPlayerError, rememberPlayerState,
+};
 
 #[cfg(feature = "video")]
 use crate::icons::AccentIconButton;
@@ -45,6 +52,75 @@ use crate::{
 
 #[cfg(feature = "video")]
 const PROGRESS_TICK: Duration = Duration::from_millis(160);
+
+/// What a player with a file that still arrives shows.
+#[cfg(feature = "video")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StreamStatus {
+    Waits,
+    Plays,
+    Failed,
+}
+
+#[cfg(feature = "video")]
+#[composable]
+fn rememberStreamStatus(player: &Player) -> StreamStatus {
+    let state = rememberPlayerState(player).value();
+    let error = rememberPlayerError(player).value();
+    if let Some(error) = error {
+        log::warn!("a file does not play: {error}");
+        return StreamStatus::Failed;
+    }
+    match state {
+        PlayerState::Idle | PlayerState::Buffering => StreamStatus::Waits,
+        PlayerState::Ready | PlayerState::Ended => StreamStatus::Plays,
+    }
+}
+
+// The player lets go of the stream when it closes, which ends the download.
+#[cfg(feature = "video")]
+#[composable]
+fn PlayStream(player: &Player, stream: &MediaStream, mime_type: &str, repeat_mode: RepeatMode) {
+    let player = player.clone();
+    let item = MediaItem::from_source(stream.clone(), mime_type);
+    LaunchedEffect(stream.clone(), async move |_| {
+        player.set_repeat_mode(repeat_mode);
+        // Only a GIF repeats, and a GIF has no sound.
+        player.set_muted(repeat_mode == RepeatMode::One);
+        player.set_media_item(item);
+        player.prepare();
+        player.play();
+    });
+}
+
+#[cfg(feature = "video")]
+#[composable]
+fn PlayerNotice(status: StreamStatus) {
+    let white = Color::from_rgb_u8(255, 255, 255);
+    match status {
+        StreamStatus::Waits => {
+            CircularProgressIndicator(
+                Modifier::empty()
+                    .size_points(34.0, 34.0)
+                    .test_tag("player-waits"),
+                white,
+                3.0,
+            );
+        }
+        StreamStatus::Failed => {
+            Text(
+                "This file does not play here",
+                Modifier::empty()
+                    .background(Color::from_rgba_u8(12, 26, 44, 190))
+                    .rounded_corners(12.0)
+                    .padding_symmetric(14.0, 8.0)
+                    .test_tag("player-failed"),
+                text_style(13.5, FontWeight::MEDIUM, white),
+            );
+        }
+        StreamStatus::Plays => {}
+    }
+}
 
 #[composable]
 pub(crate) fn GlobalAudioBar(media_vm: Handle<MediaPlayerViewModel>, palette: CrangramPalette) {
@@ -64,49 +140,39 @@ fn GlobalAudioBarContent(
     palette: CrangramPalette,
 ) {
     let player = rememberPlayer();
-    let bytes = audio.bytes.clone();
-    let mime = audio.mime_type;
-    let load_player = player.clone();
-    LaunchedEffect(
-        (audio.chat, audio.message_id, bytes.fingerprint()),
-        async move |_| {
-            load_player.set_repeat_mode(RepeatMode::Off);
-            load_player.set_muted(false);
-            load_player.set_media_item(MediaItem::from_bytes(bytes.to_arc(), mime));
-            load_player.prepare();
-            load_player.play();
-        },
-    );
+    PlayStream(&player, &audio.stream, &audio.mime_type, RepeatMode::Off);
+    let status = rememberStreamStatus(&player);
 
     let play_pause = rememberPlayPauseButtonState(&player);
     let speed = rememberPlaybackSpeedState(&player);
     let progress = rememberProgressStateWithTickInterval(&player, PROGRESS_TICK);
 
     let toggle_pp = play_pause.clone();
-    LaunchedEffect(
-        (audio.chat, audio.message_id, toggle_nonce),
-        async move |_| {
-            if toggle_nonce > 0 {
-                toggle_pp.on_click();
-            }
-        },
-    );
+    LaunchedEffect((audio.stream.clone(), toggle_nonce), async move |_| {
+        if toggle_nonce > 0 {
+            toggle_pp.on_click();
+        }
+    });
 
     let fraction = progress.fraction().unwrap_or(0.0);
     let elapsed_secs = progress.current_position().as_secs() as u32;
     let total_secs = progress
         .duration()
         .map_or_else(|| audio.duration_secs.max(0) as u32, |d| d.as_secs() as u32);
-    let time_label = format!(
-        "{} / {}",
-        format_duration(elapsed_secs),
-        format_duration(total_secs)
-    );
+    let time_label = if status == StreamStatus::Failed {
+        "Does not play".to_owned()
+    } else {
+        format!(
+            "{} / {}",
+            format_duration(elapsed_secs),
+            format_duration(total_secs)
+        )
+    };
     let speed_label = format_speed(speed.playback_speed());
     let next_speed = next_audio_speed(speed.playback_speed());
     let bar_size = remember(|| Rc::new(Cell::new(Size::default()))).with(Rc::clone);
-    let chat = audio.chat;
-    let message_id = audio.message_id;
+    let chat = audio.stream.chat();
+    let message_id = audio.stream.message_id();
     let title = audio.title;
     let performer = audio.performer;
 
@@ -132,14 +198,34 @@ fn GlobalAudioBarContent(
                     .vertical_alignment(VerticalAlignment::CenterVertically),
                 move || {
                     let pp_click = pp_btn.clone();
-                    AccentIconButton(
-                        if pp_btn.show_play() {
-                            IconKind::Play
-                        } else {
-                            IconKind::Pause
+                    Box(
+                        Modifier::empty(),
+                        BoxSpec::new().content_alignment(Alignment::CENTER),
+                        move || {
+                            let pp_click = pp_click.clone();
+                            AccentIconButton(
+                                if pp_click.show_play() {
+                                    IconKind::Play
+                                } else {
+                                    IconKind::Pause
+                                },
+                                IconButtonSpec::compact(
+                                    palette.accent,
+                                    palette.text_on_accent,
+                                    36.0,
+                                ),
+                                move || pp_click.on_click(),
+                            );
+                            if status == StreamStatus::Waits {
+                                CircularProgressIndicator(
+                                    Modifier::empty()
+                                        .size_points(42.0, 42.0)
+                                        .test_tag("player-waits"),
+                                    palette.accent,
+                                    2.5,
+                                );
+                            }
                         },
-                        IconButtonSpec::compact(palette.accent, palette.text_on_accent, 36.0),
-                        move || pp_click.on_click(),
                     );
                     let title_col = title_row.clone();
                     let perf_col = perf_row.clone();
@@ -235,8 +321,8 @@ fn GlobalAudioBarContent(
     media_vm: Handle<MediaPlayerViewModel>,
     palette: CrangramPalette,
 ) {
-    let chat = audio.chat;
-    let message_id = audio.message_id;
+    let chat = audio.stream.chat();
+    let message_id = audio.stream.message_id();
     let display = match audio.performer.as_deref() {
         Some(artist) => format!("{} — {artist}", audio.title),
         None => audio.title,
@@ -280,6 +366,17 @@ fn GlobalAudioBarContent(
     );
 }
 
+// The dark ground covers the window. The controls keep clear of the bars of the system.
+fn player_background() -> Modifier {
+    let insets = window_insets().safe_area;
+    Modifier::empty()
+        .fill_max_size()
+        .background(Color::from_rgba_u8(0x06, 0x0A, 0x0F, 0xF5))
+        .test_tag("video-player-modal")
+        .padding_each(insets.left, insets.top, insets.right, insets.bottom)
+        .padding(16.0)
+}
+
 #[composable]
 pub(crate) fn VideoPlayerSlot(media_vm: Handle<MediaPlayerViewModel>, palette: CrangramPalette) {
     let state = media_vm.get().state().collectAsStateWithLifecycle().get();
@@ -287,9 +384,7 @@ pub(crate) fn VideoPlayerSlot(media_vm: Handle<MediaPlayerViewModel>, palette: C
         return;
     };
     crate::glass::GlassDialog(
-        DialogSpec::default()
-            .with_alignment(Alignment::CENTER)
-            .with_window_insets(true),
+        DialogSpec::default().with_window_insets(false),
         move |_| media_vm.get().on_close_video(),
         move || {
             VideoPlayerModalBody(video.clone(), media_vm, palette);
@@ -305,24 +400,13 @@ fn VideoPlayerModalBody(
     palette: CrangramPalette,
 ) {
     let player = rememberPlayer();
-    let bytes = video.bytes.clone();
-    let mime = video.mime_type;
-    let is_gif = video.is_gif;
-    let load_player = player.clone();
-    LaunchedEffect(
-        (video.chat, video.message_id, bytes.fingerprint()),
-        async move |_| {
-            load_player.set_repeat_mode(if is_gif {
-                RepeatMode::One
-            } else {
-                RepeatMode::Off
-            });
-            load_player.set_muted(is_gif);
-            load_player.set_media_item(MediaItem::from_bytes(bytes.to_arc(), mime));
-            load_player.prepare();
-            load_player.play();
-        },
-    );
+    let repeat_mode = if video.is_gif {
+        RepeatMode::One
+    } else {
+        RepeatMode::Off
+    };
+    PlayStream(&player, &video.stream, &video.mime_type, repeat_mode);
+    let status = rememberStreamStatus(&player);
 
     let play_pause = rememberPlayPauseButtonState(&player);
     let mute = rememberMuteButtonState(&player);
@@ -365,17 +449,13 @@ fn VideoPlayerModalBody(
     let speed_label = format_speed(speed.playback_speed());
     let next_speed = next_video_speed(speed.playback_speed());
     let scrub_size = remember(|| Rc::new(Cell::new(Size::default()))).with(Rc::clone);
-    let chat = video.chat;
-    let message_id = video.message_id;
+    let chat = video.stream.chat();
+    let message_id = video.stream.message_id();
     let title = video.title;
     let thumb = video.thumb_bytes;
 
     Column(
-        Modifier::empty()
-            .fill_max_size()
-            .background(Color::from_rgba_u8(0x06, 0x0A, 0x0F, 0xF5))
-            .padding(16.0)
-            .test_tag("video-player-modal"),
+        player_background(),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(12.0)),
         move || {
             let title_hdr = title.clone();
@@ -447,9 +527,11 @@ fn VideoPlayerModalBody(
                                 message_id,
                                 shutter_bytes.clone(),
                                 shutter_alt.clone(),
+                                ContentScale::Fit,
                             );
                         },
                     );
+                    PlayerNotice(status);
                 },
             );
 
@@ -583,16 +665,12 @@ fn VideoPlayerModalBody(
     media_vm: Handle<MediaPlayerViewModel>,
     palette: CrangramPalette,
 ) {
-    let chat = video.chat;
-    let message_id = video.message_id;
+    let chat = video.stream.chat();
+    let message_id = video.stream.message_id();
     let title = video.title;
     let thumb = video.thumb_bytes;
     Column(
-        Modifier::empty()
-            .fill_max_size()
-            .background(Color::from_rgba_u8(0x06, 0x0A, 0x0F, 0xF5))
-            .padding(16.0)
-            .test_tag("video-player-modal"),
+        player_background(),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(12.0)),
         move || {
             let title_hdr = title.clone();
@@ -644,7 +722,13 @@ fn VideoPlayerModalBody(
                 Modifier::empty().fill_max_width().weight(1.0),
                 BoxSpec::new().content_alignment(Alignment::CENTER),
                 move || {
-                    ThumbShutter(chat, message_id, thumb_box.clone(), title_box.clone());
+                    ThumbShutter(
+                        chat,
+                        message_id,
+                        thumb_box.clone(),
+                        title_box.clone(),
+                        ContentScale::Fit,
+                    );
                 },
             );
             Text(
@@ -665,10 +749,15 @@ pub(crate) fn InlineGifSurface(
 ) {
     #[cfg(feature = "video")]
     {
-        let cached = rememberKeyed((chat, message_id), |_| {
-            load_cached_message_media(chat, message_id)
+        let cached = produceState(None, (chat, message_id), move |clip| async move {
+            let read = async move { load_cached_message_media(chat, message_id) };
+            clip.set(
+                with_context(&Dispatchers::io(), read)
+                    .await
+                    .unwrap_or_default(),
+            );
         });
-        if let Some(bytes) = cached {
+        if let Some(bytes) = cached.get() {
             let player = rememberPlayer();
             let mime = sniff_media_mime(&bytes, &file_name);
             let load_player = player.clone();
@@ -690,13 +779,19 @@ pub(crate) fn InlineGifSurface(
                 Modifier::empty().fill_max_size(),
                 ContentScale::Crop,
                 move || {
-                    ThumbShutter(chat, message_id, thumb_shutter.clone(), alt.clone());
+                    ThumbShutter(
+                        chat,
+                        message_id,
+                        thumb_shutter.clone(),
+                        alt.clone(),
+                        ContentScale::Crop,
+                    );
                 },
             );
             return;
         }
     }
-    ThumbShutter(chat, message_id, thumb_bytes, file_name);
+    ThumbShutter(chat, message_id, thumb_bytes, file_name, ContentScale::Crop);
 }
 
 #[composable]
@@ -709,33 +804,19 @@ pub(crate) fn InlineRoundVideoSurface(
     #[cfg(feature = "video")]
     {
         let player = rememberPlayer();
-        let load_player = player.clone();
-        let bytes = round.bytes.clone();
-        let mime = round.mime_type;
-        LaunchedEffect(
-            (round.chat, round.message_id, bytes.fingerprint()),
-            async move |_| {
-                load_player.set_repeat_mode(RepeatMode::Off);
-                load_player.set_muted(false);
-                load_player.set_media_item(MediaItem::from_bytes(bytes.to_arc(), mime));
-                load_player.prepare();
-                load_player.play();
-            },
-        );
+        PlayStream(&player, &round.stream, &round.mime_type, RepeatMode::Off);
+        let status = rememberStreamStatus(&player);
         let progress = rememberProgressStateWithTickInterval(&player, PROGRESS_TICK);
         let playback_state = rememberPlayerState(&player).value();
         let finish_cb = on_finished;
-        LaunchedEffect(
-            (round.chat, round.message_id, playback_state),
-            async move |_| {
-                if playback_state == PlayerState::Ended {
-                    finish_cb.call();
-                }
-            },
-        );
+        LaunchedEffect((round.stream.clone(), playback_state), async move |_| {
+            if playback_state == PlayerState::Ended {
+                finish_cb.call();
+            }
+        });
         let frac = progress.fraction().unwrap_or(0.0);
-        let chat = round.chat;
-        let msg_id = round.message_id;
+        let chat = round.stream.chat();
+        let msg_id = round.stream.message_id();
         Box(
             Modifier::empty().fill_max_size(),
             BoxSpec::new().content_alignment(Alignment::CENTER),
@@ -751,9 +832,11 @@ pub(crate) fn InlineRoundVideoSurface(
                             msg_id,
                             shutter_thumb.clone(),
                             "Video note".to_string(),
+                            ContentScale::Crop,
                         );
                     },
                 );
+                PlayerNotice(status);
                 let accent = palette.accent;
                 Canvas(Modifier::empty().fill_max_size(), move |scope| {
                     let size = scope.size();
@@ -796,16 +879,23 @@ pub(crate) fn InlineRoundVideoSurface(
     {
         let _ = (palette, on_finished);
         ThumbShutter(
-            round.chat,
-            round.message_id,
+            round.stream.chat(),
+            round.stream.message_id(),
             thumb_bytes,
             "Video note".to_string(),
+            ContentScale::Crop,
         );
     }
 }
 
 #[composable]
-fn ThumbShutter(chat: ChatId, message_id: i64, thumb_bytes: Option<SharedBytes>, alt: String) {
+fn ThumbShutter(
+    chat: ChatId,
+    message_id: i64,
+    thumb_bytes: Option<SharedBytes>,
+    alt: String,
+    scale: ContentScale,
+) {
     if let Some(raw) = thumb_bytes.filter(|b| !b.is_empty()) {
         let prefix = format!("vid-thumb-{}-{message_id}", chat.stable_key());
         let key = content_image_key(&prefix, &raw);
@@ -814,7 +904,7 @@ fn ThumbShutter(chat: ChatId, message_id: i64, thumb_bytes: Option<SharedBytes>,
             request,
             Some(alt),
             Modifier::empty().fill_max_size(),
-            ContentScale::Crop,
+            scale,
             || {},
             |_| {},
         );

@@ -2,6 +2,8 @@
 
 #![cfg(feature = "preview")]
 
+#[path = "support/header_blur.rs"]
+mod header_blur;
 #[path = "support/selection.rs"]
 mod selection;
 mod support;
@@ -248,10 +250,10 @@ fn retry_and_older_page_keep_the_original_target() {
 }
 
 #[test]
-fn comment_media_cards_render_and_trigger_downloads_and_reply_actions() {
-    let downloads = Rc::new(RefCell::new(Vec::new()));
+fn comment_media_cards_render_and_play_files_and_reply() {
+    let plays = Rc::new(RefCell::new(Vec::new()));
     let replies = Rc::new(RefCell::new(Vec::new()));
-    let dl_sink = Rc::clone(&downloads);
+    let play_sink = Rc::clone(&plays);
     let rep_sink = Rc::clone(&replies);
 
     let mut snapshot = with_comments(DiscussionStatus::Ready);
@@ -268,6 +270,7 @@ fn comment_media_cards_render_and_trigger_downloads_and_reply_actions() {
     audio_comment.attachment = Some(MessageAttachment::Audio {
         title: "Why_Engineers_Overengineer_a_Traffic_Light.m4a".into(),
         performer: Some("Podcast".into()),
+        mime_type: "audio/mp4".into(),
         duration_secs: 185,
         size_bytes: 2_400_000,
         downloaded: false,
@@ -277,8 +280,10 @@ fn comment_media_cards_render_and_trigger_downloads_and_reply_actions() {
     disc.messages.push(audio_comment);
 
     let mut robot = render(snapshot, move |cmd| match cmd {
-        ClientCommand::DownloadDocument { chat, message_id } => {
-            dl_sink.borrow_mut().push((chat, message_id));
+        ClientCommand::StreamMedia(stream) => {
+            play_sink
+                .borrow_mut()
+                .push((stream.chat(), stream.message_id()));
         }
         ClientCommand::Discussion(
             target,
@@ -304,17 +309,14 @@ fn comment_media_cards_render_and_trigger_downloads_and_reply_actions() {
             .exists()
     );
 
-    // Tapping the audio card dispatches DownloadDocument against the linked discussion group.
+    // A tap on the audio card plays the file of the linked discussion group.
     assert!(
         robot
             .find_by_text("Why_Engineers_Overengineer_a_Traffic_Light.m4a")
             .click()
     );
     robot.wait_for_idle();
-    assert_eq!(
-        downloads.borrow().as_slice(),
-        [(ChatId::Channel(GROUP), 73)]
-    );
+    assert_eq!(plays.borrow().as_slice(), [(ChatId::Channel(GROUP), 73)]);
 
     // Opening actions on a comment and replying routes SendRich with reply_to_id into the thread.
     assert!(robot.find_by_text("12:05").click());
@@ -390,4 +392,17 @@ fn moving_selection_from_the_post_to_a_comment_quotes_only_that_comment() {
     assert!(robot.shell_mut().on_ime_action(ImeAction::Send));
     robot.wait_for_idle();
     assert!(commands.borrow().iter().any(|cmd| matches!(cmd, ClientCommand::Discussion(THREAD,DiscussionAction::SendRich{reply_to_id:Some(71),quote:Some(q),text,..}) if q.text()=="цитата" && q.offset()==2 && text=="A comment")));
+}
+
+#[test]
+fn the_comment_header_keeps_the_frost_under_the_refresh_control() {
+    for insets in header_blur::insets() {
+        let mut robot = support::render_with_insets(
+            with_comments(DiscussionStatus::Ready),
+            crangram_ui::PreviewCommands::new(|_| {}),
+            None,
+            insets,
+        );
+        header_blur::check_header(&mut robot, "discussion-refresh", insets.top);
+    }
 }

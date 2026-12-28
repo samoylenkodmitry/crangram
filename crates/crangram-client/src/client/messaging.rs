@@ -1,5 +1,7 @@
 //! Cloud message send/edit/delete/react, optimistic correlation, drafts, typing, and voice notes.
 
+use std::sync::Arc;
+
 use crangram_tl::{
     TlDeserialize,
     api::{enums, functions, types},
@@ -13,8 +15,9 @@ use cranpose_services::{fill_random, unix_time_ms, unix_time_secs};
 
 use super::{PendingRpc, TelegramClient, random_i64, secret, sync};
 use crate::{
+    MediaStream,
     audio_bridge::AudioMode,
-    media::encode_ogg_voice,
+    media::{MAX_FILE_BYTES, encode_ogg_voice},
     model::{
         ChatId, ChatMessage, DeliveryState, DialogSummary, DirtySlices, MessageAttachment,
         MessageReaction, SendDeliveryMode, TextSpan,
@@ -472,6 +475,36 @@ pub(crate) fn handle_set_voice_playback_speed(c: &mut TelegramClient, speed: f32
     }
 }
 
+fn file_size(c: &TelegramClient, chat: ChatId, message_id: i64) -> Option<u64> {
+    let message = c
+        .messages
+        .get(&chat.stable_key())
+        .and_then(|list| list.iter().find(|message| message.id == message_id))
+        .or_else(|| super::discussion::find_message(c, chat, message_id))?;
+    match &message.attachment {
+        Some(
+            MessageAttachment::Document { size_bytes, .. }
+            | MessageAttachment::Video { size_bytes, .. }
+            | MessageAttachment::Audio { size_bytes, .. },
+        ) => u64::try_from(*size_bytes).ok(),
+        _ => None,
+    }
+}
+
+/// Feeds the stream of a player from the store or from the data center of the file.
+pub(crate) fn handle_stream_media(c: &mut TelegramClient, stream: &MediaStream) {
+    let message = (stream.chat().stable_key(), stream.message_id());
+    let stored = message_media_cache_key(stream.chat(), stream.message_id());
+    if c.cached_media_keys.contains(&media_blob_key(&stored)) {
+        stream.use_stored(stored);
+    } else if let Some(target) = c.pending_doc_downloads.get(&message) {
+        stream.use_cache(Arc::clone(&c.stream_cache));
+        c.media.open_stream(stream, target.clone());
+    } else {
+        stream.fail("the message has no file");
+    }
+}
+
 pub(crate) fn handle_download_document(c: &mut TelegramClient, chat: ChatId, message_id: i64) {
     let key = (chat.stable_key(), message_id);
     let Some(target) = c.pending_doc_downloads.get(&key).cloned() else {
@@ -479,6 +512,11 @@ pub(crate) fn handle_download_document(c: &mut TelegramClient, chat: ChatId, mes
         c.mark_dirty();
         return;
     };
+    if file_size(c, chat, message_id).is_some_and(|size| size > MAX_FILE_BYTES as u64) {
+        c.status_banner = Some("A file over 64 MiB plays here but cannot be saved yet".to_owned());
+        c.mark_dirty();
+        return;
+    }
     let cache_key = format!("cloud_{}_{}", chat.stable_key(), message_id);
     if let Some(list) = c.messages.get_mut(&chat.stable_key())
         && let Some(msg) = list.iter_mut().find(|m| m.id == message_id)
@@ -559,6 +597,15 @@ pub(crate) fn handle_request_export_media(c: &mut TelegramClient, chat: ChatId, 
     match data {
         Ok(Some(bytes)) => {
             c.pending_export = Some((fallback_name, bytes));
+        }
+        // A file that only played is not in the store as a whole.
+        Ok(None)
+            if c.pending_doc_downloads
+                .contains_key(&(chat.stable_key(), message_id)) =>
+        {
+            c.export_after_download = Some((chat, message_id));
+            c.status_banner = Some("Saving after the download".to_owned());
+            handle_download_document(c, chat, message_id);
         }
         Ok(None) => {
             c.status_banner = Some("Media is not downloaded yet".to_owned());

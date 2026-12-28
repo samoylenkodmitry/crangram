@@ -4,6 +4,7 @@
 #![deny(missing_docs)]
 
 pub mod audio_bridge;
+mod cdn;
 pub mod client;
 pub mod dc_link;
 mod deep_link;
@@ -15,6 +16,8 @@ pub use forum_list::{ForumList, ForumPaging, ForumRequest};
 mod history_page;
 pub use history_page::HistoryExtent;
 pub mod media;
+mod media_stream;
+pub use media_stream::MediaStream;
 mod message_quote;
 pub use message_quote::MessageQuote;
 pub mod model;
@@ -24,6 +27,8 @@ pub mod rich_text;
 pub mod scheduled;
 mod search;
 pub mod storage;
+mod stream_cache;
+mod stream_queue;
 mod topic_history;
 pub use topic_history::TopicHistory;
 pub mod updates;

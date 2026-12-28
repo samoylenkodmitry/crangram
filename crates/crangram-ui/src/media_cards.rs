@@ -36,6 +36,7 @@ pub(crate) struct VideoViewData {
     pub(crate) chat: ChatId,
     pub(crate) message_id: i64,
     pub(crate) file_name: String,
+    pub(crate) mime_type: String,
     pub(crate) duration_secs: i32,
     pub(crate) width: i32,
     pub(crate) height: i32,
@@ -70,6 +71,7 @@ pub(crate) struct AudioViewData {
     pub(crate) message_id: i64,
     pub(crate) title: String,
     pub(crate) performer: Option<String>,
+    pub(crate) mime_type: String,
     pub(crate) duration_secs: i32,
     pub(crate) size_bytes: i64,
     pub(crate) downloaded: bool,
@@ -198,12 +200,11 @@ pub(crate) fn VideoAttachment(
     let chat = data.chat;
     let message_id = data.message_id;
     let downloaded = data.downloaded;
-    let is_pending = media_state.pending_play == Some((chat, message_id));
-    let busy = data.downloading || is_pending;
+    let busy = data.downloading;
     let active_round = if data.is_round {
         media_state
             .active_round
-            .filter(|r| r.chat == chat && r.message_id == message_id)
+            .filter(|round| round.stream.is_of(chat, message_id))
     } else {
         None
     };
@@ -230,6 +231,8 @@ pub(crate) fn VideoAttachment(
         chat,
         message_id,
         file_name: data.file_name.clone(),
+        mime_type: data.mime_type.clone(),
+        size_bytes: data.size_bytes,
         duration_secs: data.duration_secs,
         is_gif: data.is_gif,
         is_round: data.is_round,
@@ -391,7 +394,7 @@ pub(crate) fn AudioAttachment(
     let is_active = media_state
         .active_audio
         .as_ref()
-        .is_some_and(|a| a.chat == chat && a.message_id == message_id);
+        .is_some_and(|audio| audio.stream.is_of(chat, message_id));
 
     let card_bg = if data.outgoing {
         palette.bubble_out_doc_bg
@@ -421,6 +424,8 @@ pub(crate) fn AudioAttachment(
         message_id,
         title: data.title.clone(),
         performer: data.performer.clone(),
+        mime_type: data.mime_type.clone(),
+        size_bytes: data.size_bytes,
         duration_secs: data.duration_secs,
         downloaded,
     };

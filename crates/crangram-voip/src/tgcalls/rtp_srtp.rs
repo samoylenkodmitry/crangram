@@ -2,7 +2,7 @@ use core::{fmt, hint::black_box};
 
 use aes::{
     Aes128,
-    cipher::{BlockEncrypt, KeyInit, generic_array::GenericArray},
+    cipher::{BlockCipherEncrypt, KeyInit},
 };
 use crangram_crypto::constant_time_eq;
 use dimpl::{KeyingMaterial, SrtpProfile};
@@ -262,7 +262,7 @@ impl SessionKeys {
         auth_label: u8,
         salt_label: u8,
     ) -> Self {
-        let master = Aes128::new(GenericArray::from_slice(master_key));
+        let master = Aes128::new(master_key.into());
         let mut enc_key = [0u8; SRTP_KEY_LEN];
         prf_derive(&master, master_salt, enc_label, &mut enc_key);
         let mut auth_key = [0u8; SRTP_AUTH_KEY_LEN];
@@ -270,7 +270,7 @@ impl SessionKeys {
         let mut salt = [0u8; SRTP_SALT_LEN];
         prf_derive(&master, master_salt, salt_label, &mut salt);
 
-        let cipher = Aes128::new(GenericArray::from_slice(&enc_key));
+        let cipher = Aes128::new((&enc_key).into());
         enc_key.zeroize();
         Self {
             cipher,
@@ -314,8 +314,7 @@ impl SessionKeys {
         for byte in data {
             if offset == 16 {
                 keystream = counter;
-                self.cipher
-                    .encrypt_block(GenericArray::from_mut_slice(&mut keystream));
+                self.cipher.encrypt_block((&mut keystream).into());
                 let next = u128::from_be_bytes(counter).wrapping_add(1);
                 counter = next.to_be_bytes();
                 offset = 0;
@@ -345,7 +344,7 @@ impl SessionKeys {
 
 impl Drop for SessionKeys {
     fn drop(&mut self) {
-        self.cipher = Aes128::new(&GenericArray::default());
+        self.cipher = Aes128::new(&Default::default());
         let _ = black_box(&mut self.cipher);
         self.salt.zeroize();
         self.auth_key.zeroize();
@@ -697,7 +696,7 @@ fn prf_derive(cipher: &Aes128, master_salt: &[u8; SRTP_SALT_LEN], label: u8, out
     for chunk in out.chunks_mut(16) {
         iv[14..16].copy_from_slice(&block_idx.to_be_bytes());
         let mut block = iv;
-        cipher.encrypt_block(GenericArray::from_mut_slice(&mut block));
+        cipher.encrypt_block((&mut block).into());
         chunk.copy_from_slice(&block[..chunk.len()]);
         block.zeroize();
         block_idx = block_idx.wrapping_add(1);

@@ -1,8 +1,8 @@
 //! Chunked cloud/secret media transfers and `.ogg` Opus voice-note encoding/playback.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 
-use crangram_crypto::{Aes256Ctr, constant_time_eq, md5, sha256};
+use crangram_crypto::{constant_time_eq, md5, sha256};
 use crangram_mtproto::RpcErrorInfo;
 use crangram_secret::{EncryptedMediaMeta, decrypt_secret_file, encrypt_secret_file};
 use crangram_tl::{
@@ -12,14 +12,16 @@ use crangram_tl::{
 use crangram_voip::audio::{
     OPUS_SAMPLE_RATE, VoiceNoteEncoded, decode_voice_note, encode_voice_note,
 };
-use cranpose_services::fill_random;
-use zeroize::Zeroize;
+use cranpose_services::{fill_random, unix_time_ms};
 
 use crate::{
     audio_bridge::CallAudioBridge,
+    cdn::CdnRoute,
     error::ClientError,
+    media_stream::MediaStream,
     model::ChatId,
     storage::{load_media, save_media},
+    stream_queue::{Ids, PartSource, StreamQueue},
 };
 
 /// Download chunk size requested from `upload.getFile` (128 KiB).
@@ -36,7 +38,7 @@ pub const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
 
 const VOICE_PLAYBACK_CHUNK: usize = OPUS_SAMPLE_RATE as usize / 2;
 const MAX_CDN_REUPLOAD_RETRIES: u8 = 3;
-const AES_BLOCK_BYTES: i64 = 16;
+const MAX_DOWNLOADS_PER_DC: usize = 4;
 
 /// Behavioral kind of a queued cloud document download.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -175,7 +177,16 @@ impl DownloadTarget {
         }
     }
 
-    fn to_location(&self) -> enums::InputFileLocation {
+    /// Whether both targets name one document, perhaps with different file references.
+    pub(crate) fn is_same_document(&self, other: &Self) -> bool {
+        matches!(
+            (self, other),
+            (Self::CloudDocument { doc_id: one, .. }, Self::CloudDocument { doc_id: two, .. })
+                if one == two
+        )
+    }
+
+    pub(crate) fn to_location(&self) -> enums::InputFileLocation {
         match self {
             Self::CloudPhoto {
                 photo_id,
@@ -434,11 +445,7 @@ pub enum CdnHomeRequest {
 }
 
 struct CdnDownloadState {
-    dc_id: i16,
-    file_token: Vec<u8>,
-    encryption_key: [u8; 32],
-    encryption_iv: [u8; 16],
-    hashes: BTreeMap<i64, (i32, [u8; 32])>,
+    route: CdnRoute,
     unverified_buf: Vec<u8>,
     fetch_offset: i64,
     eof_reached: bool,
@@ -449,60 +456,22 @@ struct CdnDownloadState {
     hashes_in_flight: bool,
 }
 
-impl Drop for CdnDownloadState {
-    fn drop(&mut self) {
-        self.encryption_key.zeroize();
-        self.encryption_iv.zeroize();
-    }
-}
-
 impl CdnDownloadState {
     fn from_redirect(
-        mut redirect: types::upload::FileCdnRedirect,
+        redirect: types::upload::FileCdnRedirect,
         initial_offset: i64,
     ) -> Result<Self, &'static str> {
-        let result = (|| {
-            let dc_id = i16::try_from(redirect.dc_id)
-                .ok()
-                .filter(|&id| id > 0)
-                .ok_or("invalid CDN DC ID")?;
-            if redirect.file_token.is_empty() {
-                return Err("empty CDN file token");
-            }
-            let encryption_key: [u8; 32] = redirect
-                .encryption_key
-                .as_slice()
-                .try_into()
-                .map_err(|_| "invalid CDN encryption key length")?;
-            let encryption_iv: [u8; 16] = redirect
-                .encryption_iv
-                .as_slice()
-                .try_into()
-                .map_err(|_| "invalid CDN encryption IV length")?;
-            if initial_offset < 0 || initial_offset % AES_BLOCK_BYTES != 0 {
-                return Err("unaligned CDN redirect offset");
-            }
-            let mut hashes = BTreeMap::new();
-            insert_file_hashes(&mut hashes, redirect.file_hashes);
-            Ok(Self {
-                dc_id,
-                file_token: redirect.file_token,
-                encryption_key,
-                encryption_iv,
-                hashes,
-                unverified_buf: Vec::new(),
-                fetch_offset: initial_offset,
-                eof_reached: false,
-                reupload_token: None,
-                reupload_in_flight: false,
-                reupload_attempts: 0,
-                hashes_requested_at: None,
-                hashes_in_flight: false,
-            })
-        })();
-        redirect.encryption_key.zeroize();
-        redirect.encryption_iv.zeroize();
-        result
+        Ok(Self {
+            route: CdnRoute::from_redirect(redirect)?,
+            unverified_buf: Vec::new(),
+            fetch_offset: initial_offset,
+            eof_reached: false,
+            reupload_token: None,
+            reupload_in_flight: false,
+            reupload_attempts: 0,
+            hashes_requested_at: None,
+            hashes_in_flight: false,
+        })
     }
 
     fn is_awaiting_home(&self) -> bool {
@@ -526,6 +495,13 @@ struct DownloadJob {
     cdn: Option<CdnDownloadState>,
     in_flight: bool,
     failed: bool,
+    wait_until_ms: u64,
+}
+
+impl DownloadJob {
+    fn can_ask(&self) -> bool {
+        !self.in_flight && !self.failed && unix_time_ms() >= self.wait_until_ms
+    }
 }
 
 struct UploadJob {
@@ -554,7 +530,8 @@ pub enum CacheLookup {
 /// Cooperative multi-DC chunked download and upload queue backed by `blob_store()`.
 #[derive(Default)]
 pub struct MediaQueue {
-    next_job_id: u64,
+    ids: Ids,
+    streams: StreamQueue,
     downloads: Vec<DownloadJob>,
     uploads: Vec<UploadJob>,
     completed_downloads: VecDeque<CompletedDownload>,
@@ -602,7 +579,7 @@ impl MediaQueue {
             });
             return;
         }
-        let id = self.alloc_id();
+        let id = self.ids.next();
         let dc_id = target.dc_id().max(1);
         self.downloads.push(DownloadJob {
             id,
@@ -614,7 +591,25 @@ impl MediaQueue {
             cdn: None,
             in_flight: false,
             failed: false,
+            wait_until_ms: 0,
         });
+    }
+
+    /// Feeds `stream` with the parts of `target` that its reader needs. The parts of a stream have
+    /// their own share of the requests, so the pictures of a chat still arrive beside a video.
+    /// A stream fails at once when `target` is no cloud document.
+    pub fn open_stream(&mut self, stream: &MediaStream, target: DownloadTarget) {
+        self.streams.open(self.ids.next(), stream, target);
+    }
+
+    /// Returns the next stream that waits for a new file reference, with its old target.
+    pub(crate) fn next_expired_stream(&mut self) -> Option<(u64, &DownloadTarget)> {
+        self.streams.next_expired()
+    }
+
+    /// Goes on with the stream `job_id` from a target with a new file reference.
+    pub(crate) fn renew_stream(&mut self, job_id: u64, target: DownloadTarget) {
+        self.streams.renew(job_id, target);
     }
 
     /// Enqueues a cloud or Secret Chat upload, encrypting Secret Chat files with AES-256-IGE.
@@ -695,7 +690,7 @@ impl MediaQueue {
         } else {
             hex_encode(&md5(&data))
         };
-        let id = self.alloc_id();
+        let id = self.ids.next();
         self.uploads.push(UploadJob {
             id,
             file_id,
@@ -714,10 +709,14 @@ impl MediaQueue {
 
     /// Returns the distinct DC IDs that currently have an idle non-CDN download waiting to dispatch.
     #[must_use]
-    pub fn idle_download_dcs(&self) -> Vec<i16> {
-        let mut dcs = Vec::new();
+    pub fn idle_download_dcs(&mut self) -> Vec<i16> {
+        self.streams.drop_closed();
+        let mut dcs: Vec<i16> = self
+            .streams
+            .dcs(PartSource::Storage, unix_time_ms())
+            .collect();
         for job in &self.downloads {
-            if !job.in_flight && !job.failed && job.cdn.is_none() && !dcs.contains(&job.dc_id) {
+            if job.can_ask() && job.cdn.is_none() && !dcs.contains(&job.dc_id) {
                 dcs.push(job.dc_id);
             }
         }
@@ -727,35 +726,46 @@ impl MediaQueue {
     /// Returns the distinct CDN DC IDs that currently have an idle CDN download waiting to fetch.
     #[must_use]
     pub fn idle_cdn_download_dcs(&self) -> Vec<i16> {
-        let mut dcs = Vec::new();
+        let mut dcs: Vec<i16> = self.streams.dcs(PartSource::Cdn, unix_time_ms()).collect();
         for job in &self.downloads {
             let ready_cdn = job
                 .cdn
                 .as_ref()
                 .is_some_and(|cdn| !cdn.is_awaiting_home() && !cdn.eof_reached);
-            if !job.in_flight && !job.failed && ready_cdn && !dcs.contains(&job.dc_id) {
+            if job.can_ask() && ready_cdn && !dcs.contains(&job.dc_id) {
                 dcs.push(job.dc_id);
             }
         }
         dcs
     }
 
-    /// Returns the next idle non-CDN download chunk targeting `dc_id`, if none is already in flight on it.
+    /// Returns the next non-CDN chunk to ask from `dc_id` until enough of them are in flight.
     pub fn next_download_part_for_dc(&mut self, dc_id: i16) -> Option<OutboundDownloadPart> {
+        let part = self
+            .streams
+            .next_request(dc_id, &mut self.ids, unix_time_ms());
+        if part.is_some() || self.in_flight_downloads_for_dc(dc_id) >= MAX_DOWNLOADS_PER_DC {
+            return part;
+        }
         let job = self
             .downloads
             .iter_mut()
-            .find(|job| job.dc_id == dc_id && !job.in_flight && !job.failed && job.cdn.is_none())?;
+            .find(|job| job.dc_id == dc_id && job.can_ask() && job.cdn.is_none())?;
         job.in_flight = true;
         Some(build_download_part(job))
     }
 
-    /// Returns the next idle CDN download chunk targeting `dc_id`.
+    /// Returns the next chunk to ask from the CDN server `dc_id` until enough are in flight.
     pub fn next_cdn_download_part_for_dc(&mut self, dc_id: i16) -> Option<OutboundCdnDownloadPart> {
+        let part = self
+            .streams
+            .next_cdn_request(dc_id, &mut self.ids, unix_time_ms());
+        if part.is_some() || self.in_flight_downloads_for_dc(dc_id) >= MAX_DOWNLOADS_PER_DC {
+            return part;
+        }
         let job = self.downloads.iter_mut().find(|job| {
             job.dc_id == dc_id
-                && !job.in_flight
-                && !job.failed
+                && job.can_ask()
                 && job
                     .cdn
                     .as_ref()
@@ -765,17 +775,16 @@ impl MediaQueue {
         job.in_flight = true;
         Some(OutboundCdnDownloadPart {
             job_id: job.id,
-            dc_id: cdn.dc_id,
-            request: functions::upload::GetCdnFile {
-                file_token: cdn.file_token.clone(),
-                offset: cdn.fetch_offset,
-                limit: DOWNLOAD_PART_BYTES,
-            },
+            dc_id: cdn.route.dc_id,
+            request: cdn.route.request(cdn.fetch_offset, DOWNLOAD_PART_BYTES),
         })
     }
 
     /// Returns the next CDN control RPC (`getCdnFileHashes` or `reuploadCdnFile`) for the home DC.
     pub fn next_cdn_home_request(&mut self) -> Option<CdnHomeRequest> {
+        if let Some(request) = self.streams.next_home_request() {
+            return Some(request);
+        }
         for job in &mut self.downloads {
             if job.failed {
                 continue;
@@ -790,7 +799,7 @@ impl MediaQueue {
                 return Some(CdnHomeRequest::Reupload {
                     job_id: job.id,
                     request: functions::upload::ReuploadCdnFile {
-                        file_token: cdn.file_token.clone(),
+                        file_token: cdn.route.file_token.clone(),
                         request_token: request_token.clone(),
                     },
                 });
@@ -802,7 +811,7 @@ impl MediaQueue {
                 return Some(CdnHomeRequest::GetHashes {
                     job_id: job.id,
                     request: functions::upload::GetCdnFileHashes {
-                        file_token: cdn.file_token.clone(),
+                        file_token: cdn.route.file_token.clone(),
                         offset,
                     },
                 });
@@ -831,13 +840,16 @@ impl MediaQueue {
         let job = self
             .downloads
             .iter_mut()
-            .find(|job| !job.in_flight && !job.failed && job.cdn.is_none())?;
+            .find(|job| job.can_ask() && job.cdn.is_none())?;
         job.in_flight = true;
         Some(build_download_part(job))
     }
 
     /// Applies an `upload.File` response chunk or transitions the job to CDN mode on redirect.
     pub fn on_download_result(&mut self, job_id: u64, file: enums::upload::File) {
+        let Some(file) = self.streams.on_part(job_id, file) else {
+            return;
+        };
         let Some(pos) = self.downloads.iter().position(|job| job.id == job_id) else {
             return;
         };
@@ -862,7 +874,7 @@ impl MediaQueue {
                 match CdnDownloadState::from_redirect(*redirect, initial_offset) {
                     Ok(cdn) => {
                         let job = &mut self.downloads[pos];
-                        job.dc_id = cdn.dc_id;
+                        job.dc_id = cdn.route.dc_id;
                         job.cdn = Some(cdn);
                     }
                     Err(reason) => {
@@ -879,6 +891,9 @@ impl MediaQueue {
 
     /// Decrypts, SHA-256-verifies, or requests reupload for an `upload.CdnFile` response.
     pub fn on_cdn_download_result(&mut self, job_id: u64, file: enums::upload::CdnFile) {
+        let Some(file) = self.streams.on_cdn_part(job_id, file) else {
+            return;
+        };
         let Some(pos) = self.downloads.iter().position(|job| job.id == job_id) else {
             return;
         };
@@ -907,17 +922,11 @@ impl MediaQueue {
                     return;
                 };
                 let chunk_offset = cdn.fetch_offset;
-                let Some(block_index) = (chunk_offset >= 0 && chunk_offset % AES_BLOCK_BYTES == 0)
-                    .then(|| u32::try_from(chunk_offset / AES_BLOCK_BYTES).ok())
-                    .flatten()
-                else {
-                    log::warn!(
-                        "invalid CDN chunk offset {chunk_offset} for {}",
-                        job.cache_key
-                    );
+                if let Err(reason) = cdn.route.decrypt(chunk_offset, &mut chunk.bytes) {
+                    log::warn!("{reason} {chunk_offset} for {}", job.cache_key);
                     self.fail_download_at(pos);
                     return;
-                };
+                }
                 let chunk_len = chunk.bytes.len();
                 let total_len = job
                     .data
@@ -928,14 +937,7 @@ impl MediaQueue {
                     self.fail_download_at(pos);
                     return;
                 }
-                if !chunk.bytes.is_empty() {
-                    let mut iv = cdn.encryption_iv;
-                    iv[12..16].copy_from_slice(&block_index.to_be_bytes());
-                    let mut ctr = Aes256Ctr::new(&cdn.encryption_key, &iv);
-                    ctr.apply_keystream(&mut chunk.bytes);
-                    iv.zeroize();
-                    cdn.unverified_buf.extend_from_slice(&chunk.bytes);
-                }
+                cdn.unverified_buf.extend_from_slice(&chunk.bytes);
                 cdn.fetch_offset = chunk_offset.saturating_add(chunk_len as i64);
                 cdn.reupload_attempts = 0;
                 if chunk_len < DOWNLOAD_PART_BYTES as usize {
@@ -948,6 +950,9 @@ impl MediaQueue {
 
     /// Merges hashes returned by `upload.getCdnFileHashes` and verifies buffered CDN bytes.
     pub fn on_cdn_hashes_result(&mut self, job_id: u64, hashes: Vec<types::FileHash>) {
+        let Some(hashes) = self.streams.on_hashes(job_id, hashes) else {
+            return;
+        };
         let Some(pos) = self.downloads.iter().position(|job| job.id == job_id) else {
             return;
         };
@@ -956,7 +961,7 @@ impl MediaQueue {
                 return;
             };
             cdn.hashes_in_flight = false;
-            insert_file_hashes(&mut cdn.hashes, hashes);
+            cdn.route.add_hashes(hashes);
             cdn.hashes_requested_at.take()
         };
         self.advance_cdn_verification(pos, requested_offset);
@@ -964,18 +969,27 @@ impl MediaQueue {
 
     /// Refreshes hashes returned by `upload.reuploadCdnFile` so the CDN chunk can retry.
     pub fn on_cdn_reupload_result(&mut self, job_id: u64, hashes: Vec<types::FileHash>) {
+        let Some(hashes) = self.streams.on_hashes(job_id, hashes) else {
+            return;
+        };
         let Some(pos) = self.downloads.iter().position(|job| job.id == job_id) else {
             return;
         };
         if let Some(cdn) = self.downloads[pos].cdn.as_mut() {
             cdn.reupload_in_flight = false;
             cdn.reupload_token = None;
-            insert_file_hashes(&mut cdn.hashes, hashes);
+            cdn.route.add_hashes(hashes);
         }
     }
 
     /// Marks the specified download job failed and releases any buffered state.
     pub fn fail_download(&mut self, job_id: u64) {
+        if self
+            .streams
+            .fail(job_id, "the data center refused the file")
+        {
+            return;
+        }
         if let Some(pos) = self.downloads.iter().position(|job| job.id == job_id) {
             self.fail_download_at(pos);
         }
@@ -983,6 +997,8 @@ impl MediaQueue {
 
     /// Fails every active CDN download targeting `dc_id` when no server endpoint is available.
     pub fn fail_cdn_downloads_for_dc(&mut self, dc_id: i16) {
+        self.streams
+            .fail_cdn(dc_id, "the CDN data center has no address");
         for pos in 0..self.downloads.len() {
             if !self.downloads[pos].failed
                 && self.downloads[pos].dc_id == dc_id
@@ -995,7 +1011,9 @@ impl MediaQueue {
 
     /// Handles a download RPC error, automatically retargeting `FILE_MIGRATE_X` redirects.
     pub fn on_download_error(&mut self, job_id: u64, error: &RpcErrorInfo) -> Option<i16> {
-        let pos = self.downloads.iter().position(|job| job.id == job_id)?;
+        let Some(pos) = self.downloads.iter().position(|job| job.id == job_id) else {
+            return self.streams.on_error(job_id, error, unix_time_ms());
+        };
         self.downloads[pos].in_flight = false;
         if let Some(target_dc) = error.migrate_dc() {
             let bare = target_dc.bare_id();
@@ -1006,9 +1024,13 @@ impl MediaQueue {
             );
             self.downloads[pos].dc_id = bare;
             if let Some(cdn) = self.downloads[pos].cdn.as_mut() {
-                cdn.dc_id = bare;
+                cdn.route.dc_id = bare;
             }
             return Some(bare);
+        }
+        if let Some(seconds) = error.flood_wait_secs() {
+            self.downloads[pos].wait_until_ms = unix_time_ms() + u64::from(seconds) * 1_000;
+            return None;
         }
         log::debug!(
             "download {} failed on DC {}: {error}",
@@ -1204,6 +1226,7 @@ impl MediaQueue {
 
     /// Resets any `in_flight` download targeting `dc_id` after a link reconnect.
     pub fn reset_downloads_for_dc(&mut self, dc_id: i16) {
+        self.streams.reset_dc(dc_id);
         for job in &mut self.downloads {
             if job.dc_id == dc_id {
                 job.in_flight = false;
@@ -1213,6 +1236,7 @@ impl MediaQueue {
 
     /// Resets in-flight CDN control RPCs targeting the home DC after a link reconnect.
     pub fn reset_cdn_home_requests(&mut self) {
+        self.streams.reset_home();
         for job in &mut self.downloads {
             if let Some(cdn) = job.cdn.as_mut() {
                 cdn.reupload_in_flight = false;
@@ -1248,17 +1272,12 @@ impl MediaQueue {
 
     /// Removes all queued downloads and uploads.
     pub fn clear(&mut self) {
+        self.streams.clear();
         self.downloads.clear();
         self.uploads.clear();
         self.completed_downloads.clear();
         self.failed_downloads.clear();
         self.ready_uploads.clear();
-    }
-
-    fn alloc_id(&mut self) -> u64 {
-        let id = self.next_job_id;
-        self.next_job_id = self.next_job_id.wrapping_add(1);
-        id
     }
 }
 
@@ -1276,25 +1295,14 @@ fn build_download_part(job: &DownloadJob) -> OutboundDownloadPart {
     }
 }
 
-fn insert_file_hashes(map: &mut BTreeMap<i64, (i32, [u8; 32])>, hashes: Vec<types::FileHash>) {
-    for entry in hashes {
-        if entry.offset < 0 || entry.limit <= 0 {
-            continue;
-        }
-        let Ok(digest): Result<[u8; 32], _> = entry.hash.try_into() else {
-            continue;
-        };
-        map.insert(entry.offset, (entry.limit, digest));
-    }
-}
-
 fn verify_cdn_buffer(job: &mut DownloadJob) -> VerifyOutcome {
     let Some(cdn) = job.cdn.as_mut() else {
         return VerifyOutcome::Failed("missing CDN download state");
     };
     while !cdn.unverified_buf.is_empty() {
         let cur_offset = job.data.len() as i64;
-        let Some((&h_off, &(h_lim, expected_hash))) = cdn.hashes.range(..=cur_offset).next_back()
+        let Some((&h_off, &(h_lim, expected_hash))) =
+            cdn.route.hashes.range(..=cur_offset).next_back()
         else {
             return VerifyOutcome::NeedHashes(cur_offset);
         };
@@ -1325,7 +1333,7 @@ fn verify_cdn_buffer(job: &mut DownloadJob) -> VerifyOutcome {
         job.data.extend_from_slice(&cdn.unverified_buf[..take]);
         cdn.unverified_buf.drain(..take);
         job.offset = job.data.len() as i64;
-        cdn.hashes.remove(&h_off);
+        cdn.route.hashes.remove(&h_off);
     }
     VerifyOutcome::Ok
 }

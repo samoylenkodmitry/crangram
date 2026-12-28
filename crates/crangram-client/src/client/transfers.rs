@@ -23,7 +23,7 @@ use crate::{
         UploadPayload,
     },
     model::{ChatId, ChatMessage, DeliveryState, DirtySlices, MessageAttachment, SharedBytes},
-    storage::{media_blob_key, save_media},
+    storage::{media_blob_key, message_media_cache_key, save_media},
     updates::format_time_label,
 };
 
@@ -196,6 +196,7 @@ pub(crate) fn handle_send_attachment_with_reply(
     } else if is_video || is_gif {
         MessageAttachment::Video {
             file_name: file_name.clone(),
+            mime_type: mime_type.clone(),
             duration_secs: 0,
             width: 0,
             height: 0,
@@ -210,6 +211,7 @@ pub(crate) fn handle_send_attachment_with_reply(
         MessageAttachment::Audio {
             title: file_name.clone(),
             performer: None,
+            mime_type: mime_type.clone(),
             duration_secs: 0,
             size_bytes: bytes.len() as i64,
             downloaded: true,
@@ -448,17 +450,12 @@ fn mark_upload_failed(c: &mut TelegramClient, chat: ChatId, random_id: i64) {
     }
 }
 
-const MAX_CONCURRENT_DOWNLOADS_PER_DC: usize = 4;
-
 pub(crate) fn pump_media_transfers(c: &mut TelegramClient) {
     let home_dc = c.session.home_dc.bare_id();
     let dcs = c.media.idle_download_dcs();
     for dc_id in dcs {
         if dc_id == home_dc {
-            while c.media.in_flight_downloads_for_dc(dc_id) < MAX_CONCURRENT_DOWNLOADS_PER_DC {
-                let Some(dl) = c.media.next_download_part_for_dc(dc_id) else {
-                    break;
-                };
+            while let Some(dl) = c.media.next_download_part_for_dc(dc_id) {
                 c.send_rpc_tracked(&dl.request, PendingRpc::DownloadPart { job_id: dl.job_id });
             }
             continue;
@@ -471,10 +468,7 @@ pub(crate) fn pump_media_transfers(c: &mut TelegramClient) {
         if !ready_for_rpc {
             continue;
         }
-        while c.media.in_flight_downloads_for_dc(dc_id) < MAX_CONCURRENT_DOWNLOADS_PER_DC {
-            let Some(dl) = c.media.next_download_part_for_dc(dc_id) else {
-                break;
-            };
+        while let Some(dl) = c.media.next_download_part_for_dc(dc_id) {
             if let Some(entry) = c.media_links.get_mut(&dc_id) {
                 match entry.link.send_rpc(&dl.request) {
                     Ok(req_id) => {
@@ -499,10 +493,7 @@ pub(crate) fn pump_media_transfers(c: &mut TelegramClient) {
         if !ready_for_cdn {
             continue;
         }
-        while c.media.in_flight_downloads_for_dc(dc_id) < MAX_CONCURRENT_DOWNLOADS_PER_DC {
-            let Some(dl) = c.media.next_cdn_download_part_for_dc(dc_id) else {
-                break;
-            };
+        while let Some(dl) = c.media.next_cdn_download_part_for_dc(dc_id) {
             if let Some(entry) = c.media_links.get_mut(&dc_id) {
                 match entry.link.send_rpc(&dl.request) {
                     Ok(req_id) => {
@@ -518,6 +509,7 @@ pub(crate) fn pump_media_transfers(c: &mut TelegramClient) {
             }
         }
     }
+    super::file_reference::ask_for_expired(c);
     while let Some(ctrl) = c.media.next_cdn_home_request() {
         match ctrl {
             CdnHomeRequest::GetHashes { job_id, request } => match c.link.send_rpc(&request) {
@@ -774,7 +766,23 @@ pub(crate) fn drain_completed_downloads(c: &mut TelegramClient) {
         c.cached_media_keys.insert(media_blob_key(&done.cache_key));
         dirty.insert(apply_completed_download(c, done));
     }
+    if let Some((chat, message_id)) = c.export_after_download
+        && c.cached_media_keys
+            .contains(&media_blob_key(&message_media_cache_key(chat, message_id)))
+    {
+        c.export_after_download = None;
+        c.status_banner = None;
+        messaging::handle_request_export_media(c, chat, message_id);
+    }
     while let Some(failed) = c.media.pop_failed_download() {
+        if let DownloadTarget::CloudDocument {
+            chat, message_id, ..
+        } = failed
+            && c.export_after_download == Some((chat, message_id))
+        {
+            c.export_after_download = None;
+            c.status_banner = Some("The file did not arrive".to_owned());
+        }
         dirty.insert(clear_downloading_flag(c, failed));
     }
     if !dirty.is_empty() {
@@ -783,9 +791,9 @@ pub(crate) fn drain_completed_downloads(c: &mut TelegramClient) {
 }
 
 fn apply_completed_download(c: &mut TelegramClient, done: CompletedDownload) -> DirtySlices {
-    let shared = SharedBytes::from(done.bytes);
     match done.target {
         DownloadTarget::PeerAvatar { chat, .. } => {
+            let shared = SharedBytes::from(done.bytes);
             let key = chat.stable_key();
             c.avatar_cache.insert(key, shared.clone());
             if let Some(dialog) = c.dialogs.get_mut(&key) {
@@ -803,6 +811,7 @@ fn apply_completed_download(c: &mut TelegramClient, done: CompletedDownload) -> 
         DownloadTarget::CloudPhoto {
             chat, message_id, ..
         } => {
+            let shared = SharedBytes::from(done.bytes);
             if let Some(list) = c.messages.get_mut(&chat.stable_key())
                 && let Some(msg) = list.iter_mut().find(|m| m.id == message_id)
             {
@@ -826,13 +835,17 @@ fn apply_completed_download(c: &mut TelegramClient, done: CompletedDownload) -> 
             kind,
             ..
         } => {
+            // A player or an export reads a file from the store, so its message keeps no bytes.
+            // The bytes of a large file take tens of milliseconds to copy and to hash.
+            let shared = matches!(kind, CloudDocKind::Voice | CloudDocKind::Sticker)
+                .then(|| SharedBytes::from(done.bytes));
             if let Some(list) = c.messages.get_mut(&chat.stable_key())
                 && let Some(msg) = list.iter_mut().find(|m| m.id == message_id)
             {
-                apply_document_download(msg, kind, &shared);
+                apply_document_download(msg, kind, shared.as_ref());
             }
             let disc_hit = super::discussion::for_message_mut(c, chat, message_id, |msg| {
-                apply_document_download(msg, kind, &shared);
+                apply_document_download(msg, kind, shared.as_ref());
             });
             let mut dirty = DirtySlices::PROFILE;
             if c.active_chat == Some(chat) {
@@ -846,6 +859,7 @@ fn apply_completed_download(c: &mut TelegramClient, done: CompletedDownload) -> 
         DownloadTarget::CloudDocumentThumb {
             chat, message_id, ..
         } => {
+            let shared = SharedBytes::from(done.bytes);
             if let Some(list) = c.messages.get_mut(&chat.stable_key())
                 && let Some(msg) = list.iter_mut().find(|m| m.id == message_id)
             {
@@ -870,6 +884,7 @@ fn apply_completed_download(c: &mut TelegramClient, done: CompletedDownload) -> 
             is_voice,
             ..
         } => {
+            let shared = (is_photo || is_voice).then(|| SharedBytes::from(done.bytes));
             if let Some(list) = c.secret_messages.get_mut(&chat_id)
                 && let Some(msg) = list.iter_mut().find(|m| m.id == message_id)
             {
@@ -881,11 +896,11 @@ fn apply_completed_download(c: &mut TelegramClient, done: CompletedDownload) -> 
                         true,
                         _,
                     ) => {
-                        *bytes = Some(shared);
+                        *bytes = shared;
                         *downloading = false;
                     }
                     (Some(MessageAttachment::VoiceNote { ogg_bytes, .. }), _, true) => {
-                        *ogg_bytes = Some(shared);
+                        *ogg_bytes = shared;
                     }
                     (
                         Some(MessageAttachment::Document {
@@ -938,13 +953,17 @@ fn apply_photo_download(msg: &mut ChatMessage, shared: &SharedBytes) {
     }
 }
 
-fn apply_document_download(msg: &mut ChatMessage, kind: CloudDocKind, shared: &SharedBytes) {
+fn apply_document_download(
+    msg: &mut ChatMessage,
+    kind: CloudDocKind,
+    shared: Option<&SharedBytes>,
+) {
     match (&mut msg.attachment, kind) {
         (Some(MessageAttachment::VoiceNote { ogg_bytes, .. }), CloudDocKind::Voice) => {
-            *ogg_bytes = Some(shared.clone());
+            *ogg_bytes = shared.cloned();
         }
         (Some(MessageAttachment::Sticker { bytes, .. }), CloudDocKind::Sticker) => {
-            *bytes = Some(shared.clone());
+            *bytes = shared.cloned();
         }
         (
             Some(MessageAttachment::Document {

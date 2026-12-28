@@ -2180,6 +2180,7 @@ fn extract_document_media(
         };
         let attachment = MessageAttachment::Video {
             file_name: display_name.clone(),
+            mime_type: doc.mime_type.clone(),
             duration_secs,
             width,
             height,
@@ -2190,7 +2191,7 @@ fn extract_document_media(
             downloaded: false,
             downloading: false,
         };
-        let deferred = (doc.size <= 64 * 1024 * 1024).then(|| DownloadTarget::CloudDocument {
+        let deferred = Some(DownloadTarget::CloudDocument {
             chat,
             message_id,
             doc_id: doc.id,
@@ -2220,12 +2221,13 @@ fn extract_document_media(
         let attachment = MessageAttachment::Audio {
             title,
             performer: performer.filter(|p| !p.is_empty()),
+            mime_type: doc.mime_type.clone(),
             duration_secs,
             size_bytes: doc.size,
             downloaded: false,
             downloading: false,
         };
-        let deferred = (doc.size <= 64 * 1024 * 1024).then(|| DownloadTarget::CloudDocument {
+        let deferred = Some(DownloadTarget::CloudDocument {
             chat,
             message_id,
             doc_id: doc.id,

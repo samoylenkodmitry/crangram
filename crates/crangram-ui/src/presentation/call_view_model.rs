@@ -2,6 +2,7 @@
 
 use coroflow::{FlowExt, MainScope, MutableStateFlow, StateFlow};
 use crangram_client::model::{ChatId, ClientCommand, VoipCallView};
+use crangram_voip::protocol::CallState;
 
 use crate::data::TelegramRepository;
 
@@ -27,15 +28,32 @@ impl CallViewModel {
         let minimized = MutableStateFlow::new(initial == CallPresentation::Minimized);
         let call_flow = telegram.call();
         let minimized_reset = minimized.clone();
+        let identity = |call: VoipCallView| {
+            (
+                call.peer_user_id,
+                call.call_id,
+                call.state == CallState::IncomingRinging,
+            )
+        };
+        let mut previous = call_flow.value().map(identity);
         scope.launch(async move {
-            let mut had_call = call_flow.value().is_some();
             call_flow
+                .map(move |call| call.map(identity))
+                .distinct_until_changed()
                 .collect(move |current| {
-                    let has_call = current.is_some();
-                    if had_call && !has_call {
+                    // StateFlow can skip the empty snapshot between two calls.
+                    // The first server ID for a pending outgoing call belongs to that same call.
+                    let reset = match (previous, current) {
+                        (Some(_), None) => true,
+                        (Some((peer, id, _)), Some((next_peer, next_id, ringing))) => {
+                            peer != next_peer || (id != next_id && (id.is_some() || ringing))
+                        }
+                        _ => false,
+                    };
+                    if reset {
                         minimized_reset.set(false);
                     }
-                    had_call = has_call;
+                    previous = current;
                 })
                 .await;
         });

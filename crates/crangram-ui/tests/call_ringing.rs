@@ -2,16 +2,21 @@
 
 #![cfg(feature = "preview")]
 
+#[path = "support/header_blur.rs"]
+mod header_blur;
 mod support;
 
-use coroflow::MutableStateFlow;
+use std::rc::Rc;
+
+use coroflow::{MutableStateFlow, TestScheduler};
 use crangram_client::VoipCallView;
 use crangram_ui::PreviewCommands;
-use crangram_voip::protocol::{CallMedia, CallState};
+use crangram_voip::protocol::{CallEndReason, CallId, CallMedia, CallState};
 use support::{conversation, render_commands};
 
 fn incoming() -> VoipCallView {
     VoipCallView {
+        call_id: Some(CallId(1)),
         peer_name: "Caller".into(),
         peer_user_id: 1,
         state: CallState::IncomingRinging,
@@ -78,4 +83,93 @@ fn active_call_replaces_ringing_actions_with_audio_controls() {
     robot.find_by_text("Mute").assert_exists();
     assert!(!robot.find_by_text("Accept").exists());
     assert!(!robot.find_by_tag("incoming-call-pulse").exists());
+}
+
+#[test]
+fn a_new_ring_replaces_the_old_banner_without_an_intermediate_empty_snapshot() {
+    for insets in header_blur::insets() {
+        let mut snap = conversation();
+        let mut call = incoming();
+        call.call_id = Some(CallId(7));
+        call.state = CallState::Active;
+        snap.active_call = Some(call.clone());
+        let updates = MutableStateFlow::new(snap.clone());
+        let time = Rc::new(TestScheduler::new());
+        let observer = PreviewCommands::default().with_snapshots(updates.as_state_flow());
+        let mut robot =
+            support::render_with_insets(snap.clone(), observer, Some(Rc::clone(&time)), insets);
+        robot.set_viewport(320, 640);
+        time.run_current();
+        robot.wait_for_motion();
+        assert!(robot.find_by_text("Minimize").click());
+        time.run_current();
+        robot.wait_for_motion();
+        let banner = robot
+            .find_by_text("Expand")
+            .bounds()
+            .expect("minimized call");
+        assert!(banner.y >= insets.top);
+        header_blur::check_header(&mut robot, "chat-header-info", banner.y + banner.height);
+
+        call.state = CallState::Ended(CallEndReason::Hangup);
+        call.end_reason = Some(CallEndReason::Hangup);
+        snap.active_call = Some(call);
+        updates.set(snap.clone());
+        time.run_current();
+        robot.wait_for_motion();
+
+        // The same person calls back before the old status has disappeared.
+        snap.active_call = Some(incoming());
+        updates.set(snap.clone());
+        time.run_current();
+        robot.advance_time(0);
+        robot.find_by_text("Accept").assert_exists();
+        robot.find_by_text("Decline").assert_exists();
+        assert!(!robot.find_by_text("Expand").exists());
+
+        assert!(robot.find_by_text("Minimize").click());
+        time.run_current();
+        robot.wait_for_motion();
+        let mut ringing = incoming();
+        ringing.peer_name = "Updated name".into();
+        snap.active_call = Some(ringing);
+        updates.set(snap.clone());
+        time.run_current();
+        robot.wait_for_motion();
+        robot.find_by_text("Expand").assert_exists();
+        assert!(!robot.find_by_text("Accept").exists());
+
+        // The flow can also skip the entire end of the previous call.
+        let mut callback = incoming();
+        callback.call_id = Some(CallId(2));
+        snap.active_call = Some(callback);
+        updates.set(snap);
+        time.run_current();
+        robot.advance_time(0);
+        robot.find_by_text("Accept").assert_exists();
+    }
+}
+
+#[test]
+fn the_server_id_keeps_a_pending_outgoing_call_minimized() {
+    let mut snapshot = conversation();
+    let mut call = incoming();
+    call.call_id = None;
+    call.state = CallState::RequestingDh;
+    snapshot.active_call = Some(call.clone());
+    let updates = MutableStateFlow::new(snapshot.clone());
+    let time = Rc::new(TestScheduler::new());
+    let observer = PreviewCommands::default().with_snapshots(updates.as_state_flow());
+    let mut robot = render_commands(snapshot.clone(), observer, Some(Rc::clone(&time)));
+    assert!(robot.find_by_text("Minimize").click());
+    time.run_current();
+    robot.wait_for_motion();
+    call.call_id = Some(CallId(11));
+    call.state = CallState::WaitingAccept;
+    snapshot.active_call = Some(call);
+    updates.set(snapshot);
+    time.run_current();
+    robot.wait_for_motion();
+    robot.find_by_text("Expand").assert_exists();
+    assert!(!robot.find_by_text("Minimize").exists());
 }

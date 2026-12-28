@@ -4,6 +4,8 @@
 
 use std::{cell::RefCell, rc::Rc};
 
+#[path = "support/header_blur.rs"]
+mod header_blur;
 mod support;
 
 use crangram_client::{
@@ -158,6 +160,7 @@ fn shared_track_uses_a_readable_label_and_requests_playback() {
     snap.active_messages[0].attachment = Some(MessageAttachment::Audio {
         title: "Learning_Rust.m4a".into(),
         performer: None,
+        mime_type: "audio/mp4".into(),
         duration_secs: 30,
         size_bytes: 200,
         downloaded: false,
@@ -169,13 +172,8 @@ fn shared_track_uses_a_readable_label_and_requests_playback() {
     robot.find_by_text("Learning Rust").assert_exists();
     assert!(robot.find_by_tag("shared-item-1").click());
     robot.wait_for_idle();
-    assert!(commands.borrow().iter().any(|c| matches!(
-        c,
-        ClientCommand::DownloadDocument {
-            chat: CHAT,
-            message_id: 1
-        }
-    )));
+    let plays = |command: &ClientCommand| matches!(command, ClientCommand::StreamMedia(stream) if stream.is_of(CHAT, 1));
+    assert!(commands.borrow().iter().any(plays));
 }
 
 #[test]
@@ -289,4 +287,34 @@ fn channel_info_drawer_exposes_leave_channel_action() {
             action: ChannelMembershipAction::Leave
         } if *chat == channel
     )));
+}
+
+#[test]
+fn the_profile_blurs_tracks_under_its_controls_after_scrolling() {
+    for insets in header_blur::insets() {
+        let mut snapshot = profile();
+        let info = snapshot.chat_info.as_mut().expect("profile");
+        info.active_tab = SharedMediaTab::Audio;
+        let track = &info.shared_items[0];
+        info.shared_items = (1..=12)
+            .map(|id| SharedMediaItem {
+                message_id: id,
+                title: format!("Track {id}"),
+                ..track.clone()
+            })
+            .collect();
+        let mut robot = support::render_with_insets(
+            snapshot,
+            crangram_ui::PreviewCommands::default(),
+            None,
+            insets,
+        );
+        robot.set_viewport(320, 640);
+        robot.wait_for_motion();
+        let from = robot.find_by_text("Audio").center().expect("audio tab");
+        let to = robot.find_by_text("Alice").center().expect("name");
+        robot.drag(from.x, from.y, to.x, to.y);
+        header_blur::check_header(&mut robot, "info-more", insets.top);
+        robot.find_by_text("Track 6").assert_exists();
+    }
 }

@@ -440,6 +440,8 @@ fn AlbumTile(
         }
         Some(MessageAttachment::Video {
             file_name,
+            mime_type,
+            size_bytes,
             duration_secs,
             is_gif,
             is_round,
@@ -452,6 +454,8 @@ fn AlbumTile(
                 chat: chat_id,
                 message_id: msg_id,
                 file_name: file_name.clone(),
+                mime_type,
+                size_bytes,
                 duration_secs,
                 is_gif,
                 is_round,

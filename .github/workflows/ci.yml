@@ -57,9 +57,9 @@ jobs:
       - name: Clippy (workspace)
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Clippy (crangram-ui preview)
-        run: cargo clippy -p crangram-ui --features preview --all-targets -- -D warnings
+        run: cargo clippy -p crangram-ui --features preview,video --all-targets -- -D warnings
       - name: Headless chat tests
-        run: cargo test --locked -p crangram-client -p crangram-ui --features crangram-ui/preview --tests
+        run: cargo test --locked -p crangram-client -p crangram-ui --features crangram-ui/preview,crangram-ui/video --tests
 
   desktop:
     name: Desktop ${{ matrix.os }}
