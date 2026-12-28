@@ -177,6 +177,15 @@ impl DownloadTarget {
         }
     }
 
+    /// Whether both targets name one document, perhaps with different file references.
+    pub(crate) fn is_same_document(&self, other: &Self) -> bool {
+        matches!(
+            (self, other),
+            (Self::CloudDocument { doc_id: one, .. }, Self::CloudDocument { doc_id: two, .. })
+                if one == two
+        )
+    }
+
     pub(crate) fn to_location(&self) -> enums::InputFileLocation {
         match self {
             Self::CloudPhoto {
@@ -590,6 +599,16 @@ impl MediaQueue {
     /// their own share of the requests, so the pictures of a chat still arrive beside a video.
     pub fn open_stream(&mut self, stream: &MediaStream, target: DownloadTarget) {
         self.streams.open(self.ids.next(), stream, target);
+    }
+
+    /// Returns the next stream that waits for a new file reference, with its old target.
+    pub(crate) fn next_expired_stream(&mut self) -> Option<(u64, &DownloadTarget)> {
+        self.streams.next_expired()
+    }
+
+    /// Goes on with the stream `job_id` from a target with a new file reference.
+    pub(crate) fn renew_stream(&mut self, job_id: u64, target: DownloadTarget) {
+        self.streams.renew(job_id, target);
     }
 
     /// Enqueues a cloud or Secret Chat upload, encrypting Secret Chat files with AES-256-IGE.

@@ -15,7 +15,9 @@ use crangram_client::{
 use crangram_crypto::{Aes256Ctr, sha256};
 use crangram_tl::api::{enums, functions, types};
 
-use crate::support::{CHAT, Reply, SignedIn, blobs::lock, calls, file, file_part, history, photo};
+use crate::support::{
+    CHAT, Reply, SignedIn, blobs::lock, calls, file, file_part, history, photo, reference_of,
+};
 
 const FILM: i32 = 40;
 const PHOTO: i32 = 41;
@@ -36,6 +38,10 @@ fn film_message(size: usize) -> enums::MessageMedia {
 }
 
 fn film_message_of(id: i32, size: usize) -> enums::MessageMedia {
+    film_with_reference(id, size, 1)
+}
+
+fn film_with_reference(id: i32, size: usize, reference: u8) -> enums::MessageMedia {
     enums::MessageMedia::Document(Box::new(types::MessageMediaDocument {
         nopremium: false,
         spoiler: false,
@@ -45,7 +51,7 @@ fn film_message_of(id: i32, size: usize) -> enums::MessageMedia {
         document: Some(enums::Document::Document(Box::new(types::Document {
             id: i64::from(id),
             access_hash: 1,
-            file_reference: vec![1],
+            file_reference: vec![reference],
             date: 1_700_000_000,
             mime_type: "video/mp4".to_owned(),
             size: size as i64,
@@ -240,6 +246,73 @@ fn a_flood_wait_delays_a_film_and_does_not_end_it() {
     let start = Instant::now();
     assert_eq!(read(&mut app, &stream, 0, 1000).unwrap(), film(0..1000));
     assert!(start.elapsed() >= Duration::from_millis(900));
+}
+
+// Serves a film whose file reference expires after the first mebibyte. The next history of the
+// chat has `next` in the place of the film. It counts the histories.
+fn aging_cinema(
+    next: enums::MessageMedia,
+) -> (
+    Arc<Mutex<usize>>,
+    impl FnMut(&[u8]) -> Reply + Send + 'static,
+) {
+    let histories = Arc::new(Mutex::new(0));
+    let count = Arc::clone(&histories);
+    let answer = move |query: &[u8]| {
+        if calls::<functions::messages::GetHistory>(query) {
+            let mut count = lock(&count);
+            *count += 1;
+            let shown = if *count == 1 {
+                film_message(FILM_BYTES)
+            } else {
+                next.clone()
+            };
+            return Reply::Result(history(&[(FILM, shown)]));
+        }
+        match file_part(query) {
+            Some((_, offset, _)) if offset >= 1 << 20 && reference_of(query) == Some(1) => {
+                Reply::Error(400, "FILE_REFERENCE_EXPIRED".to_owned())
+            }
+            Some((_, offset, limit)) => file(film(offset..offset + limit)),
+            None => Reply::unknown(),
+        }
+    };
+    (histories, answer)
+}
+
+#[test]
+fn a_film_goes_on_after_its_file_reference_expires() {
+    let (histories, answer) = aging_cinema(film_with_reference(FILM, FILM_BYTES, 2));
+    let mut app = SignedIn::new(answer);
+    let stream = play(&mut app, FILM_BYTES);
+
+    let whole = 0..3 << 20;
+    assert_eq!(
+        read(&mut app, &stream, 0, whole.end).unwrap(),
+        film(whole),
+        "the film stops at the old reference"
+    );
+    assert_eq!(*lock(&histories), 2, "one question renews the reference");
+
+    // A player that opens later starts with the new reference.
+    let again = play(&mut app, FILM_BYTES);
+    let far = 90 << 20;
+    assert_eq!(
+        read(&mut app, &again, far, 1000).unwrap(),
+        film(far..far + 1000)
+    );
+    assert_eq!(*lock(&histories), 2);
+}
+
+#[test]
+fn a_message_that_got_another_file_ends_the_film() {
+    let (_, answer) = aging_cinema(film_message_of(FILM + 9, FILM_BYTES));
+    let mut app = SignedIn::new(answer);
+    let stream = play(&mut app, FILM_BYTES);
+
+    let error = read(&mut app, &stream, 0, 3 << 20).expect_err("bytes of another file");
+
+    assert_eq!(error.kind(), io::ErrorKind::Other);
 }
 
 #[test]

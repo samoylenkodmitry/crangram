@@ -17,6 +17,8 @@ use crate::{
 const MOST_REQUESTS_PER_DC: usize = 8;
 const MOST_RETRIES: u8 = 5;
 const RETRY_AFTER_MS: u64 = 1_000;
+// Telegram writes `FILE_REFERENCE_EXPIRED`, `FILE_REFERENCE_INVALID` and `FILE_REFERENCE_EMPTY`.
+const EXPIRED_REFERENCE: &str = "FILE_REFERENCE_";
 
 /// The kind of data center that has the next part of a file.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -54,6 +56,16 @@ struct StreamJob {
     requests: Vec<Request>,
     retries: u8,
     wait_until_ms: u64,
+    reference: Reference,
+}
+
+/// The file reference in the target of a job. Telegram lets it expire after some time.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reference {
+    Valid,
+    Expired,
+    /// The home data center has a question for the message with a new reference.
+    Asked,
 }
 
 struct Request {
@@ -86,7 +98,31 @@ impl StreamQueue {
             requests: Vec::new(),
             retries: 0,
             wait_until_ms: 0,
+            reference: Reference::Valid,
         });
+    }
+
+    /// The next job that needs a new file reference, with the target that lost it.
+    pub(crate) fn next_expired(&mut self) -> Option<(u64, &DownloadTarget)> {
+        let job = self
+            .jobs
+            .iter_mut()
+            .find(|job| job.reference == Reference::Expired)?;
+        job.reference = Reference::Asked;
+        Some((job.id, &job.target))
+    }
+
+    /// Goes on with the job `id` after its message came with a new file reference.
+    pub(crate) fn renew(&mut self, id: u64, target: DownloadTarget) {
+        let Some(job) = self.jobs.iter_mut().find(|job| job.id == id) else {
+            return;
+        };
+        if job.target.is_same_document(&target) {
+            job.target = target;
+            job.reference = Reference::Valid;
+        } else {
+            job.feed.fail("the message has another file now");
+        }
     }
 
     /// Drops the jobs that lost their player.
@@ -322,6 +358,10 @@ impl StreamQueue {
         } else if (error.code >= 500 || error.code < 0) && job.retries < MOST_RETRIES {
             job.retries += 1;
             job.wait_until_ms = now_ms + RETRY_AFTER_MS;
+        } else if error.message.starts_with(EXPIRED_REFERENCE) && job.retries < MOST_RETRIES {
+            job.retries += 1;
+            job.requests.clear();
+            job.reference = Reference::Expired;
         } else {
             job.feed.fail(&error.message);
         }
@@ -339,8 +379,13 @@ impl StreamQueue {
 
     /// Asks the home data center again after its link was lost.
     pub(crate) fn reset_home(&mut self) {
-        for cdn in self.jobs.iter_mut().filter_map(|job| job.cdn.as_mut()) {
-            cdn.asked = false;
+        for job in &mut self.jobs {
+            if let Some(cdn) = &mut job.cdn {
+                cdn.asked = false;
+            }
+            if job.reference == Reference::Asked {
+                job.reference = Reference::Expired;
+            }
         }
     }
 
@@ -364,6 +409,7 @@ impl StreamJob {
 
     fn next_part(&self, now_ms: u64) -> Option<u64> {
         let waits = now_ms < self.wait_until_ms
+            || self.reference != Reference::Valid
             || self.cdn.as_ref().is_some_and(|cdn| cdn.question.is_some());
         if waits {
             return None;

@@ -509,6 +509,7 @@ pub(crate) fn pump_media_transfers(c: &mut TelegramClient) {
             }
         }
     }
+    super::file_reference::ask_for_expired(c);
     while let Some(ctrl) = c.media.next_cdn_home_request() {
         match ctrl {
             CdnHomeRequest::GetHashes { job_id, request } => match c.link.send_rpc(&request) {

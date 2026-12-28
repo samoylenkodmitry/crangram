@@ -399,6 +399,12 @@ pub(crate) fn calls<F: TlFunction>(query: &[u8]) -> bool {
     query.first_chunk() == Some(&F::CONSTRUCTOR_ID.to_le_bytes())
 }
 
+/// The first byte of the file reference in a request for a part of a document.
+pub(crate) fn reference_of(query: &[u8]) -> Option<u8> {
+    file_part(query)?;
+    query.get(29).copied()
+}
+
 /// The `(file id, offset, limit)` of a request for a part of a photo or a document.
 pub(crate) fn file_part(query: &[u8]) -> Option<(i64, usize, usize)> {
     if !calls::<api::functions::upload::GetFile>(query) {

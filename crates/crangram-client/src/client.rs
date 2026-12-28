@@ -9,6 +9,7 @@ pub use discussion_peer::DiscussionPeer;
 mod draft_target;
 pub use draft_target::DraftTarget;
 mod expressions;
+mod file_reference;
 mod forwarding;
 mod messaging;
 mod scheduled;
@@ -223,6 +224,10 @@ pub(crate) enum PendingRpc {
     },
     DownloadPart {
         job_id: u64,
+    },
+    RenewFileReference {
+        job_id: u64,
+        message_id: i64,
     },
     GetCdnFileHashes {
         job_id: u64,
@@ -1185,6 +1190,9 @@ impl TelegramClient {
                     self.media.fail_download(job_id);
                 }
             },
+            PendingRpc::RenewFileReference { job_id, message_id } => {
+                file_reference::on_message(self, job_id, message_id, body);
+            }
             PendingRpc::GetCdnFileHashes { job_id } => {
                 match Vec::<types::FileHash>::from_bytes(body) {
                     Ok(hashes) => self.media.on_cdn_hashes_result(job_id, hashes),
@@ -1282,6 +1290,11 @@ impl TelegramClient {
                 if let Some(target_dc) = self.media.on_download_error(job_id, &error) {
                     transfers::ensure_media_link(self, target_dc);
                 }
+                return;
+            }
+            PendingRpc::RenewFileReference { job_id, .. } => {
+                log::warn!("the message of a stream did not come: {error}");
+                self.media.fail_download(job_id);
                 return;
             }
             PendingRpc::GetCdnFileHashes { job_id } | PendingRpc::ReuploadCdnFile { job_id } => {
