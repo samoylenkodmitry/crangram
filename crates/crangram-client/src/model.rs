@@ -1263,6 +1263,8 @@ pub struct AppSnapshot {
     pub message_read_by: Option<MessageReadByState>,
     /// Forum topics loaded for the active forum supergroup, if any.
     pub forum_topics: Vec<ForumTopicSummary>,
+    /// Availability of the next page for the active forum.
+    pub forum_paging: crate::ForumPaging,
     /// Selected forum topic ID when filtering a forum supergroup (`None` = All topics).
     pub active_forum_topic_id: Option<i32>,
     /// Remote `@username` / contact search results for `NewChatDialog`.
@@ -1680,6 +1682,8 @@ pub enum ClientCommand {
     },
     /// Asks Telegram again for the topics of a forum supergroup.
     RefreshForumTopics(ChatId),
+    /// Requests the next topic page or retries a failed request in the visible forum.
+    LoadMoreForumTopics(ChatId),
     /// Accepts a pending incoming Secret Chat request.
     AcceptSecretChat {
         /// Secret chat ID.

@@ -12,15 +12,27 @@ use crangram_client::model::{
 use cranpose::prelude::{Key, KeyEvent};
 use support::{CHAT, conversation, render};
 
-const TINY_PNG: &[u8] = &[
-    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
-    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
-    0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00,
-    0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D, 0xB0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E,
-    0x44, 0xAE, 0x42, 0x60, 0x82,
-];
+const PIXELS: (u32, u32) = (1920, 1080);
 
 fn photo_message(id: i64, caption: &str) -> ChatMessage {
+    use cranpose_services::{default_http_client, image_loader};
+
+    let mut png = Vec::new();
+    let (width, height) = PIXELS;
+    let mut encoder = png::Encoder::new(&mut png, width, height);
+    encoder.set_compression(png::Compression::Fast);
+    let mut writer = encoder.write_header().expect("image header");
+    writer
+        .write_image_data(&vec![id.to_le_bytes()[0]; (width * height) as usize])
+        .expect("image data");
+    writer.finish().expect("complete image");
+    let bytes = SharedBytes::from(png);
+    // The decode worker runs on its own clock. Await its result before
+    // driving gestures with the robot's frame clock.
+    let request = crangram_ui::photo_request(CHAT, id, &bytes);
+    let bitmap = pollster::block_on(image_loader().load(default_http_client(), &request))
+        .expect("decode the original");
+    assert_eq!((bitmap.width(), bitmap.height()), PIXELS);
     ChatMessage {
         protected: false,
         comments: None,
@@ -41,9 +53,9 @@ fn photo_message(id: i64, caption: &str) -> ChatMessage {
         delivery: DeliveryState::Read,
         reactions: vec![],
         attachment: Some(MessageAttachment::Photo {
-            bytes: Some(SharedBytes::from(TINY_PNG.to_vec())),
+            bytes: Some(bytes),
             width: 320,
-            height: 240,
+            height: 180,
             caption: String::new(),
             downloading: false,
         }),
@@ -98,17 +110,8 @@ fn gallery_navigates_across_chat_photos_zooms_saves_and_closes() {
 
     assert!(!robot.find_by_tag("gallery-zoom-btn").exists());
     robot.find_by_text("100%").assert_exists();
-    for time in [1000, 1200] {
-        let shell = robot.shell_mut();
-        let mut event = shell.exact_pointer_event_time(None);
-        event.platform_time_ms = Some(time);
-        shell.set_cursor_at_event_time(x, y, event);
-        assert!(shell.pointer_pressed_at_event_time(event));
-        event.platform_time_ms = Some(time + 30);
-        shell.pointer_released_at_event_time(event);
-    }
-    robot.wait_for_motion();
-    robot.find_by_text("200%").assert_exists();
+    double_tap(&mut robot, x, y);
+    robot.find_by_text("400%").assert_exists();
     robot.drag(x * 1.8, y, x * 0.2, y);
     robot.wait_for_motion();
     robot.find_by_text("1 of 2 · 12:11").assert_exists();
@@ -351,4 +354,41 @@ fn two_fingers_zoom_the_active_photo_without_paging() {
     robot.drag(x * 1.8, y, x * 0.2, y);
     robot.wait_for_motion();
     robot.find_by_text("1 of 2 · 12:11").assert_exists();
+}
+
+fn double_tap(robot: &mut support::Robot, x: f32, y: f32) {
+    for time in [1000, 1200] {
+        let shell = robot.shell_mut();
+        let mut event = shell.exact_pointer_event_time(None);
+        event.platform_time_ms = Some(time);
+        shell.set_cursor_at_event_time(x, y, event);
+        assert!(shell.pointer_pressed_at_event_time(event));
+        event.platform_time_ms = Some(time + 30);
+        shell.pointer_released_at_event_time(event);
+    }
+    robot.wait_for_motion();
+}
+
+#[test]
+fn double_tap_maps_source_pixels_to_device_pixels_on_a_dense_screen() {
+    for (density, expected) in [(2.0, "200%"), (3.0, "133%")] {
+        let mut snap = conversation();
+        snap.active_messages = vec![photo_message(15, "Original")];
+        let mut robot = render(snap, |_| {});
+        robot.shell_mut().set_density(density);
+        robot.wait_for_motion();
+        assert!(robot.find_by_tag("photo-attachment-15").click());
+        robot.wait_for_motion();
+        let stage = robot
+            .find_by_tag("gallery-stage")
+            .bounds()
+            .expect("surface");
+        assert_eq!(stage.width, 480.0);
+        double_tap(&mut robot, stage.width / 2.0, stage.height / 2.0);
+        let texts = robot.get_all_text();
+        assert!(
+            texts.iter().any(|text| text == expected),
+            "density {density}: {texts:?}"
+        );
+    }
 }

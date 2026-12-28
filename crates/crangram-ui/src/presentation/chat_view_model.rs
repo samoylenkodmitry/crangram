@@ -719,6 +719,18 @@ impl ChatViewModel {
             .dispatch(ClientCommand::RefreshForumTopics(chat));
     }
 
+    pub(crate) fn on_load_more_topics(&self, chat: ChatId, expected: crangram_client::ForumPaging) {
+        // A navigation transition can show two copies of the pane. Only the
+        // first one can start the page that is still current in the repository.
+        if self.forum_page.value() == ForumPage::Topics
+            && self.telegram.active_chat().value() == Some(chat)
+            && self.telegram.messages().value().forum_paging == expected
+        {
+            self.telegram
+                .dispatch(ClientCommand::LoadMoreForumTopics(chat));
+        }
+    }
+
     pub(crate) fn on_show_messages(&self) {
         self.forum_page.set(ForumPage::Messages);
     }
