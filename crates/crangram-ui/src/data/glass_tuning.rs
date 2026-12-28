@@ -188,8 +188,10 @@ impl GlassKnob {
             (Self::Brightness, Accents) => 0.16,
             (Self::Brightness, _) => 0.08,
             (Self::TintDark, Bars | Bubbles) => 0.36,
-            (Self::TintDark, Cards) => 0.35,
-            (Self::TintLight, Bars | Cards | Bubbles) => 0.52,
+            // A menu opens over text. Its tint keeps the labels readable without a blur.
+            (Self::TintDark, Cards) => 0.75,
+            (Self::TintLight, Cards) => 0.82,
+            (Self::TintLight, Bars | Bubbles) => 0.52,
             (Self::TintDark | Self::TintLight, Pills) => 1.0,
             (Self::TintDark | Self::TintLight, Accents) => 0.8,
             (Self::RimWidth, Accents) => 0.9,

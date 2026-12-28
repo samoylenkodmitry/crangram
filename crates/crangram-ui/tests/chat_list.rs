@@ -356,6 +356,12 @@ fn the_search_is_a_round_button_until_it_is_asked_for() {
     let field = robot.find_by_tag("dialog-search-input").bounds();
     let field = field.expect("the field");
     assert!(field.width > 380.0, "the field is as wide as the header");
+    let close = robot.find_by_tag("close-search-btn").bounds();
+    let close = close.expect("the close button");
+    assert!(
+        close.x >= field.x + field.width,
+        "the close button stands after the field"
+    );
     assert!(!robot.find_by_tag("dialog-list-title").exists());
     assert!(robot.shell_mut().on_paste("Chat 7"), "the field has focus");
     robot.wait_for_motion();

@@ -124,7 +124,10 @@ pub(crate) fn DialogListHeader(
                 );
             }
             if has_field || open {
-                OpenSearch(search.clone(), shown, can_submit, palette, vm);
+                let search = search.clone();
+                Box(Modifier::empty().fill_max_size(), BoxSpec::new(), move || {
+                    OpenSearch(search.clone(), shown, can_submit, palette, vm);
+                });
             }
         },
     );
