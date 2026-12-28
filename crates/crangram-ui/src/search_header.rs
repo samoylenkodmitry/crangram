@@ -7,8 +7,8 @@ use cranpose::{
     prelude::{
         Alignment, BackHandler, Box, BoxSpec, BoxWithConstraints, BoxWithConstraintsScope, Color,
         Constraints, GraphicsLayer, LaunchedEffect, LayoutModifierMeasureResult, Modifier, Row,
-        RowSpec, Size, Spacer, TextFieldState, TextWithOptions, VerticalAlignment, composable,
-        derivedStateOf, local_focus_manager, mutableStateOf,
+        RowSpec, Size, Spacer, TextFieldBuffer, TextFieldState, TextWithOptions, VerticalAlignment,
+        composable, derivedStateOf, local_focus_manager, mutableStateOf,
     },
     text::FontWeight,
 };
@@ -71,7 +71,7 @@ impl SearchField {
     }
 
     pub(crate) fn clear(&self, vm: Handle<DialogListViewModel>) {
-        self.text.edit(|buf| buf.clear());
+        self.text.edit(TextFieldBuffer::clear);
         vm.get().on_query_changed(String::new());
     }
 
@@ -260,7 +260,6 @@ fn OpenSearch(
         BoxSpec::new(),
         move || {
             let search = on_close.clone();
-            let focus_manager = focus_manager.clone();
             VectorIconButtonWithModifier(
                 IconKind::Close,
                 IconButtonSpec::round(palette.surface, palette.text_primary, BUTTON),

@@ -57,8 +57,7 @@ impl DialogListUiState {
         self.folder_pages
             .iter()
             .find(|page| page.folder_id == folder_id)
-            .map(|page| Arc::clone(&page.dialogs))
-            .unwrap_or_default()
+            .map_or_else(Arc::default, |page| Arc::clone(&page.dialogs))
     }
 }
 
