@@ -2,7 +2,7 @@
 
 use aes::{
     Aes256,
-    cipher::{BlockDecrypt, BlockEncrypt, KeyInit, generic_array::GenericArray},
+    cipher::{BlockCipherDecrypt, BlockCipherEncrypt, KeyInit},
 };
 use zeroize::Zeroize;
 
@@ -73,7 +73,7 @@ pub fn aes256_ige_decrypt_in_place(
 }
 
 pub(crate) fn ige_encrypt_aligned(key: &[u8; 32], iv: &[u8; 32], buf: &mut [u8]) {
-    let cipher = Aes256::new(GenericArray::from_slice(key));
+    let cipher = Aes256::new(key.into());
     let mut prev_c = [0u8; BLOCK_SIZE];
     let mut prev_p = [0u8; BLOCK_SIZE];
     prev_c.copy_from_slice(&iv[..BLOCK_SIZE]);
@@ -85,7 +85,7 @@ pub(crate) fn ige_encrypt_aligned(key: &[u8; 32], iv: &[u8; 32], buf: &mut [u8])
     for chunk in chunks {
         plain_block = *chunk;
         xor_block(&mut work, &plain_block, &prev_c);
-        cipher.encrypt_block(GenericArray::from_mut_slice(&mut work));
+        cipher.encrypt_block((&mut work).into());
         xor_block(chunk, &work, &prev_p);
         prev_c = *chunk;
         prev_p = plain_block;
@@ -98,7 +98,7 @@ pub(crate) fn ige_encrypt_aligned(key: &[u8; 32], iv: &[u8; 32], buf: &mut [u8])
 }
 
 pub(crate) fn ige_decrypt_aligned(key: &[u8; 32], iv: &[u8; 32], buf: &mut [u8]) {
-    let cipher = Aes256::new(GenericArray::from_slice(key));
+    let cipher = Aes256::new(key.into());
     let mut prev_c = [0u8; BLOCK_SIZE];
     let mut prev_p = [0u8; BLOCK_SIZE];
     prev_c.copy_from_slice(&iv[..BLOCK_SIZE]);
@@ -110,7 +110,7 @@ pub(crate) fn ige_decrypt_aligned(key: &[u8; 32], iv: &[u8; 32], buf: &mut [u8])
     for chunk in chunks {
         cipher_block = *chunk;
         xor_block(&mut work, &cipher_block, &prev_p);
-        cipher.decrypt_block(GenericArray::from_mut_slice(&mut work));
+        cipher.decrypt_block((&mut work).into());
         xor_block(chunk, &work, &prev_c);
         prev_p = *chunk;
         prev_c = cipher_block;
