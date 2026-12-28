@@ -29,6 +29,7 @@ mod message_content;
 mod message_view;
 mod motion;
 mod paste_handler;
+mod photo_request;
 mod presentation;
 #[cfg(feature = "preview")]
 mod preview;
@@ -42,5 +43,6 @@ mod tide;
 mod widgets;
 
 pub use app::CrangramApp;
+pub use photo_request::photo_request;
 #[cfg(feature = "preview")]
 pub use preview::{CrangramPreview, PreviewCommands, PreviewOverlays};

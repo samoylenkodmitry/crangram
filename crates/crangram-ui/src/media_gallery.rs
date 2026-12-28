@@ -17,7 +17,7 @@ use cranpose_services::{ImageLoadState, rememberAsyncImage};
 use crate::{
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButtonWithModifier},
     theme::{CrangramPalette, text_style},
-    widgets::{Callback, content_image_key, single_line_options},
+    widgets::{Callback, single_line_options},
 };
 
 #[derive(Clone, PartialEq)]
@@ -370,10 +370,8 @@ fn GalleryPage(photo: GalleryItem, zoom: Option<ZoomState>, palette: CrangramPal
         let viewport = Size::new(bounds.max_width, bounds.max_height);
         let mut pixels = Size::new(photo.width as f32, photo.height as f32);
         let image = photo.bytes.as_ref().filter(|b| !b.is_empty()).map(|bytes| {
-            let name = format!("gallery-{}-{}", photo.chat.stable_key(), photo.message_id);
-            let key = content_image_key(&name, bytes);
             // Keep the original pixels available across every transform.
-            rememberAsyncImage(ImageRequest::bytes(key, bytes.to_arc())).value()
+            rememberAsyncImage(crate::photo_request(photo.chat, photo.message_id, bytes)).value()
         });
         if let Some(ImageLoadState::Ready(bitmap)) = &image {
             pixels = Size::new(bitmap.width() as f32, bitmap.height() as f32);
@@ -387,7 +385,10 @@ fn GalleryPage(photo: GalleryItem, zoom: Option<ZoomState>, palette: CrangramPal
                         viewport,
                         Size::new(pixels.width * fit, pixels.height * fit),
                     );
-                    zoom.set_double_tap_scale((1.0 / fit).max(2.0));
+                    // Pan uses layout units. Native zoom maps a source pixel
+                    // to a physical display pixel. Smaller photos start at fit.
+                    let native = 1.0 / (fit * density().density());
+                    zoom.set_double_tap_scale(if native > 1.0 { native } else { 2.0 });
                 }
             }
             modifier = modifier.zoomable(zoom).graphics_layer(move || zoom.layer());
@@ -597,15 +598,8 @@ fn GalleryThumbTile(
             if let Some(raw) = item.bytes.clone()
                 && !raw.is_empty()
             {
-                let prefix = format!(
-                    "gallery-thumb-{}-{}",
-                    item.chat.stable_key(),
-                    item.message_id
-                );
-                let key = content_image_key(&prefix, &raw);
-                let request = ImageRequest::bytes(key, raw.to_arc());
                 AsyncImage(
-                    request,
+                    crate::photo_request(item.chat, item.message_id, &raw),
                     None,
                     Modifier::empty().fill_max_size(),
                     ContentScale::Crop,
