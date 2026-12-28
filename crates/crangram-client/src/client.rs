@@ -6,6 +6,8 @@ mod chat_tools;
 mod discussion;
 mod discussion_peer;
 pub use discussion_peer::DiscussionPeer;
+mod draft_target;
+pub use draft_target::DraftTarget;
 mod expressions;
 mod forwarding;
 mod messaging;
@@ -92,7 +94,7 @@ pub(crate) enum PendingRpc {
     ScheduledHistory,
     ScheduledChange,
     ScheduleText {
-        chat: ChatId,
+        target: DraftTarget,
         text: String,
     },
     ForwardMessage {
@@ -354,6 +356,7 @@ pub struct TelegramClient {
     pub(crate) queued_avatars: HashSet<String>,
     pub(crate) avatar_cache: HashMap<i64, SharedBytes>,
     pub(crate) drafts: HashMap<i64, String>,
+    pub(crate) topic_drafts: crate::storage::TopicDrafts,
     pub(crate) contacts: Vec<ContactSummary>,
     pub(crate) contact_search_results: Vec<ContactSummary>,
     pub(crate) folders: Vec<FolderTab>,
@@ -409,6 +412,10 @@ impl TelegramClient {
         });
         let drafts = load_drafts().unwrap_or_else(|err| {
             log::warn!("failed to load drafts: {err}");
+            HashMap::new()
+        });
+        let topic_drafts = crate::storage::load_topic_drafts().unwrap_or_else(|err| {
+            log::warn!("failed to load forum drafts: {err}");
             HashMap::new()
         });
         let dark_theme_override = load_theme_override().unwrap_or_else(|err| {
@@ -524,6 +531,7 @@ impl TelegramClient {
             queued_avatars: HashSet::new(),
             avatar_cache: HashMap::new(),
             drafts,
+            topic_drafts,
             contacts: Vec::new(),
             contact_search_results: Vec::new(),
             folders,
@@ -750,7 +758,22 @@ impl TelegramClient {
                 messaging::handle_mark_read(self, chat, max_id);
             }
             ClientCommand::SaveDraft { chat, text } => {
-                messaging::handle_save_draft(self, chat, text);
+                DraftTarget {
+                    chat,
+                    topic_id: None,
+                }
+                .save(self, text);
+            }
+            ClientCommand::SaveTopicDraft {
+                chat,
+                topic_id,
+                text,
+            } => {
+                DraftTarget {
+                    chat,
+                    topic_id: Some(topic_id),
+                }
+                .save(self, text);
             }
             ClientCommand::PinDialog { chat, pinned } => {
                 let state = if pinned {
@@ -1002,8 +1025,8 @@ impl TelegramClient {
             }
             PendingRpc::ScheduledHistory => scheduled::on_history(self, req_msg_id, body),
             PendingRpc::ScheduledChange => scheduled::on_change(self, req_msg_id, body, now_ms),
-            PendingRpc::ScheduleText { chat, text } => {
-                scheduled_text::on_result(self, chat, &text, body, now_ms);
+            PendingRpc::ScheduleText { target, text } => {
+                scheduled_text::on_result(self, target, &text, body, now_ms);
             }
             PendingRpc::Discussion(request) => discussion::on_result(self, request, body, now_ms),
             PendingRpc::SendCode { phone } => auth::on_send_code(self, phone, body),
@@ -1193,8 +1216,8 @@ impl TelegramClient {
                 scheduled::fail(self, req_msg_id, format_rpc_error(&error));
                 return;
             }
-            PendingRpc::ScheduleText { chat, .. } => {
-                scheduled_text::failed(self, chat, format_rpc_error(&error));
+            PendingRpc::ScheduleText { target, .. } => {
+                scheduled_text::failed(self, target.chat, format_rpc_error(&error));
                 return;
             }
             PendingRpc::Discussion(_) => {

@@ -5,7 +5,7 @@ use crangram_tl::{
     api::{enums, functions::messages::SendMessage},
 };
 
-use super::{PendingRpc, TelegramClient, messaging, sync};
+use super::{DraftTarget, PendingRpc, TelegramClient, sync};
 use crate::{ChatId, DirtySlices, ScheduledSend, schedule_now, scheduled_timestamp};
 
 pub(super) fn can_send_when_online(c: &TelegramClient, chat: ChatId) -> bool {
@@ -43,7 +43,7 @@ pub(super) fn send(
             c.pending_rpcs.insert(
                 id,
                 PendingRpc::ScheduleText {
-                    chat,
+                    target: DraftTarget::active(c, chat),
                     text: req.message,
                 },
             );
@@ -65,11 +65,12 @@ pub(super) fn failed(c: &mut TelegramClient, chat: ChatId, reason: String) {
 
 pub(super) fn on_result(
     c: &mut TelegramClient,
-    chat: ChatId,
+    target: DraftTarget,
     text: &str,
     body: &[u8],
     now_ms: u64,
 ) {
+    let chat = target.chat;
     let receipt = enums::Updates::from_bytes(body).ok().and_then(|updates| {
         let receipt = crate::schedule_receipt(chat, &updates);
         if let enums::Updates::UpdateShortSentMessage(short) = updates {
@@ -91,10 +92,10 @@ pub(super) fn on_result(
         return;
     };
     // Switching chats can persist newer edits before Telegram replies.
-    if c.drafts.get(&chat.stable_key()).is_some_and(|draft| {
+    if target.text(c).is_some_and(|draft| {
         draft.trim() == text || crate::parse_markdown(draft.trim()).text == text
     }) {
-        messaging::clear_local_draft(c, chat);
+        target.clear(c);
     }
     if c.active_chat == Some(chat) {
         c.scheduled_send = ScheduledSend::Confirmed;

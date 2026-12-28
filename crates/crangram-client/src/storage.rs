@@ -30,6 +30,8 @@ pub const SECRET_MSGS_KEY_PREFIX: &str = "secret_msgs_";
 
 /// Blob key for persisted unsent message drafts (`CGDR` v1).
 pub const DRAFTS_KEY: &str = "drafts";
+const TOPIC_DRAFTS_KEY: &str = "topic_drafts";
+const TOPIC_DRAFTS_MAGIC: [u8; 4] = *b"CGTD";
 
 /// Blob key for persisted client UI preferences (`CGPR` v1).
 pub const PREFS_KEY: &str = "prefs";
@@ -447,26 +449,50 @@ pub fn clear_all_secret_messages() -> Result<(), ClientError> {
     Ok(())
 }
 
-/// Loads persisted unsent message drafts (`CGDR` v1).
+/// Loads persisted chat drafts in the original CGDR format.
 pub fn load_drafts() -> Result<HashMap<i64, String>, ClientError> {
-    let Some(bytes) = blob_store().read(STORE_NAMESPACE, DRAFTS_KEY)? else {
-        return Ok(HashMap::new());
-    };
-    decode_drafts(&bytes)
+    #[expect(
+        clippy::redundant_closure_for_method_calls,
+        reason = "SliceReader::i64 alone fixes the buffer lifetime before the blob is read"
+    )]
+    load_draft_map(DRAFTS_KEY, DRAFTS_MAGIC, |r| r.i64())
 }
 
-/// Persists unsent message drafts (`CGDR` v1) and flushes durable storage.
+/// Persists chat drafts without touching forum topics.
 pub fn save_drafts(drafts: &HashMap<i64, String>) -> Result<(), ClientError> {
-    if drafts.is_empty() {
-        return remove_and_flush(DRAFTS_KEY);
-    }
-    let encoded = encode_drafts(drafts);
-    write_and_flush(DRAFTS_KEY, &encoded)
+    save_draft_map(DRAFTS_KEY, DRAFTS_MAGIC, drafts, |out, chat| {
+        out.extend_from_slice(&chat.to_le_bytes());
+    })
 }
 
-/// Removes persisted drafts.
+/// Drafts indexed by the stable chat key and the topic root message ID.
+pub type TopicDrafts = HashMap<(i64, i32), String>;
+
+/// Loads forum drafts independently of chat drafts.
+pub fn load_topic_drafts() -> Result<TopicDrafts, ClientError> {
+    load_draft_map(TOPIC_DRAFTS_KEY, TOPIC_DRAFTS_MAGIC, |r| {
+        Ok((r.i64()?, r.i32()?))
+    })
+}
+
+/// Persists the exact text of unsent forum messages.
+pub fn save_topic_drafts(drafts: &TopicDrafts) -> Result<(), ClientError> {
+    save_draft_map(
+        TOPIC_DRAFTS_KEY,
+        TOPIC_DRAFTS_MAGIC,
+        drafts,
+        |out, (chat, topic)| {
+            out.extend_from_slice(&chat.to_le_bytes());
+            out.extend_from_slice(&topic.to_le_bytes());
+        },
+    )
+}
+
+/// Removes persisted chat and forum drafts on logout.
 pub fn clear_drafts() -> Result<(), ClientError> {
-    remove_and_flush(DRAFTS_KEY)
+    let chats = remove_and_flush(DRAFTS_KEY);
+    let topics = remove_and_flush(TOPIC_DRAFTS_KEY);
+    chats.and(topics)
 }
 
 /// Loads the persisted dark theme override (`CGPR` v1).
@@ -670,37 +696,57 @@ fn remove_and_flush(key: &str) -> Result<(), ClientError> {
     Ok(())
 }
 
-fn encode_drafts(drafts: &HashMap<i64, String>) -> Vec<u8> {
+fn save_draft_map<K>(
+    key: &str,
+    magic: [u8; 4],
+    drafts: &HashMap<K, String>,
+    write_key: impl Fn(&mut Vec<u8>, &K),
+) -> Result<(), ClientError> {
+    if drafts.is_empty() {
+        return remove_and_flush(key);
+    }
+    if drafts.len() > MAX_STORED_ITEMS {
+        return Err(ClientError::InvalidState("too many drafts"));
+    }
+    let count = u32::try_from(drafts.len())
+        .map_err(|_| ClientError::InvalidState("draft count overflow"))?;
     let mut out = Vec::with_capacity(9 + drafts.len() * 24);
-    out.extend_from_slice(&DRAFTS_MAGIC);
+    out.extend_from_slice(&magic);
     out.push(DRAFTS_VERSION);
-    let count = drafts.len().min(MAX_STORED_ITEMS);
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "capped at MAX_STORED_ITEMS"
-    )]
-    out.extend_from_slice(&(count as u32).to_le_bytes());
-    for (&chat_key, text) in drafts.iter().take(count) {
-        out.extend_from_slice(&chat_key.to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
+    for (target, text) in drafts {
+        if text.len() > MAX_STORED_BYTES {
+            return Err(ClientError::InvalidState("draft text exceeds limit"));
+        }
+        write_key(&mut out, target);
         write_string(&mut out, text);
     }
-    out
+    write_and_flush(key, &out)
 }
 
-fn decode_drafts(bytes: &[u8]) -> Result<HashMap<i64, String>, ClientError> {
-    let mut r = SliceReader::new(bytes);
-    if r.fixed::<4>()? != DRAFTS_MAGIC || r.u8()? != DRAFTS_VERSION {
+fn load_draft_map<K: Eq + core::hash::Hash>(
+    key: &str,
+    magic: [u8; 4],
+    read_key: impl Fn(&mut SliceReader<'_>) -> Result<K, ClientError>,
+) -> Result<HashMap<K, String>, ClientError> {
+    let Some(bytes) = blob_store().read(STORE_NAMESPACE, key)? else {
+        return Ok(HashMap::new());
+    };
+    let mut r = SliceReader::new(&bytes);
+    if r.fixed::<4>()? != magic || r.u8()? != DRAFTS_VERSION {
         return Err(ClientError::InvalidState("invalid drafts record"));
     }
-    let count = usize::try_from(r.u32()?)
-        .map_err(|_| ClientError::InvalidState("draft count overflow"))?
-        .min(MAX_STORED_ITEMS);
+    let count =
+        usize::try_from(r.u32()?).map_err(|_| ClientError::InvalidState("draft count overflow"))?;
+    if count > MAX_STORED_ITEMS {
+        return Err(ClientError::InvalidState("too many drafts"));
+    }
     let mut map = HashMap::with_capacity(count);
     for _ in 0..count {
-        let key = r.i64()?;
+        let target = read_key(&mut r)?;
         let text = r.string()?;
         if !text.is_empty() {
-            map.insert(key, text);
+            map.insert(target, text);
         }
     }
     Ok(map)

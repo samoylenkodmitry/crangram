@@ -221,11 +221,10 @@ impl DiscussionPeer {
             self.peer(),
             body,
             tl_entities,
-            None,
+            self.reply_header(reply_to_id),
             random_id,
             delivery_mode,
         );
-        rpc.reply_to = self.reply_header(reply_to_id);
         rpc.clear_draft = false;
         Some(rpc)
     }

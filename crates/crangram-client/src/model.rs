@@ -1257,6 +1257,8 @@ pub struct MessageReadByState {
 /// Forum topic header in a Telegram forum supergroup (`messages.getForumTopics`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ForumTopicSummary {
+    /// Unsent text for this topic, independent of the chat composer.
+    pub draft: Option<String>,
     /// Topic root message ID.
     pub id: i32,
     /// Topic display title.
@@ -1571,6 +1573,15 @@ pub enum ClientCommand {
     ToggleCallVideo,
     /// Clears cached downloaded media blobs.
     ClearCache,
+    /// Saves or clears text for the original forum topic even after navigation.
+    SaveTopicDraft {
+        /// Parent forum chat.
+        chat: ChatId,
+        /// Root message of the topic.
+        topic_id: i32,
+        /// Exact composer text. An empty string clears this topic.
+        text: String,
+    },
     /// Saves or clears an unsent draft for a chat.
     SaveDraft {
         /// Target chat.

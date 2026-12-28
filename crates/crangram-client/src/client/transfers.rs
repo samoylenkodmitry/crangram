@@ -1243,23 +1243,10 @@ fn send_uploaded_cloud_media(
     let Some(peer) = c.input_peer_for(chat) else {
         return;
     };
-    let reply_to = reply_to_id
-        .and_then(|id| i32::try_from(id).ok().filter(|&n| n > 0))
-        .or(top_msg_id)
-        .map(|reply_to_msg_id| {
-            enums::InputReplyTo::Message(Box::new(types::InputReplyToMessage {
-                reply_to_msg_id,
-                top_msg_id,
-                reply_to_peer_id: None,
-                quote_text: None,
-                quote_entities: None,
-                quote_offset: None,
-                monoforum_peer_id: None,
-                todo_item_id: None,
-                poll_option: None,
-                quote_rich: None,
-            }))
-        });
+    let reply_to = messaging::reply_header(
+        reply_to_id.and_then(|id| i32::try_from(id).ok().filter(|&n| n > 0)),
+        top_msg_id,
+    );
     let req = functions::messages::SendMedia {
         silent: false,
         background: false,

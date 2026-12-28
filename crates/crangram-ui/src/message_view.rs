@@ -3,13 +3,16 @@
 use std::{collections::BTreeSet, rc::Rc, sync::Arc, time::Duration};
 
 use coroflow::FlowExt;
-use crangram_client::model::{
-    ChatId, ChatMessage, DeliveryState, DialogSummary, MessageAttachment, MessagePinAction,
-    MessageReadByState, SendDeliveryMode,
+use crangram_client::{
+    client::DraftTarget,
+    model::{
+        ChatId, ChatMessage, DeliveryState, DialogSummary, MessageAttachment, MessagePinAction,
+        MessageReadByState, SendDeliveryMode,
+    },
 };
 use crangram_voip::protocol::CallMedia;
 use cranpose::{
-    DisposableEffect, LaunchedEffect, MutableState,
+    LaunchedEffect, MutableState,
     clipboard_session::clipboard_write_text,
     liquid::{Glass, LiquidModifierExt, LiquidShape},
     prelude::{
@@ -26,7 +29,8 @@ use cranpose::{
     widgets::{CircularProgressIndicator, Dialog, DialogSpec, FlowRow, FlowSpec},
 };
 use cranpose_coroflow::{
-    CollectFlow, Handle, StateFlowCollect, rememberCoroutineScope, snapshotFlow, viewModel,
+    CollectFlow, Handle, LifecycleResumeEffect, StateFlowCollect, rememberCoroutineScope,
+    snapshotFlow, viewModel,
 };
 
 use crate::{
@@ -68,6 +72,7 @@ use crate::{
 
 const QUICK_REACTIONS: [&str; 6] = ["👍", "❤️", "😂", "🔥", "🎉", "🙏"];
 const GROUP_WINDOW_SECS: i32 = 300;
+const DRAFT_SAVE_DEBOUNCE: Duration = Duration::from_secs(1);
 const READ_RECEIPT_DEBOUNCE: Duration = Duration::from_millis(450);
 
 #[derive(Clone, Copy, PartialEq)]
@@ -323,6 +328,72 @@ pub(crate) fn format_selected_copy_text(
 }
 
 #[composable]
+fn DraftEffects(target: DraftTarget, draft: TextFieldState, vm: Handle<ChatViewModel>) {
+    let initial = remember(|| draft.text_revision()).with(|revision| *revision);
+    let saved = rememberMutableStateOf(|| initial);
+    let persist = move || {
+        let revision = draft.text_revision();
+        if saved.get() != revision {
+            vm.get().on_save_draft(target, draft.text());
+            saved.set(revision);
+        }
+    };
+    let field = draft.id();
+    // Topic summaries can arrive after the field. Never replace even a deleted edit.
+    CollectFlow(
+        field,
+        vm.get()
+            .ui_state()
+            .filter(move |state| {
+                state.active_chat == Some(target.chat)
+                    && state.draft_target(target.chat) == target
+                    && state.draft_text(target).is_some()
+            })
+            .take(1),
+        move |state| {
+            if draft.text_revision() == initial
+                && draft.with_text(str::is_empty)
+                && let Some(text) = state.draft_text(target)
+            {
+                draft.set_text(text);
+                saved.set(draft.text_revision());
+            }
+        },
+    );
+    LifecycleResumeEffect(field, move |lifecycle| {
+        lifecycle.on_pause_or_dispose(persist)
+    });
+    CollectFlow(
+        field,
+        snapshotFlow(move || draft.text_revision())
+            .skip_while(move |revision| *revision == initial)
+            .debounce(DRAFT_SAVE_DEBOUNCE),
+        move |revision| {
+            if revision == draft.text_revision() {
+                persist();
+            }
+        },
+    );
+    CollectFlow(field, vm.get().scheduled_send(), move |status| {
+        if vm.get().on_schedule_result(target, status, &draft.text()) {
+            draft.edit(|buf| buf.clear());
+        }
+    });
+    CollectFlow(
+        field,
+        snapshotFlow(move || draft.text_revision()),
+        move |revision| {
+            if revision != saved.get() && revision == draft.text_revision() {
+                draft.with_text(|text| {
+                    vm.get()
+                        .on_composer_edited(target.chat, text, unix_time_secs() as i64);
+                });
+            }
+        },
+    );
+}
+
+#[composable]
 pub(crate) fn MessagePane(
     chat_id: ChatId,
     deps: MessagePaneDeps,
@@ -353,13 +424,14 @@ pub(crate) fn MessagePane(
         .collectAsStateWithLifecycle()
         .get();
 
+    let target = state.draft_target(chat_id);
+    let draft = key(target, || {
+        let initial = state.draft_text(target).unwrap_or_default();
+        let field = remember(|| field_with_cursor_at_end(initial)).with(|s| *s);
+        DraftEffects(target, field, vm);
+        field
+    });
     let dialog = state.dialog;
-    let initial_draft = dialog
-        .as_ref()
-        .and_then(|d| d.draft.as_deref())
-        .unwrap_or_default();
-    let had_initial_draft = !initial_draft.is_empty();
-    let draft = remember(|| field_with_cursor_at_end(initial_draft)).with(|s| *s);
     // Editing must never change the draft, its selection or its undo history.
     let composer_state = match &composer_mode {
         ComposerMode::Edit {
@@ -396,37 +468,6 @@ pub(crate) fn MessagePane(
     let anchored_unread = rememberMutableStateOf(|| false);
     let composer_focus = remember(FocusRef::new).with(Clone::clone);
     let list_state = rememberLazyListState();
-
-    CollectFlow(
-        (chat_id, draft.id()),
-        vm.get().scheduled_send(),
-        move |status| {
-            if vm.get().on_schedule_result(status, &draft.text()) {
-                draft.edit(|buf| buf.clear());
-            }
-        },
-    );
-
-    // Persist any unsent draft when leaving or switching away from this chat.
-    DisposableEffect(chat_id, move |disposable| {
-        disposable.on_dispose(move || {
-            let text = draft.text();
-            if !text.trim().is_empty() || had_initial_draft {
-                vm.get().on_save_draft(chat_id, text);
-            }
-        })
-    });
-
-    // Forward typing edits through ChatViewModel's throttled typing indicator without firing on initial mount.
-    let mut initial_text_seen = false;
-    CollectFlow(chat_id, snapshotFlow(move || draft.text()), move |text| {
-        if !initial_text_seen {
-            initial_text_seen = true;
-            return;
-        }
-        vm.get()
-            .on_composer_edited(chat_id, &text, unix_time_secs() as i64);
-    });
 
     let auto_focus = layout.auto_focus_composer && dialog.as_ref().is_none_or(|d| d.can_post);
     let cf_launch = composer_focus.clone();

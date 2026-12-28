@@ -22,7 +22,7 @@ use crate::{
     rich_text::{encode_entities, parse_markdown},
     storage::{
         load_cached_message_media, load_media, media_blob_key, message_media_cache_key,
-        save_drafts, save_secrets,
+        save_secrets,
     },
     updates::{
         UserRecord, extract_forwarded_from, extract_media, extract_reply_to_id, format_time_label,
@@ -75,7 +75,7 @@ pub(crate) fn handle_send_text(
         return;
     }
     if schedule.is_none() {
-        clear_local_draft(c, chat);
+        super::DraftTarget::active(c, chat).clear(c);
     }
     if let ChatId::Secret(secret_id) = chat {
         secret::send_secret_text(c, secret_id, body, reply_to_id, random_id, now_secs);
@@ -117,32 +117,11 @@ pub(crate) fn handle_send_text(
         c.pending_random_ids.insert(random_id, (chat, random_id));
         append_message(c, chat, local_msg, MessageOrigin::Live);
     }
-    let mut req = text_request(
-        peer,
-        body,
-        tl_entities,
-        reply_to_id.map(|id| id as i32),
-        random_id,
-        delivery_mode,
+    let reply_to = reply_header(
+        reply_to_id.and_then(|id| i32::try_from(id).ok()),
+        super::DraftTarget::active(c, chat).topic_id,
     );
-    if c.active_chat == Some(chat)
-        && let Some(topic_id) = c.active_forum_topic_id
-    {
-        req.reply_to = Some(enums::InputReplyTo::Message(Box::new(
-            types::InputReplyToMessage {
-                reply_to_msg_id: reply_to_id.map_or(topic_id, |id| id as i32),
-                top_msg_id: Some(topic_id),
-                reply_to_peer_id: None,
-                quote_text: None,
-                quote_entities: None,
-                quote_offset: None,
-                monoforum_peer_id: None,
-                todo_item_id: None,
-                poll_option: None,
-                quote_rich: None,
-            },
-        )));
-    }
+    let req = text_request(peer, body, tl_entities, reply_to, random_id, delivery_mode);
     if let Some(date) = schedule {
         super::scheduled_text::send(c, chat, date, req);
     } else {
@@ -150,18 +129,14 @@ pub(crate) fn handle_send_text(
     }
 }
 
-pub(super) fn text_request(
-    peer: enums::InputPeer,
-    body: String,
-    tl_entities: Vec<enums::MessageEntity>,
+pub(super) fn reply_header(
     reply_to_id: Option<i32>,
-    random_id: i64,
-    delivery_mode: SendDeliveryMode,
-) -> functions::messages::SendMessage {
-    let reply_to = reply_to_id.map(|id| {
+    top_msg_id: Option<i32>,
+) -> Option<enums::InputReplyTo> {
+    reply_to_id.or(top_msg_id).map(|id| {
         enums::InputReplyTo::Message(Box::new(types::InputReplyToMessage {
             reply_to_msg_id: id,
-            top_msg_id: None,
+            top_msg_id,
             reply_to_peer_id: None,
             quote_text: None,
             quote_entities: None,
@@ -171,7 +146,17 @@ pub(super) fn text_request(
             poll_option: None,
             quote_rich: None,
         }))
-    });
+    })
+}
+
+pub(super) fn text_request(
+    peer: enums::InputPeer,
+    body: String,
+    tl_entities: Vec<enums::MessageEntity>,
+    reply_to: Option<enums::InputReplyTo>,
+    random_id: i64,
+    delivery_mode: SendDeliveryMode,
+) -> functions::messages::SendMessage {
     functions::messages::SendMessage {
         no_webpage: false,
         silent: delivery_mode == SendDeliveryMode::Silent,
@@ -715,44 +700,6 @@ pub(crate) fn mark_secret_chat_read(c: &mut TelegramClient, secret_id: i32) {
     }
 }
 
-pub(crate) fn handle_save_draft(c: &mut TelegramClient, chat: ChatId, text: String) {
-    let key = chat.stable_key();
-    let trimmed = text.trim_end().to_owned();
-    let draft_opt = if trimmed.is_empty() {
-        c.drafts.remove(&key);
-        None
-    } else {
-        c.drafts.insert(key, trimmed.clone());
-        Some(trimmed.clone())
-    };
-    if let Some(dialog) = c.dialogs.get_mut(&key) {
-        dialog.draft = draft_opt;
-    }
-    if let Err(err) = save_drafts(&c.drafts) {
-        log::warn!("failed to persist drafts: {err}");
-    }
-    if !chat.is_secret()
-        && let Some(peer) = c.input_peer_for(chat)
-    {
-        let req = functions::messages::SaveDraft {
-            no_webpage: false,
-            invert_media: false,
-            reply_to: None,
-            peer,
-            message: trimmed,
-            entities: None,
-            media: None,
-            effect: None,
-            suggested_post: None,
-            rich_message: None,
-        };
-        if let Err(err) = c.link.send_rpc(&req) {
-            log::debug!("failed to sync draft to server: {err}");
-        }
-    }
-    c.mark_dirty();
-}
-
 pub(crate) fn on_sent_message(
     c: &mut TelegramClient,
     chat: ChatId,
@@ -1226,18 +1173,6 @@ pub(crate) fn prune_typing(c: &mut TelegramClient, now_ms: u64) {
         }
     }
     c.mark_dirty_slices(DirtySlices::DIALOGS);
-}
-
-pub(super) fn clear_local_draft(c: &mut TelegramClient, chat: ChatId) {
-    let key = chat.stable_key();
-    if c.drafts.remove(&key).is_some() {
-        if let Some(dialog) = c.dialogs.get_mut(&key) {
-            dialog.draft = None;
-        }
-        if let Err(err) = save_drafts(&c.drafts) {
-            log::warn!("failed to clear draft after send: {err}");
-        }
-    }
 }
 
 pub(super) fn dialog_title_for(c: &TelegramClient, chat: ChatId) -> String {
