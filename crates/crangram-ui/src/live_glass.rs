@@ -6,7 +6,9 @@ use std::{
 };
 
 use cranpose::{
-    liquid::{Glass, GlassContourHighlight, GlassShadow, GlassSpecularHighlight, LiquidShape},
+    liquid::{
+        Glass, GlassContourHighlight, GlassShadow, GlassSpecularHighlight, GlassTouch, LiquidShape,
+    },
     prelude::*,
 };
 
@@ -67,7 +69,8 @@ impl Material {
     /// The glass of `surface` over `tint`.
     ///
     /// Its edge bends the backdrop inwards, so what lies near the edge shows mirrored there. Two
-    /// lights from above and below draw a thin line on the rim in the colour of the glass.
+    /// lights from above and below draw a thin line on the rim in the colour of the glass. It
+    /// glows under a finger and follows it.
     pub(crate) fn glass(&self, shape: LiquidShape, tint: Color) -> Glass {
         let mut glass = Glass::regular()
             .shape(shape)
@@ -82,7 +85,8 @@ impl Material {
             .saturation(self.value(GlassKnob::Saturation))
             .contrast(self.value(GlassKnob::Contrast))
             .lift(self.value(GlassKnob::Brightness))
-            .shadow_style(self.shadow());
+            .shadow_style(self.shadow())
+            .touch(GlassTouch::Glow);
         glass.adaptive_frost = self.value(GlassKnob::Frost);
         glass.specular_highlight = Some(self.rim());
         glass.contour_highlight = Some(GlassContourHighlight {

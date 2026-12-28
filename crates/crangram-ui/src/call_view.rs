@@ -314,7 +314,7 @@ fn FullScreenCallView(call: VoipCallView, vm: Handle<CallViewModel>) {
                                         );
                                     }
                                     Row(
-                                        crate::glass::panel(
+                                        crate::glass::button(
                                             Modifier::empty().height_in(36.0, f32::INFINITY),
                                             18.0,
                                             if show_stats.get() {

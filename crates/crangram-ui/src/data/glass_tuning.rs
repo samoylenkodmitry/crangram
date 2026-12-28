@@ -181,14 +181,8 @@ impl GlassKnob {
             (Self::Depth, _) => 14.0,
             (Self::Dispersion, _) => 0.2,
             (Self::Zoom, _) => 1.0,
-            (Self::Fold | Self::Frost, _) => 0.0,
-            // A bubble lies on the wallpaper alone, which is smooth already. A clear glass shows
-            // the crests bend at its rim and saves two blur passes for each bubble.
-            (Self::Blur, Bubbles) => 0.0,
-            (Self::Blur, Accents) => 2.0,
-            // Rows and messages pass under a bar. Their words must not read through its own.
-            (Self::Blur, Bars) => 14.0,
-            (Self::Blur, _) => 6.0,
+            // The glass is clear: what lies under it stays sharp and bends at the edge.
+            (Self::Fold | Self::Frost | Self::Blur, _) => 0.0,
             (Self::Saturation, _) => 1.6,
             (Self::Contrast, _) => 1.0,
             (Self::Brightness, Accents) => 0.16,

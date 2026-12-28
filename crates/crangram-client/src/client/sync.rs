@@ -686,8 +686,8 @@ pub(crate) fn recompute_folder_unreads(c: &mut TelegramClient) {
     c.folders = tabs;
 }
 
-pub(crate) fn dialog_matches_active_folder(c: &TelegramClient, dialog: &DialogSummary) -> bool {
-    match c.active_folder_id {
+pub(crate) fn dialog_in_folder(c: &TelegramClient, dialog: &DialogSummary, folder_id: i32) -> bool {
+    match folder_id {
         0 => dialog.folder_id != 1,
         1 => dialog.folder_id == 1,
         custom_id => c

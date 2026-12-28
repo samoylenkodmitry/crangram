@@ -20,7 +20,9 @@ pub(crate) use app_messages::{AppEvent, AppMessages, AttachmentKind, NewChatStar
 pub(crate) use auth_view_model::AuthViewModel;
 pub(crate) use call_view_model::{CallPresentation, CallViewModel};
 pub(crate) use chat_view_model::{ChatViewModel, ComposerMode, ForumPage, ReplyPreview};
-pub(crate) use dialog_list_view_model::DialogListViewModel;
+pub(crate) use dialog_list_view_model::{
+    ChatList, DialogListUiState, DialogListViewModel, ListPlace,
+};
 pub(crate) use discussion_view_model::DiscussionViewModel;
 pub(crate) use forward_view_model::ForwardViewModel;
 pub(crate) use glass_view_model::{GlassPanel, GlassPanelState, GlassShown, GlassViewModel};

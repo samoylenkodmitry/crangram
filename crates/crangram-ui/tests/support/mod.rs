@@ -51,6 +51,7 @@ pub(crate) fn conversation() -> AppSnapshot {
             verified: false,
             status_subtitle: String::new(),
         }],
+        folder_pages: vec![],
         active_chat: Some(CHAT),
         active_messages: vec![ChatMessage {
             protected: false,

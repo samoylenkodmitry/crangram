@@ -280,6 +280,15 @@ pub struct FolderTab {
     pub unread_count: u32,
 }
 
+/// The chats of one folder, in the order of the list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FolderPage {
+    /// The folder that holds the chats.
+    pub folder_id: i32,
+    /// The chats, pinned ones first and then the newest.
+    pub dialogs: Arc<[DialogSummary]>,
+}
+
 /// One row in the chat list pane.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DialogSummary {
@@ -1182,8 +1191,10 @@ pub struct AppSnapshot {
     pub folders: Vec<FolderTab>,
     /// Active folder ID.
     pub active_folder_id: i32,
-    /// Sorted list of dialogs.
+    /// The chats of the active folder, sorted.
     pub dialogs: Vec<DialogSummary>,
+    /// The chats of the other folders. A swipe shows them before their folder is active.
+    pub folder_pages: Vec<FolderPage>,
     /// Currently open chat ID.
     pub active_chat: Option<ChatId>,
     /// Messages in the active chat (oldest to newest).

@@ -4,11 +4,14 @@
 
 use std::{cell::RefCell, rc::Rc};
 
+#[path = "support/search.rs"]
+mod search;
 mod support;
 
 use coroflow::{MutableStateFlow, TestScheduler};
 use crangram_client::{ClientCommand, ContactSummary, DirectorySearch, SearchPhase};
 use crangram_ui::PreviewCommands;
+use search::open_search;
 use support::{conversation, render_commands};
 
 #[test]
@@ -33,7 +36,7 @@ fn dialog_search_filters_local_handles_and_ignores_out_of_order_results() {
     .with_snapshots(updates.as_state_flow());
     let time = Rc::new(TestScheduler::new());
     let mut robot = render_commands(snap.clone(), observer, Some(Rc::clone(&time)));
-    assert!(robot.find_by_tag("dialog-search-input").click());
+    open_search(&mut robot);
     assert!(robot.shell_mut().on_paste("@rus"));
     time.run_current();
     robot.wait_for_motion();
@@ -161,7 +164,7 @@ fn pasted_forum_post_is_an_explicit_destination_not_a_global_text_query() {
         Some(Rc::clone(&time)),
     );
     let target = "https://t.me/public_test/17/82";
-    assert!(robot.find_by_tag("dialog-search-input").click());
+    open_search(&mut robot);
     assert!(robot.shell_mut().on_paste(target));
     robot.wait_for_motion();
     time.advance_until_idle();
@@ -196,7 +199,7 @@ fn search_field_and_clear_control_keep_accessible_names_while_typing() {
     let mut robot = support::render(snap, |_| {});
     robot.shell_mut().set_semantics_enabled(true);
     robot.wait_for_motion();
-    assert!(robot.find_by_tag("dialog-search-input").click());
+    open_search(&mut robot);
     assert!(robot.shell_mut().on_paste("needle"));
     robot.wait_for_motion();
     let tree = robot
@@ -224,7 +227,7 @@ fn pasting_invites_requires_explicit_review_and_never_searches_the_hash() {
         PreviewCommands::new(move |cmd| sink.borrow_mut().push(cmd)),
         Some(Rc::clone(&time)),
     );
-    assert!(robot.find_by_tag("dialog-search-input").click());
+    open_search(&mut robot);
     assert!(robot.shell_mut().on_paste("https://t.me/+SampleInvite"));
     robot.wait_for_motion();
     time.advance_until_idle();
@@ -256,7 +259,7 @@ fn editing_an_invalid_invite_never_sends_it_as_a_directory_search() {
         },
         Some(Rc::clone(&time)),
     );
-    assert!(robot.find_by_tag("dialog-search-input").click());
+    open_search(&mut robot);
     assert!(
         robot
             .shell_mut()

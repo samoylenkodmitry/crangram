@@ -46,6 +46,7 @@ use crate::{
     chat_bars::{
         InChatSearchBar, PinPermissions, PinnedMessageBanner, SelectionActionBar, SelectionBarProps,
     },
+    chat_menu::{Callee, ChatMenu, ChatMenuButton, UnmuteBar, UnmuteButton},
     composer_assist::{ComposerAutocompleteBar, ComposerFormatStrip, try_format_shortcut},
     data::{AppServices, RecordingSlice},
     drop_handler::{
@@ -54,7 +55,6 @@ use crate::{
     },
     expression_picker::ExpressionPickerPanel,
     forum_topics::{CoveredEdges, ForumTopicsPage},
-    glass::touch_panel,
     icons::{
         AccentIconButton, BrandMark, IconButtonSpec, IconKind, VectorIcon, VectorIconButton,
         VectorIconButtonWithModifier,
@@ -1262,6 +1262,7 @@ pub(crate) fn MessagePane(
                         secret_ttl,
                         show_back: layout.show_back || in_topic,
                         search_open,
+                        is_wide: layout.max_width_dp >= WIDE_HEADER_DP,
                     },
                     topic_title.clone(),
                     Callback::new(move || {
@@ -1413,7 +1414,7 @@ pub(crate) fn MessagePane(
                         palette,
                     );
                 } else if !can_post && !pending_secret {
-                    ReadOnlyChannelBar(chat_id, is_muted, palette, vm);
+                    Unfolding(is_muted, move || UnmuteBar(chat_id, palette, vm));
                 } else {
                     ComposerArea(
                         ComposerBindings {
@@ -1617,22 +1618,19 @@ pub(crate) fn ScrollToBottomOverlay(
 
 #[composable]
 fn ScrollToBottomFab(badge: u32, palette: CrangramPalette, on_click: impl Fn() + 'static) {
-    let touch = rememberTouch();
     let click = Rc::new(on_click);
     Box(
         Modifier::empty().size_points(48.0, 54.0),
         BoxSpec::new().content_alignment(Alignment::BOTTOM_CENTER),
         move || {
             let c = Rc::clone(&click);
-            let surface = touch_panel(
-                touch,
-                touch.lift(Modifier::empty(), 0.12).size_points(44.0, 44.0),
-                22.0,
-                palette.sidebar_bg,
-                Some((22.0, 22.0)),
-            );
             Box(
-                touch.clickable(surface, move |_: Point| c()),
+                crate::glass::button(
+                    Modifier::empty().size_points(44.0, 44.0),
+                    22.0,
+                    palette.sidebar_bg,
+                )
+                .clickable(move |_: Point| c()),
                 BoxSpec::new().content_alignment(Alignment::CENTER),
                 move || {
                     VectorIcon(IconKind::ArrowDown, palette.text_primary, 20.0);
@@ -1786,12 +1784,17 @@ pub(crate) fn EmptyChatPlaceholder(modifier: Modifier, palette: CrangramPalette)
     );
 }
 
+// A header this wide keeps the button of a video call. A narrower one has it in the menu.
+const WIDE_HEADER_DP: f32 = 480.0;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct ChatHeaderFlags {
     has_discussion: bool,
     secret_ttl: i32,
     show_back: bool,
     search_open: bool,
+    /// The header has room for every button.
+    is_wide: bool,
 }
 
 #[composable]
@@ -1808,6 +1811,7 @@ fn ChatHeader(
     let secret_ttl = flags.secret_ttl;
     let show_back = flags.show_back;
     let search_open = flags.search_open;
+    let is_wide = flags.is_wide;
     let is_secret = chat_id.is_secret();
     let name = dialog
         .as_ref()
@@ -1848,9 +1852,20 @@ fn ChatHeader(
     let avatar_color = dialog.as_ref().map_or(5, |d| d.avatar_color);
     let avatar_bytes = dialog.as_ref().and_then(|d| d.avatar_bytes.clone());
     let online = dialog.as_ref().is_some_and(|d| d.online);
-    let supports_calls = dialog.as_ref().is_some_and(|d| d.supports_calls);
-    let peer_hash = dialog.as_ref().map_or(0, |d| d.access_hash);
-    let peer_name_call = title.clone();
+    let is_muted = dialog.as_ref().is_some_and(|d| d.muted);
+    // A muted channel has a whole bar for it under its posts.
+    let has_unmute = is_muted && dialog.as_ref().is_some_and(|d| d.can_post);
+    let callee = dialog
+        .as_ref()
+        .filter(|dialog| dialog.supports_calls)
+        .and_then(|dialog| match chat_id {
+            ChatId::User(user_id) => Some(Callee {
+                user_id,
+                access_hash: dialog.access_hash,
+                name: title.clone(),
+            }),
+            _ => None,
+        });
 
     Row(
         Modifier::empty()
@@ -1879,7 +1894,7 @@ fn ChatHeader(
             let sub_info = subtitle.clone();
             let avatar_info = avatar_bytes.clone();
             Row(
-                crate::glass::panel(
+                crate::glass::button(
                     Modifier::empty().weight(1.0),
                     28.0,
                     if is_secret {
@@ -2013,11 +2028,14 @@ fn ChatHeader(
                             );
                         },
                     );
+                    if has_unmute {
+                        UnmuteButton(chat_id, palette, vm);
+                    }
                 },
             );
             if has_discussion && let ChatId::Channel(channel_id) = chat_id {
                 Box(
-                    crate::glass::panel(
+                    crate::glass::button(
                         Modifier::empty().height_in(36.0, f32::INFINITY),
                         18.0,
                         palette.surface,
@@ -2060,25 +2078,12 @@ fn ChatHeader(
                     );
                 },
             );
-            if supports_calls && let ChatId::User(uid) = chat_id {
-                let name_a = peer_name_call.clone();
-                VectorIconButton(
-                    IconKind::Phone,
-                    IconButtonSpec::round(palette.surface, palette.accent_text, 36.0),
-                    move || {
-                        vm.get()
-                            .on_start_call(uid, peer_hash, name_a.clone(), CallMedia::Audio);
-                    },
-                );
-                let name_v = peer_name_call.clone();
-                VectorIconButton(
-                    IconKind::Video,
-                    IconButtonSpec::round(palette.surface, palette.accent_text, 36.0),
-                    move || {
-                        vm.get()
-                            .on_start_call(uid, peer_hash, name_v.clone(), CallMedia::Video);
-                    },
-                );
+            if let Some(callee) = callee.clone() {
+                CallButton(callee, CallMedia::Audio, palette, vm);
+            }
+            let video = callee.clone().filter(|_| !is_wide);
+            if let Some(callee) = callee.clone().filter(|_| is_wide) {
+                CallButton(callee, CallMedia::Video, palette, vm);
             }
             if is_secret {
                 VectorIconButton(
@@ -2087,6 +2092,40 @@ fn ChatHeader(
                     move || vm.get().on_open_secret_sheet(),
                 );
             }
+            ChatMenuButton(
+                ChatMenu {
+                    chat: chat_id,
+                    is_muted,
+                    video,
+                },
+                palette,
+                vm,
+            );
+        },
+    );
+}
+
+#[composable]
+fn CallButton(
+    callee: Callee,
+    media: CallMedia,
+    palette: CrangramPalette,
+    vm: Handle<ChatViewModel>,
+) {
+    let icon = match media {
+        CallMedia::Audio => IconKind::Phone,
+        CallMedia::Video => IconKind::Video,
+    };
+    VectorIconButton(
+        icon,
+        IconButtonSpec::round(palette.surface, palette.accent_text, 36.0),
+        move || {
+            vm.get().on_start_call(
+                callee.user_id,
+                callee.access_hash,
+                callee.name.clone(),
+                media,
+            );
         },
     );
 }
@@ -3159,63 +3198,6 @@ pub(crate) struct ComposerBindings {
     pub(crate) input_test_tag: &'static str,
     pub(crate) send_override: Option<Callback>,
     pub(crate) schedule_mode: ComposerScheduleMode,
-}
-
-#[composable]
-fn ReadOnlyChannelBar(
-    chat_id: ChatId,
-    muted: bool,
-    palette: CrangramPalette,
-    vm: Handle<ChatViewModel>,
-) {
-    let insets = window_insets();
-    let bottom_pad = insets.safe_area.bottom;
-    Box(
-        Modifier::empty()
-            .fill_max_width()
-            .padding_each(12.0, 6.0, 12.0, bottom_pad + 8.0),
-        BoxSpec::new().content_alignment(Alignment::CENTER),
-        move || {
-            Row(
-                crate::glass::panel(
-                    Modifier::empty()
-                        .fill_max_width()
-                        .height_in(46.0, f32::INFINITY),
-                    23.0,
-                    palette.surface,
-                )
-                .clickable(move |_: Point| vm.get().on_toggle_mute(chat_id))
-                .padding_symmetric(16.0, 11.0),
-                RowSpec::new()
-                    .horizontal_arrangement(LinearArrangement::Center)
-                    .vertical_alignment(VerticalAlignment::CenterVertically),
-                move || {
-                    Row(
-                        Modifier::empty(),
-                        RowSpec::new()
-                            .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
-                            .vertical_alignment(VerticalAlignment::CenterVertically),
-                        move || {
-                            VectorIcon(
-                                if muted {
-                                    IconKind::Speaker
-                                } else {
-                                    IconKind::Muted
-                                },
-                                palette.accent_text,
-                                16.0,
-                            );
-                            Text(
-                                if muted { "UNMUTE" } else { "MUTE" },
-                                Modifier::empty(),
-                                text_style(13.5, FontWeight::SEMI_BOLD, palette.accent_text),
-                            );
-                        },
-                    );
-                },
-            );
-        },
-    );
 }
 
 #[composable]

@@ -1,56 +1,49 @@
 // Dialog list sidebar with debounced search, folder tabs, quick actions, and new-chat picker.
 
-use std::{cell::Cell, collections::BTreeSet, rc::Rc, sync::Arc, time::Duration};
+use std::{collections::BTreeSet, rc::Rc, sync::Arc, time::Duration};
 
-use coroflow::{FlowExt, MainScope};
-use crangram_client::model::{
-    ChatId, ConnectionStatus, ContactSummary, CreateChatKind, DialogSummary, FolderTab, SearchPhase,
-};
+use crangram_client::model::{ChatId, ContactSummary, CreateChatKind, DialogSummary, SearchPhase};
 use cranpose::{
     LaunchedEffect, MutableState, SaveableStorage, Saver, delay,
     liquid::LiquidScrollEdge,
     prelude::{
-        Alignment, Box, BoxSpec, Color, Column, ColumnSpec, DragAndDropTarget, DragHover,
-        DroppedData, Key, KeyEventType, LazyColumn, LazyColumnSpec, LazyItems, LazyListScope,
-        LazyRow, LazyRowSpec, LinearArrangement, Modifier, PaddingValues, Point, PointerButton,
-        PointerEventKind, RoundedCornerShape, Row, RowSpec, ScrollState, Spacer, Text,
-        TextFieldState, TextWithOptions, UnhandledKeyEvents, VerticalAlignment, composable, key,
-        local_focus_manager, remember, rememberLazyListState, rememberMutableStateOf,
-        window_insets,
+        Alignment, Box, BoxSpec, Column, ColumnSpec, HorizontalPager, Key, KeyEventType,
+        LazyColumn, LazyColumnSpec, LazyListScope, LinearArrangement, Modifier, PagerSpec, Point,
+        Row, RowSpec, ScrollState, Size, Text, TextFieldState, TextWithOptions, UnhandledKeyEvents,
+        VerticalAlignment, composable, key, remember, rememberLazyListState,
+        rememberMutableStateOf, window_insets,
     },
     rememberSaveable,
     text::FontWeight,
-    widgets::{CircularProgressIndicator, DialogSpec, FlowRow, FlowSpec},
+    widgets::{DialogSpec, FlowRow, FlowSpec},
 };
-use cranpose_animation::animateColorAsState;
 use cranpose_coroflow::{
     CollectFlow, Handle, StateFlowCollect, rememberCoroutineScope, snapshotFlow, viewModel,
 };
 
 use crate::{
     data::AppServices,
-    drop_handler::{dropped_text_payload, send_dropped_items},
-    icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButton, VectorIconButtonWithModifier},
+    dialog_rows::{DialogRows, DialogRowsContext, DialogRowsSpec},
+    folder_tabs::{FolderTabsRow, FolderTurn, TABS_HEIGHT, rememberFolderTurn},
+    icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButton},
     message_view::MessagePaneDrop,
-    motion::{
-        CountBadge, Entrance, RowOrder, TypingDots, colour_shift, entering, gliding,
-        rememberPresence, rememberTouch,
+    motion::{Entrance, entering},
+    presentation::{
+        AppMessages, ChatList, DialogListUiState, DialogListViewModel, NewChatStart,
+        NewChatViewModel, SearchLink,
     },
-    presentation::{AppMessages, DialogListViewModel, NewChatStart, NewChatViewModel, SearchLink},
-    tab_lens::{TabLens, TabRow},
+    search_header::{DialogListHeader, HEADER_HEIGHT, SearchField},
     theme::{CrangramPalette, text_style},
     widgets::{
-        Avatar, AvatarSpec, Callback, ConnectionDot, CrangramVerticalScrollbar, FocusRef,
-        GlassHairline, InputFieldSpec, PillButton, StyledSearchField, StyledTextField,
-        glass_modal_modifier, single_line_options,
+        Avatar, AvatarSpec, Callback, CrangramVerticalScrollbar, FocusRef, InputFieldSpec,
+        PillButton, StyledSearchField, StyledTextField, glass_modal_modifier, single_line_options,
     },
 };
 
-const FIRST_SCREEN: usize = 14;
 const INTRO: Duration = Duration::from_millis(400);
-const ROW_RADIUS: f32 = 18.0;
-// A list scrolled further than this holds its rows.
-const HELD_AFTER: f32 = 24.0;
+// The folders that every account has.
+const ALL_CHATS: i32 = 0;
+const ARCHIVE: i32 = 1;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SidebarEdgeMode {
@@ -73,44 +66,49 @@ pub(crate) fn DialogListPane(
     });
     let drop_scope = rememberCoroutineScope();
     let state = vm.get().ui_state().collectAsStateWithLifecycle().get();
-    let quick_action_dialog = rememberMutableStateOf(|| None::<DialogSummary>);
-    let search_state = remember(|| TextFieldState::new(vm.get().query())).with(|s| *s);
-    let search_focus = remember(FocusRef::new).with(Clone::clone);
+    let quick_actions = rememberMutableStateOf(|| None::<DialogSummary>);
+    let search = SearchField {
+        text: remember(|| TextFieldState::new(vm.get().query())).with(|text| *text),
+        focus: remember(FocusRef::new).with(Clone::clone),
+        open: rememberMutableStateOf(|| !vm.get().query().is_empty()),
+        wants_focus: rememberMutableStateOf(|| false),
+    };
 
-    CollectFlow((), snapshotFlow(move || search_state.text()), move |text| {
+    let search_text = search.text;
+    CollectFlow((), snapshotFlow(move || search_text.text()), move |text| {
         vm.get().on_query_changed(text);
     });
 
-    let pending_req = pending_search.get();
-    let sf_effect = search_focus.clone();
+    let pending = pending_search.get();
+    let asked = search.clone();
     CollectFlow(
-        pending_req.clone(),
+        pending.clone(),
         coroflow::flow(async move |emitter| {
-            if let Some(req) = pending_req {
-                emitter.emit(req).await;
+            if let Some(query) = pending {
+                emitter.emit(query).await;
             }
         }),
-        move |req| {
-            if !req.is_empty() {
-                search_state.edit(|buf| {
+        move |query| {
+            if !query.is_empty() {
+                asked.text.edit(|buf| {
                     buf.clear();
-                    buf.insert(&req);
+                    buf.insert(&query);
                     buf.place_cursor_at_end();
                 });
-                vm.get().on_query_changed(req);
+                vm.get().on_query_changed(query);
             }
-            sf_effect.request_focus();
+            asked.start();
             pending_search.set(None);
         },
     );
 
+    let escaped = search.clone();
     UnhandledKeyEvents(move |event| {
         if event.type_() == KeyEventType::KeyDown
             && event.key() == Key::Escape
-            && !search_state.with_text(str::is_empty)
+            && escaped.open.get_non_reactive()
         {
-            search_state.edit(|buf| buf.clear());
-            vm.get().on_query_changed(String::new());
+            escaped.close(vm);
             return true;
         }
         false
@@ -131,109 +129,31 @@ pub(crate) fn DialogListPane(
         }
     });
 
-    let folder_list_state = rememberLazyListState();
-    let dialog_list_state = rememberLazyListState();
     let insets = window_insets();
-    let bottom_pad = match edge_mode {
+    let bottom = match edge_mode {
         SidebarEdgeMode::Split => insets.safe_area.bottom,
         SidebarEdgeMode::FullScreen => insets.safe_area.bottom.max(insets.ime.bottom),
     };
-
-    let showing_search = state.showing_search;
-    let link = state.link;
-    let can_submit = link.as_ref().is_some_and(|link| link.can_open);
-    let search_phase = state.search_phase;
-    let active_chat = state.active_chat;
-    let active_folder_id = state.active_folder_id;
-    let folders = state.folders;
-    let visible_dialogs = state.visible_dialogs;
-    let connection = state.connection;
-    let has_more_dialogs = state.has_more_dialogs;
-    let dialogs_loading = state.dialogs_loading;
-
-    let archived_tab = if active_folder_id == 0 && !showing_search {
-        folders.iter().find(|f| f.id == 1).cloned()
-    } else {
-        None
-    };
-    let total_rows = visible_dialogs.len();
-    let last_dialog_page = rememberMutableStateOf(|| None::<(i32, usize)>);
-    CollectFlow(
-        (
-            active_folder_id,
-            has_more_dialogs,
-            dialogs_loading,
-            total_rows,
-        ),
-        snapshotFlow(move || {
-            dialog_list_state
-                .with_layout_info(|info| info.visible_items_info.last().map(|item| item.index))
-                .flatten()
-        })
-        .distinct_until_changed(),
-        move |last_vis| {
-            if !has_more_dialogs || dialogs_loading {
-                return;
-            }
-            let near_end = match last_vis {
-                Some(idx) => idx.saturating_add(10) >= total_rows,
-                None => total_rows < 16,
-            };
-            let key = (active_folder_id, total_rows);
-            if near_end && last_dialog_page.get_non_reactive() != Some(key) {
-                last_dialog_page.set(Some(key));
-                vm.get().on_load_more_dialogs();
-            }
-        },
-    );
-
-    let focus_manager = local_focus_manager().current();
-    let mut prev_dialog_scroll: Option<(usize, i32)> = None;
-    CollectFlow(
-        (),
-        snapshotFlow(move || {
-            (
-                dialog_list_state.first_visible_item_index(),
-                dialog_list_state.first_visible_item_scroll_offset().round() as i32,
-            )
-        })
-        .distinct_until_changed(),
-        move |pos| {
-            if let Some((prev_idx, prev_off)) = prev_dialog_scroll.replace(pos)
-                && (prev_idx != pos.0 || (prev_off - pos.1).abs() >= 6)
-            {
-                let _ = focus_manager.clear_focus();
-            }
-        },
-    );
-
-    let top_overlay_size = rememberMutableStateOf(|| cranpose::prelude::Size::ZERO);
     let top_inset = insets.safe_area.top;
-    let has_folder_tabs = !folders.is_empty() && !showing_search;
-    let has_retry_banner =
-        showing_search && matches!(search_phase, SearchPhase::Offline | SearchPhase::Failed);
-    let has_archived_banner = active_folder_id == 1 && !showing_search;
-    let top_chrome_h = top_overlay_size.get().height.max(top_inset);
-
-    // A list keeps its first row in place when the order changes. At the top the reader wants to
-    // see what came first instead, so the list stays at its start.
-    let at_top = dialog_list_state
-        .with_layout_info_non_reactive(|info| {
-            info.visible_items_info
-                .first()
-                .is_none_or(|row| row.index == 0 && row.offset > -HELD_AFTER)
-        })
-        .unwrap_or(true);
-    let order = if at_top {
-        RowOrder::Moves
-    } else {
-        RowOrder::Held
+    // The first frame has no measured header. A list at its end would come back in a wrong place
+    // when the room over it changes, so the first frame starts from the usual height.
+    let has_tabs = !state.folders.is_empty() && !state.showing_search;
+    let header_size = rememberMutableStateOf(|| {
+        let tabs = if has_tabs { TABS_HEIGHT } else { 0.0 };
+        Size::new(0.0, top_inset + HEADER_HEIGHT + tabs)
+    });
+    let rows = DialogRowsContext {
+        top: header_size.get().height.max(top_inset),
+        bottom,
+        active_chat: state.active_chat,
+        introduced,
+        quick_actions,
+        palette,
+        drop,
+        drop_scope,
+        vm,
     };
-    let first_row = visible_dialogs.first().map(|dialog| dialog.id);
-    let last_first_row = remember(|| Cell::new(first_row));
-    if last_first_row.with(|last| last.replace(first_row)) != first_row && at_top {
-        dialog_list_state.scroll_to_item(0, 0.0);
-    }
+    let turn = rememberFolderTurn(Arc::clone(&state.folders), state.active_folder_id, vm);
 
     let returned = remember(|| introduced.get_non_reactive()).with(|returned| *returned);
     let modifier = if returned && edge_mode == SidebarEdgeMode::FullScreen {
@@ -242,286 +162,128 @@ pub(crate) fn DialogListPane(
         modifier
     };
     Box(modifier.fill_max_height(), BoxSpec::new(), move || {
-        let rows = Arc::clone(&visible_dialogs);
-        let archived_row = archived_tab.clone();
-        let show_footer = dialogs_loading;
-        let conn_empty = connection.clone();
-        if let Some(link) = link.clone() {
+        // The rows run under the header and to the edges of the screen, as the chat does.
+        Box(
+            crate::glass::list_veil(Modifier::empty(), palette).fill_max_size(),
+            BoxSpec::new(),
+            || {},
+        );
+        if let Some(link) = state.link.clone() {
             Box(
-                Modifier::empty().fill_max_size().padding_each(
-                    12.0,
-                    top_chrome_h,
-                    12.0,
-                    bottom_pad,
-                ),
+                Modifier::empty()
+                    .fill_max_size()
+                    .padding_each(12.0, rows.top, 12.0, bottom),
                 BoxSpec::new(),
                 move || SearchLinkRow(link.clone(), palette, vm),
             );
-        } else if rows.is_empty() && archived_row.is_none() {
-            Column(
-                Modifier::empty()
-                    .fill_max_size()
-                    .padding_each(0.0, top_chrome_h, 0.0, bottom_pad),
-                ColumnSpec::new(),
-                move || {
-                    EmptyDialogsState(showing_search.then_some(search_phase), &conn_empty, palette);
-                },
-            );
+        } else if state.showing_search {
+            DialogRows(found_chats(&state), rows);
         } else {
-            // The rows run under the header and to the edges of the screen, as the chat does.
-            LazyColumn(
-                crate::glass::list_veil(Modifier::empty(), palette).fill_max_size(),
-                dialog_list_state,
-                LazyColumnSpec::new().content_padding(PaddingValues::new(
-                    0.0,
-                    top_chrome_h + 2.0,
-                    0.0,
-                    bottom_pad + 8.0,
-                )),
-                move |scope| {
-                    let has_archived_banner = archived_row.is_some();
-                    let offset = usize::from(has_archived_banner);
-                    let count = rows.len();
-                    let total = offset + count + usize::from(show_footer);
-                    let rows_key = Arc::clone(&rows);
-                    let rows_content = Arc::clone(&rows);
-                    let archived_item = archived_row.clone();
-                    scope.items(
-                        LazyItems::new(total)
-                            .key(move |idx| {
-                                if has_archived_banner && idx == 0 {
-                                    3
-                                } else if idx == offset + count {
-                                    1
-                                } else {
-                                    let raw =
-                                        rows_key[idx - offset].id.stable_key().cast_unsigned();
-                                    (raw & ((1_u64 << 60) - 1)) << 2 | 2
-                                }
-                            })
-                            .content_type(move |idx| {
-                                if has_archived_banner && idx == 0 {
-                                    2
-                                } else {
-                                    u64::from(idx == offset + count)
-                                }
-                            }),
-                        move |idx| {
-                            if has_archived_banner && idx == 0 {
-                                if let Some(tab) = archived_item.clone() {
-                                    ArchivedChatsRow(tab, palette, vm);
-                                }
-                                return;
-                            }
-                            if idx == offset + count {
-                                LoadMoreDialogsFooter(palette);
-                                return;
-                            }
-                            let item = rows_content[idx - offset].clone();
-                            key(item.id, || {
-                                let item_menu = item.clone();
-                                let selected = active_chat == Some(item.id);
-                                let entrance = (!introduced.get_non_reactive()
-                                    && idx < FIRST_SCREEN)
-                                    .then_some(Entrance::Row(idx as u8));
-                                DialogRow(
-                                    item,
-                                    DialogRowContext {
-                                        index: idx,
-                                        order,
-                                        entrance,
-                                        selected,
-                                        palette,
-                                        drop,
-                                        drop_scope,
-                                        vm,
-                                    },
-                                    move |chat_id| vm.get().on_open_chat(chat_id),
-                                    move || {
-                                        quick_action_dialog.set(Some(item_menu.clone()));
-                                    },
-                                );
-                            });
-                            if idx + 1 < offset + count {
-                                GlassHairline(palette, 68.0, 14.0);
-                            }
-                        },
-                    );
-                },
-            );
-            CrangramVerticalScrollbar(
-                dialog_list_state,
-                palette,
-                Modifier::empty().align(Alignment::CENTER_END).padding_each(
-                    0.0,
-                    top_chrome_h,
-                    0.0,
-                    bottom_pad,
-                ),
-            );
+            FolderPager(state.clone(), turn, rows);
         }
 
-        crate::glass::ScrollEdgeOverlay(LiquidScrollEdge::Top, top_chrome_h + 14.0);
-        if bottom_pad > 0.0 {
-            crate::glass::ScrollEdgeOverlay(LiquidScrollEdge::Bottom, bottom_pad + 20.0);
+        crate::glass::ScrollEdgeOverlay(LiquidScrollEdge::Top, rows.top + 14.0);
+        if bottom > 0.0 {
+            crate::glass::ScrollEdgeOverlay(LiquidScrollEdge::Bottom, bottom + 20.0);
         }
 
-        let folders_top = Arc::clone(&folders);
-        let conn_top = connection.clone();
-        let search_focus_top = search_focus.clone();
+        let state = state.clone();
+        let search = search.clone();
         Column(
             Modifier::empty()
                 .fill_max_width()
                 .align(Alignment::TOP_CENTER)
-                .report_size_state(top_overlay_size)
+                .report_size_state(header_size)
                 .padding_each(0.0, top_inset, 0.0, 0.0),
             ColumnSpec::new(),
             move || {
-                DialogListHeader(conn_top.clone(), palette, vm);
-                SearchBar(
-                    search_state,
-                    search_focus_top.clone(),
+                DialogListHeader(
+                    state.connection.clone(),
+                    search.clone(),
+                    state.link.as_ref().is_some_and(|link| link.can_open),
                     palette,
                     vm,
-                    can_submit,
                 );
-                if has_retry_banner {
-                    RetryDirectorySearch(palette, move || vm.get().on_retry_search());
+                if state.showing_search {
+                    if matches!(
+                        state.search_phase,
+                        SearchPhase::Offline | SearchPhase::Failed
+                    ) {
+                        RetryDirectorySearch(palette, move || vm.get().on_retry_search());
+                    }
+                    return;
                 }
-                if has_folder_tabs {
-                    FolderTabsRow(
-                        Arc::clone(&folders_top),
-                        active_folder_id,
-                        folder_list_state,
-                        palette,
-                        vm,
-                    );
+                if !state.folders.is_empty() {
+                    FolderTabsRow(Arc::clone(&state.folders), turn, palette, vm);
                 }
-                if has_archived_banner {
+                if state.active_folder_id == ARCHIVE {
                     ArchivedFolderBanner(palette, vm);
                 }
             },
         );
     });
 
-    if let Some(target) = quick_action_dialog.get() {
+    if let Some(target) = quick_actions.get() {
         DialogQuickActionsModal(
             target,
             palette,
-            Callback::new(move || quick_action_dialog.set(None)),
+            Callback::new(move || quick_actions.set(None)),
             vm,
         );
     }
 }
 
-#[composable]
-fn DialogListHeader(
-    connection: ConnectionStatus,
-    palette: CrangramPalette,
-    vm: Handle<DialogListViewModel>,
-) {
-    let bar = Modifier::empty()
-        .fill_max_width()
-        .padding_symmetric(8.0, 6.0);
-    Box(
-        bar,
-        BoxSpec::new().content_alignment(Alignment::CENTER),
-        move || {
-            DialogListTitle(connection.clone(), palette);
-            Row(
-                Modifier::empty().fill_max_width(),
-                RowSpec::new().vertical_alignment(VerticalAlignment::CenterVertically),
-                move || {
-                    VectorIconButtonWithModifier(
-                        IconKind::Menu,
-                        IconButtonSpec::round(palette.surface, palette.text_primary, 42.0),
-                        Modifier::empty().test_tag("open-settings-btn"),
-                        move || vm.get().on_open_settings(),
-                    );
-                    Spacer(Modifier::empty().weight(1.0));
-                    VectorIconButton(
-                        IconKind::Lock,
-                        IconButtonSpec::round(Color::TRANSPARENT, palette.text_primary, 30.0),
-                        move || vm.get().on_open_new_chat(true),
-                    );
-                    VectorIconButtonWithModifier(
-                        IconKind::Compose,
-                        IconButtonSpec::round(palette.accent_soft, palette.text_primary, 42.0),
-                        Modifier::empty().test_tag("open-new-chat-btn"),
-                        move || vm.get().on_open_new_chat(false),
-                    );
-                },
-            );
-        },
-    );
+fn found_chats(state: &DialogListUiState) -> DialogRowsSpec {
+    DialogRowsSpec {
+        list: ChatList::Search,
+        chats: Arc::clone(&state.visible_dialogs),
+        archive: None,
+        has_more: false,
+        loading: state.dialogs_loading,
+        search: Some(state.search_phase),
+        connection: state.connection.clone(),
+    }
 }
 
-// The name in the middle of the header. The dot has a room of its own on each side, so the name
-// stays in place when the connection comes and goes.
+// One page for each folder, in the order of the tabs. A finger that moves to the side turns them.
 #[composable]
-fn DialogListTitle(connection: ConnectionStatus, palette: CrangramPalette) {
-    const DOT_ROOM: f32 = 14.0;
-    Row(
-        Modifier::empty(),
-        RowSpec::new().vertical_alignment(VerticalAlignment::CenterVertically),
-        move || {
-            Spacer(Modifier::empty().width(DOT_ROOM));
-            TextWithOptions(
-                "CranGram",
-                Modifier::empty().test_tag("dialog-list-title"),
-                text_style(21.0, FontWeight::BOLD, palette.text_primary),
-                single_line_options(),
-            );
-            let connection = connection.clone();
-            Box(
-                Modifier::empty().width(DOT_ROOM),
-                BoxSpec::new().content_alignment(Alignment::CENTER_END),
-                move || {
-                    if connection != ConnectionStatus::Connected {
-                        ConnectionDot(connection.clone(), palette);
-                    }
-                },
-            );
-        },
-    );
-}
-
-#[composable]
-fn SearchBar(
-    state: TextFieldState,
-    focus: FocusRef,
-    palette: CrangramPalette,
-    vm: Handle<DialogListViewModel>,
-    can_submit: bool,
-) {
-    let on_clear = Callback::new(move || {
-        state.edit(|buf| buf.clear());
-        vm.get().on_query_changed(String::new());
-    });
-    Box(
-        Modifier::empty()
-            .fill_max_width()
-            .padding_each(12.0, 2.0, 12.0, 8.0),
-        BoxSpec::new(),
-        move || {
-            StyledSearchField(
-                state,
-                "Search chats".to_string(),
-                Some(focus.clone()),
-                Modifier::empty()
-                    .fill_max_width()
-                    .test_tag("dialog-search-input"),
-                palette,
-                Some(on_clear.clone()),
-                can_submit.then(|| Callback::new(move || vm.get().on_open_search_link())),
-            );
+fn FolderPager(state: DialogListUiState, turn: FolderTurn, rows: DialogRowsContext) {
+    let spec = PagerSpec {
+        // The neighbours are ready before the finger moves.
+        beyond_viewport_page_count: 1,
+        ..PagerSpec::default()
+    };
+    HorizontalPager(
+        Modifier::empty().fill_max_size(),
+        turn.pager,
+        spec,
+        state.folders.len().max(1),
+        move |page| {
+            let folder = state
+                .folders
+                .get(page)
+                .map_or(state.active_folder_id, |tab| tab.id);
+            let is_active = folder == state.active_folder_id;
+            let archive = (folder == ALL_CHATS)
+                .then(|| state.folders.iter().find(|tab| tab.id == ARCHIVE).cloned())
+                .flatten();
+            let spec = DialogRowsSpec {
+                list: ChatList::Folder(folder),
+                chats: state.chats_of(folder),
+                archive,
+                has_more: is_active && state.has_more_dialogs,
+                loading: is_active && state.dialogs_loading,
+                search: None,
+                connection: state.connection.clone(),
+            };
+            key(folder, move || DialogRows(spec, rows));
         },
     );
 }
 
 #[composable]
 fn SearchLinkRow(link: SearchLink, palette: CrangramPalette, vm: Handle<DialogListViewModel>) {
-    let modifier = crate::glass::panel(Modifier::empty().fill_max_width(), 22.0, palette.surface)
+    let modifier = crate::glass::button(Modifier::empty().fill_max_width(), 22.0, palette.surface)
         .test_tag("search-link")
         .content_description(format!("{} {}", link.title, link.detail));
     let modifier = if link.can_open {
@@ -558,178 +320,6 @@ fn SearchLinkRow(link: SearchLink, palette: CrangramPalette, vm: Handle<DialogLi
             if link.can_open {
                 VectorIcon(IconKind::ChevronRight, palette.text_secondary, 16.0);
             }
-        },
-    );
-}
-
-#[composable]
-fn FolderTabsRow(
-    folders: Arc<[FolderTab]>,
-    active_id: i32,
-    list_state: cranpose::prelude::LazyListState,
-    palette: CrangramPalette,
-    vm: Handle<DialogListViewModel>,
-) {
-    const START: f32 = 4.0;
-    const HEIGHT: f32 = 34.0;
-    let selected = folders.iter().position(|tab| tab.id == active_id);
-    let room = Modifier::empty()
-        .fill_max_width()
-        .padding_each(12.0, 0.0, 12.0, 8.0);
-    // The rows of the list pass under the tabs, so the tabs lie on a glass of their own.
-    Box(
-        crate::glass::panel(room, HEIGHT * 0.5 + 4.0, palette.sidebar_bg)
-            .rounded_corners(HEIGHT * 0.5 + 4.0)
-            .clip_to_bounds()
-            .padding_vertical(4.0),
-        BoxSpec::new(),
-        move || {
-            let folders = Arc::clone(&folders);
-            LazyRow(
-                Modifier::empty().fill_max_width(),
-                list_state,
-                LazyRowSpec::new()
-                    .content_padding(PaddingValues::symmetric(START, 0.0))
-                    .horizontal_arrangement(LinearArrangement::SpacedBy(1.0)),
-                move |scope| {
-                    let keys = Arc::clone(&folders);
-                    let tabs = Arc::clone(&folders);
-                    scope.items(
-                        LazyItems::new(folders.len())
-                            .key(move |idx| u64::from(keys[idx].id.cast_unsigned())),
-                        move |idx| {
-                            let tab = tabs[idx].clone();
-                            let id = tab.id;
-                            let modifier = Modifier::empty().height(HEIGHT);
-                            FolderTabLabel(tab, id == active_id, modifier, palette, move || {
-                                vm.get().on_select_folder(id);
-                            });
-                        },
-                    );
-                },
-            );
-            if let Some(selected) = selected {
-                TabLens(
-                    TabRow {
-                        tabs: list_state,
-                        start: START,
-                        height: HEIGHT,
-                    },
-                    selected,
-                    palette,
-                );
-            }
-        },
-    );
-}
-
-#[composable]
-fn FolderTabLabel(
-    tab: FolderTab,
-    active: bool,
-    modifier: Modifier,
-    palette: CrangramPalette,
-    on_click: impl Fn() + 'static,
-) {
-    let touch = rememberTouch();
-    let ink = animateColorAsState(
-        if active {
-            palette.text_on_accent
-        } else {
-            palette.text_primary
-        },
-        colour_shift(),
-        "tab ink",
-    )
-    .get();
-    let light = Color(ink.0, ink.1, ink.2, 0.12);
-    Row(
-        touch
-            .clickable(touch.wash(modifier, 17.0, light), move |_: Point| {
-                on_click();
-            })
-            .padding_symmetric(11.0, 0.0),
-        RowSpec::new()
-            .horizontal_arrangement(LinearArrangement::SpacedBy(5.0))
-            .vertical_alignment(VerticalAlignment::CenterVertically),
-        move || {
-            TextWithOptions(
-                tab.title.clone(),
-                touch.lift(Modifier::empty(), 0.07),
-                text_style(
-                    13.0,
-                    if active {
-                        FontWeight::SEMI_BOLD
-                    } else {
-                        FontWeight::MEDIUM
-                    },
-                    ink,
-                ),
-                single_line_options(),
-            );
-            if tab.unread_count > 0 && active {
-                CountBadge(
-                    tab.unread_count,
-                    Color::from_rgba_u8(255, 255, 255, 64),
-                    palette.text_on_accent,
-                );
-            }
-        },
-    );
-}
-
-#[composable]
-fn ArchivedChatsRow(tab: FolderTab, palette: CrangramPalette, vm: Handle<DialogListViewModel>) {
-    let unread = tab.unread_count;
-    Row(
-        crate::glass::row(
-            Modifier::empty()
-                .fill_max_width()
-                .padding_symmetric(6.0, 2.0),
-            14.0,
-            Color(
-                palette.surface.0,
-                palette.surface.1,
-                palette.surface.2,
-                0.72,
-            ),
-        )
-        .test_tag("archived-chats-banner")
-        .clickable(move |_: Point| vm.get().on_select_folder(1))
-        .padding_symmetric(10.0, 8.0),
-        RowSpec::new()
-            .horizontal_arrangement(LinearArrangement::SpacedBy(10.0))
-            .vertical_alignment(VerticalAlignment::CenterVertically),
-        move || {
-            Box(
-                Modifier::empty()
-                    .size_points(40.0, 40.0)
-                    .background(palette.badge_muted)
-                    .rounded_corners(20.0),
-                BoxSpec::new().content_alignment(Alignment::CENTER),
-                move || {
-                    VectorIcon(IconKind::Archive, palette.text_on_accent, 18.0);
-                },
-            );
-            Column(
-                Modifier::empty().weight(1.0),
-                ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(2.0)),
-                move || {
-                    TextWithOptions(
-                        "Archived Chats",
-                        Modifier::empty(),
-                        text_style(14.0, FontWeight::SEMI_BOLD, palette.text_primary),
-                        single_line_options(),
-                    );
-                    TextWithOptions(
-                        "Tap to open grouped archived chats",
-                        Modifier::empty(),
-                        text_style(12.0, FontWeight::NORMAL, palette.text_secondary),
-                        single_line_options(),
-                    );
-                },
-            );
-            CountBadge(unread, palette.badge_muted, palette.text_on_accent);
         },
     );
 }
@@ -777,390 +367,6 @@ fn RetryDirectorySearch(palette: CrangramPalette, retry: impl Fn() + 'static) {
         palette.accent_text,
         Modifier::empty().test_tag("retry-global-search"),
         retry,
-    );
-}
-
-#[composable]
-fn EmptyDialogsState(
-    search: Option<SearchPhase>,
-    connection: &ConnectionStatus,
-    palette: CrangramPalette,
-) {
-    let searching = search.is_some();
-    let busy_label = match connection {
-        ConnectionStatus::Connecting if !searching => Some("Connecting…"),
-        ConnectionStatus::Syncing if !searching => Some("Syncing chats…"),
-        _ => None,
-    };
-    let message = if let Some(phase) = search {
-        match phase {
-            SearchPhase::Loading => "Searching…",
-            SearchPhase::Offline => "Offline. No matching chats on this device.",
-            SearchPhase::Failed => "Global search failed.",
-            SearchPhase::Ready => "No matching chats found",
-        }
-    } else if let Some(lbl) = busy_label {
-        lbl
-    } else {
-        "No chats yet. Start a new chat above."
-    };
-    Box(
-        Modifier::empty().fill_max_width().weight(1.0).padding(24.0),
-        BoxSpec::new().content_alignment(Alignment::CENTER),
-        move || {
-            Column(
-                Modifier::empty(),
-                ColumnSpec::new()
-                    .vertical_arrangement(LinearArrangement::SpacedBy(10.0))
-                    .horizontal_alignment(
-                        cranpose::prelude::HorizontalAlignment::CenterHorizontally,
-                    ),
-                move || {
-                    if busy_label.is_some() {
-                        CircularProgressIndicator(
-                            Modifier::empty().size_points(24.0, 24.0),
-                            palette.accent,
-                            2.5,
-                        );
-                    }
-                    Text(
-                        message,
-                        Modifier::empty(),
-                        text_style(13.5, FontWeight::NORMAL, palette.text_muted),
-                    );
-                },
-            );
-        },
-    );
-}
-
-#[derive(Clone, Copy, PartialEq)]
-struct DialogRowContext {
-    index: usize,
-    order: RowOrder,
-    entrance: Option<Entrance>,
-    selected: bool,
-    palette: CrangramPalette,
-    drop: MessagePaneDrop,
-    drop_scope: Handle<MainScope>,
-    vm: Handle<DialogListViewModel>,
-}
-
-#[composable]
-fn DialogRow(
-    dialog: DialogSummary,
-    ctx: DialogRowContext,
-    on_click: impl Fn(ChatId) + 'static,
-    on_menu: impl Fn() + 'static,
-) {
-    let chat_id = dialog.id;
-    let selected = ctx.selected;
-    let palette = ctx.palette;
-    let drag_hovered = rememberMutableStateOf(|| false);
-    let is_drop_hover = drag_hovered.get();
-    let touch = rememberTouch();
-    let presence = rememberPresence(selected || is_drop_hover);
-    let bg = if is_drop_hover {
-        palette.accent_soft
-    } else {
-        palette.selected_chat
-    };
-    let ring_color = if is_drop_hover {
-        palette.accent_soft
-    } else if selected {
-        palette.selected_chat
-    } else {
-        palette.sidebar_bg
-    };
-    let title_color = if is_drop_hover {
-        palette.text_primary
-    } else if selected {
-        palette.text_on_accent
-    } else {
-        palette.text_primary
-    };
-    let sub_color = if is_drop_hover {
-        palette.text_secondary
-    } else if selected {
-        Color::from_rgba_u8(255, 255, 255, 224)
-    } else {
-        palette.text_secondary
-    };
-    let meta_color = if is_drop_hover {
-        palette.accent_text
-    } else if selected {
-        Color::from_rgba_u8(255, 255, 255, 212)
-    } else {
-        palette.text_muted
-    };
-    let secret_icon_color = if selected && !is_drop_hover {
-        palette.text_on_accent
-    } else {
-        palette.secret_text
-    };
-    let draft_prefix_color = if selected && !is_drop_hover {
-        palette.text_on_accent
-    } else {
-        palette.danger_red
-    };
-    let menu_cb = Rc::new(on_menu);
-    let menu_secondary = Rc::clone(&menu_cb);
-    let place = gliding(Modifier::empty(), ctx.index, ctx.order);
-    let entrance = remember(|| ctx.entrance).with(|entrance| *entrance);
-    let place = match entrance {
-        Some(entrance) => entering(place, entrance),
-        None => place,
-    };
-    let light = if palette.is_dark {
-        Color::from_rgba_u8(150, 214, 255, 42)
-    } else {
-        Color::from_rgba_u8(0, 120, 212, 34)
-    };
-    let mut row_modifier = touch
-        .wash(
-            crate::glass::selection(
-                place.fill_max_width().padding_symmetric(4.0, 1.0),
-                ROW_RADIUS,
-                bg,
-                presence,
-            ),
-            ROW_RADIUS,
-            light,
-        )
-        .pointer_input(chat_id, move |scope| {
-            let menu = Rc::clone(&menu_secondary);
-            async move {
-                scope
-                    .await_pointer_event_scope(|await_scope| async move {
-                        loop {
-                            let ev = await_scope.await_pointer_event().await;
-                            if ev.kind == PointerEventKind::Down
-                                && ev.buttons.contains(PointerButton::Secondary)
-                            {
-                                menu();
-                            }
-                        }
-                    })
-                    .await;
-            }
-        });
-    if is_drop_hover {
-        row_modifier =
-            row_modifier.border(1.5, palette.accent, RoundedCornerShape::uniform(ROW_RADIUS));
-    }
-    if dialog.can_post {
-        let vm = ctx.vm;
-        let drop = ctx.drop;
-        let drop_scope = ctx.drop_scope;
-        let target = DragAndDropTarget::new()
-            .on_entered(move |payload| {
-                if payload.downcast_ref::<DragHover>().is_some() {
-                    drag_hovered.set(true);
-                }
-            })
-            .on_exited(move |_| {
-                drag_hovered.set(false);
-            })
-            .on_drop(move |payload, _| {
-                drag_hovered.set(false);
-                let Some(dropped) = payload.downcast_ref::<DroppedData>() else {
-                    return false;
-                };
-                drop.gate.get().mark_handled();
-                vm.get().on_open_chat(chat_id);
-                if !dropped.items.is_empty() {
-                    send_dropped_items(
-                        drop_scope,
-                        chat_id,
-                        dropped.items.clone(),
-                        move |chat, name, mime, bytes| {
-                            vm.get().on_send_attachment(chat, name, mime, bytes);
-                        },
-                    );
-                } else if let Some(text) = dropped_text_payload(dropped) {
-                    drop.pending_text.set(Some((chat_id, text)));
-                }
-                true
-            });
-        row_modifier = row_modifier.drag_and_drop_target(target);
-    }
-    Row(
-        touch
-            .clickable(row_modifier, move |_: Point| on_click(chat_id))
-            .padding_each(12.0, 9.0, 12.0, 9.0),
-        RowSpec::new()
-            .horizontal_arrangement(LinearArrangement::SpacedBy(10.0))
-            .vertical_alignment(VerticalAlignment::CenterVertically),
-        move || {
-            let dlg = dialog.clone();
-            Avatar(
-                dlg.title.clone(),
-                AvatarSpec {
-                    color_index: dlg.avatar_color,
-                    size: 46.0,
-                    online: dlg.online,
-                    is_secret: dlg.is_secret,
-                    ring_color,
-                    cache_key: Some(format!("avatar-chat-{}", dlg.id.stable_key())),
-                    image_bytes: dlg.avatar_bytes.clone(),
-                },
-                palette,
-            );
-            Column(
-                Modifier::empty().weight(1.0),
-                ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(3.0)),
-                move || {
-                    let dlg_top = dlg.clone();
-                    Row(
-                        Modifier::empty().fill_max_width(),
-                        RowSpec::new()
-                            .horizontal_arrangement(LinearArrangement::SpacedBy(5.0))
-                            .vertical_alignment(VerticalAlignment::CenterVertically),
-                        move || {
-                            if dlg_top.is_secret {
-                                VectorIcon(IconKind::Lock, secret_icon_color, 12.0);
-                            }
-                            TextWithOptions(
-                                dlg_top.title.clone(),
-                                Modifier::empty().weight(1.0),
-                                text_style(15.5, FontWeight::SEMI_BOLD, title_color),
-                                single_line_options(),
-                            );
-                            if dlg_top.muted {
-                                VectorIcon(IconKind::Muted, meta_color, 12.0);
-                            }
-                            if dlg_top.pinned {
-                                VectorIcon(IconKind::Pin, meta_color, 12.0);
-                            }
-                            Text(
-                                dlg_top.time_label.clone(),
-                                Modifier::empty(),
-                                text_style(11.5, FontWeight::NORMAL, meta_color),
-                            );
-                        },
-                    );
-                    let dlg_bot = dlg.clone();
-                    Row(
-                        Modifier::empty().fill_max_width(),
-                        RowSpec::new()
-                            .horizontal_arrangement(LinearArrangement::SpacedBy(4.0))
-                            .vertical_alignment(VerticalAlignment::CenterVertically),
-                        move || {
-                            let draft_text = dlg_bot
-                                .draft
-                                .as_deref()
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty());
-                            if let Some(activity) = &dlg_bot.activity_label {
-                                let ink = if selected {
-                                    palette.text_on_accent
-                                } else {
-                                    palette.accent_text
-                                };
-                                TypingDots(ink);
-                                TextWithOptions(
-                                    activity.clone(),
-                                    Modifier::empty().weight(1.0),
-                                    text_style(13.0, FontWeight::MEDIUM, ink),
-                                    single_line_options(),
-                                );
-                            } else if let Some(draft) = draft_text {
-                                let draft_owned = draft.to_string();
-                                Row(
-                                    Modifier::empty().weight(1.0),
-                                    RowSpec::new()
-                                        .horizontal_arrangement(LinearArrangement::SpacedBy(4.0))
-                                        .vertical_alignment(VerticalAlignment::CenterVertically),
-                                    move || {
-                                        Text(
-                                            "Draft:",
-                                            Modifier::empty(),
-                                            text_style(
-                                                13.0,
-                                                FontWeight::SEMI_BOLD,
-                                                draft_prefix_color,
-                                            ),
-                                        );
-                                        TextWithOptions(
-                                            draft_owned.clone(),
-                                            Modifier::empty().weight(1.0),
-                                            text_style(14.0, FontWeight::NORMAL, sub_color),
-                                            single_line_options(),
-                                        );
-                                    },
-                                );
-                            } else {
-                                TextWithOptions(
-                                    dlg_bot.preview.clone(),
-                                    Modifier::empty().weight(1.0),
-                                    text_style(14.0, FontWeight::NORMAL, sub_color),
-                                    single_line_options(),
-                                );
-                            }
-                            let badge_bg = if selected {
-                                palette.text_on_accent
-                            } else if dlg_bot.muted {
-                                palette.badge_muted
-                            } else {
-                                palette.accent
-                            };
-                            let badge_fg = if selected {
-                                palette.selected_chat
-                            } else {
-                                palette.text_on_accent
-                            };
-                            CountBadge(dlg_bot.unread_count, badge_bg, badge_fg);
-                        },
-                    );
-                },
-            );
-            if is_drop_hover {
-                Box(
-                    Modifier::empty()
-                        .background(palette.accent)
-                        .rounded_corners(8.0)
-                        .padding_symmetric(8.0, 3.0),
-                    BoxSpec::new().content_alignment(Alignment::CENTER),
-                    move || {
-                        Text(
-                            "Drop",
-                            Modifier::empty(),
-                            text_style(11.0, FontWeight::BOLD, palette.text_on_accent),
-                        );
-                    },
-                );
-            }
-        },
-    );
-}
-
-#[composable]
-fn LoadMoreDialogsFooter(palette: CrangramPalette) {
-    Box(
-        Modifier::empty()
-            .fill_max_width()
-            .padding_symmetric(12.0, 10.0),
-        BoxSpec::new().content_alignment(Alignment::CENTER),
-        move || {
-            Row(
-                Modifier::empty(),
-                RowSpec::new()
-                    .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
-                    .vertical_alignment(VerticalAlignment::CenterVertically),
-                move || {
-                    CircularProgressIndicator(
-                        Modifier::empty().size_points(14.0, 14.0),
-                        palette.accent,
-                        2.0,
-                    );
-                    Text(
-                        "Loading more chats…",
-                        Modifier::empty(),
-                        text_style(12.0, FontWeight::MEDIUM, palette.text_muted),
-                    );
-                },
-            );
-        },
     );
 }
 

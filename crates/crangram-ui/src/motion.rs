@@ -6,11 +6,7 @@ use std::{
     time::Duration,
 };
 
-use cranpose::{
-    liquid::{Glass, GlassDynamics, LiquidModifierExt, LiquidMotion},
-    prelude::*,
-    text::FontWeight,
-};
+use cranpose::{liquid::LiquidMotion, prelude::*, text::FontWeight};
 use cranpose_animation::{
     AnimationSpec, AnimationType, Easing, animate_float_as_state_with_initial, animateColorAsState,
     animateFloatAsState, tween,
@@ -56,7 +52,7 @@ pub(crate) fn rememberTouch() -> Touch {
 }
 
 impl Touch {
-    /// Swells the control under the finger. It goes outside the glass, so the lens grows whole.
+    /// Swells a control that has no glass of its own.
     pub(crate) fn lift(self, modifier: Modifier, growth: f32) -> Modifier {
         modifier.graphics_layer(move || {
             let scale = 1.0 + growth * (self.press.get() + 0.3 * self.hover.get());
@@ -65,31 +61,6 @@ impl Touch {
                 scale_y: scale,
                 ..Default::default()
             }
-        })
-    }
-
-    /// Glass that turns brighter and richer under the finger. `centre` is where its glow sits.
-    pub(crate) fn glass(
-        self,
-        modifier: Modifier,
-        glass: Glass,
-        centre: Option<(f32, f32)>,
-    ) -> Modifier {
-        modifier.glass_effect_with(glass, move || {
-            let press = self.press.get().clamp(0.0, 1.0);
-            let hover = self.hover.get().clamp(0.0, 1.0);
-            let mut dynamics = GlassDynamics {
-                highlight_boost: 0.35 * hover,
-                saturation_boost: 0.18 * hover,
-                ..Default::default()
-            };
-            if let Some(centre) = centre {
-                dynamics = dynamics.touched_up(press, None, centre);
-            } else {
-                dynamics.highlight_boost += 0.8 * press;
-                dynamics.saturation_boost += 0.4 * press;
-            }
-            dynamics
         })
     }
 

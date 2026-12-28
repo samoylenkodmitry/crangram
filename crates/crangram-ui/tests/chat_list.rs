@@ -2,12 +2,21 @@
 
 #![cfg(feature = "preview")]
 
+#[path = "support/search.rs"]
+mod search;
 mod support;
 
-use crangram_client::{AppSnapshot, ChatId, ConnectionStatus, DialogSummary, FolderTab};
+use std::{cell::RefCell, rc::Rc};
+
+use coroflow::MutableStateFlow;
+use crangram_client::{
+    AppSnapshot, ChatId, ClientCommand, ConnectionStatus, DialogSummary, FolderPage, FolderTab,
+};
+use crangram_ui::PreviewCommands;
 use cranpose::{LayoutBox, execute_draw_commands};
 use cranpose_ui_graphics::{Brush, Color, DrawPrimitive, Size};
-use support::{Robot, conversation, render};
+use search::open_search;
+use support::{Robot, conversation, render, render_commands};
 
 const TITLES: [&str; 9] = [
     "All Chats",
@@ -67,7 +76,7 @@ fn off_centre(robot: &mut Robot, title: &str) -> f32 {
 #[test]
 fn the_lens_stays_under_its_tab_when_the_row_scrolls() {
     let mut robot = render(folders(4), |_| {});
-    robot.wait_for_motion();
+    settle(&mut robot);
     assert!(off_centre(&mut robot, "Travel") < 1.0);
     let row = robot.find_by_text("Travel").center().expect("a tab");
     let before = row.x;
@@ -162,4 +171,199 @@ fn the_rows_fade_into_the_page_under_the_title_and_the_composer() {
             }
         }
     }
+}
+
+fn chat_like(chat: &DialogSummary, id: i64, title: String) -> DialogSummary {
+    DialogSummary {
+        id: ChatId::User(id),
+        title,
+        draft: None,
+        ..chat.clone()
+    }
+}
+
+// Every folder beside the first one holds 40 chats with its number.
+fn full_folders() -> AppSnapshot {
+    let mut snapshot = many_chats();
+    let chat = snapshot.dialogs[0].clone();
+    snapshot.folder_pages = snapshot.folders[1..]
+        .iter()
+        .map(|tab| FolderPage {
+            folder_id: tab.id,
+            dialogs: (1..=40)
+                .map(|n| {
+                    let id = i64::from(tab.id) * 100 + n;
+                    chat_like(&chat, id, format!("Row {n} of {}", tab.id))
+                })
+                .collect(),
+        })
+        .collect();
+    snapshot
+}
+
+// The client as the pane sees it: a chosen folder becomes active and a chosen chat opens.
+fn act(snapshot: &mut AppSnapshot, command: &ClientCommand) {
+    match command {
+        ClientCommand::OpenChat(chat) => snapshot.active_chat = *chat,
+        ClientCommand::SelectFolder(id) => {
+            let page = snapshot
+                .folder_pages
+                .iter()
+                .position(|page| page.folder_id == *id);
+            if let Some(page) = page {
+                let page = snapshot.folder_pages.remove(page);
+                snapshot.folder_pages.push(FolderPage {
+                    folder_id: snapshot.active_folder_id,
+                    dialogs: snapshot.dialogs.clone().into(),
+                });
+                snapshot.active_folder_id = *id;
+                snapshot.dialogs = page.dialogs.to_vec();
+            }
+        }
+        _ => {}
+    }
+}
+
+// The second value holds the chosen folders.
+fn live(snapshot: AppSnapshot) -> (Robot, Rc<RefCell<Vec<i32>>>) {
+    let updates = MutableStateFlow::new(snapshot.clone());
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let (sink, client) = (Rc::clone(&sent), updates.clone());
+    let commands = PreviewCommands::new(move |command| {
+        let mut snapshot = client.value();
+        act(&mut snapshot, &command);
+        client.set(snapshot);
+        if let ClientCommand::SelectFolder(id) = command {
+            sink.borrow_mut().push(id);
+        }
+    })
+    .with_snapshots(updates.as_state_flow());
+    (render_commands(snapshot, commands, None), sent)
+}
+
+fn on_screen(robot: &mut Robot, title: &str) -> bool {
+    let place = robot.find_by_text(title).bounds();
+    place.is_some_and(|row| row.x >= 0.0 && row.x < 480.0 && row.y > 0.0 && row.y < 800.0)
+}
+
+fn lens_middle(robot: &mut Robot) -> f32 {
+    let lens = robot.find_by_tag("tab-lens").bounds().expect("a lens");
+    lens.x + lens.width * 0.5
+}
+
+fn press_and_move(robot: &mut Robot, from: f32, to: f32) {
+    robot.mouse_move(from, 500.0);
+    robot.mouse_down();
+    for step in 1..=10_u8 {
+        let x = from + (to - from) * f32::from(step) / 10.0;
+        robot.mouse_move(x, 500.0);
+        robot.advance_time(16_666_667);
+    }
+}
+
+#[test]
+fn a_swipe_turns_to_the_next_folder_and_back() {
+    let (mut robot, chosen) = live(full_folders());
+    let before = lens_middle(&mut robot);
+    let next = robot.find_by_text("Personal").center().expect("a tab").x;
+
+    press_and_move(&mut robot, 400.0, 200.0);
+    let under_way = lens_middle(&mut robot);
+    assert!(
+        under_way > before + 10.0 && under_way < next - 10.0,
+        "the lens follows the finger: {before} {under_way} {next}"
+    );
+    assert!(chosen.borrow().is_empty(), "the finger has not chosen yet");
+    press_and_move(&mut robot, 200.0, 60.0);
+    robot.mouse_up();
+    robot.wait_for_motion();
+    settle(&mut robot);
+    assert_eq!(*chosen.borrow(), [2]);
+    assert!(on_screen(&mut robot, "Row 1 of 2"));
+    assert!(!on_screen(&mut robot, "Chat 1"));
+    assert!(off_centre(&mut robot, "Personal") < 1.0);
+
+    robot.drag(60.0, 500.0, 420.0, 500.0);
+    settle(&mut robot);
+    assert_eq!(*chosen.borrow(), [2, 0]);
+    assert!(on_screen(&mut robot, "Chat 1"));
+}
+
+#[test]
+fn a_tapped_tab_brings_its_folder_near_or_far() {
+    let (mut robot, _) = live(full_folders());
+    for (title, id) in [("Personal", 2), ("Vacancies", 6), ("Unread", 3)] {
+        assert!(robot.find_by_text(title).click(), "the tab {title}");
+        robot.wait_for_motion();
+        settle(&mut robot);
+        assert!(on_screen(&mut robot, &format!("Row 1 of {id}")), "{title}");
+        let off = off_centre(&mut robot, title);
+        assert!(off < 1.0, "the lens lies {off} dp beside {title}");
+    }
+}
+
+// A row in the middle of the screen and its place. The name of a row with one digit is a part of
+// other names.
+fn middle_row(robot: &mut Robot, name: impl Fn(i32) -> String) -> (String, f32) {
+    (10..=40)
+        .find_map(|n| {
+            let row = robot.find_by_text(&name(n)).bounds()?;
+            (300.0..500.0).contains(&row.y).then(|| (name(n), row.y))
+        })
+        .expect("a row in the middle of the screen")
+}
+
+#[test]
+fn every_folder_comes_back_to_its_place_after_a_chat() {
+    let (mut robot, _) = live(full_folders());
+    robot.drag(240.0, 700.0, 240.0, 500.0);
+    // A fling takes longer than a turn of the page.
+    (0..4).for_each(|_| settle(&mut robot));
+    let (all, all_y) = middle_row(&mut robot, |n| format!("Chat {n}"));
+    robot.drag(420.0, 500.0, 60.0, 500.0);
+    settle(&mut robot);
+    robot.drag(240.0, 700.0, 240.0, 450.0);
+    (0..4).for_each(|_| settle(&mut robot));
+    let (row, row_y) = middle_row(&mut robot, |n| format!("Row {n} of 2"));
+    assert!(!on_screen(&mut robot, "Row 1 of 2"), "the list is scrolled");
+
+    assert!(robot.find_by_text(&row).click());
+    robot.wait_for_motion();
+    settle(&mut robot);
+    assert!(!on_screen(&mut robot, "Row 15 of 2"), "the chat is open");
+    assert!(robot.find_by_tag("chat-back").click());
+    robot.wait_for_motion();
+    settle(&mut robot);
+    let back = robot.find_by_text(&row).bounds();
+    assert_eq!(back.expect("the same chat").y, row_y);
+
+    robot.drag(60.0, 500.0, 420.0, 500.0);
+    settle(&mut robot);
+    let back = robot.find_by_text(&all).bounds();
+    assert_eq!(back.expect("the same chat").y, all_y);
+}
+
+#[test]
+fn the_search_is_a_round_button_until_it_is_asked_for() {
+    let mut robot = render(many_chats(), |_| {});
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("dialog-search-input").exists());
+    let button = robot.find_by_tag("open-search-btn").bounds();
+    let button = button.expect("the search button");
+    assert_eq!(button.width, button.height, "the button is round");
+
+    open_search(&mut robot);
+    let field = robot.find_by_tag("dialog-search-input").bounds();
+    let field = field.expect("the field");
+    assert!(field.width > 380.0, "the field is as wide as the header");
+    assert!(!robot.find_by_tag("dialog-list-title").exists());
+    assert!(robot.shell_mut().on_paste("Chat 7"), "the field has focus");
+    robot.wait_for_motion();
+    assert!(!on_screen(&mut robot, "Chat 1"));
+
+    assert!(robot.find_by_tag("close-search-btn").click());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("dialog-search-input").exists());
+    robot.find_by_tag("open-search-btn").assert_exists();
+    assert!(on_screen(&mut robot, "Chat 1"), "all the chats are back");
 }

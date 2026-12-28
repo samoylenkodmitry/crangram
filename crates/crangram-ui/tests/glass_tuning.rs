@@ -2,6 +2,8 @@
 
 #![cfg(feature = "preview")]
 
+#[path = "support/glass.rs"]
+mod glass;
 mod support;
 
 use std::rc::Rc;
@@ -11,13 +13,13 @@ use crangram_client::ClientCommand;
 use crangram_ui::PreviewCommands;
 use cranpose::{
     LayoutBox,
-    prelude::{Key, KeyEvent, Point},
+    prelude::{Key, KeyEvent},
 };
 use cranpose_ui_graphics::RenderEffect;
+use glass::{SATURATION, glass_number};
 use support::{DRAFT, Robot, SENT, conversation, render, render_commands};
 
-// The numbers of a glass in the shader of Cranpose.
-const SATURATION: usize = 18;
+// The slot of the dispersion in the shader of a glass in Cranpose.
 const DISPERSION: usize = 95;
 
 // The shipped values of all surfaces.
@@ -73,11 +75,13 @@ impl Screen {
     /// One number of the smallest glass under `text`.
     fn drawn(&mut self, text: &str, slot: usize) -> f32 {
         let at = self.robot.find_by_text(text).center().expect("text");
-        self.robot
-            .shell_mut()
-            .with_layout_tree(|tree| glass_at(tree.expect("a laid out screen").root(), at, slot))
-            .expect("a glass under the text")
-            .1
+        glass_number(&mut self.robot, at, slot)
+    }
+
+    /// One number of the glass of the search button, which is a bar.
+    fn drawn_by_bar(&mut self, slot: usize) -> f32 {
+        let button = self.robot.find_by_tag("open-search-btn").center();
+        glass_number(&mut self.robot, button.expect("the button"), slot)
     }
 
     // Runs the frames and the view models until both rest. A touch stirs the wallpaper for about
@@ -94,40 +98,50 @@ impl Screen {
     }
 }
 
-fn glass_at(node: &LayoutBox, at: Point, slot: usize) -> Option<(f32, f32)> {
-    let slices = node.node_data.modifier_slices();
-    let own = slices
-        .graphics_layer()
-        .filter(|_| node.rect.contains(at.x, at.y))
-        .and_then(|layer| number(layer.backdrop_effect.as_ref()?, slot))
-        .map(|value| (node.rect.width * node.rect.height, value));
-    node.children
-        .iter()
-        .filter_map(|child| glass_at(child, at, slot))
-        .chain(own)
-        .min_by(|a, b| a.0.total_cmp(&b.0))
+// The blur of every glass. The lens itself may smooth two pixels.
+fn collect_blurs(node: &LayoutBox, blurs: &mut Vec<f32>) {
+    let layer = node.node_data.modifier_slices().graphics_layer();
+    if let Some(effect) = layer
+        .as_ref()
+        .and_then(|layer| layer.backdrop_effect.as_ref())
+    {
+        blurs.push(blur(effect));
+    }
+    for child in &node.children {
+        collect_blurs(child, blurs);
+    }
 }
 
-// The shader of a glass comes last, after its blur.
-fn number(effect: &RenderEffect, slot: usize) -> Option<f32> {
+fn blur(effect: &RenderEffect) -> f32 {
     match effect {
-        RenderEffect::Shader { shader } => shader.uniforms().get(slot).copied(),
-        RenderEffect::Chain { second, .. } => number(second, slot),
-        _ => None,
+        RenderEffect::Blur { radius_x, .. } => *radius_x,
+        RenderEffect::Chain { first, second } => blur(first).max(blur(second)),
+        _ => 0.0,
     }
 }
 
 #[test]
 fn a_slider_changes_the_glass_of_the_chosen_surface_and_the_app_keeps_it() {
     let mut screen = app("");
-    let bar = screen.drawn("Search chats", DISPERSION);
+    let bar = screen.drawn_by_bar(DISPERSION);
     screen.open_panel();
     assert!(!screen.robot.find_by_tag("settings-tune-glass").exists());
     screen.choose("Bubbles");
     screen.pull_to_end("glass-dispersion", SHIPPED_DISPERSION);
     assert_eq!(screen.drawn(SENT, DISPERSION), 1.0);
-    assert_eq!(screen.drawn("Search chats", DISPERSION), bar);
+    assert_eq!(screen.drawn_by_bar(DISPERSION), bar);
     assert_eq!(screen.saved.value(), "bubbles.dispersion = 1.000\n");
+}
+
+#[test]
+fn the_shipped_glass_blurs_nothing() {
+    let mut screen = app("");
+    let mut blurs = Vec::new();
+    screen.robot.shell_mut().with_layout_tree(|tree| {
+        collect_blurs(tree.expect("a laid out screen").root(), &mut blurs);
+    });
+    assert!(blurs.len() > 6, "bars, bubbles and buttons are on screen");
+    assert!(blurs.iter().all(|blur| *blur <= 2.0), "{blurs:?}");
 }
 
 #[test]
@@ -136,7 +150,7 @@ fn all_surfaces_take_the_value_of_one_slider() {
     screen.open_panel();
     screen.pull_to_end("glass-dispersion", SHIPPED_DISPERSION);
     assert_eq!(screen.drawn(SENT, DISPERSION), 1.0);
-    assert_eq!(screen.drawn("Search chats", DISPERSION), 1.0);
+    assert_eq!(screen.drawn_by_bar(DISPERSION), 1.0);
     assert_eq!(screen.saved.value().lines().count(), 5);
 }
 
@@ -147,7 +161,7 @@ fn the_app_starts_with_the_saved_glass_and_skips_what_it_cannot_read() {
          cards.saturation = 99",
     );
     assert_eq!(screen.drawn(SENT, SATURATION), 2.5);
-    assert_eq!(screen.drawn("Search chats", SATURATION), SHIPPED_SATURATION);
+    assert_eq!(screen.drawn_by_bar(SATURATION), SHIPPED_SATURATION);
     screen.open_panel();
     screen.choose("Cards");
     assert!(

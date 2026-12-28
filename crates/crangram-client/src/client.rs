@@ -54,9 +54,10 @@ use crate::{
     model::{
         ActiveSessionSummary, AppSnapshot, AuthStage, ChannelMembershipAction, ChatId,
         ChatInfoView, ChatMessage, ClientCommand, ConnectionStatus, ContactSummary, DeliveryState,
-        DialogSummary, DirtySlices, ExpressionPickerState, FolderTab, ForumTopicSummary,
-        InChatSearchState, MessageAttachment, MessageReadByState, PinnedMessageSummary,
-        RemoteVideoStream, SharedBytes, SharedMediaTab, TextSpan, VoipCallView,
+        DialogSummary, DirtySlices, ExpressionPickerState, FolderPage, FolderTab,
+        ForumTopicSummary, InChatSearchState, MessageAttachment, MessageReadByState,
+        PinnedMessageSummary, RemoteVideoStream, SharedBytes, SharedMediaTab, TextSpan,
+        VoipCallView,
     },
     storage::{
         SessionRecord, clear_media_cache, list_media_keys, load_drafts, load_secrets, load_session,
@@ -598,7 +599,7 @@ impl TelegramClient {
             ClientCommand::LogOut => auth::handle_log_out(self),
             ClientCommand::SelectFolder(folder_id) => {
                 self.active_folder_id = folder_id;
-                self.mark_dirty();
+                self.mark_dirty_slices(DirtySlices::DIALOGS);
             }
             ClientCommand::Scheduled(chat, action) => scheduled::dispatch(self, chat, action),
             ClientCommand::Discussion(target, action) => discussion::dispatch(self, target, action),
@@ -1549,17 +1550,30 @@ impl TelegramClient {
         }
 
         if mask.intersects(DirtySlices::DIALOGS) {
-            let mut dialogs: Vec<DialogSummary> = self
-                .dialogs
-                .values()
-                .filter(|d| sync::dialog_matches_active_folder(self, d))
-                .cloned()
-                .collect();
-            dialogs.sort_by(|a, b| {
+            let client = &*self;
+            let mut sorted: Vec<&DialogSummary> = client.dialogs.values().collect();
+            sorted.sort_by(|a, b| {
                 b.pinned
                     .cmp(&a.pinned)
                     .then_with(|| b.last_date.cmp(&a.last_date))
             });
+            let chats_of = |folder_id| {
+                sorted
+                    .iter()
+                    .filter(move |dialog| sync::dialog_in_folder(client, dialog, folder_id))
+                    .map(|dialog| (*dialog).clone())
+            };
+            let dialogs = chats_of(client.active_folder_id).collect();
+            let folder_pages = client
+                .folders
+                .iter()
+                .filter(|tab| tab.id != client.active_folder_id)
+                .map(|tab| FolderPage {
+                    folder_id: tab.id,
+                    dialogs: chats_of(tab.id).collect(),
+                })
+                .collect();
+            self.cached_snapshot.folder_pages = folder_pages;
             self.cached_snapshot.folders = self.folders.clone();
             self.cached_snapshot.active_folder_id = self.active_folder_id;
             self.cached_snapshot.dialogs = dialogs;
@@ -1853,6 +1867,7 @@ fn empty_snapshot() -> AppSnapshot {
         folders: Vec::new(),
         active_folder_id: 0,
         dialogs: Vec::new(),
+        folder_pages: Vec::new(),
         discussion: None,
         outbox: None,
         scheduled_send: crate::ScheduledSend::Idle,
