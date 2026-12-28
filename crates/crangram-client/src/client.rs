@@ -312,12 +312,9 @@ pub struct TelegramClient {
     pub(crate) auth_busy: bool,
     pub(crate) auth_error: Option<String>,
     pub(crate) connection: ConnectionStatus,
-    pub(crate) pending_phone: Option<String>,
     pub(crate) pending_password: Option<String>,
-    pub(crate) pending_qr_login: bool,
     pub(crate) pending_import_login_token: Option<Vec<u8>>,
     pub(crate) pending_auth_retry: Option<PendingAuthRetry>,
-    pub(crate) qr_refresh_at_ms: u64,
     pub(crate) users: HashMap<i64, UserRecord>,
     pub(crate) chats: HashMap<i64, ChatRecord>,
     pub(crate) dialogs: HashMap<i64, DialogSummary>,
@@ -482,12 +479,9 @@ impl TelegramClient {
             auth_busy: false,
             auth_error: None,
             connection,
-            pending_phone: None,
             pending_password: None,
-            pending_qr_login: false,
             pending_import_login_token: None,
             pending_auth_retry: None,
-            qr_refresh_at_ms: 0,
             users: HashMap::new(),
             chats: HashMap::new(),
             dialogs: HashMap::new(),
@@ -587,7 +581,7 @@ impl TelegramClient {
                 auth::handle_submit_password(self, password);
             }
             ClientCommand::StartQrLogin => auth::request_qr_token(self),
-            ClientCommand::CancelQrLogin => auth::cancel_qr_login(self),
+            ClientCommand::CancelSignIn | ClientCommand::CancelQrLogin => auth::back_to_phone(self),
             ClientCommand::LogOut => auth::handle_log_out(self),
             ClientCommand::SelectFolder(folder_id) => {
                 self.active_folder_id = folder_id;
@@ -853,11 +847,6 @@ impl TelegramClient {
             self.send_rpc_tracked(&functions::updates::GetState, PendingRpc::GetState);
         }
 
-        if self.session.has_api_credentials() && !self.link.is_ready() && !self.link.is_connecting()
-        {
-            self.link.connect_now(now_ms);
-        }
-
         let events = self.link.tick(now_ms);
         for event in events {
             self.handle_dc_event(event, now_ms);
@@ -867,12 +856,6 @@ impl TelegramClient {
         if self.link.is_ready() {
             transfers::pump_media_transfers(self);
             sync::maybe_register_push(self);
-            if matches!(self.auth_stage, AuthStage::QrLogin { .. })
-                && self.qr_refresh_at_ms > 0
-                && now_ms >= self.qr_refresh_at_ms
-            {
-                auth::request_qr_token(self);
-            }
         }
 
         transfers::drain_completed_downloads(self);
@@ -957,7 +940,6 @@ impl TelegramClient {
                 self.config_failed = false;
                 transfers::request_config_if_needed(self);
                 if matches!(self.auth_stage, AuthStage::Authorized) {
-                    self.pending_qr_login = false;
                     self.pending_auth_retry = None;
                     self.connection = ConnectionStatus::Syncing;
                     sync::request_initial_sync(self);
@@ -985,6 +967,7 @@ impl TelegramClient {
             }
             DcEvent::Disconnected { reason, .. } => {
                 self.connection = ConnectionStatus::Error(reason);
+                auth::disconnected(self);
                 discussion::disconnected(self);
                 scheduled::disconnected(self);
                 chat_tools::disconnect_searches(self);
@@ -1363,11 +1346,7 @@ impl TelegramClient {
         }
         if error.is_password_needed() {
             self.pending_auth_retry = None;
-            self.auth_busy = true;
-            self.send_rpc_tracked(
-                &functions::account::GetPassword,
-                PendingRpc::GetPasswordForLogin,
-            );
+            auth::request_password_info(self);
             self.mark_dirty();
             return;
         }

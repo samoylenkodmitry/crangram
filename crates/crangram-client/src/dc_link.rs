@@ -135,7 +135,6 @@ enum LinkState {
     },
     Backoff {
         retry_at_ms: u64,
-        attempt: u32,
     },
 }
 
@@ -255,10 +254,13 @@ impl DcLink {
         }
     }
 
-    /// Initiates a TCP connection immediately if idle or waiting in backoff.
+    /// Starts a connection if idle or if the scheduled retry is due.
+    /// Repeated requests from the client or a media queue preserve the same deadline.
     pub fn connect_now(&mut self, now_ms: u64) {
-        if !matches!(self.state, LinkState::Idle | LinkState::Backoff { .. }) {
-            return;
+        match self.state {
+            LinkState::Idle => {}
+            LinkState::Backoff { retry_at_ms } if now_ms >= retry_at_ms => {}
+            _ => return,
         }
         let addr = match self.custom_addr {
             Some(addr) => addr,
@@ -317,19 +319,9 @@ impl DcLink {
         let mut events = Vec::new();
         match core::mem::replace(&mut self.state, LinkState::Idle) {
             LinkState::Idle => {}
-            LinkState::Backoff {
-                retry_at_ms,
-                attempt,
-            } => {
-                if now_ms >= retry_at_ms {
-                    self.backoff_attempt = attempt;
-                    self.connect_now(now_ms);
-                } else {
-                    self.state = LinkState::Backoff {
-                        retry_at_ms,
-                        attempt,
-                    };
-                }
+            waiting @ LinkState::Backoff { .. } => {
+                self.state = waiting;
+                self.connect_now(now_ms);
             }
             LinkState::Connecting { tcp, started_ms } => {
                 self.tick_connecting(tcp, started_ms, now_ms, &mut events);
@@ -739,7 +731,6 @@ impl DcLink {
         self.backoff_attempt = self.backoff_attempt.saturating_add(1);
         self.state = LinkState::Backoff {
             retry_at_ms: now_ms.saturating_add(delay),
-            attempt: self.backoff_attempt,
         };
     }
 }

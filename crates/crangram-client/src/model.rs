@@ -1405,6 +1405,8 @@ pub enum ClientCommand {
     },
     /// Starts or refreshes QR code login (`auth.exportLoginToken`).
     StartQrLogin,
+    /// Cancels a queued sign-in or returns from verification to the phone form.
+    CancelSignIn,
     /// Returns to phone login from QR login.
     CancelQrLogin,
     /// Signs out and clears session credentials.

@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use coroflow::{FlowExt, MainScope, SharingStarted, StateFlow, combine3};
+use coroflow::{FlowExt, MainScope, MutableStateFlow, SharingStarted, StateFlow, combine4};
 use crangram_client::model::{AuthStage, ClientCommand, ConnectionStatus};
 use crangram_mtproto::Environment;
 
@@ -16,42 +16,68 @@ pub(crate) struct AuthViewState {
     pub(crate) connection: ConnectionStatus,
     pub(crate) saved_api_id: Option<i32>,
     pub(crate) auth_busy: bool,
+    pub(crate) editing_api: bool,
     pub(crate) auth_error: Option<String>,
     pub(crate) status_banner: Option<String>,
+}
+
+impl AuthViewState {
+    pub(crate) fn waiting(&self) -> bool {
+        self.auth_busy && self.connection != ConnectionStatus::Connected
+    }
+
+    pub(crate) fn can_go_back(&self) -> bool {
+        self.editing_api
+            || matches!(self.auth, AuthStage::QrLogin { .. })
+            || (matches!(self.auth, AuthStage::EnterPhone { .. }) && self.waiting())
+            || (matches!(self.auth, AuthStage::EnterCode { .. })
+                && (!self.auth_busy || self.waiting()))
+    }
 }
 
 fn build_auth_state(
     auth: &AuthSlice,
     connection: &ConnectionStatus,
     banner: &Option<String>,
+    editing_api: &bool,
 ) -> AuthViewState {
     AuthViewState {
         auth: auth.auth.clone(),
         connection: connection.clone(),
         saved_api_id: auth.saved_api_id,
         auth_busy: auth.auth_busy,
+        editing_api: *editing_api
+            && matches!(auth.auth, AuthStage::EnterPhone { .. })
+            && !auth.auth_busy,
         auth_error: auth.auth_error.clone(),
-        status_banner: banner.clone(),
+        status_banner: banner
+            .as_ref()
+            .filter(|message| Some(*message) != auth.auth_error.as_ref())
+            .cloned(),
     }
 }
 
 pub(crate) struct AuthViewModel {
     telegram: TelegramRepository,
+    editing_api: MutableStateFlow<bool>,
     ui_state: StateFlow<AuthViewState>,
     _scope: MainScope,
 }
 
 impl AuthViewModel {
     pub(crate) fn new(scope: MainScope, telegram: TelegramRepository) -> Self {
+        let editing_api = MutableStateFlow::new(false);
         let initial = build_auth_state(
             &telegram.auth().value(),
             &telegram.connection().value(),
             &telegram.banner().value(),
+            &editing_api.value(),
         );
-        let ui_state = combine3(
+        let ui_state = combine4(
             telegram.auth(),
             telegram.connection(),
             telegram.banner(),
+            editing_api.as_state_flow(),
             build_auth_state,
         )
         .state_in(
@@ -61,6 +87,7 @@ impl AuthViewModel {
         );
         Self {
             telegram,
+            editing_api,
             ui_state,
             _scope: scope,
         }
@@ -76,6 +103,7 @@ impl AuthViewModel {
             api_hash,
             env,
         });
+        self.editing_api.set(false);
     }
 
     pub(crate) fn on_submit_phone(&self, phone: String) {
@@ -87,19 +115,46 @@ impl AuthViewModel {
     }
 
     pub(crate) fn on_submit_password(&self, password: String) {
-        self.telegram
-            .dispatch(ClientCommand::SubmitPassword { password });
+        if self.telegram.connection().value() == ConnectionStatus::Connected {
+            self.telegram
+                .dispatch(ClientCommand::SubmitPassword { password });
+        }
     }
 
     pub(crate) fn on_start_qr(&self) {
         self.telegram.dispatch(ClientCommand::StartQrLogin);
     }
 
-    pub(crate) fn on_cancel_qr(&self) {
-        self.telegram.dispatch(ClientCommand::CancelQrLogin);
+    pub(crate) fn on_qr_expired(&self, deadline: i32) {
+        let auth = self.telegram.auth().value();
+        if matches!(auth.auth, AuthStage::QrLogin { expires_at, .. } if expires_at == deadline)
+            && self.telegram.connection().value() == ConnectionStatus::Connected
+            && !auth.auth_busy
+            && auth.auth_error.is_none()
+        {
+            self.on_start_qr();
+        }
+    }
+
+    pub(crate) fn on_back(&self) {
+        let state = self.ui_state.value();
+        if state.editing_api {
+            self.editing_api.set(false);
+        } else if matches!(state.auth, AuthStage::QrLogin { .. }) {
+            self.telegram.dispatch(ClientCommand::CancelQrLogin);
+        } else if state.can_go_back() {
+            self.telegram.dispatch(ClientCommand::CancelSignIn);
+        }
     }
 
     pub(crate) fn on_reconfigure_api(&self) {
+        let auth = self.telegram.auth().value();
+        if matches!(auth.auth, AuthStage::EnterPhone { .. }) && !auth.auth_busy {
+            self.editing_api.set(true);
+        }
+    }
+
+    pub(crate) fn on_log_out(&self) {
         self.telegram.dispatch(ClientCommand::LogOut);
     }
 
