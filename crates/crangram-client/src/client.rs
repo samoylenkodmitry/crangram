@@ -1777,6 +1777,7 @@ impl TelegramClient {
                     ),
                 };
                 VoipCallView {
+                    call_id: call.session.call_id(),
                     peer_name: call.peer_name.clone(),
                     peer_user_id: call.session.peer_id(),
                     state,

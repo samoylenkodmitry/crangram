@@ -1270,7 +1270,7 @@ pub(crate) fn MessagePane(
             },
         );
 
-        crate::glass::ScrollEdgeOverlay(LiquidScrollEdge::Top, top_chrome_h + 36.0);
+        crate::header_blur::HeaderBlur(top_chrome_h, palette);
         crate::glass::ScrollEdgeOverlay(LiquidScrollEdge::Bottom, bottom_chrome_h + 12.0);
 
         Column(

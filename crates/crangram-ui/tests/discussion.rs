@@ -2,6 +2,8 @@
 
 #![cfg(feature = "preview")]
 
+#[path = "support/header_blur.rs"]
+mod header_blur;
 #[path = "support/selection.rs"]
 mod selection;
 mod support;
@@ -390,4 +392,17 @@ fn moving_selection_from_the_post_to_a_comment_quotes_only_that_comment() {
     assert!(robot.shell_mut().on_ime_action(ImeAction::Send));
     robot.wait_for_idle();
     assert!(commands.borrow().iter().any(|cmd| matches!(cmd, ClientCommand::Discussion(THREAD,DiscussionAction::SendRich{reply_to_id:Some(71),quote:Some(q),text,..}) if q.text()=="цитата" && q.offset()==2 && text=="A comment")));
+}
+
+#[test]
+fn the_comment_header_keeps_the_frost_under_the_refresh_control() {
+    for insets in header_blur::insets() {
+        let mut robot = support::render_with_insets(
+            with_comments(DiscussionStatus::Ready),
+            crangram_ui::PreviewCommands::new(|_| {}),
+            None,
+            insets,
+        );
+        header_blur::check_header(&mut robot, "discussion-refresh", insets.top);
+    }
 }

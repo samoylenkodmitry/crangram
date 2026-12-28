@@ -4,7 +4,7 @@ use core::{fmt, ops::Deref};
 use std::sync::Arc;
 
 use crangram_mtproto::Environment;
-use crangram_voip::protocol::{CallEndReason, CallMedia, CallState, EndpointKind};
+use crangram_voip::protocol::{CallEndReason, CallId, CallMedia, CallState, EndpointKind};
 use cranpose_services::DecodedFrames;
 
 use crate::{
@@ -742,6 +742,8 @@ impl fmt::Debug for RemoteVideoStream {
 /// Live VoIP call snapshot rendered by the Call overlay / full-screen view.
 #[derive(Clone, Debug, PartialEq)]
 pub struct VoipCallView {
+    /// Telegram assigns this ID before ringing or when it acknowledges an outgoing call.
+    pub call_id: Option<CallId>,
     /// Peer display name.
     pub peer_name: String,
     /// Peer user ID.
