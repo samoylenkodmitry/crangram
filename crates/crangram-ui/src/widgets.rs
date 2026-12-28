@@ -22,7 +22,7 @@ use cranpose_animation::animateColorAsState;
 
 use crate::{
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButton, VectorIconButtonWithModifier},
-    motion::{colour_shift, rememberBeat, rememberPresence, rememberTouch},
+    motion::{colour_shift, rememberBeat, rememberPresence},
     theme::{CrangramPalette, avatar_color, text_style},
 };
 
@@ -456,15 +456,9 @@ pub(crate) fn PillButton(
     modifier: Modifier,
     on_click: impl Fn() + 'static,
 ) {
-    let touch = rememberTouch();
-    let surface = crate::glass::pill(
-        touch,
-        touch.lift(modifier, 0.035).height_in(44.0, f32::INFINITY),
-        bg,
-    );
     Box(
-        touch
-            .clickable(surface, move |_: Point| on_click())
+        crate::glass::pill(modifier.height_in(44.0, f32::INFINITY), bg)
+            .clickable(move |_: Point| on_click())
             .padding_symmetric(14.0, 8.0),
         BoxSpec::new().content_alignment(Alignment::CENTER),
         move || {
@@ -487,7 +481,6 @@ pub(crate) fn PillButtonEnabled(
     modifier: Modifier,
     on_click: impl Fn() + 'static,
 ) {
-    let touch = rememberTouch();
     let eff_bg = if enabled {
         bg
     } else {
@@ -503,13 +496,9 @@ pub(crate) fn PillButtonEnabled(
         "pill text",
     )
     .get();
-    let mut mod_chain = crate::glass::pill(
-        touch,
-        touch.lift(modifier, 0.035).height_in(40.0, f32::INFINITY),
-        eff_bg,
-    );
+    let mut mod_chain = crate::glass::pill(modifier.height_in(40.0, f32::INFINITY), eff_bg);
     if enabled {
-        mod_chain = touch.clickable(mod_chain, move |_: Point| on_click());
+        mod_chain = mod_chain.clickable(move |_: Point| on_click());
     }
     Box(
         mod_chain.padding_symmetric(14.0, 9.0),

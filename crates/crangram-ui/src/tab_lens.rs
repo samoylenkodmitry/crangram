@@ -1,12 +1,10 @@
 // The accent lens under the selected tab of a row.
 
-use std::{cell::Cell, rc::Rc};
-
 use cranpose::{
     liquid::LiquidMotion,
     prelude::{
         Alignment, Box, BoxSpec, Color, Constraints, LayoutModifierMeasureResult, LazyListState,
-        Modifier, Point, Row, RowSpec, Size, Text, composable, key, remember,
+        Modifier, PagerState, Point, Row, RowSpec, Size, Text, composable, key,
     },
     text::FontWeight,
 };
@@ -25,12 +23,6 @@ struct Edges {
     right: f32,
 }
 
-#[derive(Clone, Copy)]
-struct Stop {
-    index: usize,
-    edges: Edges,
-}
-
 /// How the tabs of a row are laid out.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct TabRow {
@@ -40,48 +32,82 @@ pub(crate) struct TabRow {
     pub(crate) height: f32,
 }
 
-/// Lies under the tab `selected`. When the selection moves, the front edge of the lens runs ahead
-/// and the back edge follows it, so the lens stretches as a drop does.
+impl TabRow {
+    fn edges(&self, index: usize) -> Option<Edges> {
+        self.tabs
+            .with_layout_info(|info| {
+                info.visible_items_info
+                    .iter()
+                    .find(|tab| tab.index == index)
+                    .map(|tab| Edges {
+                        left: self.start + tab.offset,
+                        right: self.start + tab.offset + tab.size,
+                    })
+            })
+            .flatten()
+    }
+
+    // The edges of a lens that stands `at` tabs from the start of the row. Its left edge and its
+    // right edge may stand in different places.
+    fn between(&self, left: f32, right: f32) -> Option<Edges> {
+        let at = |at: f32, edge: fn(Edges) -> f32| {
+            let at = at.max(0.0);
+            let near = self.edges(at.floor() as usize).map(edge);
+            let far = self.edges(at.ceil() as usize).map(edge);
+            match (near, far) {
+                (Some(near), Some(far)) => Some(near + (far - near) * at.fract()),
+                (near, far) => near.or(far),
+            }
+        };
+        Some(Edges {
+            left: at(left, |edges| edges.left)?,
+            right: at(right, |edges| edges.right)?,
+        })
+    }
+}
+
+/// A jump of the pager over several pages at once. The lens glides over the tabs between them.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct TabHop {
+    turn: u32,
+    tabs: f32,
+}
+
+impl TabHop {
+    pub(crate) fn next(self, from: usize, to: usize) -> Self {
+        Self {
+            turn: self.turn.wrapping_add(1),
+            tabs: to as f32 - from as f32,
+        }
+    }
+}
+
+/// Lies under the tab of the page that `pager` shows and follows the finger that turns the page.
+/// The front edge of the lens runs ahead and the back edge follows it, so the lens stretches as a
+/// drop does.
 ///
 /// Call it after the row: the lens then reads where this frame placed the tabs.
 #[composable]
-pub(crate) fn TabLens(row: TabRow, selected: usize, palette: CrangramPalette) {
-    let last = remember(|| Rc::new(Cell::new(None::<Stop>))).with(Rc::clone);
-    key(selected, move || {
-        let from = remember(|| last.get()).with(|from| *from);
-        let moves_right = from.is_some_and(|from| from.index < selected);
-        let (left_spring, right_spring) = if moves_right {
+pub(crate) fn TabLens(row: TabRow, pager: PagerState, hop: TabHop, palette: CrangramPalette) {
+    key(hop.turn, move || {
+        let (left_spring, right_spring) = if hop.tabs > 0.0 {
             (LiquidMotion::blob_trailing(), LiquidMotion::blob_leading())
         } else {
             (LiquidMotion::blob_leading(), LiquidMotion::blob_trailing())
         };
-        let left = animate_float_as_state_with_initial(0.0, 1.0, left_spring, "lens left");
-        let right = animate_float_as_state_with_initial(0.0, 1.0, right_spring, "lens right");
+        let left = animate_float_as_state_with_initial(hop.tabs, 0.0, left_spring, "lens left");
+        let right = animate_float_as_state_with_initial(hop.tabs, 0.0, right_spring, "lens right");
         let place = Modifier::empty().z_index(-1.0).layout(move |_, lens, _| {
-            let target = row
-                .tabs
-                .with_layout_info(|info| {
-                    info.visible_items_info
-                        .iter()
-                        .find(|tab| tab.index == selected)
-                        .map(|tab| Edges {
-                            left: row.start + tab.offset,
-                            right: row.start + tab.offset + tab.size,
-                        })
-                })
-                .flatten();
-            let Some(target) = target else {
+            let page = pager.current_page() as f32 + pager.current_page_offset_fraction();
+            let (whole, part) = (page.floor(), page - page.floor());
+            let edges = row.between(
+                whole + part * part - left.get(),
+                whole + part * (2.0 - part) - right.get(),
+            );
+            let Some(edges) = edges else {
                 lens.measure(Constraints::tight(0.0, 0.0));
                 return LayoutModifierMeasureResult::new(Size::ZERO, 0.0, 0.0);
             };
-            let edges = from.map_or(target, |from| Edges {
-                left: from.edges.left + (target.left - from.edges.left) * left.get(),
-                right: from.edges.right + (target.right - from.edges.right) * right.get(),
-            });
-            last.set(Some(Stop {
-                index: selected,
-                edges,
-            }));
             let width = (edges.right - edges.left).max(0.0);
             lens.measure(Constraints::tight(width, row.height));
             LayoutModifierMeasureResult::new(Size::new(width, row.height), edges.left, 0.0)

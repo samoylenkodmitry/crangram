@@ -10,7 +10,7 @@ use cranpose::prelude::{
 use cranpose_animation::animateColorAsState;
 
 use crate::{
-    glass::{ACCENT_RIM, accent_circle, pebble, touch_panel},
+    glass::{ACCENT_RIM, accent_circle, button, pebble},
     motion::{colour_shift, rememberTouch},
     theme::CrangramPalette,
 };
@@ -254,14 +254,12 @@ pub(crate) fn VectorIconButtonWithModifier(
         BoxSpec::new().content_alignment(Alignment::CENTER),
         move || {
             let radius = spec.visual_size * 0.5;
-            let visual_mod = touch
-                .lift(Modifier::empty(), 0.13)
-                .size_points(spec.visual_size, spec.visual_size);
+            let visual_mod = Modifier::empty().size_points(spec.visual_size, spec.visual_size);
             let visual_mod = if spec.bg.3 > 0.01 {
-                touch_panel(touch, visual_mod, radius, spec.bg, Some((radius, radius)))
+                button(visual_mod, radius, spec.bg)
             } else {
                 touch.wash(
-                    visual_mod,
+                    touch.lift(visual_mod, 0.13),
                     radius,
                     Color(spec.fg.0, spec.fg.1, spec.fg.2, 0.16),
                 )
@@ -282,15 +280,12 @@ pub(crate) fn AccentIconButton(
     spec: IconButtonSpec,
     on_click: impl Fn() + 'static,
 ) {
-    let touch = rememberTouch();
     let size = spec.visual_size;
     let fill = animateColorAsState(spec.bg, colour_shift(), "button fill").get();
-    let surface = accent_circle(touch, touch.lift(Modifier::empty(), 0.13), size, fill);
     Box(
-        touch.clickable(
-            surface.content_description(kind.label()),
-            move |_: Point| on_click(),
-        ),
+        accent_circle(Modifier::empty(), size, fill)
+            .content_description(kind.label())
+            .clickable(move |_: Point| on_click()),
         BoxSpec::new().content_alignment(Alignment::CENTER),
         move || MorphingIcon(kind, spec.fg, size * 0.46),
     );

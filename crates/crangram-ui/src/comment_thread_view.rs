@@ -1113,7 +1113,7 @@ fn DiscussionHeader(
             let av_name = avatar_name.clone();
             let av_bytes = avatar_bytes.clone();
             let mut info_mod =
-                crate::glass::panel(Modifier::empty().weight(1.0), 28.0, palette.sidebar_bg)
+                crate::glass::button(Modifier::empty().weight(1.0), 28.0, palette.sidebar_bg)
                     .padding_symmetric(10.0, 6.0);
             if has_resolved_group {
                 info_mod = info_mod.clickable(move |_: Point| {

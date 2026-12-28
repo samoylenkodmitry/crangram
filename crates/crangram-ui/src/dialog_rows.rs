@@ -1,0 +1,686 @@
+// The rows of one list of chats: a folder or the results of a search.
+
+use std::{cell::Cell, rc::Rc, sync::Arc};
+
+use coroflow::{FlowExt, MainScope};
+use crangram_client::model::{ChatId, ConnectionStatus, DialogSummary, FolderTab, SearchPhase};
+use cranpose::{
+    MutableState,
+    prelude::{
+        Alignment, Box, BoxSpec, Color, Column, ColumnSpec, DragAndDropTarget, DragHover,
+        DroppedData, LazyColumn, LazyColumnSpec, LazyItems, LazyListScope, LazyListState,
+        LinearArrangement, Modifier, PaddingValues, Point, PointerButton, PointerEventKind,
+        RoundedCornerShape, Row, RowSpec, Text, TextWithOptions, VerticalAlignment, composable,
+        key, local_focus_manager, remember, rememberMutableStateOf,
+    },
+    text::FontWeight,
+    widgets::CircularProgressIndicator,
+};
+use cranpose_coroflow::{CollectFlow, Handle, snapshotFlow};
+
+use crate::{
+    drop_handler::{dropped_text_payload, send_dropped_items},
+    icons::{IconKind, VectorIcon},
+    message_view::MessagePaneDrop,
+    motion::{
+        CountBadge, Entrance, RowOrder, TypingDots, entering, gliding, rememberPresence,
+        rememberTouch,
+    },
+    presentation::{ChatList, DialogListViewModel, ListPlace},
+    theme::{CrangramPalette, text_style},
+    widgets::{Avatar, AvatarSpec, CrangramVerticalScrollbar, GlassHairline, single_line_options},
+};
+
+const FIRST_SCREEN: usize = 14;
+const ROW_RADIUS: f32 = 18.0;
+// A list scrolled further than this holds its rows.
+const HELD_AFTER: f32 = 24.0;
+// A list that moves further than this takes the focus from the search field.
+const FOCUS_SLOP: f32 = 6.0;
+
+/// What one list shows.
+#[derive(Clone, PartialEq)]
+pub(crate) struct DialogRowsSpec {
+    pub(crate) list: ChatList,
+    pub(crate) chats: Arc<[DialogSummary]>,
+    /// The archive has a row over the other chats.
+    pub(crate) archive: Option<FolderTab>,
+    pub(crate) has_more: bool,
+    pub(crate) loading: bool,
+    /// How far the search is, in a list of results.
+    pub(crate) search: Option<SearchPhase>,
+    pub(crate) connection: ConnectionStatus,
+}
+
+/// What the lists of the pane share.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct DialogRowsContext {
+    /// The room under the header.
+    pub(crate) top: f32,
+    pub(crate) bottom: f32,
+    pub(crate) active_chat: Option<ChatId>,
+    pub(crate) introduced: MutableState<bool>,
+    pub(crate) quick_actions: MutableState<Option<DialogSummary>>,
+    pub(crate) palette: CrangramPalette,
+    pub(crate) drop: MessagePaneDrop,
+    pub(crate) drop_scope: Handle<MainScope>,
+    pub(crate) vm: Handle<DialogListViewModel>,
+}
+
+/// A list of chats that comes back to the place where the reader left it.
+#[composable]
+pub(crate) fn DialogRows(spec: DialogRowsSpec, ctx: DialogRowsContext) {
+    let DialogRowsContext { palette, vm, .. } = ctx;
+    let which = spec.list;
+    let list = remember(move || {
+        let place = vm.get().place_of(which);
+        LazyListState::new(place.row, place.offset)
+    })
+    .with(|list| *list);
+    // The results of another query start at the top.
+    if which == ChatList::Search && vm.get().place_of(which) == ListPlace::default() {
+        list.scroll_to_item(0, 0.0);
+    }
+
+    let focus_manager = local_focus_manager().current();
+    let last_place = remember(|| Rc::new(Cell::new(None::<ListPlace>))).with(Rc::clone);
+    CollectFlow(
+        (),
+        snapshotFlow(move || ListPlace {
+            row: list.first_visible_item_index(),
+            offset: list.first_visible_item_scroll_offset(),
+        })
+        .distinct_until_changed(),
+        move |place| {
+            vm.get().on_list_scrolled(which, place);
+            if let Some(last) = last_place.replace(Some(place))
+                && (last.row != place.row || (last.offset - place.offset).abs() >= FOCUS_SLOP)
+            {
+                let _ = focus_manager.clear_focus();
+            }
+        },
+    );
+
+    let total = spec.chats.len();
+    let asked_at = remember(|| Rc::new(Cell::new(None::<usize>))).with(Rc::clone);
+    let wants_more = spec.has_more && !spec.loading;
+    CollectFlow(
+        (wants_more, total),
+        snapshotFlow(move || {
+            list.with_layout_info(|info| info.visible_items_info.last().map(|item| item.index))
+                .flatten()
+        })
+        .distinct_until_changed(),
+        move |last_row| {
+            let near_end = match last_row {
+                Some(row) => row.saturating_add(10) >= total,
+                None => total < 16,
+            };
+            if wants_more && near_end && asked_at.replace(Some(total)) != Some(total) {
+                vm.get().on_load_more_dialogs();
+            }
+        },
+    );
+
+    // A list keeps its first row in place when the order changes. At the top the reader wants to
+    // see what came first instead, so the list stays at its start.
+    let at_top = list.first_visible_item_index_non_reactive() == 0
+        && list.first_visible_item_scroll_offset_non_reactive() < HELD_AFTER;
+    let order = if at_top {
+        RowOrder::Moves
+    } else {
+        RowOrder::Held
+    };
+    let first = spec.chats.first().map(|dialog| dialog.id);
+    let last_first = remember(|| Cell::new(first));
+    if last_first.with(|last| last.replace(first)) != first && at_top {
+        list.scroll_to_item(0, 0.0);
+    }
+
+    if spec.chats.is_empty() && spec.archive.is_none() {
+        Column(
+            Modifier::empty()
+                .fill_max_size()
+                .padding_each(0.0, ctx.top, 0.0, ctx.bottom),
+            ColumnSpec::new(),
+            move || {
+                EmptyDialogsState(spec.list, spec.search, &spec.connection, palette);
+            },
+        );
+        return;
+    }
+    Box(
+        Modifier::empty().fill_max_size(),
+        BoxSpec::new(),
+        move || {
+            let spec = spec.clone();
+            LazyColumn(
+                Modifier::empty().fill_max_size(),
+                list,
+                LazyColumnSpec::new().content_padding(PaddingValues::new(
+                    0.0,
+                    ctx.top + 2.0,
+                    0.0,
+                    ctx.bottom + 8.0,
+                )),
+                move |scope| {
+                    let archive = spec.archive.clone();
+                    let above = usize::from(archive.is_some());
+                    let end = above + spec.chats.len();
+                    let keys = Arc::clone(&spec.chats);
+                    let chats = Arc::clone(&spec.chats);
+                    scope.items(
+                        LazyItems::new(end + usize::from(spec.loading))
+                            .key(move |idx| {
+                                if idx < above {
+                                    3
+                                } else if idx == end {
+                                    1
+                                } else {
+                                    let raw = keys[idx - above].id.stable_key().cast_unsigned();
+                                    (raw & ((1_u64 << 60) - 1)) << 2 | 2
+                                }
+                            })
+                            .content_type(move |idx| {
+                                if idx < above {
+                                    2
+                                } else {
+                                    u64::from(idx == end)
+                                }
+                            }),
+                        move |idx| {
+                            if idx < above {
+                                if let Some(tab) = archive.clone() {
+                                    ArchivedChatsRow(tab, palette, vm);
+                                }
+                                return;
+                            }
+                            if idx == end {
+                                LoadMoreDialogsFooter(palette);
+                                return;
+                            }
+                            let chat = chats[idx - above].clone();
+                            key(chat.id, || ChatRow(chat, idx, order, ctx));
+                            if idx + 1 < end {
+                                GlassHairline(palette, 68.0, 14.0);
+                            }
+                        },
+                    );
+                },
+            );
+            CrangramVerticalScrollbar(
+                list,
+                palette,
+                Modifier::empty()
+                    .align(Alignment::CENTER_END)
+                    .padding_each(0.0, ctx.top, 0.0, ctx.bottom),
+            );
+        },
+    );
+}
+
+#[composable]
+fn ChatRow(chat: DialogSummary, index: usize, order: RowOrder, ctx: DialogRowsContext) {
+    let entrance = (!ctx.introduced.get_non_reactive() && index < FIRST_SCREEN)
+        .then_some(Entrance::Row(index as u8));
+    let selected = ctx.active_chat == Some(chat.id);
+    let menu_chat = chat.clone();
+    DialogRow(
+        chat,
+        DialogRowContext {
+            index,
+            order,
+            entrance,
+            selected,
+            palette: ctx.palette,
+            drop: ctx.drop,
+            drop_scope: ctx.drop_scope,
+            vm: ctx.vm,
+        },
+        move |chat_id| ctx.vm.get().on_open_chat(chat_id),
+        move || ctx.quick_actions.set(Some(menu_chat.clone())),
+    );
+}
+
+#[composable]
+fn ArchivedChatsRow(tab: FolderTab, palette: CrangramPalette, vm: Handle<DialogListViewModel>) {
+    let unread = tab.unread_count;
+    Row(
+        crate::glass::row(
+            Modifier::empty()
+                .fill_max_width()
+                .padding_symmetric(6.0, 2.0),
+            14.0,
+            Color(
+                palette.surface.0,
+                palette.surface.1,
+                palette.surface.2,
+                0.72,
+            ),
+        )
+        .test_tag("archived-chats-banner")
+        .clickable(move |_: Point| vm.get().on_select_folder(1))
+        .padding_symmetric(10.0, 8.0),
+        RowSpec::new()
+            .horizontal_arrangement(LinearArrangement::SpacedBy(10.0))
+            .vertical_alignment(VerticalAlignment::CenterVertically),
+        move || {
+            Box(
+                Modifier::empty()
+                    .size_points(40.0, 40.0)
+                    .background(palette.badge_muted)
+                    .rounded_corners(20.0),
+                BoxSpec::new().content_alignment(Alignment::CENTER),
+                move || {
+                    VectorIcon(IconKind::Archive, palette.text_on_accent, 18.0);
+                },
+            );
+            Column(
+                Modifier::empty().weight(1.0),
+                ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(2.0)),
+                move || {
+                    TextWithOptions(
+                        "Archived Chats",
+                        Modifier::empty(),
+                        text_style(14.0, FontWeight::SEMI_BOLD, palette.text_primary),
+                        single_line_options(),
+                    );
+                    TextWithOptions(
+                        "Tap to open grouped archived chats",
+                        Modifier::empty(),
+                        text_style(12.0, FontWeight::NORMAL, palette.text_secondary),
+                        single_line_options(),
+                    );
+                },
+            );
+            CountBadge(unread, palette.badge_muted, palette.text_on_accent);
+        },
+    );
+}
+
+#[composable]
+fn EmptyDialogsState(
+    list: ChatList,
+    search: Option<SearchPhase>,
+    connection: &ConnectionStatus,
+    palette: CrangramPalette,
+) {
+    let searching = search.is_some();
+    let busy_label = match connection {
+        ConnectionStatus::Connecting if !searching => Some("Connecting…"),
+        ConnectionStatus::Syncing if !searching => Some("Syncing chats…"),
+        _ => None,
+    };
+    let message = if let Some(phase) = search {
+        match phase {
+            SearchPhase::Loading => "Searching…",
+            SearchPhase::Offline => "Offline. No matching chats on this device.",
+            SearchPhase::Failed => "Global search failed.",
+            SearchPhase::Ready => "No matching chats found",
+        }
+    } else if let Some(lbl) = busy_label {
+        lbl
+    } else if list == ChatList::Folder(0) {
+        "No chats yet. Start a new chat above."
+    } else {
+        "No chats in this folder."
+    };
+    Box(
+        Modifier::empty().fill_max_width().weight(1.0).padding(24.0),
+        BoxSpec::new().content_alignment(Alignment::CENTER),
+        move || {
+            Column(
+                Modifier::empty(),
+                ColumnSpec::new()
+                    .vertical_arrangement(LinearArrangement::SpacedBy(10.0))
+                    .horizontal_alignment(
+                        cranpose::prelude::HorizontalAlignment::CenterHorizontally,
+                    ),
+                move || {
+                    if busy_label.is_some() {
+                        CircularProgressIndicator(
+                            Modifier::empty().size_points(24.0, 24.0),
+                            palette.accent,
+                            2.5,
+                        );
+                    }
+                    Text(
+                        message,
+                        Modifier::empty(),
+                        text_style(13.5, FontWeight::NORMAL, palette.text_muted),
+                    );
+                },
+            );
+        },
+    );
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct DialogRowContext {
+    index: usize,
+    order: RowOrder,
+    entrance: Option<Entrance>,
+    selected: bool,
+    palette: CrangramPalette,
+    drop: MessagePaneDrop,
+    drop_scope: Handle<MainScope>,
+    vm: Handle<DialogListViewModel>,
+}
+
+#[composable]
+fn DialogRow(
+    dialog: DialogSummary,
+    ctx: DialogRowContext,
+    on_click: impl Fn(ChatId) + 'static,
+    on_menu: impl Fn() + 'static,
+) {
+    let chat_id = dialog.id;
+    let selected = ctx.selected;
+    let palette = ctx.palette;
+    let drag_hovered = rememberMutableStateOf(|| false);
+    let is_drop_hover = drag_hovered.get();
+    let touch = rememberTouch();
+    let presence = rememberPresence(selected || is_drop_hover);
+    let bg = if is_drop_hover {
+        palette.accent_soft
+    } else {
+        palette.selected_chat
+    };
+    let ring_color = if is_drop_hover {
+        palette.accent_soft
+    } else if selected {
+        palette.selected_chat
+    } else {
+        palette.sidebar_bg
+    };
+    let title_color = if is_drop_hover {
+        palette.text_primary
+    } else if selected {
+        palette.text_on_accent
+    } else {
+        palette.text_primary
+    };
+    let sub_color = if is_drop_hover {
+        palette.text_secondary
+    } else if selected {
+        Color::from_rgba_u8(255, 255, 255, 224)
+    } else {
+        palette.text_secondary
+    };
+    let meta_color = if is_drop_hover {
+        palette.accent_text
+    } else if selected {
+        Color::from_rgba_u8(255, 255, 255, 212)
+    } else {
+        palette.text_muted
+    };
+    let secret_icon_color = if selected && !is_drop_hover {
+        palette.text_on_accent
+    } else {
+        palette.secret_text
+    };
+    let draft_prefix_color = if selected && !is_drop_hover {
+        palette.text_on_accent
+    } else {
+        palette.danger_red
+    };
+    let menu_cb = Rc::new(on_menu);
+    let menu_secondary = Rc::clone(&menu_cb);
+    let place = gliding(Modifier::empty(), ctx.index, ctx.order);
+    let entrance = remember(|| ctx.entrance).with(|entrance| *entrance);
+    let place = match entrance {
+        Some(entrance) => entering(place, entrance),
+        None => place,
+    };
+    let light = if palette.is_dark {
+        Color::from_rgba_u8(150, 214, 255, 42)
+    } else {
+        Color::from_rgba_u8(0, 120, 212, 34)
+    };
+    let mut row_modifier = touch
+        .wash(
+            crate::glass::selection(
+                place.fill_max_width().padding_symmetric(4.0, 1.0),
+                ROW_RADIUS,
+                bg,
+                presence,
+            ),
+            ROW_RADIUS,
+            light,
+        )
+        .pointer_input(chat_id, move |scope| {
+            let menu = Rc::clone(&menu_secondary);
+            async move {
+                scope
+                    .await_pointer_event_scope(|await_scope| async move {
+                        loop {
+                            let ev = await_scope.await_pointer_event().await;
+                            if ev.kind == PointerEventKind::Down
+                                && ev.buttons.contains(PointerButton::Secondary)
+                            {
+                                menu();
+                            }
+                        }
+                    })
+                    .await;
+            }
+        });
+    if is_drop_hover {
+        row_modifier =
+            row_modifier.border(1.5, palette.accent, RoundedCornerShape::uniform(ROW_RADIUS));
+    }
+    if dialog.can_post {
+        let vm = ctx.vm;
+        let drop = ctx.drop;
+        let drop_scope = ctx.drop_scope;
+        let target = DragAndDropTarget::new()
+            .on_entered(move |payload| {
+                if payload.downcast_ref::<DragHover>().is_some() {
+                    drag_hovered.set(true);
+                }
+            })
+            .on_exited(move |_| {
+                drag_hovered.set(false);
+            })
+            .on_drop(move |payload, _| {
+                drag_hovered.set(false);
+                let Some(dropped) = payload.downcast_ref::<DroppedData>() else {
+                    return false;
+                };
+                drop.gate.get().mark_handled();
+                vm.get().on_open_chat(chat_id);
+                if !dropped.items.is_empty() {
+                    send_dropped_items(
+                        drop_scope,
+                        chat_id,
+                        dropped.items.clone(),
+                        move |chat, name, mime, bytes| {
+                            vm.get().on_send_attachment(chat, name, mime, bytes);
+                        },
+                    );
+                } else if let Some(text) = dropped_text_payload(dropped) {
+                    drop.pending_text.set(Some((chat_id, text)));
+                }
+                true
+            });
+        row_modifier = row_modifier.drag_and_drop_target(target);
+    }
+    Row(
+        touch
+            .clickable(row_modifier, move |_: Point| on_click(chat_id))
+            .padding_each(12.0, 9.0, 12.0, 9.0),
+        RowSpec::new()
+            .horizontal_arrangement(LinearArrangement::SpacedBy(10.0))
+            .vertical_alignment(VerticalAlignment::CenterVertically),
+        move || {
+            let dlg = dialog.clone();
+            Avatar(
+                dlg.title.clone(),
+                AvatarSpec {
+                    color_index: dlg.avatar_color,
+                    size: 46.0,
+                    online: dlg.online,
+                    is_secret: dlg.is_secret,
+                    ring_color,
+                    cache_key: Some(format!("avatar-chat-{}", dlg.id.stable_key())),
+                    image_bytes: dlg.avatar_bytes.clone(),
+                },
+                palette,
+            );
+            Column(
+                Modifier::empty().weight(1.0),
+                ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(3.0)),
+                move || {
+                    let dlg_top = dlg.clone();
+                    Row(
+                        Modifier::empty().fill_max_width(),
+                        RowSpec::new()
+                            .horizontal_arrangement(LinearArrangement::SpacedBy(5.0))
+                            .vertical_alignment(VerticalAlignment::CenterVertically),
+                        move || {
+                            if dlg_top.is_secret {
+                                VectorIcon(IconKind::Lock, secret_icon_color, 12.0);
+                            }
+                            TextWithOptions(
+                                dlg_top.title.clone(),
+                                Modifier::empty().weight(1.0),
+                                text_style(15.5, FontWeight::SEMI_BOLD, title_color),
+                                single_line_options(),
+                            );
+                            if dlg_top.muted {
+                                VectorIcon(IconKind::Muted, meta_color, 12.0);
+                            }
+                            if dlg_top.pinned {
+                                VectorIcon(IconKind::Pin, meta_color, 12.0);
+                            }
+                            Text(
+                                dlg_top.time_label.clone(),
+                                Modifier::empty(),
+                                text_style(11.5, FontWeight::NORMAL, meta_color),
+                            );
+                        },
+                    );
+                    let dlg_bot = dlg.clone();
+                    Row(
+                        Modifier::empty().fill_max_width(),
+                        RowSpec::new()
+                            .horizontal_arrangement(LinearArrangement::SpacedBy(4.0))
+                            .vertical_alignment(VerticalAlignment::CenterVertically),
+                        move || {
+                            let draft_text = dlg_bot
+                                .draft
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty());
+                            if let Some(activity) = &dlg_bot.activity_label {
+                                let ink = if selected {
+                                    palette.text_on_accent
+                                } else {
+                                    palette.accent_text
+                                };
+                                TypingDots(ink);
+                                TextWithOptions(
+                                    activity.clone(),
+                                    Modifier::empty().weight(1.0),
+                                    text_style(13.0, FontWeight::MEDIUM, ink),
+                                    single_line_options(),
+                                );
+                            } else if let Some(draft) = draft_text {
+                                let draft_owned = draft.to_string();
+                                Row(
+                                    Modifier::empty().weight(1.0),
+                                    RowSpec::new()
+                                        .horizontal_arrangement(LinearArrangement::SpacedBy(4.0))
+                                        .vertical_alignment(VerticalAlignment::CenterVertically),
+                                    move || {
+                                        Text(
+                                            "Draft:",
+                                            Modifier::empty(),
+                                            text_style(
+                                                13.0,
+                                                FontWeight::SEMI_BOLD,
+                                                draft_prefix_color,
+                                            ),
+                                        );
+                                        TextWithOptions(
+                                            draft_owned.clone(),
+                                            Modifier::empty().weight(1.0),
+                                            text_style(14.0, FontWeight::NORMAL, sub_color),
+                                            single_line_options(),
+                                        );
+                                    },
+                                );
+                            } else {
+                                TextWithOptions(
+                                    dlg_bot.preview.clone(),
+                                    Modifier::empty().weight(1.0),
+                                    text_style(14.0, FontWeight::NORMAL, sub_color),
+                                    single_line_options(),
+                                );
+                            }
+                            let badge_bg = if selected {
+                                palette.text_on_accent
+                            } else if dlg_bot.muted {
+                                palette.badge_muted
+                            } else {
+                                palette.accent
+                            };
+                            let badge_fg = if selected {
+                                palette.selected_chat
+                            } else {
+                                palette.text_on_accent
+                            };
+                            CountBadge(dlg_bot.unread_count, badge_bg, badge_fg);
+                        },
+                    );
+                },
+            );
+            if is_drop_hover {
+                Box(
+                    Modifier::empty()
+                        .background(palette.accent)
+                        .rounded_corners(8.0)
+                        .padding_symmetric(8.0, 3.0),
+                    BoxSpec::new().content_alignment(Alignment::CENTER),
+                    move || {
+                        Text(
+                            "Drop",
+                            Modifier::empty(),
+                            text_style(11.0, FontWeight::BOLD, palette.text_on_accent),
+                        );
+                    },
+                );
+            }
+        },
+    );
+}
+
+#[composable]
+fn LoadMoreDialogsFooter(palette: CrangramPalette) {
+    Box(
+        Modifier::empty()
+            .fill_max_width()
+            .padding_symmetric(12.0, 10.0),
+        BoxSpec::new().content_alignment(Alignment::CENTER),
+        move || {
+            Row(
+                Modifier::empty(),
+                RowSpec::new()
+                    .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
+                    .vertical_alignment(VerticalAlignment::CenterVertically),
+                move || {
+                    CircularProgressIndicator(
+                        Modifier::empty().size_points(14.0, 14.0),
+                        palette.accent,
+                        2.0,
+                    );
+                    Text(
+                        "Loading more chats…",
+                        Modifier::empty(),
+                        text_style(12.0, FontWeight::MEDIUM, palette.text_muted),
+                    );
+                },
+            );
+        },
+    );
+}

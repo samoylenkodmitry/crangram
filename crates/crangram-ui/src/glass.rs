@@ -7,7 +7,7 @@ use std::{
 
 use cranpose::{
     liquid::{
-        Glass, LiquidModifierExt, LiquidScrollEdge, LiquidScrollEdgeEffect,
+        Glass, GlassTouch, LiquidModifierExt, LiquidScrollEdge, LiquidScrollEdgeEffect,
         LiquidScrollEdgeEffectStyle, LiquidShape,
     },
     prelude::*,
@@ -19,7 +19,7 @@ use cranpose_ui_graphics::{RUNTIME_SHADER_PRELUDE_WGSL, request_shader_warm_ups}
 use crate::{
     data::GlassSurface,
     live_glass::material,
-    motion::{Entrance, Touch, colour_shift, entering},
+    motion::{Entrance, colour_shift, entering},
     theme::CrangramPalette,
     tide::local_tide,
 };
@@ -104,8 +104,18 @@ struct Pane {
 }
 
 impl Pane {
-    fn draw(self, place: impl FnOnce(Glass) -> Modifier) -> Modifier {
-        place(material(self.surface).glass(self.shape, self.tint))
+    fn glass(self) -> Glass {
+        material(self.surface).glass(self.shape, self.tint)
+    }
+
+    /// A surface that keeps its place. It glows under the finger.
+    fn lay(self, modifier: Modifier) -> Modifier {
+        modifier.glass_effect(self.glass())
+    }
+
+    /// A button. It glows, swells and leans after the finger.
+    fn button(self, modifier: Modifier) -> Modifier {
+        modifier.glass_effect(self.glass().touch(GlassTouch::Lift))
     }
 
     fn panel(radius: f32, tint: Color) -> Self {
@@ -118,7 +128,7 @@ impl Pane {
 }
 
 pub(crate) fn panel(modifier: Modifier, radius: f32, tint: Color) -> Modifier {
-    Pane::panel(radius, tint).draw(|glass| modifier.glass_effect(glass))
+    Pane::panel(radius, tint).lay(modifier)
 }
 
 /// The glass of a search field.
@@ -127,7 +137,7 @@ pub(crate) fn field(modifier: Modifier, tint: Color) -> Modifier {
         shape: LiquidShape::Capsule,
         ..Pane::panel(999.0, tint)
     }
-    .draw(|glass| modifier.glass_effect(glass))
+    .lay(modifier)
 }
 
 /// The glass of the chat list and of dialogs.
@@ -142,17 +152,17 @@ pub(crate) fn card(modifier: Modifier, radius: f32, palette: CrangramPalette) ->
         shape: LiquidShape::RoundedRect(radius),
         tint,
     }
-    .draw(|glass| modifier.glass_effect(glass))
+    .lay(modifier)
 }
 
 /// The glass of a button with a label.
-pub(crate) fn pill(touch: Touch, modifier: Modifier, tint: Color) -> Modifier {
+pub(crate) fn pill(modifier: Modifier, tint: Color) -> Modifier {
     Pane {
         surface: GlassSurface::Pills,
         shape: LiquidShape::Capsule,
         tint,
     }
-    .draw(|glass| touch.glass(modifier, glass, None))
+    .button(modifier)
 }
 
 /// The glass of a row that acts as a button.
@@ -162,7 +172,7 @@ pub(crate) fn row(modifier: Modifier, radius: f32, tint: Color) -> Modifier {
         shape: LiquidShape::RoundedRect(radius),
         tint,
     }
-    .draw(|glass| modifier.glass_effect(glass))
+    .button(modifier)
 }
 
 fn rim(modifier: Modifier, width: f32, color: Color, radius: f32) -> Modifier {
@@ -188,15 +198,9 @@ pub(crate) fn floating_bar(modifier: Modifier, palette: CrangramPalette) -> Modi
     )
 }
 
-/// A panel that answers `touch` with light.
-pub(crate) fn touch_panel(
-    touch: Touch,
-    modifier: Modifier,
-    radius: f32,
-    tint: Color,
-    centre: Option<(f32, f32)>,
-) -> Modifier {
-    Pane::panel(radius, tint).draw(|glass| touch.glass(modifier, glass, centre))
+/// A panel that acts as a button.
+pub(crate) fn button(modifier: Modifier, radius: f32, tint: Color) -> Modifier {
+    Pane::panel(radius, tint).button(modifier)
 }
 
 /// The bright edge of an accent surface.
@@ -208,38 +212,34 @@ pub(crate) fn accent_capsule(modifier: Modifier, palette: CrangramPalette) -> Mo
         shape: LiquidShape::Capsule,
         tint: palette.accent,
     }
-    .draw(|glass| modifier.glass_effect(glass))
+    .lay(modifier)
 }
 
-/// A round button filled with colour. It answers `touch` with light.
-pub(crate) fn accent_circle(touch: Touch, modifier: Modifier, size: f32, fill: Color) -> Modifier {
+/// A round button filled with colour.
+pub(crate) fn accent_circle(modifier: Modifier, size: f32, fill: Color) -> Modifier {
     Pane {
         surface: GlassSurface::Accents,
         shape: LiquidShape::Circle,
         tint: fill,
     }
-    .draw(|glass| {
-        touch.glass(
-            modifier.size_points(size, size),
-            glass,
-            Some((size * 0.5, size * 0.5)),
-        )
-    })
+    .button(modifier.size_points(size, size))
 }
 
-/// The hover and press light of a control that has no glass of its own.
+/// The hover and press light of a control that has no glass of its own. A control without a shape
+/// lights up with round corners.
 pub(crate) fn soft_indication(palette: CrangramPalette) -> Indication {
-    if palette.is_dark {
-        Indication::overlay(
+    let (hovered, pressed) = if palette.is_dark {
+        (
             Color::from_rgba_u8(150, 214, 255, 15),
             Color::from_rgba_u8(150, 214, 255, 38),
         )
     } else {
-        Indication::overlay(
+        (
             Color::from_rgba_u8(0, 96, 176, 13),
             Color::from_rgba_u8(0, 96, 176, 32),
         )
-    }
+    };
+    Indication::overlay(hovered, pressed).rounded(12.0)
 }
 
 /// A modal dialog. The scrim fades in and the glass springs up. A dialog that ignores the window

@@ -8,8 +8,8 @@ use crangram_client::{
     model::{
         AccountProfile, ActiveSessionSummary, AppSnapshot, AuthStage, ChatId, ChatInfoView,
         ChatMessage, ClientCommand, ConnectionStatus, ContactSummary, DialogSummary, DirtySlices,
-        ExpressionPickerState, FolderTab, ForumTopicSummary, InChatSearchState, MessageReadByState,
-        PinnedMessageSummary, SecretChatInfo, VoipCallView,
+        ExpressionPickerState, FolderPage, FolderTab, ForumTopicSummary, InChatSearchState,
+        MessageReadByState, PinnedMessageSummary, SecretChatInfo, VoipCallView,
     },
 };
 
@@ -38,6 +38,7 @@ pub(crate) struct DialogsSlice {
     pub(crate) folders: Arc<[FolderTab]>,
     pub(crate) active_folder_id: i32,
     pub(crate) dialogs: Arc<[DialogSummary]>,
+    pub(crate) folder_pages: Arc<[FolderPage]>,
     pub(crate) dialog_search: DirectorySearch,
     pub(crate) contact_search: DirectorySearch,
     pub(crate) search_results: Arc<[DialogSummary]>,
@@ -104,6 +105,7 @@ fn dialogs_slice_from(snap: &AppSnapshot) -> DialogsSlice {
         folders: Arc::from(snap.folders.as_slice()),
         active_folder_id: snap.active_folder_id,
         dialogs: Arc::from(snap.dialogs.as_slice()),
+        folder_pages: Arc::from(snap.folder_pages.as_slice()),
         dialog_search: snap.dialog_search.clone(),
         contact_search: snap.contact_search.clone(),
         search_results: Arc::from(snap.search_results.as_slice()),
