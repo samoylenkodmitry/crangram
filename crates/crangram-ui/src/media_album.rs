@@ -1,4 +1,4 @@
-// Multi-photo/video Telegram media album mosaic bubble (`grouped_id`).
+// Multi-photo/video Telegram media album bubble (`grouped_id`).
 
 use std::{collections::BTreeSet, sync::Arc};
 
@@ -84,7 +84,7 @@ pub(crate) fn MediaAlbumBubble(
         RoundedCornerShape::new(tl, 16.0, 16.0, 4.0)
     };
 
-    let grid_w = (data.bubble_max_w - 20.0).clamp(210.0, 340.0);
+    let album_width = (data.bubble_max_w - 20.0).clamp(210.0, 340.0);
     let caption_msg = data.items.iter().find(|m| !m.text.is_empty()).cloned();
     let comments_info = data
         .items
@@ -151,8 +151,7 @@ pub(crate) fn MediaAlbumBubble(
                     let fwd_body = fwd_col.clone();
                     let actions_meta = actions_col.clone();
 
-                    let mut bubble_mod = Modifier::empty()
-                        .background(bubble_bg)
+                    let mut bubble_mod = crate::glass::panel(Modifier::empty(), 18.0, bubble_bg)
                         .rounded_corner_shape(bubble_shape)
                         .test_tag(format!("media-album-{first_id}"));
                     if highlighted {
@@ -205,10 +204,10 @@ pub(crate) fn MediaAlbumBubble(
                                     ),
                                 );
                             }
-                            AlbumMosaicGrid(
+                            AlbumStack(
                                 chat_id,
                                 Arc::clone(&items_body),
-                                grid_w,
+                                album_width,
                                 lightbox_photo,
                                 media_vm,
                                 palette,
@@ -219,10 +218,8 @@ pub(crate) fn MediaAlbumBubble(
                                     BoxSpec::new(),
                                     move || {
                                         RichMessageBody(
-                                            cap.id,
-                                            cap.text.clone(),
-                                            cap.entities.clone(),
-                                            outgoing,
+                                            chat_id,
+                                            &cap,
                                             revealed_spoilers,
                                             palette,
                                             vm,
@@ -270,81 +267,46 @@ pub(crate) fn MediaAlbumBubble(
 }
 
 #[composable]
-fn AlbumMosaicGrid(
+fn AlbumStack(
     chat_id: ChatId,
     items: Arc<[ChatMessage]>,
-    grid_w: f32,
+    album_width: f32,
     lightbox_photo: MutableState<Option<LightboxPhoto>>,
     media_vm: Handle<MediaPlayerViewModel>,
     palette: CrangramPalette,
 ) {
-    let rows = album_row_slices(items.len());
     Column(
         Modifier::empty()
-            .width(grid_w)
+            .width(album_width)
             .rounded_corners(10.0)
             .clip_to_bounds(),
-        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(2.0)),
+        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(3.0)),
         move || {
-            for &(start, end) in &rows {
-                let cols = end - start;
-                let gap = 2.0 * (cols.saturating_sub(1) as f32);
-                let tile_w = ((grid_w - gap) / cols as f32).max(60.0);
-                let tile_h = match cols {
-                    1 => (grid_w * 0.62).clamp(130.0, 210.0),
-                    2 => (tile_w * 0.92).clamp(100.0, 165.0),
-                    _ => (tile_w * 0.95).clamp(80.0, 120.0),
+            for message in items.iter() {
+                let Some(
+                    MessageAttachment::Photo { width, height, .. }
+                    | MessageAttachment::Video { width, height, .. },
+                ) = message.attachment.as_ref()
+                else {
+                    continue;
                 };
-                let row_items: Vec<ChatMessage> = items[start..end].to_vec();
-                Row(
-                    Modifier::empty().fill_max_width(),
-                    RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(2.0)),
-                    move || {
-                        for msg in &row_items {
-                            AlbumTile(
-                                chat_id,
-                                msg.clone(),
-                                tile_w,
-                                tile_h,
-                                lightbox_photo,
-                                media_vm,
-                                palette,
-                            );
-                        }
-                    },
+                let tile_height = if *width > 0 && *height > 0 {
+                    album_width * (*height as f32 / *width as f32).min(1.0)
+                } else {
+                    album_width
+                };
+                AlbumTile(
+                    chat_id,
+                    message.clone(),
+                    album_width,
+                    tile_height,
+                    lightbox_photo,
+                    media_vm,
+                    palette,
                 );
             }
         },
     );
-}
-
-fn album_row_slices(count: usize) -> Vec<(usize, usize)> {
-    match count {
-        0 => Vec::new(),
-        1 => vec![(0, 1)],
-        2 => vec![(0, 2)],
-        3 => vec![(0, 1), (1, 3)],
-        4 => vec![(0, 2), (2, 4)],
-        5 => vec![(0, 2), (2, 5)],
-        6 => vec![(0, 2), (2, 4), (4, 6)],
-        _ => {
-            let mut out = Vec::new();
-            let mut cursor = 0;
-            while cursor < count {
-                let rem = count - cursor;
-                let step = if rem == 3 || rem == 5 {
-                    if rem == 5 { 2 } else { 3 }
-                } else if rem >= 4 {
-                    2
-                } else {
-                    rem
-                };
-                out.push((cursor, cursor + step));
-                cursor += step;
-            }
-            out
-        }
-    }
 }
 
 #[composable]
@@ -374,6 +336,7 @@ fn AlbumTile(
             Box(
                 Modifier::empty()
                     .size_points(tile_w, tile_h)
+                    .test_tag(format!("album-tile-{msg_id}"))
                     .background(palette.code_bg)
                     .clip_to_bounds()
                     .clickable(move |_: Point| {
@@ -395,7 +358,7 @@ fn AlbumTile(
                             ImageRequest::bytes(key, raw.to_arc()),
                             Some("Album photo".to_string()),
                             Modifier::empty().fill_max_size(),
-                            ContentScale::Crop,
+                            ContentScale::Fit,
                             || {},
                             |_| {},
                         );
@@ -435,6 +398,7 @@ fn AlbumTile(
             Box(
                 Modifier::empty()
                     .size_points(tile_w, tile_h)
+                    .test_tag(format!("album-tile-{msg_id}"))
                     .background(palette.code_bg)
                     .clip_to_bounds()
                     .clickable(move |_: Point| {
@@ -451,7 +415,7 @@ fn AlbumTile(
                             ImageRequest::bytes(key, raw.to_arc()),
                             Some(file_name.clone()),
                             Modifier::empty().fill_max_size(),
-                            ContentScale::Crop,
+                            ContentScale::Fit,
                             || {},
                             |_| {},
                         );

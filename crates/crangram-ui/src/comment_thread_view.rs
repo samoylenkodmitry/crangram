@@ -459,7 +459,6 @@ fn DiscussionPane(
 
     let mut root_modifier = Modifier::empty()
         .fill_max_size()
-        .background(palette.window_bg)
         .test_tag("discussion-pane");
     if can_send {
         root_modifier = root_modifier.on_preview_key_event(move |event| {
@@ -561,15 +560,6 @@ fn DiscussionPane(
                     discussion_vm,
                     vm,
                 );
-                Box(
-                    Modifier::empty()
-                        .fill_max_width()
-                        .height(1.0)
-                        .background(palette.divider),
-                    BoxSpec::new(),
-                    || {},
-                );
-
                 // Fallback compact post pill when opened without hydrated root ChatMessage (e.g. preview fixtures).
                 if is_thread
                     && root_list.is_empty()
@@ -1065,7 +1055,8 @@ fn DiscussionHeader(
     let has_resolved_group = view.group_chat.is_some();
 
     Row(
-        glass_bar_modifier(Modifier::empty().fill_max_width(), 0.0, palette)
+        Modifier::empty()
+            .fill_max_width()
             .padding_symmetric(10.0, 8.0),
         RowSpec::new()
             .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
@@ -1086,7 +1077,9 @@ fn DiscussionHeader(
             let hdr_sub = subtitle.clone();
             let av_name = avatar_name.clone();
             let av_bytes = avatar_bytes.clone();
-            let mut info_mod = Modifier::empty().weight(1.0);
+            let mut info_mod =
+                crate::glass::panel(Modifier::empty().weight(1.0), 28.0, palette.sidebar_bg)
+                    .padding_symmetric(10.0, 6.0);
             if has_resolved_group {
                 info_mod = info_mod.clickable(move |_: Point| {
                     vm.get().on_open_chat_info(group_chat);
@@ -1135,14 +1128,20 @@ fn DiscussionHeader(
                     );
                 },
             );
-            PillButtonEnabled(
-                "Refresh".into(),
-                palette.accent_soft,
-                palette.accent_text,
-                !busy,
-                Modifier::empty(),
-                move || discussion_vm.get().on_action(DiscussionAction::Refresh),
-            );
+            if busy {
+                CircularProgressIndicator(
+                    Modifier::empty().size_points(32.0, 32.0),
+                    palette.accent,
+                    2.0,
+                );
+            } else {
+                crate::icons::VectorIconButtonWithModifier(
+                    IconKind::Refresh,
+                    IconButtonSpec::round(palette.surface, palette.text_primary, 42.0),
+                    Modifier::empty().test_tag("discussion-refresh"),
+                    move || discussion_vm.get().on_action(DiscussionAction::Refresh),
+                );
+            }
         },
     );
 }

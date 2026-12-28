@@ -62,6 +62,9 @@ fn consecutive_grouped_photos_render_as_single_album_bubble() {
     robot.find_by_tag("media-album-10").assert_exists();
     assert!(!robot.find_by_tag("media-album-11").exists());
     robot.find_by_text("Album caption").assert_exists();
+    let second = robot.find_by_tag("album-tile-11").center().expect("second");
+    let third = robot.find_by_tag("album-tile-12").center().expect("third");
+    assert!((second.x - third.x).abs() < 1.0 && third.y > second.y);
 }
 
 #[test]
@@ -82,10 +85,7 @@ fn tapping_chat_header_opens_chat_info() {
     );
 }
 
-#[test]
-fn chat_info_drawer_switches_tabs_runs_actions_and_confirms_clear_history() {
-    let commands = Rc::new(RefCell::new(Vec::<ClientCommand>::new()));
-    let sink = Rc::clone(&commands);
+fn profile() -> crangram_client::AppSnapshot {
     let mut snap = conversation();
     snap.chat_info = Some(ChatInfoView {
         chat: CHAT,
@@ -119,6 +119,70 @@ fn chat_info_drawer_switches_tabs_runs_actions_and_confirms_clear_history() {
         members: vec![],
     });
 
+    snap
+}
+
+#[test]
+fn profile_search_opens_the_visible_chat_search() {
+    let snap = profile();
+    let updates = coroflow::MutableStateFlow::new(snap.clone());
+    let server = updates.clone();
+    let observer = crangram_ui::PreviewCommands::new(move |cmd| {
+        if matches!(cmd, ClientCommand::CloseChatInfo) {
+            server.update(|prev| {
+                let mut next = prev.clone();
+                next.chat_info = None;
+                next
+            });
+        }
+    })
+    .with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(snap, observer, None);
+    let surface = robot
+        .find_by_tag("chat-info-modal")
+        .bounds()
+        .expect("fullscreen profile");
+    assert!(surface.width >= 479.0 && surface.height >= 799.0);
+    assert!(robot.find_by_tag("info-search").click());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("chat-info-modal").exists());
+    robot.find_by_tag("in-chat-search-bar").assert_exists();
+}
+
+#[test]
+fn shared_track_uses_a_readable_label_and_requests_playback() {
+    let mut snap = profile();
+    let info = snap.chat_info.as_mut().expect("profile");
+    info.active_tab = SharedMediaTab::Audio;
+    info.shared_items[0].title = "Learning_Rust.m4a".into();
+    snap.active_messages[0].attachment = Some(MessageAttachment::Audio {
+        title: "Learning_Rust.m4a".into(),
+        performer: None,
+        duration_secs: 30,
+        size_bytes: 200,
+        downloaded: false,
+        downloading: false,
+    });
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+    robot.find_by_text("Learning Rust").assert_exists();
+    assert!(robot.find_by_tag("shared-item-1").click());
+    robot.wait_for_idle();
+    assert!(commands.borrow().iter().any(|c| matches!(
+        c,
+        ClientCommand::DownloadDocument {
+            chat: CHAT,
+            message_id: 1
+        }
+    )));
+}
+
+#[test]
+fn chat_info_drawer_switches_tabs_runs_actions_and_confirms_clear_history() {
+    let commands = Rc::new(RefCell::new(Vec::<ClientCommand>::new()));
+    let sink = Rc::clone(&commands);
+    let snap = profile();
     let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
     robot.find_by_tag("chat-info-modal").assert_exists();
     robot
@@ -127,6 +191,8 @@ fn chat_info_drawer_switches_tabs_runs_actions_and_confirms_clear_history() {
     robot.find_by_text("@alice_dev").assert_exists();
 
     assert!(robot.find_by_tag("shared-tab-files").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("info-more").click());
     robot.wait_for_motion();
     assert!(robot.find_by_tag("info-block-btn").click());
     robot.wait_for_motion();
@@ -212,6 +278,8 @@ fn channel_info_drawer_exposes_leave_channel_action() {
     });
 
     let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+    assert!(robot.find_by_tag("info-more").click());
+    robot.wait_for_motion();
     assert!(robot.find_by_tag("info-membership-btn").click());
     robot.wait_for_motion();
     assert!(commands.borrow().iter().any(|cmd| matches!(

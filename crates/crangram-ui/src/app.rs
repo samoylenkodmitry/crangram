@@ -470,6 +470,12 @@ fn AuthorizedShell(
                 .telegram
                 .dispatch(ClientCommand::OpenChat(None));
         }
+        AppEvent::SearchInChat(_) => {
+            services
+                .get()
+                .telegram
+                .dispatch(ClientCommand::CloseChatInfo);
+        }
         AppEvent::FocusSearch => {
             let is_split = shell_size.get_non_reactive().width >= SPLIT_BREAKPOINT_DP;
             if !is_split && nav.current_route() != Some(Route::List) {
@@ -558,26 +564,34 @@ fn AuthorizedShell(
     Box(
         Modifier::empty()
             .fill_max_size()
-            .background(colors.sidebar_bg)
             .on_preview_key_event(move |event| {
                 if is_cmd_or_ctrl_k(event) {
                     messages.get().send(AppEvent::FocusSearch);
                     return true;
                 }
                 false
-            })
-            .padding_each(
-                insets.safe_area.left,
-                insets.safe_area.top,
-                insets.safe_area.right,
-                0.0,
-            ),
+            }),
         BoxSpec::new(),
         move || {
+            crate::glass::Wallpaper(colors);
+            Box(
+                crate::glass::edge_blur(
+                    Modifier::empty()
+                        .fill_max_width()
+                        .height(insets.safe_area.top + 54.0),
+                ),
+                BoxSpec::new(),
+                || {},
+            );
             Column(
                 Modifier::empty()
                     .fill_max_size()
-                    .background(colors.window_bg)
+                    .padding_each(
+                        insets.safe_area.left,
+                        insets.safe_area.top,
+                        insets.safe_area.right,
+                        0.0,
+                    )
                     .report_size_state(shell_size),
                 ColumnSpec::new(),
                 move || {
@@ -599,7 +613,7 @@ fn AuthorizedShell(
             );
 
             VideoPlayerSlot(media_vm, colors);
-            ChatInfoSlot(services, colors);
+            ChatInfoSlot(services, messages, media_vm, colors);
             ScheduledSlot(services, colors);
             CallOverlaySlot(call_vm, CallPresentation::FullScreen, colors);
             if show_settings.get() {
@@ -832,10 +846,14 @@ fn StatusBannerSlot(services: Handle<AppServices>, colors: CrangramPalette) {
         return;
     };
     Row(
-        Modifier::empty()
-            .fill_max_width()
-            .background(colors.accent_soft)
-            .padding_symmetric(12.0, 5.0),
+        crate::glass::panel(
+            Modifier::empty()
+                .fill_max_width()
+                .padding_symmetric(12.0, 4.0),
+            22.0,
+            colors.accent_soft,
+        )
+        .padding_symmetric(12.0, 5.0),
         RowSpec::new()
             .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
             .vertical_alignment(VerticalAlignment::CenterVertically),

@@ -67,6 +67,8 @@ pub enum DiscussionAction {
         entities: Vec<TextSpan>,
         /// Optional specific comment ID to reply to within the thread.
         reply_to_id: Option<i64>,
+        /// Selected excerpt of the original message.
+        quote: Option<crate::MessageQuote>,
         /// Normal, silent, or scheduled delivery mode.
         delivery_mode: SendDeliveryMode,
     },
@@ -193,7 +195,9 @@ impl Discussion {
             })
             .collect();
         for msg in &mut self.messages {
-            if root_i64.is_some_and(|root| msg.reply_to_id == Some(root)) {
+            if msg.reply_preview.is_none()
+                && root_i64.is_some_and(|root| msg.reply_to_id == Some(root))
+            {
                 msg.reply_to_id = None;
                 msg.reply_preview = None;
                 continue;

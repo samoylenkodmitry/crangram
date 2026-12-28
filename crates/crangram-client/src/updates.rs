@@ -364,6 +364,7 @@ pub fn format_rpc_error(error: &RpcErrorInfo) -> String {
         return format!("Too many attempts — wait {wait_secs}s");
     }
     match error.message.as_str() {
+        "CHANNEL_INVALID" | "CHANNEL_PRIVATE" => "Channel unavailable".to_owned(),
         "PHONE_NUMBER_INVALID" => "Invalid phone number".to_owned(),
         "PHONE_CODE_INVALID" => "Invalid verification code".to_owned(),
         "PHONE_CODE_EXPIRED" => "Verification code expired — request a new one".to_owned(),
@@ -555,7 +556,8 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 protected: c.noforwards,
                 has_discussion: c.broadcast && c.has_link,
                 id: c.id,
-                access_hash: c.access_hash.unwrap_or(0),
+                // Min hashes authorize photo lookups only, never history or posting.
+                access_hash: c.access_hash.filter(|_| !c.min).unwrap_or(0),
                 title: c.title.clone(),
                 username: c.username.clone(),
                 is_channel: true,
@@ -1090,6 +1092,15 @@ pub fn extract_reply_to_id(reply_to: Option<&enums::MessageReplyHeader>) -> Opti
     })
 }
 
+pub(crate) fn reply_quote(reply: Option<&enums::MessageReplyHeader>) -> Option<String> {
+    match reply? {
+        enums::MessageReplyHeader::MessageReplyHeader(h) => {
+            h.quote_text.as_ref().filter(|s| !s.is_empty()).cloned()
+        }
+        enums::MessageReplyHeader::MessageReplyStoryHeader(_) => None,
+    }
+}
+
 /// Extracts an optional sender display label from a TL `MessageFwdHeader`.
 #[must_use]
 pub fn extract_forwarded_from(
@@ -1163,6 +1174,7 @@ pub fn extract_chat_message(
                 .and_then(|fwd| fwd.from_id.as_ref())
                 .map(peer_to_chat_id);
             let reply_to_id = extract_reply_to_id(m.reply_to.as_ref());
+            let excerpt = reply_quote(m.reply_to.as_ref());
             let delivery = if m.out {
                 DeliveryState::Sent
             } else {
@@ -1187,7 +1199,7 @@ pub fn extract_chat_message(
                 forwarded_from,
                 forwarded_from_chat,
                 reply_to_id,
-                reply_preview: None,
+                reply_preview: excerpt,
                 delivery,
                 reactions,
                 attachment,
@@ -1590,27 +1602,14 @@ pub(crate) fn extract_media(
             let Some(enums::Photo::Photo(photo)) = p.photo.as_ref() else {
                 return (None, None, None);
             };
-            let (thumb_size, width, height) = pick_photo_size(&photo.sizes);
-            let stripped = photo.sizes.iter().find_map(|s| match s {
-                enums::PhotoSize::PhotoStrippedSize(st) => expand_stripped_jpeg(&st.bytes),
-                _ => None,
-            });
+            let (bytes, download, width, height) = photo_source(chat, message_id, photo);
             let attachment = MessageAttachment::Photo {
-                bytes: stripped,
+                bytes,
                 width,
                 height,
                 caption: String::new(),
-                downloading: true,
+                downloading: download.is_some(),
             };
-            let download = Some(DownloadTarget::CloudPhoto {
-                chat,
-                message_id,
-                photo_id: photo.id,
-                access_hash: photo.access_hash,
-                file_reference: photo.file_reference.clone(),
-                thumb_size,
-                dc_id: photo.dc_id as i16,
-            });
             (Some(attachment), download, None)
         }
         enums::MessageMedia::Document(d) => extract_document_media(chat, message_id, d),
@@ -1813,20 +1812,7 @@ pub fn extract_webpage_from_page(
 ) -> (MessageAttachment, Option<DownloadTarget>) {
     let (photo_bytes, auto_dl) = match page.photo.as_ref() {
         Some(enums::Photo::Photo(photo)) => {
-            let (thumb_size, _, _) = pick_photo_size(&photo.sizes);
-            let stripped = photo.sizes.iter().find_map(|s| match s {
-                enums::PhotoSize::PhotoStrippedSize(st) => expand_stripped_jpeg(&st.bytes),
-                _ => None,
-            });
-            let dl = Some(DownloadTarget::CloudPhoto {
-                chat,
-                message_id,
-                photo_id: photo.id,
-                access_hash: photo.access_hash,
-                file_reference: photo.file_reference.clone(),
-                thumb_size,
-                dc_id: photo.dc_id as i16,
-            });
+            let (stripped, dl, _, _) = photo_source(chat, message_id, photo);
             (stripped, dl)
         }
         _ => (None, None),
@@ -2139,28 +2125,40 @@ fn pick_doc_thumb_size(thumbs: &[enums::PhotoSize]) -> Option<String> {
     fallback
 }
 
-fn pick_photo_size(sizes: &[enums::PhotoSize]) -> (String, i32, i32) {
-    let mut best = ("m".to_owned(), 0, 0);
-    for size in sizes {
-        match size {
-            enums::PhotoSize::PhotoSize(s) if s.r#type == "x" || s.r#type == "m" || best.1 == 0 => {
-                best = (s.r#type.clone(), s.w, s.h);
-                if s.r#type == "x" {
-                    return best;
-                }
-            }
-            enums::PhotoSize::Progressive(s)
-                if s.r#type == "x" || s.r#type == "m" || best.1 == 0 =>
-            {
-                best = (s.r#type.clone(), s.w, s.h);
-                if s.r#type == "x" {
-                    return best;
-                }
-            }
-            _ => {}
-        }
-    }
-    best
+fn photo_source(
+    chat: ChatId,
+    message_id: i64,
+    photo: &types::Photo,
+) -> (Option<SharedBytes>, Option<DownloadTarget>, i32, i32) {
+    let preview = photo.sizes.iter().find_map(|size| match size {
+        enums::PhotoSize::PhotoStrippedSize(st) => expand_stripped_jpeg(&st.bytes),
+        _ => None,
+    });
+    let best = photo
+        .sizes
+        .iter()
+        .filter_map(|size| {
+            let (name, w, h) = match size {
+                enums::PhotoSize::PhotoSize(s) => (&s.r#type, s.w, s.h),
+                enums::PhotoSize::Progressive(s) => (&s.r#type, s.w, s.h),
+                _ => return None,
+            };
+            (w > 0 && h > 0 && !name.is_empty()).then_some((name, w, h))
+        })
+        .max_by_key(|&(_, w, h)| i64::from(w) * i64::from(h));
+    let Some((kind, w, h)) = best else {
+        return (preview, None, 0, 0);
+    };
+    let target = DownloadTarget::CloudPhoto {
+        chat,
+        message_id,
+        photo_id: photo.id,
+        access_hash: photo.access_hash,
+        file_reference: photo.file_reference.clone(),
+        thumb_size: kind.clone(),
+        dc_id: photo.dc_id as i16,
+    };
+    (preview, Some(target), w, h)
 }
 
 // Official Telegram stripped thumbnail JFIF/JPEG header template (SOF0 height=byte[164], width=byte[166]).

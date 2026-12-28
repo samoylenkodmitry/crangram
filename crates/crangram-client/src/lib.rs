@@ -9,6 +9,8 @@ pub mod dc_link;
 pub mod discussion;
 pub mod error;
 pub mod media;
+mod message_quote;
+pub use message_quote::MessageQuote;
 pub mod model;
 pub mod qr;
 pub mod rich_text;

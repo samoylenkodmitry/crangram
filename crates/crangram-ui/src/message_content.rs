@@ -14,7 +14,9 @@ use cranpose::{
         TextWithOptions, VerticalAlignment, composable, local_uri_handler, remember,
     },
     text::{AnnotatedString, FontFamily, FontStyle, FontWeight, TextDecoration},
-    widgets::{CircularProgressIndicator, FlowRow, FlowSpec, SelectionContainer},
+    widgets::{
+        CircularProgressIndicator, FlowRow, FlowSpec, SelectionContainerWithActions, TextMenuItem,
+    },
 };
 use cranpose_coroflow::Handle;
 
@@ -297,22 +299,24 @@ fn build_rich_text(
 
 #[composable]
 pub(crate) fn RichMessageBody(
-    message_id: i64,
-    text: String,
-    entities: Vec<TextSpan>,
-    outgoing: bool,
+    chat: ChatId,
+    message: &crangram_client::ChatMessage,
     revealed_spoilers: MutableState<BTreeSet<i64>>,
     palette: CrangramPalette,
     vm: Handle<ChatViewModel>,
 ) {
+    let message_id = message.id;
+    let outgoing = message.outgoing;
+    let text = &message.text;
+    let entities = &message.entities;
     let has_spoiler = entities
         .iter()
         .any(|span| matches!(span.kind, TextStyleKind::Spoiler));
     let is_revealed = has_spoiler && revealed_spoilers.get().contains(&message_id);
     let uri = local_uri_handler().current();
     let annotated = build_rich_text(
-        &text,
-        &entities,
+        text,
+        entities,
         message_id,
         is_revealed,
         outgoing,
@@ -321,7 +325,7 @@ pub(crate) fn RichMessageBody(
         vm,
     );
     let style = text_style(14.0, FontWeight::NORMAL, palette.text_primary);
-    SelectionContainer(Modifier::empty(), move || {
+    let body = move || {
         let ann = annotated.clone();
         let st = style.clone();
         let uri_inner = Rc::clone(&uri);
@@ -330,7 +334,33 @@ pub(crate) fn RichMessageBody(
                 log::warn!("failed to open message link {url}: {err}");
             }
         });
-    });
+    };
+    if message.protected {
+        body();
+        return;
+    }
+    let text = message.text.clone();
+    let entities = message.entities.clone();
+    SelectionContainerWithActions(
+        Modifier::empty().test_tag(format!("message-text-{message_id}")),
+        move |selection| {
+            let Some(id) = vm.get().quote_target(chat, message_id) else {
+                return Vec::new();
+            };
+            let Some(quote) = crangram_client::MessageQuote::selected(
+                &text,
+                &entities,
+                selection.anchor.offset,
+                selection.focus.offset,
+            ) else {
+                return Vec::new();
+            };
+            vec![TextMenuItem::new("Quote", move || {
+                vm.get().on_quote(id, quote.clone());
+            })]
+        },
+        body,
+    );
 }
 
 #[derive(Clone, PartialEq)]
@@ -1101,28 +1131,29 @@ pub(crate) fn ReactionsStrip(
                 let chosen = reaction.chosen;
                 let count = reaction.count;
                 Row(
-                    Modifier::empty()
-                        .height_in(26.0, f32::INFINITY)
-                        .background(if chosen {
+                    crate::glass::panel(
+                        Modifier::empty().height_in(26.0, f32::INFINITY),
+                        13.0,
+                        if chosen {
                             palette.accent_soft
                         } else {
                             palette.surface_elevated
-                        })
-                        .rounded_corners(12.0)
-                        .border(
-                            1.0,
-                            Brush::solid(if chosen {
-                                palette.accent
-                            } else {
-                                palette.divider
-                            }),
-                            RoundedCornerShape::uniform(12.0),
-                        )
-                        .clickable(move |_: Point| {
-                            vm.get()
-                                .on_toggle_reaction(chat, message_id, emoji_click.clone());
-                        })
-                        .padding_symmetric(8.0, 2.0),
+                        },
+                    )
+                    .border(
+                        1.0,
+                        Brush::solid(if chosen {
+                            palette.accent
+                        } else {
+                            palette.divider
+                        }),
+                        RoundedCornerShape::uniform(12.0),
+                    )
+                    .clickable(move |_: Point| {
+                        vm.get()
+                            .on_toggle_reaction(chat, message_id, emoji_click.clone());
+                    })
+                    .padding_symmetric(8.0, 2.0),
                     RowSpec::new()
                         .horizontal_arrangement(LinearArrangement::SpacedBy(4.0))
                         .vertical_alignment(VerticalAlignment::CenterVertically),

@@ -283,3 +283,151 @@ fn forwarding_respects_protection_on_a_discussion_or_individual_comment() {
         assert_eq!(extracted.message.forward_id(extracted.chat), expected_id);
     }
 }
+
+#[test]
+fn a_reverse_selection_quotes_the_correct_occurrence_inside_a_thread() {
+    use crangram_client::MessageQuote;
+
+    let thread = DiscussionPeer::from_forward(post(Some(GROUP)).expect("post"), &forward(0))
+        .expect("thread");
+    let text = "🦀 раз\nраз здесь";
+    let start = text.rfind("раз").expect("repeat");
+    let end = start + "раз".len();
+    let style = TextSpan {
+        start: 0,
+        end: text.len(),
+        kind: TextStyleKind::Bold,
+    };
+    let quote = MessageQuote::selected(text, &[style], end, start).expect("quote");
+    assert_eq!(quote.text(), "раз");
+    assert_eq!(quote.offset(), 7);
+    let rpc = thread
+        .send_reply(
+            "answer",
+            Vec::new(),
+            Some(47),
+            Some(quote),
+            SendDeliveryMode::Normal,
+            99,
+        )
+        .expect("reply");
+    let Some(enums::InputReplyTo::Message(header)) = rpc.reply_to else {
+        panic!("reply header")
+    };
+    assert_eq!(header.reply_to_msg_id, 47);
+    assert_eq!(header.top_msg_id, Some(32));
+    assert_eq!(header.quote_text.as_deref(), Some("раз"));
+    assert_eq!(header.quote_offset, Some(7));
+    let spans = header.quote_entities.expect("formatting");
+    let [enums::MessageEntity::Bold(bold)] = spans.as_slice() else {
+        panic!("expected bold")
+    };
+    assert_eq!((bold.offset, bold.length), (0, 3));
+    for (a, b) in [(0, 0), (0, 1), (end, end + 1), (0, text.len() + 1)] {
+        assert!(MessageQuote::selected(text, &[], a, b).is_none());
+    }
+}
+
+#[test]
+fn the_gallery_uses_the_largest_offered_photo_even_if_an_x_size_comes_first() {
+    use crangram_client::{MessageAttachment, media::DownloadTarget};
+    let mut wire = message(GROUP, 81, None);
+    let enums::Message::Message(msg) = &mut wire else {
+        panic!("message")
+    };
+    msg.media = Some(enums::MessageMedia::Photo(types::MessageMediaPhoto {
+        spoiler: false,
+        live_photo: false,
+        ttl_seconds: None,
+        video: None,
+        photo: Some(enums::Photo::Photo(Box::new(types::Photo {
+            id: 83,
+            access_hash: 0,
+            file_reference: Vec::new(),
+            date: 1,
+            has_stickers: false,
+            dc_id: 2,
+            video_sizes: None,
+            sizes: vec![
+                enums::PhotoSize::PhotoSize(Box::new(types::PhotoSize {
+                    r#type: "x".into(),
+                    w: 800,
+                    h: 600,
+                    size: 40000,
+                })),
+                enums::PhotoSize::Progressive(Box::new(types::PhotoSizeProgressive {
+                    r#type: "w".into(),
+                    w: 2560,
+                    h: 1920,
+                    sizes: vec![5000, 110000],
+                })),
+                enums::PhotoSize::PhotoSize(Box::new(types::PhotoSize {
+                    r#type: "y".into(),
+                    w: 1280,
+                    h: 960,
+                    size: 80000,
+                })),
+            ],
+        }))),
+    }));
+    let row = extract_chat_message(
+        &wire,
+        &std::collections::HashMap::new(),
+        &std::collections::HashMap::new(),
+        10,
+    )
+    .expect("photo");
+    let original = row.auto_download.expect("largest variant");
+    let mut smaller = original.clone();
+    let DownloadTarget::CloudPhoto { thumb_size, .. } = &mut smaller else {
+        panic!("photo")
+    };
+    assert_eq!(thumb_size, "w");
+    *thumb_size = "x".into();
+    assert_ne!(original.photo_cache_key(), smaller.photo_cache_key());
+    assert_ne!(
+        original.photo_cache_key().expect("cache key"),
+        crangram_client::storage::message_media_cache_key(row.chat, row.message.id)
+    );
+    assert!(matches!(
+        row.message.attachment,
+        Some(MessageAttachment::Photo {
+            width: 2560,
+            height: 1920,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn a_min_channel_hash_is_not_a_full_history_access_hash() {
+    use crangram_client::updates::extract_chat_record;
+    let partial = forward(1 << 12);
+    let full = forward(0);
+    assert_eq!(
+        extract_chat_record(&full.chats[0])
+            .expect("full")
+            .access_hash,
+        123
+    );
+    assert_eq!(
+        extract_chat_record(&partial.chats[0])
+            .expect("min")
+            .access_hash,
+        0
+    );
+}
+
+#[test]
+fn a_channel_failure_has_a_readable_message() {
+    for code in ["CHANNEL_INVALID", "CHANNEL_PRIVATE"] {
+        let error = crangram_mtproto::RpcErrorInfo {
+            code: 400,
+            message: code.to_owned(),
+        };
+        assert_eq!(
+            crangram_client::updates::format_rpc_error(&error),
+            "Channel unavailable"
+        );
+    }
+}

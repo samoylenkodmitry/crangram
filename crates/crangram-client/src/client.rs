@@ -135,6 +135,7 @@ pub(crate) enum PendingRpc {
     },
     GetHistory {
         chat: ChatId,
+        offset_id: i32,
     },
     LoadPinnedMessages {
         chat: ChatId,
@@ -346,7 +347,8 @@ pub struct TelegramClient {
     pub(crate) active_forum_topic_id: Option<i32>,
     pub(crate) history_loaded: HashSet<i64>,
     pub(crate) history_exhausted: HashSet<i64>,
-    pub(crate) history_loading: Option<ChatId>,
+    pub(crate) history_loading: Option<(ChatId, Option<i32>)>,
+    pub(crate) history_error: Option<(i32, String)>,
     pub(crate) first_unread_id: Option<i64>,
     pub(crate) channel_pts: HashMap<i64, i32>,
     pub(crate) pending_random_ids: HashMap<i64, (ChatId, i64)>,
@@ -522,6 +524,7 @@ impl TelegramClient {
             outbox: None,
             scheduled_send: crate::ScheduledSend::Idle,
             history_loading: None,
+            history_error: None,
             first_unread_id: None,
             channel_pts: HashMap::new(),
             pending_random_ids: HashMap::new(),
@@ -600,6 +603,22 @@ impl TelegramClient {
             ClientCommand::OpenChat(chat) => sync::handle_open_chat(self, chat),
             ClientCommand::RefreshDialogs => sync::request_initial_sync(self),
             ClientCommand::LoadMoreDialogs => sync::handle_load_more_dialogs(self),
+            ClientCommand::RetryHistory => {
+                if let (Some(chat), Some((offset, _))) =
+                    (self.active_chat, self.history_error.take())
+                {
+                    if let Some(topic) = self.active_forum_topic_id {
+                        expressions::handle_select_forum_topic(self, chat, Some(topic));
+                    } else {
+                        sync::fetch_history(self, chat, offset);
+                    }
+                    self.mark_dirty_slices(DirtySlices::MESSAGES);
+                }
+            }
+            ClientCommand::DismissHistoryError => {
+                self.history_error = None;
+                self.mark_dirty_slices(DirtySlices::MESSAGES);
+            }
             ClientCommand::LoadOlderHistory => sync::handle_load_older_history(self),
             ClientCommand::Search(query) => sync::handle_search(self, query),
             ClientCommand::SearchContacts(query) => sync::handle_search_contacts(self, query),
@@ -608,9 +627,18 @@ impl TelegramClient {
                 text,
                 entities,
                 reply_to_id,
+                quote,
                 delivery_mode,
             } => {
-                messaging::handle_send_text(self, chat, text, entities, reply_to_id, delivery_mode);
+                messaging::handle_send_text(
+                    self,
+                    chat,
+                    text,
+                    entities,
+                    reply_to_id,
+                    quote,
+                    delivery_mode,
+                );
             }
             ClientCommand::ForwardMessage {
                 source,
@@ -1054,7 +1082,7 @@ impl TelegramClient {
                 first_name,
                 last_name,
             } => sync::on_profile_updated(self, first_name, last_name, body),
-            PendingRpc::GetHistory { chat } => sync::on_history(self, chat, body),
+            PendingRpc::GetHistory { chat, .. } => sync::on_history(self, chat, body),
             PendingRpc::LoadPinnedMessages { chat } => {
                 chat_tools::on_pinned_messages(self, chat, body);
             }
@@ -1269,12 +1297,8 @@ impl TelegramClient {
                 log::debug!("optional dialog/participant fetch failed: {error}");
                 return;
             }
-            PendingRpc::GetHistory { chat } => {
-                if self.history_loading == Some(chat) {
-                    self.history_loading = None;
-                }
-                self.status_banner = Some(format_rpc_error(&error));
-                self.mark_dirty();
+            PendingRpc::GetHistory { chat, offset_id } => {
+                self.fail_history(chat, None, offset_id, &error);
                 return;
             }
             PendingRpc::LoadPinnedMessages { .. } => {
@@ -1331,11 +1355,9 @@ impl TelegramClient {
                 expressions::finish_message_read_by_loading(self, chat, message_id);
                 return;
             }
-            PendingRpc::GetForumTopics { .. } | PendingRpc::GetForumTopicMessages { .. } => {
-                if self.history_loading.is_some() {
-                    self.history_loading = None;
-                    self.mark_dirty_slices(DirtySlices::MESSAGES);
-                }
+            PendingRpc::GetForumTopics { .. } => return,
+            PendingRpc::GetForumTopicMessages { chat, topic_id } => {
+                self.fail_history(chat, Some(topic_id), 0, &error);
                 return;
             }
             PendingRpc::GetChannelDifference { channel_id } => {
@@ -1402,6 +1424,23 @@ impl TelegramClient {
         self.mark_dirty();
     }
 
+    fn fail_history(
+        &mut self,
+        chat: ChatId,
+        topic: Option<i32>,
+        offset: i32,
+        error: &RpcErrorInfo,
+    ) {
+        if self.history_loading != Some((chat, topic)) {
+            return;
+        }
+        self.history_loading = None;
+        if self.active_chat == Some(chat) && self.active_forum_topic_id == topic {
+            self.history_error = Some((offset, format_rpc_error(error)));
+            self.mark_dirty_slices(DirtySlices::MESSAGES);
+        }
+    }
+
     pub(crate) fn input_peer_for(&self, chat: ChatId) -> Option<enums::InputPeer> {
         match chat {
             ChatId::User(id) => Some(enums::InputPeer::User(types::InputPeerUser {
@@ -1427,14 +1466,18 @@ impl TelegramClient {
                 },
                 |u| u.access_hash,
             ),
-            ChatId::Channel(id) => self.chats.get(&id).map_or_else(
-                || {
-                    self.dialogs
-                        .get(&chat.stable_key())
-                        .map_or(0, |d| d.access_hash)
-                },
-                |c| c.access_hash,
-            ),
+            ChatId::Channel(id) => self
+                .chats
+                .get(&id)
+                .filter(|record| record.access_hash != 0)
+                .map_or_else(
+                    || {
+                        self.dialogs
+                            .get(&chat.stable_key())
+                            .map_or(0, |d| d.access_hash)
+                    },
+                    |c| c.access_hash,
+                ),
             ChatId::Group(_) | ChatId::Secret(_) => 0,
         }
     }
@@ -1578,7 +1621,13 @@ impl TelegramClient {
             self.cached_snapshot.active_messages = active_messages;
             self.cached_snapshot.active_secret_info = active_secret_info;
             self.cached_snapshot.history_loading =
-                self.history_loading.is_some() && self.history_loading == self.active_chat;
+                self.history_loading.is_some_and(|(chat, topic)| {
+                    Some(chat) == self.active_chat && topic == self.active_forum_topic_id
+                });
+            self.cached_snapshot.history_error = self
+                .history_error
+                .as_ref()
+                .map(|(_, message)| message.clone());
             self.cached_snapshot.has_more_history = self.active_chat.is_some_and(|chat| {
                 !chat.is_secret() && !self.history_exhausted.contains(&chat.stable_key())
             });
@@ -1793,6 +1842,7 @@ fn empty_snapshot() -> AppSnapshot {
         active_dc_id: 2,
         active_layer: API_LAYER,
         history_loading: false,
+        history_error: None,
         has_more_history: false,
         first_unread_id: None,
         read_inbox_max_id: 0,

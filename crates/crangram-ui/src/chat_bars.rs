@@ -64,8 +64,14 @@ pub(crate) fn PinnedMessageBanner(
     };
 
     Column(
-        glass_bar_modifier(Modifier::empty().fill_max_width(), 0.0, palette)
-            .test_tag("pinned-banner"),
+        crate::glass::panel(
+            Modifier::empty()
+                .fill_max_width()
+                .padding_symmetric(10.0, 4.0),
+            22.0,
+            palette.surface,
+        )
+        .test_tag("pinned-banner"),
         ColumnSpec::new(),
         move || {
             let jump_cb = on_jump.clone();
@@ -138,14 +144,6 @@ pub(crate) fn PinnedMessageBanner(
                         );
                     }
                 },
-            );
-            Box(
-                Modifier::empty()
-                    .fill_max_width()
-                    .height(1.0)
-                    .background(palette.divider),
-                BoxSpec::new(),
-                || {},
             );
         },
     );
@@ -602,7 +600,8 @@ pub(crate) fn ForumTopicsStrip(
     }
     let list_state = rememberLazyListState();
     Column(
-        glass_bar_modifier(Modifier::empty().fill_max_width(), 0.0, palette)
+        Modifier::empty()
+            .fill_max_width()
             .test_tag("forum-topics-strip"),
         ColumnSpec::new(),
         move || {
@@ -673,14 +672,6 @@ pub(crate) fn ForumTopicsStrip(
                         },
                     );
                 },
-            );
-            Box(
-                Modifier::empty()
-                    .fill_max_width()
-                    .height(1.0)
-                    .background(palette.divider),
-                BoxSpec::new(),
-                || {},
             );
         },
     );

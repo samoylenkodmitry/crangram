@@ -293,6 +293,7 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     c.history_loaded.clear();
     c.history_exhausted.clear();
     c.history_loading = None;
+    c.history_error = None;
     c.first_unread_id = None;
     c.pinned_messages.clear();
     c.pinned_loaded.clear();

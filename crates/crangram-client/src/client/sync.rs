@@ -162,6 +162,7 @@ pub(crate) fn handle_open_chat(c: &mut TelegramClient, chat: Option<ChatId>) {
         super::chat_tools::cancel_chat_navigation(c);
         c.message_read_by = None;
         c.active_forum_topic_id = None;
+        c.history_error = None;
     }
     c.active_chat = chat;
     c.first_unread_id = None;
@@ -180,7 +181,7 @@ pub(crate) fn handle_open_chat(c: &mut TelegramClient, chat: Option<ChatId>) {
         queue_peer_avatar(c, chat_id);
         super::chat_tools::fetch_pinned_messages(c, chat_id);
         super::expressions::fetch_forum_topics(c, chat_id);
-        if !c.history_loaded.contains(&key) && c.history_loading != Some(chat_id) {
+        if !c.history_loaded.contains(&key) && c.history_loading != Some((chat_id, None)) {
             fetch_history(c, chat_id, 0);
         }
     }
@@ -192,7 +193,9 @@ pub(crate) fn handle_load_older_history(c: &mut TelegramClient) {
         return;
     };
     if chat.is_secret()
-        || c.history_loading == Some(chat)
+        || c.active_forum_topic_id.is_some()
+        || c.history_error.is_some()
+        || c.history_loading == Some((chat, None))
         || c.history_exhausted.contains(&chat.stable_key())
     {
         return;
@@ -209,7 +212,10 @@ pub(super) fn fetch_history(c: &mut TelegramClient, chat: ChatId, offset_id: i32
     let Some(peer) = c.input_peer_for(chat) else {
         return;
     };
-    c.history_loading = Some(chat);
+    if c.active_chat == Some(chat) && c.active_forum_topic_id.is_none() {
+        c.history_error = None;
+        c.history_loading = Some((chat, None));
+    }
     let req = functions::messages::GetHistory {
         peer,
         offset_id,
@@ -220,7 +226,7 @@ pub(super) fn fetch_history(c: &mut TelegramClient, chat: ChatId, offset_id: i32
         min_id: 0,
         hash: 0,
     };
-    c.send_rpc_tracked(&req, PendingRpc::GetHistory { chat });
+    c.send_rpc_tracked(&req, PendingRpc::GetHistory { chat, offset_id });
 }
 
 fn compute_first_unread_id(c: &mut TelegramClient, chat: ChatId) {
@@ -940,7 +946,7 @@ pub(crate) fn handle_archive_dialog(c: &mut TelegramClient, chat: ChatId, state:
 }
 
 pub(crate) fn on_history(c: &mut TelegramClient, chat: ChatId, body: &[u8]) {
-    if c.history_loading == Some(chat) {
+    if c.history_loading == Some((chat, None)) {
         c.history_loading = None;
     }
     c.history_loaded.insert(chat.stable_key());
@@ -1487,6 +1493,14 @@ pub(crate) fn ingest_users_chats(
             } else {
                 ChatId::Group(rec.id)
             };
+            if rec.is_channel
+                && rec.access_hash == 0
+                && c.chats
+                    .get(&rec.id)
+                    .is_some_and(|known| known.is_channel && known.access_hash != 0)
+            {
+                continue;
+            }
             c.chats.insert(rec.id, rec);
             if c.dialogs.contains_key(&cid.stable_key()) || c.active_chat == Some(cid) {
                 queue_peer_avatar(c, cid);
@@ -1537,7 +1551,9 @@ pub(crate) fn register_extracted_media(
                     extracted.message.id
                 )
             }
-            _ => cache_key.clone(),
+            _ => target
+                .photo_cache_key()
+                .unwrap_or_else(|| cache_key.clone()),
         };
         let lookup = if c.cached_media_keys.contains(&media_blob_key(&dl_key)) {
             crate::media::CacheLookup::CheckDisk

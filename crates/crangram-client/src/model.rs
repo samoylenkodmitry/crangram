@@ -1334,6 +1334,8 @@ pub struct AppSnapshot {
     pub active_layer: i32,
     /// Whether older history is currently loading for the active chat.
     pub history_loading: bool,
+    /// A failure scoped to the visible conversation and topic.
+    pub history_error: Option<String>,
     /// Whether older cloud history may still exist on the server for the active chat.
     pub has_more_history: bool,
     /// ID of the first unread message when opening the active chat (for the unread divider).
@@ -1423,6 +1425,10 @@ pub enum ClientCommand {
     LoadMoreDialogs,
     /// Loads older messages for the active chat.
     LoadOlderHistory,
+    /// Repeat the failed history request for the visible conversation.
+    RetryHistory,
+    /// Hide the visible conversation's history warning.
+    DismissHistoryError,
     /// Runs a local + global search.
     Search(String),
     /// Sends a text message (optionally with rich formatting entities and reply target).
@@ -1435,6 +1441,8 @@ pub enum ClientCommand {
         entities: Vec<TextSpan>,
         /// Optional message ID being replied to.
         reply_to_id: Option<i64>,
+        /// Selected excerpt of the original message.
+        quote: Option<crate::MessageQuote>,
         /// Normal or silent notification delivery.
         delivery_mode: SendDeliveryMode,
     },
