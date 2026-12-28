@@ -8,8 +8,8 @@ use crangram_voip::protocol::{CallEndReason, CallMedia, CallState, EndpointKind}
 use cranpose_services::DecodedFrames;
 
 use crate::{
-    Discussion, DiscussionAction, DiscussionTarget, PostComments, ScheduledAction, ScheduledOutbox,
-    ScheduledSend,
+    Discussion, DiscussionAction, DiscussionTarget, MediaStream, PostComments, ScheduledAction,
+    ScheduledOutbox, ScheduledSend,
 };
 
 /// Reference-counted immutable byte buffer with a precomputed FNV-1a fingerprint.
@@ -449,6 +449,8 @@ pub enum MessageAttachment {
     Video {
         /// Original filename or synthesized label.
         file_name: String,
+        /// MIME type string.
+        mime_type: String,
         /// Duration in seconds.
         duration_secs: i32,
         /// Video width in pixels if known.
@@ -474,6 +476,8 @@ pub enum MessageAttachment {
         title: String,
         /// Optional artist/performer name.
         performer: Option<String>,
+        /// MIME type string.
+        mime_type: String,
         /// Duration in seconds.
         duration_secs: i32,
         /// Size in bytes.
@@ -1517,6 +1521,8 @@ pub enum ClientCommand {
     },
     /// Searches users globally by `@username` or name for `NewChatDialog`.
     SearchContacts(String),
+    /// Brings the bytes of a video or an audio file while its player reads the stream.
+    StreamMedia(MediaStream),
     /// Starts downloading a document attachment.
     DownloadDocument {
         /// Target chat.

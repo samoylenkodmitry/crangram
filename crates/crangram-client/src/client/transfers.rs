@@ -196,6 +196,7 @@ pub(crate) fn handle_send_attachment_with_reply(
     } else if is_video || is_gif {
         MessageAttachment::Video {
             file_name: file_name.clone(),
+            mime_type: mime_type.clone(),
             duration_secs: 0,
             width: 0,
             height: 0,
@@ -210,6 +211,7 @@ pub(crate) fn handle_send_attachment_with_reply(
         MessageAttachment::Audio {
             title: file_name.clone(),
             performer: None,
+            mime_type: mime_type.clone(),
             duration_secs: 0,
             size_bytes: bytes.len() as i64,
             downloaded: true,
@@ -448,17 +450,12 @@ fn mark_upload_failed(c: &mut TelegramClient, chat: ChatId, random_id: i64) {
     }
 }
 
-const MAX_CONCURRENT_DOWNLOADS_PER_DC: usize = 4;
-
 pub(crate) fn pump_media_transfers(c: &mut TelegramClient) {
     let home_dc = c.session.home_dc.bare_id();
     let dcs = c.media.idle_download_dcs();
     for dc_id in dcs {
         if dc_id == home_dc {
-            while c.media.in_flight_downloads_for_dc(dc_id) < MAX_CONCURRENT_DOWNLOADS_PER_DC {
-                let Some(dl) = c.media.next_download_part_for_dc(dc_id) else {
-                    break;
-                };
+            while let Some(dl) = c.media.next_download_part_for_dc(dc_id) {
                 c.send_rpc_tracked(&dl.request, PendingRpc::DownloadPart { job_id: dl.job_id });
             }
             continue;
@@ -471,10 +468,7 @@ pub(crate) fn pump_media_transfers(c: &mut TelegramClient) {
         if !ready_for_rpc {
             continue;
         }
-        while c.media.in_flight_downloads_for_dc(dc_id) < MAX_CONCURRENT_DOWNLOADS_PER_DC {
-            let Some(dl) = c.media.next_download_part_for_dc(dc_id) else {
-                break;
-            };
+        while let Some(dl) = c.media.next_download_part_for_dc(dc_id) {
             if let Some(entry) = c.media_links.get_mut(&dc_id) {
                 match entry.link.send_rpc(&dl.request) {
                     Ok(req_id) => {
@@ -499,10 +493,7 @@ pub(crate) fn pump_media_transfers(c: &mut TelegramClient) {
         if !ready_for_cdn {
             continue;
         }
-        while c.media.in_flight_downloads_for_dc(dc_id) < MAX_CONCURRENT_DOWNLOADS_PER_DC {
-            let Some(dl) = c.media.next_cdn_download_part_for_dc(dc_id) else {
-                break;
-            };
+        while let Some(dl) = c.media.next_cdn_download_part_for_dc(dc_id) {
             if let Some(entry) = c.media_links.get_mut(&dc_id) {
                 match entry.link.send_rpc(&dl.request) {
                     Ok(req_id) => {

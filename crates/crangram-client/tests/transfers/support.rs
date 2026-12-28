@@ -1,19 +1,29 @@
 //! A Telegram data center in memory. It speaks the encrypted protocol over the socket service.
 
+pub(crate) mod blobs;
+
 use core::net::SocketAddr;
 use std::{
     collections::VecDeque,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::{Duration, Instant},
 };
 
+use blobs::Blobs;
+use crangram_client::{
+    TelegramClient,
+    model::{ChatId, ClientCommand},
+    storage::{SessionRecord, save_session},
+};
 use crangram_crypto::{Aes256Ctr, AuthKey, Direction, mtproto2_decrypt, mtproto2_encrypt};
 use crangram_tl::{
-    RpcResult, TlFunction, TlReader, TlSerialize, TlWriter,
+    RpcResult, TlFunction, TlReader, TlSerialize, TlWriter, api,
     mtproto::{functions, types},
 };
 use cranpose_services::{
     DnsLookupHandle, SocketError, SocketProvider, TcpConnection, TcpStreamHandle, UdpSocketHandle,
-    unix_time_secs,
+    clear_platform_blob_store, clear_platform_sockets, set_platform_blob_store,
+    set_platform_sockets, unix_time_secs,
 };
 
 /// The key that the client and the data center share.
@@ -23,8 +33,25 @@ const INVOKE_WITH_LAYER: u32 = 0xda9b_0d0d;
 const RPC_ERROR: u32 = 0x2144_ca19;
 const INIT_LEN: usize = 64;
 
-/// Answers one request with the bytes of its result. `None` stands for an error.
-pub(crate) type Answer = dyn FnMut(&[u8]) -> Option<Vec<u8>> + Send;
+/// What the data center does with one request.
+pub(crate) enum Reply {
+    /// It sends the bytes of a result.
+    Result(Vec<u8>),
+    /// It sends an error with this code and this name.
+    Error(i32, String),
+    /// It sends nothing.
+    Silence,
+}
+
+impl Reply {
+    /// The reply to a method that the data center does not know.
+    pub(crate) fn unknown() -> Self {
+        Self::Error(400, "METHOD_INVALID".to_owned())
+    }
+}
+
+/// Answers the requests of a client.
+pub(crate) type Answer = dyn FnMut(&[u8]) -> Reply + Send;
 
 /// The sockets of a process with one data center behind each address.
 pub(crate) struct FakeDc {
@@ -32,7 +59,7 @@ pub(crate) struct FakeDc {
 }
 
 impl FakeDc {
-    pub(crate) fn new(answer: impl FnMut(&[u8]) -> Option<Vec<u8>> + Send + 'static) -> Self {
+    pub(crate) fn new(answer: impl FnMut(&[u8]) -> Reply + Send + 'static) -> Self {
         Self {
             answer: Arc::new(Mutex::new(Box::new(answer))),
         }
@@ -147,14 +174,18 @@ impl Connection {
         if service.contains(&ctor) {
             return;
         }
-        let answer = (self.answer.lock().unwrap_or_else(PoisonError::into_inner))(query);
-        let result = answer.unwrap_or_else(|| {
-            let mut error = TlWriter::new();
-            error.write_u32(RPC_ERROR);
-            error.write_i32(400);
-            error.write_str("METHOD_INVALID");
-            error.into_bytes()
-        });
+        let reply = (self.answer.lock().unwrap_or_else(PoisonError::into_inner))(query);
+        let result = match reply {
+            Reply::Result(bytes) => bytes,
+            Reply::Error(code, name) => {
+                let mut error = TlWriter::new();
+                error.write_u32(RPC_ERROR);
+                error.write_i32(code);
+                error.write_str(&name);
+                error.into_bytes()
+            }
+            Reply::Silence => return,
+        };
         self.reply(
             salt,
             session,
@@ -243,6 +274,126 @@ fn without_init(body: &[u8]) -> &[u8] {
     head.read_raw_slice(head.remaining()).expect("a query")
 }
 
+/// The chat that [`SignedIn`] opens.
+pub(crate) const CHAT: ChatId = ChatId::User(77);
+
+/// A client that is signed in to a data center in memory and shows [`CHAT`].
+pub(crate) struct SignedIn {
+    pub(crate) client: TelegramClient,
+    pub(crate) blobs: Arc<Blobs>,
+    _alone: MutexGuard<'static, ()>,
+}
+
+// The sockets and the store belong to the process, so one client runs at a time.
+static ALONE: Mutex<()> = Mutex::new(());
+
+impl SignedIn {
+    pub(crate) fn new(answer: impl FnMut(&[u8]) -> Reply + Send + 'static) -> Self {
+        let alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
+        let blobs = Arc::new(Blobs::default());
+        set_platform_blob_store(Arc::<Blobs>::clone(&blobs));
+        set_platform_sockets(Arc::new(FakeDc::new(answer)));
+        save_session(&SessionRecord {
+            api_id: 1,
+            api_hash: "hash".to_owned(),
+            auth_key: Some(AUTH_KEY),
+            user_id: Some(5),
+            ..SessionRecord::default()
+        })
+        .expect("a session");
+        let mut client = TelegramClient::new();
+        client.tick();
+        client.tick();
+        client.dispatch(ClientCommand::OpenChat(Some(CHAT)));
+        Self {
+            client,
+            blobs,
+            _alone: alone,
+        }
+    }
+
+    /// Runs the client until `done` or until ten seconds are over.
+    pub(crate) fn tick_until(&mut self, mut done: impl FnMut(&TelegramClient) -> bool) -> bool {
+        let start = Instant::now();
+        while !done(&self.client) {
+            if start.elapsed() > Duration::from_secs(10) {
+                return false;
+            }
+            self.client.tick();
+        }
+        true
+    }
+}
+
+impl Drop for SignedIn {
+    fn drop(&mut self) {
+        clear_platform_sockets();
+        clear_platform_blob_store();
+    }
+}
+
+/// A `messages.messages` that holds one message of [`CHAT`] for each `(id, media)`.
+pub(crate) fn history(media: &[(i32, api::enums::MessageMedia)]) -> Vec<u8> {
+    const VECTOR: u32 = 0x1cb5_c415;
+    let mut wire = TlWriter::new();
+    wire.write_u32(api::types::messages::Messages::CONSTRUCTOR_ID);
+    wire.write_u32(VECTOR);
+    wire.write_i32(i32::try_from(media.len()).expect("a length"));
+    for (id, media) in media {
+        wire.write_u32(api::types::Message::CONSTRUCTOR_ID);
+        wire.write_u32(1 << 9);
+        wire.write_u32(0);
+        wire.write_i32(*id);
+        api::types::PeerUser { user_id: 77 }.serialize_boxed(&mut wire);
+        wire.write_i32(1_700_000_000 + id);
+        wire.write_str("");
+        media.serialize_boxed(&mut wire);
+    }
+    for _ in 0..3 {
+        wire.write_u32(VECTOR);
+        wire.write_i32(0);
+    }
+    wire.into_bytes()
+}
+
+/// A photo message whose picture has `size` bytes.
+pub(crate) fn photo(id: i32, size: usize) -> api::enums::MessageMedia {
+    use api::{enums, types};
+    enums::MessageMedia::Photo(types::MessageMediaPhoto {
+        spoiler: false,
+        live_photo: false,
+        photo: Some(enums::Photo::Photo(Box::new(types::Photo {
+            has_stickers: false,
+            id: i64::from(id),
+            access_hash: 1,
+            file_reference: vec![1],
+            date: 1_700_000_000,
+            sizes: vec![enums::PhotoSize::PhotoSize(Box::new(types::PhotoSize {
+                r#type: "x".to_owned(),
+                w: 800,
+                h: 600,
+                size: i32::try_from(size).expect("a size"),
+            }))],
+            video_sizes: None,
+            dc_id: 2,
+        }))),
+        ttl_seconds: None,
+        video: None,
+    })
+}
+
+/// An `upload.file` with these bytes.
+pub(crate) fn file(bytes: Vec<u8>) -> Reply {
+    Reply::Result(
+        api::types::upload::File {
+            r#type: api::enums::storage::FileType::FileUnknown(api::types::storage::FileUnknown {}),
+            mtime: 0,
+            bytes,
+        }
+        .to_bytes(),
+    )
+}
+
 /// Whether `query` calls the method `F`.
 pub(crate) fn calls<F: TlFunction>(query: &[u8]) -> bool {
     query.first_chunk() == Some(&F::CONSTRUCTOR_ID.to_le_bytes())
@@ -250,7 +401,7 @@ pub(crate) fn calls<F: TlFunction>(query: &[u8]) -> bool {
 
 /// The `(file id, offset, limit)` of a request for a part of a photo or a document.
 pub(crate) fn file_part(query: &[u8]) -> Option<(i64, usize, usize)> {
-    if !calls::<crangram_tl::api::functions::upload::GetFile>(query) {
+    if !calls::<api::functions::upload::GetFile>(query) {
         return None;
     }
     let id = i64::from_le_bytes(query.get(12..20)?.try_into().ok()?);

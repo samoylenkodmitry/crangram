@@ -784,6 +784,7 @@ impl TelegramClient {
             ClientCommand::RefreshForumTopics(chat) => {
                 expressions::fetch_forum_topics(self, chat);
             }
+            ClientCommand::StreamMedia(stream) => messaging::handle_stream_media(self, &stream),
             ClientCommand::DownloadDocument { chat, message_id } => {
                 messaging::handle_download_document(self, chat, message_id);
             }
