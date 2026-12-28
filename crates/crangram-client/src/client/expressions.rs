@@ -183,15 +183,7 @@ pub(crate) fn handle_send_existing_document(
     file_reference: Vec<u8>,
     reply_to_id: Option<i64>,
 ) {
-    let top_msg_id = if c.active_chat == Some(chat) {
-        c.topic_id()
-    } else {
-        None
-    };
-    let reply_to = messaging::reply_header(
-        reply_to_id.and_then(|id| i32::try_from(id).ok()),
-        top_msg_id,
-    );
+    let reply_to = super::DraftTarget::active(c, chat).reply_header(reply_to_id);
     handle_send_existing_document_with_reply(
         c,
         chat,

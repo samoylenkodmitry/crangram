@@ -127,3 +127,44 @@ fn topic_storage_preserves_legacy_drafts_whitespace_and_sibling_topics_until_log
     assert!(storage::load_topic_drafts().expect("logged out").is_empty());
     clear_platform_blob_store();
 }
+
+#[test]
+fn general_keeps_a_local_topic_draft_without_replying_to_message_one() {
+    let general = DraftTarget {
+        chat: FORUM,
+        topic_id: Some(1),
+    };
+    assert!(matches!(
+        general.command("text".into()),
+        crangram_client::ClientCommand::SaveTopicDraft { topic_id: 1, .. }
+    ));
+    let draft = general.cloud_request(peer(), "text".into()).expect("draft");
+    assert!(draft.reply_to.is_none());
+}
+
+#[test]
+fn the_composer_and_uploads_agree_on_direct_posts_and_nested_replies() {
+    for (topic_id, parent, destination, root) in [
+        (Some(1), None, None, None),
+        (Some(1), Some(83), Some(83), None),
+        (Some(42), None, Some(42), None),
+        (Some(42), Some(42), Some(42), None),
+        (Some(42), Some(83), Some(83), Some(42)),
+        (None, Some(83), Some(83), None),
+        (None, None, None, None),
+    ] {
+        let target = DraftTarget {
+            chat: FORUM,
+            topic_id,
+        };
+        assert_eq!(target.upload_reply_ids(parent), (destination, root));
+        match (target.reply_header(parent), destination) {
+            (Some(enums::InputReplyTo::Message(header)), Some(id)) => {
+                assert_eq!(i64::from(header.reply_to_msg_id), id);
+                assert_eq!(header.top_msg_id, root);
+            }
+            (None, None) => {}
+            _ => panic!("unexpected reply destination"),
+        }
+    }
+}

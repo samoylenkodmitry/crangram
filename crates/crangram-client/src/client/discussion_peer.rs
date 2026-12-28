@@ -102,13 +102,7 @@ impl DiscussionPeer {
     /// A reply to another comment `c` inside a post thread sets `reply_to_msg_id = c` and `top_msg_id = Some(root)`.
     #[must_use]
     pub fn upload_reply_ids(self, reply_to_id: Option<i64>) -> (Option<i64>, Option<i32>) {
-        let specific = reply_to_id.and_then(|id| i32::try_from(id).ok().filter(|&n| n > 0));
-        match (self.root, specific) {
-            (Some(root), Some(parent)) if parent != root => (Some(i64::from(parent)), Some(root)),
-            (Some(root), _) => (Some(i64::from(root)), None),
-            (None, Some(parent)) => (Some(i64::from(parent)), None),
-            (None, None) => (None, None),
-        }
+        messaging::reply_ids(self.root, reply_to_id)
     }
 
     /// Builds Telegram's `InputReplyTo` header for a text, media, sticker, or voice submission.
