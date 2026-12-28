@@ -188,23 +188,10 @@ pub(crate) fn handle_send_existing_document(
     } else {
         None
     };
-    let reply_to = reply_to_id
-        .and_then(|id| i32::try_from(id).ok())
-        .or(top_msg_id)
-        .map(|reply_to_msg_id| {
-            enums::InputReplyTo::Message(Box::new(types::InputReplyToMessage {
-                reply_to_msg_id,
-                top_msg_id,
-                reply_to_peer_id: None,
-                quote_text: None,
-                quote_entities: None,
-                quote_offset: None,
-                monoforum_peer_id: None,
-                todo_item_id: None,
-                poll_option: None,
-                quote_rich: None,
-            }))
-        });
+    let reply_to = messaging::reply_header(
+        reply_to_id.and_then(|id| i32::try_from(id).ok()),
+        top_msg_id,
+    );
     handle_send_existing_document_with_reply(
         c,
         chat,
@@ -372,6 +359,11 @@ pub(crate) fn on_forum_topics(c: &mut TelegramClient, chat: ChatId, body: &[u8])
         .filter_map(|topic| match topic {
             enums::ForumTopic::ForumTopic(t) if !t.hidden => Some(ForumTopicSummary {
                 id: t.id,
+                draft: c
+                    .topic_drafts
+                    .get(&(chat.stable_key(), t.id))
+                    .cloned()
+                    .or_else(|| crate::updates::draft_text(t.draft.as_ref())),
                 title: t.title,
                 top_message: t.top_message,
                 unread_count: u32::try_from(t.unread_count.max(0)).unwrap_or(0),

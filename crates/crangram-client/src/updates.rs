@@ -914,6 +914,15 @@ pub fn format_time_label(date: i32, now: i32) -> String {
     format!("{day:02}/{month:02}")
 }
 
+pub(crate) fn draft_text(draft: Option<&enums::DraftMessage>) -> Option<String> {
+    match draft {
+        Some(enums::DraftMessage::DraftMessage(dm)) if !dm.message.is_empty() => {
+            Some(dm.message.clone())
+        }
+        _ => None,
+    }
+}
+
 /// Extracts a [`DialogSummary`] from a TL `Dialog` and its latest message.
 #[must_use]
 pub fn extract_dialog_summary(
@@ -1042,12 +1051,7 @@ pub fn extract_dialog_summary(
         .notify_settings
         .mute_until
         .is_some_and(|until| until > now_secs);
-    let draft = match d.draft.as_ref() {
-        Some(enums::DraftMessage::DraftMessage(dm)) if !dm.message.is_empty() => {
-            Some(dm.message.clone())
-        }
-        _ => None,
-    };
+    let draft = draft_text(d.draft.as_ref());
 
     Some(DialogSummary {
         id,

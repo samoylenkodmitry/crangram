@@ -1,0 +1,167 @@
+//! Local and cloud writes address the composer that produced the edit.
+
+use std::collections::HashMap;
+
+use crangram_tl::api::{enums, functions};
+
+use super::{TelegramClient, messaging};
+use crate::{
+    AuthStage, ChatId, ClientCommand, DirtySlices,
+    storage::{save_drafts, save_topic_drafts},
+};
+
+/// A chat composer or a specific forum topic within it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct DraftTarget {
+    /// Chat that owns this draft.
+    pub chat: ChatId,
+    /// Root message of a forum topic. The main composer has no topic.
+    pub topic_id: Option<i32>,
+}
+
+impl DraftTarget {
+    pub(super) fn active(c: &TelegramClient, chat: ChatId) -> Self {
+        let topic_id = c
+            .active_forum_topic_id
+            .filter(|_| c.active_chat == Some(chat));
+        Self { chat, topic_id }
+    }
+
+    /// Builds a save or clear command that survives a change in the selected topic.
+    #[must_use]
+    pub fn command(self, text: String) -> ClientCommand {
+        let chat = self.chat;
+        match self.topic_id {
+            Some(topic_id) => ClientCommand::SaveTopicDraft {
+                chat,
+                topic_id,
+                text,
+            },
+            None => ClientCommand::SaveDraft { chat, text },
+        }
+    }
+
+    fn valid(self) -> bool {
+        self.topic_id
+            .is_none_or(|id| id > 0 && matches!(self.chat, ChatId::Channel(_)))
+    }
+
+    /// Builds a Telegram draft update. Secret drafts never leave this device.
+    #[must_use]
+    pub fn cloud_request(
+        self,
+        peer: enums::InputPeer,
+        text: String,
+    ) -> Option<functions::messages::SaveDraft> {
+        if self.chat.is_secret() || !self.valid() {
+            return None;
+        }
+        Some(functions::messages::SaveDraft {
+            no_webpage: false,
+            invert_media: false,
+            reply_to: messaging::reply_header(None, self.topic_id),
+            peer,
+            message: text,
+            entities: None,
+            media: None,
+            effect: None,
+            suggested_post: None,
+            rich_message: None,
+        })
+    }
+
+    pub(super) fn text(self, c: &TelegramClient) -> Option<&str> {
+        let key = self.chat.stable_key();
+        match self.topic_id {
+            Some(id) => c
+                .topic_drafts
+                .get(&(key, id))
+                .map(String::as_str)
+                .or_else(|| {
+                    c.forum_topics
+                        .get(&key)?
+                        .iter()
+                        .find(|t| t.id == id)?
+                        .draft
+                        .as_deref()
+                }),
+            None => c
+                .drafts
+                .get(&key)
+                .map(String::as_str)
+                .or_else(|| c.dialogs.get(&key)?.draft.as_deref()),
+        }
+    }
+
+    pub(super) fn save(self, c: &mut TelegramClient, text: String) {
+        // The old pane can dispose after logout or after opening another topic.
+        if !matches!(c.auth_stage, AuthStage::Authorized) || !self.valid() {
+            return;
+        }
+        if !self.store(c, &text) {
+            return;
+        }
+        if !self.chat.is_secret()
+            && let Some(peer) = c.input_peer_for(self.chat)
+            && let Some(req) = self.cloud_request(peer, text)
+            && let Err(err) = c.link.send_rpc(&req)
+        {
+            log::debug!("failed to sync draft to server: {err}");
+        }
+    }
+
+    pub(super) fn clear(self, c: &mut TelegramClient) {
+        self.store(c, "");
+    }
+
+    fn store(self, c: &mut TelegramClient, text: &str) -> bool {
+        if self.text(c).unwrap_or_default() == text {
+            return false;
+        }
+        let key = self.chat.stable_key();
+        let draft = (!text.is_empty()).then(|| text.to_owned());
+        let result = match self.topic_id {
+            Some(id) => {
+                update(&mut c.topic_drafts, (key, id), &draft);
+                if let Some(topic) = c
+                    .forum_topics
+                    .get_mut(&key)
+                    .and_then(|topics| topics.iter_mut().find(|t| t.id == id))
+                {
+                    topic.draft = draft;
+                }
+                c.mark_dirty_slices(DirtySlices::MESSAGES);
+                save_topic_drafts(&c.topic_drafts)
+            }
+            None => {
+                update(&mut c.drafts, key, &draft);
+                if let Some(dialog) = c.dialogs.get_mut(&key) {
+                    dialog.draft = draft;
+                }
+                c.mark_dirty_slices(DirtySlices::DIALOGS);
+                save_drafts(&c.drafts)
+            }
+        };
+        if let Err(err) = result {
+            log::warn!("failed to persist draft: {err}");
+            c.status_banner = Some("Could not save this draft on this device.".into());
+            c.mark_dirty_slices(DirtySlices::BANNER);
+        }
+        true
+    }
+}
+
+fn update<K: Eq + core::hash::Hash>(
+    drafts: &mut HashMap<K, String>,
+    key: K,
+    draft: &Option<String>,
+) {
+    match draft {
+        Some(text) => {
+            drafts.insert(key, text.clone());
+        }
+        None => {
+            drafts.remove(&key);
+        }
+    }
+}

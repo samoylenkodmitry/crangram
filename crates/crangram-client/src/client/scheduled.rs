@@ -36,7 +36,7 @@ pub(super) fn switch_chat(c: &mut TelegramClient, chat: Option<ChatId>) {
     c.scheduled_send = if c
         .pending_rpcs
         .values()
-        .any(|p| matches!(p, PendingRpc::ScheduleText{chat:peer,..} if Some(*peer) == chat))
+        .any(|p| matches!(p, PendingRpc::ScheduleText{target,..} if Some(target.chat) == chat))
     {
         ScheduledSend::Pending
     } else {

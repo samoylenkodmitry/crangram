@@ -127,6 +127,7 @@ fn forum_topics_strip_and_group_seen_by_dispatch_commands() {
     snap.active_chat = Some(forum_chat);
     snap.forum_topics = vec![
         ForumTopicSummary {
+            draft: None,
             id: 1,
             title: "General".into(),
             top_message: 50,
@@ -135,6 +136,7 @@ fn forum_topics_strip_and_group_seen_by_dispatch_commands() {
             closed: false,
         },
         ForumTopicSummary {
+            draft: None,
             id: 42,
             title: "Announcements".into(),
             top_message: 49,

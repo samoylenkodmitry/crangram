@@ -5,6 +5,7 @@ use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 use coroflow::{FlowExt, MainScope, MutableStateFlow, SharingStarted, StateFlow, combine4};
 use crangram_client::{
     DiscussionAction, DiscussionTarget, RichText, ScheduledAction, ScheduledSend,
+    client::DraftTarget,
     model::{
         ChatId, ClientCommand, DialogSummary, ExpressionPickerState, MessagePinAction,
         SendDeliveryMode,
@@ -33,6 +34,29 @@ pub(crate) struct ChatUiState {
     pub(crate) dialog: Option<DialogSummary>,
     pub(crate) messages: MessagesSlice,
     pub(crate) recording: RecordingSlice,
+}
+
+impl ChatUiState {
+    pub(crate) fn draft_target(&self, chat: ChatId) -> DraftTarget {
+        let topic_id = self
+            .messages
+            .active_forum_topic_id
+            .filter(|_| self.active_chat == Some(chat));
+        DraftTarget { chat, topic_id }
+    }
+
+    pub(crate) fn draft_text(&self, target: DraftTarget) -> Option<&str> {
+        match target.topic_id {
+            Some(id) => self
+                .messages
+                .forum_topics
+                .iter()
+                .find(|t| t.id == id)?
+                .draft
+                .as_deref(),
+            None => self.dialog.as_ref()?.draft.as_deref(),
+        }
+    }
 }
 
 fn find_dialog(dialogs: &DialogsSlice, chat_id: ChatId) -> Option<DialogSummary> {
@@ -65,7 +89,7 @@ pub(crate) struct ChatViewModel {
     ui_state: StateFlow<ChatUiState>,
     composer_mode: MutableStateFlow<ComposerMode>,
     delivery_mode: MutableStateFlow<SendDeliveryMode>,
-    pending_text: RefCell<Option<String>>,
+    pending_text: RefCell<Option<(DraftTarget, String)>>,
     highlighted_msg_id: MutableStateFlow<Option<i64>>,
     has_pasted_rich: MutableStateFlow<bool>,
     last_typing_sent: RefCell<Option<(ChatId, i64)>>,
@@ -276,14 +300,19 @@ impl ChatViewModel {
         }
     }
 
-    pub(crate) fn on_schedule_result(&self, result: ScheduledSend, text: &str) -> bool {
+    pub(crate) fn on_schedule_result(
+        &self,
+        target: DraftTarget,
+        result: ScheduledSend,
+        text: &str,
+    ) -> bool {
         if result == ScheduledSend::Pending {
             return false;
         }
-        let Some(pending) = self.pending_text.take() else {
+        let Some((original, pending)) = self.pending_text.take() else {
             return false;
         };
-        if result != ScheduledSend::Confirmed {
+        if result != ScheduledSend::Confirmed || target != original {
             return false;
         }
         self.delivery_mode.set(SendDeliveryMode::Normal);
@@ -368,7 +397,10 @@ impl ChatViewModel {
                 if delivery_mode.schedule_date().is_some() {
                     match self.scheduled_send().value() {
                         ScheduledSend::Pending => {
-                            self.pending_text.replace(Some(raw_text.to_owned()));
+                            self.pending_text.replace(Some((
+                                self.ui_state.value().draft_target(chat),
+                                raw_text.to_owned(),
+                            )));
                             return false;
                         }
                         ScheduledSend::Failed | ScheduledSend::Idle => return false,
@@ -574,6 +606,11 @@ impl ChatViewModel {
     }
 
     pub(crate) fn on_select_forum_topic(&self, chat: ChatId, topic_id: Option<i32>) {
+        if self.ui_state.value().draft_target(chat).topic_id != topic_id {
+            self.on_clear_composer_mode();
+            self.on_clear_pasted_rich();
+            self.delivery_mode.set(SendDeliveryMode::Normal);
+        }
         self.telegram
             .dispatch(ClientCommand::SelectForumTopic { chat, topic_id });
     }
@@ -592,9 +629,8 @@ impl ChatViewModel {
             .dispatch(ClientCommand::MarkRead { chat, max_id });
     }
 
-    pub(crate) fn on_save_draft(&self, chat: ChatId, text: String) {
-        self.telegram
-            .dispatch(ClientCommand::SaveDraft { chat, text });
+    pub(crate) fn on_save_draft(&self, target: DraftTarget, text: String) {
+        self.telegram.dispatch(target.command(text));
     }
 
     pub(crate) fn on_start_voice_recording(&self) {
