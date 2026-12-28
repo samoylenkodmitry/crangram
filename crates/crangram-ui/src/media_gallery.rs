@@ -147,8 +147,10 @@ pub(crate) fn MediaGalleryDialog(
     let index = pager.current_page().min(total - 1);
     let current = items[index].clone();
     let zoom = remember(ZoomState::new).with(|s| *s);
+    let show_more = rememberMutableStateOf(|| false);
     LaunchedEffect((current.chat, current.message_id), async move |_| {
         zoom.reset();
+        show_more.set(false);
     });
     let insets = window_insets().safe_area;
     let dismiss = on_close.clone();
@@ -265,9 +267,61 @@ pub(crate) fn MediaGalleryDialog(
                                     );
                                 },
                             );
-                            Spacer(Modifier::empty().width(44.0));
+                            VectorIconButtonWithModifier(
+                                IconKind::More,
+                                IconButtonSpec::round(palette.surface, palette.text_primary, 44.0),
+                                Modifier::empty().test_tag("gallery-more"),
+                                move || show_more.set(!show_more.get_non_reactive()),
+                            );
                         },
                     );
+                    if show_more.get() {
+                        let save_menu = save.clone();
+                        let item_menu = item.clone();
+                        Column(
+                            crate::glass::panel(
+                                Modifier::empty()
+                                    .align(Alignment::TOP_END)
+                                    .padding_each(0.0, insets.top + 60.0, insets.right + 12.0, 0.0)
+                                    .width_in(148.0, 200.0),
+                                18.0,
+                                palette.bubble_in,
+                            )
+                            .padding_symmetric(12.0, 8.0),
+                            ColumnSpec::new()
+                                .vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
+                            move || {
+                                Text(
+                                    "Reset zoom",
+                                    Modifier::empty()
+                                        .fill_max_width()
+                                        .clickable(move |_: Point| {
+                                            zoom.reset();
+                                            show_more.set(false);
+                                        })
+                                        .padding_vertical(4.0),
+                                    text_style(14.0, FontWeight::MEDIUM, palette.text_primary),
+                                );
+                                if !item_menu.protected
+                                    && let Some(save_cb) = save_menu.clone()
+                                {
+                                    let chat = item_menu.chat;
+                                    let id = item_menu.message_id;
+                                    Text(
+                                        "Save photo",
+                                        Modifier::empty()
+                                            .fill_max_width()
+                                            .clickable(move |_: Point| {
+                                                save_cb.call(chat, id);
+                                                show_more.set(false);
+                                            })
+                                            .padding_vertical(4.0),
+                                        text_style(14.0, FontWeight::MEDIUM, palette.text_primary),
+                                    );
+                                }
+                            },
+                        );
+                    }
                     let bottom = safe.align(Alignment::BOTTOM_CENTER).padding_each(
                         0.0,
                         0.0,
@@ -395,16 +449,29 @@ fn GalleryStrip(
     let sheet = local_share_sheet().current();
     Row(
         crate::glass::panel(Modifier::empty().fill_max_width(), 32.0, palette.bubble_in)
-            .padding_each(10.0, 7.0, 10.0, 7.0),
+            .padding_each(8.0, 6.0, 8.0, 6.0),
         RowSpec::new()
             .vertical_alignment(VerticalAlignment::CenterVertically)
-            .horizontal_arrangement(LinearArrangement::SpacedBy(6.0)),
+            .horizontal_arrangement(LinearArrangement::SpacedBy(8.0)),
         move || {
             let label = format!("{:.0}%", zoom.scale() * 100.0);
-            Text(
-                label,
-                Modifier::empty().test_tag("gallery-scale"),
-                text_style(14.0, FontWeight::BOLD, palette.text_primary),
+            Box(
+                crate::glass::panel(
+                    Modifier::empty()
+                        .height_in(42.0, f32::INFINITY)
+                        .width_in(46.0, f32::INFINITY),
+                    21.0,
+                    palette.surface,
+                )
+                .padding_symmetric(8.0, 4.0),
+                BoxSpec::new().content_alignment(Alignment::CENTER),
+                move || {
+                    Text(
+                        label.clone(),
+                        Modifier::empty().test_tag("gallery-scale"),
+                        text_style(13.0, FontWeight::BOLD, palette.text_primary),
+                    );
+                },
             );
             let list = Rc::clone(&items);
             LazyRow(
@@ -434,38 +501,57 @@ fn GalleryStrip(
             {
                 let id = item.message_id;
                 let chat = item.chat;
-                let spec = IconButtonSpec::compact(Color::TRANSPARENT, palette.text_primary, 40.0);
-                if sheet.is_supported() {
+                let can_share = sheet.is_supported();
+                let save_opt = on_save.clone();
+                if can_share || save_opt.is_some() {
                     let raw = raw.clone();
                     let sheet = Rc::clone(&sheet);
-                    VectorIconButtonWithModifier(
-                        IconKind::Share,
-                        spec,
-                        Modifier::empty().test_tag("gallery-share"),
+                    Row(
+                        crate::glass::panel(Modifier::empty(), 21.0, palette.surface)
+                            .padding_symmetric(4.0, 2.0),
+                        RowSpec::new()
+                            .vertical_alignment(VerticalAlignment::CenterVertically)
+                            .horizontal_arrangement(LinearArrangement::SpacedBy(2.0)),
                         move || {
-                            let (extension, mime) = if raw.starts_with(b"\x89PNG") {
-                                ("png", "image/png")
-                            } else if raw.starts_with(b"RIFF") {
-                                ("webp", "image/webp")
-                            } else {
-                                ("jpg", "image/jpeg")
-                            };
-                            if let Err(err) = sheet.share(ShareContent::file(
-                                format!("photo-{id}.{extension}"),
-                                mime,
-                                raw.to_vec(),
-                            )) {
-                                log::warn!("Cannot share photo: {err}");
+                            let spec = IconButtonSpec::compact(
+                                Color::TRANSPARENT,
+                                palette.text_primary,
+                                38.0,
+                            );
+                            if can_share {
+                                let raw = raw.clone();
+                                let sheet = Rc::clone(&sheet);
+                                VectorIconButtonWithModifier(
+                                    IconKind::Share,
+                                    spec,
+                                    Modifier::empty().test_tag("gallery-share"),
+                                    move || {
+                                        let (extension, mime) = if raw.starts_with(b"\x89PNG") {
+                                            ("png", "image/png")
+                                        } else if raw.starts_with(b"RIFF") {
+                                            ("webp", "image/webp")
+                                        } else {
+                                            ("jpg", "image/jpeg")
+                                        };
+                                        if let Err(err) = sheet.share(ShareContent::file(
+                                            format!("photo-{id}.{extension}"),
+                                            mime,
+                                            raw.to_vec(),
+                                        )) {
+                                            log::warn!("Cannot share photo: {err}");
+                                        }
+                                    },
+                                );
+                            }
+                            if let Some(save) = save_opt.clone() {
+                                VectorIconButtonWithModifier(
+                                    IconKind::Download,
+                                    spec,
+                                    Modifier::empty().test_tag("gallery-save-btn"),
+                                    move || save.call(chat, id),
+                                );
                             }
                         },
-                    );
-                }
-                if let Some(save) = on_save.clone() {
-                    VectorIconButtonWithModifier(
-                        IconKind::Download,
-                        spec,
-                        Modifier::empty().test_tag("gallery-save-btn"),
-                        move || save.call(chat, id),
                     );
                 }
             }

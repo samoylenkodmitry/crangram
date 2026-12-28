@@ -1,10 +1,14 @@
 //! Integration tests for media MIME sniffing and voice playback speed normalization.
 
+use std::collections::HashMap;
+
 use crangram_client::{
-    media::normalize_voice_speed,
-    model::ChatId,
+    media::{DownloadTarget, normalize_voice_speed},
+    model::{ChatId, ChatMessage, DeliveryState, MessageAttachment, TextStyleKind},
     storage::{message_media_cache_key, sniff_media_mime},
+    updates::{extract_chat_message, message_preview},
 };
+use crangram_tl::api::{enums, types};
 
 #[test]
 fn sniff_media_mime_identifies_containers_from_magic_bytes() {
@@ -48,4 +52,348 @@ fn message_media_cache_keys_distinguish_cloud_and_secret_chats() {
     let cloud = message_media_cache_key(ChatId::Channel(12345), 99);
     assert!(cloud.starts_with("cloud_"));
     assert!(cloud.ends_with("_99"));
+}
+
+fn bare_channel_message(id: i32) -> types::Message {
+    types::Message {
+        out: false,
+        mentioned: false,
+        media_unread: false,
+        silent: false,
+        post: true,
+        from_scheduled: false,
+        legacy: false,
+        edit_hide: false,
+        pinned: false,
+        noforwards: false,
+        invert_media: false,
+        offline: false,
+        video_processing_pending: false,
+        paid_suggested_post_stars: false,
+        paid_suggested_post_ton: false,
+        id,
+        from_id: None,
+        from_boosts_applied: None,
+        from_rank: None,
+        peer_id: enums::Peer::Channel(types::PeerChannel { channel_id: 777 }),
+        saved_peer_id: None,
+        fwd_from: None,
+        via_bot_id: None,
+        via_business_bot_id: None,
+        guestchat_via_from: None,
+        reply_to: None,
+        date: 1_750_000_000,
+        message: String::new(),
+        media: None,
+        reply_markup: None,
+        entities: None,
+        views: None,
+        forwards: None,
+        replies: None,
+        edit_date: None,
+        post_author: None,
+        grouped_id: None,
+        reactions: None,
+        restriction_reason: None,
+        ttl_period: None,
+        quick_reply_shortcut_id: None,
+        effect: None,
+        factcheck: None,
+        report_delivery_until_date: None,
+        paid_message_stars: None,
+        suggested_post: None,
+        schedule_repeat_period: None,
+        summary_from_language: None,
+        rich_message: None,
+    }
+}
+
+#[test]
+fn photo_cached_size_populates_inline_photo_and_sticker_previews() {
+    let cached_bytes = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x11, 0x22, 0x33];
+
+    let mut photo_msg = bare_channel_message(10);
+    photo_msg.media = Some(enums::MessageMedia::Photo(types::MessageMediaPhoto {
+        spoiler: false,
+        live_photo: false,
+        photo: Some(enums::Photo::Photo(Box::new(types::Photo {
+            has_stickers: false,
+            id: 500,
+            access_hash: 99,
+            file_reference: vec![1],
+            date: 1_750_000_000,
+            sizes: vec![
+                enums::PhotoSize::PhotoCachedSize(Box::new(types::PhotoCachedSize {
+                    r#type: "s".to_owned(),
+                    w: 90,
+                    h: 90,
+                    bytes: cached_bytes.clone(),
+                })),
+                enums::PhotoSize::PhotoSize(Box::new(types::PhotoSize {
+                    r#type: "y".to_owned(),
+                    w: 1280,
+                    h: 960,
+                    size: 95_000,
+                })),
+            ],
+            video_sizes: None,
+            dc_id: 2,
+        }))),
+        ttl_seconds: None,
+        video: None,
+    }));
+    let extracted_photo = extract_chat_message(
+        &enums::Message::Message(Box::new(photo_msg)),
+        &HashMap::new(),
+        &HashMap::new(),
+        1_750_000_100,
+    )
+    .expect("photo extracted");
+    match extracted_photo.message.attachment {
+        Some(MessageAttachment::Photo {
+            bytes: Some(bytes),
+            width,
+            height,
+            ..
+        }) => {
+            assert_eq!(bytes.as_slice(), cached_bytes.as_slice());
+            assert_eq!((width, height), (1280, 960));
+        }
+        other => panic!("expected Photo with cached preview, got {other:?}"),
+    }
+
+    let mut sticker_msg = bare_channel_message(11);
+    sticker_msg.media = Some(enums::MessageMedia::Document(Box::new(
+        types::MessageMediaDocument {
+            nopremium: false,
+            spoiler: false,
+            video: false,
+            round: false,
+            voice: false,
+            document: Some(enums::Document::Document(Box::new(types::Document {
+                id: 600,
+                access_hash: 42,
+                file_reference: vec![2],
+                date: 1_750_000_000,
+                mime_type: "video/webm".to_owned(),
+                size: 40_000,
+                thumbs: Some(vec![enums::PhotoSize::PhotoCachedSize(Box::new(
+                    types::PhotoCachedSize {
+                        r#type: "m".to_owned(),
+                        w: 128,
+                        h: 128,
+                        bytes: cached_bytes.clone(),
+                    },
+                ))]),
+                video_thumbs: None,
+                dc_id: 2,
+                attributes: vec![enums::DocumentAttribute::Sticker(
+                    types::DocumentAttributeSticker {
+                        mask: false,
+                        alt: "⛄".to_owned(),
+                        stickerset: enums::InputStickerSet::Empty(types::InputStickerSetEmpty),
+                        mask_coords: None,
+                    },
+                )],
+            }))),
+            alt_documents: None,
+            video_cover: None,
+            video_timestamp: None,
+            ttl_seconds: None,
+        },
+    )));
+    let extracted_sticker = extract_chat_message(
+        &enums::Message::Message(Box::new(sticker_msg)),
+        &HashMap::new(),
+        &HashMap::new(),
+        1_750_000_100,
+    )
+    .expect("sticker extracted");
+    match extracted_sticker.message.attachment {
+        Some(MessageAttachment::Sticker {
+            alt,
+            animated,
+            bytes: Some(bytes),
+        }) => {
+            assert_eq!(alt, "⛄");
+            assert!(animated, "video/webm sticker must be marked animated");
+            assert_eq!(bytes.as_slice(), cached_bytes.as_slice());
+        }
+        other => panic!("expected animated Sticker with cached thumb, got {other:?}"),
+    }
+}
+
+#[test]
+fn video_cover_populates_video_thumbnail_and_download() {
+    let cover_bytes = vec![0xFF, 0xD8, 0xFF, 0xD9];
+    let mut video_msg = bare_channel_message(12);
+    video_msg.media = Some(enums::MessageMedia::Document(Box::new(
+        types::MessageMediaDocument {
+            nopremium: false,
+            spoiler: false,
+            video: true,
+            round: false,
+            voice: false,
+            document: Some(enums::Document::Document(Box::new(types::Document {
+                id: 700,
+                access_hash: 77,
+                file_reference: vec![3],
+                date: 1_750_000_000,
+                mime_type: "video/mp4".to_owned(),
+                size: 5_000_000,
+                thumbs: None,
+                video_thumbs: None,
+                dc_id: 2,
+                attributes: vec![enums::DocumentAttribute::Video(Box::new(
+                    types::DocumentAttributeVideo {
+                        round_message: false,
+                        supports_streaming: true,
+                        nosound: false,
+                        duration: 14.0,
+                        w: 1920,
+                        h: 1080,
+                        preload_prefix_size: None,
+                        video_start_ts: None,
+                        video_codec: None,
+                    },
+                ))],
+            }))),
+            alt_documents: None,
+            video_cover: Some(enums::Photo::Photo(Box::new(types::Photo {
+                has_stickers: false,
+                id: 701,
+                access_hash: 78,
+                file_reference: vec![4],
+                date: 1_750_000_000,
+                sizes: vec![
+                    enums::PhotoSize::PhotoCachedSize(Box::new(types::PhotoCachedSize {
+                        r#type: "m".to_owned(),
+                        w: 320,
+                        h: 180,
+                        bytes: cover_bytes.clone(),
+                    })),
+                    enums::PhotoSize::PhotoSize(Box::new(types::PhotoSize {
+                        r#type: "x".to_owned(),
+                        w: 1280,
+                        h: 720,
+                        size: 55_000,
+                    })),
+                ],
+                video_sizes: None,
+                dc_id: 2,
+            }))),
+            video_timestamp: None,
+            ttl_seconds: None,
+        },
+    )));
+    let extracted = extract_chat_message(
+        &enums::Message::Message(Box::new(video_msg)),
+        &HashMap::new(),
+        &HashMap::new(),
+        1_750_000_100,
+    )
+    .expect("video extracted");
+    match extracted.message.attachment {
+        Some(MessageAttachment::Video {
+            thumb_bytes: Some(bytes),
+            ..
+        }) => assert_eq!(bytes.as_slice(), cover_bytes.as_slice()),
+        other => panic!("expected Video with cover thumb bytes, got {other:?}"),
+    }
+    assert!(matches!(
+        extracted.auto_download,
+        Some(DownloadTarget::CloudPhoto { photo_id: 701, .. })
+    ));
+}
+
+#[test]
+fn rich_message_extracts_text_spans_and_embedded_photo_when_plain_text_empty() {
+    let mut msg = bare_channel_message(13);
+    msg.rich_message = Some(types::RichMessage {
+        rtl: false,
+        part: false,
+        blocks: vec![
+            enums::PageBlock::Title(types::PageBlockTitle {
+                text: enums::RichText::TextPlain(types::TextPlain {
+                    text: "Serbia Guide".to_owned(),
+                }),
+            }),
+            enums::PageBlock::Paragraph(types::PageBlockParagraph {
+                text: enums::RichText::TextUrl(Box::new(types::TextUrl {
+                    text: Box::new(enums::RichText::TextPlain(types::TextPlain {
+                        text: "Portal".to_owned(),
+                    })),
+                    url: "https://welcometoserbia.gov.rs".to_owned(),
+                    webpage_id: 0,
+                })),
+            }),
+        ],
+        photos: vec![enums::Photo::Photo(Box::new(types::Photo {
+            has_stickers: false,
+            id: 801,
+            access_hash: 88,
+            file_reference: vec![5],
+            date: 1_750_000_000,
+            sizes: vec![enums::PhotoSize::PhotoSize(Box::new(types::PhotoSize {
+                r#type: "x".to_owned(),
+                w: 800,
+                h: 600,
+                size: 40_000,
+            }))],
+            video_sizes: None,
+            dc_id: 2,
+        }))],
+        documents: Vec::new(),
+    });
+    let extracted = extract_chat_message(
+        &enums::Message::Message(Box::new(msg)),
+        &HashMap::new(),
+        &HashMap::new(),
+        1_750_000_100,
+    )
+    .expect("rich message extracted");
+    assert_eq!(extracted.message.text, "Serbia Guide\nPortal");
+    assert!(extracted.message.entities.iter().any(
+        |s| matches!(&s.kind, TextStyleKind::Link(u) if u == "https://welcometoserbia.gov.rs")
+    ));
+    assert!(matches!(
+        extracted.message.attachment,
+        Some(MessageAttachment::Photo {
+            width: 800,
+            height: 600,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn message_preview_skips_leading_blank_lines() {
+    let msg = ChatMessage {
+        id: 1,
+        sender_id: None,
+        sender_name: "Channel".into(),
+        outgoing: false,
+        text: "\n   \nBreaking headline\nSecond line".into(),
+        entities: Vec::new(),
+        date: 1_750_000_000,
+        time_label: "12:00".into(),
+        edited: false,
+        pinned: false,
+        protected: false,
+        comments: None,
+        forwarded_from: None,
+        forwarded_from_chat: None,
+        reply_to_id: None,
+        reply_preview: None,
+        delivery: DeliveryState::Read,
+        reactions: Vec::new(),
+        attachment: None,
+        ttl_seconds: 0,
+        ttl_remaining_secs: None,
+        is_service: false,
+        views: None,
+        post_author: None,
+        grouped_id: None,
+    };
+    assert_eq!(message_preview(&msg), "Breaking headline");
 }

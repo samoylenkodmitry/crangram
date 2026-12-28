@@ -398,9 +398,9 @@ pub(crate) fn glass_modal_modifier(
     palette: CrangramPalette,
 ) -> Modifier {
     let border_color = if palette.is_dark {
-        Color::from_rgba_u8(255, 255, 255, 34)
+        Color::from_rgba_u8(155, 224, 255, 72)
     } else {
-        Color::from_rgba_u8(255, 255, 255, 196)
+        Color::from_rgba_u8(255, 255, 255, 210)
     };
     modifier
         .glass_effect(glass_chrome_material(
@@ -408,10 +408,34 @@ pub(crate) fn glass_modal_modifier(
             LiquidShape::RoundedRect(radius),
         ))
         .border(
-            1.0,
+            0.85,
             Brush::solid(border_color),
             RoundedCornerShape::uniform(radius),
         )
+}
+
+#[composable]
+pub(crate) fn GlassHairline(palette: CrangramPalette, indent_start: f32, indent_end: f32) {
+    Box(
+        Modifier::empty()
+            .fill_max_width()
+            .padding_each(indent_start, 0.0, indent_end, 0.0)
+            .height(0.65)
+            .background(palette.divider),
+        BoxSpec::new(),
+        || {},
+    );
+}
+
+#[composable]
+pub(crate) fn GlassVerticalDivider(palette: CrangramPalette, height: f32) {
+    Box(
+        Modifier::empty()
+            .size_points(0.75, height)
+            .background(palette.divider),
+        BoxSpec::new(),
+        || {},
+    );
 }
 
 pub(crate) fn glass_bar_modifier(

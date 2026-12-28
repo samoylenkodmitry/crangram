@@ -11,10 +11,10 @@ use cranpose::{
     prelude::{
         Alignment, Box, BoxSpec, Color, Column, ColumnSpec, Key, KeyEventType, LazyColumn,
         LazyColumnSpec, LazyItems, LazyListScope, LazyRow, LazyRowSpec, LinearArrangement,
-        Modifier, Point, Row, RowSpec, Text, TextFieldState, TextWithOptions, VerticalAlignment,
-        composable, remember, rememberLazyListState, rememberMutableStateOf,
+        Modifier, Point, Row, RowSpec, SpanStyle, Text, TextFieldState, TextWithOptions,
+        VerticalAlignment, composable, remember, rememberLazyListState, rememberMutableStateOf,
     },
-    text::FontWeight,
+    text::{AnnotatedString, FontWeight},
     widgets::CircularProgressIndicator,
 };
 use cranpose_coroflow::{CollectFlow, Handle, snapshotFlow};
@@ -52,30 +52,41 @@ pub(crate) fn PinnedMessageBanner(
     let idx = active_idx.get().min(count.saturating_sub(1));
     let current = pinned[idx].clone();
     let target_id = current.message_id;
-    let heading = if count > 1 {
-        format!("Pinned message {} of {count}", idx + 1)
-    } else {
-        "Pinned message".to_string()
-    };
+    let prefix = "Pinned message";
+    let mut header_builder = AnnotatedString::builder().append(prefix);
+    if count > 1 {
+        let suffix = format!(" {} of {count}", idx + 1);
+        let start = prefix.len();
+        let end = start + suffix.len();
+        header_builder = header_builder.append(&suffix).add_style(
+            SpanStyle {
+                color: Some(palette.text_secondary),
+                font_weight: Some(FontWeight::MEDIUM),
+                ..SpanStyle::default()
+            },
+            start..end,
+        );
+    }
+    let header_label = header_builder.to_annotated_string();
     let preview_line = if current.sender_name.is_empty() {
         current.preview
     } else {
         format!("{}: {}", current.sender_name, current.preview)
     };
 
-    Column(
+    Box(
         crate::glass::panel(
             Modifier::empty()
                 .fill_max_width()
                 .padding_symmetric(10.0, 4.0),
-            22.0,
+            20.0,
             palette.surface,
         )
         .test_tag("pinned-banner"),
-        ColumnSpec::new(),
+        BoxSpec::new(),
         move || {
             let jump_cb = on_jump.clone();
-            let heading_row = heading.clone();
+            let header_row = header_label.clone();
             let preview_row = preview_line.clone();
             Row(
                 Modifier::empty()
@@ -86,30 +97,22 @@ pub(crate) fn PinnedMessageBanner(
                             active_idx.set((idx + 1) % count);
                         }
                     })
-                    .padding_symmetric(12.0, 6.0),
+                    .padding_symmetric(12.0, 8.0),
                 RowSpec::new()
                     .horizontal_arrangement(LinearArrangement::SpacedBy(10.0))
                     .vertical_alignment(VerticalAlignment::CenterVertically),
                 move || {
-                    Box(
-                        Modifier::empty()
-                            .size_points(3.0, 30.0)
-                            .background(palette.accent)
-                            .rounded_corners(1.5),
-                        BoxSpec::new(),
-                        || {},
-                    );
-                    VectorIcon(IconKind::Pin, palette.accent_text, 14.0);
-                    let heading_col = heading_row.clone();
+                    VectorIcon(IconKind::Pin, palette.accent_text, 16.0);
+                    let header_col = header_row.clone();
                     let preview_col = preview_row.clone();
                     Column(
                         Modifier::empty().weight(1.0),
-                        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(1.0)),
+                        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(1.5)),
                         move || {
                             TextWithOptions(
-                                heading_col.clone(),
+                                header_col.clone(),
                                 Modifier::empty(),
-                                text_style(11.5, FontWeight::SEMI_BOLD, palette.accent_text),
+                                text_style(12.5, FontWeight::SEMI_BOLD, palette.accent_text),
                                 single_line_options(),
                             );
                             TextWithOptions(
@@ -629,44 +632,101 @@ pub(crate) fn ForumTopicsStrip(
                         move |idx| {
                             if idx == 0 {
                                 let selected = active_topic_id.is_none();
-                                PillButton(
-                                    "All topics".to_string(),
-                                    if selected {
-                                        palette.accent
-                                    } else {
-                                        palette.surface
+                                let base = Modifier::empty()
+                                    .height_in(36.0, f32::INFINITY)
+                                    .test_tag("forum-topic-all");
+                                let pill_mod = if selected {
+                                    crate::glass::accent_capsule(base, palette)
+                                } else {
+                                    crate::glass::panel(base, 18.0, palette.surface)
+                                };
+                                Box(
+                                    pill_mod
+                                        .clickable(move |_: Point| {
+                                            vm.get().on_select_forum_topic(chat_id, None);
+                                        })
+                                        .padding_symmetric(14.0, 6.0),
+                                    BoxSpec::new().content_alignment(Alignment::CENTER),
+                                    move || {
+                                        TextWithOptions(
+                                            "All topics",
+                                            Modifier::empty(),
+                                            text_style(
+                                                13.0,
+                                                FontWeight::SEMI_BOLD,
+                                                if selected {
+                                                    palette.text_on_accent
+                                                } else {
+                                                    palette.text_primary
+                                                },
+                                            ),
+                                            single_line_options(),
+                                        );
                                     },
-                                    if selected {
-                                        palette.text_on_accent
-                                    } else {
-                                        palette.text_secondary
-                                    },
-                                    Modifier::empty().test_tag("forum-topic-all"),
-                                    move || vm.get().on_select_forum_topic(chat_id, None),
                                 );
                             } else {
                                 let topic = &list[idx - 1];
                                 let tid = topic.id;
                                 let selected = active_topic_id == Some(tid);
-                                let label = if topic.unread_count > 0 {
-                                    format!("{} ({})", topic.title, topic.unread_count)
+                                let title = topic.title.clone();
+                                let unread = topic.unread_count;
+                                let base = Modifier::empty()
+                                    .height_in(36.0, f32::INFINITY)
+                                    .test_tag(format!("forum-topic-{tid}"));
+                                let pill_mod = if selected {
+                                    crate::glass::accent_capsule(base, palette)
                                 } else {
-                                    topic.title.clone()
+                                    crate::glass::panel(base, 18.0, palette.surface)
                                 };
-                                PillButton(
-                                    label,
-                                    if selected {
-                                        palette.accent
-                                    } else {
-                                        palette.surface
+                                Row(
+                                    pill_mod
+                                        .clickable(move |_: Point| {
+                                            vm.get().on_select_forum_topic(chat_id, Some(tid));
+                                        })
+                                        .padding_symmetric(13.0, 6.0),
+                                    RowSpec::new()
+                                        .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
+                                        .vertical_alignment(VerticalAlignment::CenterVertically),
+                                    move || {
+                                        TextWithOptions(
+                                            title.clone(),
+                                            Modifier::empty(),
+                                            text_style(
+                                                13.0,
+                                                FontWeight::SEMI_BOLD,
+                                                if selected {
+                                                    palette.text_on_accent
+                                                } else {
+                                                    palette.text_primary
+                                                },
+                                            ),
+                                            single_line_options(),
+                                        );
+                                        if unread > 0 {
+                                            Box(
+                                                Modifier::empty()
+                                                    .background(if selected {
+                                                        Color::from_rgba_u8(255, 255, 255, 68)
+                                                    } else {
+                                                        Color::from_rgba_u8(168, 210, 245, 58)
+                                                    })
+                                                    .rounded_corners(9.0)
+                                                    .padding_symmetric(6.0, 1.5),
+                                                BoxSpec::new().content_alignment(Alignment::CENTER),
+                                                move || {
+                                                    Text(
+                                                        crate::widgets::format_compact_u32(unread),
+                                                        Modifier::empty(),
+                                                        text_style(
+                                                            11.0,
+                                                            FontWeight::BOLD,
+                                                            palette.text_primary,
+                                                        ),
+                                                    );
+                                                },
+                                            );
+                                        }
                                     },
-                                    if selected {
-                                        palette.text_on_accent
-                                    } else {
-                                        palette.text_primary
-                                    },
-                                    Modifier::empty().test_tag(format!("forum-topic-{tid}")),
-                                    move || vm.get().on_select_forum_topic(chat_id, Some(tid)),
                                 );
                             }
                         },

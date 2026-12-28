@@ -13,6 +13,7 @@ mod message_quote;
 pub use message_quote::MessageQuote;
 pub mod model;
 pub mod qr;
+mod rich_message;
 pub mod rich_text;
 pub mod scheduled;
 mod search;

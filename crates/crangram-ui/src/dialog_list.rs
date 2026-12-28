@@ -8,14 +8,14 @@ use crangram_client::model::{
 };
 use cranpose::{
     MutableState,
-    liquid::{LiquidModifierExt, LiquidShape},
+    liquid::{LiquidModifierExt, LiquidScrollEdge, LiquidShape},
     prelude::{
         Alignment, Box, BoxSpec, Color, Column, ColumnSpec, DragAndDropTarget, DragHover,
         DroppedData, Key, KeyEventType, LazyColumn, LazyColumnSpec, LazyItems, LazyListScope,
-        LazyRow, LazyRowSpec, LinearArrangement, Modifier, PaddingValues, Point,
-        RoundedCornerShape, Row, RowSpec, ScrollState, Text, TextFieldState, TextWithOptions,
-        UnhandledKeyEvents, VerticalAlignment, composable, local_focus_manager, remember,
-        rememberLazyListState, rememberMutableStateOf, window_insets,
+        LazyRow, LazyRowSpec, LinearArrangement, Modifier, PaddingValues, Point, PointerButton,
+        PointerEventKind, RoundedCornerShape, Row, RowSpec, ScrollState, Text, TextFieldState,
+        TextWithOptions, UnhandledKeyEvents, VerticalAlignment, composable, local_focus_manager,
+        remember, rememberLazyListState, rememberMutableStateOf, window_insets,
     },
     text::FontWeight,
     widgets::{CircularProgressIndicator, Dialog, DialogSpec, FlowRow, FlowSpec},
@@ -33,8 +33,8 @@ use crate::{
     theme::{CrangramPalette, text_style},
     widgets::{
         Avatar, AvatarSpec, Callback, ConnectionDot, CrangramVerticalScrollbar, FocusRef,
-        InputFieldSpec, PillButton, StyledSearchField, StyledTextField, format_compact_u32,
-        glass_modal_modifier, single_line_options,
+        GlassHairline, InputFieldSpec, PillButton, StyledSearchField, StyledTextField,
+        format_compact_u32, glass_modal_modifier, single_line_options,
     },
 };
 
@@ -176,138 +176,183 @@ pub(crate) fn DialogListPane(
         },
     );
 
-    Column(
-        modifier
-            .fill_max_height()
-            .padding_each(0.0, 0.0, 0.0, bottom_pad),
-        ColumnSpec::new(),
-        move || {
-            DialogListHeader(connection.clone(), palette, vm);
-            SearchBar(search_state, search_focus.clone(), palette, vm);
-            if showing_search && matches!(search_phase, SearchPhase::Offline | SearchPhase::Failed)
-            {
-                RetryDirectorySearch(palette, move || vm.get().on_retry_search());
-            }
-            if !folders.is_empty() && !showing_search {
-                FolderTabsRow(
-                    Arc::clone(&folders),
-                    active_folder_id,
-                    folder_list_state,
-                    palette,
-                    vm,
-                );
-            }
-            if active_folder_id == 1 && !showing_search {
-                ArchivedFolderBanner(palette, vm);
-            }
-            if visible_dialogs.is_empty() && archived_tab.is_none() {
-                EmptyDialogsState(showing_search.then_some(search_phase), &connection, palette);
-            } else {
-                let rows = Arc::clone(&visible_dialogs);
-                let archived_row = archived_tab.clone();
-                let show_footer = has_more_dialogs || dialogs_loading;
-                Box(
-                    glass_modal_modifier(
-                        Modifier::empty()
-                            .fill_max_width()
-                            .weight(1.0)
-                            .padding_each(6.0, 3.0, 6.0, 8.0),
-                        26.0,
-                        palette,
-                    )
-                    .clip_to_bounds(),
-                    BoxSpec::new(),
-                    move || {
-                        let rows_list = Arc::clone(&rows);
-                        let archived_hdr = archived_row.clone();
-                        LazyColumn(
-                            Modifier::empty().fill_max_size(),
-                            dialog_list_state,
-                            LazyColumnSpec::new()
-                                .content_padding(PaddingValues::symmetric(0.0, 4.0)),
-                            move |scope| {
-                                let has_archived_banner = archived_hdr.is_some();
-                                let offset = usize::from(has_archived_banner);
-                                let count = rows_list.len();
-                                let total = offset + count + usize::from(show_footer);
-                                let rows_key = Arc::clone(&rows_list);
-                                let rows_content = Arc::clone(&rows_list);
-                                let archived_item = archived_hdr.clone();
-                                scope.items(
-                                    LazyItems::new(total)
-                                        .key(move |idx| {
-                                            if has_archived_banner && idx == 0 {
-                                                3
-                                            } else if idx == offset + count {
-                                                1
-                                            } else {
-                                                let raw = rows_key[idx - offset]
-                                                    .id
-                                                    .stable_key()
-                                                    .cast_unsigned();
-                                                (raw & ((1_u64 << 60) - 1)) << 1 | 2
-                                            }
-                                        })
-                                        .content_type(move |idx| {
-                                            if has_archived_banner && idx == 0 {
-                                                2
-                                            } else {
-                                                u64::from(idx == offset + count)
-                                            }
-                                        }),
-                                    move |idx| {
-                                        if has_archived_banner && idx == 0 {
-                                            if let Some(tab) = archived_item.clone() {
-                                                ArchivedChatsRow(tab, palette, vm);
-                                            }
-                                            return;
-                                        }
-                                        if idx == offset + count {
-                                            LoadMoreDialogsFooter(dialogs_loading, palette, vm);
-                                            return;
-                                        }
-                                        let item = rows_content[idx - offset].clone();
-                                        let item_menu = item.clone();
-                                        let selected = active_chat == Some(item.id);
-                                        DialogRow(
-                                            item,
-                                            DialogRowContext {
-                                                selected,
-                                                palette,
-                                                drop,
-                                                drop_scope,
-                                                vm,
-                                            },
-                                            move |chat_id| vm.get().on_open_chat(chat_id),
-                                            move || {
-                                                quick_action_dialog.set(Some(item_menu.clone()));
-                                            },
-                                        );
-                                        if idx + 1 < offset + count {
-                                            Box(
-                                                Modifier::empty()
-                                                    .fill_max_width()
-                                                    .padding_each(64.0, 0.0, 12.0, 0.0)
-                                                    .height(0.7)
-                                                    .background(palette.divider),
-                                                BoxSpec::new(),
-                                                || {},
-                                            );
-                                        }
-                                    },
-                                );
-                            },
-                        );
-                        CrangramVerticalScrollbar(
-                            dialog_list_state,
+    let top_overlay_size = rememberMutableStateOf(|| cranpose::prelude::Size::ZERO);
+    let top_inset = insets.safe_area.top;
+    let has_folder_tabs = !folders.is_empty() && !showing_search;
+    let has_retry_banner =
+        showing_search && matches!(search_phase, SearchPhase::Offline | SearchPhase::Failed);
+    let has_archived_banner = active_folder_id == 1 && !showing_search;
+    let top_estimate = top_inset
+        + 56.0
+        + 54.0
+        + if has_folder_tabs { 44.0 } else { 0.0 }
+        + if has_retry_banner { 48.0 } else { 0.0 }
+        + if has_archived_banner { 46.0 } else { 0.0 };
+    let measured_top = top_overlay_size.get().height;
+    let top_chrome_h = if measured_top > 0.0 {
+        measured_top
+    } else {
+        top_estimate
+    };
+
+    Box(modifier.fill_max_height(), BoxSpec::new(), move || {
+        let rows = Arc::clone(&visible_dialogs);
+        let archived_row = archived_tab.clone();
+        let show_footer = dialogs_loading;
+        let conn_empty = connection.clone();
+        if rows.is_empty() && archived_row.is_none() {
+            Column(
+                Modifier::empty()
+                    .fill_max_size()
+                    .padding_each(0.0, top_chrome_h, 0.0, bottom_pad),
+                ColumnSpec::new(),
+                move || {
+                    EmptyDialogsState(showing_search.then_some(search_phase), &conn_empty, palette);
+                },
+            );
+        } else {
+            Box(
+                Modifier::empty()
+                    .fill_max_size()
+                    .padding_each(8.0, 0.0, 8.0, 0.0),
+                BoxSpec::new(),
+                move || {
+                    let rows_list = Arc::clone(&rows);
+                    let archived_hdr = archived_row.clone();
+                    Box(
+                        glass_modal_modifier(
+                            Modifier::empty().fill_max_size().padding_each(
+                                0.0,
+                                top_chrome_h + 2.0,
+                                0.0,
+                                bottom_pad + 8.0,
+                            ),
+                            26.0,
                             palette,
-                            Modifier::empty().align(Alignment::CENTER_END),
-                        );
-                    },
-                );
-            }
-        },
-    );
+                        )
+                        .clip_to_bounds(),
+                        BoxSpec::new(),
+                        move || {
+                            let rows_list = Arc::clone(&rows_list);
+                            let archived_hdr = archived_hdr.clone();
+                            LazyColumn(
+                                Modifier::empty().fill_max_size(),
+                                dialog_list_state,
+                                LazyColumnSpec::new()
+                                    .content_padding(PaddingValues::symmetric(0.0, 6.0)),
+                                move |scope| {
+                                    let has_archived_banner = archived_hdr.is_some();
+                                    let offset = usize::from(has_archived_banner);
+                                    let count = rows_list.len();
+                                    let total = offset + count + usize::from(show_footer);
+                                    let rows_key = Arc::clone(&rows_list);
+                                    let rows_content = Arc::clone(&rows_list);
+                                    let archived_item = archived_hdr.clone();
+                                    scope.items(
+                                        LazyItems::new(total)
+                                            .key(move |idx| {
+                                                if has_archived_banner && idx == 0 {
+                                                    3
+                                                } else if idx == offset + count {
+                                                    1
+                                                } else {
+                                                    let raw = rows_key[idx - offset]
+                                                        .id
+                                                        .stable_key()
+                                                        .cast_unsigned();
+                                                    (raw & ((1_u64 << 60) - 1)) << 1 | 2
+                                                }
+                                            })
+                                            .content_type(move |idx| {
+                                                if has_archived_banner && idx == 0 {
+                                                    2
+                                                } else {
+                                                    u64::from(idx == offset + count)
+                                                }
+                                            }),
+                                        move |idx| {
+                                            if has_archived_banner && idx == 0 {
+                                                if let Some(tab) = archived_item.clone() {
+                                                    ArchivedChatsRow(tab, palette, vm);
+                                                }
+                                                return;
+                                            }
+                                            if idx == offset + count {
+                                                LoadMoreDialogsFooter(palette);
+                                                return;
+                                            }
+                                            let item = rows_content[idx - offset].clone();
+                                            let item_menu = item.clone();
+                                            let selected = active_chat == Some(item.id);
+                                            DialogRow(
+                                                item,
+                                                DialogRowContext {
+                                                    selected,
+                                                    palette,
+                                                    drop,
+                                                    drop_scope,
+                                                    vm,
+                                                },
+                                                move |chat_id| vm.get().on_open_chat(chat_id),
+                                                move || {
+                                                    quick_action_dialog
+                                                        .set(Some(item_menu.clone()));
+                                                },
+                                            );
+                                            if idx + 1 < offset + count {
+                                                GlassHairline(palette, 68.0, 14.0);
+                                            }
+                                        },
+                                    );
+                                },
+                            );
+                            CrangramVerticalScrollbar(
+                                dialog_list_state,
+                                palette,
+                                Modifier::empty().align(Alignment::CENTER_END),
+                            );
+                        },
+                    );
+                },
+            );
+        }
+
+        crate::glass::ScrollEdgeOverlay(LiquidScrollEdge::Top, top_chrome_h + 14.0);
+        if bottom_pad > 0.0 {
+            crate::glass::ScrollEdgeOverlay(LiquidScrollEdge::Bottom, bottom_pad + 20.0);
+        }
+
+        let folders_top = Arc::clone(&folders);
+        let conn_top = connection.clone();
+        let search_focus_top = search_focus.clone();
+        Column(
+            Modifier::empty()
+                .fill_max_width()
+                .align(Alignment::TOP_CENTER)
+                .report_size_state(top_overlay_size)
+                .padding_each(0.0, top_inset, 0.0, 0.0),
+            ColumnSpec::new(),
+            move || {
+                DialogListHeader(conn_top.clone(), palette, vm);
+                SearchBar(search_state, search_focus_top.clone(), palette, vm);
+                if has_retry_banner {
+                    RetryDirectorySearch(palette, move || vm.get().on_retry_search());
+                }
+                if has_folder_tabs {
+                    FolderTabsRow(
+                        Arc::clone(&folders_top),
+                        active_folder_id,
+                        folder_list_state,
+                        palette,
+                        vm,
+                    );
+                }
+                if has_archived_banner {
+                    ArchivedFolderBanner(palette, vm);
+                }
+            },
+        );
+    });
 
     if let Some(target) = quick_action_dialog.get() {
         DialogQuickActionsModal(
@@ -440,54 +485,45 @@ fn FolderTabsRow(
                 move |idx| {
                     let tab = folders_body[idx].clone();
                     let active = tab.id == active_id;
-                    let chip_tint = if active {
-                        palette.accent
+                    let base_mod = Modifier::empty().height_in(34.0, f32::INFINITY);
+                    let chip_mod = if active {
+                        crate::glass::accent_capsule(base_mod, palette)
                     } else {
-                        Color(
-                            palette.surface.0,
-                            palette.surface.1,
-                            palette.surface.2,
-                            0.72,
-                        )
+                        base_mod.rounded_corners(17.0)
                     };
+                    let pad_x = if active { 12.0 } else { 8.5 };
                     Row(
-                        Modifier::empty()
-                            .height_in(34.0, f32::INFINITY)
-                            .glass_effect(
-                                crate::glass::material()
-                                    .shape(LiquidShape::Capsule)
-                                    .tint(chip_tint),
-                            )
+                        chip_mod
                             .clickable(move |_: Point| vm.get().on_select_folder(tab.id))
-                            .padding_symmetric(11.0, 5.0),
+                            .padding_symmetric(pad_x, 5.0),
                         RowSpec::new()
-                            .horizontal_arrangement(LinearArrangement::SpacedBy(4.0))
+                            .horizontal_arrangement(LinearArrangement::SpacedBy(5.0))
                             .vertical_alignment(VerticalAlignment::CenterVertically),
                         move || {
                             TextWithOptions(
                                 tab.title.clone(),
                                 Modifier::empty(),
                                 text_style(
-                                    12.0,
-                                    FontWeight::SEMI_BOLD,
+                                    13.0,
+                                    if active {
+                                        FontWeight::SEMI_BOLD
+                                    } else {
+                                        FontWeight::MEDIUM
+                                    },
                                     if active {
                                         palette.text_on_accent
                                     } else {
-                                        palette.text_secondary
+                                        palette.text_primary
                                     },
                                 ),
                                 single_line_options(),
                             );
-                            if tab.unread_count > 0 {
+                            if tab.unread_count > 0 && active {
                                 Box(
                                     Modifier::empty()
-                                        .background(if active {
-                                            Color::from_rgba_u8(255, 255, 255, 65)
-                                        } else {
-                                            palette.accent_soft
-                                        })
-                                        .rounded_corners(8.0)
-                                        .padding_symmetric(4.5, 1.0),
+                                        .background(Color::from_rgba_u8(255, 255, 255, 64))
+                                        .rounded_corners(9.0)
+                                        .padding_symmetric(6.0, 1.5),
                                     BoxSpec::new().content_alignment(Alignment::CENTER),
                                     move || {
                                         Text(
@@ -496,11 +532,7 @@ fn FolderTabsRow(
                                             text_style(
                                                 11.0,
                                                 FontWeight::BOLD,
-                                                if active {
-                                                    palette.text_on_accent
-                                                } else {
-                                                    palette.accent_text
-                                                },
+                                                palette.text_on_accent,
                                             ),
                                         );
                                     },
@@ -753,18 +785,29 @@ fn DialogRow(
         palette.danger_red
     };
     let menu_cb = Rc::new(on_menu);
-
-    let more_color = Color(
-        meta_color.0,
-        meta_color.1,
-        meta_color.2,
-        meta_color.3 * 0.55,
-    );
+    let menu_secondary = Rc::clone(&menu_cb);
     let mut row_modifier = Modifier::empty()
         .fill_max_width()
-        .padding_symmetric(6.0, 1.0)
+        .padding_symmetric(4.0, 1.0)
         .background(bg)
-        .rounded_corners(10.0);
+        .rounded_corners(14.0)
+        .pointer_input(chat_id, move |scope| {
+            let menu = Rc::clone(&menu_secondary);
+            async move {
+                scope
+                    .await_pointer_event_scope(|await_scope| async move {
+                        loop {
+                            let ev = await_scope.await_pointer_event().await;
+                            if ev.kind == PointerEventKind::Down
+                                && ev.buttons.contains(PointerButton::Secondary)
+                            {
+                                menu();
+                            }
+                        }
+                    })
+                    .await;
+            }
+        });
     if is_drop_hover {
         row_modifier = row_modifier.border(1.5, palette.accent, RoundedCornerShape::uniform(10.0));
     }
@@ -807,9 +850,9 @@ fn DialogRow(
     Row(
         row_modifier
             .clickable(move |_: Point| on_click(chat_id))
-            .padding_each(10.0, 8.0, 4.0, 8.0),
+            .padding_each(12.0, 9.0, 12.0, 9.0),
         RowSpec::new()
-            .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
+            .horizontal_arrangement(LinearArrangement::SpacedBy(10.0))
             .vertical_alignment(VerticalAlignment::CenterVertically),
         move || {
             let dlg = dialog.clone();
@@ -966,63 +1009,37 @@ fn DialogRow(
                         );
                     },
                 );
-            } else {
-                let mc = Rc::clone(&menu_cb);
-                VectorIconButton(
-                    IconKind::More,
-                    IconButtonSpec::compact(Color::from_rgba_u8(0, 0, 0, 0), more_color, 18.0),
-                    move || mc(),
-                );
             }
         },
     );
 }
 
 #[composable]
-fn LoadMoreDialogsFooter(loading: bool, palette: CrangramPalette, vm: Handle<DialogListViewModel>) {
+fn LoadMoreDialogsFooter(palette: CrangramPalette) {
     Box(
         Modifier::empty()
             .fill_max_width()
             .padding_symmetric(12.0, 10.0),
         BoxSpec::new().content_alignment(Alignment::CENTER),
         move || {
-            if loading {
-                Row(
-                    Modifier::empty(),
-                    RowSpec::new()
-                        .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
-                        .vertical_alignment(VerticalAlignment::CenterVertically),
-                    move || {
-                        CircularProgressIndicator(
-                            Modifier::empty().size_points(14.0, 14.0),
-                            palette.accent,
-                            2.0,
-                        );
-                        Text(
-                            "Loading more chats…",
-                            Modifier::empty(),
-                            text_style(12.0, FontWeight::MEDIUM, palette.text_muted),
-                        );
-                    },
-                );
-            } else {
-                Box(
-                    Modifier::empty()
-                        .height_in(32.0, f32::INFINITY)
-                        .background(palette.surface)
-                        .rounded_corners(10.0)
-                        .clickable(move |_: Point| vm.get().on_load_more_dialogs())
-                        .padding_symmetric(14.0, 6.0),
-                    BoxSpec::new().content_alignment(Alignment::CENTER),
-                    move || {
-                        Text(
-                            "Load more chats",
-                            Modifier::empty(),
-                            text_style(12.0, FontWeight::SEMI_BOLD, palette.text_secondary),
-                        );
-                    },
-                );
-            }
+            Row(
+                Modifier::empty(),
+                RowSpec::new()
+                    .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
+                    .vertical_alignment(VerticalAlignment::CenterVertically),
+                move || {
+                    CircularProgressIndicator(
+                        Modifier::empty().size_points(14.0, 14.0),
+                        palette.accent,
+                        2.0,
+                    );
+                    Text(
+                        "Loading more chats…",
+                        Modifier::empty(),
+                        text_style(12.0, FontWeight::MEDIUM, palette.text_muted),
+                    );
+                },
+            );
         },
     );
 }

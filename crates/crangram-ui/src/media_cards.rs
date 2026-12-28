@@ -282,20 +282,21 @@ pub(crate) fn VideoAttachment(
 
             if active_round.is_none() && !inline_gif {
                 Box(
-                    Modifier::empty()
-                        .size_points(48.0, 48.0)
-                        .background(Color::from_rgba_u8(0, 0, 0, 150))
-                        .rounded_corners(24.0),
+                    crate::glass::panel(
+                        Modifier::empty().size_points(46.0, 46.0),
+                        23.0,
+                        Color::from_rgba_u8(12, 26, 44, 150),
+                    ),
                     BoxSpec::new().content_alignment(Alignment::CENTER),
                     move || {
                         if busy {
                             CircularProgressIndicator(
-                                Modifier::empty().size_points(22.0, 22.0),
+                                Modifier::empty().size_points(20.0, 20.0),
                                 Color::from_rgb_u8(255, 255, 255),
                                 2.5,
                             );
                         } else {
-                            VectorIcon(IconKind::Play, Color::from_rgb_u8(255, 255, 255), 22.0);
+                            VectorIcon(IconKind::Play, Color::from_rgb_u8(255, 255, 255), 20.0);
                         }
                     },
                 );
@@ -306,8 +307,8 @@ pub(crate) fn VideoAttachment(
                 Modifier::empty()
                     .align(Alignment::TOP_START)
                     .padding(6.0)
-                    .background(Color::from_rgba_u8(0, 0, 0, 150))
-                    .rounded_corners(6.0)
+                    .background(Color::from_rgba_u8(6, 16, 30, 138))
+                    .rounded_corners(8.0)
                     .padding_symmetric(6.0, 2.0),
                 BoxSpec::new(),
                 move || {
@@ -315,7 +316,7 @@ pub(crate) fn VideoAttachment(
                         badge_inner.clone(),
                         Modifier::empty(),
                         text_style(
-                            10.5,
+                            10.0,
                             FontWeight::SEMI_BOLD,
                             Color::from_rgb_u8(255, 255, 255),
                         ),
@@ -328,8 +329,8 @@ pub(crate) fn VideoAttachment(
                     Modifier::empty()
                         .align(Alignment::BOTTOM_END)
                         .padding(6.0)
-                        .background(Color::from_rgba_u8(0, 0, 0, 160))
-                        .rounded_corners(6.0)
+                        .background(Color::from_rgba_u8(6, 16, 30, 155))
+                        .rounded_corners(8.0)
                         .test_tag(format!("video-save-{message_id}"))
                         .clickable(move |_: Point| {
                             vm.get().on_export_media(chat, message_id);
@@ -348,21 +349,20 @@ pub(crate) fn VideoAttachment(
                         );
                     },
                 );
-            } else if !downloaded && !data.is_round {
-                let status_label = if busy { "Loading…" } else { "Tap to play" };
+            } else if busy && !data.is_round {
                 Box(
                     Modifier::empty()
                         .align(Alignment::BOTTOM_END)
                         .padding(6.0)
-                        .background(Color::from_rgba_u8(0, 0, 0, 150))
-                        .rounded_corners(6.0)
+                        .background(Color::from_rgba_u8(6, 16, 30, 145))
+                        .rounded_corners(8.0)
                         .padding_symmetric(6.0, 2.0),
                     BoxSpec::new(),
                     move || {
                         Text(
-                            status_label,
+                            "Loading…",
                             Modifier::empty(),
-                            text_style(10.5, FontWeight::MEDIUM, Color::from_rgb_u8(255, 255, 255)),
+                            text_style(10.0, FontWeight::MEDIUM, Color::from_rgb_u8(255, 255, 255)),
                         );
                     },
                 );

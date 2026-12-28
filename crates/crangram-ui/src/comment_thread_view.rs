@@ -7,6 +7,7 @@ use crangram_client::{ChatId, ChatMessage, Discussion, DiscussionAction, Discuss
 use cranpose::{
     LaunchedEffect, TextFieldBuffer,
     clipboard_session::clipboard_write_text,
+    liquid::LiquidScrollEdge,
     prelude::{
         Alignment, AnimateScroll, Box, BoxSpec, CollectEvents, Column, ColumnSpec,
         DragAndDropTarget, DragHover, DroppedData, Key, KeyEventType, LazyColumn, LazyColumnSpec,
@@ -535,7 +536,37 @@ fn DiscussionPane(
         view.title.clone()
     };
 
+    let top_overlay_size = rememberMutableStateOf(|| cranpose::prelude::Size::ZERO);
+    let bottom_overlay_size = rememberMutableStateOf(|| cranpose::prelude::Size::ZERO);
+    let insets = window_insets();
+    let safe_top = insets.safe_area.top;
+    let safe_bottom = insets.safe_area.bottom.max(insets.ime.bottom);
+    let has_fallback_post = is_thread && root_col.is_empty() && view_col.post.is_some();
+    let has_status_strip = !matches!(view_col.status, DiscussionStatus::Ready)
+        || (view_col.messages.is_empty() && view_col.status == DiscussionStatus::Ready);
+    let top_estimate = safe_top
+        + 68.0
+        + if has_fallback_post { 38.0 } else { 0.0 }
+        + if has_status_strip { 44.0 } else { 0.0 };
+    let measured_top = top_overlay_size.get().height;
+    let top_chrome_h = if measured_top > 0.0 {
+        measured_top
+    } else {
+        top_estimate
+    };
+    let has_bottom_overlay =
+        !selected_ids.get().is_empty() || can_send || view_col.status == DiscussionStatus::Ready;
+    let measured_bottom = bottom_overlay_size.get().height;
+    let bottom_chrome_h = if !has_bottom_overlay {
+        safe_bottom
+    } else if measured_bottom > 0.0 {
+        measured_bottom
+    } else {
+        safe_bottom + 72.0
+    };
+
     Box(root_modifier, BoxSpec::new(), move || {
+        crate::glass::Wallpaper(palette);
         let view_hdr = Arc::clone(&view_col);
         let entries_list = Rc::clone(&entries_col);
         let msgs_list = Arc::clone(&msgs_col);
@@ -547,12 +578,311 @@ fn DiscussionPane(
         let jump_c = jump_col.clone();
         let send_c = send_col.clone();
 
+        Box(
+            Modifier::empty()
+                .fill_max_size()
+                .clip_to_bounds()
+                .pointer_input(group_chat, move |pointer_scope| async move {
+                    pointer_scope
+                        .await_pointer_event_scope(|await_scope| async move {
+                            loop {
+                                let ev = await_scope.await_pointer_event().await;
+                                if ev.kind == PointerEventKind::Down {
+                                    let _ = focus_manager.clear_focus();
+                                }
+                            }
+                        })
+                        .await;
+                }),
+            BoxSpec::new(),
+            move || {
+                let entries_lazy = Rc::clone(&entries_list);
+                let msgs_lazy = Arc::clone(&msgs_list);
+                let root_lazy = Arc::clone(&root_list);
+                let jump_lazy = jump_c.clone();
+
+                LazyColumn(
+                    Modifier::empty().fill_max_size(),
+                    list_state,
+                    LazyColumnSpec::new()
+                        .reverse_layout(true)
+                        .content_padding(PaddingValues::new(
+                            14.0,
+                            top_chrome_h + 4.0,
+                            14.0,
+                            bottom_chrome_h + 6.0,
+                        )),
+                    move |scope| {
+                        let ent_key = Rc::clone(&entries_lazy);
+                        let ent_type = Rc::clone(&entries_lazy);
+                        let ent_body = Rc::clone(&entries_lazy);
+                        let msgs_body = Arc::clone(&msgs_lazy);
+                        let root_body = Arc::clone(&root_lazy);
+                        scope.items(
+                            LazyItems::new(total_items)
+                                .key(move |rev_idx| ent_key[total_items - 1 - rev_idx].stable_key())
+                                .content_type(move |rev_idx| {
+                                    ent_type[total_items - 1 - rev_idx].content_type()
+                                }),
+                            move |rev_idx| {
+                                let entry = ent_body[total_items - 1 - rev_idx].clone();
+                                match entry {
+                                    DiscussionEntry::RootPost { msg_index, .. } => {
+                                        let Some(msg) = root_body.get(msg_index).cloned() else {
+                                            return;
+                                        };
+                                        let jump_msg = jump_lazy.clone();
+                                        Box(
+                                            Modifier::empty()
+                                                .fill_max_width()
+                                                .padding_vertical(4.0),
+                                            BoxSpec::new(),
+                                            move || {
+                                                MessageItemRow(
+                                                    MessageRowData {
+                                                        chat_id: root_chat,
+                                                        msg: msg.clone(),
+                                                        is_group: false,
+                                                        show_sender_avatar: false,
+                                                        grouped_with_prev: false,
+                                                        grouped_with_next: false,
+                                                        highlighted: highlighted_msg
+                                                            == Some(msg.id),
+                                                        checked: false,
+                                                        bubble_max_w,
+                                                        media_vm: deps.media_vm,
+                                                        voice_speed,
+                                                        selected_msg,
+                                                        selected_ids,
+                                                    },
+                                                    revealed_spoilers,
+                                                    lightbox_photo,
+                                                    jump_msg.clone(),
+                                                    palette,
+                                                    vm,
+                                                );
+                                            },
+                                        );
+                                    }
+                                    DiscussionEntry::RootAlbum { count, .. } => {
+                                        let slice = &root_body[..count.min(root_body.len())];
+                                        let album_items: Arc<[ChatMessage]> = Arc::from(slice);
+                                        let open_actions = IdCallback::new(move |msg_id| {
+                                            selected_msg
+                                                .set(Some(MessageSelection::Actions(msg_id)));
+                                        });
+                                        Box(
+                                            Modifier::empty()
+                                                .fill_max_width()
+                                                .padding_vertical(4.0),
+                                            BoxSpec::new(),
+                                            move || {
+                                                MediaAlbumBubble(
+                                                    AlbumBubbleData {
+                                                        chat_id: root_chat,
+                                                        items: Arc::clone(&album_items),
+                                                        is_group: false,
+                                                        grouped_with_prev: false,
+                                                        grouped_with_next: false,
+                                                        highlighted: false,
+                                                        bubble_max_w,
+                                                        media_vm: deps.media_vm,
+                                                        on_open_actions: open_actions.clone(),
+                                                    },
+                                                    revealed_spoilers,
+                                                    lightbox_photo,
+                                                    palette,
+                                                    vm,
+                                                );
+                                            },
+                                        );
+                                    }
+                                    DiscussionEntry::CommentsDivider { label } => {
+                                        CenteredPillDivider(
+                                            label,
+                                            palette.accent_soft,
+                                            palette.accent_text,
+                                        );
+                                    }
+                                    DiscussionEntry::Timeline(TimelineItem::LoadOlder) => {
+                                        Box(
+                                            Modifier::empty()
+                                                .fill_max_width()
+                                                .padding_vertical(4.0),
+                                            BoxSpec::new().content_alignment(Alignment::CENTER),
+                                            move || {
+                                                PillButtonEnabled(
+                                                    "Load older".into(),
+                                                    palette.surface,
+                                                    palette.accent_text,
+                                                    !busy,
+                                                    Modifier::empty(),
+                                                    move || {
+                                                        discussion_vm
+                                                            .get()
+                                                            .on_action(DiscussionAction::Older);
+                                                    },
+                                                );
+                                            },
+                                        );
+                                    }
+                                    DiscussionEntry::Timeline(TimelineItem::DateDivider {
+                                        label,
+                                        ..
+                                    }) => {
+                                        CenteredPillDivider(
+                                            label,
+                                            palette.sidebar_bg,
+                                            palette.text_secondary,
+                                        );
+                                    }
+                                    DiscussionEntry::Timeline(TimelineItem::UnreadDivider) => {}
+                                    DiscussionEntry::Timeline(TimelineItem::Album {
+                                        start_index,
+                                        count,
+                                        first_msg_id,
+                                        last_msg_id,
+                                        grouped_with_prev,
+                                        grouped_with_next,
+                                    }) => {
+                                        let end = (start_index + count).min(msgs_body.len());
+                                        let Some(slice) = msgs_body.get(start_index..end) else {
+                                            return;
+                                        };
+                                        let album_items: Arc<[ChatMessage]> = Arc::from(slice);
+                                        let top_gap = if grouped_with_prev { 2.0 } else { 6.0 };
+                                        let is_highlighted = highlighted_msg.is_some_and(|id| {
+                                            id >= first_msg_id && id <= last_msg_id
+                                        });
+                                        let is_selected = {
+                                            let sel = selected_ids.get();
+                                            slice.iter().any(|m| sel.contains(&m.id))
+                                        };
+                                        let on_open_actions = IdCallback::new(move |msg_id| {
+                                            if !selected_ids.get_non_reactive().is_empty() {
+                                                toggle_selected_id(selected_ids, msg_id);
+                                            } else {
+                                                selected_msg
+                                                    .set(Some(MessageSelection::Actions(msg_id)));
+                                                vm.get()
+                                                    .on_load_message_read_by(group_chat, msg_id);
+                                            }
+                                        });
+                                        Box(
+                                            Modifier::empty()
+                                                .fill_max_width()
+                                                .padding_each(0.0, top_gap, 0.0, 0.0),
+                                            BoxSpec::new(),
+                                            move || {
+                                                MediaAlbumBubble(
+                                                    AlbumBubbleData {
+                                                        chat_id: group_chat,
+                                                        items: Arc::clone(&album_items),
+                                                        is_group: true,
+                                                        grouped_with_prev,
+                                                        grouped_with_next,
+                                                        highlighted: is_highlighted || is_selected,
+                                                        bubble_max_w,
+                                                        media_vm: deps.media_vm,
+                                                        on_open_actions: on_open_actions.clone(),
+                                                    },
+                                                    revealed_spoilers,
+                                                    lightbox_photo,
+                                                    palette,
+                                                    vm,
+                                                );
+                                            },
+                                        );
+                                    }
+                                    DiscussionEntry::Timeline(TimelineItem::Message {
+                                        msg_index,
+                                        grouped_with_prev,
+                                        grouped_with_next,
+                                        ..
+                                    }) => {
+                                        let Some(msg) = msgs_body.get(msg_index).cloned() else {
+                                            return;
+                                        };
+                                        let top_gap = if grouped_with_prev { 2.0 } else { 6.0 };
+                                        let is_highlighted = highlighted_msg == Some(msg.id);
+                                        let is_checked = selected_ids.get().contains(&msg.id);
+                                        let jump_msg = jump_lazy.clone();
+                                        Box(
+                                            Modifier::empty()
+                                                .fill_max_width()
+                                                .padding_each(0.0, top_gap, 0.0, 0.0),
+                                            BoxSpec::new(),
+                                            move || {
+                                                MessageItemRow(
+                                                    MessageRowData {
+                                                        chat_id: group_chat,
+                                                        msg: msg.clone(),
+                                                        is_group: true,
+                                                        show_sender_avatar: true,
+                                                        grouped_with_prev,
+                                                        grouped_with_next,
+                                                        highlighted: is_highlighted || is_checked,
+                                                        checked: is_checked,
+                                                        bubble_max_w,
+                                                        media_vm: deps.media_vm,
+                                                        voice_speed,
+                                                        selected_msg,
+                                                        selected_ids,
+                                                    },
+                                                    revealed_spoilers,
+                                                    lightbox_photo,
+                                                    jump_msg.clone(),
+                                                    palette,
+                                                    vm,
+                                                );
+                                            },
+                                        );
+                                    }
+                                }
+                            },
+                        );
+                    },
+                );
+                CrangramVerticalScrollbar(
+                    list_state,
+                    palette,
+                    Modifier::empty().align(Alignment::CENTER_END).padding_each(
+                        0.0,
+                        top_chrome_h,
+                        0.0,
+                        bottom_chrome_h,
+                    ),
+                );
+                Box(
+                    Modifier::empty().align(Alignment::BOTTOM_END).padding_each(
+                        0.0,
+                        0.0,
+                        0.0,
+                        bottom_chrome_h,
+                    ),
+                    BoxSpec::new(),
+                    move || {
+                        ScrollToBottomOverlay(list_state, unseen_below, 0, palette);
+                    },
+                );
+            },
+        );
+
+        crate::glass::ScrollEdgeOverlay(LiquidScrollEdge::Top, top_chrome_h + 12.0);
+        crate::glass::ScrollEdgeOverlay(LiquidScrollEdge::Bottom, bottom_chrome_h + 12.0);
+
+        let view_top = Arc::clone(&view_hdr);
+        let root_top = Arc::clone(&root_col);
         Column(
-            Modifier::empty().fill_max_size(),
+            Modifier::empty()
+                .fill_max_width()
+                .align(Alignment::TOP_CENTER)
+                .report_size_state(top_overlay_size)
+                .padding_each(0.0, safe_top, 0.0, 0.0),
             ColumnSpec::new(),
             move || {
                 DiscussionHeader(
-                    Arc::clone(&view_hdr),
+                    Arc::clone(&view_top),
                     group_chat,
                     is_thread,
                     busy,
@@ -560,17 +890,20 @@ fn DiscussionPane(
                     discussion_vm,
                     vm,
                 );
-                // Fallback compact post pill when opened without hydrated root ChatMessage (e.g. preview fixtures).
                 if is_thread
-                    && root_list.is_empty()
-                    && let Some(preview) = &view_hdr.post
+                    && root_top.is_empty()
+                    && let Some(preview) = &view_top.post
                 {
                     let text = preview.clone();
                     Box(
-                        Modifier::empty()
-                            .fill_max_width()
-                            .background(palette.accent_soft)
-                            .padding_symmetric(14.0, 8.0),
+                        crate::glass::panel(
+                            Modifier::empty()
+                                .fill_max_width()
+                                .padding_symmetric(12.0, 3.0),
+                            16.0,
+                            palette.accent_soft,
+                        )
+                        .padding_symmetric(12.0, 6.0),
                         BoxSpec::new(),
                         move || {
                             TextWithOptions(
@@ -582,312 +915,18 @@ fn DiscussionPane(
                         },
                     );
                 }
+                DiscussionStatusStrip(Arc::clone(&view_top), is_thread, palette);
+            },
+        );
 
-                DiscussionStatusStrip(Arc::clone(&view_hdr), is_thread, palette);
-
-                let entries_box = Rc::clone(&entries_list);
-                let msgs_box = Arc::clone(&msgs_list);
-                let root_box = Arc::clone(&root_list);
-                let jump_box = jump_c.clone();
-
-                Box(
-                    Modifier::empty()
-                        .fill_max_width()
-                        .weight(1.0)
-                        .clip_to_bounds()
-                        .pointer_input(group_chat, move |pointer_scope| async move {
-                            pointer_scope
-                                .await_pointer_event_scope(|await_scope| async move {
-                                    loop {
-                                        let ev = await_scope.await_pointer_event().await;
-                                        if ev.kind == PointerEventKind::Down {
-                                            let _ = focus_manager.clear_focus();
-                                        }
-                                    }
-                                })
-                                .await;
-                        }),
-                    BoxSpec::new(),
-                    move || {
-                        let entries_lazy = Rc::clone(&entries_box);
-                        let msgs_lazy = Arc::clone(&msgs_box);
-                        let root_lazy = Arc::clone(&root_box);
-                        let jump_lazy = jump_box.clone();
-
-                        LazyColumn(
-                            Modifier::empty().fill_max_size(),
-                            list_state,
-                            LazyColumnSpec::new()
-                                .reverse_layout(true)
-                                .content_padding(PaddingValues::symmetric(14.0, 8.0)),
-                            move |scope| {
-                                let ent_key = Rc::clone(&entries_lazy);
-                                let ent_type = Rc::clone(&entries_lazy);
-                                let ent_body = Rc::clone(&entries_lazy);
-                                let msgs_body = Arc::clone(&msgs_lazy);
-                                let root_body = Arc::clone(&root_lazy);
-                                scope.items(
-                                    LazyItems::new(total_items)
-                                        .key(move |rev_idx| {
-                                            ent_key[total_items - 1 - rev_idx].stable_key()
-                                        })
-                                        .content_type(move |rev_idx| {
-                                            ent_type[total_items - 1 - rev_idx].content_type()
-                                        }),
-                                    move |rev_idx| {
-                                        let entry = ent_body[total_items - 1 - rev_idx].clone();
-                                        match entry {
-                                            DiscussionEntry::RootPost { msg_index, .. } => {
-                                                let Some(msg) = root_body.get(msg_index).cloned()
-                                                else {
-                                                    return;
-                                                };
-                                                let jump_msg = jump_lazy.clone();
-                                                Box(
-                                                    Modifier::empty()
-                                                        .fill_max_width()
-                                                        .padding_vertical(4.0),
-                                                    BoxSpec::new(),
-                                                    move || {
-                                                        MessageItemRow(
-                                                            MessageRowData {
-                                                                chat_id: root_chat,
-                                                                msg: msg.clone(),
-                                                                is_group: true,
-                                                                grouped_with_prev: false,
-                                                                grouped_with_next: false,
-                                                                highlighted: highlighted_msg
-                                                                    == Some(msg.id),
-                                                                checked: false,
-                                                                bubble_max_w,
-                                                                media_vm: deps.media_vm,
-                                                                voice_speed,
-                                                                selected_msg,
-                                                                selected_ids,
-                                                            },
-                                                            revealed_spoilers,
-                                                            lightbox_photo,
-                                                            jump_msg.clone(),
-                                                            palette,
-                                                            vm,
-                                                        );
-                                                    },
-                                                );
-                                            }
-                                            DiscussionEntry::RootAlbum { count, .. } => {
-                                                let slice =
-                                                    &root_body[..count.min(root_body.len())];
-                                                let album_items: Arc<[ChatMessage]> =
-                                                    Arc::from(slice);
-                                                let open_actions = IdCallback::new(move |msg_id| {
-                                                    selected_msg.set(Some(
-                                                        MessageSelection::Actions(msg_id),
-                                                    ));
-                                                });
-                                                Box(
-                                                    Modifier::empty()
-                                                        .fill_max_width()
-                                                        .padding_vertical(4.0),
-                                                    BoxSpec::new(),
-                                                    move || {
-                                                        MediaAlbumBubble(
-                                                            AlbumBubbleData {
-                                                                chat_id: root_chat,
-                                                                items: Arc::clone(&album_items),
-                                                                is_group: true,
-                                                                grouped_with_prev: false,
-                                                                grouped_with_next: false,
-                                                                highlighted: false,
-                                                                bubble_max_w,
-                                                                media_vm: deps.media_vm,
-                                                                on_open_actions: open_actions
-                                                                    .clone(),
-                                                            },
-                                                            revealed_spoilers,
-                                                            lightbox_photo,
-                                                            palette,
-                                                            vm,
-                                                        );
-                                                    },
-                                                );
-                                            }
-                                            DiscussionEntry::CommentsDivider { label } => {
-                                                CenteredPillDivider(
-                                                    label,
-                                                    palette.accent_soft,
-                                                    palette.accent_text,
-                                                );
-                                            }
-                                            DiscussionEntry::Timeline(TimelineItem::LoadOlder) => {
-                                                Box(
-                                                    Modifier::empty()
-                                                        .fill_max_width()
-                                                        .padding_vertical(4.0),
-                                                    BoxSpec::new()
-                                                        .content_alignment(Alignment::CENTER),
-                                                    move || {
-                                                        PillButtonEnabled(
-                                                            "Load older".into(),
-                                                            palette.surface,
-                                                            palette.accent_text,
-                                                            !busy,
-                                                            Modifier::empty(),
-                                                            move || {
-                                                                discussion_vm.get().on_action(
-                                                                    DiscussionAction::Older,
-                                                                );
-                                                            },
-                                                        );
-                                                    },
-                                                );
-                                            }
-                                            DiscussionEntry::Timeline(
-                                                TimelineItem::DateDivider { label, .. },
-                                            ) => {
-                                                CenteredPillDivider(
-                                                    label,
-                                                    palette.sidebar_bg,
-                                                    palette.text_secondary,
-                                                );
-                                            }
-                                            DiscussionEntry::Timeline(
-                                                TimelineItem::UnreadDivider,
-                                            ) => {}
-                                            DiscussionEntry::Timeline(TimelineItem::Album {
-                                                start_index,
-                                                count,
-                                                first_msg_id,
-                                                last_msg_id,
-                                                grouped_with_prev,
-                                                grouped_with_next,
-                                            }) => {
-                                                let end =
-                                                    (start_index + count).min(msgs_body.len());
-                                                let Some(slice) = msgs_body.get(start_index..end)
-                                                else {
-                                                    return;
-                                                };
-                                                let album_items: Arc<[ChatMessage]> =
-                                                    Arc::from(slice);
-                                                let top_gap =
-                                                    if grouped_with_prev { 2.0 } else { 6.0 };
-                                                let is_highlighted =
-                                                    highlighted_msg.is_some_and(|id| {
-                                                        id >= first_msg_id && id <= last_msg_id
-                                                    });
-                                                let is_selected = {
-                                                    let sel = selected_ids.get();
-                                                    slice.iter().any(|m| sel.contains(&m.id))
-                                                };
-                                                let on_open_actions =
-                                                    IdCallback::new(move |msg_id| {
-                                                        if !selected_ids
-                                                            .get_non_reactive()
-                                                            .is_empty()
-                                                        {
-                                                            toggle_selected_id(
-                                                                selected_ids,
-                                                                msg_id,
-                                                            );
-                                                        } else {
-                                                            selected_msg.set(Some(
-                                                                MessageSelection::Actions(msg_id),
-                                                            ));
-                                                            vm.get().on_load_message_read_by(
-                                                                group_chat, msg_id,
-                                                            );
-                                                        }
-                                                    });
-                                                Box(
-                                                    Modifier::empty()
-                                                        .fill_max_width()
-                                                        .padding_each(0.0, top_gap, 0.0, 0.0),
-                                                    BoxSpec::new(),
-                                                    move || {
-                                                        MediaAlbumBubble(
-                                                            AlbumBubbleData {
-                                                                chat_id: group_chat,
-                                                                items: Arc::clone(&album_items),
-                                                                is_group: true,
-                                                                grouped_with_prev,
-                                                                grouped_with_next,
-                                                                highlighted: is_highlighted
-                                                                    || is_selected,
-                                                                bubble_max_w,
-                                                                media_vm: deps.media_vm,
-                                                                on_open_actions: on_open_actions
-                                                                    .clone(),
-                                                            },
-                                                            revealed_spoilers,
-                                                            lightbox_photo,
-                                                            palette,
-                                                            vm,
-                                                        );
-                                                    },
-                                                );
-                                            }
-                                            DiscussionEntry::Timeline(TimelineItem::Message {
-                                                msg_index,
-                                                grouped_with_prev,
-                                                grouped_with_next,
-                                                ..
-                                            }) => {
-                                                let Some(msg) = msgs_body.get(msg_index).cloned()
-                                                else {
-                                                    return;
-                                                };
-                                                let top_gap =
-                                                    if grouped_with_prev { 2.0 } else { 6.0 };
-                                                let is_highlighted =
-                                                    highlighted_msg == Some(msg.id);
-                                                let is_checked =
-                                                    selected_ids.get().contains(&msg.id);
-                                                let jump_msg = jump_lazy.clone();
-                                                Box(
-                                                    Modifier::empty()
-                                                        .fill_max_width()
-                                                        .padding_each(0.0, top_gap, 0.0, 0.0),
-                                                    BoxSpec::new(),
-                                                    move || {
-                                                        MessageItemRow(
-                                                            MessageRowData {
-                                                                chat_id: group_chat,
-                                                                msg: msg.clone(),
-                                                                is_group: true,
-                                                                grouped_with_prev,
-                                                                grouped_with_next,
-                                                                highlighted: is_highlighted
-                                                                    || is_checked,
-                                                                checked: is_checked,
-                                                                bubble_max_w,
-                                                                media_vm: deps.media_vm,
-                                                                voice_speed,
-                                                                selected_msg,
-                                                                selected_ids,
-                                                            },
-                                                            revealed_spoilers,
-                                                            lightbox_photo,
-                                                            jump_msg.clone(),
-                                                            palette,
-                                                            vm,
-                                                        );
-                                                    },
-                                                );
-                                            }
-                                        }
-                                    },
-                                );
-                            },
-                        );
-                        CrangramVerticalScrollbar(
-                            list_state,
-                            palette,
-                            Modifier::empty().align(Alignment::CENTER_END),
-                        );
-                        ScrollToBottomOverlay(list_state, unseen_below, 0, palette);
-                    },
-                );
-
+        let view_bot = Arc::clone(&view_hdr);
+        Column(
+            Modifier::empty()
+                .fill_max_width()
+                .align(Alignment::BOTTOM_CENTER)
+                .report_size_state(bottom_overlay_size),
+            ColumnSpec::new(),
+            move || {
                 let active_selection = selected_ids.get();
                 if !active_selection.is_empty() {
                     let selected_count = active_selection.len();
@@ -955,7 +994,7 @@ fn DiscussionPane(
                     );
                 } else {
                     DiscussionReadOnlyBar(
-                        view_hdr.status == DiscussionStatus::Ready,
+                        view_bot.status == DiscussionStatus::Ready,
                         needs_join,
                         palette,
                         discussion_vm,

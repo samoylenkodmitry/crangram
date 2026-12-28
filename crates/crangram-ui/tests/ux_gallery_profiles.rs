@@ -315,3 +315,40 @@ fn archived_chats_grouped_banner_opens_archived_folder() {
         commands.borrow()
     );
 }
+
+#[test]
+fn two_fingers_zoom_the_active_photo_without_paging() {
+    use cranpose::prelude::{PointerId, PointerSource};
+
+    let mut snap = conversation();
+    snap.active_messages = vec![photo_message(11, "First"), photo_message(12, "Second")];
+    let mut robot = render(snap, |_| {});
+    assert!(robot.find_by_tag("photo-attachment-11").click());
+    robot.wait_for_motion();
+    let stage = robot.find_by_tag("gallery-stage").bounds().expect("stage");
+    let (x, y) = (stage.width / 2.0, stage.height / 2.0);
+    let finger = PointerId(2);
+    let shell = robot.shell_mut();
+    shell.set_pointer_source(PointerSource::Touch);
+    shell.set_cursor(x - 40.0, y);
+    assert!(shell.pointer_pressed());
+    assert!(shell.secondary_pointer_pressed(finger, x + 40.0, y, None));
+    for step in 1..=8 {
+        let spread = 40.0 + 5.0 * step as f32;
+        shell.set_cursor(x - spread, y);
+        assert!(shell.secondary_pointer_moved(finger, x + spread, y, None));
+    }
+    assert!(shell.secondary_pointer_released(finger, x + 80.0, y, None));
+    shell.pointer_released();
+    robot.wait_for_motion();
+    let texts = robot.get_all_text();
+    let percent = texts
+        .iter()
+        .find_map(|s| s.strip_suffix('%')?.parse::<u32>().ok())
+        .expect("zoom percentage");
+    assert!(percent > 100, "{texts:?}");
+    robot.find_by_text("1 of 2 · 12:11").assert_exists();
+    robot.drag(x * 1.8, y, x * 0.2, y);
+    robot.wait_for_motion();
+    robot.find_by_text("1 of 2 · 12:11").assert_exists();
+}
