@@ -35,3 +35,5 @@ log.workspace = true
 
 [dev-dependencies]
 cranpose-testing = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "6d3393019729a51d14757876e428627e1e03e9a2" }
+png = "0.18.1"
+pollster = "1.0.3"

@@ -418,10 +418,8 @@ fn AlbumTile(
                 BoxSpec::new().content_alignment(Alignment::CENTER),
                 move || {
                     if let Some(raw) = bytes.clone().filter(|b| !b.is_empty()) {
-                        let prefix = format!("album-photo-{}-{msg_id}", chat_id.stable_key());
-                        let key = content_image_key(&prefix, &raw);
                         AsyncImage(
-                            ImageRequest::bytes(key, raw.to_arc()),
+                            crate::photo_request(chat_id, msg_id, &raw),
                             Some("Album photo".to_string()),
                             Modifier::empty().fill_max_size(),
                             ContentScale::Fit,

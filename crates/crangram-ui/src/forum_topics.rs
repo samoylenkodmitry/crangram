@@ -3,15 +3,14 @@
 use std::sync::Arc;
 
 use crangram_client::{
-    TopicHistory,
+    ForumPaging, TopicHistory,
     model::{ChatId, ForumTopicSummary},
 };
 use cranpose::{
     prelude::{
         Alignment, Box, BoxSpec, Brush, Color, Column, ColumnSpec, CornerRadii, LazyColumn,
-        LazyColumnSpec, LazyItems, LazyListScope, LinearArrangement, Modifier, PaddingValues,
-        Point, Row, RowSpec, Text, TextWithOptions, VerticalAlignment, composable,
-        rememberLazyListState,
+        LazyColumnSpec, LazyItems, LazyListScope, LazyListState, LinearArrangement, Modifier,
+        PaddingValues, Point, Row, RowSpec, Text, TextWithOptions, VerticalAlignment, composable,
     },
     text::FontWeight,
 };
@@ -22,7 +21,7 @@ use crate::{
     motion::{CountBadge, Entrance, entering, rememberTouch},
     presentation::ChatViewModel,
     theme::{CrangramPalette, avatar_color, text_style},
-    widgets::{CrangramVerticalScrollbar, GlassHairline, single_line_options},
+    widgets::{CrangramVerticalScrollbar, GlassHairline, PillButton, single_line_options},
 };
 
 const ROW_RADIUS: f32 = 18.0;
@@ -40,11 +39,12 @@ pub(crate) struct CoveredEdges {
 pub(crate) fn ForumTopicsPage(
     chat_id: ChatId,
     topics: Arc<[ForumTopicSummary]>,
+    list: LazyListState,
+    paging: ForumPaging,
     covered: CoveredEdges,
     palette: CrangramPalette,
     vm: Handle<ChatViewModel>,
 ) {
-    let list = rememberLazyListState();
     Box(
         crate::glass::list_veil(Modifier::empty(), palette)
             .fill_max_size()
@@ -83,6 +83,9 @@ pub(crate) fn ForumTopicsPage(
                             }
                         },
                     );
+                    if matches!(paging, ForumPaging::Retry | ForumPaging::Loading) {
+                        scope.item(move || ForumFooter(chat_id, paging, palette, vm));
+                    }
                 },
             );
             CrangramVerticalScrollbar(
@@ -95,6 +98,38 @@ pub(crate) fn ForumTopicsPage(
                     covered.bottom,
                 ),
             );
+        },
+    );
+}
+
+#[composable]
+fn ForumFooter(
+    chat_id: ChatId,
+    paging: ForumPaging,
+    palette: CrangramPalette,
+    vm: Handle<ChatViewModel>,
+) {
+    Box(
+        Modifier::empty()
+            .fill_max_width()
+            .padding_symmetric(12.0, 8.0),
+        BoxSpec::new().content_alignment(Alignment::CENTER),
+        move || {
+            if paging == ForumPaging::Retry {
+                PillButton(
+                    "Retry loading topics".into(),
+                    palette.surface,
+                    palette.accent_text,
+                    Modifier::empty().test_tag("retry-forum-topics"),
+                    move || vm.get().on_load_more_topics(chat_id, ForumPaging::Retry),
+                );
+            } else {
+                Text(
+                    "Loading topics…",
+                    Modifier::empty().test_tag("loading-forum-topics"),
+                    text_style(13.0, FontWeight::NORMAL, palette.text_secondary),
+                );
+            }
         },
     );
 }
@@ -172,6 +207,21 @@ impl TopicLine {
         }
     }
 
+    fn description(&self) -> String {
+        let mut label = self.title.clone();
+        if self.pinned {
+            label.push_str(", pinned");
+        }
+        if self.closed {
+            label.push_str(", closed");
+        }
+        if self.unread > 0 {
+            use std::fmt::Write as _;
+            let _ = write!(label, ", {} unread", self.unread);
+        }
+        label
+    }
+
     fn tag(&self) -> String {
         match self.id {
             Some(id) => format!("forum-topic-{id}"),
@@ -206,6 +256,7 @@ fn TopicRow(
                 on_open(id);
             })
             .test_tag(line.tag())
+            .content_description(line.description())
             .padding_symmetric(12.0, 9.0),
         RowSpec::new()
             .horizontal_arrangement(LinearArrangement::SpacedBy(10.0))

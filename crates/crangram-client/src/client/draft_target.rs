@@ -96,6 +96,7 @@ impl DraftTarget {
                 .or_else(|| {
                     c.forum_topics
                         .get(&key)?
+                        .rows()
                         .iter()
                         .find(|t| t.id == id)?
                         .draft
@@ -142,7 +143,7 @@ impl DraftTarget {
                 if let Some(topic) = c
                     .forum_topics
                     .get_mut(&key)
-                    .and_then(|topics| topics.iter_mut().find(|t| t.id == id))
+                    .and_then(|topics| topics.rows.iter_mut().find(|t| t.id == id))
                 {
                     topic.draft = draft;
                 }

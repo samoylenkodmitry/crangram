@@ -370,6 +370,7 @@ pub(crate) fn migrate_home_dc(c: &mut TelegramClient, target_dc: DcId) {
     c.link.connect_now(unix_time_ms());
     super::scheduled::disconnected(c);
     super::chat_tools::disconnect_searches(c);
+    super::expressions::disconnect_forums(c);
     c.pending_rpcs.clear();
     c.connection = ConnectionStatus::Connecting;
     if let Err(err) = save_session(&c.session) {

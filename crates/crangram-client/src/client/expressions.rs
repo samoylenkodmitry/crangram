@@ -8,8 +8,8 @@ use cranpose_services::unix_time_secs;
 
 use super::{PendingRpc, TelegramClient, messaging, random_i64, sync};
 use crate::{
-    TopicHistory,
-    forum::{TopicNews, read_topic, receive_message, topic_of, topic_rows},
+    ForumRequest, TopicHistory,
+    forum::{TopicNews, read_topic, topic_of},
     model::{
         ChatId, ChatMessage, DirtySlices, MessageReadByState, ReadReceiptParticipant, SavedGifItem,
         SharedBytes, StickerItem, StickerSetSummary,
@@ -320,40 +320,62 @@ pub(crate) fn finish_message_read_by_loading(
 }
 
 pub(crate) fn fetch_forum_topics(c: &mut TelegramClient, chat: ChatId) {
-    let ChatId::Channel(cid) = chat else {
-        return;
-    };
-    if !c.link.is_ready() || !c.chats.get(&cid).is_some_and(|rec| rec.is_forum) {
+    request_forum_page(c, chat, ForumRequest::Refresh);
+}
+
+pub(super) fn request_forum_page(c: &mut TelegramClient, chat: ChatId, action: ForumRequest) {
+    let ChatId::Channel(cid) = chat else { return };
+    if !c.chats.get(&cid).is_some_and(|rec| rec.is_forum) {
         return;
     }
     let Some(peer) = c.input_peer_for(chat) else {
         return;
     };
-    let req = functions::messages::GetForumTopics {
-        peer,
-        q: None,
-        icon_emoji_id: None,
-        closed: None,
-        offset_date: 0,
-        offset_id: 0,
-        offset_topic: 0,
-        limit: 40,
+    let list = c.forum_topics.entry(chat.stable_key()).or_default();
+    let Some(request) = list.request(peer, action) else {
+        return;
     };
-    c.send_rpc_tracked(&req, PendingRpc::GetForumTopics { chat });
+    let pending = PendingRpc::GetForumTopics { chat };
+    if !c.link.is_ready()
+        || super::tracked_rpc(&mut c.link, &mut c.pending_rpcs, &request, pending).is_err()
+    {
+        list.fail();
+    }
+    c.mark_dirty_slices(DirtySlices::MESSAGES);
+}
+
+pub(super) fn fail_forum_page(c: &mut TelegramClient, chat: ChatId) {
+    if let Some(list) = c.forum_topics.get_mut(&chat.stable_key()) {
+        list.fail();
+        if c.active_chat == Some(chat) {
+            c.mark_dirty_slices(DirtySlices::MESSAGES);
+        }
+    }
+}
+
+pub(super) fn disconnect_forums(c: &mut TelegramClient) {
+    for list in c.forum_topics.values_mut() {
+        list.fail();
+    }
 }
 
 pub(crate) fn on_forum_topics(c: &mut TelegramClient, chat: ChatId, body: &[u8]) {
-    let Ok(resp) = types::messages::ForumTopics::from_bytes(body) else {
+    let Ok(response) = types::messages::ForumTopics::from_bytes(body) else {
+        fail_forum_page(c, chat);
         return;
     };
-    sync::ingest_users_chats(c, &resp.users, &resp.chats);
-    let mut topics = topic_rows(resp, &c.users, &c.chats, unix_time_secs() as i32);
-    for topic in &mut topics {
-        if let Some(draft) = c.topic_drafts.get(&(chat.stable_key(), topic.id)) {
-            topic.draft = Some(draft.clone());
-        }
-    }
-    c.forum_topics.insert(chat.stable_key(), topics);
+    sync::ingest_users_chats(c, &response.users, &response.chats);
+    let key = chat.stable_key();
+    let Some(list) = c.forum_topics.get_mut(&key) else {
+        return;
+    };
+    list.apply_page(
+        response,
+        &c.users,
+        &c.chats,
+        unix_time_secs() as i32,
+        |id| c.topic_drafts.get(&(key, id)).cloned(),
+    );
     if c.active_chat == Some(chat) {
         c.mark_dirty_slices(DirtySlices::MESSAGES);
     }
@@ -366,11 +388,11 @@ pub(super) fn observe_topic_message(
     chat: ChatId,
     message: &ChatMessage,
 ) {
-    let Some(rows) = c.forum_topics.get_mut(&chat.stable_key()) else {
+    let Some(list) = c.forum_topics.get_mut(&chat.stable_key()) else {
         return;
     };
     let topic_id = topic_of(raw);
-    let news = receive_message(rows, message, topic_id, unix_time_secs() as i32);
+    let news = list.observe(message, topic_id, unix_time_secs() as i32);
     if c.active_chat != Some(chat) {
         return;
     }
@@ -387,7 +409,7 @@ pub(super) fn mark_topic_read(c: &mut TelegramClient, chat: ChatId, topic_id: i3
     let Some(read) = c
         .forum_topics
         .get_mut(&key)
-        .and_then(|rows| read_topic(rows, topic_id, max_id))
+        .and_then(|list| read_topic(&mut list.rows, topic_id, max_id))
     else {
         return;
     };

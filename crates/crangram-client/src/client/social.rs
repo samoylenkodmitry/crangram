@@ -203,7 +203,7 @@ fn open_destination(c: &mut TelegramClient, chat: ChatId, destination: Destinati
             if let Some(topic) = c
                 .forum_topics
                 .get(&chat.stable_key())
-                .and_then(|topics| topics.iter().find(|t| i64::from(t.id) == post))
+                .and_then(|topics| topics.rows().iter().find(|t| i64::from(t.id) == post))
             {
                 let topic = crate::TopicHistory::new(chat, topic.id, None);
                 sync::open_chat(c, Some(chat), Some(topic));

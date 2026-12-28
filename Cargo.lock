@@ -880,6 +880,8 @@ dependencies = [
  "cranpose-testing",
  "cranpose-ui-graphics",
  "log",
+ "png",
+ "pollster",
 ]
 
 [[package]]

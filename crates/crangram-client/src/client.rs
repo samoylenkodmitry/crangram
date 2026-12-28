@@ -55,9 +55,8 @@ use crate::{
         ActiveSessionSummary, AppSnapshot, AuthStage, ChannelMembershipAction, ChatId,
         ChatInfoView, ChatMessage, ClientCommand, ConnectionStatus, ContactSummary, DeliveryState,
         DialogSummary, DirtySlices, ExpressionPickerState, FolderPage, FolderTab,
-        ForumTopicSummary, InChatSearchState, MessageAttachment, MessageReadByState,
-        PinnedMessageSummary, RemoteVideoStream, SharedBytes, SharedMediaTab, TextSpan,
-        VoipCallView,
+        InChatSearchState, MessageAttachment, MessageReadByState, PinnedMessageSummary,
+        RemoteVideoStream, SharedBytes, SharedMediaTab, TextSpan, VoipCallView,
     },
     storage::{
         SessionRecord, clear_media_cache, list_media_keys, load_drafts, load_secrets, load_session,
@@ -344,7 +343,7 @@ pub struct TelegramClient {
     pub(crate) sessions_loading: bool,
     pub(crate) expression_picker: ExpressionPickerState,
     pub(crate) message_read_by: Option<MessageReadByState>,
-    pub(crate) forum_topics: HashMap<i64, Vec<ForumTopicSummary>>,
+    pub(crate) forum_topics: HashMap<i64, crate::ForumList>,
     pub(crate) active_topic: Option<crate::TopicHistory>,
     pub(crate) history_pages: HashMap<i64, crate::history_page::HistoryPage>,
     pub(crate) history_loading: Option<(ChatId, Option<i32>)>,
@@ -784,6 +783,11 @@ impl TelegramClient {
             ClientCommand::RefreshForumTopics(chat) => {
                 expressions::fetch_forum_topics(self, chat);
             }
+            ClientCommand::LoadMoreForumTopics(chat) => {
+                if self.active_chat == Some(chat) {
+                    expressions::request_forum_page(self, chat, crate::ForumRequest::Continue);
+                }
+            }
             ClientCommand::DownloadDocument { chat, message_id } => {
                 messaging::handle_download_document(self, chat, message_id);
             }
@@ -1035,6 +1039,7 @@ impl TelegramClient {
                 discussion::disconnected(self);
                 scheduled::disconnected(self);
                 chat_tools::disconnect_searches(self);
+                expressions::disconnect_forums(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
                 self.dialogs_loading = false;
@@ -1368,7 +1373,10 @@ impl TelegramClient {
                 expressions::finish_message_read_by_loading(self, chat, message_id);
                 return;
             }
-            PendingRpc::GetForumTopics { .. } => return,
+            PendingRpc::GetForumTopics { chat } => {
+                expressions::fail_forum_page(self, chat);
+                return;
+            }
             PendingRpc::GetForumTopicMessages { chat, topic_id } => {
                 self.fail_history(chat, Some(topic_id), 0, &error);
                 return;
@@ -1648,7 +1656,7 @@ impl TelegramClient {
                     Some(id) => self
                         .forum_topics
                         .get(&key)
-                        .and_then(|topics| topics.iter().find(|topic| topic.id == id))
+                        .and_then(|topics| topics.rows().iter().find(|topic| topic.id == id))
                         .map(|topic| topic.read_max_id),
                     None => self.dialog_read_inbox_max_id.get(&key).copied(),
                 };
@@ -1689,10 +1697,12 @@ impl TelegramClient {
             self.cached_snapshot.in_chat_search = self.in_chat_search.clone();
             self.cached_snapshot.jump_target_message_id = self.jump_target_message_id;
             self.cached_snapshot.message_read_by = self.message_read_by.clone();
-            self.cached_snapshot.forum_topics = self
+            let forum = self
                 .active_chat
-                .and_then(|chat| self.forum_topics.get(&chat.stable_key()).cloned())
-                .unwrap_or_default();
+                .and_then(|chat| self.forum_topics.get(&chat.stable_key()));
+            self.cached_snapshot.forum_paging = forum.map_or_default(crate::ForumList::paging);
+            self.cached_snapshot.forum_topics =
+                forum.map_or_else(Vec::new, |topics| topics.rows().to_vec());
             self.cached_snapshot.active_forum_topic_id = self.topic_id();
         }
 
@@ -1905,6 +1915,7 @@ fn empty_snapshot() -> AppSnapshot {
         expression_picker: ExpressionPickerState::default(),
         message_read_by: None,
         forum_topics: Vec::new(),
+        forum_paging: crate::ForumPaging::Complete,
         active_forum_topic_id: None,
         contact_search_results: Vec::new(),
         pending_export: None,
