@@ -409,6 +409,7 @@ pub(crate) fn AttachmentView(
         ),
         MessageAttachment::Video {
             file_name,
+            mime_type,
             duration_secs,
             width,
             height,
@@ -423,6 +424,7 @@ pub(crate) fn AttachmentView(
                 chat: ctx.chat,
                 message_id: ctx.message_id,
                 file_name,
+                mime_type,
                 duration_secs,
                 width,
                 height,
@@ -441,6 +443,7 @@ pub(crate) fn AttachmentView(
         MessageAttachment::Audio {
             title,
             performer,
+            mime_type,
             duration_secs,
             size_bytes,
             downloaded,
@@ -451,6 +454,7 @@ pub(crate) fn AttachmentView(
                 message_id: ctx.message_id,
                 title,
                 performer,
+                mime_type,
                 duration_secs,
                 size_bytes,
                 downloaded,

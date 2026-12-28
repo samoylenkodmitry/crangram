@@ -158,6 +158,7 @@ fn shared_track_uses_a_readable_label_and_requests_playback() {
     snap.active_messages[0].attachment = Some(MessageAttachment::Audio {
         title: "Learning_Rust.m4a".into(),
         performer: None,
+        mime_type: "audio/mp4".into(),
         duration_secs: 30,
         size_bytes: 200,
         downloaded: false,
@@ -169,13 +170,8 @@ fn shared_track_uses_a_readable_label_and_requests_playback() {
     robot.find_by_text("Learning Rust").assert_exists();
     assert!(robot.find_by_tag("shared-item-1").click());
     robot.wait_for_idle();
-    assert!(commands.borrow().iter().any(|c| matches!(
-        c,
-        ClientCommand::DownloadDocument {
-            chat: CHAT,
-            message_id: 1
-        }
-    )));
+    let plays = |command: &ClientCommand| matches!(command, ClientCommand::StreamMedia(stream) if stream.is_of(CHAT, 1));
+    assert!(commands.borrow().iter().any(plays));
 }
 
 #[test]

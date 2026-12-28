@@ -128,6 +128,12 @@ impl MediaStream {
         self.0.message_id
     }
 
+    /// Whether this is the file in message `message_id` of `chat`.
+    #[must_use]
+    pub fn is_of(&self, chat: ChatId, message_id: i64) -> bool {
+        self.0.chat == chat && self.0.message_id == message_id
+    }
+
     /// The bytes of the whole file.
     #[must_use]
     pub fn size(&self) -> u64 {
