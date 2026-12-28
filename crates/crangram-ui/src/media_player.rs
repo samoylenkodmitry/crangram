@@ -3,6 +3,8 @@
 #[cfg(feature = "video")]
 use std::{cell::Cell, f32::consts::PI, rc::Rc, time::Duration};
 
+#[cfg(feature = "video")]
+use coroflow::{Dispatchers, with_context};
 use crangram_client::model::{ChatId, SharedBytes};
 #[cfg(feature = "video")]
 use crangram_client::storage::{load_cached_message_media, sniff_media_mime};
@@ -21,11 +23,10 @@ use cranpose::{
     LaunchedEffect,
     prelude::{
         Brush, Canvas, ContentFrame, CornerRadii, DrawStyle, Key, KeyEventType, Path, Point, Rect,
-        Size, Stroke, StrokeCap, UnhandledKeyEvents, remember, rememberMuteButtonState,
-        rememberPlayPauseButtonState, rememberPlaybackSpeedState, rememberPlayer,
-        rememberProgressStateWithTickInterval,
+        Size, Stroke, StrokeCap, UnhandledKeyEvents, produceState, remember,
+        rememberMuteButtonState, rememberPlayPauseButtonState, rememberPlaybackSpeedState,
+        rememberPlayer, rememberProgressStateWithTickInterval,
     },
-    rememberKeyed,
 };
 use cranpose_coroflow::{Handle, StateFlowCollect};
 #[cfg(feature = "video")]
@@ -665,10 +666,15 @@ pub(crate) fn InlineGifSurface(
 ) {
     #[cfg(feature = "video")]
     {
-        let cached = rememberKeyed((chat, message_id), |_| {
-            load_cached_message_media(chat, message_id)
+        let cached = produceState(None, (chat, message_id), move |clip| async move {
+            let read = async move { load_cached_message_media(chat, message_id) };
+            clip.set(
+                with_context(&Dispatchers::io(), read)
+                    .await
+                    .unwrap_or_default(),
+            );
         });
-        if let Some(bytes) = cached {
+        if let Some(bytes) = cached.get() {
             let player = rememberPlayer();
             let mime = sniff_media_mime(&bytes, &file_name);
             let load_player = player.clone();

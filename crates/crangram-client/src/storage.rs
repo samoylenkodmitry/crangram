@@ -635,10 +635,10 @@ pub fn load_media(key: &str) -> Result<Option<Vec<u8>>, ClientError> {
     Ok(blob_store().read(STORE_NAMESPACE, &blob_key)?)
 }
 
-/// Stores downloaded media bytes under `media_<key>` without blocking on a full store flush.
+/// Stores downloaded media bytes under `media_<key>`. The call does not wait for the disk.
 pub fn save_media(key: &str, bytes: &[u8]) -> Result<(), ClientError> {
     let blob_key = media_blob_key(key);
-    blob_store().write(STORE_NAMESPACE, &blob_key, bytes)?;
+    blob_store().write_cached(STORE_NAMESPACE, &blob_key, bytes)?;
     Ok(())
 }
 
