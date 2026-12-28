@@ -639,6 +639,10 @@ pub(crate) fn MessagePane(
     } else {
         0
     };
+    // The newest bubble. It keeps this id when the server confirms the message.
+    let tail = messages_arc
+        .last()
+        .map(|message| arrivals.borrow().first_id(message.id));
     let tide = local_tide();
     let opening_tide = tide.clone();
     LaunchedEffect(chat_id, async move |_| {
@@ -648,15 +652,15 @@ pub(crate) fn MessagePane(
     });
 
     // Track new messages arriving while scrolled up vs near bottom.
-    LaunchedEffect((chat_id, is_active, max_msg_id), async move |_| {
-        if !is_active || max_msg_id <= 0 {
+    LaunchedEffect((chat_id, is_active, tail), async move |_| {
+        let Some(tail) = tail.filter(|_| is_active) else {
             return;
-        }
+        };
         let prev = last_tail_id.get_non_reactive();
-        last_tail_id.set(Some((chat_id, max_msg_id)));
+        last_tail_id.set(Some((chat_id, tail)));
         if let Some((prev_chat_id, prev_id)) = prev
             && prev_chat_id == chat_id
-            && prev_id != max_msg_id
+            && prev_id != tail
         {
             if arrived > 0
                 && let Some(tide) = &tide

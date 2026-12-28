@@ -219,7 +219,7 @@ fn DiscussionPane(
     let show_attach = rememberMutableStateOf(|| false);
     let pane_drag_hover = rememberMutableStateOf(|| None::<DragHover>);
     let unseen_below = rememberMutableStateOf(|| 0_u32);
-    let last_tail_id = rememberMutableStateOf(|| 0_i64);
+    let last_tail_id = rememberMutableStateOf(|| None::<i64>);
     let composer_focus = remember(FocusRef::new).with(Clone::clone);
     let list_state = rememberLazyListState();
     let drop_scope = rememberCoroutineScope();
@@ -227,20 +227,20 @@ fn DiscussionPane(
 
     let messages_arc: Arc<[ChatMessage]> = Arc::from(view.messages.as_slice());
     let root_arc: Arc<[ChatMessage]> = Arc::from(view.root_messages.as_slice());
-    let max_msg_id = messages_arc.last().map_or(0, |m| m.id);
     let tail_outgoing = messages_arc.last().is_some_and(|m| m.outgoing);
     let arrivals = remember(|| Rc::new(RefCell::new(Arrivals::default()))).with(Rc::clone);
     arrivals
         .borrow_mut()
         .observe(messages_arc.iter().map(|message| message.id));
 
-    LaunchedEffect(max_msg_id, async move |_| {
-        if max_msg_id <= 0 {
-            return;
-        }
+    // The newest bubble. It keeps this id when the server confirms the message.
+    let tail = messages_arc
+        .last()
+        .map(|message| arrivals.borrow().first_id(message.id));
+    LaunchedEffect(tail, async move |_| {
         let prev = last_tail_id.get_non_reactive();
-        last_tail_id.set(max_msg_id);
-        if prev > 0 && prev != max_msg_id {
+        last_tail_id.set(tail);
+        if prev.is_some() && prev != tail {
             if tail_outgoing || list_state.first_visible_item_index_non_reactive() <= 1 {
                 list_state.animate_scroll_to_item(0, 0.0);
                 unseen_below.set(0);
