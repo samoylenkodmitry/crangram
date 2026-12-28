@@ -7,7 +7,7 @@ mod support;
 use coroflow::MutableStateFlow;
 use crangram_client::{AppSnapshot, ChatId, ChatMessage, DeliveryState, DialogSummary};
 use crangram_ui::PreviewCommands;
-use support::{Robot, SENT, conversation, render_commands};
+use support::{Robot, SENT, conversation, render, render_commands};
 
 const FRAME: u64 = 16_666_667;
 
@@ -156,4 +156,12 @@ fn a_message_confirmed_while_it_rises_goes_on_rising() {
         after > bottom + 1.0 && after <= before,
         "the message went from {before} to {after} on its way to {bottom}"
     );
+}
+
+#[test]
+fn a_chat_holds_still_when_nothing_happens() {
+    let mut robot = render(conversation(), |_| {});
+    let place = top(&mut robot, SENT);
+    robot.advance_time(60 * FRAME);
+    assert_eq!(top(&mut robot, SENT), place);
 }

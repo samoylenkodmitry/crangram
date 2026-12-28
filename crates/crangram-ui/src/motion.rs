@@ -335,16 +335,12 @@ pub(crate) fn floating(modifier: Modifier) -> Modifier {
     })
 }
 
-/// The accent ring around a bubble that is selected or that a jump landed on.
+/// The ring around a bubble. It has the colour `lit` while the bubble is selected or a jump landed
+/// on it.
 #[composable]
-pub(crate) fn ring_colour(highlighted: bool, accent: Color) -> Color {
-    let alpha = if highlighted { accent.3 } else { 0.0 };
-    animateColorAsState(
-        Color(accent.0, accent.1, accent.2, alpha),
-        colour_shift(),
-        "bubble ring",
-    )
-    .get()
+pub(crate) fn ring_colour(lit: Option<Color>, accent: Color) -> Color {
+    let clear = Color(accent.0, accent.1, accent.2, 0.0);
+    animateColorAsState(lit.unwrap_or(clear), colour_shift(), "bubble ring").get()
 }
 
 /// How much of `active` shows: it runs from 0 to 1 when `active` turns on.

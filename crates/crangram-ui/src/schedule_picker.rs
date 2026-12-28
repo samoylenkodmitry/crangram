@@ -83,15 +83,8 @@ fn PickerBody(
     let now = remember(schedule_now).with(|now| *now);
     let today = parts(now).0;
     let (day, hour, minute) = parts(initial.map_or_else(
-        || {
-            // Use the first whole minute outside Telegram's immediate-send window.
-            let next = (now.div_euclid(MINUTE) + 1) * MINUTE;
-            if scheduled_timestamp(next, now).is_some() {
-                next
-            } else {
-                next + MINUTE
-            }
-        },
+        // The minute after the next one, so that it is still ahead when the user confirms it.
+        || (now.div_euclid(MINUTE) + 2) * MINUTE,
         i64::from,
     ));
     let calendar = rememberLiquidDatePickerState(Some(day), today);

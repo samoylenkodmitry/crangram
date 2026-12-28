@@ -35,6 +35,16 @@ fn incoming() -> VoipCallView {
     }
 }
 
+// An endless animation runs at every frame. The slow drift of the wallpaper wakes the app for one
+// frame at a time, so one busy frame proves nothing.
+fn comes_to_rest(robot: &mut support::Robot) -> bool {
+    (0..20).any(|_| {
+        robot.advance_time(16_666_667);
+        let shell = robot.shell_mut();
+        !shell.has_active_animations() && !shell.has_transient_frame_callbacks()
+    })
+}
+
 #[test]
 fn cranpose_animates_the_call_only_while_ringing() {
     let mut snap = conversation();
@@ -47,17 +57,14 @@ fn cranpose_animates_the_call_only_while_ringing() {
     robot.advance_time(0);
     robot.find_by_text("Incoming voice call").assert_exists();
     robot.find_by_tag("incoming-call-pulse").assert_exists();
-    assert!(
-        robot.shell_mut().has_active_animations()
-            || robot.shell_mut().has_transient_frame_callbacks()
-    );
+    assert!(!comes_to_rest(&mut robot));
     call.state = CallState::Accepting;
     snap.active_call = Some(call);
     updates.set(snap);
     robot.wait_for_motion();
     robot.find_by_text("Exchanging keys…").assert_exists();
     assert!(!robot.find_by_tag("incoming-call-pulse").exists());
-    assert!(!robot.shell_mut().has_active_animations());
+    assert!(comes_to_rest(&mut robot));
 }
 
 #[test]

@@ -122,7 +122,7 @@ pub(crate) fn MediaAlbumBubble(
     let chat_id = data.chat_id;
     let is_group = data.is_group;
     let grouped_with_prev = data.grouped_with_prev;
-    let ring = ring_colour(data.highlighted, palette.accent);
+    let ring = ring_colour(data.highlighted.then_some(palette.accent), palette.accent);
     let first_reactions = rememberFirstReactions(
         reactions_info
             .as_ref()

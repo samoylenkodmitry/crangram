@@ -2136,7 +2136,7 @@ pub(crate) fn MessageItemRow(
         && (is_channel_feed || data.msg.comments.is_some() || data.msg.views.is_some())
         && data.msg.forward_id(chat_id).is_some();
     let channel_fwd_id = data.msg.forward_id(chat_id);
-    let ring = ring_colour(highlighted, palette.accent);
+    let ring = ring_colour(highlighted.then_some(palette.accent), palette.accent);
     let first_reactions = rememberFirstReactions(&data.msg.reactions);
     let effective_max_w = if show_sender_avatar || show_channel_forward {
         (bubble_max_w - 40.0).max(180.0)
