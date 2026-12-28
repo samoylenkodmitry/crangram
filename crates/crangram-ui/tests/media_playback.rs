@@ -16,8 +16,13 @@ use crangram_client::{
     AppSnapshot, ChatMessage, ClientCommand, DeliveryState, MessageAttachment,
     storage::{media_blob_key, message_media_cache_key, save_media},
 };
-use cranpose::prelude::{Key, KeyEvent};
+use crangram_ui::{CrangramPreview, PreviewCommands, PreviewOverlays};
+use cranpose::prelude::{
+    CompositionLocalProvider, EdgeInsets, Key, KeyEvent, local_safe_area_insets,
+};
+use cranpose_coroflow::{ProvideViewModelStore, ViewModelStore};
 use cranpose_services::{BlobStore, BlobStoreError, set_platform_blob_store};
+use cranpose_testing::create_headless_robot_test;
 use support::{CHAT, Robot, conversation, render};
 
 #[derive(Default)]
@@ -163,6 +168,50 @@ fn tapping_cached_video_opens_modal_and_escape_closes_it() {
     );
     pass_half_a_second(&mut robot);
     assert!(!robot.find_by_tag("video-player-modal").exists());
+}
+
+#[test]
+fn the_ground_of_the_video_player_reaches_under_the_bars_of_the_system() {
+    ensure_memory_store();
+    let snap = snapshot_with_message(
+        message_with_attachment(
+            45,
+            MessageAttachment::Video {
+                file_name: "bars.mp4".into(),
+                mime_type: "video/mp4".into(),
+                duration_secs: 12,
+                width: 640,
+                height: 360,
+                is_gif: false,
+                is_round: false,
+                size_bytes: 20,
+                thumb_bytes: None,
+                downloaded: false,
+                downloading: false,
+            },
+        ),
+        1.0,
+    );
+    let bars = EdgeInsets::from_components(0.0, 47.0, 0.0, 34.0);
+    let store = ViewModelStore::default();
+    store.put((), PreviewCommands::new(|_| {}));
+    let mut robot = create_headless_robot_test(480, 800, move || {
+        CompositionLocalProvider([local_safe_area_insets().provides(bars)], || {
+            ProvideViewModelStore(store.clone(), || {
+                CrangramPreview(snap.clone(), PreviewOverlays::default());
+            });
+        });
+    });
+    robot.wait_for_motion();
+
+    assert!(robot.find_by_tag("video-card-45").click());
+    pass_half_a_second(&mut robot);
+
+    let player = robot.find_by_tag("video-player-modal").bounds();
+    let player = player.expect("a player");
+    assert_eq!((player.y, player.height), (0.0, 800.0));
+    let title = robot.find_by_text("bars.mp4").bounds().expect("a title");
+    assert!(title.y > bars.top, "the title is under the status bar");
 }
 
 #[test]

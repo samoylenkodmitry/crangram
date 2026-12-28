@@ -17,7 +17,7 @@ use cranpose::{
     prelude::{
         Alignment, Box, BoxSpec, Color, Column, ColumnSpec, ContentScale, ImageRequest,
         LinearArrangement, Modifier, Row, RowSpec, Text, TextWithOptions, VerticalAlignment,
-        composable,
+        composable, window_insets,
     },
     text::FontWeight,
     widgets::DialogSpec,
@@ -366,6 +366,17 @@ fn GlobalAudioBarContent(
     );
 }
 
+// The dark ground covers the window. The controls keep clear of the bars of the system.
+fn player_background() -> Modifier {
+    let insets = window_insets().safe_area;
+    Modifier::empty()
+        .fill_max_size()
+        .background(Color::from_rgba_u8(0x06, 0x0A, 0x0F, 0xF5))
+        .test_tag("video-player-modal")
+        .padding_each(insets.left, insets.top, insets.right, insets.bottom)
+        .padding(16.0)
+}
+
 #[composable]
 pub(crate) fn VideoPlayerSlot(media_vm: Handle<MediaPlayerViewModel>, palette: CrangramPalette) {
     let state = media_vm.get().state().collectAsStateWithLifecycle().get();
@@ -373,9 +384,7 @@ pub(crate) fn VideoPlayerSlot(media_vm: Handle<MediaPlayerViewModel>, palette: C
         return;
     };
     crate::glass::GlassDialog(
-        DialogSpec::default()
-            .with_alignment(Alignment::CENTER)
-            .with_window_insets(true),
+        DialogSpec::default().with_window_insets(false),
         move |_| media_vm.get().on_close_video(),
         move || {
             VideoPlayerModalBody(video.clone(), media_vm, palette);
@@ -446,11 +455,7 @@ fn VideoPlayerModalBody(
     let thumb = video.thumb_bytes;
 
     Column(
-        Modifier::empty()
-            .fill_max_size()
-            .background(Color::from_rgba_u8(0x06, 0x0A, 0x0F, 0xF5))
-            .padding(16.0)
-            .test_tag("video-player-modal"),
+        player_background(),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(12.0)),
         move || {
             let title_hdr = title.clone();
@@ -522,6 +527,7 @@ fn VideoPlayerModalBody(
                                 message_id,
                                 shutter_bytes.clone(),
                                 shutter_alt.clone(),
+                                ContentScale::Fit,
                             );
                         },
                     );
@@ -664,11 +670,7 @@ fn VideoPlayerModalBody(
     let title = video.title;
     let thumb = video.thumb_bytes;
     Column(
-        Modifier::empty()
-            .fill_max_size()
-            .background(Color::from_rgba_u8(0x06, 0x0A, 0x0F, 0xF5))
-            .padding(16.0)
-            .test_tag("video-player-modal"),
+        player_background(),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(12.0)),
         move || {
             let title_hdr = title.clone();
@@ -720,7 +722,13 @@ fn VideoPlayerModalBody(
                 Modifier::empty().fill_max_width().weight(1.0),
                 BoxSpec::new().content_alignment(Alignment::CENTER),
                 move || {
-                    ThumbShutter(chat, message_id, thumb_box.clone(), title_box.clone());
+                    ThumbShutter(
+                        chat,
+                        message_id,
+                        thumb_box.clone(),
+                        title_box.clone(),
+                        ContentScale::Fit,
+                    );
                 },
             );
             Text(
@@ -771,13 +779,19 @@ pub(crate) fn InlineGifSurface(
                 Modifier::empty().fill_max_size(),
                 ContentScale::Crop,
                 move || {
-                    ThumbShutter(chat, message_id, thumb_shutter.clone(), alt.clone());
+                    ThumbShutter(
+                        chat,
+                        message_id,
+                        thumb_shutter.clone(),
+                        alt.clone(),
+                        ContentScale::Crop,
+                    );
                 },
             );
             return;
         }
     }
-    ThumbShutter(chat, message_id, thumb_bytes, file_name);
+    ThumbShutter(chat, message_id, thumb_bytes, file_name, ContentScale::Crop);
 }
 
 #[composable]
@@ -818,6 +832,7 @@ pub(crate) fn InlineRoundVideoSurface(
                             msg_id,
                             shutter_thumb.clone(),
                             "Video note".to_string(),
+                            ContentScale::Crop,
                         );
                     },
                 );
@@ -868,12 +883,19 @@ pub(crate) fn InlineRoundVideoSurface(
             round.stream.message_id(),
             thumb_bytes,
             "Video note".to_string(),
+            ContentScale::Crop,
         );
     }
 }
 
 #[composable]
-fn ThumbShutter(chat: ChatId, message_id: i64, thumb_bytes: Option<SharedBytes>, alt: String) {
+fn ThumbShutter(
+    chat: ChatId,
+    message_id: i64,
+    thumb_bytes: Option<SharedBytes>,
+    alt: String,
+    scale: ContentScale,
+) {
     if let Some(raw) = thumb_bytes.filter(|b| !b.is_empty()) {
         let prefix = format!("vid-thumb-{}-{message_id}", chat.stable_key());
         let key = content_image_key(&prefix, &raw);
@@ -882,7 +904,7 @@ fn ThumbShutter(chat: ChatId, message_id: i64, thumb_bytes: Option<SharedBytes>,
             request,
             Some(alt),
             Modifier::empty().fill_max_size(),
-            ContentScale::Crop,
+            scale,
             || {},
             |_| {},
         );
