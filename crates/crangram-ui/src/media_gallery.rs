@@ -8,7 +8,7 @@ use cranpose::{
     prelude::*,
     text::FontWeight,
     widgets::{
-        CircularProgressIndicator, Dialog, DialogSpec, HorizontalPager, PagerSpec, PagerState,
+        CircularProgressIndicator, DialogSpec, HorizontalPager, PagerSpec, PagerState,
         rememberPagerState,
     },
 };
@@ -154,7 +154,7 @@ pub(crate) fn MediaGalleryDialog(
     });
     let insets = window_insets().safe_area;
     let dismiss = on_close.clone();
-    Dialog(
+    crate::glass::GlassDialog(
         DialogSpec::default().with_window_insets(false),
         move |_| dismiss.call(),
         move || {

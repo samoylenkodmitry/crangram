@@ -4,6 +4,7 @@
 #![deny(missing_docs)]
 
 mod app;
+mod arrivals;
 mod auth_view;
 mod call_view;
 mod chat_bars;
@@ -23,6 +24,7 @@ mod media_gallery;
 mod media_player;
 mod message_content;
 mod message_view;
+mod motion;
 mod paste_handler;
 mod presentation;
 #[cfg(feature = "preview")]
@@ -31,7 +33,9 @@ mod schedule_picker;
 mod scheduled_view;
 mod secret_sheet;
 mod settings_view;
+mod tab_lens;
 mod theme;
+mod tide;
 mod widgets;
 
 pub use app::CrangramApp;

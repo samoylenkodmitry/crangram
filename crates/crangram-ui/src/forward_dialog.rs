@@ -10,7 +10,7 @@ use cranpose::{
         composable, remember, rememberLazyListState, rememberMutableStateOf,
     },
     text::FontWeight,
-    widgets::{Dialog, DialogSpec},
+    widgets::DialogSpec,
 };
 use cranpose_coroflow::{
     CollectFlow, Handle, StateFlowCollect, ViewModelStoreOwner, snapshotFlow, viewModel,
@@ -21,7 +21,8 @@ use crate::{
     presentation::ForwardViewModel,
     theme::{CrangramPalette, text_style},
     widgets::{
-        CrangramVerticalScrollbar, InputFieldSpec, PillButton, StyledTextField, single_line_options,
+        CrangramVerticalScrollbar, InputFieldSpec, PillButton, StyledTextField,
+        glass_modal_modifier, single_line_options,
     },
 };
 
@@ -43,7 +44,7 @@ pub(crate) fn ForwardDialog(
                 services.get().telegram.clone(),
             )
         });
-        Dialog(
+        crate::glass::GlassDialog(
             DialogSpec::default().with_alignment(Alignment::CENTER),
             move |_| close(),
             move || ForwardContents(vm, palette, close),
@@ -65,13 +66,15 @@ fn ForwardContents(
     });
     let rows = vm.get().recipients().collectAsStateWithLifecycle().get();
     Column(
-        Modifier::empty()
-            .width_in(0.0, 420.0)
-            .height_in(0.0, 560.0)
-            .fill_max_size()
-            .background(palette.sidebar_bg)
-            .rounded_corners(18.0)
-            .padding(14.0),
+        glass_modal_modifier(
+            Modifier::empty()
+                .width_in(0.0, 420.0)
+                .height_in(0.0, 560.0)
+                .fill_max_size(),
+            26.0,
+            palette,
+        )
+        .padding(14.0),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
         move || {
             let count = vm.get().message_count();

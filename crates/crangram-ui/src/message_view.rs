@@ -1,6 +1,12 @@
 // Conversation timeline pane with reversed layout, grouping, dividers, popovers, drafts, and composer.
 
-use std::{collections::BTreeSet, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeSet,
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
 
 use coroflow::FlowExt;
 use crangram_client::{
@@ -12,28 +18,31 @@ use crangram_client::{
 };
 use crangram_voip::protocol::CallMedia;
 use cranpose::{
-    LaunchedEffect, MutableState,
+    AnimatedContent, AnimatedVisibility, LaunchedEffect, MutableState,
     clipboard_session::clipboard_write_text,
-    liquid::{LiquidModifierExt, LiquidScrollEdge, LiquidShape},
+    liquid::{LiquidMotion, LiquidScrollEdge},
     prelude::{
         Alignment, AnimateScroll, Box, BoxSpec, Brush, Canvas, CollectEvents, Color, Column,
         ColumnSpec, CornerRadii, DragAndDropTarget, DragHover, DroppedData, HorizontalAlignment,
         ImeAction, Key, KeyEventType, LazyColumn, LazyColumnSpec, LazyItems, LazyListScope,
         LazyListState, LinearArrangement, Modifier, PaddingValues, Point, PointerEventKind, Rect,
         RoundedCornerShape, Row, RowSpec, Size, Text, TextFieldState, TextWithOptions,
-        UnhandledKeyEvents, VerticalAlignment, composable, key, local_focus_manager, remember,
-        rememberClipboardPastes, rememberDragAndDropHover, rememberLazyListState,
-        rememberMutableStateOf, rich_clipboard_supported, unix_time_secs, window_insets,
+        UnhandledKeyEvents, VerticalAlignment, composable, fade_in, fade_out, key,
+        local_focus_manager, remember, rememberClipboardPastes, rememberDragAndDropHover,
+        rememberLazyListState, rememberMutableStateOf, rich_clipboard_supported, scale_in,
+        scale_out, slide_in_vertically, slide_out_vertically, unix_time_secs, window_insets,
     },
     text::FontWeight,
-    widgets::{CircularProgressIndicator, Dialog, DialogSpec, FlowRow, FlowSpec},
+    widgets::{CircularProgressIndicator, DialogSpec, DialogWithFadingScrim, FlowRow, FlowSpec},
 };
+use cranpose_animation::animate_float_as_state_with_initial;
 use cranpose_coroflow::{
     CollectFlow, Handle, LifecycleResumeEffect, StateFlowCollect, rememberCoroutineScope,
     snapshotFlow, viewModel,
 };
 
 use crate::{
+    arrivals::Arrivals,
     chat_bars::{
         ForumTopicsStrip, InChatSearchBar, PinPermissions, PinnedMessageBanner, SelectionActionBar,
         SelectionBarProps,
@@ -45,14 +54,19 @@ use crate::{
         send_dropped_items,
     },
     expression_picker::ExpressionPickerPanel,
-    icons::{BrandMark, IconButtonSpec, IconKind, VectorIcon, VectorIconButton},
+    glass::touch_panel,
+    icons::{AccentIconButton, BrandMark, IconButtonSpec, IconKind, VectorIcon, VectorIconButton},
     media_album::{AlbumBubbleData, MediaAlbumBubble},
     media_gallery::{
         MediaGalleryDialog, PhotoSaveCallback, collect_gallery_items, single_photo_gallery_item,
     },
     message_content::{
         AttachmentContext, AttachmentView, LightboxPhoto, MessageMetaRow, ReactionsStrip,
-        RichMessageBody, VoiceMeta,
+        RichMessageBody, VoiceMeta, rememberFirstReactions,
+    },
+    motion::{
+        Entrance, TypingDots, Unfolding, arriving, colour_shift, entering, floating, popping,
+        rememberLatest, rememberTouch, ring_colour,
     },
     paste_handler::{
         PasteContext, PasteOrigin, ShortcutKind, handle_clipboard_payload, trigger_menu_paste,
@@ -62,11 +76,12 @@ use crate::{
         AppMessages, AttachmentKind, ChatViewModel, ComposerMode, MediaPlayerViewModel,
     },
     theme::{CrangramPalette, text_style},
+    tide::{Splash, local_tide},
     widgets::{
         Avatar, AvatarSpec, Callback, CrangramVerticalScrollbar, FocusRef, GlassHairline,
-        GlassVerticalDivider, IdCallback, InputFieldSpec, PillButton, StyledTextField, day_bucket,
-        format_compact_u32, format_date_divider, format_duration, format_ttl, glass_modal_modifier,
-        single_line_options,
+        GlassVerticalDivider, IdCallback, InputFieldSpec, PillButton, PulseDot, StyledTextField,
+        day_bucket, format_compact_u32, format_date_divider, format_duration, format_ttl,
+        glass_modal_modifier, single_line_options,
     },
 };
 
@@ -120,14 +135,18 @@ pub(crate) enum TimelineItem {
     },
 }
 
+const MASK_58: u64 = (1_u64 << 58) - 1;
+
 impl TimelineItem {
-    pub(crate) fn stable_key(&self) -> u64 {
-        const MASK_58: u64 = (1_u64 << 58) - 1;
+    /// A message keeps the key under which its bubble first appeared.
+    pub(crate) fn stable_key(&self, arrivals: &Arrivals) -> u64 {
         match self {
             Self::LoadOlder => 1,
             Self::UnreadDivider => 2,
             Self::DateDivider { day, .. } => ((day.cast_unsigned() & MASK_58) << 3) | 3,
-            Self::Message { msg_id, .. } => ((msg_id.cast_unsigned() & MASK_58) << 3) | 4,
+            Self::Message { msg_id, .. } => {
+                ((arrivals.first_id(*msg_id).cast_unsigned() & MASK_58) << 3) | 4
+            }
             Self::Album { first_msg_id, .. } => ((first_msg_id.cast_unsigned() & MASK_58) << 3) | 5,
         }
     }
@@ -612,6 +631,22 @@ pub(crate) fn MessagePane(
     let max_msg_id = messages_arc.last().map_or(0, |m| m.id);
     let tail_outgoing = messages_arc.last().is_some_and(|m| m.outgoing);
 
+    let arrivals = remember(|| Rc::new(RefCell::new(Arrivals::default()))).with(Rc::clone);
+    let arrived = if is_active && !history_loading {
+        arrivals
+            .borrow_mut()
+            .observe(messages_arc.iter().map(|message| message.id))
+    } else {
+        0
+    };
+    let tide = local_tide();
+    let opening_tide = tide.clone();
+    LaunchedEffect(chat_id, async move |_| {
+        if let Some(tide) = opening_tide {
+            tide.swell();
+        }
+    });
+
     // Track new messages arriving while scrolled up vs near bottom.
     LaunchedEffect((chat_id, is_active, max_msg_id), async move |_| {
         if !is_active || max_msg_id <= 0 {
@@ -623,6 +658,15 @@ pub(crate) fn MessagePane(
             && prev_chat_id == chat_id
             && prev_id != max_msg_id
         {
+            if arrived > 0
+                && let Some(tide) = &tide
+            {
+                tide.splash(if tail_outgoing {
+                    Splash::Sent
+                } else {
+                    Splash::Received
+                });
+            }
             if tail_outgoing || list_state.first_visible_item_index_non_reactive() <= 1 {
                 list_state.animate_scroll_to_item(0, 0.0);
                 unseen_below.set(0);
@@ -955,6 +999,7 @@ pub(crate) fn MessagePane(
         let timeline_view = Rc::clone(&timeline_col);
         let msgs_box = Arc::clone(&msgs_col);
         let jump_cb = jump_col.clone();
+        let arrivals_box = Rc::clone(&arrivals);
 
         Box(
             Modifier::empty()
@@ -977,6 +1022,7 @@ pub(crate) fn MessagePane(
                 let tl = Rc::clone(&timeline_view);
                 let msgs_view = Arc::clone(&msgs_box);
                 let jump_inner = jump_cb.clone();
+                let arrivals_view = Rc::clone(&arrivals_box);
                 LazyColumn(
                     Modifier::empty().fill_max_size(),
                     list_state,
@@ -993,9 +1039,14 @@ pub(crate) fn MessagePane(
                         let tl_type = Rc::clone(&tl);
                         let tl_body = Rc::clone(&tl);
                         let msgs_body = Arc::clone(&msgs_view);
+                        let arrivals_body = Rc::clone(&arrivals_view);
+                        let arrivals_key = Rc::clone(&arrivals_view);
                         scope.items(
                             LazyItems::new(total_items)
-                                .key(move |rev_idx| tl_key[total_items - 1 - rev_idx].stable_key())
+                                .key(move |rev_idx| {
+                                    tl_key[total_items - 1 - rev_idx]
+                                        .stable_key(&arrivals_key.borrow())
+                                })
                                 .content_type(move |rev_idx| {
                                     tl_type[total_items - 1 - rev_idx].content_type()
                                 }),
@@ -1027,6 +1078,9 @@ pub(crate) fn MessagePane(
                                         let Some(slice) = msgs_body.get(start_index..end) else {
                                             return;
                                         };
+                                        let arrives = slice.last().and_then(|last| {
+                                            rememberEntrance(&arrivals_body, last)
+                                        });
                                         let album_items: Arc<[ChatMessage]> = Arc::from(slice);
                                         let top_gap = if grouped_with_prev { 2.0 } else { 6.0 };
                                         let is_highlighted = highlighted_msg.is_some_and(|id| {
@@ -1049,7 +1103,7 @@ pub(crate) fn MessagePane(
                                             }
                                         });
                                         Box(
-                                            Modifier::empty()
+                                            arriving(Modifier::empty(), arrives)
                                                 .fill_max_width()
                                                 .padding_each(0.0, top_gap, 0.0, 0.0),
                                             BoxSpec::new(),
@@ -1087,8 +1141,9 @@ pub(crate) fn MessagePane(
                                         let is_highlighted = highlighted_msg == Some(msg.id);
                                         let is_checked = selected_ids.get().contains(&msg.id);
                                         let jump_msg = jump_inner.clone();
+                                        let arrives = rememberEntrance(&arrivals_body, &msg);
                                         Box(
-                                            Modifier::empty()
+                                            arriving(Modifier::empty(), arrives)
                                                 .fill_max_width()
                                                 .padding_each(0.0, top_gap, 0.0, 0.0),
                                             BoxSpec::new(),
@@ -1178,7 +1233,11 @@ pub(crate) fn MessagePane(
                     palette,
                     vm,
                 );
-                if let Some(message) = history_error.clone() {
+                let last_error = rememberLatest(history_error.clone());
+                Unfolding(history_error.is_some(), move || {
+                    let Some(message) = last_error.clone() else {
+                        return;
+                    };
                     Row(
                         crate::glass::panel(
                             Modifier::empty()
@@ -1227,7 +1286,7 @@ pub(crate) fn MessagePane(
                             );
                         },
                     );
-                }
+                });
                 if !forum_topics_col.is_empty() {
                     ForumTopicsStrip(
                         chat_id,
@@ -1237,31 +1296,32 @@ pub(crate) fn MessagePane(
                         vm,
                     );
                 }
-                if search_open {
+                let search_results = search_col.clone();
+                let search_jump = jump_col.clone();
+                Unfolding(search_open, move || {
                     InChatSearchBar(
                         chat_id,
-                        search_col.clone(),
-                        jump_col.clone(),
+                        search_results.clone(),
+                        search_jump.clone(),
                         Callback::new(move || show_chat_search.set(false)),
                         palette,
                         vm,
                     );
-                }
-                if !pinned_col.is_empty() {
+                });
+                let has_pins = !pinned_col.is_empty();
+                let pins = rememberLatest(has_pins.then(|| Arc::clone(&pinned_col)));
+                let pin_jump = jump_col.clone();
+                Unfolding(has_pins, move || {
+                    let Some(pins) = pins.clone() else {
+                        return;
+                    };
                     let permissions = if can_post && !is_secret {
                         PinPermissions::CanUnpin
                     } else {
                         PinPermissions::ReadOnly
                     };
-                    PinnedMessageBanner(
-                        chat_id,
-                        Arc::clone(&pinned_col),
-                        permissions,
-                        jump_col.clone(),
-                        palette,
-                        vm,
-                    );
-                }
+                    PinnedMessageBanner(chat_id, pins, permissions, pin_jump.clone(), palette, vm);
+                });
                 if pending_secret && let ChatId::Secret(secret_id) = chat_id {
                     PendingSecretRequestBanner(secret_id, palette, vm);
                 }
@@ -1497,46 +1557,47 @@ pub(crate) fn ScrollToBottomOverlay(
     unread_count: u32,
     palette: CrangramPalette,
 ) {
-    if list_state.first_visible_item_index() == 0 {
-        return;
-    }
+    let away = list_state.first_visible_item_index() > 0;
     let badge = unseen_below.get().max(unread_count);
-    ScrollToBottomFab(badge, palette, move || {
-        list_state.animate_scroll_to_item(0, 0.0);
-        unseen_below.set(0);
-    });
+    Box(
+        Modifier::empty()
+            .align(Alignment::BOTTOM_END)
+            .padding_each(0.0, 0.0, 14.0, 14.0),
+        BoxSpec::new(),
+        move || {
+            AnimatedVisibility(
+                away,
+                (fade_in() + scale_in(0.3)).with_animation(LiquidMotion::bouncy()),
+                (fade_out() + scale_out(0.3)).with_animation(colour_shift()),
+                move || {
+                    ScrollToBottomFab(badge, palette, move || {
+                        list_state.animate_scroll_to_item(0, 0.0);
+                        unseen_below.set(0);
+                    });
+                },
+            );
+        },
+    );
 }
 
 #[composable]
 fn ScrollToBottomFab(badge: u32, palette: CrangramPalette, on_click: impl Fn() + 'static) {
+    let touch = rememberTouch();
     let click = Rc::new(on_click);
     Box(
-        Modifier::empty()
-            .align(Alignment::BOTTOM_END)
-            .padding_each(0.0, 0.0, 14.0, 14.0)
-            .size_points(48.0, 54.0),
+        Modifier::empty().size_points(48.0, 54.0),
         BoxSpec::new().content_alignment(Alignment::BOTTOM_CENTER),
         move || {
             let c = Rc::clone(&click);
+            let surface = touch_panel(
+                touch,
+                touch.lift(Modifier::empty(), 0.12).size_points(44.0, 44.0),
+                22.0,
+                palette.sidebar_bg,
+                Some((22.0, 22.0)),
+            );
             Box(
-                Modifier::empty()
-                    .size_points(44.0, 44.0)
-                    .glass_effect(
-                        crate::glass::material()
-                            .shape(LiquidShape::Capsule)
-                            .tint(Color(
-                                palette.sidebar_bg.0,
-                                palette.sidebar_bg.1,
-                                palette.sidebar_bg.2,
-                                0.82,
-                            )),
-                    )
-                    .border(
-                        1.0,
-                        Brush::solid(palette.divider),
-                        RoundedCornerShape::uniform(22.0),
-                    )
-                    .clickable(move |_: Point| c()),
+                touch.clickable(surface, move |_: Point| c()),
                 BoxSpec::new().content_alignment(Alignment::CENTER),
                 move || {
                     VectorIcon(IconKind::ArrowDown, palette.text_primary, 20.0);
@@ -1544,11 +1605,16 @@ fn ScrollToBottomFab(badge: u32, palette: CrangramPalette, on_click: impl Fn() +
             );
             if badge > 0 {
                 Box(
-                    Modifier::empty()
-                        .align(Alignment::TOP_CENTER)
-                        .background(palette.accent)
-                        .rounded_corners(10.0)
-                        .padding_symmetric(6.0, 1.0),
+                    popping(
+                        entering(
+                            Modifier::empty().align(Alignment::TOP_CENTER),
+                            Entrance::Pop,
+                        ),
+                        badge,
+                    )
+                    .background(palette.accent)
+                    .rounded_corners(10.0)
+                    .padding_symmetric(6.0, 1.0),
                     BoxSpec::new().content_alignment(Alignment::CENTER),
                     move || {
                         Text(
@@ -1636,7 +1702,9 @@ pub(crate) fn EmptyChatPlaceholder(modifier: Modifier, palette: CrangramPalette)
                     .vertical_arrangement(LinearArrangement::SpacedBy(12.0))
                     .horizontal_alignment(HorizontalAlignment::CenterHorizontally),
                 move || {
-                    BrandMark(64.0);
+                    Box(floating(Modifier::empty()), BoxSpec::new(), || {
+                        BrandMark(64.0);
+                    });
                     Text(
                         "CranGram",
                         Modifier::empty(),
@@ -1709,6 +1777,7 @@ fn ChatHeader(
         .as_ref()
         .map_or_else(|| "Conversation".to_string(), |d| d.title.clone());
     let typing = dialog.as_ref().and_then(|d| d.activity_label.clone());
+    let is_typing = typing.is_some();
     let subtitle = typing
         .clone()
         .or_else(|| dialog.as_ref().and_then(|d| d.secret_status.clone()))
@@ -1861,11 +1930,37 @@ fn ChatHeader(
                                     }
                                 },
                             );
-                            TextWithOptions(
-                                sub_col.clone(),
+                            let sub_line = sub_col.clone();
+                            Row(
                                 Modifier::empty(),
-                                text_style(12.0, FontWeight::MEDIUM, subtitle_color),
-                                single_line_options(),
+                                RowSpec::new()
+                                    .horizontal_arrangement(LinearArrangement::SpacedBy(5.0))
+                                    .vertical_alignment(VerticalAlignment::CenterVertically),
+                                move || {
+                                    if is_typing {
+                                        TypingDots(subtitle_color);
+                                    }
+                                    AnimatedContent(
+                                        sub_line.clone(),
+                                        |_, _| {
+                                            (fade_in() + slide_in_vertically(0.7)).together_with(
+                                                fade_out() + slide_out_vertically(-0.7),
+                                            )
+                                        },
+                                        move |line| {
+                                            TextWithOptions(
+                                                line,
+                                                Modifier::empty(),
+                                                text_style(
+                                                    12.0,
+                                                    FontWeight::MEDIUM,
+                                                    subtitle_color,
+                                                ),
+                                                single_line_options(),
+                                            );
+                                        },
+                                    );
+                                },
                             );
                         },
                     );
@@ -2037,6 +2132,8 @@ pub(crate) fn MessageItemRow(
         && (is_channel_feed || data.msg.comments.is_some() || data.msg.views.is_some())
         && data.msg.forward_id(chat_id).is_some();
     let channel_fwd_id = data.msg.forward_id(chat_id);
+    let ring = ring_colour(highlighted, palette.accent);
+    let first_reactions = rememberFirstReactions(&data.msg.reactions);
     let effective_max_w = if show_sender_avatar || show_channel_forward {
         (bubble_max_w - 40.0).max(180.0)
     } else {
@@ -2094,6 +2191,7 @@ pub(crate) fn MessageItemRow(
                 );
             }
 
+            let first_column = Rc::clone(&first_reactions);
             Column(
                 Modifier::empty().width_in(64.0, effective_max_w),
                 ColumnSpec::new()
@@ -2105,13 +2203,13 @@ pub(crate) fn MessageItemRow(
                     }),
                 move || {
                     let msg_body = msg_outer.clone();
+                    let first_body = Rc::clone(&first_column);
                     let jump_reply = jump.clone();
 
-                    let mut bubble_mod = crate::glass::panel(Modifier::empty(), 18.0, bubble_bg)
-                        .rounded_corner_shape(bubble_shape);
-                    if highlighted {
-                        bubble_mod =
-                            bubble_mod.border(2.0, Brush::solid(palette.accent), bubble_shape);
+                    let mut bubble_mod =
+                        crate::glass::bubble(Modifier::empty(), bubble_shape, bubble_bg);
+                    if ring.3 > 0.01 {
+                        bubble_mod = bubble_mod.border(2.0, Brush::solid(ring), bubble_shape);
                     }
                     let bubble_focus = local_focus_manager().current();
                     Column(
@@ -2296,6 +2394,7 @@ pub(crate) fn MessageItemRow(
                                         chat_id,
                                         msg_id,
                                         msg_body.reactions.clone(),
+                                        Rc::clone(&first_body),
                                         palette,
                                         vm,
                                     );
@@ -2360,6 +2459,7 @@ pub(crate) fn MessageItemRow(
                                 && wide_bubble
                             {
                                 let rx = msg_body.reactions.clone();
+                                let first_row = Rc::clone(&first_body);
                                 let meta_row = meta;
                                 Row(
                                     Modifier::empty()
@@ -2369,7 +2469,14 @@ pub(crate) fn MessageItemRow(
                                         .horizontal_arrangement(LinearArrangement::SpaceBetween)
                                         .vertical_alignment(VerticalAlignment::CenterVertically),
                                     move || {
-                                        ReactionsStrip(chat_id, msg_id, rx.clone(), palette, vm);
+                                        ReactionsStrip(
+                                            chat_id,
+                                            msg_id,
+                                            rx.clone(),
+                                            Rc::clone(&first_row),
+                                            palette,
+                                            vm,
+                                        );
                                         MessageMetaRow(meta_row.clone(), palette);
                                     },
                                 );
@@ -2394,6 +2501,7 @@ pub(crate) fn MessageItemRow(
                                         chat_id,
                                         msg_id,
                                         msg_body.reactions.clone(),
+                                        Rc::clone(&first_body),
                                         palette,
                                         vm,
                                     );
@@ -2466,8 +2574,11 @@ pub(crate) fn MessageActionsDialog(
     let safe = window_insets().safe_area;
     let can_copy = !msg.protected;
     let preview = Rc::new(msg);
-    Dialog(
+    let shown = animate_float_as_state_with_initial(0.0, 1.0, colour_shift(), "message actions");
+    DialogWithFadingScrim(
         DialogSpec::default().with_window_insets(false),
+        Color::from_rgba_u8(0, 10, 28, 110),
+        move || shown.get(),
         move |_| {
             vm.get().on_clear_message_read_by();
             selected_msg.set(None);
@@ -2507,39 +2618,26 @@ pub(crate) fn MessageActionsDialog(
                         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(9.0)),
                         move || {
                             Row(
-                                glass_modal_modifier(Modifier::empty(), 24.0, palette)
-                                    .horizontal_scroll(reactions, false)
-                                    .padding_symmetric(6.0, 4.0),
+                                glass_modal_modifier(
+                                    entering(Modifier::empty(), Entrance::Piece(0)),
+                                    24.0,
+                                    palette,
+                                )
+                                .horizontal_scroll(reactions, false)
+                                .padding_symmetric(6.0, 4.0),
                                 RowSpec::new()
                                     .horizontal_arrangement(LinearArrangement::SpacedBy(4.0))
                                     .vertical_alignment(VerticalAlignment::CenterVertically),
                                 move || {
-                                    for emoji in QUICK_REACTIONS {
-                                        Box(
-                                            Modifier::empty()
-                                                .size_points(42.0, 42.0)
-                                                .content_description(emoji)
-                                                .clickable(move |_: Point| {
-                                                    vm.get().on_toggle_reaction(
-                                                        chat_id,
-                                                        msg_id,
-                                                        emoji.to_string(),
-                                                    );
-                                                    selected_msg.set(None);
-                                                }),
-                                            BoxSpec::new().content_alignment(Alignment::CENTER),
-                                            move || {
-                                                Text(
-                                                    emoji,
-                                                    Modifier::empty(),
-                                                    text_style(
-                                                        20.0,
-                                                        FontWeight::NORMAL,
-                                                        palette.text_primary,
-                                                    ),
-                                                );
-                                            },
-                                        );
+                                    for (order, emoji) in QUICK_REACTIONS.into_iter().enumerate() {
+                                        QuickReaction(emoji, order as u8, palette, move || {
+                                            vm.get().on_toggle_reaction(
+                                                chat_id,
+                                                msg_id,
+                                                emoji.to_string(),
+                                            );
+                                            selected_msg.set(None);
+                                        });
                                     }
                                     GlassVerticalDivider(palette, 22.0);
                                     Box(
@@ -2568,7 +2666,9 @@ pub(crate) fn MessageActionsDialog(
                                 can_post && outgoing && !is_secret && !tc_inner.is_empty();
                             Column(
                                 glass_modal_modifier(
-                                    Modifier::empty().width_in(0.0, 235.0).fill_max_width(),
+                                    entering(Modifier::empty(), Entrance::Piece(2))
+                                        .width_in(0.0, 235.0)
+                                        .fill_max_width(),
                                     20.0,
                                     palette,
                                 )
@@ -2834,7 +2934,7 @@ fn ActionPreview(message: Rc<ChatMessage>, palette: CrangramPalette) {
     };
     Column(
         crate::glass::panel(
-            Modifier::empty()
+            entering(Modifier::empty(), Entrance::Piece(1))
                 .fill_max_width()
                 .test_tag("action-preview"),
             19.0,
@@ -2917,14 +3017,67 @@ fn outgoing_group_read_by_supported(chat_id: ChatId, msg: &ChatMessage) -> bool 
         && msg.id <= i64::from(i32::MAX)
 }
 
+/// One emoji of the quick strip. It hops in after the one before it and grows under the finger.
+#[composable]
+fn QuickReaction(
+    emoji: &'static str,
+    order: u8,
+    palette: CrangramPalette,
+    on_click: impl Fn() + 'static,
+) {
+    let touch = rememberTouch();
+    let hop = entering(Modifier::empty(), Entrance::Piece(order + 1));
+    Box(
+        touch.clickable(
+            touch
+                .lift(hop, 0.34)
+                .size_points(42.0, 42.0)
+                .content_description(emoji),
+            move |_: Point| on_click(),
+        ),
+        BoxSpec::new().content_alignment(Alignment::CENTER),
+        move || {
+            Text(
+                emoji,
+                Modifier::empty(),
+                text_style(22.0, FontWeight::NORMAL, palette.text_primary),
+            );
+        },
+    );
+}
+
+/// The entrance of `message` when it just arrived, and nothing for a message of the history.
+#[composable]
+pub(crate) fn rememberEntrance(
+    arrivals: &Rc<RefCell<Arrivals>>,
+    message: &ChatMessage,
+) -> Option<Entrance> {
+    remember(|| {
+        arrivals
+            .borrow_mut()
+            .claim(message.id)
+            .then_some(if message.outgoing {
+                Entrance::SentMessage
+            } else {
+                Entrance::ReceivedMessage
+            })
+    })
+    .with(|entrance| *entrance)
+}
+
 #[composable]
 fn ActionChip(icon: IconKind, label: &'static str, fg: Color, on_click: impl Fn() + 'static) {
-    let click = Rc::new(on_click);
-    Row(
+    let touch = rememberTouch();
+    let row = touch.wash(
         Modifier::empty()
             .fill_max_width()
-            .height_in(44.0, f32::INFINITY)
-            .clickable(move |_: Point| click())
+            .height_in(44.0, f32::INFINITY),
+        14.0,
+        Color(fg.0, fg.1, fg.2, 0.15),
+    );
+    Row(
+        touch
+            .clickable(row, move |_: Point| on_click())
             .padding_symmetric(10.0, 6.0),
         RowSpec::new().vertical_alignment(VerticalAlignment::CenterVertically),
         move || {
@@ -2933,7 +3086,11 @@ fn ActionChip(icon: IconKind, label: &'static str, fg: Color, on_click: impl Fn(
                 Modifier::empty().weight(1.0),
                 text_style(15.0, FontWeight::MEDIUM, fg),
             );
-            VectorIcon(icon, fg, 18.0);
+            Box(
+                touch.lift(Modifier::empty(), 0.22),
+                BoxSpec::new(),
+                move || VectorIcon(icon, fg, 18.0),
+            );
         },
     );
 }
@@ -3109,91 +3266,22 @@ pub(crate) fn ComposerArea(
         ColumnSpec::new(),
         move || {
             ComposerAutocompleteBar(composer_state, mention_candidates.clone(), palette);
-            if delivery_mode != SendDeliveryMode::Normal
-                && !matches!(composer_mode, ComposerMode::Edit { .. })
-            {
-                let tag = if delivery_mode.schedule_date().is_some() {
-                    "composer-scheduled-banner"
-                } else {
-                    "composer-silent-banner"
-                };
-                Row(
-                    Modifier::empty()
-                        .fill_max_width()
-                        .background(palette.accent_soft)
-                        .padding_symmetric(12.0, 4.0)
-                        .test_tag(tag),
-                    RowSpec::new()
-                        .horizontal_arrangement(LinearArrangement::SpaceBetween)
-                        .vertical_alignment(VerticalAlignment::CenterVertically),
+            let editing = matches!(composer_mode, ComposerMode::Edit { .. });
+            let delivery =
+                (delivery_mode != SendDeliveryMode::Normal && !editing).then_some(delivery_mode);
+            let last_delivery = rememberLatest(delivery);
+            Unfolding(delivery.is_some(), move || {
+                if let Some(mode) = last_delivery {
+                    DeliveryBanner(mode, pending, palette, vm);
+                }
+            });
+            Unfolding(has_pasted_rich && !editing, move || {
+                ComposerNotice(
+                    Modifier::empty(),
+                    None,
+                    "Rich formatting attached".into(),
+                    palette,
                     move || {
-                        Row(
-                            Modifier::empty(),
-                            RowSpec::new()
-                                .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
-                                .vertical_alignment(VerticalAlignment::CenterVertically),
-                            move || {
-                                let (icon, banner_text) = match delivery_mode {
-                                    SendDeliveryMode::WhenOnline => (
-                                        IconKind::Clock,
-                                        if pending {
-                                            "Waiting for Telegram…"
-                                        } else {
-                                            "Send when online"
-                                        }
-                                        .to_owned(),
-                                    ),
-                                    SendDeliveryMode::Scheduled(at) => (
-                                        IconKind::Clock,
-                                        if pending {
-                                            "Waiting for Telegram…".into()
-                                        } else {
-                                            format!(
-                                                "Text · {}",
-                                                crate::schedule_picker::delivery_label(at)
-                                            )
-                                        },
-                                    ),
-                                    _ => (
-                                        IconKind::Muted,
-                                        "Sending silently (no notification sound)".into(),
-                                    ),
-                                };
-                                VectorIcon(icon, palette.accent_text, 13.0);
-                                Text(
-                                    banner_text,
-                                    Modifier::empty(),
-                                    text_style(12.0, FontWeight::SEMI_BOLD, palette.accent_text),
-                                );
-                            },
-                        );
-                        if !pending {
-                            PillButton(
-                                "Clear".into(),
-                                palette.surface,
-                                palette.text_secondary,
-                                Modifier::empty().test_tag("composer-clear-delivery"),
-                                move || vm.get().on_set_delivery_mode(SendDeliveryMode::Normal),
-                            );
-                        }
-                    },
-                );
-            }
-            if has_pasted_rich && !matches!(composer_mode, ComposerMode::Edit { .. }) {
-                Row(
-                    Modifier::empty()
-                        .fill_max_width()
-                        .background(palette.accent_soft)
-                        .padding_symmetric(12.0, 5.0),
-                    RowSpec::new()
-                        .horizontal_arrangement(LinearArrangement::SpaceBetween)
-                        .vertical_alignment(VerticalAlignment::CenterVertically),
-                    move || {
-                        Text(
-                            "Rich formatting attached",
-                            Modifier::empty(),
-                            text_style(12.0, FontWeight::SEMI_BOLD, palette.accent_text),
-                        );
                         PillButton(
                             "Send plain".to_string(),
                             palette.surface,
@@ -3203,122 +3291,149 @@ pub(crate) fn ComposerArea(
                         );
                     },
                 );
-            }
-            match composer_mode.clone() {
-                ComposerMode::Normal => {}
-                ComposerMode::Reply { preview, .. } => {
-                    let (title, preview) = match preview {
-                        crate::presentation::ReplyPreview::Message(text) => ("Replying", text),
-                        crate::presentation::ReplyPreview::Quote(quote) => {
-                            ("Quoting", quote.text().to_owned())
-                        }
-                    };
-                    ModeBanner(title, preview, palette, move || {
-                        vm.get().on_clear_composer_mode();
-                    });
-                }
-                ComposerMode::Edit { original, .. } => {
-                    ModeBanner("Editing", original, palette, move || {
-                        vm.get().on_clear_composer_mode();
-                    });
-                }
-            }
-            if show_attach.get() {
-                ComposerFormatStrip(
-                    composer_state,
-                    delivery_mode,
-                    can_schedule.then(|| {
-                        IdCallback::new(move |ts| {
-                            vm.get().on_schedule_at(ts);
-                            show_attach.set(false);
-                        })
-                    }),
-                    Callback::new(move || vm.get().on_toggle_silent_send()),
-                    palette,
-                );
-                let paste_menu_ctx = PasteContext {
-                    chat_id,
-                    scope,
-                    composer_state,
-                    composer_focus: composer_focus.clone(),
-                    vm,
+            });
+            let banner = match composer_mode.clone() {
+                ComposerMode::Normal => None,
+                ComposerMode::Reply { preview, .. } => Some(match preview {
+                    crate::presentation::ReplyPreview::Message(text) => ("Replying", text),
+                    crate::presentation::ReplyPreview::Quote(quote) => {
+                        ("Quoting", quote.text().to_owned())
+                    }
+                }),
+                ComposerMode::Edit { original, .. } => Some(("Editing", original)),
+            };
+            let last_banner = rememberLatest(banner.clone());
+            Unfolding(banner.is_some(), move || {
+                let Some((title, preview)) = last_banner.clone() else {
+                    return;
                 };
-                FlowRow(
-                    Modifier::empty()
-                        .fill_max_width()
-                        .padding_symmetric(12.0, 6.0),
-                    FlowSpec::new()
-                        .main_axis_spacing(8.0)
-                        .cross_axis_spacing(8.0),
+                ModeBanner(title, preview, palette, move || {
+                    vm.get().on_clear_composer_mode();
+                });
+            });
+            let tray_focus = composer_focus.clone();
+            Unfolding(show_attach.get(), move || {
+                let tray_focus = tray_focus.clone();
+                Column(
+                    crate::glass::panel(
+                        Modifier::empty()
+                            .fill_max_width()
+                            .padding_symmetric(8.0, 3.0),
+                        22.0,
+                        palette.surface,
+                    )
+                    .padding_vertical(6.0),
+                    ColumnSpec::new(),
                     move || {
-                        if can_schedule {
-                            PillButton(
-                                "Pick date".into(),
-                                palette.accent_soft,
-                                palette.accent_text,
-                                Modifier::empty().test_tag("composer-pick-date"),
-                                move || {
+                        ComposerFormatStrip(
+                            composer_state,
+                            delivery_mode,
+                            can_schedule.then(|| {
+                                IdCallback::new(move |ts| {
+                                    vm.get().on_schedule_at(ts);
                                     show_attach.set(false);
-                                    pick_schedule.set(true);
-                                },
-                            );
-                        }
-                        if can_schedule && when_online {
-                            PillButton(
-                                "When online".into(),
-                                palette.accent_soft,
-                                palette.accent_text,
-                                Modifier::empty().test_tag("composer-when-online"),
-                                move || {
-                                    show_attach.set(false);
-                                    vm.get().on_set_delivery_mode(SendDeliveryMode::WhenOnline);
-                                },
-                            );
-                        }
-                        if schedule_enabled && !chat_id.is_secret() {
-                            PillButton(
-                                "Scheduled".into(),
-                                palette.accent_soft,
-                                palette.accent_text,
-                                Modifier::empty().test_tag("composer-outbox"),
-                                move || {
-                                    show_attach.set(false);
-                                    vm.get().on_open_outbox(chat_id);
-                                },
-                            );
-                        }
-                        ActionChip(IconKind::Photo, "Photo", palette.text_primary, move || {
-                            show_attach.set(false);
-                            vm.get().on_pick_attachment(chat_id, AttachmentKind::Photo);
-                        });
-                        ActionChip(
-                            IconKind::Document,
-                            "File",
-                            palette.text_primary,
+                                })
+                            }),
+                            Callback::new(move || vm.get().on_toggle_silent_send()),
+                            palette,
+                        );
+                        let paste_menu_ctx = PasteContext {
+                            chat_id,
+                            scope,
+                            composer_state,
+                            composer_focus: tray_focus.clone(),
+                            vm,
+                        };
+                        FlowRow(
+                            Modifier::empty()
+                                .fill_max_width()
+                                .padding_symmetric(12.0, 6.0),
+                            FlowSpec::new()
+                                .main_axis_spacing(8.0)
+                                .cross_axis_spacing(8.0),
                             move || {
-                                show_attach.set(false);
-                                vm.get().on_pick_attachment(chat_id, AttachmentKind::File);
+                                if can_schedule {
+                                    PillButton(
+                                        "Pick date".into(),
+                                        palette.accent_soft,
+                                        palette.accent_text,
+                                        Modifier::empty().test_tag("composer-pick-date"),
+                                        move || {
+                                            show_attach.set(false);
+                                            pick_schedule.set(true);
+                                        },
+                                    );
+                                }
+                                if can_schedule && when_online {
+                                    PillButton(
+                                        "When online".into(),
+                                        palette.accent_soft,
+                                        palette.accent_text,
+                                        Modifier::empty().test_tag("composer-when-online"),
+                                        move || {
+                                            show_attach.set(false);
+                                            vm.get()
+                                                .on_set_delivery_mode(SendDeliveryMode::WhenOnline);
+                                        },
+                                    );
+                                }
+                                if schedule_enabled && !chat_id.is_secret() {
+                                    PillButton(
+                                        "Scheduled".into(),
+                                        palette.accent_soft,
+                                        palette.accent_text,
+                                        Modifier::empty().test_tag("composer-outbox"),
+                                        move || {
+                                            show_attach.set(false);
+                                            vm.get().on_open_outbox(chat_id);
+                                        },
+                                    );
+                                }
+                                ActionChip(
+                                    IconKind::Photo,
+                                    "Photo",
+                                    palette.text_primary,
+                                    move || {
+                                        show_attach.set(false);
+                                        vm.get().on_pick_attachment(chat_id, AttachmentKind::Photo);
+                                    },
+                                );
+                                ActionChip(
+                                    IconKind::Document,
+                                    "File",
+                                    palette.text_primary,
+                                    move || {
+                                        show_attach.set(false);
+                                        vm.get().on_pick_attachment(chat_id, AttachmentKind::File);
+                                    },
+                                );
+                                if rich_clipboard_supported() {
+                                    let paste_click = paste_menu_ctx.clone();
+                                    ActionChip(
+                                        IconKind::Copy,
+                                        "Paste",
+                                        palette.text_primary,
+                                        move || {
+                                            show_attach.set(false);
+                                            trigger_menu_paste(&paste_click);
+                                        },
+                                    );
+                                }
                             },
                         );
-                        if rich_clipboard_supported() {
-                            let paste_click = paste_menu_ctx.clone();
-                            ActionChip(IconKind::Copy, "Paste", palette.text_primary, move || {
-                                show_attach.set(false);
-                                trigger_menu_paste(&paste_click);
-                            });
-                        }
                     },
                 );
-            }
-            if show_emojis.get() {
+            });
+            let expressions = Arc::clone(&expression_picker);
+            Unfolding(show_emojis.get(), move || {
                 ExpressionPickerPanel(
                     chat_id,
                     composer_state,
-                    Arc::clone(&expression_picker),
+                    Arc::clone(&expressions),
                     palette,
                     vm,
                 );
-            }
+            });
             ComposerInputOrRecordingSlot(
                 ComposerInputSlot {
                     chat_id,
@@ -3335,6 +3450,87 @@ pub(crate) fn ComposerArea(
                 palette,
                 vm,
             );
+        },
+    );
+}
+
+/// A strip above the composer that tells how the next message leaves.
+#[composable]
+fn ComposerNotice<A>(
+    modifier: Modifier,
+    icon: Option<IconKind>,
+    label: String,
+    palette: CrangramPalette,
+    action: A,
+) where
+    A: Fn() + 'static,
+{
+    let action = Rc::new(action);
+    Row(
+        crate::glass::panel(
+            modifier.fill_max_width().padding_symmetric(8.0, 3.0),
+            18.0,
+            palette.accent_soft,
+        )
+        .padding_symmetric(12.0, 5.0),
+        RowSpec::new()
+            .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
+            .vertical_alignment(VerticalAlignment::CenterVertically),
+        move || {
+            if let Some(icon) = icon {
+                VectorIcon(icon, palette.accent_text, 13.0);
+            }
+            Text(
+                label.clone(),
+                Modifier::empty().weight(1.0),
+                text_style(12.0, FontWeight::SEMI_BOLD, palette.accent_text),
+            );
+            action();
+        },
+    );
+}
+
+#[composable]
+fn DeliveryBanner(
+    mode: SendDeliveryMode,
+    pending: bool,
+    palette: CrangramPalette,
+    vm: Handle<ChatViewModel>,
+) {
+    const WAITING: &str = "Waiting for Telegram…";
+    let tag = if mode.schedule_date().is_some() {
+        "composer-scheduled-banner"
+    } else {
+        "composer-silent-banner"
+    };
+    let (icon, label) = match mode {
+        SendDeliveryMode::WhenOnline if pending => (IconKind::Clock, WAITING.to_owned()),
+        SendDeliveryMode::WhenOnline => (IconKind::Clock, "Send when online".to_owned()),
+        SendDeliveryMode::Scheduled(_) if pending => (IconKind::Clock, WAITING.to_owned()),
+        SendDeliveryMode::Scheduled(at) => (
+            IconKind::Clock,
+            format!("Text · {}", crate::schedule_picker::delivery_label(at)),
+        ),
+        _ => (
+            IconKind::Muted,
+            "Sending silently (no notification sound)".to_owned(),
+        ),
+    };
+    ComposerNotice(
+        Modifier::empty().test_tag(tag),
+        Some(icon),
+        label,
+        palette,
+        move || {
+            if !pending {
+                PillButton(
+                    "Clear".into(),
+                    palette.surface,
+                    palette.text_secondary,
+                    Modifier::empty().test_tag("composer-clear-delivery"),
+                    move || vm.get().on_set_delivery_mode(SendDeliveryMode::Normal),
+                );
+            }
         },
     );
 }
@@ -3359,7 +3555,9 @@ fn ComposerInputOrRecordingSlot(
     palette: CrangramPalette,
     vm: Handle<ChatViewModel>,
 ) {
+    let recorded = remember(|| Rc::new(Cell::new(false))).with(Rc::clone);
     if slot.recording.recording_voice {
+        recorded.set(true);
         RecordingBar(
             slot.chat_id,
             slot.recording.recording_secs,
@@ -3381,11 +3579,15 @@ fn ComposerInputOrRecordingSlot(
     let input_test_tag = slot.input_test_tag;
     let ime_visible = window_insets().ime.bottom > 0.0;
     let focus_manager = local_focus_manager().current();
+    let returned = remember(|| recorded.get()).with(|returned| *returned);
+    let row = if returned {
+        entering(Modifier::empty(), Entrance::Piece(0))
+    } else {
+        Modifier::empty()
+    };
 
     Row(
-        Modifier::empty()
-            .fill_max_width()
-            .padding_symmetric(6.0, 6.0),
+        row.fill_max_width().padding_symmetric(6.0, 6.0),
         RowSpec::new()
             .horizontal_arrangement(LinearArrangement::SpacedBy(4.0))
             .vertical_alignment(VerticalAlignment::CenterVertically),
@@ -3410,7 +3612,11 @@ fn ComposerInputOrRecordingSlot(
                 BoxSpec::new(),
                 move || {
                     VectorIconButton(
-                        IconKind::Attach,
+                        if show_attach.get() {
+                            IconKind::Close
+                        } else {
+                            IconKind::Attach
+                        },
                         IconButtonSpec::round(palette.surface, palette.text_primary, 42.0),
                         move || show_attach.set(!show_attach.get()),
                     );
@@ -3433,34 +3639,33 @@ fn ComposerInputOrRecordingSlot(
                 BoxSpec::new(),
                 move || {
                     VectorIconButton(
-                        IconKind::Emoji,
+                        if show_emojis.get() {
+                            IconKind::Close
+                        } else {
+                            IconKind::Emoji
+                        },
                         IconButtonSpec::round(palette.surface, palette.text_primary, 42.0),
                         move || show_emojis.set(!show_emojis.get()),
                     );
                 },
             );
-            if has_text {
-                let sc = send_cb.clone();
-                Box(
-                    crate::glass::accent_circle(Modifier::empty(), 42.0, palette)
-                        .content_description(IconKind::Send.label())
-                        .clickable(move |_: Point| sc.call()),
-                    BoxSpec::new().content_alignment(Alignment::CENTER),
-                    move || {
-                        VectorIcon(IconKind::Send, palette.text_on_accent, 19.0);
-                    },
-                );
+            let send = send_cb.clone();
+            let kind = if has_text {
+                IconKind::Send
             } else {
-                Box(
-                    crate::glass::accent_circle(Modifier::empty(), 42.0, palette)
-                        .content_description(IconKind::Mic.label())
-                        .clickable(move |_: Point| vm.get().on_start_voice_recording()),
-                    BoxSpec::new().content_alignment(Alignment::CENTER),
-                    move || {
-                        VectorIcon(IconKind::Mic, palette.text_on_accent, 20.0);
-                    },
-                );
-            }
+                IconKind::Mic
+            };
+            AccentIconButton(
+                kind,
+                IconButtonSpec::round(palette.accent, palette.text_on_accent, 42.0),
+                move || {
+                    if has_text {
+                        send.call();
+                    } else {
+                        vm.get().on_start_voice_recording();
+                    }
+                },
+            );
         },
     );
 }
@@ -3536,21 +3741,14 @@ fn RecordingBar(
 ) {
     let level = recording_level.clamp(0.0, 1.0);
     Row(
-        Modifier::empty()
+        entering(Modifier::empty(), Entrance::Piece(0))
             .fill_max_width()
             .padding_symmetric(12.0, 8.0),
         RowSpec::new()
             .horizontal_arrangement(LinearArrangement::SpacedBy(10.0))
             .vertical_alignment(VerticalAlignment::CenterVertically),
         move || {
-            Box(
-                Modifier::empty()
-                    .size_points(10.0, 10.0)
-                    .background(palette.danger_red)
-                    .rounded_corners(5.0),
-                BoxSpec::new(),
-                || {},
-            );
+            PulseDot(palette.danger_red, 10.0);
             Text(
                 format_duration(recording_secs),
                 Modifier::empty(),
@@ -3582,10 +3780,12 @@ fn RecordingBar(
                 Modifier::empty(),
                 move || vm.get().on_cancel_voice_recording(),
             );
-            VectorIconButton(
+            AccentIconButton(
                 IconKind::Send,
-                IconButtonSpec::round(palette.accent, palette.text_on_accent, 38.0),
-                move || vm.get().on_stop_and_send_voice_recording(chat_id),
+                IconButtonSpec::round(palette.accent, palette.text_on_accent, 42.0),
+                move || {
+                    vm.get().on_stop_and_send_voice_recording(chat_id);
+                },
             );
         },
     );

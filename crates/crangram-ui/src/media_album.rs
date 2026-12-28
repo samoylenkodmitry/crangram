@@ -1,6 +1,6 @@
 // Multi-photo/video Telegram media album bubble (`grouped_id`).
 
-use std::{collections::BTreeSet, sync::Arc};
+use std::{collections::BTreeSet, rc::Rc, sync::Arc};
 
 use crangram_client::model::{ChatId, ChatMessage, DeliveryState, MessageAttachment};
 use cranpose::{
@@ -17,7 +17,11 @@ use cranpose_coroflow::Handle;
 
 use crate::{
     icons::{IconKind, VectorIcon},
-    message_content::{LightboxPhoto, MessageMetaRow, ReactionsStrip, RichMessageBody, VoiceMeta},
+    message_content::{
+        LightboxPhoto, MessageMetaRow, ReactionsStrip, RichMessageBody, VoiceMeta,
+        rememberFirstReactions,
+    },
+    motion::ring_colour,
     presentation::{ChatViewModel, MediaPlayerViewModel, VideoPlayRequest},
     theme::{CrangramPalette, text_style},
     widgets::{GlassHairline, IdCallback, content_image_key, format_duration},
@@ -118,7 +122,12 @@ pub(crate) fn MediaAlbumBubble(
     let chat_id = data.chat_id;
     let is_group = data.is_group;
     let grouped_with_prev = data.grouped_with_prev;
-    let highlighted = data.highlighted;
+    let ring = ring_colour(data.highlighted, palette.accent);
+    let first_reactions = rememberFirstReactions(
+        reactions_info
+            .as_ref()
+            .map_or(&[], |(_, reactions)| reactions.as_slice()),
+    );
     let media_vm = data.media_vm;
     let items_arc = Arc::clone(&data.items);
 
@@ -132,6 +141,7 @@ pub(crate) fn MediaAlbumBubble(
             let sender_col = sender_name.clone();
             let fwd_col = forwarded_from.clone();
             let reactions_col = reactions_info.clone();
+            let first_strip = Rc::clone(&first_reactions);
             let actions_col = on_open_actions.clone();
 
             Column(
@@ -151,12 +161,11 @@ pub(crate) fn MediaAlbumBubble(
                     let fwd_body = fwd_col.clone();
                     let actions_meta = actions_col.clone();
 
-                    let mut bubble_mod = crate::glass::panel(Modifier::empty(), 18.0, bubble_bg)
-                        .rounded_corner_shape(bubble_shape)
-                        .test_tag(format!("media-album-{first_id}"));
-                    if highlighted {
-                        bubble_mod =
-                            bubble_mod.border(2.0, Brush::solid(palette.accent), bubble_shape);
+                    let mut bubble_mod =
+                        crate::glass::bubble(Modifier::empty(), bubble_shape, bubble_bg)
+                            .test_tag(format!("media-album-{first_id}"));
+                    if ring.3 > 0.01 {
+                        bubble_mod = bubble_mod.border(2.0, Brush::solid(ring), bubble_shape);
                     }
                     Column(
                         bubble_mod.padding_symmetric(8.0, 6.0),
@@ -308,7 +317,14 @@ pub(crate) fn MediaAlbumBubble(
                         },
                     );
                     if let Some((react_msg_id, reactions)) = reactions_col.clone() {
-                        ReactionsStrip(chat_id, react_msg_id, reactions, palette, vm);
+                        ReactionsStrip(
+                            chat_id,
+                            react_msg_id,
+                            reactions,
+                            Rc::clone(&first_strip),
+                            palette,
+                            vm,
+                        );
                     }
                 },
             );

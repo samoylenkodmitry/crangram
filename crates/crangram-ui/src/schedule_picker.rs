@@ -11,7 +11,7 @@ use cranpose::{
         Text, composable, remember, rememberMutableStateOf,
     },
     text::FontWeight,
-    widgets::{Dialog, DialogSpec},
+    widgets::DialogSpec,
 };
 use cranpose_coroflow::ViewModelStoreOwner;
 
@@ -53,7 +53,7 @@ pub(crate) fn SchedulePicker(
     on_pick: impl Fn(i32) + Copy + 'static,
 ) {
     ViewModelStoreOwner(move || {
-        Dialog(
+        crate::glass::GlassDialog(
             DialogSpec::default().with_alignment(Alignment::CENTER),
             move |_| on_cancel(),
             move || {

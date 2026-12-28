@@ -11,14 +11,17 @@ use cranpose::{
         TextObfuscationMode, VerticalAlignment, composable, remember, rememberMutableStateOf,
     },
     text::FontWeight,
-    widgets::{CircularProgressIndicator, Dialog, DialogSpec},
+    widgets::{CircularProgressIndicator, DialogSpec},
 };
+use cranpose_animation::animateColorAsState;
 use cranpose_coroflow::{Handle, StateFlowCollect, viewModel};
 
 use crate::{
     data::AppServices,
     icons::{BrandMark, IconButtonSpec, IconKind, VectorIconButton},
+    motion::{colour_shift, rememberTouch},
     presentation::{SettingsViewData, SettingsViewModel},
+    tab_lens::SegmentLens,
     theme::{CrangramPalette, text_style},
     widgets::{
         Avatar, AvatarSpec, Callback, ConfirmActionRow, ConnectionDot, CrangramVerticalScrollbar,
@@ -47,7 +50,7 @@ pub(crate) fn SettingsDialog(
     let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
 
     let dismiss_bg = on_dismiss.clone();
-    Dialog(
+    crate::glass::GlassDialog(
         DialogSpec::default().with_alignment(Alignment::CENTER),
         move |_| dismiss_bg.call(),
         move || {
@@ -561,6 +564,45 @@ fn StatRow(label: &'static str, value: String, palette: CrangramPalette) {
     );
 }
 
+const SEGMENT_HEIGHT: f32 = 42.0;
+
+#[composable]
+fn ThemeSegment(
+    label: &'static str,
+    selected: bool,
+    palette: CrangramPalette,
+    on_click: impl Fn() + 'static,
+) {
+    let touch = rememberTouch();
+    let ink = animateColorAsState(
+        if selected {
+            palette.text_on_accent
+        } else {
+            palette.text_primary
+        },
+        colour_shift(),
+        "segment ink",
+    )
+    .get();
+    Box(
+        touch.clickable(
+            touch
+                .lift(Modifier::empty(), 0.08)
+                .weight(1.0)
+                .fill_max_height(),
+            move |_: Point| on_click(),
+        ),
+        BoxSpec::new().content_alignment(Alignment::CENTER),
+        move || {
+            Text(
+                label,
+                Modifier::empty(),
+                text_style(13.0, FontWeight::SEMI_BOLD, ink),
+            );
+        },
+    );
+}
+
 #[composable]
 fn ThemeSelector(current: Option<bool>, palette: CrangramPalette, vm: Handle<SettingsViewModel>) {
     let options: [(&'static str, Option<bool>); 3] = [
@@ -577,44 +619,30 @@ fn ThemeSelector(current: Option<bool>, palette: CrangramPalette, vm: Handle<Set
                 Modifier::empty(),
                 text_style(12.5, FontWeight::MEDIUM, palette.text_secondary),
             );
-            Row(
-                Modifier::empty().fill_max_width(),
-                RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(6.0)),
+            let selected = options.iter().position(|(_, value)| *value == current);
+            Box(
+                crate::glass::pebble(
+                    Modifier::empty().fill_max_width().height(SEGMENT_HEIGHT),
+                    SEGMENT_HEIGHT * 0.5,
+                    palette.surface,
+                    palette.divider,
+                ),
+                BoxSpec::new(),
                 move || {
-                    for (label, value) in options {
-                        let selected = current == value;
-                        Box(
-                            Modifier::empty()
-                                .weight(1.0)
-                                .height_in(40.0, f32::INFINITY)
-                                .background(if selected {
-                                    palette.accent
-                                } else {
-                                    palette.surface
-                                })
-                                .rounded_corners(10.0)
-                                .clickable(move |_: Point| {
-                                    vm.get().on_set_theme(value);
-                                })
-                                .padding_vertical(8.0),
-                            BoxSpec::new().content_alignment(Alignment::CENTER),
-                            move || {
-                                Text(
-                                    label,
-                                    Modifier::empty(),
-                                    text_style(
-                                        13.0,
-                                        FontWeight::SEMI_BOLD,
-                                        if selected {
-                                            palette.text_on_accent
-                                        } else {
-                                            palette.text_primary
-                                        },
-                                    ),
-                                );
-                            },
-                        );
+                    if let Some(selected) = selected {
+                        SegmentLens(options.len(), selected, palette);
                     }
+                    Row(
+                        Modifier::empty().fill_max_size(),
+                        RowSpec::new(),
+                        move || {
+                            for (label, value) in options {
+                                ThemeSegment(label, value == current, palette, move || {
+                                    vm.get().on_set_theme(value);
+                                });
+                            }
+                        },
+                    );
                 },
             );
         },

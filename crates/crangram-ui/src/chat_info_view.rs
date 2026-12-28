@@ -19,7 +19,7 @@ use cranpose::{
         composable, remember, rememberLazyListState, rememberMutableStateOf, window_insets,
     },
     text::FontWeight,
-    widgets::{CircularProgressIndicator, Dialog, DialogSpec, FlowRow, FlowSpec},
+    widgets::{CircularProgressIndicator, DialogSpec, FlowRow, FlowSpec},
 };
 use cranpose_coroflow::{Handle, StateFlowCollect};
 
@@ -107,7 +107,7 @@ pub(crate) fn ChatInfoSlot(
     else {
         return;
     };
-    Dialog(
+    crate::glass::GlassDialog(
         DialogSpec::default().with_window_insets(false),
         move |_| {
             services

@@ -1,10 +1,18 @@
 // Pure-Canvas vector UI chrome icons so every platform including CranOS PixelsRenderer renders crisply.
 
-use std::{f32::consts::PI, rc::Rc};
+use std::f32::consts::PI;
 
 use cranpose::prelude::{
-    Alignment, Box, BoxSpec, Brush, Canvas, Color, DrawScope, DrawStyle, Modifier, Path, Point,
-    Rect, Size, Stroke, StrokeCap, StrokeJoin, composable,
+    Alignment, AnimatedContent, Box, BoxSpec, Brush, Canvas, Color, DrawScope, DrawStyle, Modifier,
+    Path, Point, Rect, Size, Stroke, StrokeCap, StrokeJoin, composable, fade_in, fade_out,
+    scale_in, scale_out,
+};
+use cranpose_animation::animateColorAsState;
+
+use crate::{
+    glass::{ACCENT_RIM, accent_circle, pebble, touch_panel},
+    motion::{colour_shift, rememberTouch},
+    theme::CrangramPalette,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -234,32 +242,92 @@ pub(crate) fn VectorIconButtonWithModifier(
     modifier: Modifier,
     on_click: impl Fn() + 'static,
 ) {
-    let click = Rc::new(on_click);
+    let touch = rememberTouch();
     let icon_size = (spec.visual_size * 0.50).max(12.0);
     Box(
-        modifier
-            .size_points(spec.hit_size, spec.hit_size)
-            .content_description(kind.label())
-            .clickable(move |_: Point| click()),
+        touch.clickable(
+            modifier
+                .size_points(spec.hit_size, spec.hit_size)
+                .content_description(kind.label()),
+            move |_: Point| on_click(),
+        ),
         BoxSpec::new().content_alignment(Alignment::CENTER),
         move || {
+            let radius = spec.visual_size * 0.5;
+            let visual_mod = touch
+                .lift(Modifier::empty(), 0.13)
+                .size_points(spec.visual_size, spec.visual_size);
             let visual_mod = if spec.bg.3 > 0.01 {
-                crate::glass::panel(
-                    Modifier::empty().size_points(spec.visual_size, spec.visual_size),
-                    spec.visual_size * 0.5,
-                    spec.bg,
-                )
+                touch_panel(touch, visual_mod, radius, spec.bg, Some((radius, radius)))
             } else {
-                Modifier::empty().size_points(spec.visual_size, spec.visual_size)
+                touch.wash(
+                    visual_mod,
+                    radius,
+                    Color(spec.fg.0, spec.fg.1, spec.fg.2, 0.16),
+                )
             };
             Box(
                 visual_mod,
                 BoxSpec::new().content_alignment(Alignment::CENTER),
-                move || {
-                    VectorIcon(kind, spec.fg, icon_size);
-                },
+                move || MorphingIcon(kind, spec.fg, icon_size),
             );
         },
+    );
+}
+
+/// A round button filled with colour. The colour shifts when its meaning changes.
+#[composable]
+pub(crate) fn AccentIconButton(
+    kind: IconKind,
+    spec: IconButtonSpec,
+    on_click: impl Fn() + 'static,
+) {
+    let touch = rememberTouch();
+    let size = spec.visual_size;
+    let fill = animateColorAsState(spec.bg, colour_shift(), "button fill").get();
+    let surface = accent_circle(touch, touch.lift(Modifier::empty(), 0.13), size, fill);
+    Box(
+        touch.clickable(
+            surface.content_description(kind.label()),
+            move |_: Point| on_click(),
+        ),
+        BoxSpec::new().content_alignment(Alignment::CENTER),
+        move || MorphingIcon(kind, spec.fg, size * 0.46),
+    );
+}
+
+/// The play button of a bubble. It lies on glass, so it has no lens of its own.
+#[composable]
+pub(crate) fn PlayButton(
+    kind: IconKind,
+    size: f32,
+    palette: CrangramPalette,
+    on_click: impl Fn() + 'static,
+) {
+    let touch = rememberTouch();
+    let surface = pebble(
+        touch
+            .lift(Modifier::empty(), 0.13)
+            .size_points(size, size)
+            .content_description(kind.label()),
+        size * 0.5,
+        palette.accent,
+        ACCENT_RIM,
+    );
+    Box(
+        touch.clickable(surface, move |_: Point| on_click()),
+        BoxSpec::new().content_alignment(Alignment::CENTER),
+        move || MorphingIcon(kind, palette.text_on_accent, size * 0.48),
+    );
+}
+
+/// An icon that turns into the next one when its kind changes.
+#[composable]
+pub(crate) fn MorphingIcon(kind: IconKind, color: Color, size: f32) {
+    AnimatedContent(
+        kind,
+        |_, _| (fade_in() + scale_in(0.4)).together_with(fade_out() + scale_out(0.4)),
+        move |kind| VectorIcon(kind, color, size),
     );
 }
 

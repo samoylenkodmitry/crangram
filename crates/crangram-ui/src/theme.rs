@@ -47,6 +47,7 @@ pub(crate) struct CrangramPalette {
     pub(crate) badge_muted: Color,
     pub(crate) selected_chat: Color,
     pub(crate) scrim: Color,
+    pub(crate) reaction_bg: Color,
 }
 
 impl CrangramPalette {
@@ -62,7 +63,7 @@ impl CrangramPalette {
             accent_text: Color::from_rgb_u8(0x53, 0xD8, 0xFF),
             accent_soft: Color::from_rgba_u8(0x2A, 0xAB, 0xEE, 0x2E),
             bubble_in: Color::from_rgb_u8(0x0A, 0x2C, 0x46),
-            bubble_out: Color::from_rgb_u8(0x2B, 0x52, 0x78),
+            bubble_out: Color::from_rgb_u8(0x0E, 0x62, 0xC4),
             bubble_out_meta: Color::from_rgb_u8(0xB8, 0xD4, 0xF0),
             bubble_out_link: Color::from_rgb_u8(0xD8, 0xEC, 0xFF),
             bubble_out_forwarded: Color::from_rgb_u8(0xB8, 0xDB, 0xFF),
@@ -87,8 +88,9 @@ impl CrangramPalette {
             spoiler_cover: Color::from_rgb_u8(0x3D, 0x4F, 0x61),
             spoiler_dot: Color::from_rgba_u8(0xC8, 0xD8, 0xE8, 0x50),
             badge_muted: Color::from_rgb_u8(0x4A, 0x5F, 0x74),
-            selected_chat: Color::from_rgb_u8(0x2B, 0x52, 0x78),
+            selected_chat: Color::from_rgb_u8(0x10, 0x6E, 0xC0),
             scrim: Color::from_rgba_u8(0x00, 0x00, 0x00, 0xA8),
+            reaction_bg: Color::from_rgba_u8(0x8C, 0xD0, 0xFF, 0x20),
         }
     }
 
@@ -104,7 +106,7 @@ impl CrangramPalette {
             accent_text: Color::from_rgb_u8(0x06, 0x6F, 0xB8),
             accent_soft: Color::from_rgba_u8(0x00, 0x98, 0xF0, 0x24),
             bubble_in: Color::from_rgb_u8(0xF7, 0xFB, 0xFF),
-            bubble_out: Color::from_rgb_u8(0xD7, 0xEE, 0xFF),
+            bubble_out: Color::from_rgb_u8(0xA9, 0xDC, 0xFF),
             bubble_out_meta: Color::from_rgb_u8(0x1E, 0x5B, 0x86),
             bubble_out_link: Color::from_rgb_u8(0x0A, 0x4E, 0x8A),
             bubble_out_forwarded: Color::from_rgb_u8(0x11, 0x63, 0x9C),
@@ -131,6 +133,7 @@ impl CrangramPalette {
             badge_muted: Color::from_rgb_u8(0x70, 0x7D, 0x8B),
             selected_chat: Color::from_rgb_u8(0x2D, 0x88, 0xC4),
             scrim: Color::from_rgba_u8(0x00, 0x00, 0x00, 0x7A),
+            reaction_bg: Color::from_rgba_u8(0xFF, 0xFF, 0xFF, 0xA0),
         }
     }
 }

@@ -5,20 +5,24 @@ use std::rc::Rc;
 use crangram_client::model::{ChatId, PollOptionView, SharedBytes};
 use cranpose::{
     AsyncImage,
+    liquid::LiquidMotion,
     prelude::{
-        Alignment, Box, BoxSpec, Brush, Canvas, Color, Column, ColumnSpec, ContentScale,
-        CornerRadii, ImageRequest, LinearArrangement, Modifier, Point, Rect, Row, RowSpec, Size,
-        Text, TextOptions, TextOverflow, TextWithOptions, VerticalAlignment, composable,
-        local_uri_handler, rememberMutableStateOf,
+        Alignment, AnimatedVisibility, Box, BoxSpec, Brush, Canvas, Color, Column, ColumnSpec,
+        ContentScale, CornerRadii, ImageRequest, LinearArrangement, Modifier, Point, Rect, Row,
+        RowSpec, Size, Text, TextOptions, TextOverflow, TextWithOptions, VerticalAlignment,
+        composable, expand_horizontally, fade_in, fade_out, local_uri_handler,
+        rememberMutableStateOf, scale_in, scale_out, shrink_horizontally,
     },
     text::FontWeight,
     widgets::CircularProgressIndicator,
 };
+use cranpose_animation::{animateColorAsState, animateFloatAsState};
 use cranpose_coroflow::{Handle, StateFlowCollect};
 
 use crate::{
-    icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButton},
+    icons::{IconButtonSpec, IconKind, MorphingIcon, VectorIcon, VectorIconButton},
     media_player::{InlineGifSurface, InlineRoundVideoSurface},
+    motion::colour_shift,
     presentation::{AudioPlayRequest, ChatViewModel, MediaPlayerViewModel, VideoPlayRequest},
     theme::{CrangramPalette, link_style, text_style},
     widgets::{
@@ -451,7 +455,7 @@ pub(crate) fn AudioAttachment(
                             2.5,
                         );
                     } else {
-                        VectorIcon(
+                        MorphingIcon(
                             if is_active {
                                 IconKind::Pause
                             } else {
@@ -700,14 +704,21 @@ pub(crate) fn PollAttachment(
                 } else {
                     bar_fill
                 };
-                let mut item_mod = Modifier::empty()
-                    .fill_max_width()
-                    .background(if picked_multi {
+                let filled = animateFloatAsState(frac, LiquidMotion::smooth(), "poll bar");
+                let row_tint = animateColorAsState(
+                    if picked_multi {
                         palette.accent_soft
                     } else {
                         row_bg
-                    })
-                    .rounded_corners(8.0)
+                    },
+                    colour_shift(),
+                    "poll row",
+                )
+                .get();
+                let mut item_mod = Modifier::empty()
+                    .fill_max_width()
+                    .background(row_tint)
+                    .rounded_corners(12.0)
                     .test_tag(format!("poll-opt-{opt_idx}"));
                 let can_tap = !closed && !(quiz && has_voted);
                 if can_tap {
@@ -738,13 +749,24 @@ pub(crate) fn PollAttachment(
                         let lbl = opt_text.clone();
                         Row(
                             Modifier::empty().fill_max_width(),
-                            RowSpec::new()
-                                .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
-                                .vertical_alignment(VerticalAlignment::CenterVertically),
+                            RowSpec::new().vertical_alignment(VerticalAlignment::CenterVertically),
                             move || {
-                                if chosen || picked_multi || (show_results && quiz && correct) {
-                                    VectorIcon(IconKind::Check, opt_accent, 13.0);
-                                }
+                                let checked =
+                                    chosen || picked_multi || (show_results && quiz && correct);
+                                AnimatedVisibility(
+                                    checked,
+                                    (fade_in() + scale_in(0.2) + expand_horizontally())
+                                        .with_animation(LiquidMotion::snappy()),
+                                    (fade_out() + scale_out(0.2) + shrink_horizontally())
+                                        .with_animation(colour_shift()),
+                                    move || {
+                                        Box(
+                                            Modifier::empty().padding_each(0.0, 0.0, 6.0, 0.0),
+                                            BoxSpec::new(),
+                                            move || VectorIcon(IconKind::Check, opt_accent, 13.0),
+                                        );
+                                    },
+                                );
                                 Text(
                                     lbl.clone(),
                                     Modifier::empty().weight(1.0),
@@ -753,7 +775,7 @@ pub(crate) fn PollAttachment(
                                 if show_results {
                                     Text(
                                         format!("{pct}%"),
-                                        Modifier::empty(),
+                                        Modifier::empty().padding_each(6.0, 0.0, 0.0, 0.0),
                                         text_style(11.5, FontWeight::BOLD, opt_accent),
                                     );
                                 }
@@ -764,6 +786,7 @@ pub(crate) fn PollAttachment(
                                 Modifier::empty().fill_max_width().height(4.0),
                                 move |scope| {
                                     let size = scope.size();
+                                    let frac = filled.get();
                                     let track =
                                         Rect::from_origin_size(Point { x: 0.0, y: 0.0 }, size);
                                     scope.draw_round_rect_at(
