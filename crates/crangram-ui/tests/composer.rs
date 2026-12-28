@@ -176,10 +176,21 @@ fn forum() -> crangram_client::AppSnapshot {
             unread_count: 0,
             pinned: false,
             closed: false,
+            read_max_id: id,
+            colour: 0,
+            preview: String::new(),
+            time_label: String::new(),
             draft: Some(name.to_owned()),
         })
         .collect();
     snap
+}
+
+fn open_topic(robot: &mut Robot, tag: &str, run_flows: impl Fn()) {
+    assert!(robot.find_by_tag("chat-back").click());
+    run_flows();
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag(tag).click());
 }
 
 fn editor_text(robot: &mut Robot) -> String {
@@ -234,7 +245,7 @@ fn switching_topics_flushes_the_original_field_and_never_writes_the_parent_draft
     assert!(robot.shell_mut().on_paste(" topic\n "));
     time.run_current();
     robot.wait_for_motion();
-    assert!(robot.find_by_tag("forum-topic-61").click());
+    open_topic(&mut robot, "forum-topic-61", || time.run_current());
     time.run_current();
     robot.wait_for_motion();
     assert_eq!(editor_text(&mut robot), "Second");
@@ -245,7 +256,7 @@ fn switching_topics_flushes_the_original_field_and_never_writes_the_parent_draft
     assert!(robot.shell_mut().on_paste(" topic"));
     time.run_current();
     robot.wait_for_motion();
-    assert!(robot.find_by_tag("forum-topic-42").click());
+    open_topic(&mut robot, "forum-topic-42", || time.run_current());
     time.run_current();
     robot.wait_for_motion();
     time.advance_until_idle();
@@ -325,7 +336,7 @@ fn confirming_a_scheduled_message_preserves_identical_text_in_a_different_topic(
     assert!(robot.shell_mut().on_ime_action(ImeAction::Send));
     robot.wait_for_motion();
     assert_eq!(updates.value().scheduled_send, ScheduledSend::Pending);
-    assert!(robot.find_by_tag("forum-topic-61").click());
+    open_topic(&mut robot, "forum-topic-61", || {});
     robot.wait_for_motion();
     assert_eq!(updates.value().active_forum_topic_id, Some(61));
     let mut state = updates.value();

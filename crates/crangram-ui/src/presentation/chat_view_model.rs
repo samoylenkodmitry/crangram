@@ -46,6 +46,13 @@ pub(crate) enum ComposerMode {
     },
 }
 
+/// What the pane of a forum shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ForumPage {
+    Topics,
+    Messages,
+}
+
 #[derive(Clone, PartialEq)]
 pub(crate) struct ChatUiState {
     pub(crate) active_chat: Option<ChatId>,
@@ -61,6 +68,14 @@ impl ChatUiState {
             .active_forum_topic_id
             .filter(|_| self.active_chat == Some(chat));
         DraftTarget { chat, topic_id }
+    }
+
+    // The topic and the message that the open chat was sent to.
+    fn destination(&self, chat: ChatId) -> Option<(Option<i32>, Option<i64>)> {
+        (self.active_chat == Some(chat)).then_some((
+            self.messages.active_forum_topic_id,
+            self.messages.jump_target_message_id,
+        ))
     }
 
     pub(crate) fn draft_text(&self, target: DraftTarget) -> Option<&str> {
@@ -107,6 +122,7 @@ pub(crate) struct ChatViewModel {
     ui_state: StateFlow<ChatUiState>,
     composer_mode: MutableStateFlow<ComposerMode>,
     delivery_mode: MutableStateFlow<SendDeliveryMode>,
+    forum_page: MutableStateFlow<ForumPage>,
     pending_text: RefCell<Option<(DraftTarget, String)>>,
     highlighted_msg_id: MutableStateFlow<Option<i64>>,
     has_pasted_rich: MutableStateFlow<bool>,
@@ -149,6 +165,7 @@ impl ChatViewModel {
             &initial_dialog,
             &telegram.recording().value(),
         );
+        let destination = initial.destination(chat_id);
         // Scope dialog observation to this chat_id so unrelated sidebar updates never wake this pane.
         let scoped_dialog = telegram
             .dialogs()
@@ -166,6 +183,37 @@ impl ChatViewModel {
             SharingStarted::while_subscribed(STOP_TIMEOUT),
             initial,
         );
+
+        // A forum opens on its topics. A link into a topic or to a message opens the messages.
+        let forum_page = MutableStateFlow::new(match destination {
+            Some((None, None)) | None => ForumPage::Topics,
+            Some(_) => ForumPage::Messages,
+        });
+        let destinations =
+            telegram
+                .active_chat()
+                .combine(telegram.messages(), move |active, messages| {
+                    (*active == Some(chat_id)).then_some((
+                        messages.active_forum_topic_id,
+                        messages.jump_target_message_id,
+                    ))
+                });
+        let page = forum_page.clone();
+        scope.launch(async move {
+            let mut last = destination.unwrap_or_default();
+            destinations
+                .distinct_until_changed()
+                .collect(|destination| {
+                    let Some(next) = destination else { return };
+                    let (topic, message) = std::mem::replace(&mut last, next);
+                    if (next.0.is_some() && next.0 != topic)
+                        || (next.1.is_some() && next.1 != message)
+                    {
+                        page.set(ForumPage::Messages);
+                    }
+                })
+                .await;
+        });
 
         let composer_mode = MutableStateFlow::new(ComposerMode::Normal);
         let highlighted_msg_id = MutableStateFlow::new(None::<i64>);
@@ -190,6 +238,7 @@ impl ChatViewModel {
             ui_state,
             composer_mode,
             delivery_mode: MutableStateFlow::new(SendDeliveryMode::Normal),
+            forum_page,
             pending_text: RefCell::new(None),
             highlighted_msg_id,
             has_pasted_rich: MutableStateFlow::new(false),
@@ -660,7 +709,22 @@ impl ChatViewModel {
         self.telegram.dispatch(ClientCommand::ClearMessageReadBy);
     }
 
+    pub(crate) fn forum_page(&self) -> StateFlow<ForumPage> {
+        self.forum_page.as_state_flow()
+    }
+
+    pub(crate) fn on_show_topics(&self, chat: ChatId) {
+        self.forum_page.set(ForumPage::Topics);
+        self.telegram
+            .dispatch(ClientCommand::RefreshForumTopics(chat));
+    }
+
+    pub(crate) fn on_show_messages(&self) {
+        self.forum_page.set(ForumPage::Messages);
+    }
+
     pub(crate) fn on_select_forum_topic(&self, chat: ChatId, topic_id: Option<i32>) {
+        self.forum_page.set(ForumPage::Messages);
         if self.ui_state.value().draft_target(chat).topic_id != topic_id {
             self.on_clear_composer_mode();
             self.on_clear_pasted_rich();

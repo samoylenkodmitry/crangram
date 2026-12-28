@@ -36,8 +36,9 @@ const TOPIC_DRAFTS_MAGIC: [u8; 4] = *b"CGTD";
 /// Blob key for persisted client UI preferences (`CGPR` v1).
 pub const PREFS_KEY: &str = "prefs";
 
-/// Blob key for the glass that the user tuned, as UTF-8 text.
-pub const GLASS_KEY: &str = "glass";
+/// Blob key for the glass that the user tuned, as UTF-8 text. Version 0.1.13 kept numbers with
+/// another meaning under `glass`. That record stays where it is.
+pub const GLASS_KEY: &str = "glass_optics";
 
 /// Key prefix for cached downloaded media blobs.
 pub const MEDIA_KEY_PREFIX: &str = "media_";

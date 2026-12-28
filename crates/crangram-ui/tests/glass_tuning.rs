@@ -20,6 +20,10 @@ use support::{DRAFT, Robot, SENT, conversation, render, render_commands};
 const SATURATION: usize = 18;
 const DISPERSION: usize = 95;
 
+// The shipped values of all surfaces.
+const SHIPPED_SATURATION: f32 = 1.6;
+const SHIPPED_DISPERSION: f32 = 0.2;
+
 const FRAME: u64 = 16_666_667;
 
 struct Screen {
@@ -120,7 +124,7 @@ fn a_slider_changes_the_glass_of_the_chosen_surface_and_the_app_keeps_it() {
     screen.open_panel();
     assert!(!screen.robot.find_by_tag("settings-tune-glass").exists());
     screen.choose("Bubbles");
-    screen.pull_to_end("glass-dispersion", 0.26);
+    screen.pull_to_end("glass-dispersion", SHIPPED_DISPERSION);
     assert_eq!(screen.drawn(SENT, DISPERSION), 1.0);
     assert_eq!(screen.drawn("Search chats", DISPERSION), bar);
     assert_eq!(screen.saved.value(), "bubbles.dispersion = 1.000\n");
@@ -130,7 +134,7 @@ fn a_slider_changes_the_glass_of_the_chosen_surface_and_the_app_keeps_it() {
 fn all_surfaces_take_the_value_of_one_slider() {
     let mut screen = app("");
     screen.open_panel();
-    screen.pull_to_end("glass-dispersion", 0.12);
+    screen.pull_to_end("glass-dispersion", SHIPPED_DISPERSION);
     assert_eq!(screen.drawn(SENT, DISPERSION), 1.0);
     assert_eq!(screen.drawn("Search chats", DISPERSION), 1.0);
     assert_eq!(screen.saved.value().lines().count(), 5);
@@ -143,7 +147,7 @@ fn the_app_starts_with_the_saved_glass_and_skips_what_it_cannot_read() {
          cards.saturation = 99",
     );
     assert_eq!(screen.drawn(SENT, SATURATION), 2.5);
-    assert_eq!(screen.drawn("Search chats", SATURATION), 1.32);
+    assert_eq!(screen.drawn("Search chats", SATURATION), SHIPPED_SATURATION);
     screen.open_panel();
     screen.choose("Cards");
     assert!(
@@ -157,7 +161,7 @@ fn compare_shows_the_original_glass_and_changes_no_value() {
     let mut screen = app("bubbles.saturation = 2.5");
     screen.open_panel();
     screen.tap("glass-compare");
-    assert_eq!(screen.drawn(SENT, SATURATION), 1.32);
+    assert_eq!(screen.drawn(SENT, SATURATION), SHIPPED_SATURATION);
     screen.tap("glass-panel-close");
     assert_eq!(screen.drawn(SENT, SATURATION), 2.5);
     assert_eq!(screen.saved.value(), "bubbles.saturation = 2.5");
@@ -169,11 +173,23 @@ fn a_value_and_then_a_whole_surface_go_back_to_the_original() {
     screen.open_panel();
     screen.choose("Bubbles");
     screen.tap("glass-restore-dispersion");
-    assert_eq!(screen.drawn(SENT, DISPERSION), 0.26);
+    assert_eq!(screen.drawn(SENT, DISPERSION), SHIPPED_DISPERSION);
     assert_eq!(screen.drawn(SENT, SATURATION), 2.5);
     screen.tap("glass-reset");
-    assert_eq!(screen.drawn(SENT, SATURATION), 1.32);
+    assert_eq!(screen.drawn(SENT, SATURATION), SHIPPED_SATURATION);
     assert_eq!(screen.saved.value(), "bars.blur = 20.000\n");
+}
+
+#[test]
+fn the_panel_covers_the_whole_width_of_a_phone() {
+    let mut screen = app("");
+    screen.open_panel();
+    let beside = screen.robot.find_by_tag("glass-panel").bounds();
+    assert_eq!(beside.expect("a panel").width, 400.0);
+    screen.robot.set_viewport(440, 956);
+    screen.settle();
+    let panel = screen.robot.find_by_tag("glass-panel").bounds();
+    assert_eq!(panel.expect("a panel").width, 432.0);
 }
 
 #[test]

@@ -289,9 +289,10 @@ fn build_rich_text(
                 color: Some(link_color),
                 ..SpanStyle::default()
             },
+            // The background of a run ends with each line of it, so a long quote would look torn.
             TextStyleKind::Blockquote => SpanStyle {
                 font_style: Some(FontStyle::Italic),
-                background: Some(code_bg),
+                color: Some(link_color),
                 ..SpanStyle::default()
             },
         };

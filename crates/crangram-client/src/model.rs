@@ -1149,6 +1149,14 @@ pub struct ForumTopicSummary {
     pub pinned: bool,
     /// Whether the topic is closed to new posts.
     pub closed: bool,
+    /// Last message that was read in the topic.
+    pub read_max_id: i32,
+    /// Colour of the topic icon as `0xRRGGBB`.
+    pub colour: u32,
+    /// Author and first line of the last message.
+    pub preview: String,
+    /// When the last message came.
+    pub time_label: String,
 }
 
 /// Complete immutable snapshot published to Cranpose UI after each client tick.
@@ -1653,6 +1661,8 @@ pub enum ClientCommand {
         /// Topic root ID (`None` shows all messages).
         topic_id: Option<i32>,
     },
+    /// Asks Telegram again for the topics of a forum supergroup.
+    RefreshForumTopics(ChatId),
     /// Accepts a pending incoming Secret Chat request.
     AcceptSecretChat {
         /// Secret chat ID.

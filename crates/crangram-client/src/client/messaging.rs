@@ -584,6 +584,14 @@ pub(crate) fn handle_mark_read(c: &mut TelegramClient, chat: ChatId, max_id: i64
     let mark_all = max_id <= 0 || max_id > i64::from(i32::MAX);
     let tl_max_id = if mark_all { 0 } else { max_id as i32 };
 
+    if let Some(topic_id) = c
+        .topic_id()
+        .filter(|_| c.active_chat == Some(chat) && !mark_all)
+    {
+        super::expressions::mark_topic_read(c, chat, topic_id, tl_max_id);
+        return;
+    }
+
     match chat {
         ChatId::Secret(secret_id) => {
             if let Some(dialog) = c.dialogs.get_mut(&key) {

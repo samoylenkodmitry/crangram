@@ -1,19 +1,32 @@
 // The glass numbers in use, and the materials made of them.
 
-use std::cell::OnceCell;
+use std::{
+    cell::OnceCell,
+    f32::consts::{FRAC_PI_2, PI},
+};
 
 use cranpose::{
-    liquid::{Glass, GlassShadow, LiquidShape},
+    liquid::{
+        Glass, GlassContourHighlight, GlassKeyFill, GlassShadow, GlassSpecularHighlight,
+        LiquidShape,
+    },
     prelude::*,
 };
 
 use crate::data::{GlassKnob, GlassLook, GlassSurface, GlassTuning};
 
-// Cranpose gives a lens these values in each theme. A knob moves them from there.
-const LIGHT_LIFT: f32 = 0.10;
-const DARK_LIFT: f32 = -0.08;
-const LIGHT_SHADOW: f32 = 0.14;
-const DARK_SHADOW: f32 = 0.28;
+const OUTLINE_DP: f32 = 0.34;
+
+// The light on the edge of a pressed glass.
+const PRESS_LIGHT: GlassKeyFill = GlassKeyFill {
+    height_dp: 9.0,
+    curvature: 1.0,
+    angle_radians: FRAC_PI_2,
+    saturation: 1.3,
+    luma_gain: 1.1,
+    offset: 0.22,
+    scale_with_surface: true,
+};
 
 /// The glass of the app under this part of the UI.
 #[derive(Clone, Copy, PartialEq)]
@@ -65,60 +78,60 @@ impl Material {
         self.look.value(knob)
     }
 
-    fn moved(&self, surface: GlassSurface, knob: GlassKnob) -> bool {
-        self.value(knob) != knob.shipped(surface)
-    }
-
     /// The glass of `surface` over `tint`.
-    pub(crate) fn glass(&self, surface: GlassSurface, shape: LiquidShape, tint: Color) -> Glass {
-        let mut glass = Glass::lens()
+    ///
+    /// Its edge bends the backdrop inwards, so what lies near the edge shows mirrored there. Two
+    /// lights from above and below draw a thin line on the rim in the colour of the glass.
+    pub(crate) fn glass(&self, shape: LiquidShape, tint: Color) -> Glass {
+        let mut glass = Glass::regular()
             .shape(shape)
+            .no_clip()
             .tint(self.tint(tint))
-            .edge_refraction(self.value(GlassKnob::Bend))
-            .refraction_depth(self.value(GlassKnob::Depth))
-            .transmission_refraction(self.value(GlassKnob::Transmission))
+            .surface_refraction(self.value(GlassKnob::Bend))
+            .refraction_depth_dp(self.value(GlassKnob::Depth))
+            .transmission_refraction(1.0)
             .dispersion(self.value(GlassKnob::Dispersion))
             .optical_zoom(self.value(GlassKnob::Zoom))
             .fold_depth(self.value(GlassKnob::Fold))
-            .meniscus_absorption(self.value(GlassKnob::Absorption))
             .blur_radius(self.value(GlassKnob::Blur))
             .saturation(self.value(GlassKnob::Saturation))
             .contrast(self.value(GlassKnob::Contrast))
-            .highlight(self.value(GlassKnob::Highlight))
-            .rim_reflection(self.value(GlassKnob::Reflection));
+            .lift(self.value(GlassKnob::Brightness))
+            .key_fill(PRESS_LIGHT)
+            .highlight(0.0)
+            .shadow_style(self.shadow());
         glass.adaptive_frost = self.value(GlassKnob::Frost);
-        if self.moved(surface, GlassKnob::Brightness) {
-            let lift = if self.is_dark { DARK_LIFT } else { LIGHT_LIFT };
-            glass = glass.lift(lift + self.value(GlassKnob::Brightness));
-        }
-        let shadow_knobs = [
-            GlassKnob::ShadowStrength,
-            GlassKnob::ShadowRadius,
-            GlassKnob::ShadowOffset,
-            GlassKnob::ShadowSpread,
-        ];
-        if shadow_knobs
-            .into_iter()
-            .any(|knob| self.moved(surface, knob))
-        {
-            glass = glass.shadow_style(self.shadow());
-        }
+        glass.specular_highlight = Some(self.rim());
+        glass.contour_highlight = Some(GlassContourHighlight {
+            height_dp: OUTLINE_DP,
+            offset_dp: -OUTLINE_DP,
+            amount: self.value(GlassKnob::Outline),
+            color_bias: -1.0,
+            angle_radians: FRAC_PI_2,
+            spread_radians: PI,
+        });
         glass
     }
 
+    fn rim(&self) -> GlassSpecularHighlight {
+        let depth = self.value(GlassKnob::GlowDepth);
+        GlassSpecularHighlight {
+            height_dp: self.value(GlassKnob::RimWidth),
+            angle_radians: FRAC_PI_2,
+            spread_radians: self.value(GlassKnob::RimSpread),
+            curvature: 1.0,
+            diffuse_amount: self.value(GlassKnob::Glow),
+            diffuse_height_dp: depth,
+            diffuse_spread_radians: self.value(GlassKnob::RimSpread),
+            saturation: self.value(GlassKnob::RimColour),
+            luma_gain: 1.0,
+            color_bias: self.value(GlassKnob::RimLight),
+        }
+    }
+
     fn shadow(&self) -> GlassShadow {
-        let alpha = if self.is_dark {
-            DARK_SHADOW
-        } else {
-            LIGHT_SHADOW
-        };
         GlassShadow::new(
-            Color(
-                0.0,
-                0.0,
-                0.0,
-                (alpha * self.value(GlassKnob::ShadowStrength)).min(1.0),
-            ),
+            Color(0.0, 0.0, 0.0, self.value(GlassKnob::ShadowStrength)),
             self.value(GlassKnob::ShadowRadius),
             self.value(GlassKnob::ShadowOffset),
             self.value(GlassKnob::ShadowSpread),
@@ -133,31 +146,6 @@ impl Material {
             GlassKnob::TintDark
         });
         Color(tint.0, tint.1, tint.2, tint.3.min(most))
-    }
-
-    /// Draws the border of the glass in `color`.
-    pub(crate) fn border(
-        &self,
-        modifier: Modifier,
-        color: Color,
-        shape: RoundedCornerShape,
-    ) -> Modifier {
-        let width = self.value(GlassKnob::BorderWidth);
-        let alpha = (color.3 * self.value(GlassKnob::BorderStrength)).min(1.0);
-        if width <= 0.0 || alpha <= 0.0 {
-            return modifier;
-        }
-        let brush = Brush::solid(Color(color.0, color.1, color.2, alpha));
-        modifier.border(width, brush, shape)
-    }
-}
-
-/// The border colour that fits a glass over `tint`.
-pub(crate) fn border_colour(tint: Color) -> Color {
-    if luma(tint) > 0.65 {
-        Color::from_rgba_u8(255, 255, 255, 190)
-    } else {
-        Color::from_rgba_u8(152, 224, 255, 76)
     }
 }
 

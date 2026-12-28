@@ -53,9 +53,15 @@ pub(crate) fn GlassPanelSlot(
         PHONE_SHARE
     };
     let room = (window.height * share - HEADER_AND_FOOTER).clamp(96.0, 520.0);
+    // On a phone the panel covers the bar at the bottom from edge to edge.
+    let width = if window.width > WIDTH * 1.5 {
+        WIDTH + 8.0
+    } else {
+        window.width
+    };
     Box(
         modifier
-            .width_in(0.0, WIDTH + 8.0)
+            .width(width)
             .padding_each(4.0, 0.0, 4.0, bottom + 4.0),
         BoxSpec::new(),
         move || {

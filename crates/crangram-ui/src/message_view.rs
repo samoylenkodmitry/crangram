@@ -18,7 +18,7 @@ use crangram_client::{
 };
 use crangram_voip::protocol::CallMedia;
 use cranpose::{
-    AnimatedContent, AnimatedVisibility, LaunchedEffect, MutableState,
+    AnimatedContent, AnimatedVisibility, BackHandler, LaunchedEffect, MutableState,
     clipboard_session::clipboard_write_text,
     liquid::{LiquidMotion, LiquidScrollEdge},
     prelude::{
@@ -44,8 +44,7 @@ use cranpose_coroflow::{
 use crate::{
     arrivals::Arrivals,
     chat_bars::{
-        ForumTopicsStrip, InChatSearchBar, PinPermissions, PinnedMessageBanner, SelectionActionBar,
-        SelectionBarProps,
+        InChatSearchBar, PinPermissions, PinnedMessageBanner, SelectionActionBar, SelectionBarProps,
     },
     composer_assist::{ComposerAutocompleteBar, ComposerFormatStrip, try_format_shortcut},
     data::{AppServices, RecordingSlice},
@@ -54,8 +53,12 @@ use crate::{
         send_dropped_items,
     },
     expression_picker::ExpressionPickerPanel,
+    forum_topics::{CoveredEdges, ForumTopicsPage},
     glass::touch_panel,
-    icons::{AccentIconButton, BrandMark, IconButtonSpec, IconKind, VectorIcon, VectorIconButton},
+    icons::{
+        AccentIconButton, BrandMark, IconButtonSpec, IconKind, VectorIcon, VectorIconButton,
+        VectorIconButtonWithModifier,
+    },
     media_album::{AlbumBubbleData, MediaAlbumBubble},
     media_gallery::{
         MediaGalleryDialog, PhotoSaveCallback, collect_gallery_items, single_photo_gallery_item,
@@ -73,7 +76,7 @@ use crate::{
         try_shortcut_paste,
     },
     presentation::{
-        AppMessages, AttachmentKind, ChatViewModel, ComposerMode, MediaPlayerViewModel,
+        AppMessages, AttachmentKind, ChatViewModel, ComposerMode, ForumPage, MediaPlayerViewModel,
     },
     theme::{CrangramPalette, text_style},
     tide::{Splash, local_tide},
@@ -486,12 +489,17 @@ pub(crate) fn MessagePane(
         }
     });
     let unseen_below = rememberMutableStateOf(|| 0_u32);
-    let last_marked = rememberMutableStateOf(|| None::<(ChatId, i64)>);
+    let last_marked = rememberMutableStateOf(|| None::<(DraftTarget, i64)>);
     let last_tail_id = rememberMutableStateOf(|| None::<(ChatId, i64)>);
     let last_jumped_id = rememberMutableStateOf(|| None::<i64>);
     let anchored_unread = rememberMutableStateOf(|| false);
     let composer_focus = remember(FocusRef::new).with(Clone::clone);
     let list_state = rememberLazyListState();
+    // Each topic opens at its end.
+    let last_target = remember(|| Cell::new(target));
+    if last_target.with(|last| last.replace(target)) != target {
+        list_state.scroll_to_item(0, 0.0);
+    }
 
     let auto_focus = layout.auto_focus_composer && dialog.as_ref().is_none_or(|d| d.can_post);
     let cf_launch = composer_focus.clone();
@@ -627,6 +635,11 @@ pub(crate) fn MessagePane(
     let message_read_by = msgs_slice.message_read_by;
     let forum_topics = msgs_slice.forum_topics;
     let active_forum_topic_id = msgs_slice.active_forum_topic_id;
+    let forum_page = vm.get().forum_page().collectAsStateWithLifecycle().get();
+    let in_forum = is_active && !forum_topics.is_empty();
+    let topics_open = in_forum && forum_page == ForumPage::Topics;
+    let in_topic = in_forum && !topics_open;
+    BackHandler(in_topic, move || vm.get().on_show_topics(chat_id));
     let unread_count = dialog.as_ref().map_or(0, |d| d.unread_count);
     let max_msg_id = messages_arc.last().map_or(0, |m| m.id);
     let tail_outgoing = messages_arc.last().is_some_and(|m| m.outgoing);
@@ -738,17 +751,18 @@ pub(crate) fn MessagePane(
     // Viewport-based debounced read receipts: only advance read_inbox_max_id for messages
     // actually visible in the viewport after a brief dwell.
     let timeline_read = Rc::clone(&timeline);
+    let is_reading = is_active && !topics_open;
     CollectFlow(
         (
-            chat_id,
-            is_active,
+            target,
+            is_reading,
             history_loading,
             total_items,
             max_msg_id,
             read_inbox_max_id,
         ),
         snapshotFlow(move || {
-            if !is_active || history_loading || total_items == 0 {
+            if !is_reading || history_loading || total_items == 0 {
                 return None::<i64>;
             }
             list_state
@@ -789,11 +803,11 @@ pub(crate) fn MessagePane(
             };
             let last_sent = last_marked
                 .get_non_reactive()
-                .filter(|(c, _)| *c == chat_id)
+                .filter(|(marked, _)| *marked == target)
                 .map_or(0, |(_, id)| id);
             let floor = read_inbox_max_id.max(last_sent);
             if max_vis_id > floor {
-                last_marked.set(Some((chat_id, max_vis_id)));
+                last_marked.set(Some((target, max_vis_id)));
                 vm.get().on_mark_read(chat_id, max_vis_id);
             }
         },
@@ -885,6 +899,7 @@ pub(crate) fn MessagePane(
             _ => false,
         }) {
             let rev_idx = timeline_for_reply.len() - 1 - pos;
+            vm.get().on_show_messages();
             list_state.animate_scroll_to_item(rev_idx, 0.0);
             vm.get().on_highlight_message(reply_id);
         } else {
@@ -978,6 +993,13 @@ pub(crate) fn MessagePane(
         root_modifier = root_modifier.drag_and_drop_target(target);
     }
 
+    let topic_title = in_topic.then(|| {
+        forum_topics
+            .iter()
+            .find(|topic| Some(topic.id) == active_forum_topic_id)
+            .map_or_else(|| "All messages".to_owned(), |topic| topic.title.clone())
+    });
+
     let top_overlay_size = rememberMutableStateOf(|| Size::ZERO);
     let bottom_overlay_size = rememberMutableStateOf(|| Size::ZERO);
     let insets = window_insets();
@@ -992,7 +1014,8 @@ pub(crate) fn MessagePane(
         let timeline_col = Rc::clone(&timeline);
         let msgs_col = Arc::clone(&msgs_for_list);
         let pinned_col = Arc::clone(&pinned_messages);
-        let forum_topics_col = Arc::clone(&forum_topics);
+        let forum_topics_page = Arc::clone(&forum_topics);
+        let topic_title = topic_title.clone();
         let history_error = history_error.clone();
         let search_col = in_chat_search.clone();
         let jump_col = on_jump_to_reply.clone();
@@ -1023,6 +1046,19 @@ pub(crate) fn MessagePane(
                 }),
             BoxSpec::new(),
             move || {
+                if topics_open {
+                    ForumTopicsPage(
+                        chat_id,
+                        Arc::clone(&forum_topics_page),
+                        CoveredEdges {
+                            top: top_chrome_h,
+                            bottom: bottom_chrome_h,
+                        },
+                        palette,
+                        vm,
+                    );
+                    return;
+                }
                 let tl = Rc::clone(&timeline_view);
                 let msgs_view = Arc::clone(&msgs_box);
                 let jump_inner = jump_cb.clone();
@@ -1224,9 +1260,10 @@ pub(crate) fn MessagePane(
                     ChatHeaderFlags {
                         has_discussion,
                         secret_ttl,
-                        show_back: layout.show_back,
+                        show_back: layout.show_back || in_topic,
                         search_open,
                     },
+                    topic_title.clone(),
                     Callback::new(move || {
                         let next = !show_chat_search.get_non_reactive();
                         show_chat_search.set(next);
@@ -1291,15 +1328,6 @@ pub(crate) fn MessagePane(
                         },
                     );
                 });
-                if !forum_topics_col.is_empty() {
-                    ForumTopicsStrip(
-                        chat_id,
-                        Arc::clone(&forum_topics_col),
-                        active_forum_topic_id,
-                        palette,
-                        vm,
-                    );
-                }
                 let search_results = search_col.clone();
                 let search_jump = jump_col.clone();
                 Unfolding(search_open, move || {
@@ -1312,7 +1340,7 @@ pub(crate) fn MessagePane(
                         vm,
                     );
                 });
-                let has_pins = !pinned_col.is_empty();
+                let has_pins = !pinned_col.is_empty() && !topics_open;
                 let pins = rememberLatest(has_pins.then(|| Arc::clone(&pinned_col)));
                 let pin_jump = jump_col.clone();
                 Unfolding(has_pins, move || {
@@ -1339,6 +1367,9 @@ pub(crate) fn MessagePane(
                 .report_size_state(bottom_overlay_size),
             ColumnSpec::new(),
             move || {
+                if topics_open {
+                    return;
+                }
                 let active_selection = selected_ids.get();
                 if !active_selection.is_empty() {
                     let selected_count = active_selection.len();
@@ -1768,6 +1799,7 @@ fn ChatHeader(
     chat_id: ChatId,
     dialog: Option<DialogSummary>,
     flags: ChatHeaderFlags,
+    topic_title: Option<String>,
     on_toggle_search: Callback,
     palette: CrangramPalette,
     vm: Handle<ChatViewModel>,
@@ -1777,13 +1809,18 @@ fn ChatHeader(
     let show_back = flags.show_back;
     let search_open = flags.search_open;
     let is_secret = chat_id.is_secret();
-    let title = dialog
+    let name = dialog
         .as_ref()
         .map_or_else(|| "Conversation".to_string(), |d| d.title.clone());
+    // A topic takes the title. The name of its forum goes under it.
+    let forum = topic_title.is_some().then(|| name.clone());
+    let in_topic = topic_title.is_some();
+    let title = topic_title.unwrap_or_else(|| name.clone());
     let typing = dialog.as_ref().and_then(|d| d.activity_label.clone());
     let is_typing = typing.is_some();
     let subtitle = typing
         .clone()
+        .or(forum)
         .or_else(|| dialog.as_ref().and_then(|d| d.secret_status.clone()))
         .or_else(|| {
             dialog
@@ -1824,13 +1861,21 @@ fn ChatHeader(
             .vertical_alignment(VerticalAlignment::CenterVertically),
         move || {
             if show_back {
-                VectorIconButton(
+                VectorIconButtonWithModifier(
                     IconKind::Back,
                     IconButtonSpec::round(palette.surface, palette.text_primary, 42.0),
-                    move || vm.get().on_back(),
+                    Modifier::empty().test_tag("chat-back"),
+                    move || {
+                        if in_topic {
+                            vm.get().on_show_topics(chat_id);
+                        } else {
+                            vm.get().on_back();
+                        }
+                    },
                 );
             }
             let title_info = title.clone();
+            let name_info = name.clone();
             let sub_info = subtitle.clone();
             let avatar_info = avatar_bytes.clone();
             Row(
@@ -1851,7 +1896,7 @@ fn ChatHeader(
                     .vertical_alignment(VerticalAlignment::CenterVertically),
                 move || {
                     Avatar(
-                        title_info.clone(),
+                        name_info.clone(),
                         AvatarSpec {
                             color_index: avatar_color,
                             size: 38.0,
@@ -2313,12 +2358,7 @@ pub(crate) fn MessageItemRow(
                                 let reply_bg = if outgoing {
                                     palette.bubble_out_reply_bg
                                 } else {
-                                    Color(
-                                        palette.code_bg.0,
-                                        palette.code_bg.1,
-                                        palette.code_bg.2,
-                                        0.55,
-                                    )
+                                    palette.code_bg
                                 };
                                 let reply_bar = if outgoing {
                                     palette.bubble_out_reply_bar

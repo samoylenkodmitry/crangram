@@ -8,9 +8,10 @@ use cranpose_services::unix_time_secs;
 
 use super::{PendingRpc, TelegramClient, messaging, random_i64, sync};
 use crate::{
+    forum::{GENERAL_TOPIC, TopicNews, read_topic, receive_message, topic_of, topic_rows},
     model::{
-        ChatId, DirtySlices, ForumTopicSummary, MessageReadByState, ReadReceiptParticipant,
-        SavedGifItem, SharedBytes, StickerItem, StickerSetSummary,
+        ChatId, ChatMessage, DirtySlices, MessageReadByState, ReadReceiptParticipant, SavedGifItem,
+        SharedBytes, StickerItem, StickerSetSummary,
     },
     updates::{UserRecord, expand_stripped_jpeg, format_time_label},
 };
@@ -353,30 +354,65 @@ pub(crate) fn on_forum_topics(c: &mut TelegramClient, chat: ChatId, body: &[u8])
         return;
     };
     sync::ingest_users_chats(c, &resp.users, &resp.chats);
-    let topics: Vec<ForumTopicSummary> = resp
-        .topics
-        .into_iter()
-        .filter_map(|topic| match topic {
-            enums::ForumTopic::ForumTopic(t) if !t.hidden => Some(ForumTopicSummary {
-                id: t.id,
-                draft: c
-                    .topic_drafts
-                    .get(&(chat.stable_key(), t.id))
-                    .cloned()
-                    .or_else(|| crate::updates::draft_text(t.draft.as_ref())),
-                title: t.title,
-                top_message: t.top_message,
-                unread_count: u32::try_from(t.unread_count.max(0)).unwrap_or(0),
-                pinned: t.pinned,
-                closed: t.closed,
-            }),
-            _ => None,
-        })
-        .collect();
+    let mut topics = topic_rows(resp, &c.users, &c.chats, unix_time_secs() as i32);
+    for topic in &mut topics {
+        if let Some(draft) = c.topic_drafts.get(&(chat.stable_key(), topic.id)) {
+            topic.draft = Some(draft.clone());
+        }
+    }
     c.forum_topics.insert(chat.stable_key(), topics);
     if c.active_chat == Some(chat) {
         c.mark_dirty_slices(DirtySlices::MESSAGES);
     }
+}
+
+/// Shows a live message in the topic rows of its forum.
+pub(super) fn observe_topic_message(
+    c: &mut TelegramClient,
+    raw: &enums::Message,
+    chat: ChatId,
+    message: &ChatMessage,
+) {
+    let Some(rows) = c.forum_topics.get_mut(&chat.stable_key()) else {
+        return;
+    };
+    let topic_id = topic_of(raw);
+    let news = receive_message(rows, message, topic_id, unix_time_secs() as i32);
+    if c.active_chat != Some(chat) {
+        return;
+    }
+    match news {
+        TopicNews::Shown => c.mark_dirty_slices(DirtySlices::MESSAGES),
+        TopicNews::UnknownTopic if topic_id != GENERAL_TOPIC => fetch_forum_topics(c, chat),
+        TopicNews::UnknownTopic => {}
+    }
+}
+
+/// Marks the open topic read and takes what it held from the count of its forum.
+pub(super) fn mark_topic_read(c: &mut TelegramClient, chat: ChatId, topic_id: i32, max_id: i32) {
+    let key = chat.stable_key();
+    let Some(read) = c
+        .forum_topics
+        .get_mut(&key)
+        .and_then(|rows| read_topic(rows, topic_id, max_id))
+    else {
+        return;
+    };
+    if let Some(dialog) = c.dialogs.get_mut(&key) {
+        dialog.unread_count = dialog.unread_count.saturating_sub(read);
+    }
+    if let Some(peer) = c.input_peer_for(chat) {
+        let req = functions::messages::ReadDiscussion {
+            peer,
+            msg_id: topic_id,
+            read_max_id: max_id,
+        };
+        if let Err(err) = c.link.send_rpc(&req) {
+            log::debug!("failed to mark a topic read: {err}");
+        }
+    }
+    sync::recompute_folder_unreads(c);
+    c.mark_dirty_slices(DirtySlices::DIALOGS.union(DirtySlices::MESSAGES));
 }
 
 pub(crate) fn handle_select_forum_topic(

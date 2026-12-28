@@ -1,0 +1,308 @@
+// The page of a forum: its topics from top to bottom, under the header of the chat.
+
+use std::sync::Arc;
+
+use crangram_client::{
+    forum::GENERAL_TOPIC,
+    model::{ChatId, ForumTopicSummary},
+};
+use cranpose::{
+    prelude::{
+        Alignment, Box, BoxSpec, Brush, Color, Column, ColumnSpec, CornerRadii, LazyColumn,
+        LazyColumnSpec, LazyItems, LazyListScope, LinearArrangement, Modifier, PaddingValues,
+        Point, Row, RowSpec, Text, TextWithOptions, VerticalAlignment, composable,
+        rememberLazyListState,
+    },
+    text::FontWeight,
+};
+use cranpose_coroflow::Handle;
+
+use crate::{
+    icons::{IconKind, VectorIcon},
+    motion::{CountBadge, Entrance, entering, rememberTouch},
+    presentation::ChatViewModel,
+    theme::{CrangramPalette, avatar_color, text_style},
+    widgets::{CrangramVerticalScrollbar, GlassHairline, single_line_options},
+};
+
+const ROW_RADIUS: f32 = 18.0;
+const ICON: f32 = 46.0;
+const FIRST_SCREEN: usize = 14;
+
+/// The parts of the page that the header and the edge of the screen cover.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct CoveredEdges {
+    pub(crate) top: f32,
+    pub(crate) bottom: f32,
+}
+
+#[composable]
+pub(crate) fn ForumTopicsPage(
+    chat_id: ChatId,
+    topics: Arc<[ForumTopicSummary]>,
+    covered: CoveredEdges,
+    palette: CrangramPalette,
+    vm: Handle<ChatViewModel>,
+) {
+    let list = rememberLazyListState();
+    Box(
+        crate::glass::list_veil(Modifier::empty(), palette)
+            .fill_max_size()
+            .test_tag("forum-topics"),
+        BoxSpec::new(),
+        move || {
+            let topics = Arc::clone(&topics);
+            LazyColumn(
+                Modifier::empty().fill_max_size(),
+                list,
+                LazyColumnSpec::new().content_padding(PaddingValues::new(
+                    0.0,
+                    covered.top + 2.0,
+                    0.0,
+                    covered.bottom + 8.0,
+                )),
+                move |scope| {
+                    let count = topics.len() + 1;
+                    let keys = Arc::clone(&topics);
+                    let rows = Arc::clone(&topics);
+                    scope.items(
+                        LazyItems::new(count).key(move |at| match at.checked_sub(1) {
+                            Some(topic) => u64::from(keys[topic].id.cast_unsigned()) + 1,
+                            None => 0,
+                        }),
+                        move |at| {
+                            let line = match at.checked_sub(1) {
+                                Some(topic) => TopicLine::of(&rows[topic], palette),
+                                None => TopicLine::all_messages(palette),
+                            };
+                            TopicRow(at, line, palette, move |topic_id| {
+                                vm.get().on_select_forum_topic(chat_id, topic_id);
+                            });
+                            if at + 1 < count {
+                                GlassHairline(palette, 68.0, 14.0);
+                            }
+                        },
+                    );
+                },
+            );
+            CrangramVerticalScrollbar(
+                list,
+                palette,
+                Modifier::empty().align(Alignment::CENTER_END).padding_each(
+                    0.0,
+                    covered.top,
+                    0.0,
+                    covered.bottom,
+                ),
+            );
+        },
+    );
+}
+
+#[derive(Clone, PartialEq)]
+enum TopicSign {
+    Icon(IconKind),
+    Letter(String),
+}
+
+/// What one row of the page shows.
+#[derive(Clone, PartialEq)]
+struct TopicLine {
+    id: Option<i32>,
+    sign: TopicSign,
+    colour: Color,
+    title: String,
+    draft: Option<String>,
+    preview: String,
+    time: String,
+    unread: u32,
+    pinned: bool,
+    closed: bool,
+}
+
+impl TopicLine {
+    fn all_messages(palette: CrangramPalette) -> Self {
+        Self {
+            id: None,
+            sign: TopicSign::Icon(IconKind::Compose),
+            colour: palette.accent,
+            title: "All messages".into(),
+            draft: None,
+            preview: "Every topic in one chat".into(),
+            time: String::new(),
+            unread: 0,
+            pinned: false,
+            closed: false,
+        }
+    }
+
+    fn of(topic: &ForumTopicSummary, palette: CrangramPalette) -> Self {
+        let letter = if topic.id == GENERAL_TOPIC {
+            "#".to_owned()
+        } else {
+            topic
+                .title
+                .chars()
+                .find(|letter| letter.is_alphanumeric())
+                .map_or_else(|| "#".to_owned(), |letter| letter.to_uppercase().collect())
+        };
+        let [_, red, green, blue] = topic.colour.to_be_bytes();
+        Self {
+            id: Some(topic.id),
+            sign: TopicSign::Letter(letter),
+            colour: if topic.id == GENERAL_TOPIC {
+                palette.badge_muted
+            } else if topic.colour == 0 {
+                avatar_color(topic.id.to_le_bytes()[0])
+            } else {
+                Color::from_rgb_u8(red, green, blue)
+            },
+            title: topic.title.clone(),
+            draft: topic
+                .draft
+                .as_deref()
+                .map(str::trim)
+                .filter(|draft| !draft.is_empty())
+                .map(str::to_owned),
+            preview: topic.preview.clone(),
+            time: topic.time_label.clone(),
+            unread: topic.unread_count,
+            pinned: topic.pinned,
+            closed: topic.closed,
+        }
+    }
+
+    fn tag(&self) -> String {
+        match self.id {
+            Some(id) => format!("forum-topic-{id}"),
+            None => "forum-topic-all".into(),
+        }
+    }
+}
+
+#[composable]
+fn TopicRow(
+    at: usize,
+    line: TopicLine,
+    palette: CrangramPalette,
+    on_open: impl Fn(Option<i32>) + 'static,
+) {
+    let touch = rememberTouch();
+    let light = if palette.is_dark {
+        Color::from_rgba_u8(150, 214, 255, 42)
+    } else {
+        Color::from_rgba_u8(0, 120, 212, 34)
+    };
+    let place = if at < FIRST_SCREEN {
+        entering(Modifier::empty(), Entrance::Row(at as u8))
+    } else {
+        Modifier::empty()
+    };
+    let place = place.fill_max_width().padding_symmetric(4.0, 1.0);
+    let id = line.id;
+    Row(
+        touch
+            .clickable(touch.wash(place, ROW_RADIUS, light), move |_: Point| {
+                on_open(id);
+            })
+            .test_tag(line.tag())
+            .padding_symmetric(12.0, 9.0),
+        RowSpec::new()
+            .horizontal_arrangement(LinearArrangement::SpacedBy(10.0))
+            .vertical_alignment(VerticalAlignment::CenterVertically),
+        move || {
+            TopicIcon(line.sign.clone(), line.colour, palette);
+            let line = line.clone();
+            Column(
+                Modifier::empty().weight(1.0),
+                ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(3.0)),
+                move || {
+                    TopicTitle(line.clone(), palette);
+                    TopicPreview(line.clone(), palette);
+                },
+            );
+        },
+    );
+}
+
+#[composable]
+fn TopicIcon(sign: TopicSign, colour: Color, palette: CrangramPalette) {
+    let place = Modifier::empty()
+        .size_points(ICON, ICON)
+        .draw_behind(move |scope| {
+            let fill = vec![crate::glass::lighter(colour, 0.24), colour];
+            scope.draw_round_rect(
+                Brush::vertical_gradient(fill, 0.0, ICON),
+                CornerRadii::uniform(15.0),
+            );
+        });
+    Box(
+        place,
+        BoxSpec::new().content_alignment(Alignment::CENTER),
+        move || match &sign {
+            TopicSign::Icon(kind) => VectorIcon(*kind, palette.text_on_accent, 22.0),
+            TopicSign::Letter(letter) => {
+                Text(
+                    letter.clone(),
+                    Modifier::empty(),
+                    text_style(20.0, FontWeight::BOLD, palette.text_on_accent),
+                );
+            }
+        },
+    );
+}
+
+#[composable]
+fn TopicTitle(line: TopicLine, palette: CrangramPalette) {
+    Row(
+        Modifier::empty().fill_max_width(),
+        RowSpec::new()
+            .horizontal_arrangement(LinearArrangement::SpacedBy(5.0))
+            .vertical_alignment(VerticalAlignment::CenterVertically),
+        move || {
+            TextWithOptions(
+                line.title.clone(),
+                Modifier::empty().weight(1.0),
+                text_style(15.5, FontWeight::SEMI_BOLD, palette.text_primary),
+                single_line_options(),
+            );
+            if line.closed {
+                VectorIcon(IconKind::Lock, palette.text_muted, 12.0);
+            }
+            if line.pinned {
+                VectorIcon(IconKind::Pin, palette.text_muted, 12.0);
+            }
+            Text(
+                line.time.clone(),
+                Modifier::empty(),
+                text_style(11.5, FontWeight::NORMAL, palette.text_muted),
+            );
+        },
+    );
+}
+
+#[composable]
+fn TopicPreview(line: TopicLine, palette: CrangramPalette) {
+    Row(
+        Modifier::empty().fill_max_width(),
+        RowSpec::new()
+            .horizontal_arrangement(LinearArrangement::SpacedBy(4.0))
+            .vertical_alignment(VerticalAlignment::CenterVertically),
+        move || {
+            if line.draft.is_some() {
+                Text(
+                    "Draft:",
+                    Modifier::empty(),
+                    text_style(13.0, FontWeight::SEMI_BOLD, palette.danger_red),
+                );
+            }
+            TextWithOptions(
+                line.draft.clone().unwrap_or_else(|| line.preview.clone()),
+                Modifier::empty().weight(1.0),
+                text_style(14.0, FontWeight::NORMAL, palette.text_secondary),
+                single_line_options(),
+            );
+            CountBadge(line.unread, palette.accent, palette.text_on_accent);
+        },
+    );
+}

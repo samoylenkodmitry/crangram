@@ -19,7 +19,7 @@ mod settings_view_model;
 pub(crate) use app_messages::{AppEvent, AppMessages, AttachmentKind, NewChatStart};
 pub(crate) use auth_view_model::AuthViewModel;
 pub(crate) use call_view_model::{CallPresentation, CallViewModel};
-pub(crate) use chat_view_model::{ChatViewModel, ComposerMode, ReplyPreview};
+pub(crate) use chat_view_model::{ChatViewModel, ComposerMode, ForumPage, ReplyPreview};
 pub(crate) use dialog_list_view_model::DialogListViewModel;
 pub(crate) use discussion_view_model::DiscussionViewModel;
 pub(crate) use forward_view_model::ForwardViewModel;

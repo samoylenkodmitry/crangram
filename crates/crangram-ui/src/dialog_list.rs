@@ -13,8 +13,8 @@ use cranpose::{
         Alignment, Box, BoxSpec, Color, Column, ColumnSpec, DragAndDropTarget, DragHover,
         DroppedData, Key, KeyEventType, LazyColumn, LazyColumnSpec, LazyItems, LazyListScope,
         LazyRow, LazyRowSpec, LinearArrangement, Modifier, PaddingValues, Point, PointerButton,
-        PointerEventKind, RoundedCornerShape, Row, RowSpec, ScrollState, Text, TextFieldState,
-        TextWithOptions, UnhandledKeyEvents, VerticalAlignment, composable, key,
+        PointerEventKind, RoundedCornerShape, Row, RowSpec, ScrollState, Spacer, Text,
+        TextFieldState, TextWithOptions, UnhandledKeyEvents, VerticalAlignment, composable, key,
         local_focus_manager, remember, rememberLazyListState, rememberMutableStateOf,
         window_insets,
     },
@@ -30,7 +30,7 @@ use cranpose_coroflow::{
 use crate::{
     data::AppServices,
     drop_handler::{dropped_text_payload, send_dropped_items},
-    icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButton},
+    icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButton, VectorIconButtonWithModifier},
     message_view::MessagePaneDrop,
     motion::{
         CountBadge, Entrance, RowOrder, TypingDots, colour_shift, entering, gliding,
@@ -268,117 +268,96 @@ pub(crate) fn DialogListPane(
                 },
             );
         } else {
-            Box(
-                Modifier::empty()
-                    .fill_max_size()
-                    .padding_each(8.0, 0.0, 8.0, 0.0),
-                BoxSpec::new(),
-                move || {
-                    let rows_list = Arc::clone(&rows);
-                    let archived_hdr = archived_row.clone();
-                    Box(
-                        glass_modal_modifier(
-                            Modifier::empty().fill_max_size().padding_each(
-                                0.0,
-                                top_chrome_h + 2.0,
-                                0.0,
-                                bottom_pad + 8.0,
-                            ),
-                            26.0,
-                            palette,
-                        )
-                        .clip_to_bounds(),
-                        BoxSpec::new(),
-                        move || {
-                            let rows_list = Arc::clone(&rows_list);
-                            let archived_hdr = archived_hdr.clone();
-                            LazyColumn(
-                                Modifier::empty().fill_max_size(),
-                                dialog_list_state,
-                                LazyColumnSpec::new()
-                                    .content_padding(PaddingValues::symmetric(0.0, 6.0)),
-                                move |scope| {
-                                    let has_archived_banner = archived_hdr.is_some();
-                                    let offset = usize::from(has_archived_banner);
-                                    let count = rows_list.len();
-                                    let total = offset + count + usize::from(show_footer);
-                                    let rows_key = Arc::clone(&rows_list);
-                                    let rows_content = Arc::clone(&rows_list);
-                                    let archived_item = archived_hdr.clone();
-                                    scope.items(
-                                        LazyItems::new(total)
-                                            .key(move |idx| {
-                                                if has_archived_banner && idx == 0 {
-                                                    3
-                                                } else if idx == offset + count {
-                                                    1
-                                                } else {
-                                                    let raw = rows_key[idx - offset]
-                                                        .id
-                                                        .stable_key()
-                                                        .cast_unsigned();
-                                                    (raw & ((1_u64 << 60) - 1)) << 2 | 2
-                                                }
-                                            })
-                                            .content_type(move |idx| {
-                                                if has_archived_banner && idx == 0 {
-                                                    2
-                                                } else {
-                                                    u64::from(idx == offset + count)
-                                                }
-                                            }),
-                                        move |idx| {
-                                            if has_archived_banner && idx == 0 {
-                                                if let Some(tab) = archived_item.clone() {
-                                                    ArchivedChatsRow(tab, palette, vm);
-                                                }
-                                                return;
-                                            }
-                                            if idx == offset + count {
-                                                LoadMoreDialogsFooter(palette);
-                                                return;
-                                            }
-                                            let item = rows_content[idx - offset].clone();
-                                            key(item.id, || {
-                                                let item_menu = item.clone();
-                                                let selected = active_chat == Some(item.id);
-                                                let entrance = (!introduced.get_non_reactive()
-                                                    && idx < FIRST_SCREEN)
-                                                    .then_some(Entrance::Row(idx as u8));
-                                                DialogRow(
-                                                    item,
-                                                    DialogRowContext {
-                                                        index: idx,
-                                                        order,
-                                                        entrance,
-                                                        selected,
-                                                        palette,
-                                                        drop,
-                                                        drop_scope,
-                                                        vm,
-                                                    },
-                                                    move |chat_id| vm.get().on_open_chat(chat_id),
-                                                    move || {
-                                                        quick_action_dialog
-                                                            .set(Some(item_menu.clone()));
-                                                    },
-                                                );
-                                            });
-                                            if idx + 1 < offset + count {
-                                                GlassHairline(palette, 68.0, 14.0);
-                                            }
-                                        },
-                                    );
-                                },
-                            );
-                            CrangramVerticalScrollbar(
-                                dialog_list_state,
-                                palette,
-                                Modifier::empty().align(Alignment::CENTER_END),
-                            );
+            // The rows run under the header and to the edges of the screen, as the chat does.
+            LazyColumn(
+                crate::glass::list_veil(Modifier::empty(), palette).fill_max_size(),
+                dialog_list_state,
+                LazyColumnSpec::new().content_padding(PaddingValues::new(
+                    0.0,
+                    top_chrome_h + 2.0,
+                    0.0,
+                    bottom_pad + 8.0,
+                )),
+                move |scope| {
+                    let has_archived_banner = archived_row.is_some();
+                    let offset = usize::from(has_archived_banner);
+                    let count = rows.len();
+                    let total = offset + count + usize::from(show_footer);
+                    let rows_key = Arc::clone(&rows);
+                    let rows_content = Arc::clone(&rows);
+                    let archived_item = archived_row.clone();
+                    scope.items(
+                        LazyItems::new(total)
+                            .key(move |idx| {
+                                if has_archived_banner && idx == 0 {
+                                    3
+                                } else if idx == offset + count {
+                                    1
+                                } else {
+                                    let raw =
+                                        rows_key[idx - offset].id.stable_key().cast_unsigned();
+                                    (raw & ((1_u64 << 60) - 1)) << 2 | 2
+                                }
+                            })
+                            .content_type(move |idx| {
+                                if has_archived_banner && idx == 0 {
+                                    2
+                                } else {
+                                    u64::from(idx == offset + count)
+                                }
+                            }),
+                        move |idx| {
+                            if has_archived_banner && idx == 0 {
+                                if let Some(tab) = archived_item.clone() {
+                                    ArchivedChatsRow(tab, palette, vm);
+                                }
+                                return;
+                            }
+                            if idx == offset + count {
+                                LoadMoreDialogsFooter(palette);
+                                return;
+                            }
+                            let item = rows_content[idx - offset].clone();
+                            key(item.id, || {
+                                let item_menu = item.clone();
+                                let selected = active_chat == Some(item.id);
+                                let entrance = (!introduced.get_non_reactive()
+                                    && idx < FIRST_SCREEN)
+                                    .then_some(Entrance::Row(idx as u8));
+                                DialogRow(
+                                    item,
+                                    DialogRowContext {
+                                        index: idx,
+                                        order,
+                                        entrance,
+                                        selected,
+                                        palette,
+                                        drop,
+                                        drop_scope,
+                                        vm,
+                                    },
+                                    move |chat_id| vm.get().on_open_chat(chat_id),
+                                    move || {
+                                        quick_action_dialog.set(Some(item_menu.clone()));
+                                    },
+                                );
+                            });
+                            if idx + 1 < offset + count {
+                                GlassHairline(palette, 68.0, 14.0);
+                            }
                         },
                     );
                 },
+            );
+            CrangramVerticalScrollbar(
+                dialog_list_state,
+                palette,
+                Modifier::empty().align(Alignment::CENTER_END).padding_each(
+                    0.0,
+                    top_chrome_h,
+                    0.0,
+                    bottom_pad,
+                ),
             );
         }
 
@@ -441,57 +420,66 @@ fn DialogListHeader(
     palette: CrangramPalette,
     vm: Handle<DialogListViewModel>,
 ) {
-    Row(
-        Modifier::empty()
-            .fill_max_width()
-            .padding_symmetric(8.0, 6.0),
-        RowSpec::new()
-            .horizontal_arrangement(LinearArrangement::SpacedBy(4.0))
-            .vertical_alignment(VerticalAlignment::CenterVertically),
+    let bar = Modifier::empty()
+        .fill_max_width()
+        .padding_symmetric(8.0, 6.0);
+    Box(
+        bar,
+        BoxSpec::new().content_alignment(Alignment::CENTER),
         move || {
-            let conn = connection.clone();
-            Box(
-                Modifier::empty().test_tag("open-settings-btn"),
-                BoxSpec::new(),
+            DialogListTitle(connection.clone(), palette);
+            Row(
+                Modifier::empty().fill_max_width(),
+                RowSpec::new().vertical_alignment(VerticalAlignment::CenterVertically),
                 move || {
-                    VectorIconButton(
+                    VectorIconButtonWithModifier(
                         IconKind::Menu,
                         IconButtonSpec::round(palette.surface, palette.text_primary, 42.0),
+                        Modifier::empty().test_tag("open-settings-btn"),
                         move || vm.get().on_open_settings(),
                     );
-                },
-            );
-            Row(
-                Modifier::empty().weight(1.0).padding_horizontal(4.0),
-                RowSpec::new()
-                    .horizontal_arrangement(LinearArrangement::Center)
-                    .vertical_alignment(VerticalAlignment::CenterVertically),
-                move || {
-                    TextWithOptions(
-                        "CranGram",
-                        Modifier::empty(),
-                        text_style(21.0, FontWeight::BOLD, palette.text_primary),
-                        single_line_options(),
-                    );
-                    if conn != ConnectionStatus::Connected {
-                        ConnectionDot(conn.clone(), palette);
-                    }
+                    Spacer(Modifier::empty().weight(1.0));
                     VectorIconButton(
                         IconKind::Lock,
                         IconButtonSpec::round(Color::TRANSPARENT, palette.text_primary, 30.0),
                         move || vm.get().on_open_new_chat(true),
                     );
-                },
-            );
-            Box(
-                Modifier::empty().test_tag("open-new-chat-btn"),
-                BoxSpec::new(),
-                move || {
-                    VectorIconButton(
+                    VectorIconButtonWithModifier(
                         IconKind::Compose,
                         IconButtonSpec::round(palette.accent_soft, palette.text_primary, 42.0),
+                        Modifier::empty().test_tag("open-new-chat-btn"),
                         move || vm.get().on_open_new_chat(false),
                     );
+                },
+            );
+        },
+    );
+}
+
+// The name in the middle of the header. The dot has a room of its own on each side, so the name
+// stays in place when the connection comes and goes.
+#[composable]
+fn DialogListTitle(connection: ConnectionStatus, palette: CrangramPalette) {
+    const DOT_ROOM: f32 = 14.0;
+    Row(
+        Modifier::empty(),
+        RowSpec::new().vertical_alignment(VerticalAlignment::CenterVertically),
+        move || {
+            Spacer(Modifier::empty().width(DOT_ROOM));
+            TextWithOptions(
+                "CranGram",
+                Modifier::empty().test_tag("dialog-list-title"),
+                text_style(21.0, FontWeight::BOLD, palette.text_primary),
+                single_line_options(),
+            );
+            let connection = connection.clone();
+            Box(
+                Modifier::empty().width(DOT_ROOM),
+                BoxSpec::new().content_alignment(Alignment::CENTER_END),
+                move || {
+                    if connection != ConnectionStatus::Connected {
+                        ConnectionDot(connection.clone(), palette);
+                    }
                 },
             );
         },
@@ -582,14 +570,18 @@ fn FolderTabsRow(
     palette: CrangramPalette,
     vm: Handle<DialogListViewModel>,
 ) {
-    const START: f32 = 10.0;
+    const START: f32 = 4.0;
     const HEIGHT: f32 = 34.0;
     let selected = folders.iter().position(|tab| tab.id == active_id);
+    let room = Modifier::empty()
+        .fill_max_width()
+        .padding_each(12.0, 0.0, 12.0, 8.0);
+    // The rows of the list pass under the tabs, so the tabs lie on a glass of their own.
     Box(
-        Modifier::empty()
-            .fill_max_width()
+        crate::glass::panel(room, HEIGHT * 0.5 + 4.0, palette.sidebar_bg)
+            .rounded_corners(HEIGHT * 0.5 + 4.0)
             .clip_to_bounds()
-            .padding_each(0.0, 0.0, 0.0, 8.0),
+            .padding_vertical(4.0),
         BoxSpec::new(),
         move || {
             let folders = Arc::clone(&folders);

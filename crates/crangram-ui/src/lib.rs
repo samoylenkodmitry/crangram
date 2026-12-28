@@ -15,6 +15,7 @@ mod data;
 mod dialog_list;
 mod drop_handler;
 mod expression_picker;
+mod forum_topics;
 mod forward_dialog;
 mod glass;
 mod glass_panel;

@@ -40,6 +40,10 @@ fn the_store_returns_the_saved_glass_and_reports_a_damaged_record() {
     let shared: Arc<dyn BlobStore> = Arc::<MemoryStore>::clone(&store);
     set_platform_blob_store(shared);
     assert_eq!(storage::load_glass_tuning().expect("a new user"), None);
+    store
+        .write(storage::STORE_NAMESPACE, "glass", b"bars.bend = 35.298\n")
+        .expect("the record of version 0.1.13");
+    assert_eq!(storage::load_glass_tuning().expect("another meaning"), None);
     storage::save_glass_tuning("bars.blur = 20.000\n").expect("save");
     storage::save_theme_override(Some(true)).expect("save the theme");
     assert_eq!(

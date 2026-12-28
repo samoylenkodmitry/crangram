@@ -86,11 +86,14 @@ pub(crate) fn TabLens(row: TabRow, selected: usize, palette: CrangramPalette) {
             lens.measure(Constraints::tight(width, row.height));
             LayoutModifierMeasureResult::new(Size::new(width, row.height), edges.left, 0.0)
         });
-        Box(
-            crate::glass::accent_capsule(place, palette),
-            BoxSpec::new(),
-            || {},
-        );
+        Box(place, BoxSpec::new(), move || {
+            let lens = Modifier::empty().fill_max_size().test_tag("tab-lens");
+            Box(
+                crate::glass::accent_capsule(lens, palette),
+                BoxSpec::new(),
+                || {},
+            );
+        });
     });
 }
 

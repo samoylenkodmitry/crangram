@@ -18,7 +18,7 @@ use cranpose_ui_graphics::{RUNTIME_SHADER_PRELUDE_WGSL, request_shader_warm_ups}
 
 use crate::{
     data::GlassSurface,
-    live_glass::{border_colour, material},
+    live_glass::material,
     motion::{Entrance, Touch, colour_shift, entering},
     theme::CrangramPalette,
     tide::local_tide,
@@ -91,31 +91,21 @@ pub(crate) fn ScrollEdgeOverlay(edge: LiquidScrollEdge, height: f32) {
 
 pub(crate) fn bubble(modifier: Modifier, shape: RoundedCornerShape, tint: Color) -> Modifier {
     let surface = GlassSurface::Bubbles;
-    let material = material(surface);
-    let glass = material.glass(surface, LiquidShape::RoundedRect(18.0), tint);
-    let modifier = modifier.glass_effect(glass).rounded_corner_shape(shape);
-    material.border(modifier, border_colour(tint), shape)
+    let glass = material(surface).glass(LiquidShape::RoundedRect(18.0), tint);
+    modifier.glass_effect(glass).rounded_corner_shape(shape)
 }
 
-/// A glass with the border of its surface. `touch` lights it from `centre`.
+/// The glass of a surface over its tint.
 #[derive(Clone, Copy)]
 struct Pane {
     surface: GlassSurface,
     shape: LiquidShape,
     tint: Color,
-    border: Color,
-    /// The corner radius of the border.
-    radius: f32,
 }
 
 impl Pane {
     fn draw(self, place: impl FnOnce(Glass) -> Modifier) -> Modifier {
-        let material = material(self.surface);
-        material.border(
-            place(material.glass(self.surface, self.shape, self.tint)),
-            self.border,
-            RoundedCornerShape::uniform(self.radius),
-        )
+        place(material(self.surface).glass(self.shape, self.tint))
     }
 
     fn panel(radius: f32, tint: Color) -> Self {
@@ -123,8 +113,6 @@ impl Pane {
             surface: GlassSurface::Bars,
             shape: LiquidShape::RoundedRect(radius),
             tint,
-            border: border_colour(tint),
-            radius,
         }
     }
 }
@@ -137,7 +125,6 @@ pub(crate) fn panel(modifier: Modifier, radius: f32, tint: Color) -> Modifier {
 pub(crate) fn field(modifier: Modifier, tint: Color) -> Modifier {
     Pane {
         shape: LiquidShape::Capsule,
-        border: Color::from_rgba_u8(178, 225, 255, 82),
         ..Pane::panel(999.0, tint)
     }
     .draw(|glass| modifier.glass_effect(glass))
@@ -145,17 +132,15 @@ pub(crate) fn field(modifier: Modifier, tint: Color) -> Modifier {
 
 /// The glass of the chat list and of dialogs.
 pub(crate) fn card(modifier: Modifier, radius: f32, palette: CrangramPalette) -> Modifier {
-    let (tint, border) = if palette.is_dark {
-        (palette.sidebar_bg, Color::from_rgba_u8(155, 224, 255, 72))
+    let tint = if palette.is_dark {
+        palette.sidebar_bg
     } else {
-        (Color::WHITE, Color::from_rgba_u8(255, 255, 255, 210))
+        Color::WHITE
     };
     Pane {
         surface: GlassSurface::Cards,
         shape: LiquidShape::RoundedRect(radius),
         tint,
-        border,
-        radius,
     }
     .draw(|glass| modifier.glass_effect(glass))
 }
@@ -166,8 +151,6 @@ pub(crate) fn pill(touch: Touch, modifier: Modifier, tint: Color) -> Modifier {
         surface: GlassSurface::Pills,
         shape: LiquidShape::Capsule,
         tint,
-        border: border_colour(tint),
-        radius: 999.0,
     }
     .draw(|glass| touch.glass(modifier, glass, None))
 }
@@ -178,8 +161,6 @@ pub(crate) fn row(modifier: Modifier, radius: f32, tint: Color) -> Modifier {
         surface: GlassSurface::Pills,
         shape: LiquidShape::RoundedRect(radius),
         tint,
-        border: border_colour(tint),
-        radius,
     }
     .draw(|glass| modifier.glass_effect(glass))
 }
@@ -190,6 +171,12 @@ fn rim(modifier: Modifier, width: f32, color: Color, radius: f32) -> Modifier {
         Brush::solid(color),
         RoundedCornerShape::uniform(radius),
     )
+}
+
+/// A veil over the wallpaper, from edge to edge, that keeps the rows of a list readable.
+pub(crate) fn list_veil(modifier: Modifier, palette: CrangramPalette) -> Modifier {
+    let strength = if palette.is_dark { 0.42 } else { 0.26 };
+    modifier.background(palette.sidebar_bg.with_alpha(strength))
 }
 
 /// A bar that floats over the chat, as wide as the pane.
@@ -220,8 +207,6 @@ pub(crate) fn accent_capsule(modifier: Modifier, palette: CrangramPalette) -> Mo
         surface: GlassSurface::Accents,
         shape: LiquidShape::Capsule,
         tint: palette.accent,
-        border: ACCENT_RIM,
-        radius: 999.0,
     }
     .draw(|glass| modifier.glass_effect(glass))
 }
@@ -232,8 +217,6 @@ pub(crate) fn accent_circle(touch: Touch, modifier: Modifier, size: f32, fill: C
         surface: GlassSurface::Accents,
         shape: LiquidShape::Circle,
         tint: fill,
-        border: ACCENT_RIM,
-        radius: size * 0.5,
     }
     .draw(|glass| {
         touch.glass(

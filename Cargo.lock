@@ -787,7 +787,7 @@ dependencies = [
 
 [[package]]
 name = "crangram-app"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "anyhow",
  "crangram-client",
@@ -801,7 +801,7 @@ dependencies = [
 
 [[package]]
 name = "crangram-client"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "crangram-crypto",
  "crangram-mtproto",
@@ -817,7 +817,7 @@ dependencies = [
 
 [[package]]
 name = "crangram-crypto"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "aes 0.8.4",
  "hmac 0.12.1",
@@ -834,7 +834,7 @@ dependencies = [
 
 [[package]]
 name = "crangram-mtproto"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "crangram-crypto",
  "crangram-tl",
@@ -845,7 +845,7 @@ dependencies = [
 
 [[package]]
 name = "crangram-secret"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "crangram-crypto",
  "crangram-tl",
@@ -856,7 +856,7 @@ dependencies = [
 
 [[package]]
 name = "crangram-tl"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "miniz_oxide 0.8.9",
  "thiserror 2.0.24",
@@ -864,7 +864,7 @@ dependencies = [
 
 [[package]]
 name = "crangram-ui"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "coroflow",
  "crangram-client",
@@ -884,7 +884,7 @@ dependencies = [
 
 [[package]]
 name = "crangram-voip"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "aes 0.8.4",
  "crangram-crypto",

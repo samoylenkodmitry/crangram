@@ -1625,6 +1625,9 @@ pub(crate) fn ingest_message(
         );
     }
     super::discussion::on_message(c, msg, &extracted.message, origin);
+    if origin == MessageOrigin::Live {
+        super::expressions::observe_topic_message(c, msg, extracted.chat, &extracted.message);
+    }
     messaging::append_message(c, extracted.chat, extracted.message, origin);
 }
 
