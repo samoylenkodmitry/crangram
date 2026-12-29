@@ -203,3 +203,44 @@ fn resolving_a_card_keeps_its_layout_and_never_adds_it_to_other_messages_with_th
         }
     }
 }
+
+#[test]
+fn scheduling_a_chosen_preview_stays_out_of_the_live_timeline() {
+    use crangram_client::{ScheduledSend, schedule_now, scheduled_timestamp};
+    let now = schedule_now();
+    let date = scheduled_timestamp(now + 3600, now).expect("valid schedule");
+    let observed = Arc::new(AtomicUsize::new(0));
+    let sink = Arc::clone(&observed);
+    let mut app = SignedIn::new(move |data| {
+        if let Ok(req) = messages::SendMedia::from_bytes(data) {
+            assert_eq!(req.schedule_date, Some(date));
+            assert!(matches!(req.media,enums::InputMedia::WebPage(card) if card.url==URL));
+            sink.fetch_add(1, Ordering::SeqCst);
+        }
+        Reply::Silence
+    });
+    app.client.dispatch(ClientCommand::SendText {
+        chat: CHAT,
+        text: URL.into(),
+        entities: vec![],
+        reply_to_id: None,
+        quote: None,
+        preview: selected(),
+        delivery_mode: SendDeliveryMode::Scheduled(date),
+    });
+    assert!(app.tick_until(|_| observed.load(Ordering::SeqCst) > 0));
+    let snap = app.client.snapshot_ref();
+    assert_eq!(snap.scheduled_send, ScheduledSend::Pending);
+    assert!(snap.active_messages.is_empty());
+}
+
+#[test]
+fn link_edits_keep_only_unchanged_labels_and_offsets() {
+    let source = parse_markdown("[Guide](https://guide.example/plan) today");
+    let mut after = parse_markdown("🦀 Guide today");
+    after.preserve_links(&source.text, &source.entities);
+    assert_eq!(preview_links(&after.text, &after.entities), [URL]);
+    let mut replaced = parse_markdown("New today");
+    replaced.preserve_links(&source.text, &source.entities);
+    assert!(preview_links(&replaced.text, &replaced.entities).is_empty());
+}

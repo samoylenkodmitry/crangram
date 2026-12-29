@@ -1,6 +1,9 @@
 //! Preview choices belong to one draft. An edit must leave the draft alone.
 
-use std::{cell::RefCell, collections::HashMap};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+};
 
 use coroflow::{MutableStateFlow, StateFlow};
 use crangram_client::{LinkPreview, PreviewLayout, PreviewSize, client::DraftTarget};
@@ -31,7 +34,7 @@ pub(crate) struct ComposerTarget {
 
 pub(crate) struct LinkEditor {
     current: MutableStateFlow<PreviewOptions>,
-    target: RefCell<Option<ComposerTarget>>,
+    target: Cell<Option<ComposerTarget>>,
     choices: RefCell<HashMap<ComposerTarget, LinkPreview>>,
 }
 
@@ -39,7 +42,7 @@ impl LinkEditor {
     pub(crate) fn new() -> Self {
         Self {
             current: MutableStateFlow::new(PreviewOptions::default()),
-            target: RefCell::new(None),
+            target: Cell::new(None),
             choices: RefCell::default(),
         }
     }
@@ -54,7 +57,7 @@ impl LinkEditor {
         links: Vec<String>,
         initial: LinkPreview,
     ) {
-        self.target.replace(Some(target));
+        self.target.set(Some(target));
         let choice = self
             .choices
             .borrow()
@@ -79,14 +82,14 @@ impl LinkEditor {
     }
 
     pub(crate) fn cancel_edit(&self) {
-        if let Some(target) = self.target.borrow().filter(|key| key.edit.is_some()) {
+        if let Some(target) = self.target.get().filter(|key| key.edit.is_some()) {
             self.clear(target);
         }
     }
 
     pub(crate) fn clear(&self, target: ComposerTarget) {
         self.choices.borrow_mut().remove(&target);
-        if *self.target.borrow() == Some(target) {
+        if self.target.get() == Some(target) {
             self.current.set(PreviewOptions::default());
         }
     }
@@ -126,7 +129,7 @@ impl LinkEditor {
     }
 
     fn change(&self, choice: LinkPreview) {
-        let Some(target) = *self.target.borrow() else {
+        let Some(target) = self.target.get() else {
             return;
         };
         let links = self.current.value().links;

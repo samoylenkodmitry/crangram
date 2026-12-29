@@ -226,7 +226,7 @@ pub(crate) enum PendingRpc {
     },
     SearchGlobal,
     SendText {
-        above: bool,
+        preview: Option<crate::PreviewLayout>,
         chat: ChatId,
         random_id: i64,
     },
@@ -1304,12 +1304,12 @@ impl TelegramClient {
             PendingRpc::SendText {
                 chat,
                 random_id,
-                above,
+                preview,
             } => {
-                messaging::on_sent_message(self, chat, random_id, body, now_ms, above);
+                messaging::on_sent_message(self, chat, random_id, body, now_ms, preview);
             }
             PendingRpc::SendMedia { chat, random_id } => {
-                messaging::on_sent_message(self, chat, random_id, body, now_ms, false);
+                messaging::on_sent_message(self, chat, random_id, body, now_ms, None);
                 discussion::on_media_sent(self, chat);
             }
             PendingRpc::EditMessage {

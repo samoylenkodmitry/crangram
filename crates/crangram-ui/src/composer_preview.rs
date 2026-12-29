@@ -182,7 +182,7 @@ fn PreviewMenu(
                         ("Large", PreviewSize::Large),
                     ] {
                         Choice(label, layout.size == size, palette, move || {
-                            vm.get().links.on_size(size)
+                            vm.get().links.on_size(size);
                         });
                     }
                 },
@@ -198,7 +198,7 @@ fn PreviewMenu(
                 move || {
                     for (label, above) in [("Above", true), ("Below", false)] {
                         Choice(label, layout.above == above, palette, move || {
-                            vm.get().links.on_position(above)
+                            vm.get().links.on_position(above);
                         });
                     }
                 },

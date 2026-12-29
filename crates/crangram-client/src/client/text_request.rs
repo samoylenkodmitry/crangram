@@ -1,32 +1,9 @@
 //! Telegram sends an explicit web card via sendMedia. Both paths share the
 //! same text delivery options and the same receipt processing.
 
-use crangram_tl::api::{
-    enums,
-    functions::messages::{SendMedia, SendMessage},
-    types,
-};
+use crangram_tl::api::functions::messages::{SendMedia, SendMessage};
 
-use crate::{LinkPreview, PreviewSize};
-
-impl LinkPreview {
-    pub(super) fn above(&self) -> bool {
-        matches!(self, Self::Selected{layout,..} if layout.above)
-    }
-
-    pub(super) fn into_media(self) -> Option<enums::InputMedia> {
-        let Self::Selected { url, layout } = self else {
-            return None;
-        };
-        Some(enums::InputMedia::WebPage(types::InputMediaWebPage {
-            url,
-            force_large_media: layout.size == PreviewSize::Large,
-            force_small_media: layout.size == PreviewSize::Small,
-            // Telegram should still deliver the text if the page cannot be resolved.
-            optional: true,
-        }))
-    }
-}
+use crate::LinkPreview;
 
 pub(super) enum TextRequest {
     Plain(SendMessage),

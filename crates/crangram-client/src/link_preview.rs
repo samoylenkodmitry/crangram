@@ -1,5 +1,6 @@
 //! Link preview choices travel with a single outgoing message.
 
+use crangram_tl::api::{enums, types};
 use linkify::{LinkFinder, LinkKind};
 
 use crate::{TextSpan, TextStyleKind};
@@ -43,6 +44,30 @@ pub enum LinkPreview {
 }
 
 impl LinkPreview {
+    pub(crate) fn above(&self) -> bool {
+        self.layout().is_some_and(|layout| layout.above)
+    }
+
+    pub(crate) fn layout(&self) -> Option<PreviewLayout> {
+        match self {
+            Self::Selected { layout, .. } => Some(*layout),
+            Self::Hidden | Self::Automatic => None,
+        }
+    }
+
+    pub(crate) fn into_media(self) -> Option<enums::InputMedia> {
+        let Self::Selected { url, layout } = self else {
+            return None;
+        };
+        Some(enums::InputMedia::WebPage(types::InputMediaWebPage {
+            url,
+            force_large_media: layout.size == PreviewSize::Large,
+            force_small_media: layout.size == PreviewSize::Small,
+            // Telegram should still deliver the text if the page cannot be resolved.
+            optional: true,
+        }))
+    }
+
     /// Drop a stale selection after the author changes the message.
     #[must_use]
     pub fn for_links(self, links: &[String]) -> Self {

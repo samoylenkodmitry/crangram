@@ -134,7 +134,7 @@ pub(crate) fn handle_send_text(
     let pending = PendingRpc::SendText {
         chat,
         random_id,
-        above: preview.above(),
+        preview: preview.layout(),
     };
     let req = super::text_request::TextRequest::new(req, preview);
     if let Some(date) = schedule {
@@ -834,7 +834,7 @@ pub(crate) fn on_sent_message(
     random_id: i64,
     body: &[u8],
     now_ms: u64,
-    above: bool,
+    preview: Option<crate::PreviewLayout>,
 ) {
     if let Ok(updates) = enums::Updates::from_bytes(body) {
         match updates {
@@ -863,8 +863,10 @@ pub(crate) fn on_sent_message(
                     }
                     if let Some((Some(att), _, _)) = &media_extracted {
                         let mut card = att.clone();
-                        if let MessageAttachment::WebPage { layout, .. } = &mut card {
-                            layout.above = above;
+                        if let (Some(chosen), MessageAttachment::WebPage { layout, .. }) =
+                            (preview, &mut card)
+                        {
+                            *layout = chosen;
                         }
                         msg.attachment = Some(card);
                     }
