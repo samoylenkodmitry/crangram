@@ -1064,6 +1064,7 @@ fn DiscussionPane(
                 msg,
                 is_secret: false,
                 can_post: !is_root && can_send,
+                can_pin: !is_root && can_send,
                 selected_msg,
                 selected_ids,
                 read_by: message_read_by,

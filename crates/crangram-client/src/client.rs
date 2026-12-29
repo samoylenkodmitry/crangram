@@ -19,6 +19,7 @@ mod jump_date;
 mod messaging;
 mod mutes;
 mod notifications;
+mod pinned;
 mod scheduled;
 mod scheduled_text;
 mod secret;
@@ -65,10 +66,10 @@ use crate::{
         ActiveSessionSummary, AppSnapshot, AuthStage, ChannelMembershipAction, ChatId,
         ChatInfoView, ChatMessage, ClientCommand, ConnectionStatus, ContactSummary, DeliveryState,
         DialogSummary, DirtySlices, ExpressionPickerState, FolderPage, FolderTab,
-        InChatSearchState, MediaExport, MessageAttachment, MessageReadByState,
-        PinnedMessageSummary, RemoteVideoStream, SharedBytes, SharedMediaTab, TextSpan,
-        VoipCallView,
+        InChatSearchState, MediaExport, MessageAttachment, MessageReadByState, PinnedListState,
+        RemoteVideoStream, SharedBytes, SharedMediaTab, TextSpan, VoipCallView,
     },
+    pinned::{PinnedBucket, PinnedScope},
     storage::{
         SessionRecord, clear_media_cache, list_media_keys, load_drafts, load_secrets, load_session,
         load_theme_override, save_session, save_theme_override,
@@ -156,8 +157,15 @@ pub(crate) enum PendingRpc {
     },
     LoadPinnedMessages {
         chat: ChatId,
+        topic_id: Option<i32>,
+        offset_id: i32,
     },
-    UpdatePinnedMessage,
+    UpdatePinnedMessage(pinned::PinRollback),
+    UnpinAllMessages {
+        chat: ChatId,
+        topic_id: Option<i32>,
+        step: u16,
+    },
     SearchChatMessages {
         chat: ChatId,
         query: crate::ChatQuery,
@@ -359,8 +367,8 @@ pub struct TelegramClient {
     pub(crate) archived_offset_id: i32,
     pub(crate) archived_offset_peer: enums::InputPeer,
     pub(crate) messages: HashMap<i64, Vec<ChatMessage>>,
-    pub(crate) pinned_messages: HashMap<i64, Vec<PinnedMessageSummary>>,
-    pub(crate) pinned_loaded: HashSet<i64>,
+    pub(crate) pinned_messages: HashMap<PinnedScope, PinnedBucket>,
+    pub(crate) pinned_loaded: HashSet<PinnedScope>,
     pub(crate) in_chat_search: Option<InChatSearchState>,
     pub(crate) member_directory: Option<crate::MemberDirectory>,
     pub(crate) jump_target_message_id: Option<i64>,
@@ -768,7 +776,12 @@ impl TelegramClient {
                 chat,
                 message_id,
                 action,
-            } => chat_tools::handle_update_message_pin(self, chat, message_id, action),
+            } => pinned::update_pin(self, chat, message_id, action),
+            ClientCommand::RefreshPinnedMessages { chat } => pinned::refresh(self, chat),
+            ClientCommand::LoadOlderPinnedMessages { chat } => pinned::load_older(self, chat),
+            ClientCommand::UnpinAllMessages { chat } => pinned::unpin_all(self, chat),
+            ClientCommand::DismissPinnedBanner { chat } => pinned::dismiss_banner(self, chat),
+            ClientCommand::RestorePinnedBanner { chat } => pinned::restore_banner(self, chat),
             ClientCommand::SearchMembers { chat, query } => {
                 member_directory::search(self, chat, &query, member_directory::Page::First);
             }
@@ -1213,10 +1226,23 @@ impl TelegramClient {
                 last_name,
             } => sync::on_profile_updated(self, first_name, last_name, body),
             PendingRpc::GetHistory { chat, .. } => sync::on_history(self, chat, body),
-            PendingRpc::LoadPinnedMessages { chat } => {
-                chat_tools::on_pinned_messages(self, chat, body);
+            PendingRpc::LoadPinnedMessages {
+                chat,
+                topic_id,
+                offset_id,
+            } => {
+                pinned::on_page(self, chat, topic_id, offset_id, body);
             }
-            PendingRpc::UpdatePinnedMessage => sync::handle_updates_bytes(self, body, now_ms),
+            PendingRpc::UpdatePinnedMessage(rollback) => {
+                pinned::on_update_pin_result(self, &rollback, body, now_ms);
+            }
+            PendingRpc::UnpinAllMessages {
+                chat,
+                topic_id,
+                step,
+            } => {
+                pinned::on_unpin_all_result(self, chat, topic_id, step, body);
+            }
             PendingRpc::SearchChatMessages { chat, query } => {
                 chat_tools::on_chat_search_results(self, chat, &query, body);
             }
@@ -1446,7 +1472,20 @@ impl TelegramClient {
                 self.fail_history(chat, None, offset_id, &error);
                 return;
             }
-            PendingRpc::LoadPinnedMessages { .. } => {
+            PendingRpc::LoadPinnedMessages { chat, topic_id, .. } => {
+                pinned::on_load_error(self, chat, topic_id, &error);
+                return;
+            }
+            PendingRpc::UpdatePinnedMessage(rollback) => {
+                pinned::on_update_pin_error(self, rollback, &error);
+                return;
+            }
+            PendingRpc::UnpinAllMessages {
+                chat,
+                topic_id,
+                step,
+            } => {
+                pinned::on_unpin_all_error(self, chat, topic_id, step, &error);
                 return;
             }
             PendingRpc::SearchMembers { chat } => {
@@ -1834,10 +1873,10 @@ impl TelegramClient {
             self.cached_snapshot.first_unread_id = self.first_unread_id;
             self.cached_snapshot.read_inbox_max_id = read_inbox_max_id;
             self.cached_snapshot.voice_playback_speed = self.voice_player.speed();
-            self.cached_snapshot.pinned_messages = self
-                .active_chat
-                .and_then(|chat| self.pinned_messages.get(&chat.stable_key()).cloned())
-                .unwrap_or_default();
+            let (pinned_messages, pinned_list) =
+                pinned::snapshot(self, self.active_chat, self.topic_id());
+            self.cached_snapshot.pinned_messages = pinned_messages;
+            self.cached_snapshot.pinned_list = pinned_list;
             self.cached_snapshot.in_chat_search = self.in_chat_search.clone();
             self.cached_snapshot
                 .member_directory
@@ -2071,6 +2110,7 @@ fn empty_snapshot() -> AppSnapshot {
         read_inbox_max_id: 0,
         voice_playback_speed: 1.0,
         pinned_messages: Vec::new(),
+        pinned_list: PinnedListState::default(),
         in_chat_search: None,
         member_directory: None,
         jump_target_message_id: None,

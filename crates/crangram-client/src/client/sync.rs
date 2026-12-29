@@ -182,7 +182,7 @@ pub(super) fn open_chat(
         }
         compute_first_unread_id(c, chat_id);
         queue_peer_avatar(c, chat_id);
-        super::chat_tools::fetch_pinned_messages(c, chat_id);
+        super::pinned::ensure_loaded(c, chat_id, None);
         super::expressions::fetch_forum_topics(c, chat_id);
         if let Some(topic) = topic {
             super::expressions::show_topic(c, chat_id, Some(topic));
@@ -415,7 +415,7 @@ fn request_channel_difference(c: &mut TelegramClient, channel_id: i64, pts: i32)
     c.send_rpc_tracked(&req, PendingRpc::GetChannelDifference { channel_id });
 }
 
-fn record_channel_pts(c: &mut TelegramClient, channel_id: i64, pts: i32) {
+pub(super) fn record_channel_pts(c: &mut TelegramClient, channel_id: i64, pts: i32) {
     let slot = c.channel_pts.entry(channel_id).or_insert(0);
     if pts > *slot {
         *slot = pts;
@@ -1112,7 +1112,7 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
             } else {
                 crate::model::MessagePinAction::Unpin
             };
-            super::chat_tools::apply_pin_change(c, chat, &u.messages, action);
+            super::pinned::apply_pin_change(c, chat, &u.messages, action);
             c.sync.apply_pts(u.pts);
         }
         enums::Update::PinnedChannelMessages(u) => {
@@ -1122,7 +1122,7 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
             } else {
                 crate::model::MessagePinAction::Unpin
             };
-            super::chat_tools::apply_pin_change(c, chat, &u.messages, action);
+            super::pinned::apply_pin_change(c, chat, &u.messages, action);
             record_channel_pts(c, u.channel_id, u.pts);
         }
         enums::Update::DialogPinned(u) => {
@@ -1366,9 +1366,12 @@ pub(crate) fn ingest_users_chats(
     let now_secs = unix_time_secs() as i32;
     let self_uid = c.session.user_id;
     for user in users {
-        if let Some(rec) = extract_user_record(user, now_secs) {
+        if let Some(mut rec) = extract_user_record(user, now_secs) {
             let uid = rec.id;
             let is_self = rec.is_self || self_uid == Some(uid);
+            if let Some(prev) = c.users.get(&uid) {
+                rec.can_pin = prev.can_pin;
+            }
             c.users.insert(uid, rec);
             let chat = ChatId::User(uid);
             if is_self || c.dialogs.contains_key(&chat.stable_key()) || c.active_chat == Some(chat)

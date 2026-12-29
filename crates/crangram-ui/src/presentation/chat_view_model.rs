@@ -120,6 +120,7 @@ pub(crate) struct ChatViewModel {
     delivery_mode: MutableStateFlow<SendDeliveryMode>,
     forum_page: MutableStateFlow<ForumPage>,
     history_calendar: MutableStateFlow<Option<crangram_client::HistoryDay>>,
+    pinned_list_open: MutableStateFlow<bool>,
     search_open: MutableStateFlow<bool>,
     applied_search: MutableStateFlow<ChatQuery>,
     pending_text: RefCell<Option<(DraftTarget, String)>>,
@@ -239,6 +240,7 @@ impl ChatViewModel {
             delivery_mode: MutableStateFlow::new(SendDeliveryMode::Normal),
             forum_page,
             history_calendar: MutableStateFlow::new(None),
+            pinned_list_open: MutableStateFlow::new(false),
             search_open: MutableStateFlow::new(false),
             applied_search: MutableStateFlow::new(ChatQuery::default()),
             pending_text: RefCell::new(None),
@@ -553,7 +555,9 @@ impl ChatViewModel {
     }
 
     pub(crate) fn chat_dialog_open(&self) -> bool {
-        self.history_calendar.value().is_some() || self.telegram.chat_dialog_open()
+        self.history_calendar.value().is_some()
+            || self.pinned_list_open.value()
+            || self.telegram.chat_dialog_open()
     }
 
     pub(crate) fn chat_info_open(&self) -> bool {
@@ -756,9 +760,31 @@ impl ChatViewModel {
         self.forum_page.as_state_flow()
     }
 
+    pub(crate) fn pinned_list_open(&self) -> StateFlow<bool> {
+        self.pinned_list_open.as_state_flow()
+    }
+
+    pub(crate) fn on_open_pinned_list(&self, chat: ChatId) {
+        self.on_close_search(chat);
+        self.on_history_calendar(None);
+        self.pinned_list_open.set(true);
+        let pinned_state = &self.telegram.messages().value().pinned_list;
+        if matches!(
+            pinned_state.phase,
+            crangram_client::SearchPhase::Failed | crangram_client::SearchPhase::Offline
+        ) {
+            self.on_refresh_pinned_messages(chat);
+        }
+    }
+
+    pub(crate) fn on_close_pinned_list(&self) {
+        self.pinned_list_open.set(false);
+    }
+
     pub(crate) fn on_show_topics(&self, chat: ChatId) {
         self.on_close_search(chat);
         self.on_history_calendar(None);
+        self.on_close_pinned_list();
         self.telegram
             .dispatch(ClientCommand::CancelHistoryJump(chat));
         self.forum_page.set(ForumPage::Topics);
@@ -890,11 +916,37 @@ impl ChatViewModel {
         });
     }
 
+    pub(crate) fn on_refresh_pinned_messages(&self, chat: ChatId) {
+        self.telegram
+            .dispatch(ClientCommand::RefreshPinnedMessages { chat });
+    }
+
+    pub(crate) fn on_load_older_pinned(&self, chat: ChatId) {
+        self.telegram
+            .dispatch(ClientCommand::LoadOlderPinnedMessages { chat });
+    }
+
+    pub(crate) fn on_unpin_all_messages(&self, chat: ChatId) {
+        self.telegram
+            .dispatch(ClientCommand::UnpinAllMessages { chat });
+    }
+
+    pub(crate) fn on_dismiss_pinned_banner(&self, chat: ChatId) {
+        self.telegram
+            .dispatch(ClientCommand::DismissPinnedBanner { chat });
+    }
+
+    pub(crate) fn on_restore_pinned_banner(&self, chat: ChatId) {
+        self.telegram
+            .dispatch(ClientCommand::RestorePinnedBanner { chat });
+    }
+
     pub(crate) fn search_open(&self) -> StateFlow<bool> {
         self.search_open.as_state_flow()
     }
 
     pub(crate) fn on_open_search(&self, chat: ChatId) {
+        self.on_close_pinned_list();
         // Back keeps the previous topic and its draft alive. A search from
         // the topics list belongs to All messages, even after that back step.
         if self.forum_page.value() == ForumPage::Topics {

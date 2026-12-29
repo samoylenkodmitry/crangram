@@ -660,6 +660,8 @@ pub(crate) fn MessagePane(
     let read_inbox_max_id = msgs_slice.read_inbox_max_id;
     let voice_speed = msgs_slice.voice_playback_speed;
     let pinned_messages = msgs_slice.pinned_messages;
+    let pinned_list = msgs_slice.pinned_list;
+    let can_pin = pinned_list.can_pin && !is_secret;
     let in_chat_search = msgs_slice.in_chat_search;
     let jump_target_id = msgs_slice.jump_target_message_id;
     let message_read_by = msgs_slice.message_read_by;
@@ -672,6 +674,15 @@ pub(crate) fn MessagePane(
     let in_forum = is_active
         && (!forum_topics.is_empty() || forum_paging != crangram_client::ForumPaging::Complete);
     let topics_open = in_forum && forum_page == ForumPage::Topics;
+    let has_pinned_entry = !is_secret
+        && !topics_open
+        && (!pinned_messages.is_empty()
+            || pinned_list.total_count > 0
+            || pinned_list.error.is_some()
+            || matches!(
+                pinned_list.phase,
+                crangram_client::SearchPhase::Failed | crangram_client::SearchPhase::Offline
+            ));
     let selected_day = vm
         .get()
         .history_calendar()
@@ -704,16 +715,24 @@ pub(crate) fn MessagePane(
             move |_| vm.get().on_load_more_topics(chat_id, forum_paging),
         );
     }
+    let pinned_list_open = vm
+        .get()
+        .pinned_list_open()
+        .collectAsStateWithLifecycle()
+        .get();
     let in_topic = in_forum && !topics_open;
     BackHandler(
-        in_topic && !search_open && selected_day.is_none(),
+        in_topic && !search_open && selected_day.is_none() && !pinned_list_open,
         move || {
             vm.get().on_show_topics(chat_id);
         },
     );
-    BackHandler(search_open && selected_day.is_none(), move || {
-        vm.get().on_close_search(chat_id);
-    });
+    BackHandler(
+        search_open && selected_day.is_none() && !pinned_list_open,
+        move || {
+            vm.get().on_close_search(chat_id);
+        },
+    );
     let unread_count = dialog.as_ref().map_or(0, |d| d.unread_count);
     let max_msg_id = messages_arc.last().map_or(0, |m| m.id);
     let tail_outgoing = messages_arc.last().is_some_and(|m| m.outgoing);
@@ -1071,12 +1090,16 @@ pub(crate) fn MessagePane(
     } else {
         Modifier::empty()
     };
+    let pinned_for_dialog = Arc::clone(&pinned_messages);
+    let pinned_list_for_dialog = pinned_list.clone();
+    let jump_for_dialog = on_jump_to_reply.clone();
     let root_modifier = root_modifier.report_size_state(pane_size);
     Box(root_modifier, BoxSpec::new(), move || {
         let dialog_col = dialog.clone();
         let timeline_col = Rc::clone(&timeline);
         let msgs_col = Arc::clone(&msgs_for_list);
         let pinned_col = Arc::clone(&pinned_messages);
+        let pinned_list_col = pinned_list.clone();
         let forum_topics_page = Arc::clone(&forum_topics);
         let topic_title = topic_title.clone();
         let history_error = history_error.clone();
@@ -1342,6 +1365,7 @@ pub(crate) fn MessagePane(
                         search_open,
                         width: layout.max_width_dp,
                         topics_open,
+                        has_pinned: has_pinned_entry,
                     },
                     topic_title.clone(),
                     palette,
@@ -1412,19 +1436,31 @@ pub(crate) fn MessagePane(
                         vm,
                     );
                 });
-                let has_pins = !pinned_col.is_empty() && !topics_open && !search_open;
+                let has_pins = !pinned_col.is_empty()
+                    && !pinned_list_col.banner_dismissed
+                    && !topics_open
+                    && !search_open;
                 let pins = rememberLatest(has_pins.then(|| Arc::clone(&pinned_col)));
+                let pin_total = pinned_list_col.total_count;
                 let pin_jump = jump_col.clone();
                 Unfolding(has_pins, move || {
                     let Some(pins) = pins.clone() else {
                         return;
                     };
-                    let permissions = if can_post && !is_secret {
+                    let permissions = if can_pin {
                         PinPermissions::CanUnpin
                     } else {
                         PinPermissions::ReadOnly
                     };
-                    PinnedMessageBanner(chat_id, pins, permissions, pin_jump.clone(), palette, vm);
+                    PinnedMessageBanner(
+                        chat_id,
+                        pins,
+                        pin_total,
+                        permissions,
+                        pin_jump.clone(),
+                        palette,
+                        vm,
+                    );
                 });
                 if pending_secret && let ChatId::Secret(secret_id) = chat_id {
                     PendingSecretRequestBanner(secret_id, palette, vm);
@@ -1513,6 +1549,18 @@ pub(crate) fn MessagePane(
         }
     });
 
+    if pinned_list_open {
+        crate::pinned_sheet::PinnedMessagesDialog(
+            chat_id,
+            pinned_for_dialog,
+            pinned_list_for_dialog,
+            jump_for_dialog,
+            Callback::new(move || vm.get().on_close_pinned_list()),
+            palette,
+            vm,
+        );
+    }
+
     if let Some(MessageSelection::Forward(ids)) = selection {
         crate::forward_dialog::ForwardDialog(chat_id, ids, services, palette, move || {
             selected_msg.set(None);
@@ -1524,6 +1572,7 @@ pub(crate) fn MessagePane(
                 msg,
                 is_secret,
                 can_post,
+                can_pin,
                 selected_msg,
                 selected_ids,
                 read_by: message_read_by,
@@ -1865,6 +1914,7 @@ struct ChatHeaderFlags {
     show_back: bool,
     search_open: bool,
     topics_open: bool,
+    has_pinned: bool,
     width: f32,
 }
 
@@ -2217,6 +2267,7 @@ fn ChatHeader(
                     chat: chat_id,
                     is_muted,
                     history: !flags.topics_open,
+                    pinned: flags.has_pinned,
                     discussion: discussion.filter(|_| !discuss_inline),
                     security: is_secret && !security_inline,
                     audio: callee.as_ref().filter(|_| !voice_inline).cloned(),
@@ -2744,6 +2795,7 @@ pub(crate) struct MessageActionsContext {
     pub(crate) msg: ChatMessage,
     pub(crate) is_secret: bool,
     pub(crate) can_post: bool,
+    pub(crate) can_pin: bool,
     pub(crate) selected_msg: MutableState<Option<MessageSelection>>,
     pub(crate) selected_ids: MutableState<BTreeSet<i64>>,
     pub(crate) read_by: Option<MessageReadByState>,
@@ -2759,6 +2811,7 @@ pub(crate) fn MessageActionsDialog(
     let msg = ctx.msg;
     let is_secret = ctx.is_secret;
     let can_post = ctx.can_post;
+    let can_pin = ctx.can_pin;
     let selected_msg = ctx.selected_msg;
     let selected_ids = ctx.selected_ids;
     let read_by = ctx
@@ -2865,7 +2918,7 @@ pub(crate) fn MessageActionsDialog(
                             let tc_inner = tc.clone();
                             let show_delete = can_post || outgoing;
                             let show_pin = !is_secret
-                                && can_post
+                                && can_pin
                                 && msg_id > 0
                                 && msg_id <= i64::from(i32::MAX);
                             let show_copy = can_copy && !tc_inner.is_empty();
