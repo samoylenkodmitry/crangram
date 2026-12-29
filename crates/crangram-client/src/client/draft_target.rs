@@ -2,13 +2,53 @@
 
 use std::collections::HashMap;
 
-use crangram_tl::api::{enums, functions};
+use crangram_tl::{
+    TlDeserialize,
+    api::{enums, functions, types},
+};
 
-use super::{TelegramClient, messaging};
+use super::{PendingRpc, TelegramClient, messaging};
 use crate::{
     AuthStage, ChatId, ClientCommand, DirtySlices,
     storage::{save_drafts, save_topic_drafts},
 };
+
+// The server date orders updates from different devices. The edit revision
+// orders this client's saves, including two writes in the same second.
+#[derive(Default)]
+pub(super) struct Version {
+    date: Option<i32>,
+    revision: u64,
+    unsynced: bool,
+}
+
+pub(crate) struct Write {
+    target: DraftTarget,
+    revision: u64,
+}
+
+impl Write {
+    pub(super) fn on_result(self, client: &mut TelegramClient, body: &[u8]) {
+        if !matches!(bool::from_bytes(body), Ok(true)) {
+            self.failed(client);
+        } else if let Some(version) = client.draft_versions.get_mut(&self.target)
+            && version.revision == self.revision
+        {
+            version.unsynced = false;
+        }
+    }
+
+    pub(super) fn failed(self, client: &mut TelegramClient) {
+        if client
+            .draft_versions
+            .get(&self.target)
+            .is_some_and(|version| version.revision == self.revision && version.unsynced)
+        {
+            client.status_banner = Some("Telegram could not sync this draft.".into());
+            client.mark_dirty_slices(DirtySlices::BANNER);
+        }
+    }
+}
 
 /// A chat composer or a specific forum topic within it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -23,6 +63,10 @@ impl DraftTarget {
     pub(super) fn active(c: &TelegramClient, chat: ChatId) -> Self {
         let topic_id = c.topic_id().filter(|_| c.active_chat == Some(chat));
         Self { chat, topic_id }
+    }
+
+    pub(super) fn is_active(self, c: &TelegramClient) -> bool {
+        c.active_chat == Some(self.chat) && c.topic_id() == self.topic_id
     }
 
     /// Builds a save or clear command that survives a change in the selected topic.
@@ -129,25 +173,80 @@ impl DraftTarget {
         if !self.store(c, &text) {
             return;
         }
-        if !self.chat.is_secret()
-            && let Some(peer) = c.input_peer_for(self.chat)
-        {
+        if self.chat.is_secret() {
+            return;
+        }
+        let version = c.draft_versions.entry(self).or_default();
+        version.revision += 1;
+        version.unsynced = true;
+        let write = Write {
+            target: self,
+            revision: version.revision,
+        };
+        if let Some(peer) = c.input_peer_for(self.chat) {
             let parsed = crate::parse_markdown(&text);
             let entities = crate::rich_text::encode_entities_with_users(
                 &parsed.text,
                 &parsed.entities,
                 |uid| c.input_user_for(uid),
             );
-            if let Some(req) = self.cloud_request_with_entities(peer, parsed.text, entities)
-                && let Err(err) = c.link.send_rpc(&req)
-            {
-                log::debug!("failed to sync draft to server: {err}");
+            if let Some(req) = self.cloud_request_with_entities(peer, parsed.text, entities) {
+                c.send_rpc_tracked(&req, PendingRpc::SaveDraft(write));
             }
         }
     }
 
     pub(super) fn clear(self, c: &mut TelegramClient) {
         self.store(c, "");
+        if let Some(version) = c.draft_versions.get_mut(&self) {
+            version.revision += 1;
+            version.unsynced = false;
+        }
+    }
+
+    pub(super) fn receive(c: &mut TelegramClient, update: &types::UpdateDraftMessage) {
+        if update.saved_peer_id.is_some() || !matches!(c.auth_stage, AuthStage::Authorized) {
+            return;
+        }
+        let target = Self {
+            chat: crate::updates::peer_to_chat_id(&update.peer),
+            topic_id: update.top_msg_id,
+        };
+        if !target.valid() {
+            return;
+        }
+        let date = match &update.draft {
+            enums::DraftMessage::DraftMessage(draft) => Some(draft.date),
+            enums::DraftMessage::Empty(empty) => empty.date,
+        };
+        let decoded = crate::updates::draft_text(Some(&update.draft));
+        let text = decoded.as_deref().unwrap_or_default();
+        let key = target.chat.stable_key();
+        // An existing local file may predate this session. A matching update
+        // acknowledges it. An unrelated update cannot discard an offline edit.
+        let cached = match target.topic_id {
+            Some(id) => c.topic_drafts.contains_key(&(key, id)),
+            None => c.drafts.contains_key(&key),
+        };
+        let matching = target.text(c).unwrap_or_default() == text;
+        let version = c.draft_versions.entry(target).or_insert_with(|| Version {
+            unsynced: cached,
+            ..Version::default()
+        });
+        if date
+            .zip(version.date)
+            .is_some_and(|(next, last)| next < last)
+        {
+            return;
+        }
+        if let Some(date) = date {
+            version.date = Some(date);
+        }
+        if matching {
+            version.unsynced = false;
+        } else if !version.unsynced {
+            target.store(c, text);
+        }
     }
 
     fn store(self, c: &mut TelegramClient, text: &str) -> bool {

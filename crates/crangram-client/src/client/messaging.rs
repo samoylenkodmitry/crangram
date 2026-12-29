@@ -127,6 +127,7 @@ pub(crate) fn handle_send_text(
             views: None,
             post_author: None,
             grouped_id: None,
+            fact_check: None,
         };
         c.pending_random_ids.insert(random_id, (chat, random_id));
         append_message(c, chat, local_msg, MessageOrigin::Live);
@@ -135,7 +136,8 @@ pub(crate) fn handle_send_text(
     if let Some(quote) = quote {
         quote.apply_with_users(&mut reply_to, |uid| c.input_user_for(uid));
     }
-    let req = text_request(peer, body, tl_entities, reply_to, random_id, delivery_mode);
+    let mut req = text_request(peer, body, tl_entities, reply_to, random_id, delivery_mode);
+    req.send_as = super::send_as::input_peer_for(c, chat);
     let pending = PendingRpc::SendText {
         chat,
         random_id,
@@ -462,7 +464,12 @@ pub(crate) fn handle_stop_voice_recording(c: &mut TelegramClient, chat: ChatId) 
     c.mark_dirty();
 }
 
-pub(crate) fn handle_toggle_voice_playback(c: &mut TelegramClient, chat: ChatId, message_id: i64) {
+pub(crate) fn handle_voice_playback(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    message_id: i64,
+    position: Option<std::time::Duration>,
+) {
     let msg_opt = if let ChatId::Secret(secret_id) = chat {
         c.secret_messages
             .get(&secret_id)
@@ -473,19 +480,39 @@ pub(crate) fn handle_toggle_voice_playback(c: &mut TelegramClient, chat: ChatId,
             .and_then(|list| list.iter().find(|msg| msg.id == message_id))
             .or_else(|| super::discussion::find_message(c, chat, message_id))
     };
-    let ogg_opt = msg_opt.and_then(|msg| match &msg.attachment {
-        Some(MessageAttachment::VoiceNote { ogg_bytes, .. }) => ogg_bytes.clone(),
+    let ogg_opt = match msg_opt.and_then(|msg| msg.attachment.as_ref()) {
+        Some(MessageAttachment::VoiceNote {
+            ogg_bytes,
+            duration_secs,
+            ..
+        }) => {
+            if position
+                .is_some_and(|at| at.as_secs() >= u64::try_from(*duration_secs).unwrap_or_default())
+            {
+                return;
+            }
+            ogg_bytes.clone()
+        }
         Some(MessageAttachment::Audio {
             downloaded: true, ..
-        }) => load_cached_message_media(chat, message_id),
-        _ => None,
-    });
+        }) if position.is_none() => load_cached_message_media(chat, message_id),
+        _ => return,
+    };
     let Some(ogg) = ogg_opt else {
         c.status_banner = Some("Voice note is still downloading".to_owned());
         c.mark_dirty();
         return;
     };
-    if let Err(err) = c.voice_player.toggle(chat, message_id, &ogg, &mut c.audio) {
+    let result = match position {
+        Some(at) => c
+            .voice_player
+            .play_from(chat, message_id, &ogg, at, &mut c.audio),
+        None => c
+            .voice_player
+            .toggle(chat, message_id, &ogg, &mut c.audio)
+            .map(|_| ()),
+    };
+    if let Err(err) = result {
         c.status_banner = Some(err.to_string());
     }
     c.mark_dirty();
@@ -514,22 +541,20 @@ pub(crate) fn handle_set_voice_playback_speed(c: &mut TelegramClient, speed: f32
 pub(crate) fn handle_stream_media(c: &mut TelegramClient, stream: &MediaStream) {
     let message = (stream.chat(), stream.message_id());
     let stored = message_media_cache_key(stream.chat(), stream.message_id());
-    if c.cached_media_keys.contains(&media_blob_key(&stored)) {
+    if !downloads::uses_document_cache(c, stream.chat(), stream.message_id())
+        && c.cached_media_keys.contains(&media_blob_key(&stored))
+    {
         stream.play_stored(stored);
         return;
     }
     match downloads::open(c, message, stream.size(), PartsFor::Playback) {
-        Ok(media) => stream.play_parts(media),
+        Ok((media, _)) => stream.play_parts(media),
         Err(reason) => stream.fail(reason),
     }
 }
 
 pub(crate) fn handle_download_document(c: &mut TelegramClient, chat: ChatId, message_id: i64) {
-    let by_parts = c.media_cache.is_some()
-        && downloads::cloud_message(c, chat, message_id)
-            .and_then(|message| message.attachment.as_ref())
-            .is_some_and(downloads::loads_by_parts);
-    let refused = if by_parts {
+    let refused = if downloads::uses_document_cache(c, chat, message_id) {
         downloads::start(c, (chat, message_id), None).err()
     } else {
         download_whole(c, chat, message_id).err()
@@ -582,6 +607,7 @@ pub(crate) fn handle_request_export_media(c: &mut TelegramClient, chat: ChatId, 
             ..
         } => Ok(bytes.clone().filter(|bytes| !bytes.is_empty())),
         MessageAttachment::Photo { .. } => Ok(None),
+        _ if downloads::uses_document_cache(c, chat, message_id) => Ok(None),
         _ => load_media(&message_media_cache_key(chat, message_id))
             .map(|bytes| bytes.map(SharedBytes::from)),
     };
@@ -815,7 +841,7 @@ pub(crate) fn on_sent_message(
                 let media_extracted = short
                     .media
                     .as_ref()
-                    .map(|media| extract_media(chat, real_id, media));
+                    .map(|media| extract_media(chat, real_id, media, &c.users, &c.chats));
                 if let Some(list) = c.messages.get_mut(&chat.stable_key())
                     && let Some(msg) = list.iter_mut().find(|m| m.id == real_id)
                 {
@@ -1000,6 +1026,7 @@ pub(crate) fn ingest_short_user_message(
         views: None,
         post_author: None,
         grouped_id: None,
+        fact_check: None,
     };
     append_message(c, chat, chat_msg, MessageOrigin::Live);
     c.sync.apply_pts(m.pts);
@@ -1061,6 +1088,7 @@ pub(crate) fn ingest_short_chat_message(
         views: None,
         post_author: None,
         grouped_id: None,
+        fact_check: None,
     };
     append_message(c, chat, chat_msg, MessageOrigin::Live);
     c.sync.apply_pts(m.pts);
@@ -1102,10 +1130,11 @@ pub(crate) fn append_message(
         .and_then(|list| list.iter_mut().find(|m| m.id == msg.id));
     let should_bump_unread = if let Some(existing) = existing {
         preserve_local_bytes(&mut msg.attachment, existing.attachment.take());
+        preserve_resolved_fact_check(&mut msg.fact_check, existing.fact_check.take());
         *existing = msg;
         false
     } else {
-        if unread && !c.mutes.muted(chat, topic, now) {
+        if unread && !super::notify_settings::effective_muted(c, chat, topic, now) {
             super::notifications::message(c, chat, msg.id, topic, &msg.sender_name, &preview);
         }
         let list = c.messages.entry(key).or_default();
@@ -1113,8 +1142,9 @@ pub(crate) fn append_message(
         list.sort_by_key(|m| (m.date, m.id));
         unread
     };
+    let dialog_muted = super::notify_settings::effective_muted(c, chat, None, now);
     if let Some(dialog) = c.dialogs.get_mut(&key) {
-        dialog.muted = c.mutes.muted(chat, None, now);
+        dialog.muted = dialog_muted;
         if date >= dialog.last_date {
             dialog.preview = preview;
             dialog.last_date = date;
@@ -1138,8 +1168,10 @@ pub(crate) fn append_message(
                 last_date: date,
                 unread_count: u32::from(should_bump_unread),
                 unread_mark: false,
+                unread_mentions_count: 0,
+                unread_reactions_count: 0,
                 pinned: false,
-                muted: c.mutes.muted(chat, None, now),
+                muted: super::notify_settings::effective_muted(c, chat, None, now),
                 online: false,
                 activity_label: None,
                 is_secret: false,
@@ -1313,6 +1345,21 @@ pub(super) fn dialog_title_for(c: &TelegramClient, chat: ChatId) -> String {
     }
 }
 
+fn preserve_resolved_fact_check(
+    target: &mut Option<crate::MessageFactCheck>,
+    previous: Option<crate::MessageFactCheck>,
+) {
+    if let (Some(incoming), Some(old)) = (target.as_mut(), previous)
+        && incoming.need_check
+        && incoming.text.is_empty()
+        && incoming.hash != 0
+        && incoming.hash == old.hash
+        && !old.text.is_empty()
+    {
+        *incoming = old;
+    }
+}
+
 pub(crate) fn preserve_local_bytes(
     target: &mut Option<MessageAttachment>,
     previous: Option<MessageAttachment>,
@@ -1430,6 +1477,7 @@ fn export_name_for(msg_id: i64, attachment: Option<&MessageAttachment>) -> Optio
         MessageAttachment::Sticker { .. }
         | MessageAttachment::WebPage { .. }
         | MessageAttachment::Poll { .. }
+        | MessageAttachment::Checklist { .. }
         | MessageAttachment::Contact { .. }
         | MessageAttachment::GeoPoint { .. }
         | MessageAttachment::Venue { .. }

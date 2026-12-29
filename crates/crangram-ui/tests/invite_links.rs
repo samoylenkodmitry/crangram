@@ -1,0 +1,171 @@
+//! Headless UI tests for invite link CRUD and pending join request review (`G06`).
+
+#![cfg(feature = "preview")]
+
+#[path = "support/scroll.rs"]
+mod scroll;
+mod support;
+
+use std::{cell::RefCell, rc::Rc};
+
+use crangram_client::{
+    ChatId, ChatInfoView, ChatInviteLinkView, ChatInvitesState, ClientCommand, JoinRequestDecision,
+    PendingJoinRequestView, SharedMediaTab,
+};
+use scroll::scroll_to;
+use support::{conversation, render};
+
+fn group_info(chat: ChatId) -> ChatInfoView {
+    ChatInfoView {
+        chat,
+        title: "Rust Core".into(),
+        username: None,
+        phone: None,
+        bio: "Core discussion".into(),
+        member_count: Some(12),
+        online_count: Some(4),
+        common_chats_count: None,
+        invite_link: Some("https://t.me/+primary".into()),
+        linked_chat_id: None,
+        linked_chat_title: None,
+        members: vec![],
+        blocked: false,
+        is_channel: false,
+        is_member: true,
+        verified: false,
+        loading: false,
+        active_tab: SharedMediaTab::Media,
+        shared_loading: false,
+        shared_older: None,
+        shared_through: None,
+        shared_items: vec![],
+        avatar_bytes: None,
+        avatar_color: 2,
+    }
+}
+
+#[test]
+fn chat_invites_modal_creates_link_confirms_revoke_and_reviews_join_requests() {
+    let commands = Rc::new(RefCell::new(Vec::<ClientCommand>::new()));
+    let sink = Rc::clone(&commands);
+
+    let group = ChatId::Group(404);
+    let mut snap = conversation();
+    snap.chat_info = Some(group_info(group));
+    snap.chat_invites = Some(ChatInvitesState {
+        chat: group,
+        active_links: vec![ChatInviteLinkView {
+            link: "https://t.me/+primary".into(),
+            title: Some("Main".into()),
+            admin_id: 1,
+            date: 1_700_000_000,
+            expire_date: None,
+            usage_limit: Some(10),
+            usage: 2,
+            requested: 0,
+            revoked: false,
+            permanent: true,
+            request_needed: false,
+        }],
+        revoked_links: vec![],
+        pending_requests: vec![PendingJoinRequestView {
+            user_id: 801,
+            name: "Ada Lovelace".into(),
+            username: Some("ada".into()),
+            about: None,
+            date: 1_700_000_100,
+            via_chatlist: false,
+        }],
+        pending_requests_total: 2,
+        has_more_active: true,
+        has_more_revoked: false,
+        has_more_requests: true,
+        loading: false,
+        loading_more: false,
+        busy: false,
+        status_message: None,
+        error: None,
+    });
+
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+    robot.find_by_tag("chat-invites-sheet").assert_exists();
+
+    // 1. Create a new link with admin approval (usage limit must clear automatically).
+    assert!(robot.find_by_tag("invites-create-toggle").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("invites-title-input").click());
+    assert!(robot.shell_mut().on_paste("Beta Testers"));
+    assert!(robot.find_by_tag("invites-limit-10").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("invites-approval-toggle").click());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("invites-limit-10").exists());
+    assert!(robot.find_by_tag("invites-expire-1d").click());
+    robot.wait_for_motion();
+    scroll_to(&mut robot, "invites-create-submit", 700.0);
+    assert!(robot.find_by_tag("invites-create-submit").click());
+    robot.wait_for_motion();
+    assert!(
+        commands.borrow().iter().any(|cmd| matches!(
+            cmd,
+            ClientCommand::CreateInviteLink(spec)
+                if spec.chat == group
+                    && spec.title.as_deref() == Some("Beta Testers")
+                    && spec.request_needed
+                    && spec.usage_limit.is_none()
+                    && spec.expire_date.is_some()
+        )),
+        "expected CreateInviteLink: {:?}",
+        commands.borrow()
+    );
+
+    // 2. Form collapses after submit; revoke active link with 2-step confirmation.
+    scroll_to(&mut robot, "invite-revoke-0", 700.0);
+    assert!(robot.find_by_tag("invite-revoke-0").click());
+    robot.wait_for_motion();
+    assert!(
+        !commands
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::EditInviteLink(_)))
+    );
+    assert!(robot.find_by_text("Confirm Revoke").click());
+    robot.wait_for_motion();
+    assert!(commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::EditInviteLink(spec)
+            if spec.link == "https://t.me/+primary" && spec.revoke
+    )));
+
+    // 2b. Load more active links dispatches LoadMoreInviteLinks via ChatInvitesViewModel.
+    scroll_to(&mut robot, "invites-load-more-active", 700.0);
+    assert!(robot.find_by_tag("invites-load-more-active").click());
+    robot.wait_for_motion();
+    assert!(commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::LoadMoreInviteLinks {
+            chat,
+            revoked: false,
+        } if *chat == group
+    )));
+
+    // 3. Switch to Requests tab, approve Ada, and load more pending requests.
+    assert!(robot.find_by_tag("invites-tab-requests").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("join-request-approve-801").click());
+    robot.wait_for_motion();
+    assert!(commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::DecideJoinRequest {
+            chat,
+            user_id: 801,
+            decision: JoinRequestDecision::Approve,
+        } if *chat == group
+    )));
+    assert!(robot.find_by_tag("invites-load-more-requests").click());
+    robot.wait_for_motion();
+    assert!(commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::LoadMoreJoinRequests { chat } if *chat == group
+    )));
+}

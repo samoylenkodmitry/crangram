@@ -154,9 +154,15 @@ pub(crate) fn handle_open_telegram_link(c: &mut TelegramClient, raw: String) {
             };
             open_destination(c, chat, target);
         }
-        TelegramDeepLink::Invite { hash } => {
-            let req = functions::messages::ImportChatInvite { hash };
-            c.send_rpc_tracked(&req, PendingRpc::ImportChatInvite);
+        TelegramDeepLink::Invite { .. }
+        | TelegramDeepLink::BotStart { .. }
+        | TelegramDeepLink::Share { .. }
+        | TelegramDeepLink::Proxy { .. }
+        | TelegramDeepLink::StickerPack { .. }
+        | TelegramDeepLink::Story { .. }
+        | TelegramDeepLink::FolderInvite { .. }
+        | TelegramDeepLink::Call { .. } => {
+            super::deep_link_preview::open_extended_link(c, raw, link);
         }
     }
 }
@@ -200,12 +206,15 @@ pub(super) fn open_destination(c: &mut TelegramClient, chat: ChatId, destination
             sync::open_chat(c, Some(chat), Some(topic));
         }
         Destination::Post(post) => {
-            if let Some(topic) = c
-                .forum_topics
-                .get(&chat.stable_key())
-                .and_then(|topics| topics.rows().iter().find(|t| i64::from(t.id) == post))
+            let general = post == i64::from(crate::TopicHistory::GENERAL)
+                && matches!(chat, ChatId::Channel(id) if c.chats.get(&id).is_some_and(|peer| peer.is_forum));
+            if let Ok(id) = i32::try_from(post)
+                && (general
+                    || c.forum_topics
+                        .get(&chat.stable_key())
+                        .is_some_and(|topics| topics.rows().iter().any(|t| t.id == id)))
             {
-                let topic = crate::TopicHistory::new(chat, topic.id, None);
+                let topic = crate::TopicHistory::new(chat, id, None);
                 sync::open_chat(c, Some(chat), Some(topic));
                 return;
             }
@@ -222,10 +231,16 @@ pub(super) fn open_destination(c: &mut TelegramClient, chat: ChatId, destination
     }
 }
 
-pub(crate) fn on_invite_imported(c: &mut TelegramClient, body: &[u8], now_ms: u64) {
+pub(crate) fn on_invite_imported(c: &mut TelegramClient, seq: u64, body: &[u8], now_ms: u64) {
+    let still_current = seq == c.deep_link_seq;
+    if still_current {
+        super::deep_link_preview::handle_close(c);
+    }
     let Ok(updates) = enums::Updates::from_bytes(body) else {
-        c.status_banner = Some("Joined invite — refreshing chats".into());
-        c.mark_dirty_slices(DirtySlices::BANNER);
+        if still_current {
+            c.status_banner = Some("Joined invite — refreshing chats".into());
+            c.mark_dirty_slices(DirtySlices::BANNER);
+        }
         sync::request_initial_sync(c);
         return;
     };
@@ -235,7 +250,9 @@ pub(crate) fn on_invite_imported(c: &mut TelegramClient, body: &[u8], now_ms: u6
         ensure_dialog_exists(c, chat_id);
         c.status_banner = Some("Joined chat".into());
         c.mark_dirty_slices(DirtySlices::DIALOGS.union(DirtySlices::BANNER));
-        sync::handle_open_chat(c, Some(chat_id));
+        if still_current {
+            sync::handle_open_chat(c, Some(chat_id));
+        }
     } else {
         sync::request_initial_sync(c);
     }
@@ -293,6 +310,8 @@ fn ensure_dialog_exists(c: &mut TelegramClient, chat_id: ChatId) {
             last_date: 0,
             unread_count: 0,
             unread_mark: false,
+            unread_mentions_count: 0,
+            unread_reactions_count: 0,
             pinned: false,
             muted: false,
             online: u.online,
@@ -320,6 +339,8 @@ fn ensure_dialog_exists(c: &mut TelegramClient, chat_id: ChatId) {
             last_date: 0,
             unread_count: 0,
             unread_mark: false,
+            unread_mentions_count: 0,
+            unread_reactions_count: 0,
             pinned: false,
             muted: false,
             online: false,
