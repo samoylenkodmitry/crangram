@@ -32,6 +32,7 @@ pub(crate) enum AttachmentTarget {
     Ringtone,
     Album(ChatId),
     MediaEditor(DraftTarget, Option<crangram_client::AttachmentReply>),
+    RoundVideo(DraftTarget, Option<crangram_client::AttachmentReply>),
 }
 
 impl AttachmentTarget {
@@ -102,6 +103,18 @@ impl AttachmentTarget {
                     reply,
                 }),
             },
+            Self::RoundVideo(target, reply) => ClientCommand::SendRoundVideo {
+                target,
+                video: Box::new(crangram_client::RoundVideoUpload {
+                    file_name,
+                    mime_type,
+                    bytes,
+                    duration_secs: 0,
+                    width: 384,
+                    height: 384,
+                    reply,
+                }),
+            },
         }
     }
 }
@@ -110,6 +123,7 @@ impl AttachmentTarget {
 pub(crate) enum AppEvent {
     PickAttachment(AttachmentTarget, AttachmentOptions),
     PickEditedMedia(DraftTarget, Option<crangram_client::AttachmentReply>),
+    PickRoundVideo(DraftTarget, Option<crangram_client::AttachmentReply>),
     PickContactPhoto {
         user_id: i64,
         action: ContactPhotoAction,

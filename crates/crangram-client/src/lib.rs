@@ -191,6 +191,11 @@ pub use media_editor::{
     MediaRotation, MediaSpoilerMode, ProcessedMedia, RgbaImage, apply_media_edits, decode_png,
     encode_png, process_media_bytes,
 };
+mod voice_recorder;
+pub use voice_recorder::{
+    MAX_ROUND_VIDEO_SECS, RECORDING_WAVEFORM_BARS, RoundVideoUpload, VoiceRecorderSnapshot,
+    VoiceRecordingPhase, compute_pcm_waveform,
+};
 mod media_time;
 pub use media_time::{MediaTime, SpoilerVisibility};
 mod media_stream;

@@ -107,11 +107,12 @@ fn sessions_slice_from(snap: &AppSnapshot) -> SessionsSlice {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct RecordingSlice {
     pub(crate) recording_voice: bool,
     pub(crate) recording_secs: u32,
     pub(crate) recording_level: f32,
+    pub(crate) voice_recorder: crangram_client::VoiceRecorderSnapshot,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -193,6 +194,7 @@ fn recording_slice_from(snap: &AppSnapshot) -> RecordingSlice {
         recording_voice: snap.recording_voice,
         recording_secs: snap.recording_secs,
         recording_level: snap.recording_level,
+        voice_recorder: snap.voice_recorder.clone(),
     }
 }
 

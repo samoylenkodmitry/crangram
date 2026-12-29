@@ -91,6 +91,7 @@ mod transcribe_translate;
 mod transfers;
 mod two_step;
 mod unread_alerts;
+mod voice_recorder;
 mod voip;
 mod websites;
 
@@ -1302,6 +1303,7 @@ pub struct TelegramClient {
     pub(crate) recording_pcm: Vec<f32>,
     pub(crate) recording_voice: bool,
     pub(crate) recording_started_ms: u64,
+    pub(crate) voice_recorder: voice_recorder::VoiceRecorderStore,
     pub(crate) sync: SyncState,
     pub(crate) auth_stage: AuthStage,
     phone_challenge: Option<auth::PhoneChallenge>,
@@ -1692,6 +1694,7 @@ impl TelegramClient {
             recording_pcm: Vec::new(),
             recording_voice: false,
             recording_started_ms: 0,
+            voice_recorder: voice_recorder::VoiceRecorderStore::default(),
             sync: sync_state,
             auth_stage,
             phone_challenge: None,
@@ -2090,15 +2093,22 @@ impl TelegramClient {
             ClientCommand::SendEditedMedia { target, request } => {
                 media_editor::handle_send_edited_media(self, target, *request);
             }
-            ClientCommand::StartVoiceRecording => messaging::handle_start_voice_recording(self),
+            ClientCommand::StartVoiceRecording => voice_recorder::handle_start(self),
             ClientCommand::StopAndSendVoiceRecording { chat } => {
-                messaging::handle_stop_voice_recording(self, chat);
+                voice_recorder::handle_stop_and_send(self, chat);
             }
-            ClientCommand::CancelVoiceRecording => {
-                self.audio.stop_capture();
-                self.recording_voice = false;
-                self.recording_pcm.clear();
-                self.mark_dirty();
+            ClientCommand::CancelVoiceRecording => voice_recorder::handle_cancel(self),
+            ClientCommand::LockVoiceRecording => voice_recorder::handle_lock(self),
+            ClientCommand::PauseVoiceRecording => voice_recorder::handle_pause(self),
+            ClientCommand::ResumeVoiceRecording => voice_recorder::handle_resume(self),
+            ClientCommand::ToggleVoiceRecordingPreview => {
+                voice_recorder::handle_toggle_preview(self);
+            }
+            ClientCommand::SeekVoiceRecordingPreview { fraction } => {
+                voice_recorder::handle_seek_preview(self, fraction);
+            }
+            ClientCommand::SendRoundVideo { target, video } => {
+                voice_recorder::handle_send_round_video(self, target, *video);
             }
             ClientCommand::ToggleVoicePlayback { chat, message_id } => {
                 messaging::handle_voice_playback(self, chat, message_id, None);
@@ -3759,22 +3769,19 @@ impl TelegramClient {
         ephemeral_media::tick_expiry(self, now_ms);
         effects_dice_emoji::tick_bursts(self, now_ms);
 
-        if self.recording_voice {
-            let before = self.recording_pcm.len();
-            self.audio.drain_capture(&mut self.recording_pcm);
-            if self.recording_pcm.len() != before {
+        if self.voice_player.pump(&mut self.audio) {
+            if self.voice_player.is_preview() {
                 self.mark_dirty_slices(DirtySlices::RECORDING);
+            } else {
+                let dirty = if self.discussion.is_some() {
+                    DirtySlices::MESSAGES.union(DirtySlices::DISCUSSION)
+                } else {
+                    DirtySlices::MESSAGES
+                };
+                self.mark_dirty_slices(dirty);
             }
         }
-
-        if self.voice_player.pump(&mut self.audio) {
-            let dirty = if self.discussion.is_some() {
-                DirtySlices::MESSAGES.union(DirtySlices::DISCUSSION)
-            } else {
-                DirtySlices::MESSAGES
-            };
-            self.mark_dirty_slices(dirty);
-        }
+        voice_recorder::tick(self);
 
         voip::tick_active_call(self, now_ms);
 
@@ -6721,17 +6728,11 @@ impl TelegramClient {
 
         if mask.intersects(DirtySlices::RECORDING) {
             let now_ms = unix_time_ms();
-            self.cached_snapshot.recording_voice = self.recording_voice;
-            self.cached_snapshot.recording_secs = if self.recording_voice {
-                (now_ms.saturating_sub(self.recording_started_ms) / 1_000) as u32
-            } else {
-                0
-            };
-            self.cached_snapshot.recording_level = if self.recording_voice {
-                self.audio.mic_level()
-            } else {
-                0.0
-            };
+            let rec = voice_recorder::snapshot(self, now_ms);
+            self.cached_snapshot.recording_voice = rec.is_active();
+            self.cached_snapshot.recording_secs = rec.duration_secs;
+            self.cached_snapshot.recording_level = rec.level;
+            self.cached_snapshot.voice_recorder = rec;
         }
 
         if mask.intersects(DirtySlices::SCHEDULED) {
@@ -6925,6 +6926,7 @@ fn empty_snapshot() -> AppSnapshot {
         recording_voice: false,
         recording_secs: 0,
         recording_level: 0.0,
+        voice_recorder: crate::VoiceRecorderSnapshot::default(),
         status_banner: None,
         saved_api_id: None,
         auth_busy: false,

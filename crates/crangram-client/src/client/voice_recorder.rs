@@ -1,0 +1,445 @@
+//! Client orchestration for voice recording lock, pause/resume, preview/seek, discard,
+//! and circular round video note uploads (`M14`).
+
+use crangram_tl::api::{enums, types};
+use crangram_voip::audio::OPUS_SAMPLE_RATE;
+use cranpose_services::unix_time_ms;
+
+use super::{
+    TelegramClient, random_i64,
+    transfers::{UploadReplyOptions, mark_upload_failed, push_optimistic_media},
+};
+use crate::{
+    AttachmentKind, AttachmentOptions,
+    audio_bridge::AudioMode,
+    media::{MAX_FILE_BYTES, NewUpload, UploadPayload, encode_ogg_voice},
+    model::{ChatId, DirtySlices, MessageAttachment},
+    voice_recorder::{
+        MAX_ROUND_VIDEO_SECS, RECORDING_WAVEFORM_BARS, RoundVideoUpload, VoiceRecorderSnapshot,
+        VoiceRecordingPhase, compute_pcm_waveform,
+    },
+};
+
+#[derive(Default)]
+pub(crate) struct VoiceRecorderStore {
+    pub(crate) phase: VoiceRecordingPhase,
+    pub(crate) locked: bool,
+    pub(crate) preview_progress: f32,
+    pub(crate) waveform: Vec<f32>,
+    pub(crate) accumulated_ms: u64,
+    pub(crate) segment_started_ms: Option<u64>,
+}
+
+impl VoiceRecorderStore {
+    pub(crate) fn reset(&mut self) {
+        self.phase = VoiceRecordingPhase::Idle;
+        self.locked = false;
+        self.preview_progress = 0.0;
+        self.waveform.clear();
+        self.accumulated_ms = 0;
+        self.segment_started_ms = None;
+    }
+
+    pub(crate) fn elapsed_secs(&self, pcm_len: usize, now_ms: u64) -> u32 {
+        let live_ms = self
+            .segment_started_ms
+            .map_or(0, |start| now_ms.saturating_sub(start));
+        let wall_secs = (self.accumulated_ms.saturating_add(live_ms) / 1_000) as u32;
+        let sample_secs = (pcm_len as u64 / u64::from(OPUS_SAMPLE_RATE)) as u32;
+        wall_secs.max(sample_secs)
+    }
+
+    pub(crate) fn freeze_segment(&mut self, now_ms: u64) {
+        if let Some(start) = self.segment_started_ms.take() {
+            self.accumulated_ms = self
+                .accumulated_ms
+                .saturating_add(now_ms.saturating_sub(start));
+        }
+    }
+}
+
+pub(crate) fn snapshot(c: &TelegramClient, now_ms: u64) -> VoiceRecorderSnapshot {
+    let phase = c.voice_recorder.phase;
+    let active = phase.is_active();
+    VoiceRecorderSnapshot {
+        phase,
+        locked: c.voice_recorder.locked,
+        duration_secs: if active {
+            c.voice_recorder.elapsed_secs(c.recording_pcm.len(), now_ms)
+        } else {
+            0
+        },
+        level: if phase == VoiceRecordingPhase::Recording {
+            c.audio.mic_level()
+        } else {
+            0.0
+        },
+        preview_progress: if active {
+            c.voice_recorder.preview_progress
+        } else {
+            0.0
+        },
+        waveform: if active {
+            c.voice_recorder.waveform.clone()
+        } else {
+            Vec::new()
+        },
+        has_audio: !c.recording_pcm.is_empty(),
+    }
+}
+
+pub(crate) fn clear_state(c: &mut TelegramClient) {
+    if c.voice_player.is_preview() {
+        c.voice_player.stop(&mut c.audio);
+    }
+    c.audio.stop_capture();
+    c.recording_voice = false;
+    c.recording_pcm.clear();
+    c.voice_recorder.reset();
+}
+
+pub(crate) fn handle_start(c: &mut TelegramClient) {
+    if c.active_call.is_some() && c.call_ended_at_ms.is_none() {
+        c.status_banner = Some("Cannot record a voice note during a call".to_owned());
+        c.mark_dirty();
+        return;
+    }
+    c.voice_player.stop(&mut c.audio);
+    c.recording_pcm.clear();
+    c.voice_recorder.reset();
+    match c.audio.start_capture(AudioMode::VoiceNote) {
+        Ok(()) => {
+            let now_ms = unix_time_ms();
+            c.recording_voice = true;
+            c.recording_started_ms = now_ms;
+            c.voice_recorder.phase = VoiceRecordingPhase::Recording;
+            c.voice_recorder.segment_started_ms = Some(now_ms);
+            c.mark_dirty_slices(DirtySlices::RECORDING);
+        }
+        Err(err) => {
+            c.status_banner = Some(err.to_string());
+            c.mark_dirty();
+        }
+    }
+}
+
+pub(crate) fn handle_lock(c: &mut TelegramClient) {
+    if !c.voice_recorder.phase.is_active() {
+        return;
+    }
+    if !c.voice_recorder.locked {
+        c.voice_recorder.locked = true;
+        c.mark_dirty_slices(DirtySlices::RECORDING);
+    }
+}
+
+pub(crate) fn handle_pause(c: &mut TelegramClient) {
+    match c.voice_recorder.phase {
+        VoiceRecordingPhase::Recording => {
+            c.audio.drain_capture(&mut c.recording_pcm);
+            c.audio.stop_capture();
+            c.voice_recorder.freeze_segment(unix_time_ms());
+            c.voice_recorder.phase = VoiceRecordingPhase::Paused;
+            c.voice_recorder.locked = true;
+            c.voice_recorder.waveform =
+                compute_pcm_waveform(&c.recording_pcm, RECORDING_WAVEFORM_BARS);
+            c.mark_dirty_slices(DirtySlices::RECORDING);
+        }
+        VoiceRecordingPhase::PreviewPlaying => {
+            if let Some(progress) = c.voice_player.preview_progress() {
+                c.voice_recorder.preview_progress = progress;
+            }
+            if c.voice_player.is_preview() {
+                c.voice_player.stop(&mut c.audio);
+            }
+            c.voice_recorder.phase = VoiceRecordingPhase::Paused;
+            c.mark_dirty_slices(DirtySlices::RECORDING);
+        }
+        VoiceRecordingPhase::Idle | VoiceRecordingPhase::Paused => {}
+    }
+}
+
+pub(crate) fn handle_resume(c: &mut TelegramClient) {
+    if !matches!(
+        c.voice_recorder.phase,
+        VoiceRecordingPhase::Paused | VoiceRecordingPhase::PreviewPlaying
+    ) {
+        return;
+    }
+    if c.active_call.is_some() && c.call_ended_at_ms.is_none() {
+        c.status_banner = Some("Cannot resume a voice note during a call".to_owned());
+        c.mark_dirty_slices(DirtySlices::BANNER);
+        return;
+    }
+    if c.voice_player.is_preview() {
+        c.voice_player.stop(&mut c.audio);
+    }
+    match c.audio.start_capture(AudioMode::VoiceNote) {
+        Ok(()) => {
+            c.recording_voice = true;
+            c.voice_recorder.phase = VoiceRecordingPhase::Recording;
+            c.voice_recorder.segment_started_ms = Some(unix_time_ms());
+            c.voice_recorder.preview_progress = 0.0;
+            c.mark_dirty_slices(DirtySlices::RECORDING);
+        }
+        Err(err) => {
+            c.status_banner = Some(err.to_string());
+            c.mark_dirty_slices(DirtySlices::BANNER);
+        }
+    }
+}
+
+pub(crate) fn handle_toggle_preview(c: &mut TelegramClient) {
+    if c.voice_recorder.phase == VoiceRecordingPhase::PreviewPlaying {
+        handle_pause(c);
+        return;
+    }
+    if c.voice_recorder.phase == VoiceRecordingPhase::Recording {
+        handle_pause(c);
+    }
+    if c.voice_recorder.phase != VoiceRecordingPhase::Paused {
+        return;
+    }
+    if c.recording_pcm.is_empty() {
+        c.status_banner = Some("Record audio before playing a preview.".to_owned());
+        c.mark_dirty_slices(DirtySlices::BANNER);
+        return;
+    }
+    let start_frac = if c.voice_recorder.preview_progress >= 0.99 {
+        0.0
+    } else {
+        c.voice_recorder.preview_progress
+    };
+    c.voice_recorder.preview_progress = start_frac;
+    match c
+        .voice_player
+        .play_pcm_preview(&c.recording_pcm, start_frac, &mut c.audio)
+    {
+        Ok(()) => {
+            c.voice_recorder.phase = VoiceRecordingPhase::PreviewPlaying;
+            c.mark_dirty_slices(DirtySlices::RECORDING);
+        }
+        Err(err) => {
+            c.status_banner = Some(err.to_string());
+            c.mark_dirty_slices(DirtySlices::BANNER);
+        }
+    }
+}
+
+pub(crate) fn handle_seek_preview(c: &mut TelegramClient, fraction: f32) {
+    if !c.voice_recorder.phase.is_active() || c.recording_pcm.is_empty() {
+        return;
+    }
+    let clamped = if fraction.is_finite() {
+        fraction.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    if c.voice_recorder.phase == VoiceRecordingPhase::Recording {
+        handle_pause(c);
+    }
+    c.voice_recorder.preview_progress = clamped;
+    if c.voice_recorder.phase == VoiceRecordingPhase::PreviewPlaying {
+        c.voice_player.seek_preview(clamped, &mut c.audio);
+    }
+    c.mark_dirty_slices(DirtySlices::RECORDING);
+}
+
+pub(crate) fn handle_cancel(c: &mut TelegramClient) {
+    clear_state(c);
+    c.mark_dirty();
+}
+
+pub(crate) fn take_recorded_pcm(c: &mut TelegramClient) -> Option<Vec<f32>> {
+    if !c.voice_recorder.phase.is_active() && !c.recording_voice {
+        return None;
+    }
+    if c.voice_recorder.phase == VoiceRecordingPhase::Recording {
+        c.audio.drain_capture(&mut c.recording_pcm);
+    }
+    if c.voice_player.is_preview() {
+        c.voice_player.stop(&mut c.audio);
+    }
+    c.audio.stop_capture();
+    c.recording_voice = false;
+    c.voice_recorder.reset();
+    let pcm = core::mem::take(&mut c.recording_pcm);
+    Some(pcm)
+}
+
+pub(crate) fn handle_stop_and_send(c: &mut TelegramClient, chat: ChatId) {
+    let Some(pcm) = take_recorded_pcm(c) else {
+        return;
+    };
+    if pcm.is_empty() {
+        c.mark_dirty();
+        return;
+    }
+    let encoded = match encode_ogg_voice(&pcm, OPUS_SAMPLE_RATE as f32) {
+        Ok(enc) => enc,
+        Err(err) => {
+            c.status_banner = Some(err.to_string());
+            c.mark_dirty();
+            return;
+        }
+    };
+    super::transfers::enqueue_voice_upload(c, chat, encoded);
+    c.mark_dirty();
+}
+
+pub(crate) fn tick(c: &mut TelegramClient) {
+    if c.voice_recorder.phase == VoiceRecordingPhase::Recording {
+        let before = c.recording_pcm.len();
+        c.audio.drain_capture(&mut c.recording_pcm);
+        if c.recording_pcm.len() != before {
+            c.voice_recorder.waveform =
+                compute_pcm_waveform(&c.recording_pcm, RECORDING_WAVEFORM_BARS);
+            c.mark_dirty_slices(DirtySlices::RECORDING);
+        }
+    }
+    if c.voice_recorder.phase == VoiceRecordingPhase::PreviewPlaying {
+        if let Some(progress) = c.voice_player.preview_progress() {
+            if (progress - c.voice_recorder.preview_progress).abs() >= 0.01 {
+                c.voice_recorder.preview_progress = progress;
+                c.mark_dirty_slices(DirtySlices::RECORDING);
+            }
+        } else {
+            c.voice_recorder.phase = VoiceRecordingPhase::Paused;
+            c.voice_recorder.preview_progress = 0.0;
+            c.mark_dirty_slices(DirtySlices::RECORDING);
+        }
+    }
+}
+
+pub(crate) fn handle_send_round_video(
+    c: &mut TelegramClient,
+    target: super::DraftTarget,
+    video: RoundVideoUpload,
+) {
+    let chat = target.chat;
+    if target != super::DraftTarget::active(c, chat) {
+        c.status_banner = Some("The selected topic changed. Choose the video note again.".into());
+        c.mark_dirty_slices(DirtySlices::BANNER);
+        return;
+    }
+    if video.bytes.is_empty() {
+        c.status_banner = Some("Choose a non-empty video file for the round video note.".into());
+        c.mark_dirty_slices(DirtySlices::BANNER);
+        return;
+    }
+    if video.bytes.len() > MAX_FILE_BYTES {
+        c.status_banner = Some("Video note exceeds the 64 MiB upload limit.".into());
+        c.mark_dirty_slices(DirtySlices::BANNER);
+        return;
+    }
+    let mime_type = if video.mime_type.starts_with("video/") {
+        video.mime_type
+    } else {
+        "video/mp4".to_owned()
+    };
+    let duration_secs = video.duration_secs.clamp(0, MAX_ROUND_VIDEO_SECS);
+    let width = if video.width > 0 { video.width } else { 384 };
+    let height = if video.height > 0 {
+        video.height
+    } else {
+        width
+    };
+    let options = AttachmentOptions {
+        kind: AttachmentKind::Media,
+        reply: video.reply,
+    };
+    let reply = UploadReplyOptions::new(c, options, |id| target.upload_reply_ids(id));
+    let random_id = random_i64();
+    let local_attachment = MessageAttachment::Video {
+        file_name: video.file_name.clone(),
+        mime_type: mime_type.clone(),
+        duration_secs,
+        width,
+        height,
+        is_gif: false,
+        is_round: true,
+        size_bytes: video.bytes.len() as i64,
+        thumb_bytes: None,
+        downloaded: true,
+        downloading: false,
+    };
+    push_optimistic_media(
+        c,
+        chat,
+        random_id,
+        local_attachment,
+        String::new(),
+        &video.bytes,
+        &reply,
+    );
+    let payload = match chat {
+        ChatId::Secret(chat_id) => UploadPayload::SecretDocument {
+            chat_id,
+            meta: crangram_secret::EncryptedMediaMeta {
+                key: [0u8; 32],
+                iv: [0u8; 32],
+                key_fingerprint: 0,
+                original_size: 0,
+            },
+            file_name: video.file_name.clone(),
+            mime_type,
+            caption: String::new(),
+            random_id,
+        },
+        other => UploadPayload::RoundVideo {
+            chat: other,
+            file_name: video.file_name.clone(),
+            mime_type,
+            duration_secs,
+            width,
+            height,
+            reply_to: reply.header,
+            random_id,
+        },
+    };
+    if let Err(err) = c.media.enqueue_upload(NewUpload {
+        file_name: video.file_name,
+        bytes: video.bytes,
+        payload,
+    }) {
+        mark_upload_failed(c, chat, random_id);
+        c.status_banner = Some(err.to_string());
+        c.mark_dirty();
+    }
+}
+
+pub(crate) fn build_round_video_media(
+    input_file: enums::InputFile,
+    file_name: String,
+    mime_type: String,
+    duration_secs: i32,
+    width: i32,
+    height: i32,
+) -> enums::InputMedia {
+    enums::InputMedia::UploadedDocument(Box::new(types::InputMediaUploadedDocument {
+        nosound_video: false,
+        force_file: false,
+        spoiler: false,
+        file: input_file,
+        thumb: None,
+        mime_type,
+        attributes: vec![
+            enums::DocumentAttribute::Filename(types::DocumentAttributeFilename { file_name }),
+            enums::DocumentAttribute::Video(Box::new(types::DocumentAttributeVideo {
+                round_message: true,
+                supports_streaming: true,
+                nosound: false,
+                duration: f64::from(duration_secs.max(0)),
+                w: width.max(1),
+                h: height.max(1),
+                preload_prefix_size: None,
+                video_start_ts: None,
+                video_codec: None,
+            })),
+        ],
+        stickers: None,
+        video_cover: None,
+        video_timestamp: None,
+        ttl_seconds: None,
+    }))
+}

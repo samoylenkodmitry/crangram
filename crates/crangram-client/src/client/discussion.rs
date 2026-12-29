@@ -205,11 +205,9 @@ pub(super) fn dispatch(c: &mut TelegramClient, target: DiscussionTarget, action:
             );
         }
         DiscussionAction::SendVoice { reply_to_id } if endpoint.posting == Posting::Allowed => {
-            if !c.recording_voice {
+            let Some(pcm) = super::voice_recorder::take_recorded_pcm(c) else {
                 return;
-            }
-            c.recording_voice = false;
-            let pcm = core::mem::take(&mut c.recording_pcm);
+            };
             if pcm.is_empty() {
                 c.mark_dirty_slices(DirtySlices::RECORDING);
                 return;

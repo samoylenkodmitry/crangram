@@ -427,6 +427,25 @@ pub enum UploadPayload {
         /// Caption below vs above media (`invert_media`).
         caption_placement: crate::CaptionPlacement,
     },
+    /// Circular Telegram round video note upload (`M14`).
+    RoundVideo {
+        /// Target chat.
+        chat: ChatId,
+        /// Filename.
+        file_name: String,
+        /// MIME type (`video/mp4`).
+        mime_type: String,
+        /// Duration in seconds.
+        duration_secs: i32,
+        /// Square video width in pixels.
+        width: i32,
+        /// Square video height in pixels.
+        height: i32,
+        /// Complete reply header captured before upload began.
+        reply_to: Option<enums::InputReplyTo>,
+        /// Client random correlation ID.
+        random_id: i64,
+    },
 }
 
 /// Completed upload descriptor ready to be sent via `messages.sendMedia` or `messages.sendEncryptedFile`.
@@ -1303,7 +1322,8 @@ impl MediaQueue {
             | UploadPayload::CreateStickerPack { .. }
             | UploadPayload::HistoryImport { .. }
             | UploadPayload::Ringtone { .. }
-            | UploadPayload::EditedMedia { .. } => {
+            | UploadPayload::EditedMedia { .. }
+            | UploadPayload::RoundVideo { .. } => {
                 let input_file = if finished.is_big {
                     enums::InputFile::Big(types::InputFileBig {
                         id: finished.file_id,
@@ -1499,9 +1519,15 @@ pub fn normalize_voice_speed(speed: f32) -> f32 {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum VoicePlaybackTarget {
+    Message(ChatId, i64),
+    RecordingPreview,
+}
+
 /// Live `.ogg` Opus voice-note playback controller writing progressively into [`CallAudioBridge`].
 pub struct VoicePlayer {
-    active: Option<(ChatId, i64)>,
+    active: Option<VoicePlaybackTarget>,
     pcm_48k: Vec<f32>,
     base_src_pos: f64,
     src_cursor: f64,
@@ -1571,7 +1597,7 @@ impl VoicePlayer {
         ogg_bytes: &[u8],
         bridge: &mut CallAudioBridge,
     ) -> Result<bool, ClientError> {
-        if self.active == Some((chat, message_id)) {
+        if self.active == Some(VoicePlaybackTarget::Message(chat, message_id)) {
             self.stop(bridge);
             return Ok(false);
         }
@@ -1595,18 +1621,76 @@ impl VoicePlayer {
         bridge: &mut CallAudioBridge,
     ) -> Result<(), ClientError> {
         let target = position.as_secs_f64() * f64::from(OPUS_SAMPLE_RATE);
-        if self.active != Some((chat, message_id)) {
+        let key = VoicePlaybackTarget::Message(chat, message_id);
+        if self.active != Some(key) {
             let (pcm, _) = decode_voice_note(ogg_bytes)?;
             if target >= pcm.len() as f64 {
                 return Ok(());
             }
             self.pcm_48k = pcm;
-            self.active = Some((chat, message_id));
+            self.active = Some(key);
         }
         if target < self.pcm_48k.len() as f64 {
             self.restart_at(target, bridge)?;
         }
         Ok(())
+    }
+
+    /// Plays a local 48 kHz mono PCM voice recording preview starting at `start_fraction` (`0.0..=1.0`).
+    pub fn play_pcm_preview(
+        &mut self,
+        pcm: &[f32],
+        start_fraction: f32,
+        bridge: &mut CallAudioBridge,
+    ) -> Result<(), ClientError> {
+        if pcm.is_empty() {
+            return Ok(());
+        }
+        let clamped = if start_fraction.is_finite() {
+            start_fraction.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        self.pcm_48k = pcm.to_vec();
+        self.active = Some(VoicePlaybackTarget::RecordingPreview);
+        let target = f64::from(clamped) * self.pcm_48k.len().saturating_sub(1) as f64;
+        self.restart_at(target, bridge)
+    }
+
+    /// Seeks an active recording preview to `fraction` (`0.0..=1.0`).
+    pub fn seek_preview(&mut self, fraction: f32, bridge: &mut CallAudioBridge) -> bool {
+        if self.active != Some(VoicePlaybackTarget::RecordingPreview) || self.pcm_48k.is_empty() {
+            return false;
+        }
+        let clamped = if fraction.is_finite() {
+            fraction.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let target = f64::from(clamped) * self.pcm_48k.len().saturating_sub(1) as f64;
+        if let Err(err) = self.restart_at(target, bridge) {
+            log::warn!("failed to restart recording preview after seek: {err}");
+        }
+        true
+    }
+
+    /// Returns `true` when the active playback source is the composer voice preview.
+    #[must_use]
+    pub const fn is_preview(&self) -> bool {
+        matches!(self.active, Some(VoicePlaybackTarget::RecordingPreview))
+    }
+
+    /// Returns normalized preview playback progress (`0.0..=1.0`) while previewing a recording.
+    #[must_use]
+    pub fn preview_progress(&self) -> Option<f32> {
+        if !self.is_preview() {
+            return None;
+        }
+        Some(if self.pcm_48k.is_empty() {
+            0.0
+        } else {
+            (self.current_source_pos() / self.pcm_48k.len() as f64).clamp(0.0, 1.0) as f32
+        })
     }
 
     fn restart_at(&mut self, sample: f64, bridge: &mut CallAudioBridge) -> Result<(), ClientError> {
@@ -1631,7 +1715,9 @@ impl VoicePlayer {
         fraction: f32,
         bridge: &mut CallAudioBridge,
     ) -> bool {
-        if self.active != Some((chat, message_id)) || self.pcm_48k.is_empty() {
+        if self.active != Some(VoicePlaybackTarget::Message(chat, message_id))
+            || self.pcm_48k.is_empty()
+        {
             return false;
         }
         let clamped = if fraction.is_finite() {
@@ -1715,7 +1801,9 @@ impl VoicePlayer {
     /// Returns `(chat, message_id, progress)` while a voice note is playing.
     #[must_use]
     pub fn state(&self) -> Option<(ChatId, i64, f32)> {
-        let (chat, msg_id) = self.active?;
+        let VoicePlaybackTarget::Message(chat, msg_id) = self.active? else {
+            return None;
+        };
         let progress = if self.pcm_48k.is_empty() {
             0.0
         } else {

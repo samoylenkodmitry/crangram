@@ -317,9 +317,7 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     c.call_ended_at_ms = None;
     c.call_config_json = None;
     c.voice_player.stop(&mut c.audio);
-    c.audio.stop_capture();
-    c.recording_voice = false;
-    c.recording_pcm.clear();
+    super::voice_recorder::clear_state(c);
     c.media.clear();
     super::ephemeral_media::clear_all(c);
     c.effects_dice_emoji.clear();
