@@ -2621,6 +2621,7 @@ pub(crate) fn MessageItemRow(
                                     AttachmentContext {
                                         chat: chat_id,
                                         message_id: msg_id,
+                                        sent_date: i64::from(msg_body.date),
                                         outgoing,
                                         max_width: effective_max_w,
                                         lightbox: lightbox_photo,

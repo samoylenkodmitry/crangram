@@ -40,12 +40,6 @@ const LIVE_DURATION_PRESETS: [(&str, i32, &str); 3] = [
     ("8 hours", 28_800, "location-period-28800"),
 ];
 
-const LANDMARK_PRESETS: [(&str, f64, f64, &str); 3] = [
-    ("Belgrade", 44.8125, 20.4612, "location-preset-belgrade"),
-    ("London", 51.5074, -0.1278, "location-preset-london"),
-    ("San Francisco", 37.7749, -122.4194, "location-preset-sf"),
-];
-
 #[composable]
 pub(crate) fn LocationPickerDialog(
     chat: ChatId,
@@ -55,8 +49,8 @@ pub(crate) fn LocationPickerDialog(
     palette: CrangramPalette,
     on_close: Callback,
 ) {
-    let lat_field = remember(|| TextFieldState::new("44.81250")).with(|s| *s);
-    let lon_field = remember(|| TextFieldState::new("20.46120")).with(|s| *s);
+    let lat_field = remember(|| TextFieldState::new("")).with(|s| *s);
+    let lon_field = remember(|| TextFieldState::new("")).with(|s| *s);
     let mode_tab = rememberMutableStateOf(|| ShareModeTab::Static);
     let period_secs = rememberMutableStateOf(|| 3_600i32);
     let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
@@ -66,11 +60,16 @@ pub(crate) fn LocationPickerDialog(
         LiquidTheme(palette.liquid_theme(), move || {
             let lat_text = lat_field.text();
             let lon_text = lon_field.text();
+            let fields_empty = lat_text.trim().is_empty() && lon_text.trim().is_empty();
             let parsed_coords = parse_coordinates(&lat_text, &lon_text);
             let mode = mode_tab.get();
             let chosen_period = period_secs.get();
             let can_submit = parsed_coords.is_ok();
-            let validation_error = parsed_coords.as_ref().err().cloned();
+            let validation_error = if fields_empty {
+                None
+            } else {
+                parsed_coords.as_ref().err().cloned()
+            };
             let close_outer = on_close.clone();
 
             Column(
@@ -124,29 +123,13 @@ pub(crate) fn LocationPickerDialog(
                         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
                         move || {
                             Text(
-                                "Quick Coordinates",
-                                Modifier::empty(),
-                                text_style(12.0, FontWeight::SEMI_BOLD, palette.text_muted),
-                            );
-                            FlowRow(
-                                Modifier::empty().fill_max_width(),
-                                FlowSpec::new()
-                                    .main_axis_spacing(8.0)
-                                    .cross_axis_spacing(6.0),
-                                move || {
-                                    for (name, lat, lon, tag) in LANDMARK_PRESETS {
-                                        ModeChip(
-                                            name,
-                                            false,
-                                            tag,
-                                            palette,
-                                            Callback::new(move || {
-                                                lat_field.set_text(format!("{lat:.5}"));
-                                                lon_field.set_text(format!("{lon:.5}"));
-                                            }),
-                                        );
-                                    }
+                                if mode == ShareModeTab::Live {
+                                    "Enter coordinates manually (live location updates are manual until a platform location service is connected)."
+                                } else {
+                                    "Enter geographic coordinates to send a static location pin."
                                 },
+                                Modifier::empty().test_tag("location-manual-hint"),
+                                text_style(12.0, FontWeight::NORMAL, palette.text_muted),
                             );
 
                             Text(
@@ -156,7 +139,7 @@ pub(crate) fn LocationPickerDialog(
                             );
                             StyledTextField(
                                 lat_field,
-                                InputFieldSpec::single_line("e.g. 44.81250"),
+                                InputFieldSpec::single_line("Latitude (-90 to 90)"),
                                 Modifier::empty()
                                     .fill_max_width()
                                     .test_tag("location-lat-input"),
@@ -170,7 +153,7 @@ pub(crate) fn LocationPickerDialog(
                             );
                             StyledTextField(
                                 lon_field,
-                                InputFieldSpec::single_line("e.g. 20.46120"),
+                                InputFieldSpec::single_line("Longitude (-180 to 180)"),
                                 Modifier::empty()
                                     .fill_max_width()
                                     .test_tag("location-lon-input"),

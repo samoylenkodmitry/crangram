@@ -528,6 +528,7 @@ fn MessagePart(
 pub(crate) struct AttachmentContext {
     pub(crate) chat: ChatId,
     pub(crate) message_id: i64,
+    pub(crate) sent_date: i64,
     pub(crate) outgoing: bool,
     pub(crate) max_width: f32,
     pub(crate) lightbox: MutableState<Option<LightboxPhoto>>,
@@ -750,6 +751,7 @@ pub(crate) fn AttachmentView(
             GeoLiveViewData {
                 chat: ctx.chat,
                 message_id: ctx.message_id,
+                sent_date: ctx.sent_date,
                 lat,
                 lon,
                 period_secs,

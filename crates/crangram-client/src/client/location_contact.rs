@@ -5,11 +5,13 @@ use crangram_tl::{
     TlDeserialize,
     api::{enums, functions, types},
 };
+use cranpose_services::unix_time_secs;
 
 use super::{PendingRpc, TelegramClient, format_rpc_error, random_i64, sync};
 use crate::{
     ChatId, ContactShareDraft, LiveLocationAction, LocationShareDraft, LocationShareMode,
-    MAX_LIVE_LOCATION_SECS, MIN_LIVE_LOCATION_SECS, model::MessageAttachment, validate_coordinates,
+    MAX_LIVE_LOCATION_SECS, MIN_LIVE_LOCATION_SECS, is_live_location_active,
+    model::MessageAttachment, validate_coordinates,
 };
 
 #[derive(Clone, Debug)]
@@ -158,7 +160,7 @@ pub(crate) fn handle_update_live_location(
     if chat.is_secret() || message_id <= 0 {
         return;
     }
-    let Some((outgoing, active_period)) = find_live_location(c, chat, message_id) else {
+    let Some((outgoing, sent_date, active_period)) = find_live_location(c, chat, message_id) else {
         c.status_banner = Some("Live location message not found".into());
         c.mark_dirty();
         return;
@@ -171,6 +173,12 @@ pub(crate) fn handle_update_live_location(
         return;
     }
     if active_period <= 0 {
+        return;
+    }
+    let now_secs = unix_time_secs() as i64;
+    if !is_live_location_active(sent_date, active_period, now_secs) {
+        c.status_banner = Some("Live location has already expired".into());
+        c.mark_dirty();
         return;
     }
     let (stopped, geo_point, heading) = match action {
@@ -323,20 +331,24 @@ fn build_reply_to(reply_to_id: Option<i64>, topic_id: Option<i32>) -> Option<enu
     )))
 }
 
-fn find_live_location(c: &TelegramClient, chat: ChatId, message_id: i64) -> Option<(bool, i32)> {
+fn find_live_location(
+    c: &TelegramClient,
+    chat: ChatId,
+    message_id: i64,
+) -> Option<(bool, i64, i32)> {
     let key = chat.stable_key();
     if let Some(list) = c.messages.get(&key)
         && let Some(msg) = list.iter().find(|m| m.id == message_id)
         && let Some(MessageAttachment::GeoLive { period_secs, .. }) = msg.attachment
     {
-        return Some((msg.outgoing, period_secs));
+        return Some((msg.outgoing, i64::from(msg.date), period_secs));
     }
     if let Some(disc) = &c.discussion
         && disc.view.group_chat == Some(chat)
         && let Some(msg) = disc.view.messages.iter().find(|m| m.id == message_id)
         && let Some(MessageAttachment::GeoLive { period_secs, .. }) = msg.attachment
     {
-        return Some((msg.outgoing, period_secs));
+        return Some((msg.outgoing, i64::from(msg.date), period_secs));
     }
     None
 }

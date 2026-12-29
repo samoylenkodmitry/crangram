@@ -15,10 +15,18 @@ use crangram_tl::{
         types,
     },
 };
+use cranpose_services::unix_time_secs;
 
 use super::support::{Reply, SignedIn, blobs::lock};
 
-fn live_geo_message(id: i32, out: bool, lat: f64, lon: f64, period: i32) -> enums::Message {
+fn live_geo_message(
+    id: i32,
+    out: bool,
+    date: i32,
+    lat: f64,
+    lon: f64,
+    period: i32,
+) -> enums::Message {
     enums::Message::Message(Box::new(types::Message {
         out,
         mentioned: false,
@@ -48,7 +56,7 @@ fn live_geo_message(id: i32, out: bool, lat: f64, lon: f64, period: i32) -> enum
         via_bot_id: None,
         via_business_bot_id: None,
         reply_to: None,
-        date: 1_700_000_100 + id,
+        date,
         message: String::new(),
         media: Some(enums::MessageMedia::GeoLive(Box::new(
             types::MessageMediaGeoLive {
@@ -98,11 +106,13 @@ fn contact_and_location_sending_live_updates_and_stop_lifecycle() {
 
     let mut app = SignedIn::new(move |data| {
         if GetHistory::from_bytes(data).is_ok() {
+            let now = unix_time_secs() as i32;
             return Reply::Result(
                 enums::messages::Messages::Messages(Box::new(types::messages::Messages {
                     messages: vec![
-                        live_geo_message(501, true, 44.8125, 20.4612, 3_600),
-                        live_geo_message(502, false, 48.8566, 2.3522, 900),
+                        live_geo_message(501, true, now - 60, 44.8125, 20.4612, 3_600),
+                        live_geo_message(502, false, now - 60, 48.8566, 2.3522, 900),
+                        live_geo_message(503, true, now - 7_200, 12.3456, 78.9012, 3_600),
                     ],
                     topics: vec![],
                     chats: vec![],
@@ -160,7 +170,7 @@ fn contact_and_location_sending_live_updates_and_stop_lifecycle() {
     let chat = ChatId::User(42);
     app.client.dispatch(ClientCommand::OpenChat(Some(chat)));
     app.client.tick();
-    assert!(app.tick_until(|c| c.snapshot_ref().active_messages.len() == 2));
+    assert!(app.tick_until(|c| c.snapshot_ref().active_messages.len() == 3));
 
     // 1. Validation blocks bad coordinates, out-of-range period, and empty contact fields with zero RPC.
     app.client
@@ -260,10 +270,24 @@ fn contact_and_location_sending_live_updates_and_stop_lifecycle() {
                 && live.proximity_notification_radius == Some(250)
     ));
 
-    // 3. Incoming live location cannot be stopped locally (zero EditMessage RPC).
+    // 3. Incoming live location (502) and expired outgoing live location (503) cannot be updated or stopped (zero RPC).
     app.client.dispatch(ClientCommand::UpdateLiveLocation {
         chat,
         message_id: 502,
+        action: LiveLocationAction::Stop,
+    });
+    app.client.dispatch(ClientCommand::UpdateLiveLocation {
+        chat,
+        message_id: 503,
+        action: LiveLocationAction::Update {
+            lat: 12.5,
+            lon: 79.0,
+            heading: None,
+        },
+    });
+    app.client.dispatch(ClientCommand::UpdateLiveLocation {
+        chat,
+        message_id: 503,
         action: LiveLocationAction::Stop,
     });
     for _ in 0..4 {

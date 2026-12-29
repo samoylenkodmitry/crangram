@@ -88,3 +88,13 @@ pub fn validate_coordinates(lat: f64, lon: f64) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Returns `true` when a live location message sent at `sent_date` (Unix seconds) with
+/// `period_secs` is still active at `now_secs` (neither stopped nor expired).
+#[must_use]
+pub const fn is_live_location_active(sent_date: i64, period_secs: i32, now_secs: i64) -> bool {
+    if period_secs <= 0 {
+        return false;
+    }
+    sent_date.saturating_add(period_secs as i64) > now_secs
+}

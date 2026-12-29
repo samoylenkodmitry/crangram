@@ -1241,6 +1241,7 @@ pub(crate) fn VenueAttachment(data: VenueViewData, palette: CrangramPalette) {
 pub(crate) struct GeoLiveViewData {
     pub(crate) chat: ChatId,
     pub(crate) message_id: i64,
+    pub(crate) sent_date: i64,
     pub(crate) lat: f64,
     pub(crate) lon: f64,
     pub(crate) period_secs: i32,
@@ -1255,19 +1256,25 @@ pub(crate) fn GeoLiveAttachment(
 ) {
     let uri = local_uri_handler().current();
     let maps_url = format!("https://maps.google.com/?q={:.5},{:.5}", data.lat, data.lon);
+    let now_secs = cranpose_services::unix_time_secs() as i64;
     let stopped = data.period_secs <= 0;
+    let active =
+        crangram_client::is_live_location_active(data.sent_date, data.period_secs, now_secs);
+    let expired = !stopped && !active;
     let mins = (data.period_secs.max(0) / 60).max(1);
     let header_label = if stopped {
         "Live Location · Stopped".to_owned()
+    } else if expired {
+        "Live Location · Expired".to_owned()
     } else if mins >= 60 && mins % 60 == 0 {
-        format!("Live Location ({}h)", mins / 60)
+        format!("Live Location ({}h · Manual)", mins / 60)
     } else {
-        format!("Live Location ({mins}m)")
+        format!("Live Location ({mins}m · Manual)")
     };
-    let icon_color = if stopped {
-        palette.text_muted
-    } else {
+    let icon_color = if active {
         palette.secret_green
+    } else {
+        palette.text_muted
     };
     Column(
         Modifier::empty()
@@ -1318,7 +1325,7 @@ pub(crate) fn GeoLiveAttachment(
                             .padding_vertical(2.0),
                         link_style(12.0, palette.accent_text),
                     );
-                    if data.outgoing && !stopped && data.message_id > 0 {
+                    if data.outgoing && active && data.message_id > 0 {
                         let stop_tag = format!("geo-live-stop-{}", data.message_id);
                         Text(
                             "Stop Sharing",

@@ -1,4 +1,4 @@
-//! Headless UI tests for contact sharing, static/live location picker, and live stop controls (`M11`).
+//! Headless UI tests for contact sharing, static/live location picker, and live stop/expiry controls (`M11`).
 
 #![cfg(feature = "preview")]
 
@@ -9,10 +9,11 @@ mod support;
 use crangram_client::{
     ClientCommand, ContactSummary, LiveLocationAction, LocationShareMode, MessageAttachment,
 };
+use cranpose_services::unix_time_secs;
 use support::{CHAT, conversation, render};
 
 #[test]
-fn attach_menu_opens_location_picker_and_dispatches_live_location_share() {
+fn attach_menu_opens_empty_location_picker_requires_valid_input_and_dispatches_live_share() {
     let mut snap = conversation();
     snap.dialogs[0].draft = None;
     let commands = Rc::new(RefCell::new(Vec::new()));
@@ -24,8 +25,25 @@ fn attach_menu_opens_location_picker_and_dispatches_live_location_share() {
     assert!(robot.find_by_tag("composer-attach-location").click());
     robot.wait_for_motion();
     robot.find_by_tag("location-picker-dialog").assert_exists();
+    robot.find_by_tag("location-manual-hint").assert_exists();
 
-    assert!(robot.find_by_tag("location-preset-london").click());
+    // Empty coordinates keep submit disabled (clicking does not emit SendLocation or close dialog).
+    assert!(robot.find_by_tag("location-send-submit").click());
+    robot.wait_for_motion();
+    robot.find_by_tag("location-picker-dialog").assert_exists();
+    assert!(
+        !commands
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::SendLocation(_)))
+    );
+
+    // Enter synthetic coordinates directly and choose Live 8h.
+    assert!(robot.find_by_tag("location-lat-input").click());
+    assert!(robot.shell_mut().on_paste("12.34560"));
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("location-lon-input").click());
+    assert!(robot.shell_mut().on_paste("-45.67890"));
     robot.wait_for_motion();
     assert!(robot.find_by_tag("location-mode-live").click());
     robot.wait_for_motion();
@@ -39,8 +57,8 @@ fn attach_menu_opens_location_picker_and_dispatches_live_location_share() {
         cmd,
         ClientCommand::SendLocation(draft)
             if draft.chat == CHAT
-                && (draft.lat - 51.5074).abs() < 1e-4
-                && (draft.lon + 0.1278).abs() < 1e-4
+                && (draft.lat - 12.3456).abs() < 1e-4
+                && (draft.lon + 45.6789).abs() < 1e-4
                 && matches!(
                     draft.mode,
                     LocationShareMode::Live {
@@ -110,30 +128,46 @@ fn attach_menu_contact_picker_sends_saved_contact_and_manual_contact() {
 }
 
 #[test]
-fn outgoing_active_live_location_shows_stop_control_while_stopped_and_incoming_hide_it() {
+fn outgoing_active_live_location_shows_stop_control_while_stopped_expired_and_incoming_hide_it() {
+    let now = unix_time_secs() as i32;
     let mut snap = conversation();
+
     let mut outgoing_live = snap.active_messages[0].clone();
     outgoing_live.id = 801;
+    outgoing_live.date = now - 60;
     outgoing_live.outgoing = true;
     outgoing_live.text.clear();
     outgoing_live.attachment = Some(MessageAttachment::GeoLive {
-        lat: 44.8125,
-        lon: 20.4612,
+        lat: 12.3456,
+        lon: 23.4567,
         period_secs: 3_600,
     });
 
     let mut outgoing_stopped = snap.active_messages[0].clone();
     outgoing_stopped.id = 802;
+    outgoing_stopped.date = now - 120;
     outgoing_stopped.outgoing = true;
     outgoing_stopped.text.clear();
     outgoing_stopped.attachment = Some(MessageAttachment::GeoLive {
-        lat: 44.8125,
-        lon: 20.4612,
+        lat: 12.3456,
+        lon: 23.4567,
         period_secs: 0,
+    });
+
+    let mut outgoing_expired = snap.active_messages[0].clone();
+    outgoing_expired.id = 804;
+    outgoing_expired.date = now - 7_200;
+    outgoing_expired.outgoing = true;
+    outgoing_expired.text.clear();
+    outgoing_expired.attachment = Some(MessageAttachment::GeoLive {
+        lat: 12.3456,
+        lon: 23.4567,
+        period_secs: 3_600,
     });
 
     let mut incoming_live = snap.active_messages[0].clone();
     incoming_live.id = 803;
+    incoming_live.date = now - 60;
     incoming_live.outgoing = false;
     incoming_live.text.clear();
     incoming_live.attachment = Some(MessageAttachment::GeoLive {
@@ -142,7 +176,12 @@ fn outgoing_active_live_location_shows_stop_control_while_stopped_and_incoming_h
         period_secs: 900,
     });
 
-    snap.active_messages = vec![incoming_live, outgoing_stopped, outgoing_live];
+    snap.active_messages = vec![
+        incoming_live,
+        outgoing_expired,
+        outgoing_stopped,
+        outgoing_live,
+    ];
 
     let commands = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&commands);
@@ -151,8 +190,12 @@ fn outgoing_active_live_location_shows_stop_control_while_stopped_and_incoming_h
     robot.find_by_tag("geo-live-stop-801").assert_exists();
     assert!(!robot.find_by_tag("geo-live-stop-802").exists());
     assert!(!robot.find_by_tag("geo-live-stop-803").exists());
+    assert!(!robot.find_by_tag("geo-live-stop-804").exists());
     robot
         .find_by_text("Live Location · Stopped")
+        .assert_exists();
+    robot
+        .find_by_text("Live Location · Expired")
         .assert_exists();
 
     assert!(robot.find_by_tag("geo-live-stop-801").click());
