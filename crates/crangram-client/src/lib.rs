@@ -69,7 +69,12 @@ pub mod media;
 mod media_time;
 pub use media_time::{MediaTime, SpoilerVisibility};
 mod media_stream;
+pub mod member_actions;
 pub use media_stream::MediaStream;
+mod mentions;
+pub use mentions::{
+    MentionCandidate, format_mention_markdown, format_mentions_as_markdown, parse_user_mention_url,
+};
 mod message_filter;
 pub use message_filter::{ChatQuery, SearchFilters, SearchKind};
 mod message_quote;
@@ -172,6 +177,10 @@ pub use group_moderation::{
     AdminMemberEntry, AdminPermissions, GroupModerationState, MAX_CUSTOM_TITLE_LEN,
     MemberRestrictions, ModerationParticipantKind, RestrictedMemberEntry, SLOW_MODE_PRESETS,
     validate_custom_title, validate_slow_mode_seconds,
+};
+pub use member_actions::{
+    GroupMemberEntry, GroupMemberRole, InvitePrivacyRestriction, MemberActionsState,
+    MemberSearchFilter,
 };
 pub use model::*;
 pub use notify_settings::{

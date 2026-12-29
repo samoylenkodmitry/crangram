@@ -50,6 +50,8 @@ mod instant_view;
 mod invite_links;
 mod location_contact;
 mod group_moderation;
+mod peer_mentions;
+mod member_actions;
 mod polls;
 mod privacy;
 mod profile_media;

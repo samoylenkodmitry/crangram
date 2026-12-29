@@ -504,7 +504,10 @@ fn DiscussionPane(
         if let Some(target) = find_last_editable_outgoing(&msgs_up, group_chat) {
             vm.get().on_set_composer_mode(ComposerMode::Edit {
                 message_id: target.id,
-                original: target.text,
+                original: crangram_client::format_mentions_as_markdown(
+                    &target.text,
+                    &target.entities,
+                ),
             });
         }
     });

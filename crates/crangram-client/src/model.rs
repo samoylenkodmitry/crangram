@@ -502,6 +502,8 @@ pub enum TextStyleKind {
     Link(String),
     /// `@username` mention.
     Mention,
+    /// Peer-backed mention referencing a user by Telegram ID (`messageEntityMentionName`).
+    MentionName(i64),
     /// `#hashtag`.
     Hashtag,
     /// A Telegram cashtag such as `$ACME`.
@@ -1667,6 +1669,8 @@ pub struct AppSnapshot {
     pub saved_browser: Option<crate::SavedBrowser>,
     /// Member results scoped to the open sender picker.
     pub member_directory: Option<MemberDirectory>,
+    /// Active chat participants available for `@` mention autocomplete (including users without usernames).
+    pub active_chat_participants: Vec<crate::MentionCandidate>,
     /// Target message ID requested via [`ClientCommand::JumpToMessage`] once loaded.
     pub jump_target_message_id: Option<i64>,
     /// Open chat/user/channel info sheet state, if any.
@@ -1683,6 +1687,8 @@ pub struct AppSnapshot {
     pub admin_log: crate::AdminLogState,
     /// Open group/channel moderation & permissions dialog state.
     pub group_moderation: crate::GroupModerationState,
+    /// Open group/channel member search, invite, and removal dialog state (`G04`).
+    pub member_actions: crate::MemberActionsState,
     /// Active Telegram sessions loaded for Settings -> Devices.
     pub active_sessions: Vec<ActiveSessionSummary>,
     /// Whether active sessions are currently being fetched from Telegram.
@@ -2081,6 +2087,13 @@ pub enum ClientCommand {
     },
     /// Searches users globally by `@username` or name for `NewChatDialog`.
     SearchContacts(String),
+    /// Fetches chat participants for `@` mention autocomplete in a group or supergroup.
+    LoadMentionCandidates {
+        /// Active group or supergroup chat.
+        chat: ChatId,
+        /// Partial query typed after `@`.
+        query: String,
+    },
     /// Brings the bytes of a video or an audio file while its player reads the stream.
     StreamMedia(MediaStream),
     /// Loads the missing parts of a file attachment.
@@ -3136,5 +3149,37 @@ pub enum ClientCommand {
         chat: ChatId,
         /// Timed snooze preset.
         duration: crate::SnoozeDuration,
+    },
+    /// Opens or searches group/channel members and administrators with pagination (`G04`).
+    SearchGroupMembers {
+        /// Target group or channel.
+        chat: ChatId,
+        /// All members vs administrators filter.
+        filter: crate::MemberSearchFilter,
+        /// Search query (empty string lists default slice).
+        query: String,
+    },
+    /// Loads the next paginated slice of members or administrators.
+    LoadMoreGroupMembers {
+        /// Target group or channel.
+        chat: ChatId,
+    },
+    /// Closes the member management dialog.
+    CloseGroupMembers,
+    /// Invites one or more users into a group or channel (`channels.inviteToChannel` / `messages.addChatUser`).
+    InviteGroupMembers {
+        /// Target group or channel.
+        chat: ChatId,
+        /// User IDs to invite (resolved from cached `access_hash`).
+        user_ids: Vec<i64>,
+    },
+    /// Removes a member from a group or channel (`messages.deleteChatUser` / `channels.editBanned`).
+    RemoveGroupMember {
+        /// Target group or channel.
+        chat: ChatId,
+        /// User ID to remove.
+        user_id: i64,
+        /// Whether to revoke message history in basic groups.
+        revoke_history: bool,
     },
 }

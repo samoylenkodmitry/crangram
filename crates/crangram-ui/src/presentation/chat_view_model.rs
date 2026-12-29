@@ -298,35 +298,89 @@ impl ChatViewModel {
         self.delivery_mode.set(mode);
     }
 
+    pub(crate) fn on_load_mention_candidates(&self, chat: ChatId, query: String) {
+        if matches!(chat, ChatId::Group(_) | ChatId::Channel(_)) {
+            self.telegram
+                .dispatch(ClientCommand::LoadMentionCandidates { chat, query });
+        }
+    }
+
+    pub(crate) fn active_chat(&self) -> Option<ChatId> {
+        self.telegram.active_chat().value()
+    }
+
     pub(crate) fn mention_candidates(&self, query: &str) -> Vec<(String, String)> {
-        let state = self.telegram.dialogs().value();
-        let contacts = state
-            .contacts
-            .iter()
-            .filter_map(|c| Some((c.username.as_deref()?, c.name.as_str())));
-        let dialogs = state
-            .dialogs
-            .iter()
-            .filter(|d| matches!(d.id, ChatId::User(_) | ChatId::Channel(_)))
-            .filter_map(|d| Some((d.username.as_deref()?, d.title.as_str())));
-        let mut seen = std::collections::HashSet::new();
-        // A display name is not a Telegram address. Only server usernames are safe to insert as text.
-        contacts
-            .chain(dialogs)
-            .filter_map(|(username, label)| {
-                if username.is_empty() {
-                    return None;
+        let dialogs_state = self.telegram.dialogs().value();
+        let messages_state = self.telegram.messages().value();
+        let mut seen_users = std::collections::HashSet::new();
+        let mut seen_handles = std::collections::HashSet::new();
+        let mut out = Vec::new();
+
+        let mut push_candidate = |user_id: i64, username: Option<&str>, label: &str| -> bool {
+            if out.len() >= 8 {
+                return true;
+            }
+            let username = username.filter(|u| !u.is_empty());
+            let label = label.trim();
+            if username.is_none() && (user_id <= 0 || label.is_empty()) {
+                return false;
+            }
+            let handle_match = username.is_some_and(|u| u.to_ascii_lowercase().contains(query));
+            let name_match = label.to_lowercase().contains(query);
+            if !query.is_empty() && !handle_match && !name_match {
+                return false;
+            }
+            if user_id > 0 && !seen_users.insert(user_id) {
+                return false;
+            }
+            if let Some(u) = username {
+                if !seen_handles.insert(u.to_ascii_lowercase()) {
+                    return false;
                 }
-                let name = username.to_ascii_lowercase();
-                if !(name.contains(query) || label.to_lowercase().contains(query))
-                    || !seen.insert(name)
-                {
-                    return None;
+                let handle = format!("@{u}");
+                let display = if label.is_empty() || label.eq_ignore_ascii_case(u) {
+                    handle.clone()
+                } else {
+                    format!("{handle} · {label}")
+                };
+                out.push((display, handle));
+            } else {
+                let insertion = crangram_client::format_mention_markdown(label, user_id);
+                out.push((format!("{label} · mention"), insertion));
+            }
+            out.len() >= 8
+        };
+
+        // 1. Current chat participants outside the contact list first.
+        for participant in messages_state.active_chat_participants.iter() {
+            if push_candidate(
+                participant.user_id,
+                participant.username.as_deref(),
+                &participant.display_name,
+            ) {
+                return out;
+            }
+        }
+        // 2. Account contacts (both with and without public usernames).
+        for contact in dialogs_state.contacts.iter() {
+            if push_candidate(contact.user_id, contact.username.as_deref(), &contact.name) {
+                return out;
+            }
+        }
+        // 3. Recent user and public channel dialogs.
+        for dialog in dialogs_state.dialogs.iter() {
+            let full = match dialog.id {
+                ChatId::User(uid) => push_candidate(uid, dialog.username.as_deref(), &dialog.title),
+                ChatId::Channel(_) if dialog.username.is_some() => {
+                    push_candidate(0, dialog.username.as_deref(), &dialog.title)
                 }
-                Some((format!("@{username}"), label.into()))
-            })
-            .take(6)
-            .collect()
+                _ => false,
+            };
+            if full {
+                return out;
+            }
+        }
+        out
     }
 
     pub(crate) fn highlighted_msg_id(&self) -> StateFlow<Option<i64>> {

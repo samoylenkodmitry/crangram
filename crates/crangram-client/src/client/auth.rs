@@ -345,6 +345,7 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     c.pinned_messages.clear();
     c.pinned_loaded.clear();
     super::history_cleanup::clear_state(c);
+    super::mentions::clear_state(c);
     c.in_chat_search = None;
     c.saved_browser = None;
     super::admin_log::clear_state(c);
@@ -410,6 +411,7 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     super::group_moderation::clear_state(c);
     super::profile_media::clear_state(c);
     super::archive_snooze::clear_state(c);
+    super::member_actions::clear_state(c);
     c.active_chat = None;
     if let Err(err) = clear_secrets() {
         log::warn!("failed to clear secret chats: {err}");

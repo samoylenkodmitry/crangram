@@ -113,6 +113,17 @@ impl DraftTarget {
         peer: enums::InputPeer,
         text: String,
     ) -> Option<functions::messages::SaveDraft> {
+        self.cloud_request_with_entities(peer, text, Vec::new())
+    }
+
+    /// Builds a Telegram draft update with optional UTF-16 message entities.
+    #[must_use]
+    pub fn cloud_request_with_entities(
+        self,
+        peer: enums::InputPeer,
+        text: String,
+        entities: Vec<enums::MessageEntity>,
+    ) -> Option<functions::messages::SaveDraft> {
         if self.chat.is_secret() || !self.valid() {
             return None;
         }
@@ -122,7 +133,7 @@ impl DraftTarget {
             reply_to: messaging::reply_header(None, self.thread_root()),
             peer,
             message: text,
-            entities: None,
+            entities: (!entities.is_empty()).then_some(entities),
             media: None,
             effect: None,
             suggested_post: None,
@@ -172,10 +183,16 @@ impl DraftTarget {
             target: self,
             revision: version.revision,
         };
-        if let Some(peer) = c.input_peer_for(self.chat)
-            && let Some(req) = self.cloud_request(peer, text)
-        {
-            c.send_rpc_tracked(&req, PendingRpc::SaveDraft(write));
+        if let Some(peer) = c.input_peer_for(self.chat) {
+            let parsed = crate::parse_markdown(&text);
+            let entities = crate::rich_text::encode_entities_with_users(
+                &parsed.text,
+                &parsed.entities,
+                |uid| c.input_user_for(uid),
+            );
+            if let Some(req) = self.cloud_request_with_entities(peer, parsed.text, entities) {
+                c.send_rpc_tracked(&req, PendingRpc::SaveDraft(write));
+            }
         }
     }
 

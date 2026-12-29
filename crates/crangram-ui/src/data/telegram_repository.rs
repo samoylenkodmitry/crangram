@@ -80,6 +80,7 @@ pub(crate) struct MessagesSlice {
     pub(crate) saved_chat: Option<ChatId>,
     pub(crate) saved_browser: Option<crangram_client::SavedBrowser>,
     pub(crate) member_directory: Option<crangram_client::MemberDirectory>,
+    pub(crate) active_chat_participants: Arc<[crangram_client::MentionCandidate]>,
     pub(crate) jump_target_message_id: Option<i64>,
     pub(crate) message_read_by: Option<MessageReadByState>,
     pub(crate) unread_alerts: UnreadAlertsState,
@@ -167,6 +168,7 @@ fn messages_slice_from(snap: &AppSnapshot) -> MessagesSlice {
             .map(|profile| ChatId::User(profile.user_id)),
         saved_browser: snap.saved_browser.clone(),
         member_directory: snap.member_directory.clone(),
+        active_chat_participants: Arc::from(snap.active_chat_participants.as_slice()),
         jump_target_message_id: snap.jump_target_message_id,
         message_read_by: snap.message_read_by.clone(),
         unread_alerts: snap.unread_alerts.clone(),
@@ -207,6 +209,7 @@ struct TelegramRepositoryInner {
     chat_invites: MutableStateFlow<Option<crangram_client::ChatInvitesState>>,
     admin_log: MutableStateFlow<crangram_client::AdminLogState>,
     group_moderation: MutableStateFlow<crangram_client::GroupModerationState>,
+    member_actions: MutableStateFlow<crangram_client::MemberActionsState>,
     sessions: MutableStateFlow<SessionsSlice>,
     inactivity: MutableStateFlow<crangram_client::AccountInactivity>,
     blocked: MutableStateFlow<Arc<BlockedPeers>>,
@@ -260,6 +263,7 @@ impl TelegramRepository {
         let chat_invites = client.snapshot_ref().chat_invites.clone();
         let admin_log = client.snapshot_ref().admin_log.clone();
         let group_moderation = client.snapshot_ref().group_moderation.clone();
+        let member_actions = client.snapshot_ref().member_actions.clone();
         let sessions = sessions_slice_from(client.snapshot_ref());
         let blocked = Arc::clone(&client.snapshot_ref().blocked);
         let self_extended_profile = client.snapshot_ref().self_extended_profile.clone();
@@ -301,6 +305,7 @@ impl TelegramRepository {
                 chat_invites: MutableStateFlow::new(chat_invites),
                 admin_log: MutableStateFlow::new(admin_log),
                 group_moderation: MutableStateFlow::new(group_moderation),
+                member_actions: MutableStateFlow::new(member_actions),
                 sessions: MutableStateFlow::new(sessions),
                 inactivity: MutableStateFlow::new(Default::default()),
                 blocked: MutableStateFlow::new(blocked),
@@ -354,6 +359,7 @@ impl TelegramRepository {
                 chat_invites: MutableStateFlow::new(initial.chat_invites.clone()),
                 admin_log: MutableStateFlow::new(initial.admin_log.clone()),
                 group_moderation: MutableStateFlow::new(initial.group_moderation.clone()),
+                member_actions: MutableStateFlow::new(initial.member_actions.clone()),
                 sessions: MutableStateFlow::new(sessions_slice_from(&initial)),
                 inactivity: MutableStateFlow::new(initial.inactivity),
                 blocked: MutableStateFlow::new(Arc::clone(&initial.blocked)),
@@ -511,6 +517,7 @@ impl TelegramRepository {
             self.inner
                 .group_moderation
                 .set(snap.group_moderation.clone());
+            self.inner.member_actions.set(snap.member_actions.clone());
         }
         if dirty.intersects(DirtySlices::ACCOUNT_SETTINGS) {
             self.inner.inactivity.set(snap.inactivity);
@@ -667,6 +674,10 @@ impl TelegramRepository {
 
     pub(crate) fn group_moderation(&self) -> StateFlow<crangram_client::GroupModerationState> {
         self.inner.group_moderation.as_state_flow()
+    }
+
+    pub(crate) fn member_actions(&self) -> StateFlow<crangram_client::MemberActionsState> {
+        self.inner.member_actions.as_state_flow()
     }
 
     pub(crate) fn blocked(&self) -> StateFlow<Arc<BlockedPeers>> {

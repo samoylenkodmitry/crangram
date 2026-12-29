@@ -248,7 +248,7 @@ pub(crate) fn on_full_chat(c: &mut TelegramClient, chat: ChatId, body: &[u8]) {
             let (member_count, members) =
                 if let enums::ChatParticipants::ChatParticipants(p) = full.participants {
                     let count = Some(p.participants.len() as i32);
-                    let list = p
+                    let list: Vec<ChatMemberSummary> = p
                         .participants
                         .iter()
                         .take(60)
@@ -257,6 +257,8 @@ pub(crate) fn on_full_chat(c: &mut TelegramClient, chat: ChatId, body: &[u8]) {
                             build_member_summary(c, uid, role)
                         })
                         .collect();
+                    let ids: Vec<i64> = list.iter().map(|m| m.user_id).collect();
+                    super::mentions::record_participants(c, chat, &ids);
                     (count, list)
                 } else {
                     (None, Vec::new())
@@ -375,6 +377,8 @@ pub(crate) fn on_channel_participants(c: &mut TelegramClient, chat: ChatId, body
         .filter_map(channel_participant)
         .map(|(uid, role)| build_member_summary(c, uid, role))
         .collect();
+    let ids: Vec<i64> = members.iter().map(|m| m.user_id).collect();
+    super::mentions::record_participants(c, chat, &ids);
     if let Some(info) = c.chat_info.as_mut().filter(|i| i.chat == chat) {
         info.members = members;
         if resp.count > 0 {

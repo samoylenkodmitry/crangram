@@ -24,7 +24,7 @@ use crate::{
         ChatId, ChatMessage, DeliveryState, DialogSummary, DirtySlices, ExportContent, MediaExport,
         MessageAttachment, MessageReaction, SendDeliveryMode, SharedBytes, TextSpan,
     },
-    rich_text::{encode_entities, parse_markdown},
+    rich_text::parse_markdown,
     storage::{
         load_cached_message_media, load_media, media_blob_key, message_media_cache_key,
         save_secrets,
@@ -99,7 +99,10 @@ pub(crate) fn handle_send_text(
         return DispatchFeedback::KeepDraft;
     };
     let preview = preview.checked(&body, &adjusted_entities);
-    let tl_entities = encode_entities(&body, &adjusted_entities);
+    let tl_entities =
+        crate::rich_text::encode_entities_with_users(&body, &adjusted_entities, |uid| {
+            c.input_user_for(uid)
+        });
     let reply_preview = if schedule.is_none() {
         quote
             .as_ref()
@@ -110,7 +113,7 @@ pub(crate) fn handle_send_text(
     };
     let mut reply_to = target.reply_header(reply_to_id);
     if let Some(quote) = quote {
-        quote.apply(&mut reply_to);
+        quote.apply_with_users(&mut reply_to, |uid| c.input_user_for(uid));
     }
     let mut req = text_request(peer, body, tl_entities, reply_to, random_id, delivery_mode);
     req.send_as = super::send_as::input_peer_for(c, chat);
@@ -250,10 +253,14 @@ pub(crate) fn handle_edit_message(
     {
         parsed.preserve_quotes(&original.text, &original.entities);
         parsed.preserve_links(&original.text, &original.entities);
+        parsed.preserve_mentions(&original.text, &original.entities);
     }
     let body = parsed.text;
-    let tl_entities = encode_entities(&body, &parsed.entities);
     let preview = preview.checked(&body, &parsed.entities);
+    let tl_entities =
+        crate::rich_text::encode_entities_with_users(&body, &parsed.entities, |uid| {
+            c.input_user_for(uid)
+        });
     let req = functions::messages::EditMessage {
         no_webpage: preview == crate::LinkPreview::Hidden,
         invert_media: preview.above(),
