@@ -2,12 +2,13 @@
 
 mod archive;
 mod blocked;
-mod websites;
 mod extended_profile;
-mod translation;
+mod inactivity;
 pub(crate) mod notifications;
-mod two_step;
 mod profile_media;
+mod translation;
+mod two_step;
+mod websites;
 
 use std::{rc::Rc, sync::Arc};
 
@@ -51,6 +52,7 @@ pub(crate) fn SettingsDialog(
         SettingsViewModel::new(scope, services.get().as_ref())
     });
     let data = vm.get().ui_state().collectAsStateWithLifecycle().get();
+    let contacts_sync = vm.get().contacts_sync().collectAsStateWithLifecycle().get();
     let top_peers = vm.get().top_peers().collectAsStateWithLifecycle().get();
     let show_api_editor = rememberMutableStateOf(|| false);
     let show_profile_editor = rememberMutableStateOf(|| false);
@@ -78,6 +80,33 @@ pub(crate) fn SettingsDialog(
             palette,
             Callback::new(move || show_extended_profile.set(false)),
         );
+        return;
+    }
+    if vm
+        .get()
+        .showing_folders()
+        .collectAsStateWithLifecycle()
+        .get()
+    {
+        crate::folder_editor_dialog::FolderEditorDialog(vm, palette);
+        return;
+    }
+    let editor = vm
+        .get()
+        .inactivity_editor()
+        .collectAsStateWithLifecycle()
+        .get();
+    if editor != crate::presentation::InactivityEditor::Closed {
+        inactivity::InactivityDialog(vm, editor, palette);
+        return;
+    }
+    if vm
+        .get()
+        .showing_privacy()
+        .collectAsStateWithLifecycle()
+        .get()
+    {
+        crate::privacy_dialog::PrivacyDialog(vm, palette);
         return;
     }
     if show_translation.get() {
@@ -113,14 +142,16 @@ pub(crate) fn SettingsDialog(
         move |_| dismiss_bg.call(),
         move || {
             let info = data.clone();
+            let contacts_sync_dialog = contacts_sync.clone();
             let top_peers_dialog = top_peers.clone();
             let close = on_dismiss.clone();
             let tune_glass = on_tune_glass.clone();
             Box(
                 glass_modal_modifier(
                     Modifier::empty()
+                        .padding_symmetric(8.0, 0.0)
                         .test_tag("settings-sheet")
-                        .width_in(300.0, 440.0)
+                        .width_in(0.0, 440.0)
                         .height_in(0.0, 640.0),
                     20.0,
                     palette,
@@ -129,6 +160,7 @@ pub(crate) fn SettingsDialog(
                 BoxSpec::new(),
                 move || {
                     let info_col = info.clone();
+                    let contacts_sync_col = contacts_sync_dialog.clone();
                     let top_peers_col = top_peers_dialog.clone();
                     let close_col = close.clone();
                     let tune_glass = tune_glass.clone();
@@ -206,6 +238,18 @@ pub(crate) fn SettingsDialog(
                                     vm,
                                 );
                             }
+                            crate::device_lock::LockSettings(palette);
+                            if info.profile.is_some() {
+                                PillButton(
+                                    "Account inactivity".into(),
+                                    palette.surface,
+                                    palette.accent_text,
+                                    Modifier::empty()
+                                        .fill_max_width()
+                                        .test_tag("settings-inactivity"),
+                                    move || vm.get().on_open_inactivity(),
+                                );
+                            }
                             ThemeSelector(info.dark_theme_override, palette, vm);
                             LookPicker(vm, palette);
                             let tune = tune_glass.clone();
@@ -261,6 +305,32 @@ pub(crate) fn SettingsDialog(
                                     .fill_max_width()
                                     .test_tag("settings-extended-profile"),
                                 move || show_extended_profile.set(true),
+                            );
+                            crate::history_cleanup_dialog::AutoDeleteDefaultsCard(
+                                services, palette,
+                            );
+                            PillButton(
+                                "Chat folders".into(),
+                                palette.surface,
+                                palette.accent_text,
+                                Modifier::empty()
+                                    .fill_max_width()
+                                    .test_tag("settings-folders"),
+                                move || vm.get().on_open_folders(),
+                            );
+                            crate::contacts_manage_ui::ContactsSyncSettingsCard(
+                                contacts_sync_col.clone(),
+                                palette,
+                                vm,
+                            );
+                            PillButton(
+                                "Privacy & Security".into(),
+                                palette.surface,
+                                palette.accent_text,
+                                Modifier::empty()
+                                    .fill_max_width()
+                                    .test_tag("settings-privacy"),
+                                move || vm.get().on_open_privacy(),
                             );
                             crate::top_peers_strip::TopPeersSettingsCard(
                                 top_peers_col.clone(),

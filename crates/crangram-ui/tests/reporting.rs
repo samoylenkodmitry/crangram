@@ -191,6 +191,8 @@ fn peer_report_modal_supports_quick_spam_and_reason_submission_and_info_entry() 
     let sink = Rc::clone(&commands);
     let mut snap = conversation();
     snap.chat_info = Some(ChatInfoView {
+        extended: Default::default(),
+        history_cleanup: Default::default(),
         chat: CHAT,
         title: "Suspicious".into(),
         username: Some("suspicious".into()),

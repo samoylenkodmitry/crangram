@@ -4,9 +4,9 @@ use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
 use coroflow::{FlowExt, MainScope, MutableStateFlow, SharingStarted, StateFlow, combine4};
 use crangram_client::{
-    ChatQuery, DiscussionAction, DiscussionTarget, Posting, RichText, ScheduledAction,
-    ScheduledSend, SearchFilters,
-    client::DraftTarget,
+    ChatQuery, ConnectionStatus, DiscussionAction, DiscussionTarget, Posting, RichText,
+    ScheduledAction, ScheduledSend, SearchFilters,
+    client::{DispatchFeedback, DraftTarget},
     model::{
         ChatId, ClientCommand, DialogSummary, ExpressionPickerState, FileProgress, GalleryPhoto,
         MessagePinAction, PhotoDestination, SendDeliveryMode, SharedBytes,
@@ -16,7 +16,7 @@ use crangram_client::{
 use crangram_voip::protocol::CallMedia;
 
 use super::{
-    app_messages::{AppEvent, AppMessages, AttachmentKind},
+    app_messages::{AppEvent, AppMessages, AttachmentKind, AttachmentTarget},
     link_editor::{ComposerTarget, LinkEditor},
 };
 use crate::data::{DialogsSlice, MessagesSlice, RecordingSlice, TelegramRepository};
@@ -266,6 +266,10 @@ impl ChatViewModel {
 
     pub(crate) fn ui_state(&self) -> StateFlow<ChatUiState> {
         self.ui_state.clone()
+    }
+
+    pub(crate) fn connection(&self) -> StateFlow<ConnectionStatus> {
+        self.telegram.connection()
     }
 
     pub(crate) fn dialogs_slice(&self) -> StateFlow<DialogsSlice> {
@@ -607,8 +611,34 @@ impl ChatViewModel {
         self.links.on_input(target, links, initial);
     }
 
+    pub(crate) fn on_recover_message(
+        &self,
+        chat: ChatId,
+        random_id: i64,
+        action: crangram_client::MessageRecovery,
+    ) {
+        let state = self.ui_state.value();
+        if state.active_chat == Some(chat)
+            && (action == crangram_client::MessageRecovery::Dismiss
+                || (state.dialog.is_none_or(|d| d.can_post)
+                    && self.connection().value().can_submit_message()))
+            && state.messages.active_messages.iter().any(|m| {
+                m.outgoing
+                    && m.id == random_id
+                    && m.delivery == crangram_client::DeliveryState::Unconfirmed
+            })
+        {
+            self.telegram.dispatch(ClientCommand::RecoverMessage {
+                chat,
+                random_id,
+                action,
+            });
+        }
+    }
+
     pub(crate) fn on_submit_composer(&self, chat: ChatId, raw_text: &str) -> bool {
-        if self.scheduled_send().value() == ScheduledSend::Pending
+        if !self.connection().value().can_submit_message()
+            || self.scheduled_send().value() == ScheduledSend::Pending
             || self.pending_text.borrow().is_some()
         {
             return false;
@@ -621,12 +651,18 @@ impl ChatViewModel {
         let preview = self.links.choice(target);
         match self.composer_mode.value() {
             ComposerMode::Edit { message_id, .. } => {
-                self.telegram.dispatch(ClientCommand::EditMessage {
-                    preview,
-                    chat,
-                    message_id,
-                    text,
-                });
+                if self
+                    .telegram
+                    .dispatch_with_feedback(ClientCommand::EditMessage {
+                        preview,
+                        chat,
+                        message_id,
+                        text,
+                    })
+                    == DispatchFeedback::KeepDraft
+                {
+                    return false;
+                }
             }
             mode => {
                 let (reply_to_id, quote) = match mode {
@@ -672,15 +708,21 @@ impl ChatViewModel {
                     self.composer_mode.set(ComposerMode::Normal);
                     return false;
                 }
-                self.telegram.dispatch(ClientCommand::SendText {
-                    preview,
-                    chat,
-                    text: final_text,
-                    entities,
-                    reply_to_id,
-                    quote,
-                    delivery_mode,
-                });
+                if self
+                    .telegram
+                    .dispatch_with_feedback(ClientCommand::SendText {
+                        preview,
+                        chat,
+                        text: final_text,
+                        entities,
+                        reply_to_id,
+                        quote,
+                        delivery_mode,
+                    })
+                    == DispatchFeedback::KeepDraft
+                {
+                    return false;
+                }
                 if delivery_mode.schedule_date().is_some() {
                     match self.scheduled_send().value() {
                         ScheduledSend::Pending => {
@@ -727,20 +769,35 @@ impl ChatViewModel {
         self.telegram.dispatch(ClientCommand::OpenChatInfo(chat));
     }
 
+    fn attachment(
+        &self,
+        chat: ChatId,
+        kind: AttachmentKind,
+    ) -> (AttachmentTarget, crangram_client::AttachmentOptions) {
+        let target = match self.discussion_target {
+            Some(target) => AttachmentTarget::Discussion(target),
+            None => AttachmentTarget::Chat(self.ui_state.value().draft_target(chat)),
+        };
+        let reply = match self.composer_mode.value() {
+            ComposerMode::Reply {
+                message_id,
+                preview,
+            } if !chat.is_secret() => {
+                let quote = match preview {
+                    ReplyPreview::Message(_) => None,
+                    ReplyPreview::Quote(quote) => Some(quote),
+                };
+                Some(crangram_client::AttachmentReply { message_id, quote })
+            }
+            _ => None,
+        };
+        (target, crangram_client::AttachmentOptions { kind, reply })
+    }
+
     pub(crate) fn on_pick_attachment(&self, chat: ChatId, kind: AttachmentKind) {
-        if let Some(target) = self.discussion_target {
-            let reply_to_id = match self.composer_mode.value() {
-                ComposerMode::Reply { message_id, .. } => Some(message_id),
-                _ => None,
-            };
-            self.messages.send(AppEvent::PickDiscussionAttachment {
-                target,
-                kind,
-                reply_to_id,
-            });
-            return;
-        }
-        self.messages.send(AppEvent::PickAttachment(chat, kind));
+        let (target, options) = self.attachment(chat, kind);
+        self.messages
+            .send(AppEvent::PickAttachment(target, options));
     }
 
     pub(crate) fn on_send_attachment(
@@ -750,33 +807,9 @@ impl ChatViewModel {
         mime_type: String,
         bytes: Vec<u8>,
     ) {
-        if let Some(target) = self.discussion_target {
-            let reply_to_id = match self.composer_mode.value() {
-                ComposerMode::Reply { message_id, .. } => Some(message_id),
-                _ => None,
-            };
-            if reply_to_id.is_some() {
-                self.composer_mode.set(ComposerMode::Normal);
-            }
-            self.telegram.dispatch(ClientCommand::Discussion(
-                target,
-                DiscussionAction::SendAttachment {
-                    file_name,
-                    mime_type,
-                    bytes,
-                    caption: String::new(),
-                    reply_to_id,
-                },
-            ));
-            return;
-        }
-        self.telegram.dispatch(ClientCommand::SendAttachment {
-            chat,
-            file_name,
-            mime_type,
-            bytes,
-            caption: String::new(),
-        });
+        let (target, options) = self.attachment(chat, AttachmentKind::Media);
+        self.telegram
+            .dispatch(target.send(options, file_name, mime_type, bytes));
     }
 
     pub(crate) fn on_delete_message(&self, chat: ChatId, message_id: i64) {

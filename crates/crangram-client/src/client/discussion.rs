@@ -176,13 +176,14 @@ pub(super) fn dispatch(c: &mut TelegramClient, target: DiscussionTarget, action:
             }
         }
         DiscussionAction::SendAttachment {
+            options,
             file_name,
             mime_type,
             bytes,
             caption,
-            reply_to_id,
         } if endpoint.posting == Posting::Allowed => {
-            let (reply_id, top_msg_id) = endpoint.upload_reply_ids(reply_to_id);
+            let reply =
+                transfers::UploadReplyOptions::new(c, options, |id| endpoint.upload_reply_ids(id));
             transfers::handle_send_attachment_with_reply(
                 c,
                 endpoint.group_chat(),
@@ -190,11 +191,7 @@ pub(super) fn dispatch(c: &mut TelegramClient, target: DiscussionTarget, action:
                 mime_type,
                 bytes,
                 caption,
-                transfers::UploadReplyOptions {
-                    reply_to_id: reply_id,
-                    top_msg_id,
-                    clear_draft: false,
-                },
+                reply,
             );
         }
         DiscussionAction::SendVoice { reply_to_id } if endpoint.posting == Posting::Allowed => {
@@ -209,16 +206,22 @@ pub(super) fn dispatch(c: &mut TelegramClient, target: DiscussionTarget, action:
             }
             match encode_ogg_voice(&pcm, OPUS_SAMPLE_RATE as f32) {
                 Ok(encoded) => {
-                    let (reply_id, top_msg_id) = endpoint.upload_reply_ids(reply_to_id);
+                    let reply = transfers::UploadReplyOptions::new(
+                        c,
+                        crate::AttachmentOptions {
+                            kind: crate::AttachmentKind::Media,
+                            reply: reply_to_id.map(|message_id| crate::AttachmentReply {
+                                message_id,
+                                quote: None,
+                            }),
+                        },
+                        |id| endpoint.upload_reply_ids(id),
+                    );
                     transfers::enqueue_voice_upload_with_reply(
                         c,
                         endpoint.group_chat(),
                         encoded,
-                        transfers::UploadReplyOptions {
-                            reply_to_id: reply_id,
-                            top_msg_id,
-                            clear_draft: false,
-                        },
+                        reply,
                     );
                 }
                 Err(err) => {

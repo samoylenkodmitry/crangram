@@ -41,6 +41,7 @@ pub(crate) struct DialogListUiState {
     pub(crate) visible_dialogs: Arc<[DialogSummary]>,
     /// The chats of the other folders.
     pub(crate) folder_pages: Arc<[FolderPage]>,
+    pub(crate) dialog_batch: Option<crangram_client::DialogBatchSummary>,
     pub(crate) recent_searches: Arc<[crangram_client::RecentPeer]>,
     pub(crate) showing_search: bool,
     pub(crate) link: Option<SearchLink>,
@@ -104,6 +105,7 @@ fn build_dialog_list_state(
         visible_dialogs,
         recent_searches: Arc::clone(&dialogs.recent_searches),
         folder_pages: Arc::clone(&dialogs.folder_pages),
+        dialog_batch: dialogs.dialog_batch.clone(),
         showing_search,
         filters,
         hits: if showing_search && current && link.is_none() {
@@ -349,7 +351,11 @@ impl DialogListViewModel {
         bytes: Vec<u8>,
     ) {
         self.telegram.dispatch(ClientCommand::SendAttachment {
-            chat,
+            target: crangram_client::client::DraftTarget {
+                chat,
+                topic_id: None,
+            },
+            options: crangram_client::AttachmentOptions::default(),
             file_name,
             mime_type,
             bytes,
@@ -372,6 +378,25 @@ impl DialogListViewModel {
             chat,
             pinned: !currently_pinned,
         });
+    }
+
+    pub(crate) fn on_reorder_pinned(&self, folder_id: i32, order: Vec<ChatId>) {
+        self.telegram
+            .dispatch(ClientCommand::ReorderPinnedDialogs { folder_id, order });
+    }
+
+    pub(crate) fn on_batch_dialogs(
+        &self,
+        action: crangram_client::DialogBatchAction,
+        chats: Vec<ChatId>,
+    ) {
+        self.telegram
+            .dispatch(ClientCommand::BatchDialogs { action, chats });
+    }
+
+    pub(crate) fn on_dismiss_batch_summary(&self) {
+        self.telegram
+            .dispatch(ClientCommand::DismissDialogBatchSummary);
     }
 
     pub(crate) fn on_toggle_mute(&self, chat: ChatId) {

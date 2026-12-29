@@ -2,6 +2,7 @@
 
 use std::{
     cell::Cell,
+    collections::BTreeSet,
     hash::{DefaultHasher, Hash, Hasher},
     rc::Rc,
     sync::Arc,
@@ -68,6 +69,7 @@ pub(crate) struct DialogRowsContext {
     pub(crate) active_chat: Option<ChatId>,
     pub(crate) introduced: MutableState<bool>,
     pub(crate) quick_actions: MutableState<Option<DialogSummary>>,
+    pub(crate) selected_chats: MutableState<BTreeSet<ChatId>>,
     pub(crate) palette: CrangramPalette,
     pub(crate) drop: MessagePaneDrop,
     pub(crate) drop_scope: Handle<MainScope>,
@@ -279,7 +281,14 @@ fn ChatRow(
 ) {
     let entrance = (!ctx.introduced.get_non_reactive() && index < FIRST_SCREEN)
         .then_some(Entrance::Row(index as u8));
-    let selected = message_id.is_none() && ctx.active_chat == Some(chat.id);
+    let selected_set = ctx.selected_chats.get();
+    let multi_select = message_id.is_none() && !selected_set.is_empty();
+    let checked = multi_select && selected_set.contains(&chat.id);
+    let selected = if multi_select {
+        checked
+    } else {
+        message_id.is_none() && ctx.active_chat == Some(chat.id)
+    };
     let menu_chat = message_id.is_none().then(|| chat.clone());
     DialogRow(
         chat,
@@ -289,6 +298,7 @@ fn ChatRow(
             order,
             entrance,
             selected,
+            selection_box: multi_select.then_some(checked),
             palette: ctx.palette,
             drop: ctx.drop,
             drop_scope: ctx.drop_scope,
@@ -297,6 +307,12 @@ fn ChatRow(
         move |chat_id| {
             if let Some(id) = message_id {
                 ctx.vm.get().on_open_hit(chat_id, id);
+            } else if !ctx.selected_chats.get_non_reactive().is_empty() {
+                ctx.selected_chats.update(|set| {
+                    if !set.remove(&chat_id) {
+                        set.insert(chat_id);
+                    }
+                });
             } else if searching {
                 ctx.vm.get().on_open_search_chat(chat_id);
             } else {
@@ -427,6 +443,7 @@ struct DialogRowContext {
     order: RowOrder,
     entrance: Option<Entrance>,
     selected: bool,
+    selection_box: Option<bool>,
     palette: CrangramPalette,
     drop: MessagePaneDrop,
     drop_scope: Handle<MainScope>,
@@ -565,6 +582,27 @@ fn DialogRow(
             .vertical_alignment(VerticalAlignment::CenterVertically),
         move || {
             let dlg = dialog.clone();
+            if let Some(checked) = ctx.selection_box {
+                Box(
+                    Modifier::empty()
+                        .size_points(22.0, 22.0)
+                        .background(if checked {
+                            palette.accent
+                        } else {
+                            palette.surface
+                        })
+                        .rounded_corners(11.0)
+                        .test_tag(format!("dialog-select-box-{}", dlg.id.stable_key())),
+                    BoxSpec::new().content_alignment(Alignment::CENTER),
+                    move || {
+                        Text(
+                            if checked { "✓" } else { "" },
+                            Modifier::empty(),
+                            text_style(12.0, FontWeight::BOLD, palette.text_on_accent),
+                        );
+                    },
+                );
+            }
             Avatar(
                 dlg.title.clone(),
                 AvatarSpec {

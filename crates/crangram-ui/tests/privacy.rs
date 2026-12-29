@@ -1,0 +1,174 @@
+//! Headless UI tests for account privacy rules and per-peer exceptions (`A06`).
+
+#![cfg(feature = "preview")]
+
+#[path = "support/scroll.rs"]
+mod scroll;
+mod support;
+
+use std::{cell::RefCell, rc::Rc};
+
+use crangram_client::{
+    ChatId, ClientCommand, ContactSummary, PrivacyAudience, PrivacySettingKind,
+    PrivacySettingsState,
+};
+use scroll::scroll_to;
+use support::{conversation, render};
+
+#[test]
+fn settings_privacy_dialog_edits_audience_and_per_peer_exceptions_past_24_contacts() {
+    let commands = Rc::new(RefCell::new(Vec::<ClientCommand>::new()));
+    let sink = Rc::clone(&commands);
+
+    let mut snap = conversation();
+    snap.active_chat = None;
+    snap.privacy_settings = PrivacySettingsState::default();
+    for (_, rule) in &mut snap.privacy_settings.entries {
+        rule.loaded = true;
+    }
+    snap.contacts = (1..=25)
+        .map(|i| ContactSummary {
+            user_id: i,
+            access_hash: i * 100,
+            name: format!("Contact {i}"),
+            username: None,
+            phone: None,
+            online: false,
+        })
+        .collect();
+    let mut group = snap.dialogs[0].clone();
+    group.id = ChatId::Group(700);
+    group.title = "Core Team".into();
+    snap.dialogs.push(group);
+
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+    assert!(robot.find_by_tag("open-settings-btn").click());
+    robot.wait_for_motion();
+
+    scroll_to(&mut robot, "settings-privacy", 700.0);
+    assert!(robot.find_by_tag("settings-privacy").click());
+    robot.wait_for_motion();
+
+    assert!(
+        commands
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::LoadPrivacySettings)),
+        "opening Privacy must load all categories"
+    );
+    for kind in PrivacySettingKind::ALL {
+        assert!(
+            robot
+                .find_by_tag(&format!("privacy-kind-{}", kind.slug()))
+                .exists(),
+            "missing privacy category {}",
+            kind.slug()
+        );
+    }
+
+    assert!(robot.find_by_tag("privacy-kind-phone-number").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("privacy-audience-nobody").click());
+    robot.wait_for_motion();
+
+    // Add 25th contact (verifies no 24-contact truncation) + group chat into Always Allow.
+    assert!(robot.find_by_tag("privacy-add-always").click());
+    robot.wait_for_motion();
+    scroll_to(&mut robot, "privacy-always-user-25", 700.0);
+    assert!(robot.find_by_tag("privacy-always-user-25").click());
+    robot.wait_for_motion();
+    scroll_to(&mut robot, "privacy-always-chat-700", 700.0);
+    assert!(robot.find_by_tag("privacy-always-chat-700").click());
+    robot.wait_for_motion();
+
+    scroll_to(&mut robot, "privacy-save", 700.0);
+    assert!(robot.find_by_tag("privacy-save").click());
+    robot.wait_for_motion();
+
+    assert!(
+        commands.borrow().iter().any(|cmd| matches!(
+            cmd,
+            ClientCommand::SetPrivacySetting(update)
+                if update.kind == PrivacySettingKind::PhoneNumber
+                    && update.audience == PrivacyAudience::Nobody
+                    && update.always_allow_users == vec![25]
+                    && update.always_allow_chats == vec![700]
+        )),
+        "expected SetPrivacySetting with user 25 and chat 700: {:?}",
+        commands.borrow()
+    );
+}
+
+#[test]
+fn the_editor_waits_for_server_exceptions_and_follows_remote_changes() {
+    use coroflow::MutableStateFlow;
+    use crangram_client::PrivacyPeerEntry;
+    use crangram_ui::PreviewCommands;
+    let mut snap = conversation();
+    snap.active_chat = None;
+    snap.privacy_settings.loading = true;
+    let server = MutableStateFlow::new(snap.clone());
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = support::render_with_insets(
+        snap,
+        PreviewCommands::new(move |cmd| sink.borrow_mut().push(cmd))
+            .with_snapshots(server.as_state_flow()),
+        None,
+        cranpose::prelude::EdgeInsets::default(),
+    );
+    assert!(robot.find_by_tag("open-settings-btn").click());
+    robot.wait_for_motion();
+    scroll_to(&mut robot, "settings-privacy", 700.0);
+    assert!(robot.find_by_tag("settings-privacy").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("privacy-kind-phone-number").click());
+    robot.wait_for_motion();
+    robot.set_viewport(320, 640);
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("privacy-save").exists());
+    for tag in ["privacy-back", "privacy-refresh", "privacy-close"] {
+        let bounds = robot.find_by_tag(tag).bounds().expect("action");
+        assert!(
+            bounds.x >= 0.0 && bounds.x + bounds.width <= 320.0,
+            "{tag}: {bounds:?}"
+        );
+    }
+    for id in [41, 42] {
+        let mut updated = server.value();
+        updated.privacy_settings.loading = false;
+        let rule = updated
+            .privacy_settings
+            .rule_mut(PrivacySettingKind::PhoneNumber)
+            .expect("phone");
+        rule.loaded = true;
+        rule.audience = PrivacyAudience::Nobody;
+        rule.always_allow_users = vec![PrivacyPeerEntry {
+            id,
+            name: format!("Person {id}"),
+            is_chat: false,
+        }];
+        server.set(updated);
+        robot.wait_for_motion();
+        robot.find_by_tag("privacy-editor").assert_exists();
+    }
+    assert!(robot.find_by_tag("privacy-add-always").click());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("privacy-always-user-41").exists());
+    robot.find_by_tag("privacy-always-user-42").assert_exists();
+    // This person appears only in the server rule. Moving the exception must remove its opposite.
+    assert!(robot.find_by_tag("privacy-add-never").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("privacy-never-user-42").click());
+    robot.wait_for_motion();
+    scroll_to(&mut robot, "privacy-save", 600.0);
+    assert!(robot.find_by_tag("privacy-save").click());
+    robot.wait_for_motion();
+    assert!(commands.borrow().iter().any(|cmd| {
+        matches!(
+            cmd,
+            ClientCommand::SetPrivacySetting(edit)
+                if edit.audience == PrivacyAudience::Nobody && edit.never_allow_users == [42] && edit.always_allow_users.is_empty()
+        )
+    }));
+}

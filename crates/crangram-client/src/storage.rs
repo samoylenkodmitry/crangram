@@ -21,6 +21,20 @@ use crate::{
 /// Blob store namespace owning all CranGram persisted records.
 pub const STORE_NAMESPACE: &str = "crangram";
 
+const APP_LOCK_KEY: &str = "app_lock";
+
+pub(crate) fn load_app_lock() -> Result<bool, ClientError> {
+    match blob_store().read(STORE_NAMESPACE, APP_LOCK_KEY)?.as_deref() {
+        None | Some(b"off") => Ok(false),
+        Some(b"on") => Ok(true),
+        Some(_) => Err(ClientError::InvalidState("invalid app lock preference")),
+    }
+}
+
+pub(crate) fn save_app_lock(enabled: bool) -> Result<(), ClientError> {
+    write_and_flush(APP_LOCK_KEY, if enabled { b"on" } else { b"off" })
+}
+
 const MEDIA_FOLDER: &str = "media";
 const MOST_MEDIA_BYTES: u64 = 2 << 30;
 // Versions before 0.1.18 kept the pieces of streamed files here.
@@ -846,6 +860,42 @@ pub fn save_media(key: &str, bytes: &[u8]) -> Result<(), ClientError> {
     Ok(())
 }
 
+// A sent file must stay available through the server ID used by playback and export.
+pub(crate) fn confirm_upload(keys: &mut HashSet<String>, chat: ChatId, local: i64, server: i64) {
+    if local == server {
+        return;
+    }
+    let original = media_blob_key(&message_media_cache_key(chat, local));
+    if !keys.contains(&original) {
+        return;
+    }
+    let confirmed = media_blob_key(&message_media_cache_key(chat, server));
+    let store = blob_store();
+    match store.read(STORE_NAMESPACE, &original) {
+        Ok(Some(bytes)) => {
+            if let Err(error) = store.write_cached(STORE_NAMESPACE, &confirmed, &bytes) {
+                log::warn!("failed to cache the confirmed upload: {error}");
+                return;
+            }
+            keys.insert(confirmed);
+            discard_upload(keys, chat, local);
+        }
+        Ok(None) => {
+            keys.remove(&original);
+        }
+        Err(error) => log::warn!("failed to read the local upload: {error}"),
+    }
+}
+
+pub(crate) fn discard_upload(keys: &mut HashSet<String>, chat: ChatId, local: i64) {
+    let key = media_blob_key(&message_media_cache_key(chat, local));
+    if let Err(error) = blob_store().remove(STORE_NAMESPACE, &key) {
+        log::warn!("failed to discard the local upload: {error}");
+        return;
+    }
+    keys.remove(&key);
+}
+
 /// Returns the set of sanitized `media_*` blob keys currently present in `blob_store`.
 #[must_use]
 pub fn list_media_keys() -> HashSet<String> {
@@ -1010,6 +1060,7 @@ fn encode_stored_secret_msg(out: &mut Vec<u8>, item: &StoredSecretMessage) {
         DeliveryState::Sent => 1,
         DeliveryState::Read => 2,
         DeliveryState::Failed => 3,
+        DeliveryState::Unconfirmed => 4,
     });
     write_reactions(out, &m.reactions);
     write_attachment(out, m.attachment.as_ref());
@@ -1064,6 +1115,7 @@ fn decode_stored_secret_msg(r: &mut SliceReader<'_>) -> Result<StoredSecretMessa
         1 => DeliveryState::Sent,
         2 => DeliveryState::Read,
         3 => DeliveryState::Failed,
+        4 => DeliveryState::Unconfirmed,
         _ => return Err(ClientError::InvalidState("invalid delivery state")),
     };
     let reactions = read_reactions(r)?;

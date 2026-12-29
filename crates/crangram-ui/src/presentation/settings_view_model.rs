@@ -48,11 +48,17 @@ fn build_settings_state(
     }
 }
 
+use super::InactivityEditor;
+
 pub(crate) struct SettingsViewModel {
+    inactivity_editor: MutableStateFlow<InactivityEditor>,
     telegram: TelegramRepository,
     appearance: AppearanceRepository,
     ui_state: StateFlow<SettingsViewData>,
     page: MutableStateFlow<super::SettingsPage>,
+    showing_folders: MutableStateFlow<bool>,
+    contacts_import_error: MutableStateFlow<Option<String>>,
+    showing_privacy: MutableStateFlow<bool>,
     _scope: MainScope,
 }
 
@@ -80,8 +86,12 @@ impl SettingsViewModel {
 
         Self {
             page: MutableStateFlow::new(super::SettingsPage::Overview),
+            showing_folders: MutableStateFlow::new(false),
+            contacts_import_error: MutableStateFlow::new(None),
+            showing_privacy: MutableStateFlow::new(false),
             telegram,
             appearance: services.appearance.clone(),
+            inactivity_editor: MutableStateFlow::new(InactivityEditor::Closed),
             ui_state,
             _scope: scope,
         }
@@ -153,6 +163,108 @@ impl SettingsViewModel {
         }
     }
 
+    pub(crate) fn showing_folders(&self) -> StateFlow<bool> {
+        self.showing_folders.as_state_flow()
+    }
+
+    pub(crate) fn dialogs(&self) -> StateFlow<crate::data::DialogsSlice> {
+        self.telegram.dialogs()
+    }
+
+    pub(crate) fn on_open_folders(&self) {
+        self.showing_folders.set(true);
+    }
+
+    pub(crate) fn on_close_folders(&self) {
+        self.showing_folders.set(false);
+    }
+
+    pub(crate) fn on_save_folder(&self, rule: crangram_client::FolderRule) {
+        self.telegram.dispatch(ClientCommand::SaveFolder(rule));
+    }
+
+    pub(crate) fn on_delete_folder(&self, id: i32) {
+        self.telegram.dispatch(ClientCommand::DeleteFolder(id));
+    }
+
+    pub(crate) fn on_reorder_folders(&self, order: Vec<i32>) {
+        self.telegram.dispatch(ClientCommand::ReorderFolders(order));
+    }
+
+    pub(crate) fn showing_privacy(&self) -> StateFlow<bool> {
+        self.showing_privacy.as_state_flow()
+    }
+
+    pub(crate) fn privacy_settings(&self) -> StateFlow<crangram_client::PrivacySettingsState> {
+        self.telegram.privacy_settings()
+    }
+
+    pub(crate) fn dialogs_slice(&self) -> StateFlow<crate::data::DialogsSlice> {
+        self.telegram.dialogs()
+    }
+
+    /// Keep server exceptions available even after a dialog or contact disappears locally.
+    pub(crate) fn privacy_choices(
+        rule: &crangram_client::PrivacyRuleView,
+        dialogs: &crate::data::DialogsSlice,
+    ) -> Vec<crangram_client::PrivacyPeerEntry> {
+        use crangram_client::PrivacyPeerEntry;
+        let mut seen = std::collections::HashSet::new();
+        let mut rows = Vec::new();
+        let mut add = |id, is_chat, name: &str| {
+            if seen.insert((is_chat, id)) {
+                rows.push(PrivacyPeerEntry {
+                    id,
+                    is_chat,
+                    name: name.to_owned(),
+                });
+            }
+        };
+        for entry in rule
+            .always_allow_users
+            .iter()
+            .chain(&rule.never_allow_users)
+            .chain(&rule.always_allow_chats)
+            .chain(&rule.never_allow_chats)
+        {
+            add(entry.id, entry.is_chat, &entry.name);
+        }
+        for contact in dialogs.contacts.iter() {
+            add(contact.user_id, false, &contact.name);
+        }
+        for dialog in dialogs.dialogs.iter() {
+            match dialog.id {
+                ChatId::User(id) => add(id, false, &dialog.title),
+                ChatId::Group(id) | ChatId::Channel(id) => add(id, true, &dialog.title),
+                ChatId::Secret(_) => {}
+            }
+        }
+        rows
+    }
+
+    pub(crate) fn on_open_privacy(&self) {
+        self.showing_privacy.set(true);
+        self.on_load_privacy_settings();
+    }
+
+    pub(crate) fn on_close_privacy(&self) {
+        self.showing_privacy.set(false);
+    }
+
+    pub(crate) fn on_load_privacy_settings(&self) {
+        self.telegram.dispatch(ClientCommand::LoadPrivacySettings);
+    }
+
+    pub(crate) fn on_load_privacy_setting(&self, kind: crangram_client::PrivacySettingKind) {
+        self.telegram
+            .dispatch(ClientCommand::LoadPrivacySetting(kind));
+    }
+
+    pub(crate) fn on_set_privacy_setting(&self, update: crangram_client::PrivacyRuleUpdate) {
+        self.telegram
+            .dispatch(ClientCommand::SetPrivacySetting(update));
+    }
+
     pub(crate) fn blocked(&self) -> StateFlow<Arc<BlockedPeers>> {
         self.telegram.blocked()
     }
@@ -216,8 +328,103 @@ impl SettingsViewModel {
             .dispatch(ClientCommand::TerminateOtherSessions);
     }
 
+    pub(crate) fn inactivity_editor(&self) -> StateFlow<InactivityEditor> {
+        self.inactivity_editor.as_state_flow()
+    }
+
+    pub(crate) fn inactivity(&self) -> StateFlow<crangram_client::AccountInactivity> {
+        self.telegram.inactivity()
+    }
+
+    pub(crate) fn on_open_inactivity(&self) {
+        self.inactivity_editor.set(InactivityEditor::Edit);
+        self.telegram.dispatch(ClientCommand::LoadInactivity);
+    }
+
+    pub(crate) fn on_cancel_inactivity(&self) {
+        self.inactivity_editor
+            .set(match self.inactivity_editor.value() {
+                InactivityEditor::Review { .. } => InactivityEditor::Edit,
+                _ => InactivityEditor::Closed,
+            });
+    }
+
+    pub(crate) fn proposed_days(&self, input: &str) -> Option<crangram_client::InactivityDays> {
+        let current = self.inactivity().value().period()?;
+        let clean = input.trim();
+        if !clean.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        crangram_client::InactivityDays::new(clean.parse().ok()?).filter(|days| *days != current)
+    }
+
+    pub(crate) fn on_review_inactivity(&self, input: &str) {
+        if self.inactivity_editor.value() == InactivityEditor::Edit
+            && let Some(current) = self.inactivity().value().period()
+            && let Some(requested) = self.proposed_days(input)
+        {
+            self.inactivity_editor
+                .set(InactivityEditor::Review { current, requested });
+        }
+    }
+
+    pub(crate) fn on_save_inactivity(&self) {
+        if let InactivityEditor::Review { current, requested } = self.inactivity_editor.value() {
+            self.inactivity_editor.set(InactivityEditor::Edit);
+            if self.inactivity().value().period() == Some(current) {
+                self.telegram
+                    .dispatch(ClientCommand::SetInactivity { current, requested });
+            }
+        }
+    }
+
     pub(crate) fn on_clear_cache(&self) {
         self.telegram.dispatch(ClientCommand::ClearCache);
+    }
+
+    pub(crate) fn contacts_sync(&self) -> StateFlow<crangram_client::ContactsSyncState> {
+        self.telegram.contacts_sync()
+    }
+
+    pub(crate) fn contacts_import_error(&self) -> StateFlow<Option<String>> {
+        self.contacts_import_error.as_state_flow()
+    }
+
+    pub(crate) fn on_set_address_book_sync_enabled(&self, enabled: bool) {
+        self.contacts_import_error.set(None);
+        self.telegram
+            .dispatch(ClientCommand::SetAddressBookSyncEnabled(enabled));
+    }
+
+    pub(crate) fn on_import_contacts_handle(&self, handle: cranpose_services::ContentHandle) {
+        let repo = self.telegram.clone();
+        let error_flow = self.contacts_import_error.clone();
+        error_flow.set(None);
+        self._scope.launch(async move {
+            let meta = handle.metadata();
+            let file_name = if meta.name.is_empty() {
+                "contacts.vcf".to_owned()
+            } else {
+                meta.name
+            };
+            match handle.read_all().await {
+                Ok(bytes) => match crangram_client::parse_contacts_file(&file_name, &bytes) {
+                    Ok(contacts) => repo.dispatch(ClientCommand::ImportAddressBook(contacts)),
+                    Err(msg) => error_flow.set(Some(msg)),
+                },
+                Err(err) => error_flow.set(Some(format!("Could not read contacts file: {err}"))),
+            }
+        });
+    }
+
+    pub(crate) fn on_load_saved_contacts(&self) {
+        self.contacts_import_error.set(None);
+        self.telegram.dispatch(ClientCommand::LoadSavedContacts);
+    }
+
+    pub(crate) fn on_delete_synced_contacts(&self) {
+        self.contacts_import_error.set(None);
+        self.telegram.dispatch(ClientCommand::DeleteSyncedContacts);
     }
 
     pub(crate) fn top_peers(&self) -> StateFlow<crangram_client::TopPeersState> {

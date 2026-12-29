@@ -19,6 +19,7 @@ use crate::{
 pub(crate) enum IconKind {
     Menu,
     Lock,
+    LockApp,
     Compose,
     Close,
     ClearSearch,
@@ -77,6 +78,7 @@ impl IconKind {
         match self {
             Self::Menu => "Menu",
             Self::Lock => "Secret chat",
+            Self::LockApp => "Lock CranGram",
             Self::Compose => "New chat",
             Self::Close => "Close",
             Self::ClearSearch => "Clear search",
@@ -294,12 +296,30 @@ pub(crate) fn AccentIconButton(
     spec: IconButtonSpec,
     on_click: impl Fn() + 'static,
 ) {
+    AccentIconButtonEnabled(kind, spec, Modifier::empty(), true, on_click);
+}
+
+#[composable]
+pub(crate) fn AccentIconButtonEnabled(
+    kind: IconKind,
+    spec: IconButtonSpec,
+    modifier: Modifier,
+    enabled: bool,
+    on_click: impl Fn() + 'static,
+) {
     let size = spec.visual_size;
     let fill = animateColorAsState(spec.bg, colour_shift(), "button fill").get();
+    let mut surface = accent_circle(modifier, size, fill)
+        .content_description(kind.label())
+        .semantics(move |config| {
+            config.role = Some(cranpose::SemanticsWidgetRole::Button);
+            config.enabled = enabled;
+        });
+    if enabled {
+        surface = surface.clickable(move |_: Point| on_click());
+    }
     Box(
-        accent_circle(Modifier::empty(), size, fill)
-            .content_description(kind.label())
-            .clickable(move |_: Point| on_click()),
+        surface,
         BoxSpec::new().content_alignment(Alignment::CENTER),
         move || MorphingIcon(kind, spec.fg, size * 0.46),
     );
@@ -403,7 +423,7 @@ fn draw_icon(scope: &mut dyn DrawScope, kind: IconKind, color: Color) {
                 scope.draw_line(brush.clone(), pt(s, 0.16, y), pt(s, 0.84, y), stroke);
             }
         }
-        IconKind::Lock => {
+        IconKind::Lock | IconKind::LockApp => {
             scope.draw_arc(brush.clone(), pt(s, 0.50, 0.40), s * 0.19, PI, PI, stroke);
             scope.draw_round_rect_at(
                 rect_of(s, 0.22, 0.42, 0.56, 0.44),

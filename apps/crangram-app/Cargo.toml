@@ -42,6 +42,7 @@ desktop = [
 ]
 ios = [
     "cranpose/ios",
+    "cranpose/device-auth",
     "cranpose/renderer-wgpu",
     "cranpose/audio",
     "cranpose/video",

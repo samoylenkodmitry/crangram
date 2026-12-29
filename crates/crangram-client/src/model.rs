@@ -290,6 +290,14 @@ pub enum ConnectionStatus {
     Error(String),
 }
 
+impl ConnectionStatus {
+    /// Whether the primary link can take new requests during this phase.
+    #[must_use]
+    pub const fn can_submit_message(&self) -> bool {
+        matches!(self, Self::Syncing | Self::Connected)
+    }
+}
+
 /// Contact notification preference for new accounts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JoinNotification {
@@ -560,6 +568,34 @@ pub struct PollOptionView {
     pub correct: bool,
 }
 
+/// Author's choice of presentation for a new attachment.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AttachmentKind {
+    /// Let the media type choose a photo, video, audio or document bubble.
+    #[default]
+    Media,
+    /// Keep the original bytes and filename as a document.
+    File,
+}
+
+/// The specific message and optional selection addressed by an uploaded file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AttachmentReply {
+    /// Message identifier in the destination thread.
+    pub message_id: i64,
+    /// Selected text with its Telegram UTF-16 offset.
+    pub quote: Option<crate::MessageQuote>,
+}
+
+/// Choices that must survive a platform picker and an asynchronous read.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AttachmentOptions {
+    /// How Telegram should present the attachment.
+    pub kind: AttachmentKind,
+    /// Optional original message or excerpt.
+    pub reply: Option<AttachmentReply>,
+}
+
 /// Media attachment displayed inside a message bubble.
 #[derive(Clone, Debug, PartialEq)]
 pub enum MessageAttachment {
@@ -766,8 +802,19 @@ pub enum DeliveryState {
     Sent,
     /// Read by the peer.
     Read,
+    /// The cloud message lost its receipt. The original request can be retried.
+    Unconfirmed,
     /// Failed to send.
     Failed,
+}
+
+/// An author decision after a cloud message lost its receipt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MessageRecovery {
+    /// Resend the same request with its original Telegram random ID.
+    Retry,
+    /// Discard the local copy. This cannot revoke a message on Telegram.
+    Dismiss,
 }
 
 /// One message rendered inside a conversation timeline.
@@ -1187,6 +1234,8 @@ pub struct ChatInfoView {
     pub shared_through: Option<crate::HistoryDay>,
     /// Shared content items for `active_tab`.
     pub shared_items: Vec<SharedMediaItem>,
+    /// Permission-aware history deletion and auto-delete timer capabilities for this chat.
+    pub history_cleanup: crate::HistoryCleanupCapabilities,
     /// Optional avatar bytes.
     pub avatar_bytes: Option<SharedBytes>,
     /// Fallback avatar palette index.
@@ -1563,6 +1612,10 @@ pub struct AppSnapshot {
     pub profile: Option<AccountProfile>,
     /// Folder tabs.
     pub folders: Vec<FolderTab>,
+    /// Editable custom folder filter rules in account display order.
+    pub folder_rules: Vec<crate::FolderRule>,
+    /// Async status for folder creation, edits, deletion, and reordering.
+    pub folder_editor: crate::FolderEditorState,
     /// Shared folder invitations, incoming invite previews, updates, and leave suggestions (`D02`).
     pub shared_folders: crate::SharedFoldersState,
     /// Active folder ID.
@@ -1571,6 +1624,8 @@ pub struct AppSnapshot {
     pub dialogs: Vec<DialogSummary>,
     /// The chats of the other folders. A swipe shows them before their folder is active.
     pub folder_pages: Vec<FolderPage>,
+    /// Progress and partial-failure summary for the latest batch dialog operation.
+    pub dialog_batch: Option<crate::DialogBatchSummary>,
     /// Currently open chat ID.
     pub active_chat: Option<ChatId>,
     /// Messages in the active chat (oldest to newest).
@@ -1637,6 +1692,8 @@ pub struct AppSnapshot {
     pub chat_info: Option<ChatInfoView>,
     /// Active interactive spam, message, or peer report flow, if open.
     pub report_flow: Option<ReportFlow>,
+    /// Account lifetime after inactivity on every device.
+    pub inactivity: crate::AccountInactivity,
     /// Open group/channel editable settings dialog state.
     pub chat_settings: crate::ChatSettingsState,
     /// Open group/channel invite links and pending join requests state (`G06`).
@@ -1657,6 +1714,10 @@ pub struct AppSnapshot {
     pub blocked: Arc<BlockedPeers>,
     /// Logged-in user's extended profile editor state (`D07`).
     pub self_extended_profile: crate::SelfExtendedProfileState,
+    /// Account-wide default auto-delete timer for newly started chats.
+    pub default_history_ttl: crate::DefaultHistoryTtlState,
+    /// Account privacy rules and per-peer exceptions (`A06`).
+    pub privacy_settings: crate::PrivacySettingsState,
     /// Notification category defaults, per-chat override, and custom exceptions (`C09`).
     pub notify_settings: crate::NotifySettingsState,
     /// Two-step verification password and recovery email state (`A03`).
@@ -1713,6 +1774,8 @@ pub struct AppSnapshot {
     pub has_more_dialogs: bool,
     /// Whether an additional page of dialogs is currently loading.
     pub dialogs_loading: bool,
+    /// Contact management and opt-in address-book sync state (`D05`).
+    pub contacts_sync: crate::ContactsSyncState,
     /// Synchronized frequent peers and opt-out state (`contacts.getTopPeers`).
     pub top_peers: crate::TopPeersState,
     /// Voice/video transcription and message/caption translation state (`C06`).
@@ -1790,6 +1853,12 @@ pub enum ClientCommand {
     LogOut,
     /// Selects a folder filter tab.
     SelectFolder(i32),
+    /// Creates or updates a Telegram chat folder (`messages.updateDialogFilter`).
+    SaveFolder(crate::FolderRule),
+    /// Deletes a custom Telegram chat folder by ID (`messages.updateDialogFilter`).
+    DeleteFolder(i32),
+    /// Persists a new display order for custom chat folders (`messages.updateDialogFiltersOrder`).
+    ReorderFolders(Vec<i32>),
     /// Opens a chat (or closes with `None` on mobile back).
     OpenChat(Option<ChatId>),
     /// Refreshes dialogs and contacts.
@@ -1845,6 +1914,15 @@ pub enum ClientCommand {
         /// Normal or silent notification delivery.
         delivery_mode: SendDeliveryMode,
     },
+    /// Resolves an unconfirmed local message after a lost receipt.
+    RecoverMessage {
+        /// Action selected by the author.
+        action: MessageRecovery,
+        /// Chat that owns the outgoing message.
+        chat: ChatId,
+        /// ID of the unconfirmed local bubble.
+        random_id: i64,
+    },
     /// Forwards one cloud message with its original attribution.
     ForwardMessage {
         /// Chat containing the original message.
@@ -1863,6 +1941,8 @@ pub enum ClientCommand {
         /// Writable cloud chat selected by the user.
         destination: ChatId,
     },
+    /// Forwards one or more cloud messages to one or more chats with options and optional comment.
+    ForwardBatch(crate::ForwardBatch),
     /// Edits an existing outgoing cloud message.
     EditMessage {
         /// Target chat.
@@ -1923,8 +2003,10 @@ pub enum ClientCommand {
     ClearMessageReactions,
     /// Sends a file or image attachment chosen via `cranpose_services` picker.
     SendAttachment {
-        /// Target chat.
-        chat: ChatId,
+        /// Destination captured when the user started the upload.
+        target: crate::client::DraftTarget,
+        /// Presentation and reply selected in the composer.
+        options: AttachmentOptions,
         /// Filename.
         file_name: String,
         /// MIME type.
@@ -2285,6 +2367,19 @@ pub enum ClientCommand {
     ReportBack,
     /// Closes the active report flow and cancels any pending report request.
     CloseReport,
+    /// Deletes full or UTC date-range chat history with permission-aware audience selection.
+    DeleteChatHistory(crate::HistoryDeleteRequest),
+    /// Updates the per-chat automatic message deletion timer (`messages.setHistoryTTL`, seconds; `0` = off).
+    SetChatHistoryTtl {
+        /// Target conversation.
+        chat: ChatId,
+        /// Auto-delete period in seconds (`0` disables auto-delete).
+        period: i32,
+    },
+    /// Fetches the account-wide default auto-delete timer (`messages.getDefaultHistoryTTL`).
+    LoadDefaultHistoryTtl,
+    /// Saves the account-wide default auto-delete timer (`messages.setDefaultHistoryTTL`, seconds; `0` = off).
+    SetDefaultHistoryTtl(i32),
     /// Creates a new cloud group chat with optional initial contacts.
     CreateGroup {
         /// Group title.
@@ -2326,6 +2421,15 @@ pub enum ClientCommand {
     TerminateSession(i64),
     /// Terminates all other active Telegram sessions except the current device.
     TerminateOtherSessions,
+    /// Read the inactivity period from Telegram.
+    LoadInactivity,
+    /// Apply the change confirmed against a known account setting.
+    SetInactivity {
+        /// Period displayed during confirmation.
+        current: crate::InactivityDays,
+        /// Requested new period.
+        requested: crate::InactivityDays,
+    },
     /// Loads the user's installed sticker packs (`messages.getAllStickers`).
     LoadStickerSets,
     /// Loads all stickers belonging to a specific sticker set (`messages.getStickerSet`).
@@ -2560,6 +2664,65 @@ pub enum ClientCommand {
         /// Optional expiration timestamp in Unix seconds.
         until: Option<i32>,
     },
+    /// Reorders pinned cloud dialogs inside All Chats (`0`) or Archived Chats (`1`).
+    ReorderPinnedDialogs {
+        /// Target folder (`0` = main, `1` = archived).
+        folder_id: i32,
+        /// Desired top-to-bottom order of pinned chats in the folder.
+        order: Vec<ChatId>,
+    },
+    /// Runs a batch action across selected dialogs with per-chat failure reporting.
+    BatchDialogs {
+        /// Batch operation to perform.
+        action: crate::DialogBatchAction,
+        /// Selected dialog IDs.
+        chats: Vec<ChatId>,
+    },
+    /// Dismisses the latest batch dialog summary banner.
+    DismissDialogBatchSummary,
+    /// Creates a Telegram contact by phone number (`contacts.importContacts`).
+    CreateContactByPhone {
+        /// International phone number.
+        phone: String,
+        /// Contact first name.
+        first_name: String,
+        /// Optional contact last name.
+        last_name: String,
+    },
+    /// Adds an existing Telegram user as a contact or renames an existing contact (`contacts.addContact`).
+    SaveContact {
+        /// Telegram user ID.
+        user_id: i64,
+        /// Optional access hash hint when the user is not yet in `users`.
+        access_hash: i64,
+        /// Contact first name.
+        first_name: String,
+        /// Optional contact last name.
+        last_name: String,
+        /// Optional phone number to store with the contact.
+        phone: String,
+        /// Whether to grant the contact an exception to view the caller's phone number.
+        share_phone: bool,
+    },
+    /// Deletes a Telegram contact (`contacts.deleteContacts`).
+    DeleteContact {
+        /// Telegram user ID to remove from contacts.
+        user_id: i64,
+    },
+    /// Persists the explicit opt-in preference for address-book contact syncing.
+    SetAddressBookSyncEnabled(bool),
+    /// Imports an explicit batch of address-book contacts when opt-in sync is enabled (`contacts.importContacts`).
+    ImportAddressBook(Vec<crate::AddressBookContact>),
+    /// Loads previously synced phone contacts stored on Telegram (`contacts.getSaved`).
+    LoadSavedContacts,
+    /// Deletes all previously synced phone contacts from Telegram's servers (`contacts.resetSaved`).
+    DeleteSyncedContacts,
+    /// Loads all seven account privacy categories (`account.getPrivacy`).
+    LoadPrivacySettings,
+    /// Refreshes one account privacy category (`account.getPrivacy`).
+    LoadPrivacySetting(crate::PrivacySettingKind),
+    /// Updates one account privacy category and its per-peer exceptions (`account.setPrivacy`).
+    SetPrivacySetting(crate::PrivacyRuleUpdate),
     /// Opens editable group/channel settings and fetches authoritative `ChatFull` metadata.
     OpenChatSettings(ChatId),
     /// Closes the group/channel settings modal.

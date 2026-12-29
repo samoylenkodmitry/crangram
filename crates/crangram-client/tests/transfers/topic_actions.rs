@@ -9,7 +9,7 @@ use crangram_tl::{
 };
 
 use super::{
-    dialogs::{deliver, forum_dialogs},
+    dialogs::forum_dialogs,
     forum::{FORUM, page, topic},
     support::{Reply, SignedIn, blobs::lock, calls},
 };
@@ -117,23 +117,7 @@ fn a_topic_read_and_a_remote_general_read_decrement_the_forum_once_each() {
             assert!(matches!(req.peer,enums::InputPeer::Channel(peer) if peer.channel_id==FORUM));
             return Reply::Result(true.to_bytes());
         }
-        if calls::<functions::messages::ToggleDialogPin>(query) {
-            return Reply::Update(
-                types::UpdateShort {
-                    update: enums::Update::ReadChannelDiscussionInbox(Box::new(
-                        types::UpdateReadChannelDiscussionInbox {
-                            channel_id: FORUM,
-                            top_msg_id: GENERAL,
-                            read_max_id: 70,
-                            broadcast_id: None,
-                            broadcast_post: None,
-                        },
-                    )),
-                    date: 1,
-                }
-                .to_bytes(),
-            );
-        }
+
         Reply::Silence
     });
     perform(&mut app, GROUP, TopicAction::MarkRead);
@@ -145,7 +129,21 @@ fn a_topic_read_and_a_remote_general_read_decrement_the_forum_once_each() {
             .iter()
             .all(|row| (row.unread_count == 0) == (row.id == GROUP))
     );
-    deliver(&mut app);
+    app.deliver(
+        types::UpdateShort {
+            update: enums::Update::ReadChannelDiscussionInbox(Box::new(
+                types::UpdateReadChannelDiscussionInbox {
+                    channel_id: FORUM,
+                    top_msg_id: GENERAL,
+                    read_max_id: 70,
+                    broadcast_id: None,
+                    broadcast_post: None,
+                },
+            )),
+            date: 1,
+        }
+        .to_bytes(),
+    );
     let state = app.client.snapshot_ref();
     assert_eq!(state.dialogs[0].unread_count, 0);
     assert!(state.forum_topics.iter().all(|row| row.unread_count == 0));

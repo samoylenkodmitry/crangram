@@ -1,6 +1,7 @@
 // Conversation timeline pane with reversed layout, grouping, dividers, popovers, drafts, and composer.
 
 mod saved_sheet;
+mod unconfirmed_message;
 
 use std::{
     cell::{Cell, RefCell},
@@ -2371,6 +2372,7 @@ pub(crate) fn MessageItemRow(
     }
 
     let outgoing = data.msg.outgoing;
+    let unconfirmed = outgoing && data.msg.delivery == DeliveryState::Unconfirmed;
     let msg_id = data.msg.id;
     let bubble_bg = if outgoing {
         palette.bubble_out
@@ -2391,9 +2393,12 @@ pub(crate) fn MessageItemRow(
         DeliveryState::Pending => IconKind::Clock,
         DeliveryState::Sent => IconKind::Check,
         DeliveryState::Read => IconKind::DoubleCheck,
-        DeliveryState::Failed => IconKind::Alert,
+        DeliveryState::Failed | DeliveryState::Unconfirmed => IconKind::Alert,
     };
-    let delivery_color = if data.msg.delivery == DeliveryState::Failed {
+    let delivery_color = if matches!(
+        data.msg.delivery,
+        DeliveryState::Failed | DeliveryState::Unconfirmed
+    ) {
         palette.danger_red
     } else {
         meta_color
@@ -2510,6 +2515,9 @@ pub(crate) fn MessageItemRow(
                     Column(
                         bubble_mod
                             .clickable(move |_: Point| {
+                                if unconfirmed {
+                                    return;
+                                }
                                 let _ = bubble_focus.clear_focus();
                                 if !selected_ids.get_non_reactive().ids.is_empty() {
                                     toggle_selected_id(selected_ids, chat_id, msg_id);
@@ -2732,7 +2740,15 @@ pub(crate) fn MessageItemRow(
                                     text_style(13.0, FontWeight::NORMAL, palette.text_secondary),
                                 );
                             }
-                            let wide_bubble = msg_body.attachment.is_some()
+                            if unconfirmed {
+                                key((chat_id, msg_id), || {
+                                    unconfirmed_message::UnconfirmedMessage(
+                                        chat_id, msg_id, palette, vm,
+                                    );
+                                });
+                            }
+                            let wide_bubble = unconfirmed
+                                || msg_body.attachment.is_some()
                                 || msg_body.text.chars().count() > 28
                                 || msg_body.reply_preview.is_some();
                             if let (ChatId::Channel(channel_id), Some(info), Ok(post_id)) =
@@ -3785,6 +3801,12 @@ pub(crate) fn ComposerArea(
     let insets = window_insets();
     let bottom_pad = insets.safe_area.bottom.max(insets.ime.bottom);
 
+    let offline = !vm
+        .get()
+        .connection()
+        .collectAsStateWithLifecycle()
+        .get()
+        .can_submit_message();
     let send_cb = send_override.unwrap_or_else(|| {
         Callback::new(move || {
             if vm.get().on_submit_composer(chat_id, &composer_state.text()) {
@@ -3799,6 +3821,15 @@ pub(crate) fn ComposerArea(
             .padding_each(2.0, 2.0, 2.0, bottom_pad),
         ColumnSpec::new(),
         move || {
+            if offline && composer_state.with_text(|text| !text.trim().is_empty()) {
+                ComposerNotice(
+                    Modifier::empty().test_tag("composer-offline"),
+                    Some(IconKind::Clock),
+                    "Offline. Retry when connected.".into(),
+                    palette,
+                    || {},
+                );
+            }
             crate::bot_interactions_ui::BotComposerPanel(
                 chat_id,
                 composer_state,
@@ -3946,7 +3977,7 @@ pub(crate) fn ComposerArea(
                                     palette.text_primary,
                                     move || {
                                         show_attach.set(false);
-                                        vm.get().on_pick_attachment(chat_id, AttachmentKind::Photo);
+                                        vm.get().on_pick_attachment(chat_id, AttachmentKind::Media);
                                     },
                                 );
                                 ActionChip(
@@ -4059,6 +4090,7 @@ pub(crate) fn ComposerArea(
                     composer_focus: composer_focus.clone(),
                     on_up_empty: on_up_empty.clone(),
                     send_cb: send_cb.clone(),
+                    can_submit: !offline && !pending,
                     show_emojis,
                     show_attach,
                     send_as: send_as_for_slot,
@@ -4162,6 +4194,7 @@ struct ComposerInputSlot {
     composer_focus: FocusRef,
     on_up_empty: Callback,
     send_cb: Callback,
+    can_submit: bool,
     show_emojis: MutableState<bool>,
     show_attach: MutableState<bool>,
     send_as: Option<crangram_client::SendAsState>,
@@ -4291,9 +4324,21 @@ fn ComposerInputOrRecordingSlot(
             } else {
                 IconKind::Mic
             };
-            AccentIconButton(
+            let enabled = !has_text || slot.can_submit;
+            let spec = if enabled {
+                IconButtonSpec::round(palette.accent, palette.text_on_accent, 42.0)
+            } else {
+                IconButtonSpec::round(palette.surface, palette.text_muted, 42.0)
+            };
+            crate::icons::AccentIconButtonEnabled(
                 kind,
-                IconButtonSpec::round(palette.accent, palette.text_on_accent, 42.0),
+                spec,
+                Modifier::empty().test_tag(if has_text {
+                    "composer-send-btn"
+                } else {
+                    "composer-mic-btn"
+                }),
+                enabled,
                 move || {
                     if has_text {
                         send.call();

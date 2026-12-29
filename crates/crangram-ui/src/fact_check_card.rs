@@ -69,7 +69,7 @@ pub(crate) fn FactCheckCard(
             );
 
             if !body_text.is_empty() {
-                RichEntityText(&body_text, &body_entities, palette, vm);
+                RichEntityText(message_id, &body_text, &body_entities, palette, vm);
             } else if loading {
                 Text(
                     "Loading fact-check…",

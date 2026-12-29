@@ -1,21 +1,10 @@
 //! Shared dialogs for client tests against the in-memory data center.
-use crangram_client::ClientCommand;
 use crangram_tl::{
     TlDeserialize, TlSerialize, TlWriter,
     api::{enums, types},
 };
 
-use super::{
-    forum::{self, FORUM},
-    support::{CHAT, SignedIn},
-};
-pub(super) fn deliver(app: &mut SignedIn) {
-    app.client.dispatch(ClientCommand::PinDialog {
-        chat: CHAT,
-        pinned: true,
-    });
-    app.client.tick();
-}
+use super::forum::{self, FORUM};
 
 pub(super) fn settings(mute_until: i32) -> types::PeerNotifySettings {
     types::PeerNotifySettings {

@@ -16,10 +16,11 @@ use crangram_tl::{
             SendMessageAction,
         },
         types::{
-            DecryptedMessageActionCommitKey, DecryptedMessageActionNotifyLayer,
-            DecryptedMessageActionSetMessageTtl, DecryptedMessageLayer, DecryptedMessageMediaEmpty,
-            DecryptedMessageServiceV8, DecryptedMessageServiceV17, DecryptedMessageV8,
-            DecryptedMessageV17, DecryptedMessageV45, DecryptedMessageV73,
+            DecryptedMessageActionCommitKey, DecryptedMessageActionFlushHistory,
+            DecryptedMessageActionNotifyLayer, DecryptedMessageActionSetMessageTtl,
+            DecryptedMessageLayer, DecryptedMessageMediaEmpty, DecryptedMessageServiceV8,
+            DecryptedMessageServiceV17, DecryptedMessageV8, DecryptedMessageV17,
+            DecryptedMessageV45, DecryptedMessageV73,
         },
     },
 };
@@ -514,6 +515,17 @@ impl SecretChat {
         let encrypted = self.encrypt_action(action, random_id, entropy, now_unix_secs)?;
         self.ttl_seconds = ttl_seconds;
         Ok(encrypted)
+    }
+
+    /// Encrypts a `decryptedMessageActionFlushHistory` requesting history wipe on the peer.
+    pub fn encrypt_flush_history(
+        &mut self,
+        random_id: i64,
+        entropy: &[u8],
+        now_unix_secs: i32,
+    ) -> Result<Vec<u8>, SecretError> {
+        let action = DecryptedMessageAction::FlushHistory(DecryptedMessageActionFlushHistory);
+        self.encrypt_action(action, random_id, entropy, now_unix_secs)
     }
 
     /// Decrypts an incoming Secret Chat payload, validates fingerprints and seqnos,

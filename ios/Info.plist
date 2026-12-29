@@ -28,6 +28,8 @@
 	<true/>
 	<key>MinimumOSVersion</key>
 	<string>16.0</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Unlock CranGram with your device screen lock.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Share live camera video during Telegram video calls.</string>
 	<key>NSMicrophoneUsageDescription</key>

@@ -1,0 +1,361 @@
+//! The fake DC sees upload parts separately from the final message request.
+
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
+
+use crangram_client::{
+    AttachmentOptions, ClientCommand, ConnectionStatus, DeliveryState, ExportContent,
+    MessageRecovery,
+    client::DraftTarget,
+    media::UPLOAD_PART_BYTES,
+    storage::{load_cached_message_media, load_drafts},
+};
+use crangram_tl::{
+    TlDeserialize, TlSerialize,
+    api::functions::{messages::SendMedia, upload::SaveFilePart},
+};
+
+use super::{AfterReconnect, CHAT, Reply, SignedIn, accepted};
+
+fn send_document() -> ClientCommand {
+    ClientCommand::SendAttachment {
+        target: DraftTarget {
+            chat: CHAT,
+            topic_id: None,
+        },
+        options: AttachmentOptions::default(),
+        file_name: "notes.txt".into(),
+        mime_type: "text/plain".into(),
+        bytes: vec![b'x'; UPLOAD_PART_BYTES + 1],
+        caption: "Reading notes".into(),
+    }
+}
+
+#[test]
+fn media_lost_receipt_reuses_the_upload_and_keeps_the_document_exportable() {
+    let parts = Arc::new(AtomicUsize::new(0));
+    let observer = Arc::clone(&parts);
+    let mut expected = None;
+    let mut app = SignedIn::new(move |query| {
+        if let Ok(part) = SaveFilePart::from_bytes(query) {
+            assert_eq!(
+                part.file_part as usize,
+                observer.fetch_add(1, Ordering::SeqCst)
+            );
+            return Reply::Result(true.to_bytes());
+        }
+        let Ok(mut req) = SendMedia::from_bytes(query) else {
+            return Reply::Silence;
+        };
+        assert_eq!(req.message, "Reading notes");
+        if let Some(original) = &expected {
+            assert_eq!(query, original);
+            return accepted();
+        }
+        req.clear_draft = false;
+        expected = Some(req.to_bytes());
+        Reply::Disconnect
+    });
+    app.client.dispatch(send_document());
+    assert!(app.tick_until(|client| matches!(
+        client.snapshot_ref().connection,
+        ConnectionStatus::Error(_)
+    )));
+    let row = &app.client.snapshot_ref().active_messages[0];
+    assert_eq!(row.delivery, DeliveryState::Unconfirmed);
+    let random_id = row.id;
+    let _clock = AfterReconnect::advance();
+    assert!(app.tick_until(|c| c.snapshot_ref().connection.can_submit_message()));
+    app.client.dispatch(ClientCommand::SaveDraft {
+        chat: CHAT,
+        text: "Later".into(),
+    });
+    for _ in 0..2 {
+        app.client.dispatch(ClientCommand::RecoverMessage {
+            chat: CHAT,
+            random_id,
+            action: MessageRecovery::Retry,
+        });
+    }
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .active_messages
+            .first()
+            .is_some_and(|m| m.id == 91)
+    }));
+    let [row] = app.client.snapshot_ref().active_messages.as_slice() else {
+        panic!("one document")
+    };
+    assert_eq!(row.delivery, DeliveryState::Sent);
+    assert_eq!(parts.load(Ordering::SeqCst), 2);
+    assert_eq!(load_drafts().expect("drafts")[&CHAT.stable_key()], "Later");
+    app.client.dispatch(ClientCommand::RequestExportMedia {
+        chat: CHAT,
+        message_id: 91,
+    });
+    app.client.tick();
+    let export = app
+        .client
+        .snapshot_ref()
+        .pending_export
+        .as_ref()
+        .expect("export of confirmed upload");
+    assert_eq!(export.file_name, "notes.txt");
+    let ExportContent::Bytes(bytes) = &export.content else {
+        panic!("cached bytes")
+    };
+    assert_eq!(bytes.as_slice(), vec![b'x'; UPLOAD_PART_BYTES + 1]);
+    assert!(load_cached_message_media(CHAT, random_id).is_none());
+}
+
+#[test]
+fn media_lost_receipt_a_rejected_part_cannot_leave_the_clock_running() {
+    let parts = Arc::new(AtomicUsize::new(0));
+    let observer = Arc::clone(&parts);
+    let mut app = SignedIn::new(move |query| {
+        assert!(SendMedia::from_bytes(query).is_err());
+        if SaveFilePart::from_bytes(query).is_ok() {
+            observer.fetch_add(1, Ordering::SeqCst);
+            return Reply::Result(false.to_bytes());
+        }
+        Reply::Silence
+    });
+    app.client.dispatch(send_document());
+    assert!(app.tick_until(|_| parts.load(Ordering::SeqCst) > 0));
+    app.client.tick();
+    assert_eq!(
+        app.client.snapshot_ref().active_messages[0].delivery,
+        DeliveryState::Failed
+    );
+}
+
+#[test]
+fn media_lost_receipt_before_the_final_part_only_resumes_unacknowledged_bytes() {
+    let mut upload_id = None;
+    let mut parts = Vec::new();
+    let mut app = SignedIn::new(move |query| {
+        if let Ok(part) = SaveFilePart::from_bytes(query) {
+            assert_eq!(*upload_id.get_or_insert(part.file_id), part.file_id);
+            parts.push(part.file_part);
+            return match parts.as_slice() {
+                [0] | [0, 1, 1] => Reply::Result(true.to_bytes()),
+                [0, 1] => Reply::Disconnect,
+                _ => panic!("unexpected part sequence {parts:?}"),
+            };
+        }
+        if SendMedia::from_bytes(query).is_ok() {
+            assert_eq!(parts, [0, 1, 1]);
+            return accepted();
+        }
+        Reply::Silence
+    });
+    app.client.dispatch(send_document());
+    assert!(app.tick_until(|client| matches!(
+        client.snapshot_ref().connection,
+        ConnectionStatus::Error(_)
+    )));
+    let row = &app.client.snapshot_ref().active_messages[0];
+    assert_eq!(row.delivery, DeliveryState::Pending);
+    let random_id = row.id;
+    let _clock = AfterReconnect::advance();
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .active_messages
+            .first()
+            .is_some_and(|m| m.id == 91)
+    }));
+    assert_eq!(
+        app.client.snapshot_ref().active_messages[0].delivery,
+        DeliveryState::Sent
+    );
+    assert!(load_cached_message_media(CHAT, random_id).is_none());
+    assert!(load_cached_message_media(CHAT, 91).is_some());
+}
+
+#[test]
+fn media_lost_receipt_dismissal_discards_only_the_pending_file() {
+    let mut sent = false;
+    let mut app = SignedIn::new(move |query| {
+        if SaveFilePart::from_bytes(query).is_ok() {
+            return Reply::Result(true.to_bytes());
+        }
+        if SendMedia::from_bytes(query).is_ok() {
+            assert!(!sent);
+            sent = true;
+            return Reply::Disconnect;
+        }
+        Reply::Silence
+    });
+    app.client.dispatch(send_document());
+    assert!(app.tick_until(|client| matches!(
+        client.snapshot_ref().connection,
+        ConnectionStatus::Error(_)
+    )));
+    let random_id = app.client.snapshot_ref().active_messages[0].id;
+    assert!(load_cached_message_media(CHAT, random_id).is_some());
+    app.client.dispatch(ClientCommand::RecoverMessage {
+        chat: CHAT,
+        random_id,
+        action: MessageRecovery::Dismiss,
+    });
+    app.client.tick();
+    assert!(app.client.snapshot_ref().active_messages.is_empty());
+    assert!(load_cached_message_media(CHAT, random_id).is_none());
+    let _clock = AfterReconnect::advance();
+    assert!(app.tick_until(|c| c.snapshot_ref().connection.can_submit_message()));
+    app.client.dispatch(ClientCommand::RecoverMessage {
+        chat: CHAT,
+        random_id,
+        action: MessageRecovery::Retry,
+    });
+    app.client.tick();
+    assert!(app.client.snapshot_ref().active_messages.is_empty());
+}
+
+#[test]
+fn original_file_preserves_the_selected_jpeg_and_never_clears_a_text_draft() {
+    use crangram_client::{AttachmentKind, MessageAttachment};
+    use crangram_tl::api::enums::{DocumentAttribute, InputMedia};
+    for kind in [AttachmentKind::File, AttachmentKind::Media] {
+        let mut app = SignedIn::new(move |query| {
+            if let Ok(part) = SaveFilePart::from_bytes(query) {
+                assert_eq!(part.bytes, b"unchanged image payload");
+                return Reply::Result(true.to_bytes());
+            }
+            let Ok(req) = SendMedia::from_bytes(query) else {
+                return Reply::Silence;
+            };
+            assert!(!req.clear_draft);
+            match (kind, req.media) {
+                (AttachmentKind::File, InputMedia::UploadedDocument(file)) => {
+                    assert!(file.force_file);
+                    assert_eq!(file.mime_type, "image/jpeg");
+                    assert!(
+                        matches!(file.attributes.as_slice(),[DocumentAttribute::Filename(name)] if name.file_name=="cover.jpg")
+                    );
+                }
+                (AttachmentKind::Media, InputMedia::UploadedPhoto(_)) => {}
+                _ => panic!("wrong upload kind"),
+            }
+            accepted()
+        });
+        app.client.dispatch(ClientCommand::SaveDraft {
+            chat: CHAT,
+            text: "Keep this text".into(),
+        });
+        app.client.dispatch(ClientCommand::SendAttachment {
+            target: DraftTarget {
+                chat: CHAT,
+                topic_id: None,
+            },
+            options: AttachmentOptions { kind, reply: None },
+            file_name: "cover.jpg".into(),
+            mime_type: "image/jpeg".into(),
+            bytes: b"unchanged image payload".to_vec(),
+            caption: "Cover".into(),
+        });
+        assert!(app.tick_until(|c| {
+            c.snapshot_ref()
+                .active_messages
+                .first()
+                .is_some_and(|m| m.id == 91)
+        }));
+        let row = &app.client.snapshot_ref().active_messages[0];
+        assert!(matches!(
+            (kind, &row.attachment),
+            (
+                AttachmentKind::File,
+                Some(MessageAttachment::Document {
+                    downloaded: true,
+                    ..
+                })
+            ) | (
+                AttachmentKind::Media,
+                Some(MessageAttachment::Photo { bytes: Some(_), .. })
+            )
+        ));
+        assert_eq!(
+            load_drafts().expect("drafts")[&CHAT.stable_key()],
+            "Keep this text"
+        );
+        assert_eq!(
+            load_cached_message_media(CHAT, 91)
+                .expect("original")
+                .as_slice(),
+            b"unchanged image payload"
+        );
+    }
+}
+
+#[test]
+fn a_picker_uses_the_original_topic_and_the_quote_survives_upload() {
+    use crangram_client::{AttachmentKind, AttachmentReply, ChatId, MessageQuote, TopicHistory};
+    use crangram_tl::api::enums::InputReplyTo;
+
+    use super::super::{forum::FORUM, topic_actions::forum_with};
+    let chat = ChatId::Channel(FORUM);
+    let mut app = forum_with(|query| {
+        if SaveFilePart::from_bytes(query).is_ok() {
+            return Reply::Result(true.to_bytes());
+        }
+        let Ok(req) = SendMedia::from_bytes(query) else {
+            return Reply::Silence;
+        };
+        let Some(InputReplyTo::Message(reply)) = req.reply_to else {
+            panic!("lost quoted reply")
+        };
+        assert_eq!(reply.top_msg_id, Some(42));
+        assert_eq!(reply.reply_to_msg_id, 77);
+        assert_eq!(reply.quote_text.as_deref(), Some("notes"));
+        assert_eq!(reply.quote_offset, Some(3));
+        assert!(!req.clear_draft);
+        accepted()
+    });
+    let open = |id| ClientCommand::SelectForumTopic {
+        chat,
+        topic_id: Some(id),
+    };
+    let picked = || ClientCommand::SendAttachment {
+        target: DraftTarget {
+            chat,
+            topic_id: Some(42),
+        },
+        options: AttachmentOptions {
+            kind: AttachmentKind::File,
+            reply: Some(AttachmentReply {
+                message_id: 77,
+                quote: MessageQuote::selected("🦀 notes", &[], 5, 10),
+            }),
+        },
+        file_name: "notes.txt".into(),
+        mime_type: "text/plain".into(),
+        bytes: b"notes".to_vec(),
+        caption: "Notes".into(),
+    };
+    app.client.dispatch(open(42));
+    app.client.dispatch(open(TopicHistory::GENERAL));
+    app.client.dispatch(picked());
+    app.client.tick();
+    let snap = app.client.snapshot_ref();
+    assert_eq!(snap.active_forum_topic_id, Some(TopicHistory::GENERAL));
+    assert!(snap.active_messages.iter().all(|msg| msg.text != "Notes"));
+    assert!(
+        snap.status_banner
+            .as_ref()
+            .is_some_and(|text| text.contains("topic changed"))
+    );
+    app.client.dispatch(open(42));
+    app.client.dispatch(picked());
+    assert!(app.tick_until(|c| c.snapshot_ref().active_messages.iter().any(|m| m.id == 91)));
+    let row = app
+        .client
+        .snapshot_ref()
+        .active_messages
+        .iter()
+        .find(|m| m.id == 91)
+        .expect("delivered");
+    assert_eq!(row.reply_to_id, Some(77));
+    assert_eq!(row.reply_preview.as_deref(), Some("notes"));
+}

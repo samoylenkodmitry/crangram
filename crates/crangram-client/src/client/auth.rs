@@ -344,6 +344,7 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     c.first_unread_id = None;
     c.pinned_messages.clear();
     c.pinned_loaded.clear();
+    super::history_cleanup::clear_state(c);
     super::mentions::clear_state(c);
     c.in_chat_search = None;
     c.saved_browser = None;
@@ -354,14 +355,17 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     c.chat_info = None;
     c.report_flow = None;
     c.report_history.clear();
+    c.inactivity = Default::default();
     super::invite_links::clear_state(c);
     c.active_sessions.clear();
     c.websites = Default::default();
     c.blocked = Default::default();
+    super::privacy::clear_state(c);
     c.sessions_loading = false;
     c.expression_picker = Default::default();
     c.message_read_by = None;
     c.unread_alerts.clear();
+    super::folders::clear_state(c);
     super::reactions::clear_state(c);
     c.forum_topics.clear();
     c.active_topic = None;
@@ -376,6 +380,7 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     c.draft_versions.clear();
     c.contacts.clear();
     c.contact_search_results.clear();
+    super::contacts_manage::clear_state(c);
     c.dialog_filters.clear();
     super::top_peers::clear_state(c);
     c.search_results.clear();
@@ -398,6 +403,7 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     super::scheduled::switch_chat(c, None);
     super::polls::clear_state(c);
     super::forum_manage::clear_state(c);
+    super::dialog_batch::clear_state(c);
     super::chat_settings::clear_state(c);
     super::send_as::clear_state(c);
     super::shared_folders::clear_state(c);
@@ -446,6 +452,7 @@ pub(crate) fn migrate_home_dc(c: &mut TelegramClient, target_dc: DcId) {
     c.link.switch_target(c.session.env, bare, None);
     c.link.connect_now(unix_time_ms());
     super::scheduled::disconnected(c);
+    super::outgoing::disconnected(c);
     super::chat_tools::disconnect_searches(c);
     super::expressions::disconnect_forums(c);
     super::dialog_mark::disconnected(c);
@@ -457,6 +464,8 @@ pub(crate) fn migrate_home_dc(c: &mut TelegramClient, target_dc: DcId) {
     super::deep_link_preview::on_disconnect(c);
     super::extended_profile::on_disconnect(c);
     c.media.reset_uploads();
+    super::dialog_batch::on_disconnect(c);
+    super::history_cleanup::on_disconnect(c);
     super::send_as::on_disconnect(c);
     super::transcribe_translate::on_disconnect(c);
     super::shared_folders::on_disconnect(c);

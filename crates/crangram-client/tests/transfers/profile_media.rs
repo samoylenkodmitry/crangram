@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex};
 
 use crangram_client::{
-    ClientCommand, ProfilePhotoVisibility, UsernameCheckState, normalize_username_for_check,
+    ClientCommand, ProfilePhotoVisibility, ProfileUsernameCheckState, normalize_username_for_check,
     normalize_username_for_update,
 };
 use crangram_tl::{
@@ -228,7 +228,7 @@ fn account_usernames_check_sequence_update_toggle_and_reorder() {
     assert!(lock(&check_calls).is_empty());
     assert!(matches!(
         app.client.snapshot_ref().profile_media.username_check,
-        UsernameCheckState::Unavailable { .. }
+        ProfileUsernameCheckState::Unavailable { .. }
     ));
 
     // 2. Monotonic sequence isolation: stale error for "stale_name" must NOT clobber newer "pending_fresh".
@@ -241,7 +241,7 @@ fn account_usernames_check_sequence_update_toggle_and_reorder() {
     }
     assert_eq!(
         app.client.snapshot_ref().profile_media.username_check,
-        UsernameCheckState::Checking {
+        ProfileUsernameCheckState::Checking {
             username: "pending_fresh".into()
         }
     );
@@ -251,7 +251,7 @@ fn account_usernames_check_sequence_update_toggle_and_reorder() {
         .dispatch(ClientCommand::CheckAccountUsername("@fresh_handle".into()));
     assert!(app.tick_until(|c| {
         c.snapshot_ref().profile_media.username_check
-            == UsernameCheckState::Available {
+            == ProfileUsernameCheckState::Available {
                 username: "fresh_handle".into(),
             }
     }));

@@ -1,0 +1,433 @@
+// Contact creation, renaming, deletion, and opt-in address-book sync controls (`D05`).
+
+use crangram_client::{ContactSummary, ContactsSyncState};
+use cranpose::{
+    prelude::{
+        Column, ColumnSpec, FileFilter, FilePickerOptions, ImeAction, KeyboardOptions,
+        KeyboardType, LinearArrangement, Modifier, Row, RowSpec, Text, TextFieldState,
+        VerticalAlignment, composable, remember, rememberMutableStateOf, rememberOpenFileLauncher,
+    },
+    text::FontWeight,
+};
+use cranpose_coroflow::{Handle, StateFlowCollect};
+
+use crate::{
+    presentation::{NewChatViewModel, SettingsViewModel},
+    theme::{CrangramPalette, text_style},
+    widgets::{Callback, ConfirmActionRow, InputFieldSpec, PillButton, StyledTextField},
+};
+
+#[composable]
+pub(crate) fn AddContactCard(palette: CrangramPalette, vm: Handle<NewChatViewModel>) {
+    let expanded = rememberMutableStateOf(|| false);
+    let first_state = remember(|| TextFieldState::new("")).with(|s| *s);
+    let last_state = remember(|| TextFieldState::new("")).with(|s| *s);
+    let phone_state = remember(|| TextFieldState::new("")).with(|s| *s);
+    let sync_state = vm.get().contacts_sync().collectAsStateWithLifecycle().get();
+
+    Column(
+        Modifier::empty().fill_max_width(),
+        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
+        move || {
+            let is_open = expanded.get();
+            PillButton(
+                if is_open {
+                    "Hide New Contact".to_owned()
+                } else {
+                    "+ New Contact".to_owned()
+                },
+                palette.surface,
+                palette.accent_text,
+                Modifier::empty()
+                    .fill_max_width()
+                    .test_tag("new-contact-toggle"),
+                move || expanded.set(!is_open),
+            );
+            if is_open {
+                Column(
+                    crate::glass::card(Modifier::empty().fill_max_width(), 12.0, palette)
+                        .padding(12.0)
+                        .test_tag("new-contact-form"),
+                    ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
+                    move || {
+                        StyledTextField(
+                            first_state,
+                            InputFieldSpec::single_line("First name")
+                                .with_ime_action(ImeAction::Next),
+                            Modifier::empty()
+                                .fill_max_width()
+                                .test_tag("new-contact-first"),
+                            palette,
+                        );
+                        StyledTextField(
+                            last_state,
+                            InputFieldSpec::single_line("Last name (optional)")
+                                .with_ime_action(ImeAction::Next),
+                            Modifier::empty()
+                                .fill_max_width()
+                                .test_tag("new-contact-last"),
+                            palette,
+                        );
+                        StyledTextField(
+                            phone_state,
+                            InputFieldSpec::single_line("Phone (+15551234567)").with_keyboard(
+                                KeyboardOptions {
+                                    keyboard_type: KeyboardType::Phone,
+                                    ime_action: ImeAction::Done,
+                                    ..KeyboardOptions::default()
+                                },
+                            ),
+                            Modifier::empty()
+                                .fill_max_width()
+                                .test_tag("new-contact-phone"),
+                            palette,
+                        );
+                        PillButton(
+                            "Add Contact".to_owned(),
+                            palette.accent,
+                            palette.text_on_accent,
+                            Modifier::empty()
+                                .fill_max_width()
+                                .test_tag("new-contact-submit"),
+                            move || {
+                                vm.get().on_create_contact_by_phone(
+                                    phone_state.text(),
+                                    first_state.text(),
+                                    last_state.text(),
+                                );
+                            },
+                        );
+                    },
+                );
+            }
+            if let Some(err) = sync_state.error.clone() {
+                Text(
+                    err,
+                    Modifier::empty().test_tag("contacts-manage-error"),
+                    text_style(11.5, FontWeight::MEDIUM, palette.danger_red),
+                );
+            } else if let Some(msg) = sync_state.status_message.clone() {
+                Text(
+                    msg,
+                    Modifier::empty().test_tag("contacts-manage-status"),
+                    text_style(11.5, FontWeight::MEDIUM, palette.accent_text),
+                );
+            }
+        },
+    );
+}
+
+#[composable]
+pub(crate) fn EditContactCard(
+    contact: ContactSummary,
+    palette: CrangramPalette,
+    vm: Handle<NewChatViewModel>,
+    on_close: Callback,
+) {
+    let (initial_first, initial_last) = split_contact_name(&contact.name);
+    let initial_phone = contact.phone.clone().unwrap_or_default();
+    let uid = contact.user_id;
+    let hash = contact.access_hash;
+
+    let first_state = remember(|| TextFieldState::new(initial_first)).with(|s| *s);
+    let last_state = remember(|| TextFieldState::new(initial_last)).with(|s| *s);
+    let phone_state = remember(|| TextFieldState::new(initial_phone)).with(|s| *s);
+    let confirm_delete = rememberMutableStateOf(|| false);
+
+    Column(
+        crate::glass::card(Modifier::empty().fill_max_width(), 12.0, palette)
+            .padding(12.0)
+            .test_tag("edit-contact-form"),
+        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
+        move || {
+            let close_hdr = on_close.clone();
+            Row(
+                Modifier::empty().fill_max_width(),
+                RowSpec::new()
+                    .horizontal_arrangement(LinearArrangement::SpaceBetween)
+                    .vertical_alignment(VerticalAlignment::CenterVertically),
+                move || {
+                    Text(
+                        "Edit Contact",
+                        Modifier::empty(),
+                        text_style(13.5, FontWeight::SEMI_BOLD, palette.text_primary),
+                    );
+                    let c = close_hdr.clone();
+                    Text(
+                        "Cancel",
+                        Modifier::empty()
+                            .clickable(move |_| c.call())
+                            .test_tag("edit-contact-cancel"),
+                        text_style(12.0, FontWeight::SEMI_BOLD, palette.text_secondary),
+                    );
+                },
+            );
+            StyledTextField(
+                first_state,
+                InputFieldSpec::single_line("First name").with_ime_action(ImeAction::Next),
+                Modifier::empty()
+                    .fill_max_width()
+                    .test_tag("edit-contact-first"),
+                palette,
+            );
+            StyledTextField(
+                last_state,
+                InputFieldSpec::single_line("Last name").with_ime_action(ImeAction::Next),
+                Modifier::empty()
+                    .fill_max_width()
+                    .test_tag("edit-contact-last"),
+                palette,
+            );
+            StyledTextField(
+                phone_state,
+                InputFieldSpec::single_line("Phone").with_keyboard(KeyboardOptions {
+                    keyboard_type: KeyboardType::Phone,
+                    ime_action: ImeAction::Done,
+                    ..KeyboardOptions::default()
+                }),
+                Modifier::empty()
+                    .fill_max_width()
+                    .test_tag("edit-contact-phone"),
+                palette,
+            );
+            let close_save = on_close.clone();
+            PillButton(
+                "Save Name".to_owned(),
+                palette.accent,
+                palette.text_on_accent,
+                Modifier::empty()
+                    .fill_max_width()
+                    .test_tag("edit-contact-save"),
+                move || {
+                    vm.get().on_save_contact(
+                        uid,
+                        hash,
+                        first_state.text(),
+                        last_state.text(),
+                        phone_state.text(),
+                    );
+                    close_save.call();
+                },
+            );
+            if confirm_delete.get() {
+                let close_del = on_close.clone();
+                ConfirmActionRow(
+                    "Remove from Telegram contacts?",
+                    "Confirm Delete",
+                    palette,
+                    move || {
+                        vm.get().on_delete_contact(uid);
+                        confirm_delete.set(false);
+                        close_del.call();
+                    },
+                    move || confirm_delete.set(false),
+                );
+            } else {
+                PillButton(
+                    "Delete Contact".to_owned(),
+                    palette.surface,
+                    palette.danger_red,
+                    Modifier::empty()
+                        .fill_max_width()
+                        .test_tag("edit-contact-delete"),
+                    move || confirm_delete.set(true),
+                );
+            }
+        },
+    );
+}
+
+#[composable]
+pub(crate) fn ContactsSyncSettingsCard(
+    sync_state: ContactsSyncState,
+    palette: CrangramPalette,
+    vm: Handle<SettingsViewModel>,
+) {
+    let confirm_reset = rememberMutableStateOf(|| false);
+    let import_error = vm
+        .get()
+        .contacts_import_error()
+        .collectAsStateWithLifecycle()
+        .get();
+    let import_picker = rememberOpenFileLauncher("crangram.import-contacts", move |picked| {
+        if let Ok(Some(handle)) = picked {
+            vm.get().on_import_contacts_handle(handle);
+        }
+    });
+
+    let enabled = sync_state.sync_enabled;
+    let busy = sync_state.busy;
+    let loading_saved = sync_state.loading_saved;
+    let saved_count = sync_state.saved_contacts.len();
+    let status = sync_state.status_message;
+    let error = import_error.or(sync_state.error);
+
+    Column(
+        crate::glass::card(Modifier::empty().fill_max_width(), 14.0, palette)
+            .padding(14.0)
+            .test_tag("settings-contacts-sync-section"),
+        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
+        move || {
+            Row(
+                Modifier::empty().fill_max_width(),
+                RowSpec::new()
+                    .horizontal_arrangement(LinearArrangement::SpaceBetween)
+                    .vertical_alignment(VerticalAlignment::CenterVertically),
+                move || {
+                    Text(
+                        "Contacts & Address Book",
+                        Modifier::empty(),
+                        text_style(14.5, FontWeight::SEMI_BOLD, palette.text_primary),
+                    );
+                    Text(
+                        if loading_saved {
+                            "Checking…".to_owned()
+                        } else {
+                            format!("{saved_count} synced")
+                        },
+                        Modifier::empty().test_tag("settings-contacts-saved-count"),
+                        text_style(12.0, FontWeight::MEDIUM, palette.text_muted),
+                    );
+                },
+            );
+            Text(
+                "Opt in to import contacts from an exported address book (.vcf or .csv), or wipe previously synced contacts from Telegram.",
+                Modifier::empty(),
+                text_style(12.0, FontWeight::NORMAL, palette.text_secondary),
+            );
+            PillButton(
+                if enabled {
+                    "Address-Book Sync: On".to_owned()
+                } else {
+                    "Address-Book Sync: Off (Opt-In)".to_owned()
+                },
+                if enabled {
+                    palette.accent_soft
+                } else {
+                    palette.surface
+                },
+                palette.accent_text,
+                Modifier::empty()
+                    .fill_max_width()
+                    .test_tag("settings-contacts-sync-toggle"),
+                move || {
+                    if !busy {
+                        vm.get().on_set_address_book_sync_enabled(!enabled);
+                    }
+                },
+            );
+            if enabled {
+                let picker = import_picker.clone();
+                PillButton(
+                    "Import Address Book (.vcf / .csv)".to_owned(),
+                    palette.accent,
+                    palette.text_on_accent,
+                    Modifier::empty()
+                        .fill_max_width()
+                        .test_tag("settings-contacts-import-btn"),
+                    move || {
+                        if !busy && !picker.is_in_flight() {
+                            let options = FilePickerOptions::default()
+                                .with_title("Import contacts")
+                                .with_filter(FileFilter::new("Contacts", &["vcf", "vcard", "csv"]));
+                            picker.launch(options);
+                        }
+                    },
+                );
+            }
+            PillButton(
+                "Check Synced Contacts on Telegram".to_owned(),
+                palette.surface,
+                palette.accent_text,
+                Modifier::empty()
+                    .fill_max_width()
+                    .test_tag("settings-contacts-refresh-saved"),
+                move || {
+                    if !loading_saved {
+                        vm.get().on_load_saved_contacts();
+                    }
+                },
+            );
+            PillButton(
+                "Delete Synced Contacts".to_owned(),
+                palette.surface,
+                palette.danger_red,
+                Modifier::empty()
+                    .fill_max_width()
+                    .test_tag("settings-contacts-reset-saved"),
+                move || {
+                    if !busy {
+                        confirm_reset.set(true);
+                    }
+                },
+            );
+            if confirm_reset.get() {
+                let dismiss = move || confirm_reset.set(false);
+                crate::list_actions::ActionDialog(Callback::new(dismiss), move |place| {
+                    Column(
+                        crate::widgets::glass_modal_modifier(
+                            place
+                                .padding(16.0)
+                                .width_in(0.0, 340.0)
+                                .test_tag("contacts-reset-dialog"),
+                            22.0,
+                            palette,
+                        )
+                        .padding(16.0),
+                        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(12.0)),
+                        move || {
+                            Text(
+                                "Delete all previously synced contacts from Telegram?",
+                                Modifier::empty(),
+                                text_style(16.0, FontWeight::MEDIUM, palette.text_primary),
+                            );
+                            PillButton(
+                                "Confirm Delete Synced".into(),
+                                palette.danger_red,
+                                palette.text_on_accent,
+                                Modifier::empty().fill_max_width(),
+                                move || {
+                                    if !busy && confirm_reset.get_non_reactive() {
+                                        dismiss();
+                                        vm.get().on_delete_synced_contacts();
+                                    }
+                                },
+                            );
+                            PillButton(
+                                "Cancel".into(),
+                                palette.surface,
+                                palette.text_secondary,
+                                Modifier::empty()
+                                    .fill_max_width()
+                                    .test_tag("contacts-reset-cancel"),
+                                dismiss,
+                            );
+                        },
+                    );
+                });
+            }
+            if let Some(msg) = status.clone() {
+                Text(
+                    msg,
+                    Modifier::empty().test_tag("settings-contacts-status"),
+                    text_style(11.5, FontWeight::MEDIUM, palette.accent_text),
+                );
+            }
+            if let Some(err) = error.clone() {
+                Text(
+                    err,
+                    Modifier::empty().test_tag("settings-contacts-error"),
+                    text_style(11.5, FontWeight::MEDIUM, palette.danger_red),
+                );
+            }
+        },
+    );
+}
+
+fn split_contact_name(name: &str) -> (String, String) {
+    let trimmed = name.trim();
+    match trimmed.split_once(char::is_whitespace) {
+        Some((first, rest)) => (first.trim().to_owned(), rest.trim().to_owned()),
+        None => (trimmed.to_owned(), String::new()),
+    }
+}

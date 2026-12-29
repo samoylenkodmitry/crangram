@@ -13,7 +13,7 @@ use cranpose_services::unix_time_secs;
 use super::{PendingRpc, TelegramClient, format_rpc_error, sync, tracked_rpc};
 use crate::{
     DirtySlices, MAX_PROFILE_MEDIA_BYTES, ProfileMediaKind, ProfileMediaState, ProfilePhotoEntry,
-    ProfilePhotoVisibility, PublicUsername, SharedBytes, UsernameCheckState,
+    ProfilePhotoVisibility, ProfileUsernameCheckState, PublicUsername, SharedBytes,
     media::{NewUpload, UploadPayload},
     normalize_username_for_check, normalize_username_for_update,
     updates::{expand_stripped_jpeg, extract_user_record},
@@ -60,7 +60,7 @@ pub(crate) fn handle_check_username(c: &mut TelegramClient, candidate: String) {
     let normalized = match normalize_username_for_check(&candidate) {
         Ok(u) => u,
         Err(reason) => {
-            c.profile_media.username_check = UsernameCheckState::Unavailable {
+            c.profile_media.username_check = ProfileUsernameCheckState::Unavailable {
                 username: candidate.trim().trim_start_matches('@').to_owned(),
                 reason: reason.to_owned(),
             };
@@ -69,14 +69,14 @@ pub(crate) fn handle_check_username(c: &mut TelegramClient, candidate: String) {
         }
     };
     if !c.link.is_ready() {
-        c.profile_media.username_check = UsernameCheckState::Unavailable {
+        c.profile_media.username_check = ProfileUsernameCheckState::Unavailable {
             username: normalized,
             reason: "Reconnect to check username availability".into(),
         };
         c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
         return;
     }
-    c.profile_media.username_check = UsernameCheckState::Checking {
+    c.profile_media.username_check = ProfileUsernameCheckState::Checking {
         username: normalized.clone(),
     };
     c.profile_media.error = None;
@@ -92,7 +92,7 @@ pub(crate) fn handle_check_username(c: &mut TelegramClient, candidate: String) {
             username: normalized.clone(),
         },
     ) {
-        c.profile_media.username_check = UsernameCheckState::Unavailable {
+        c.profile_media.username_check = ProfileUsernameCheckState::Unavailable {
             username: normalized,
             reason,
         };
@@ -111,16 +111,16 @@ pub(crate) fn on_check_username_result(
     }
     match bool::from_bytes(body) {
         Ok(true) => {
-            c.profile_media.username_check = UsernameCheckState::Available { username };
+            c.profile_media.username_check = ProfileUsernameCheckState::Available { username };
         }
         Ok(false) => {
-            c.profile_media.username_check = UsernameCheckState::Unavailable {
+            c.profile_media.username_check = ProfileUsernameCheckState::Unavailable {
                 username,
                 reason: "Username is already taken".into(),
             };
         }
         Err(_) => {
-            c.profile_media.username_check = UsernameCheckState::Unavailable {
+            c.profile_media.username_check = ProfileUsernameCheckState::Unavailable {
                 username,
                 reason: "Unexpected username check reply from Telegram".into(),
             };
@@ -138,7 +138,7 @@ pub(crate) fn on_check_username_error(
     if seq != c.username_check_seq {
         return;
     }
-    c.profile_media.username_check = UsernameCheckState::Unavailable {
+    c.profile_media.username_check = ProfileUsernameCheckState::Unavailable {
         username,
         reason: format_rpc_error(err),
     };
@@ -191,7 +191,7 @@ pub(crate) fn on_update_username_result(c: &mut TelegramClient, username: String
         c.users.insert(rec.id, rec);
     }
     sync_self_usernames(c);
-    c.profile_media.username_check = UsernameCheckState::Idle;
+    c.profile_media.username_check = ProfileUsernameCheckState::Idle;
     c.profile_media.error = None;
     c.profile_media.status_message = Some(if username.is_empty() {
         "Username cleared".into()
@@ -734,9 +734,9 @@ pub(crate) fn on_disconnect(c: &mut TelegramClient) {
     }
     if matches!(
         c.profile_media.username_check,
-        UsernameCheckState::Checking { .. }
+        ProfileUsernameCheckState::Checking { .. }
     ) {
-        c.profile_media.username_check = UsernameCheckState::Idle;
+        c.profile_media.username_check = ProfileUsernameCheckState::Idle;
         changed = true;
     }
     if c.profile_media.photos_loading || c.profile_media.photo_busy {

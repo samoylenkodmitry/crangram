@@ -10,7 +10,7 @@ mod support;
 
 use crangram_client::{
     AccountProfile, ClientCommand, ProfileMediaState, ProfilePhotoEntry, ProfilePhotoVisibility,
-    PublicUsername, UsernameCheckState,
+    ProfileUsernameCheckState, PublicUsername,
 };
 use scroll::scroll_to;
 use support::{conversation, render};
@@ -50,7 +50,7 @@ fn settings_profile_media_checks_saves_toggles_and_reorders_usernames() {
                 active: true,
             },
         ],
-        username_check: UsernameCheckState::Available {
+        username_check: ProfileUsernameCheckState::Available {
             username: "fresh_name".into(),
         },
         photos_loaded: true,

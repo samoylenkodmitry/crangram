@@ -239,6 +239,16 @@ fn a_tap_on_a_blank_part_of_a_page_turns_no_tile() {
         assert!(screen.robot.find_by_text("Glass colour").exists());
         assert_eq!(screen.turned(), [], "the settings at {x}");
     }
+    let sheet = screen
+        .robot
+        .find_by_tag("settings-sheet")
+        .bounds()
+        .expect("settings overlay");
+    assert!(sheet.y > 0.0);
+    screen.robot.click_at(WIDTH * 0.5, sheet.y * 0.5);
+    screen.settle();
+    assert!(!screen.robot.find_by_tag("settings-sheet").exists());
+    assert_eq!(screen.turned(), [], "dismissing settings");
 }
 
 #[test]

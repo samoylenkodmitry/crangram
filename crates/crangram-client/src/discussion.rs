@@ -82,6 +82,8 @@ pub enum DiscussionAction {
     },
     /// Upload and send a photo, video, audio, or document attachment into the thread.
     SendAttachment {
+        /// Presentation and selected comment or quote.
+        options: crate::AttachmentOptions,
         /// Original filename.
         file_name: String,
         /// MIME type of the file.
@@ -90,8 +92,6 @@ pub enum DiscussionAction {
         bytes: Vec<u8>,
         /// Optional caption text.
         caption: String,
-        /// Optional specific comment ID to reply to within the thread.
-        reply_to_id: Option<i64>,
     },
     /// Finish active voice recording and upload it as a voice note into the thread.
     SendVoice {

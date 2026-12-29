@@ -129,43 +129,66 @@ pub(crate) fn on_config_error(c: &mut TelegramClient, error: &RpcErrorInfo) {
     log::warn!("help.getConfig failed: {error}");
 }
 
-#[derive(Clone, Copy, Debug)]
+// An upload does not consume the independent text editor. Leave its cloud draft alone.
 pub(crate) struct UploadReplyOptions {
-    pub(crate) reply_to_id: Option<i64>,
-    pub(crate) top_msg_id: Option<i32>,
-    pub(crate) clear_draft: bool,
+    kind: crate::AttachmentKind,
+    parent: Option<i64>,
+    header: Option<enums::InputReplyTo>,
 }
 
 impl UploadReplyOptions {
-    fn active(c: &TelegramClient, chat: ChatId) -> Self {
-        let (reply_to_id, top_msg_id) = super::DraftTarget::active(c, chat).upload_reply_ids(None);
+    pub(crate) fn new(
+        c: &TelegramClient,
+        options: crate::AttachmentOptions,
+        destination: impl FnOnce(Option<i64>) -> (Option<i64>, Option<i32>),
+    ) -> Self {
+        let parent = options.reply.as_ref().map(|value| value.message_id);
+        let (id, root) = destination(parent);
+        let mut header = messaging::reply_header(
+            id.and_then(|n| i32::try_from(n).ok().filter(|&i| i > 0)),
+            root,
+        );
+        if let Some(quote) = options.reply.and_then(|value| value.quote) {
+            quote.apply_with_users(&mut header, |uid| c.input_user_for(uid));
+        }
         Self {
-            reply_to_id,
-            top_msg_id,
-            ..Self::default()
+            kind: options.kind,
+            parent,
+            header,
         }
     }
-}
 
-impl Default for UploadReplyOptions {
-    fn default() -> Self {
-        Self {
-            reply_to_id: None,
-            top_msg_id: None,
-            clear_draft: true,
+    fn active(c: &TelegramClient, chat: ChatId) -> Self {
+        let target = super::DraftTarget::active(c, chat);
+        Self::new(c, crate::AttachmentOptions::default(), |id| {
+            target.upload_reply_ids(id)
+        })
+    }
+
+    fn preview(&self) -> Option<String> {
+        match self.header.as_ref()? {
+            enums::InputReplyTo::Message(reply) => reply.quote_text.clone(),
+            _ => None,
         }
     }
 }
 
 pub(crate) fn handle_send_attachment(
     c: &mut TelegramClient,
-    chat: ChatId,
+    target: super::DraftTarget,
+    options: crate::AttachmentOptions,
     file_name: String,
     mime_type: String,
     bytes: Vec<u8>,
     caption: String,
 ) {
-    let reply = UploadReplyOptions::active(c, chat);
+    let chat = target.chat;
+    if target != super::DraftTarget::active(c, chat) {
+        c.status_banner = Some("The selected topic changed. Choose the attachment again.".into());
+        c.mark_dirty_slices(DirtySlices::BANNER);
+        return;
+    }
+    let reply = UploadReplyOptions::new(c, options, |id| target.upload_reply_ids(id));
     handle_send_attachment_with_reply(c, chat, file_name, mime_type, bytes, caption, reply);
 }
 
@@ -178,13 +201,15 @@ pub(crate) fn handle_send_attachment_with_reply(
     caption: String,
     reply: UploadReplyOptions,
 ) {
-    let is_image = matches!(
-        mime_type.as_str(),
-        "image/jpeg" | "image/png" | "image/webp"
-    );
-    let is_gif = mime_type == "image/gif";
-    let is_video = mime_type.starts_with("video/");
-    let is_audio = mime_type.starts_with("audio/");
+    let as_media = reply.kind == crate::AttachmentKind::Media;
+    let is_image = as_media
+        && matches!(
+            mime_type.as_str(),
+            "image/jpeg" | "image/png" | "image/webp"
+        );
+    let is_gif = as_media && mime_type == "image/gif";
+    let is_video = as_media && mime_type.starts_with("video/");
+    let is_audio = as_media && mime_type.starts_with("audio/");
     let random_id = random_i64();
     let local_attachment = if is_image {
         MessageAttachment::Photo {
@@ -234,6 +259,7 @@ pub(crate) fn handle_send_attachment_with_reply(
         local_attachment,
         caption.clone(),
         &bytes,
+        &reply,
     );
 
     let payload = match chat {
@@ -255,19 +281,16 @@ pub(crate) fn handle_send_attachment_with_reply(
         other if is_image => UploadPayload::CloudPhoto {
             chat: other,
             caption,
-            reply_to_id: reply.reply_to_id,
-            top_msg_id: reply.top_msg_id,
-            clear_draft: reply.clear_draft,
+            reply_to: reply.header,
             random_id,
         },
         other => UploadPayload::CloudDocument {
+            kind: reply.kind,
             chat: other,
             file_name: file_name.clone(),
             mime_type,
             caption,
-            reply_to_id: reply.reply_to_id,
-            top_msg_id: reply.top_msg_id,
-            clear_draft: reply.clear_draft,
+            reply_to: reply.header,
             random_id,
         },
     };
@@ -313,6 +336,7 @@ pub(crate) fn enqueue_voice_upload_with_reply(
         local_attachment,
         String::new(),
         &encoded.ogg_bytes,
+        &reply,
     );
 
     let payload = match chat {
@@ -327,9 +351,7 @@ pub(crate) fn enqueue_voice_upload_with_reply(
             chat: other,
             duration_secs: encoded.duration_secs,
             waveform: encoded.waveform,
-            reply_to_id: reply.reply_to_id,
-            top_msg_id: reply.top_msg_id,
-            clear_draft: reply.clear_draft,
+            reply_to: reply.header,
             random_id,
         },
     };
@@ -350,6 +372,7 @@ fn push_optimistic_media(
     attachment: MessageAttachment,
     text: String,
     raw_bytes: &[u8],
+    reply: &UploadReplyOptions,
 ) {
     let now_secs = unix_time_secs() as i32;
     let ttl_seconds = match chat {
@@ -360,17 +383,14 @@ fn push_optimistic_media(
             .map_or(0, crangram_secret::SecretChat::ttl_seconds),
         _ => 0,
     };
-    let cache_key = match chat {
-        ChatId::Secret(sid) => format!("sec_{sid}_{random_id}"),
-        other => format!("cloud_{}_{random_id}", other.stable_key()),
-    };
+    let cache_key = crate::storage::message_media_cache_key(chat, random_id);
     if let Err(err) = save_media(&cache_key, raw_bytes) {
         log::warn!("failed to cache outgoing media {cache_key}: {err}");
     } else {
         c.cached_media_keys.insert(media_blob_key(&cache_key));
     }
     let msg = ChatMessage {
-        protected: false,
+        protected: crate::updates::chat_protected(chat, &c.chats),
         comments: None,
         id: random_id,
         sender_id: c.session.user_id.map(ChatId::User),
@@ -384,8 +404,8 @@ fn push_optimistic_media(
         pinned: false,
         forwarded_from: None,
         forwarded_from_chat: None,
-        reply_to_id: None,
-        reply_preview: None,
+        reply_to_id: reply.parent,
+        reply_preview: reply.preview(),
         delivery: DeliveryState::Pending,
         reactions: Vec::new(),
         attachment: Some(attachment),
@@ -405,7 +425,10 @@ fn push_optimistic_media(
             c.mark_dirty();
         }
         other => {
-            c.pending_random_ids.insert(random_id, (other, random_id));
+            c.pending_random_ids.insert(
+                random_id,
+                super::outgoing::PendingOutgoing::uploading(other),
+            );
             messaging::append_message(c, other, msg, MessageOrigin::Live);
         }
     }
@@ -1128,13 +1151,11 @@ fn send_uploaded_cloud_media(
         );
         return;
     }
-    let (chat, media, caption, random_id, reply_to_id, top_msg_id, clear_draft) = match payload {
+    let (chat, media, caption, random_id, reply_to) = match payload {
         UploadPayload::CloudPhoto {
             chat,
             caption,
-            reply_to_id,
-            top_msg_id,
-            clear_draft,
+            reply_to,
             random_id,
         } => (
             chat,
@@ -1148,18 +1169,15 @@ fn send_uploaded_cloud_media(
             })),
             caption,
             random_id,
-            reply_to_id,
-            top_msg_id,
-            clear_draft,
+            reply_to,
         ),
         UploadPayload::CloudDocument {
+            kind,
             chat,
             file_name,
             mime_type,
             caption,
-            reply_to_id,
-            top_msg_id,
-            clear_draft,
+            reply_to,
             random_id,
         } => {
             let mut attributes = vec![enums::DocumentAttribute::Filename(
@@ -1167,40 +1185,42 @@ fn send_uploaded_cloud_media(
                     file_name: file_name.clone(),
                 },
             )];
-            if mime_type == "image/gif" {
-                attributes.push(enums::DocumentAttribute::Animated(
-                    types::DocumentAttributeAnimated,
-                ));
-            } else if mime_type.starts_with("video/") {
-                attributes.push(enums::DocumentAttribute::Video(Box::new(
-                    types::DocumentAttributeVideo {
-                        round_message: false,
-                        supports_streaming: mime_type == "video/mp4",
-                        nosound: false,
-                        duration: 0.0,
-                        w: 0,
-                        h: 0,
-                        preload_prefix_size: None,
-                        video_start_ts: None,
-                        video_codec: None,
-                    },
-                )));
-            } else if mime_type.starts_with("audio/") {
-                attributes.push(enums::DocumentAttribute::Audio(Box::new(
-                    types::DocumentAttributeAudio {
-                        voice: false,
-                        duration: 0,
-                        title: Some(file_name),
-                        performer: None,
-                        waveform: None,
-                    },
-                )));
+            if kind == crate::AttachmentKind::Media {
+                if mime_type == "image/gif" {
+                    attributes.push(enums::DocumentAttribute::Animated(
+                        types::DocumentAttributeAnimated,
+                    ));
+                } else if mime_type.starts_with("video/") {
+                    attributes.push(enums::DocumentAttribute::Video(Box::new(
+                        types::DocumentAttributeVideo {
+                            round_message: false,
+                            supports_streaming: mime_type == "video/mp4",
+                            nosound: false,
+                            duration: 0.0,
+                            w: 0,
+                            h: 0,
+                            preload_prefix_size: None,
+                            video_start_ts: None,
+                            video_codec: None,
+                        },
+                    )));
+                } else if mime_type.starts_with("audio/") {
+                    attributes.push(enums::DocumentAttribute::Audio(Box::new(
+                        types::DocumentAttributeAudio {
+                            voice: false,
+                            duration: 0,
+                            title: Some(file_name),
+                            performer: None,
+                            waveform: None,
+                        },
+                    )));
+                }
             }
             (
                 chat,
                 enums::InputMedia::UploadedDocument(Box::new(types::InputMediaUploadedDocument {
                     nosound_video: false,
-                    force_file: false,
+                    force_file: kind == crate::AttachmentKind::File,
                     spoiler: false,
                     file: input_file,
                     thumb: None,
@@ -1213,18 +1233,14 @@ fn send_uploaded_cloud_media(
                 })),
                 caption,
                 random_id,
-                reply_to_id,
-                top_msg_id,
-                clear_draft,
+                reply_to,
             )
         }
         UploadPayload::CloudVoice {
             chat,
             duration_secs,
             waveform,
-            reply_to_id,
-            top_msg_id,
-            clear_draft,
+            reply_to,
             random_id,
         } => (
             chat,
@@ -1251,9 +1267,7 @@ fn send_uploaded_cloud_media(
             })),
             String::new(),
             random_id,
-            reply_to_id,
-            top_msg_id,
-            clear_draft,
+            reply_to,
         ),
         UploadPayload::ProfileMedia { visibility, kind } => {
             super::profile_media::send_uploaded_profile_media(c, input_file, visibility, kind);
@@ -1262,12 +1276,9 @@ fn send_uploaded_cloud_media(
         _ => return,
     };
     let Some(peer) = c.input_peer_for(chat) else {
+        mark_upload_failed(c, chat, random_id);
         return;
     };
-    let reply_to = messaging::reply_header(
-        reply_to_id.and_then(|id| i32::try_from(id).ok().filter(|&n| n > 0)),
-        top_msg_id,
-    );
     let parsed_caption = crate::parse_markdown(&caption);
     let caption_entities = crate::rich_text::encode_entities_with_users(
         &parsed_caption.text,
@@ -1277,7 +1288,7 @@ fn send_uploaded_cloud_media(
     let req = functions::messages::SendMedia {
         silent: false,
         background: false,
-        clear_draft,
+        clear_draft: false,
         noforwards: false,
         update_stickersets_order: false,
         invert_media: false,
@@ -1297,7 +1308,7 @@ fn send_uploaded_cloud_media(
         allow_paid_stars: None,
         suggested_post: None,
     };
-    c.send_rpc_tracked(&req, PendingRpc::SendMedia { chat, random_id });
+    super::outgoing::submit_upload(c, chat, req);
 }
 
 fn empty_media_meta() -> crangram_secret::EncryptedMediaMeta {

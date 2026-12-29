@@ -760,6 +760,23 @@ pub(crate) fn clear_chat(c: &mut TelegramClient, chat_key: i64) {
     c.pinned_loaded.retain(|scope| scope.chat_key != chat_key);
 }
 
+pub(crate) fn prune_chat_ids(c: &mut TelegramClient, chat_key: i64, removed_ids: &[i64]) {
+    if removed_ids.is_empty() {
+        return;
+    }
+    for (scope, bucket) in &mut c.pinned_messages {
+        if scope.chat_key != chat_key {
+            continue;
+        }
+        let before = bucket.items.len();
+        bucket
+            .items
+            .retain(|msg| !removed_ids.contains(&msg.message_id));
+        let removed = before.saturating_sub(bucket.items.len());
+        bucket.total_count = bucket.total_count.saturating_sub(removed as u32);
+    }
+}
+
 fn clear_bucket(bucket: &mut PinnedBucket) {
     bucket.items.clear();
     bucket.total_count = 0;

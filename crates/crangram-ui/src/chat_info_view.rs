@@ -161,7 +161,8 @@ fn ChatInfoContents(
         MemberActionsViewModel::new(scope, services.get().telegram.clone())
     });
     MemberActionsDialog(member_actions_vm, services, palette);
-    let confirm_clear = rememberMutableStateOf(|| false);
+    let show_history_cleanup = rememberMutableStateOf(|| false);
+    let show_auto_delete = rememberMutableStateOf(|| false);
     let show_avatar_gallery = rememberMutableStateOf(|| false);
     let profile = viewModel(info.chat, move |scope| {
         SharedMediaViewModel::new(scope, info.chat, services.get().telegram.clone())
@@ -171,6 +172,7 @@ fn ChatInfoContents(
     });
     let notify_vm = viewModel(("peer-notify", info.chat), move |scope| {
         NotifySettingsViewModel::new(scope, services.get().telegram.clone())
+    });
     let tab_mode = profile.get().mode().collectAsStateWithLifecycle();
     let chat = info.chat;
     let is_open = services
@@ -225,6 +227,25 @@ fn ChatInfoContents(
             move || profile.get().on_browse(),
         ),
         _ => {}
+    }
+    if show_history_cleanup.get() {
+        crate::history_cleanup_dialog::HistoryCleanupDialog(
+            chat,
+            info.title.clone(),
+            info.history_cleanup,
+            services,
+            palette,
+            Callback::new(move || show_history_cleanup.set(false)),
+        );
+    }
+    if show_auto_delete.get() {
+        crate::history_cleanup_dialog::AutoDeleteTimerDialog(
+            chat,
+            info.history_cleanup.auto_delete_ttl,
+            services,
+            palette,
+            Callback::new(move || show_auto_delete.set(false)),
+        );
     }
     let selectable = !chat.is_secret() && shared_items.iter().any(|row| row.forward_id.is_some());
     let through = info.shared_through;
@@ -358,8 +379,8 @@ fn ChatInfoContents(
                                 );
                                 let blocked = info.blocked;
                                 let is_member = info.is_member;
+                                let history_cleanup = info.history_cleanup;
                                 let expanded = more.get();
-                                let confirming = confirm_clear.get();
                                 let title_for_call = info.title.clone();
                                 let public_link = info
                                     .username
@@ -651,29 +672,28 @@ fn ChatInfoContents(
                                                     move || mod_vm.get().on_open(chat),
                                                 );
                                             }
-                                            if confirming {
+                                            if history_cleanup.can_set_auto_delete {
                                                 PillButton(
-                                                    "Confirm clear".to_string(),
-                                                    palette.danger_red,
-                                                    Color::from_rgb_u8(255, 255, 255),
-                                                    Modifier::empty()
-                                                        .test_tag("info-clear-confirm"),
-                                                    move || {
-                                                        confirm_clear.set(false);
-                                                        services.get().telegram.dispatch(
-                                                            ClientCommand::ClearChatHistory(chat),
-                                                        );
-                                                    },
-                                                );
-                                            } else {
-                                                PillButton(
-                                                    "Clear history".to_string(),
+                                                    format!(
+                                                        "Auto-delete: {}",
+                                                        crangram_client::format_auto_delete_ttl(
+                                                            history_cleanup.auto_delete_ttl
+                                                        )
+                                                    ),
                                                     palette.surface,
-                                                    palette.danger_red,
-                                                    Modifier::empty().test_tag("info-clear-btn"),
-                                                    move || confirm_clear.set(true),
+                                                    palette.accent_text,
+                                                    Modifier::empty()
+                                                        .test_tag("info-auto-delete-btn"),
+                                                    move || show_auto_delete.set(true),
                                                 );
                                             }
+                                            PillButton(
+                                                "Clear history".to_string(),
+                                                palette.surface,
+                                                palette.danger_red,
+                                                Modifier::empty().test_tag("info-clear-btn"),
+                                                move || show_history_cleanup.set(true),
+                                            );
                                         },
                                     );
                                 }
@@ -1130,7 +1150,6 @@ fn ChatInfoContents(
                             .test_tag("info-more"),
                         move || {
                             more.set(!more.get_non_reactive());
-                            confirm_clear.set(false);
                         },
                     );
                 },
@@ -1669,6 +1688,12 @@ fn build_info_subtitle(info: &ChatInfoView) -> String {
     }
     if info.blocked {
         parts.push("Blocked".to_owned());
+    }
+    if info.history_cleanup.auto_delete_ttl > 0 {
+        parts.push(format!(
+            "Auto-delete: {}",
+            crangram_client::format_auto_delete_ttl(info.history_cleanup.auto_delete_ttl)
+        ));
     }
     parts.join(" · ")
 }

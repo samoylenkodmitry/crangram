@@ -3,6 +3,8 @@
 #![deny(unsafe_code)]
 #![deny(missing_docs)]
 
+mod app_lock;
+pub use app_lock::{AppLock, LockAction, LockFailure, LockState};
 pub mod archive_snooze;
 pub mod audio_bridge;
 mod bot_interactions;
@@ -18,14 +20,18 @@ mod cdn;
 pub mod chat_settings;
 pub mod checklists;
 pub mod client;
+pub mod contacts_manage;
 pub mod dc_link;
 mod deep_link;
 pub mod deep_link_preview;
+pub mod dialog_batch;
 pub mod discussion;
 pub mod error;
 pub mod extended_profile;
 mod fact_check;
 pub use fact_check::MessageFactCheck;
+mod folders;
+pub use folders::{FolderEditorState, FolderRule, MAX_FOLDER_TITLE_CHARS};
 pub mod forum;
 mod forum_list;
 pub use forum_list::{ForumList, ForumPaging, ForumRequest};
@@ -40,18 +46,29 @@ pub use saved::{
     SavedAction, SavedBrowser, SavedFilter, SavedHistory, SavedOffset, SavedReaction, SavedSource,
     SavedTag,
 };
+pub mod forwarding;
+pub use forwarding::{
+    ForwardBatch, ForwardOptions, can_hide_author, expand_album_ids, message_has_media_caption,
+};
 mod global_search;
 pub use global_search::{
     GlobalCursor, GlobalFilters, GlobalHit, GlobalSearch, PublicPostPrompt, SearchFolder,
     SearchPeers,
+};
+mod history_cleanup;
+pub use history_cleanup::{
+    AUTO_DELETE_PRESETS, DefaultHistoryTtlState, HistoryCleanupCapabilities, HistoryDeleteAudience,
+    HistoryDeleteRequest, HistoryDeleteScope, format_auto_delete_ttl,
 };
 pub mod group_moderation;
 mod history_day;
 pub use history_day::{HistoryDay, SearchDates};
 mod history_page;
 pub use history_page::HistoryExtent;
-pub mod invite_links;
+mod inactivity;
+pub use inactivity::{AccountInactivity, InactivityDays};
 pub mod instant_view;
+pub mod invite_links;
 mod link_preview;
 pub mod location_contact;
 pub use link_preview::{LinkPreview, PreviewLayout, PreviewSize, preview_links};
@@ -80,6 +97,7 @@ pub mod notify_settings;
 mod pinned;
 pub use pinned::PinnedListState;
 pub mod polls;
+pub mod privacy;
 pub mod profile_media;
 pub mod qr;
 mod reporting;
@@ -126,6 +144,10 @@ pub mod two_step;
 pub mod updates;
 mod website_access;
 
+pub use archive_snooze::{
+    ArchiveBehaviorPatch, ArchiveSettingsState, ArchivedMentionSummary, DialogSnoozeDeadline,
+    SnoozeDuration, format_snooze_label, format_snooze_label_now,
+};
 pub use chat_settings::{
     ChatSettingsState, EditableChatKind, MAX_CHAT_ABOUT_LEN, MAX_CHAT_TITLE_LEN,
     UsernameCheckState, validate_public_username,
@@ -135,41 +157,45 @@ pub use checklists::{
     MAX_CHECKLIST_ITEM_CHARS, MAX_CHECKLIST_ITEMS, MAX_CHECKLIST_TITLE_CHARS,
     validate_append_items,
 };
-pub use archive_snooze::{
-    ArchiveBehaviorPatch, ArchiveSettingsState, ArchivedMentionSummary, DialogSnoozeDeadline,
-    SnoozeDuration, format_snooze_label, format_snooze_label_now,
-};
 pub use client::TelegramClient;
+pub use contacts_manage::{
+    AddressBookContact, ContactsSyncState, SavedPhoneContact, normalize_phone, parse_contacts_file,
+    parse_csv_contacts, parse_vcard_contacts,
+};
 pub use deep_link::{BotStartScope, ProxyKind, StickerPackKind};
 pub use deep_link_preview::{DeepLinkPreview, DeepLinkPreviewState, FolderInvitePeer};
+pub use dialog_batch::{
+    DEFAULT_ARCHIVED_PIN_LIMIT, DEFAULT_MAIN_PIN_LIMIT, DialogBatchAction, DialogBatchFailure,
+    DialogBatchSummary, MAX_ARCHIVE_BATCH_CHUNK,
+};
 pub use discussion::{
     Discussion, DiscussionAction, DiscussionStatus, DiscussionTarget, PageSpan, PostComments,
     Posting,
 };
 pub use error::ClientError;
-pub use location_contact::{
-    ContactShareDraft, LiveLocationAction, LocationShareDraft, LocationShareMode,
-    MAX_LIVE_LOCATION_SECS, MIN_LIVE_LOCATION_SECS, is_live_location_active,
-    live_location_deadline, validate_coordinates,
-};
 pub use extended_profile::{
     CommonChatSummary, CommonChatsPage, ContactPhotoAction, EmojiStatusSummary,
     ExtendedProfileView, PeerColorSummary, PeerColorTarget, PersonalChannelSummary,
     ProfileBirthday, ProfileMusicAction, ProfileMusicTrack, SelfExtendedProfileState,
 };
-pub use invite_links::{
-    ChatInviteLinkView, ChatInvitesState, CreateInviteLinkSpec, EditInviteLinkSpec,
-    JoinRequestDecision, PendingJoinRequestView,
+pub use group_moderation::{
+    AdminMemberEntry, AdminPermissions, GroupModerationState, MAX_CUSTOM_TITLE_LEN,
+    MemberRestrictions, ModerationParticipantKind, RestrictedMemberEntry, SLOW_MODE_PRESETS,
+    validate_custom_title, validate_slow_mode_seconds,
 };
 pub use instant_view::{
     InstantViewBlock, InstantViewButton, InstantViewCaption, InstantViewLink,
     InstantViewLinkTarget, InstantViewListItem, InstantViewNavEntry, InstantViewPage,
     InstantViewRelatedArticle, InstantViewState, InstantViewTableCell, InstantViewText,
 };
-pub use group_moderation::{
-    AdminMemberEntry, AdminPermissions, GroupModerationState, MAX_CUSTOM_TITLE_LEN,
-    MemberRestrictions, ModerationParticipantKind, RestrictedMemberEntry, SLOW_MODE_PRESETS,
-    validate_custom_title, validate_slow_mode_seconds,
+pub use invite_links::{
+    ChatInviteLinkView, ChatInvitesState, CreateInviteLinkSpec, EditInviteLinkSpec,
+    JoinRequestDecision, PendingJoinRequestView,
+};
+pub use location_contact::{
+    ContactShareDraft, LiveLocationAction, LocationShareDraft, LocationShareMode,
+    MAX_LIVE_LOCATION_SECS, MIN_LIVE_LOCATION_SECS, is_live_location_active,
+    live_location_deadline, validate_coordinates,
 };
 pub use member_actions::{
     GroupMemberEntry, GroupMemberRole, InvitePrivacyRestriction, MemberActionsState,
@@ -184,10 +210,14 @@ pub use polls::{
     MAX_POLL_OPTION_CHARS, MAX_POLL_OPTIONS, MAX_POLL_QUESTION_CHARS, MAX_POLL_SOLUTION_CHARS,
     MIN_POLL_OPTIONS, PollDraft, PollValidationError, PollVoterEntry, PollVotersState,
 };
+pub use privacy::{
+    PrivacyAudience, PrivacyPeerEntry, PrivacyRuleUpdate, PrivacyRuleView, PrivacySettingKind,
+    PrivacySettingsState,
+};
 pub use profile_media::{
     MAX_PROFILE_MEDIA_BYTES, MAX_USERNAME_LEN, MIN_USERNAME_LEN, ProfileMediaKind,
-    ProfileMediaState, ProfilePhotoEntry, ProfilePhotoVisibility, PublicUsername,
-    UsernameCheckState, normalize_username_for_check, normalize_username_for_update,
+    ProfileMediaState, ProfilePhotoEntry, ProfilePhotoVisibility, ProfileUsernameCheckState,
+    PublicUsername, normalize_username_for_check, normalize_username_for_update,
 };
 pub use qr::QrMatrix;
 pub use rich_text::{

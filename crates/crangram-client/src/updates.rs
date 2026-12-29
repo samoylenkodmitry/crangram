@@ -169,6 +169,10 @@ pub struct ChatRecord {
     pub can_post: bool,
     /// Whether the logged-in user has permission to pin or unpin messages here.
     pub can_pin: bool,
+    /// Whether the logged-in user can delete history for everyone in this group or channel.
+    pub can_delete_for_everyone: bool,
+    /// Whether the logged-in user can change this group or channel's auto-delete TTL timer.
+    pub can_set_ttl: bool,
     /// Whether the logged-in user has permission to change group/channel title & settings.
     pub can_change_info: bool,
     /// Whether broadcast channel posts show author signatures.
@@ -620,6 +624,15 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                         .default_banned_rights
                         .as_ref()
                         .is_some_and(|r| r.pin_messages));
+            let can_delete_for_everyone = !c.left
+                && !c.deactivated
+                && (c.creator || c.admin_rights.as_ref().is_some_and(|r| r.delete_messages));
+            let can_set_ttl = !c.left
+                && !c.deactivated
+                && (c.creator
+                    || c.admin_rights
+                        .as_ref()
+                        .is_some_and(|r| r.delete_messages || r.change_info));
             let can_change_info = !c.left
                 && !c.deactivated
                 && (c.creator
@@ -652,6 +665,8 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 is_forum: false,
                 can_post: !c.left && !c.deactivated,
                 can_pin,
+                can_delete_for_everyone,
+                can_set_ttl,
                 can_change_info,
                 signatures: false,
                 signature_profiles: false,
@@ -706,6 +721,15 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                                 .as_ref()
                                 .is_some_and(|r| r.pin_messages)))
             };
+            let can_delete_for_everyone = !c.min
+                && !c.left
+                && (c.creator || c.admin_rights.as_ref().is_some_and(|r| r.delete_messages));
+            let can_set_ttl = !c.min
+                && !c.left
+                && (c.creator
+                    || c.admin_rights
+                        .as_ref()
+                        .is_some_and(|r| r.delete_messages || r.change_info));
             let can_change_info = if c.min {
                 false
             } else {
@@ -750,6 +774,8 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 is_forum: c.forum,
                 can_post,
                 can_pin,
+                can_delete_for_everyone,
+                can_set_ttl,
                 can_change_info,
                 signatures: c.signatures,
                 signature_profiles: c.signature_profiles,
@@ -797,6 +823,8 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             is_forum: false,
             can_post: false,
             can_pin: false,
+            can_delete_for_everyone: false,
+            can_set_ttl: false,
             can_change_info: false,
             signatures: false,
             signature_profiles: false,
@@ -830,6 +858,8 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             is_forum: false,
             can_post: false,
             can_pin: false,
+            can_delete_for_everyone: false,
+            can_set_ttl: false,
             can_change_info: false,
             signatures: false,
             signature_profiles: false,

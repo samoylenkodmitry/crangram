@@ -8,7 +8,7 @@ use crangram_tl::{
 };
 use cranpose_services::unix_time_secs;
 
-use super::{PendingRpc, TelegramClient, secret, sync};
+use super::{PendingRpc, TelegramClient, sync};
 use crate::{
     model::{
         ChannelMembershipAction, ChatId, ChatInfoView, ChatMemberSummary, ChatMessage, DirtySlices,
@@ -119,6 +119,7 @@ pub(crate) fn handle_open_chat_info(c: &mut TelegramClient, chat: ChatId) {
         shared_older: None,
         shared_through: None,
         shared_items: initial_shared,
+        history_cleanup: super::history_cleanup::capabilities_for(c, chat),
         avatar_bytes,
         avatar_color,
         extended: crate::ExtendedProfileView {
@@ -178,6 +179,7 @@ pub(crate) fn on_full_user(c: &mut TelegramClient, chat: ChatId, body: &[u8]) {
         return;
     };
     sync::ingest_users_chats(c, &resp.users, &resp.chats);
+    super::history_cleanup::record_peer_ttl(c, chat, resp.full_user.ttl_period);
     c.transcribe_translate.set_peer_translations_state(
         chat,
         if resp.full_user.translations_disabled {
@@ -235,6 +237,7 @@ pub(crate) fn on_full_chat(c: &mut TelegramClient, chat: ChatId, body: &[u8]) {
     sync::ingest_users_chats(c, &resp.users, &resp.chats);
     match resp.full_chat {
         enums::ChatFull::ChatFull(full) => {
+            super::history_cleanup::record_peer_ttl(c, chat, full.ttl_period);
             c.transcribe_translate.set_peer_translations_state(
                 chat,
                 if full.translations_disabled {
@@ -303,6 +306,7 @@ pub(crate) fn on_full_channel(c: &mut TelegramClient, chat: ChatId, body: &[u8])
 }
 
 fn apply_channel_full(c: &mut TelegramClient, chat: ChatId, full: types::ChannelFull) {
+    super::history_cleanup::record_peer_ttl(c, chat, full.ttl_period);
     c.transcribe_translate.set_peer_translations_state(
         chat,
         if full.translations_disabled {
@@ -678,6 +682,8 @@ pub(crate) fn on_channel_membership_updated(
         super::search_history::forget(c, chat);
         c.dialogs.remove(&chat.stable_key());
         c.messages.remove(&chat.stable_key());
+        c.pending_random_ids
+            .retain(|_, pending| pending.chat != chat);
         if c.active_chat == Some(chat) {
             c.active_chat = None;
         }
@@ -685,73 +691,6 @@ pub(crate) fn on_channel_membership_updated(
         c.mark_dirty();
     } else {
         sync::request_initial_sync(c);
-    }
-}
-
-pub(crate) fn handle_clear_chat_history(c: &mut TelegramClient, chat: ChatId) {
-    let key = chat.stable_key();
-    match chat {
-        ChatId::Secret(sid) => {
-            c.secret_messages.insert(sid, Vec::new());
-            secret::persist_secret_messages(c, sid);
-            if let Some(d) = c.dialogs.get_mut(&key) {
-                d.preview.clear();
-                d.unread_count = 0;
-            }
-            c.chat_info = None;
-            c.mark_dirty();
-        }
-        ChatId::Channel(cid) => {
-            let Some(access_hash) = c.chats.get(&cid).map(|rec| rec.access_hash) else {
-                return;
-            };
-            let max_id = c
-                .messages
-                .get(&key)
-                .and_then(|list| list.last())
-                .map_or(0, |m| m.id as i32);
-            c.messages.insert(key, Vec::new());
-            super::pinned::clear_chat(c, key);
-            super::unread_alerts::clear_chat(c, key);
-            if let Some(d) = c.dialogs.get_mut(&key) {
-                d.preview.clear();
-                d.unread_count = 0;
-            }
-            let req = functions::channels::DeleteHistory {
-                for_everyone: false,
-                channel: enums::InputChannel::InputChannel(types::InputChannel {
-                    channel_id: cid,
-                    access_hash,
-                }),
-                max_id,
-            };
-            c.send_rpc_tracked(&req, PendingRpc::ClearChatHistory);
-            c.chat_info = None;
-            c.mark_dirty();
-        }
-        ChatId::User(_) | ChatId::Group(_) => {
-            let Some(peer) = c.input_peer_for(chat) else {
-                return;
-            };
-            c.messages.insert(key, Vec::new());
-            super::pinned::clear_chat(c, key);
-            super::unread_alerts::clear_chat(c, key);
-            if let Some(d) = c.dialogs.get_mut(&key) {
-                d.preview.clear();
-                d.unread_count = 0;
-            }
-            let req = functions::messages::DeleteHistory {
-                just_clear: true,
-                revoke: false,
-                peer,
-                max_id: 0,
-                min_date: None,
-                max_date: None,
-            };
-            c.send_rpc_tracked(&req, PendingRpc::ClearChatHistory);
-            c.chat_info = None;
-            c.mark_dirty();
-        }
     }
 }
 

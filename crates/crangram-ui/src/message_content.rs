@@ -126,28 +126,35 @@ pub(crate) fn MessageMetaRow(meta: VoiceMeta, palette: CrangramPalette) {
 #[derive(Clone, Copy, PartialEq)]
 struct MessageLinks {
     vm: Handle<ChatViewModel>,
-    player: Handle<MediaPlayerViewModel>,
-    target: Option<MediaTarget>,
+    message_id: i64,
+    outgoing: bool,
+    media: Option<(Handle<MediaPlayerViewModel>, MediaTarget)>,
 }
 
 fn build_rich_text(
     text: &str,
     entities: &[TextSpan],
-    message: &crangram_client::ChatMessage,
     revealed: bool,
     revealed_spoilers: MutableState<BTreeSet<i64>>,
     palette: CrangramPalette,
     links: MessageLinks,
 ) -> AnnotatedString {
-    let message_id = message.id;
-    let outgoing = message.outgoing;
-    let MessageLinks { vm, player, target } = links;
+    let MessageLinks {
+        vm,
+        message_id,
+        outgoing,
+        media,
+    } = links;
     enum InteractiveSpan<'a> {
         Url(&'a str),
         TelegramLink(&'a str),
         MentionUser(i64),
         SearchTag(&'a str),
-        Timestamp(MediaTarget, std::time::Duration),
+        Timestamp(
+            Handle<MediaPlayerViewModel>,
+            MediaTarget,
+            std::time::Duration,
+        ),
         Spoiler,
     }
 
@@ -181,7 +188,7 @@ fn build_rich_text(
             }
         })
         .collect();
-    if let Some(target) = target {
+    if let Some((player, target)) = media {
         let spoilers = if revealed {
             crangram_client::SpoilerVisibility::Revealed
         } else {
@@ -191,7 +198,7 @@ fn build_rich_text(
             interactive.push((
                 cue.range.start,
                 cue.range.end,
-                InteractiveSpan::Timestamp(target, cue.position),
+                InteractiveSpan::Timestamp(player, target, cue.position),
             ));
         }
     }
@@ -233,7 +240,7 @@ fn build_rich_text(
                     }),
                 }
             }
-            InteractiveSpan::Timestamp(target, position) => LinkAnnotation::Clickable {
+            InteractiveSpan::Timestamp(player, target, position) => LinkAnnotation::Clickable {
                 tag: format!("media-time-{message_id}-{start}"),
                 handler: Rc::new(move || player.get().on_timestamp(target, position)),
             },
@@ -364,13 +371,21 @@ fn entity_style(
 
 #[composable]
 pub(crate) fn RichEntityText(
+    message_id: i64,
     text: &str,
     spans: &[TextSpan],
     palette: CrangramPalette,
     vm: Handle<ChatViewModel>,
 ) {
     let empty_spoilers = rememberMutableStateOf(BTreeSet::<i64>::new);
-    let annotated = build_rich_text(text, spans, 0, true, false, empty_spoilers, palette, vm);
+    // Only times in the original caption control the player.
+    let links = MessageLinks {
+        vm,
+        message_id,
+        outgoing: false,
+        media: None,
+    };
+    let annotated = build_rich_text(text, spans, true, empty_spoilers, palette, links);
     let style = text_style(12.5, FontWeight::NORMAL, palette.text_primary);
     let uri = local_uri_handler().current();
     LinkedText(annotated, Modifier::empty(), style, move |url| {
@@ -391,8 +406,12 @@ pub(crate) fn RichMessageBody(
 ) {
     let links = MessageLinks {
         vm,
-        player,
-        target: player.get().target(chat, message),
+        message_id: message.id,
+        outgoing: message.outgoing,
+        media: player
+            .get()
+            .target(chat, message)
+            .map(|target| (player, target)),
     };
     let mut cursor = 0;
     let mut blocks = message
@@ -516,7 +535,6 @@ fn MessagePart(
     let annotated = build_rich_text(
         &message.text[range.clone()],
         &spans,
-        message,
         is_revealed,
         revealed_spoilers,
         palette,
@@ -1287,7 +1305,7 @@ pub(crate) fn DocumentAttachment(
         None => "Download".to_owned(),
     };
     let meta = format!(
-        "{} · {} · {status}",
+        "{} · {}",
         format_bytes(data.size_bytes),
         if data.mime_type.is_empty() {
             "file"
@@ -1364,6 +1382,7 @@ pub(crate) fn DocumentAttachment(
             );
             let name_col = data.file_name.clone();
             let meta_col = meta.clone();
+            let status_col = status.clone();
             Column(
                 Modifier::empty().weight(1.0),
                 ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(2.0)),
@@ -1378,12 +1397,12 @@ pub(crate) fn DocumentAttachment(
                         meta_col.clone(),
                         Modifier::empty(),
                         text_style(11.5, FontWeight::NORMAL, meta_fg),
-                        TextOptions {
-                            overflow: TextOverflow::Ellipsis,
-                            soft_wrap: false,
-                            max_lines: Some(1),
-                            min_lines: 1,
-                        },
+                        single_line_options(),
+                    );
+                    Text(
+                        status_col.clone(),
+                        Modifier::empty(),
+                        text_style(12.0, FontWeight::MEDIUM, icon_fg),
                     );
                 },
             );

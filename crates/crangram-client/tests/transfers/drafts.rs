@@ -6,7 +6,7 @@ use crangram_tl::{
 };
 
 use super::{
-    dialogs::{deliver, forum_dialogs, forum_peer},
+    dialogs::{forum_dialogs, forum_peer},
     forum::FORUM,
     support::{Reply, SignedIn, calls},
 };
@@ -41,8 +41,17 @@ fn incoming(date: i32, text: Option<&str>, topic: Option<i32>) -> types::UpdateD
     }
 }
 
-fn open(events: Vec<types::UpdateDraftMessage>, save: Option<bool>) -> SignedIn {
-    let mut updates = events.into_iter();
+fn deliver_draft(app: &mut SignedIn, update: types::UpdateDraftMessage) {
+    app.deliver(
+        types::UpdateShort {
+            update: enums::Update::DraftMessage(Box::new(update)),
+            date: 10,
+        }
+        .to_bytes(),
+    );
+}
+
+fn open(save: Option<bool>) -> SignedIn {
     let mut app = SignedIn::new(move |query| {
         if let Ok(req) = messages::GetDialogs::from_bytes(query)
             && req.folder_id != Some(1)
@@ -55,15 +64,6 @@ fn open(events: Vec<types::UpdateDraftMessage>, save: Option<bool>) -> SignedIn 
         }
         if calls::<messages::SaveDraft>(query) {
             return Reply::Result(save.expect("received draft must never echo").to_bytes());
-        }
-        if calls::<messages::ToggleDialogPin>(query) {
-            return Reply::Update(
-                types::UpdateShort {
-                    update: enums::Update::DraftMessage(Box::new(updates.next().expect("draft"))),
-                    date: 10,
-                }
-                .to_bytes(),
-            );
         }
         Reply::Silence
     });
@@ -87,28 +87,18 @@ fn draft(app: &SignedIn) -> Option<&str> {
 fn edits_and_clears_follow_the_addressed_thread_and_ignore_stale_or_saved_peer_updates() {
     let mut saved = incoming(8, Some("different folder"), None);
     saved.saved_peer_id = Some(forum_peer());
-    let mut app = open(
-        vec![
-            incoming(1, Some("first"), None),
-            incoming(2, Some("second 🦀 "), None),
-            incoming(1, None, None),
-            saved,
-            incoming(3, Some("topic draft"), Some(42)),
-            incoming(4, None, None),
-            incoming(3, Some("late"), None),
-        ],
-        None,
-    );
-    for expected in [
-        Some("first"),
-        Some("second 🦀 "),
-        Some("second 🦀 "),
-        Some("second 🦀 "),
-        Some("second 🦀 "),
-        None,
-        None,
+    let mut app = open(None);
+    let second = Some("second 🦀 ");
+    for (update, expected) in [
+        (incoming(1, Some("first"), None), Some("first")),
+        (incoming(2, second, None), second),
+        (incoming(1, None, None), second),
+        (saved, second),
+        (incoming(3, Some("topic draft"), Some(42)), second),
+        (incoming(4, None, None), None),
+        (incoming(3, Some("late"), None), None),
     ] {
-        deliver(&mut app);
+        deliver_draft(&mut app, update);
         assert_eq!(draft(&app), expected);
     }
     let key = CHAT.stable_key();
@@ -122,13 +112,13 @@ fn edits_and_clears_follow_the_addressed_thread_and_ignore_stale_or_saved_peer_u
 #[test]
 fn another_device_can_replace_a_confirmed_save_but_cannot_erase_a_rejected_edit() {
     for accepted in [false, true] {
-        let mut app = open(vec![incoming(6, Some("newer"), None)], Some(accepted));
+        let mut app = open(Some(accepted));
         app.client.dispatch(ClientCommand::SaveDraft {
             chat: CHAT,
             text: "local".into(),
         });
         app.client.tick();
-        deliver(&mut app);
+        deliver_draft(&mut app, incoming(6, Some("newer"), None));
         assert_eq!(draft(&app), Some(if accepted { "newer" } else { "local" }));
     }
 }

@@ -35,12 +35,8 @@ pub(super) fn send(
         }
         _ => {}
     }
-    let (sent, text) = match req {
-        TextRequest::Plain(req) => (super::request_id(&mut c.link, &req), req.message),
-        TextRequest::Preview(req) => (super::request_id(&mut c.link, &req), req.message),
-    };
-    match sent {
-        Ok(id) => {
+    match req.submit(&mut c.link) {
+        Ok((id, text)) => {
             c.pending_rpcs.insert(
                 id,
                 PendingRpc::ScheduleText {

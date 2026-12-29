@@ -51,6 +51,77 @@ pub fn schedule_now() -> i64 {
     unix_time_secs().ceil() as i64
 }
 
+/// The part of a scheduled item that Telegram can replace without uploading media.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScheduledField {
+    /// A standalone text message.
+    Text,
+    /// A photo or document caption, which may be empty.
+    Caption,
+}
+
+/// Editable content. An attachment description must never become the caption.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScheduledBody {
+    /// The kind of content.
+    pub field: ScheduledField,
+    /// The actual message or caption from the server.
+    pub text: Arc<str>,
+    /// Formatting ranges in UTF-8 bytes.
+    pub entities: Arc<[crate::TextSpan]>,
+    /// Preserve a suppressed preview when a link survives an edit.
+    pub no_webpage: bool,
+}
+
+impl ScheduledBody {
+    /// A changed caption may be removed. A text message must have content.
+    #[must_use]
+    pub fn accepts(&self, replacement: &str) -> bool {
+        replacement != self.text.as_ref()
+            && (!replacement.trim().is_empty()
+                || (self.field == ScheduledField::Caption && replacement.is_empty()))
+    }
+
+    fn decode(m: &crangram_tl::api::types::Message, preview: &Arc<str>) -> Option<Self> {
+        if m.fwd_from.is_some() || m.via_bot_id.is_some() || m.rich_message.is_some() {
+            return None;
+        }
+        let field = match &m.media {
+            None | Some(enums::MessageMedia::Empty(_) | enums::MessageMedia::WebPage(_))
+                if !m.message.is_empty() =>
+            {
+                ScheduledField::Text
+            }
+            Some(enums::MessageMedia::Photo(_) | enums::MessageMedia::Document(_)) => {
+                ScheduledField::Caption
+            }
+            _ => return None,
+        };
+        let raw = m.entities.as_deref().unwrap_or_default();
+        let entities = crate::updates::parse_entities(&m.message, raw);
+        // Do not strip unsupported entities such as custom emoji on a plain text save.
+        if entities.len() != raw.len() {
+            return None;
+        }
+        let no_webpage = field == ScheduledField::Text
+            && !matches!(m.media, Some(enums::MessageMedia::WebPage(_)))
+            && entities
+                .iter()
+                .any(|span| matches!(span.kind, crate::TextStyleKind::Link(_)));
+        let text = if m.message.is_empty() {
+            Arc::from("")
+        } else {
+            Arc::clone(preview)
+        };
+        Some(Self {
+            field,
+            text,
+            entities: entities.into(),
+            no_webpage,
+        })
+    }
+}
+
 /// A queued text or media preview.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScheduledMessage {
@@ -60,6 +131,8 @@ pub struct ScheduledMessage {
     pub date: ScheduleDate,
     /// Message text, caption or attachment preview.
     pub text: Arc<str>,
+    /// Original editable body. Unsupported attachments have a preview only.
+    pub body: Option<ScheduledBody>,
     /// Repeat interval in seconds for a recurring message.
     pub repeat_period: Option<i32>,
     /// Preserve the media position when changing the date.
@@ -96,6 +169,7 @@ impl ScheduledMessage {
             } else {
                 ScheduleDate::At(m.date)
             },
+            body: ScheduledBody::decode(m, &text),
             text,
             repeat_period: m.schedule_repeat_period,
             invert_media: m.invert_media,
@@ -104,7 +178,7 @@ impl ScheduledMessage {
 }
 
 /// An intent addressed to a specific chat's scheduled messages.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ScheduledAction {
     /// Open the current queue.
     Open,
@@ -116,6 +190,13 @@ pub enum ScheduledAction {
     SendNow(ScheduledId),
     /// Remove the item from Telegram's queue.
     Delete(ScheduledId),
+    /// Replace text or a caption only if the original scheduled row is still current.
+    Edit {
+        /// The exact row shown to the user when editing began.
+        original: ScheduledMessage,
+        /// The replacement as entered, including any literal markup.
+        text: String,
+    },
     /// Move the item to another Unix timestamp.
     Reschedule(ScheduledId, i32),
 }

@@ -1,18 +1,14 @@
 // Root one-shot event bus coordinating overlays, chat dismissal, and search focus across ViewModels.
 
 use coroflow::{MutableSharedFlow, SharedFlow};
+pub(crate) use crangram_client::AttachmentKind;
 use crangram_client::{
-    ChatId, ContactPhotoAction, DiscussionTarget, NotificationLink, ProfilePhotoVisibility,
+    AttachmentOptions, ChatId, ClientCommand, ContactPhotoAction, DiscussionAction,
+    DiscussionTarget, NotificationLink, ProfilePhotoVisibility, client::DraftTarget,
 };
 
 use super::CallViewModel;
 use crate::data::TelegramRepository;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum AttachmentKind {
-    Photo,
-    File,
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum NewChatStart {
@@ -24,13 +20,67 @@ pub(crate) enum NewChatStart {
 const EVENT_BUFFER: usize = 16;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum AppEvent {
-    PickAttachment(ChatId, AttachmentKind),
-    PickDiscussionAttachment {
-        target: DiscussionTarget,
-        kind: AttachmentKind,
-        reply_to_id: Option<i64>,
+pub(crate) enum AttachmentTarget {
+    Chat(DraftTarget),
+    ProfilePhoto(ProfilePhotoVisibility),
+    ProfileVideo(ProfilePhotoVisibility),
+    Discussion(DiscussionTarget),
+    ContactPhoto {
+        user_id: i64,
+        action: ContactPhotoAction,
     },
+}
+
+impl AttachmentTarget {
+    pub(crate) fn send(
+        self,
+        options: AttachmentOptions,
+        file_name: String,
+        mime_type: String,
+        bytes: Vec<u8>,
+    ) -> ClientCommand {
+        let caption = String::new();
+        match self {
+            Self::ProfilePhoto(visibility) | Self::ProfileVideo(visibility) => {
+                ClientCommand::UploadProfileMedia {
+                    file_name,
+                    mime_type,
+                    bytes,
+                    visibility,
+                    video_start_ts: matches!(self, Self::ProfileVideo(_)).then_some(0.0),
+                }
+            }
+            Self::ContactPhoto { user_id, action } => ClientCommand::SetContactProfilePhoto {
+                user_id,
+                action,
+                file_name: Some(file_name),
+                bytes: Some(bytes),
+            },
+            Self::Chat(target) => ClientCommand::SendAttachment {
+                target,
+                options,
+                file_name,
+                mime_type,
+                bytes,
+                caption,
+            },
+            Self::Discussion(target) => ClientCommand::Discussion(
+                target,
+                DiscussionAction::SendAttachment {
+                    options,
+                    file_name,
+                    mime_type,
+                    bytes,
+                    caption,
+                },
+            ),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum AppEvent {
+    PickAttachment(AttachmentTarget, AttachmentOptions),
     PickContactPhoto {
         user_id: i64,
         action: ContactPhotoAction,
@@ -96,7 +146,7 @@ impl AppMessages {
         if calls.call().value().is_some() {
             calls.on_set_minimized(true);
         }
-        telegram.dispatch(crangram_client::ClientCommand::OpenNotification(link));
+        telegram.dispatch(ClientCommand::OpenNotification(link));
         true
     }
 

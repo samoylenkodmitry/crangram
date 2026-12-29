@@ -272,17 +272,15 @@ pub enum UploadPayload {
         chat: ChatId,
         /// Optional caption.
         caption: String,
-        /// Optional replied message ID.
-        reply_to_id: Option<i64>,
-        /// Optional thread/topic root message ID (`top_msg_id`).
-        top_msg_id: Option<i32>,
-        /// Whether Telegram should clear the peer's cloud draft.
-        clear_draft: bool,
+        /// Complete reply header captured before the first part left the client.
+        reply_to: Option<enums::InputReplyTo>,
         /// Client random correlation ID.
         random_id: i64,
     },
     /// Cloud generic document message.
     CloudDocument {
+        /// Whether the sender chose to keep the original file.
+        kind: crate::AttachmentKind,
         /// Target chat.
         chat: ChatId,
         /// Original filename.
@@ -291,12 +289,8 @@ pub enum UploadPayload {
         mime_type: String,
         /// Optional caption.
         caption: String,
-        /// Optional replied message ID.
-        reply_to_id: Option<i64>,
-        /// Optional thread/topic root message ID (`top_msg_id`).
-        top_msg_id: Option<i32>,
-        /// Whether Telegram should clear the peer's cloud draft.
-        clear_draft: bool,
+        /// Complete reply header captured before the first part left the client.
+        reply_to: Option<enums::InputReplyTo>,
         /// Client random correlation ID.
         random_id: i64,
     },
@@ -308,12 +302,8 @@ pub enum UploadPayload {
         duration_secs: i32,
         /// Packed 5-bit Telegram waveform.
         waveform: Vec<u8>,
-        /// Optional replied message ID.
-        reply_to_id: Option<i64>,
-        /// Optional thread/topic root message ID (`top_msg_id`).
-        top_msg_id: Option<i32>,
-        /// Whether Telegram should clear the peer's cloud draft.
-        clear_draft: bool,
+        /// Complete reply header captured before the first part left the client.
+        reply_to: Option<enums::InputReplyTo>,
         /// Client random correlation ID.
         random_id: i64,
     },
@@ -1184,19 +1174,17 @@ impl MediaQueue {
     }
 
     /// Acknowledges an uploaded file part and emits a [`ReadyUpload`] once all parts finish.
-    pub fn on_upload_result(&mut self, job_id: u64, ack: UploadAck) {
-        let Some(pos) = self.uploads.iter().position(|job| job.id == job_id) else {
-            return;
-        };
+    /// Returns the original payload on rejection so the sender can mark its row failed.
+    pub fn on_upload_result(&mut self, job_id: u64, ack: UploadAck) -> Option<UploadPayload> {
         if ack == UploadAck::Rejected {
-            self.uploads.remove(pos);
-            return;
+            return self.on_upload_error(job_id);
         }
+        let pos = self.uploads.iter().position(|job| job.id == job_id)?;
         let job = &mut self.uploads[pos];
         job.in_flight = false;
         job.acked_parts += 1;
         if job.acked_parts < job.total_parts {
-            return;
+            return None;
         }
         let finished = self.uploads.remove(pos);
         let ready = match &finished.payload {
@@ -1251,6 +1239,7 @@ impl MediaQueue {
             }
         };
         self.ready_uploads.push_back(ready);
+        None
     }
 
     /// Drops a failed upload job and returns its payload so optimistic UI entries can be marked failed.

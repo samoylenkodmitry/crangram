@@ -453,8 +453,15 @@ pub(crate) fn on_dialogs(c: &mut TelegramClient, body: &[u8], mode: DialogPageMo
     };
     c.mutes
         .observe_topics(topics.as_deref().unwrap_or_default());
-    let (ingested_count, last_cursor) =
+    let (ingested_count, last_cursor, pinned_in_page) =
         ingest_dialog_entries(c, &dialogs, &messages, &chats, &users, archived);
+    if matches!(
+        mode,
+        DialogPageMode::Initial | DialogPageMode::ArchivedInitial
+    ) {
+        let folder_id = i32::from(archived);
+        super::dialog_batch::record_server_pinned_order(c, folder_id, pinned_in_page);
+    }
     let cursor_advanced = if let Some((offset_date, offset_id, offset_peer)) = last_cursor {
         if archived {
             let changed =
@@ -492,7 +499,7 @@ pub(crate) fn on_peer_dialogs(c: &mut TelegramClient, body: &[u8]) {
     let Ok(resp) = types::messages::PeerDialogs::from_bytes(body) else {
         return;
     };
-    let _ = ingest_dialog_entries(
+    let (_, _, _) = ingest_dialog_entries(
         c,
         &resp.dialogs,
         &resp.messages,
@@ -512,7 +519,7 @@ fn ingest_dialog_entries(
     chats: &[enums::Chat],
     users: &[enums::User],
     force_archived: bool,
-) -> (usize, Option<(i32, i32, enums::InputPeer)>) {
+) -> (usize, Option<(i32, i32, enums::InputPeer)>, Vec<ChatId>) {
     ingest_users_chats(c, users, chats);
     let now_secs = unix_time_secs() as i32;
     let mut top_dates = std::collections::HashMap::with_capacity(messages.len());
@@ -525,6 +532,7 @@ fn ingest_dialog_entries(
     let mut count = 0usize;
     let mut last_unpinned: Option<(i32, i32, enums::InputPeer)> = None;
     let mut last_any: Option<(i32, i32, enums::InputPeer)> = None;
+    let mut pinned_in_page = Vec::new();
     for dialog in dialogs {
         let enums::Dialog::Dialog(raw) = dialog else {
             if !force_archived && !c.archived_dialogs_loaded && !c.archived_dialogs_loading {
@@ -549,6 +557,7 @@ fn ingest_dialog_entries(
         };
         let chat_id = peer_to_chat_id(&raw.peer);
         let key = chat_id.stable_key();
+        super::history_cleanup::record_peer_ttl(c, chat_id, raw.ttl_period);
         c.dialog_read_inbox_max_id
             .insert(key, raw.read_inbox_max_id);
         let unread_mentions = u32::try_from(raw.unread_mentions_count).unwrap_or(0);
@@ -610,12 +619,15 @@ fn ingest_dialog_entries(
                 summary.unread_mentions_count,
                 summary.unread_reactions_count,
             );
+            if summary.pinned {
+                pinned_in_page.push(chat_id);
+            }
             c.dialogs.insert(key, summary);
             queue_peer_avatar(c, chat_id);
             count += 1;
         }
     }
-    (count, last_unpinned.or(last_any))
+    (count, last_unpinned.or(last_any), pinned_in_page)
 }
 
 pub(crate) fn on_dialog_filters(c: &mut TelegramClient, body: &[u8]) {
@@ -631,6 +643,7 @@ pub(crate) fn on_dialog_filters(c: &mut TelegramClient, body: &[u8]) {
     let mut missing_input_peers: Vec<enums::InputDialogPeer> = Vec::new();
     let mut seen_missing: std::collections::HashSet<i64> = std::collections::HashSet::new();
     for filter in &resp.filters {
+        super::folders::remember_filter_peers(c, filter);
         if let Some(rule) = extract_dialog_filter_rule(filter, c.session.user_id)
             && rule.id() != 0
         {
@@ -882,25 +895,6 @@ pub(crate) enum MuteState {
 pub(crate) enum ArchiveState {
     Archived,
     Active,
-}
-
-pub(crate) fn handle_pin_dialog(c: &mut TelegramClient, chat: ChatId, state: PinState) {
-    let pinned = state == PinState::Pinned;
-    if let Some(dialog) = c.dialogs.get_mut(&chat.stable_key()) {
-        dialog.pinned = pinned;
-    }
-    if !chat.is_secret()
-        && let Some(peer) = c.input_peer_for(chat)
-    {
-        let req = functions::messages::ToggleDialogPin {
-            pinned,
-            peer: enums::InputDialogPeer::InputDialogPeer(types::InputDialogPeer { peer }),
-        };
-        if let Err(err) = c.link.send_rpc(&req) {
-            log::debug!("failed to toggle dialog pin: {err}");
-        }
-    }
-    c.mark_dirty();
 }
 
 pub(crate) fn handle_mute_dialog(c: &mut TelegramClient, chat: ChatId, state: MuteState) {
@@ -1212,37 +1206,60 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
             }
             super::devices::load(c);
         }
+        enums::Update::PeerHistoryTtl(u) => {
+            super::history_cleanup::record_peer_ttl(c, peer_to_chat_id(&u.peer), u.ttl_period);
+            c.mark_dirty();
+        }
         enums::Update::DialogPinned(u) => {
             if let enums::DialogPeer::DialogPeer(dp) = &u.peer {
-                let key = peer_to_chat_id(&dp.peer).stable_key();
+                let chat = peer_to_chat_id(&dp.peer);
+                let key = chat.stable_key();
                 if let Some(d) = c.dialogs.get_mut(&key) {
                     d.pinned = u.pinned;
+                    let folder_id = d.folder_id;
+                    let order = c.pinned_order.entry(folder_id).or_default();
+                    order.retain(|&id| id != chat);
+                    if u.pinned {
+                        order.insert(0, chat);
+                    }
                     c.mark_dirty();
                 }
             }
+        }
+        enums::Update::DialogFilter(u) => {
+            super::folders::on_update_dialog_filter(c, u.id, u.filter.as_ref());
+        }
+        enums::Update::DialogFilterOrder(u) => {
+            super::folders::on_update_dialog_filter_order(c, &u.order);
+        }
+        enums::Update::DialogFilters(_) => {
+            super::folders::on_update_dialog_filters(c);
+        }
+        enums::Update::Privacy(u) => {
+            super::privacy::on_update_privacy(c, u);
         }
         enums::Update::PendingJoinRequests(u) => {
             super::invite_links::on_update_pending_join_requests(c, u);
         }
         enums::Update::PinnedDialogs(u) => {
             let folder_id = u.folder_id.unwrap_or(0);
-            let pinned_keys: Vec<i64> = u
+            let pinned_chats: Vec<ChatId> = u
                 .order
                 .as_deref()
                 .unwrap_or(&[])
                 .iter()
                 .filter_map(|dp| match dp {
-                    enums::DialogPeer::DialogPeer(inner) => {
-                        Some(peer_to_chat_id(&inner.peer).stable_key())
-                    }
+                    enums::DialogPeer::DialogPeer(inner) => Some(peer_to_chat_id(&inner.peer)),
                     _ => None,
                 })
                 .collect();
+            let pinned_keys: Vec<i64> = pinned_chats.iter().map(|c| c.stable_key()).collect();
             for (&key, dialog) in &mut c.dialogs {
                 if dialog.folder_id == folder_id {
                     dialog.pinned = pinned_keys.contains(&key);
                 }
             }
+            super::dialog_batch::record_server_pinned_order(c, folder_id, pinned_chats);
             c.mark_dirty();
         }
         enums::Update::ChannelTooLong(u) => {
@@ -1475,7 +1492,7 @@ fn mark_outgoing_read(c: &mut TelegramClient, chat_key: i64, max_id: i64) {
     let mut changed = false;
     if let Some(list) = c.messages.get_mut(&chat_key) {
         for msg in list {
-            if msg.outgoing && msg.id <= max_id && msg.delivery != DeliveryState::Read {
+            if msg.outgoing && msg.id <= max_id && msg.delivery == DeliveryState::Sent {
                 msg.delivery = DeliveryState::Read;
                 changed = true;
             }

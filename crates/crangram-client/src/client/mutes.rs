@@ -167,7 +167,7 @@ pub(super) fn tick_expired(c: &mut TelegramClient, now: i32) {
         dialogs_changed = true;
     }
     if dialogs_changed {
-        sync::recompute_folder_unreads(c);
+        super::sync::recompute_folder_unreads(c);
         c.mark_dirty_slices(DirtySlices::DIALOGS.union(DirtySlices::MESSAGES));
     } else if topics_changed {
         c.mark_dirty_slices(DirtySlices::MESSAGES);
