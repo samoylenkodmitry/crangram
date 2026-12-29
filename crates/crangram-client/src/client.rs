@@ -1830,6 +1830,14 @@ impl TelegramClient {
             ClientCommand::DownloadDocument { chat, message_id } => {
                 messaging::handle_download_document(self, chat, message_id);
             }
+            ClientCommand::ManageDownload {
+                chat,
+                message_id,
+                document_id,
+                action,
+            } => {
+                downloads::manage(self, chat, message_id, document_id, action);
+            }
             ClientCommand::PauseDownload { chat, message_id } => {
                 downloads::pause(self, chat, message_id);
             }

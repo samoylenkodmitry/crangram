@@ -2,6 +2,7 @@
 
 mod archive;
 mod blocked;
+mod downloads;
 mod extended_profile;
 mod inactivity;
 pub(crate) mod notifications;
@@ -71,6 +72,9 @@ pub(crate) fn SettingsDialog(
         crate::presentation::SettingsPage::Blocked => return blocked::BlockedDialog(vm, palette),
         crate::presentation::SettingsPage::Websites => {
             return websites::WebsitesDialog(data.websites, vm, palette);
+        }
+        crate::presentation::SettingsPage::Downloads => {
+            return downloads::DownloadsDialog(vm, palette);
         }
         crate::presentation::SettingsPage::Overview => {}
     }
@@ -278,6 +282,15 @@ pub(crate) fn SettingsDialog(
                                     .fill_max_width()
                                     .test_tag("settings-two-step"),
                                 move || show_two_step.set(true),
+                            );
+                            PillButton(
+                                "Downloads".into(),
+                                palette.surface,
+                                palette.accent_text,
+                                Modifier::empty()
+                                    .fill_max_width()
+                                    .test_tag("settings-downloads"),
+                                move || vm.get().on_open_downloads(),
                             );
                             PillButton(
                                 "Blocked users".into(),

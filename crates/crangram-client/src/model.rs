@@ -1580,9 +1580,37 @@ pub enum ExportContent {
     File(ProgressiveMedia),
 }
 
-/// How much of a file is here while it loads to the disk.
+/// State of a download in this account's queue.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DownloadStatus {
+    /// The client is fetching the missing parts.
+    Loading,
+    /// The user stopped the transfer and can resume it.
+    Paused,
+    /// The server or the storage provider could not finish the file.
+    Failed,
+}
+
+/// An action on a single item in the download queue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DownloadAction {
+    /// Stop requesting new parts until the user resumes.
+    Pause,
+    /// Fetch missing parts of a paused or failed transfer.
+    Resume,
+    /// Remove the transfer and any pending save request from the queue.
+    Cancel,
+}
+
+/// A download in the current session, including paused or failed transfers.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileProgress {
+    /// The Telegram document ID changes when an edit replaces a file.
+    pub document_id: i64,
+    /// Display name of the file or song.
+    pub name: Arc<str>,
+    /// Which actions the queue can offer.
+    pub status: DownloadStatus,
     /// The chat of the message.
     pub chat: ChatId,
     /// The message that carries the file.
@@ -1758,7 +1786,7 @@ pub struct AppSnapshot {
     pub contact_search_results: Vec<ContactSummary>,
     /// The file that waits for the platform Save dialog.
     pub pending_export: Option<MediaExport>,
-    /// The files that load to the disk now.
+    /// Current downloads, including paused and failed files.
     pub downloads: Arc<[FileProgress]>,
     /// Day markers for the visible calendar.
     pub calendar: Option<Arc<crate::CalendarPage>>,
@@ -2146,6 +2174,17 @@ pub enum ClientCommand {
         chat: ChatId,
         /// Message ID.
         message_id: i64,
+    },
+    /// Acts on a specific file. The action expires when the message changes documents.
+    ManageDownload {
+        /// Chat that owns the message.
+        chat: ChatId,
+        /// Message inside the chat.
+        message_id: i64,
+        /// Document displayed when the action was invoked.
+        document_id: i64,
+        /// Requested queue operation.
+        action: DownloadAction,
     },
     /// Stops the download of a file. The parts that are here stay.
     PauseDownload {

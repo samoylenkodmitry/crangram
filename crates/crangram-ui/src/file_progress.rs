@@ -30,7 +30,11 @@ pub(crate) fn rememberDownloadPercent(
     let files = vm.get().downloads().collectAsStateWithLifecycle().get();
     files
         .iter()
-        .find(|file| file.chat == chat && file.message_id == message_id)
+        .find(|file| {
+            file.chat == chat
+                && file.message_id == message_id
+                && file.status == crangram_client::model::DownloadStatus::Loading
+        })
         .map(|file| file.percent)
 }
 

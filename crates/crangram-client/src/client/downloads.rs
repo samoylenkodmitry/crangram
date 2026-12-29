@@ -8,20 +8,28 @@ use super::{TelegramClient, discussion};
 use crate::{
     media::{DOWNLOAD_PART_BYTES, DownloadTarget},
     model::{
-        ChatId, ChatMessage, DirtySlices, ExportContent, FileProgress, MediaExport,
-        MessageAttachment,
+        ChatId, ChatMessage, DirtySlices, DownloadAction, DownloadStatus, ExportContent,
+        FileProgress, MediaExport, MessageAttachment,
     },
     storage::{OGG_MIME, playable_mime},
     stream_queue::PartsFor,
     updates::chat_protected,
 };
 
+enum Transfer {
+    Loading(MediaDownload),
+    Paused,
+    Failed,
+}
+
 /// A file that loads to the disk until it is whole or until somebody stops it.
 pub(crate) struct FileDownload {
     chat: ChatId,
     message_id: i64,
     document: DocumentId,
-    download: MediaDownload,
+    name: Arc<str>,
+    size: u64,
+    transfer: Transfer,
     percent: u8,
     // The Save dialog gets the file under this name as soon as the file is whole.
     export_as: Option<String>,
@@ -38,6 +46,13 @@ pub(super) enum FileState {
 impl FileDownload {
     pub(super) fn progress(&self) -> FileProgress {
         FileProgress {
+            document_id: self.document.0,
+            status: match self.transfer {
+                Transfer::Loading(_) => DownloadStatus::Loading,
+                Transfer::Paused => DownloadStatus::Paused,
+                Transfer::Failed => DownloadStatus::Failed,
+            },
+            name: Arc::clone(&self.name),
             chat: self.chat,
             message_id: self.message_id,
             percent: self.percent,
@@ -53,7 +68,7 @@ impl FileDownload {
             .get(&(self.chat.stable_key(), self.message_id))
             .and_then(DocumentId::of)
             == Some(self.document)
-            && file_size(c, self.chat, self.message_id) == Some(self.download.media().size())
+            && file_size(c, self.chat, self.message_id) == Some(self.size)
             && cloud_message(c, self.chat, self.message_id)
                 .and_then(|message| message.attachment.as_ref())
                 .is_some_and(loads_by_parts)
@@ -61,7 +76,10 @@ impl FileDownload {
 
     // Returns whether the number changed.
     fn count(&mut self) -> bool {
-        let media = self.download.media();
+        let Transfer::Loading(download) = &self.transfer else {
+            return false;
+        };
+        let media = download.media();
         let loaded = u128::from(media.loaded_bytes()) * 100;
         let percent = u8::try_from(loaded / u128::from(media.size().max(1))).unwrap_or(100);
         std::mem::replace(&mut self.percent, percent) != percent
@@ -133,32 +151,89 @@ pub(super) fn start(
         .iter_mut()
         .find(|file| file.is_of(chat, message_id));
     if let Some(running) = running {
-        running.export_as = export_as.or_else(|| running.export_as.take());
+        if matches!(running.transfer, Transfer::Loading(_)) {
+            running.export_as = export_as.or_else(|| running.export_as.take());
+            return Ok(());
+        }
+        running.export_as = export_as;
+        running.transfer = Transfer::Loading(media.download());
+        mark(c, chat, message_id, FileState::Loading);
+        c.mark_dirty_slices(DirtySlices::DOWNLOADS);
+        tick(c);
         return Ok(());
     }
     if !media.is_whole() {
         mark(c, chat, message_id, FileState::Loading);
     }
+    let name = match cloud_message(c, chat, message_id).and_then(|m| m.attachment.as_ref()) {
+        Some(
+            MessageAttachment::Document { file_name, .. }
+            | MessageAttachment::Video { file_name, .. }
+            | MessageAttachment::Audio {
+                title: file_name, ..
+            },
+        ) if !file_name.is_empty() => Arc::from(file_name.as_str()),
+        _ => Arc::from("File"),
+    };
     c.file_downloads.push(FileDownload {
         chat,
         message_id,
         document,
-        download: media.download(),
+        size,
+        name,
+        transfer: Transfer::Loading(media.download()),
         percent: 0,
         export_as,
     });
+    c.mark_dirty_slices(DirtySlices::DOWNLOADS);
     tick(c);
     Ok(())
 }
 
 /// Stops the download of a file. The parts that are here stay for the next one.
 pub(super) fn pause(c: &mut TelegramClient, chat: ChatId, message_id: i64) {
-    let before = c.file_downloads.len();
-    c.file_downloads
-        .retain(|file| !file.is_of(chat, message_id));
-    if c.file_downloads.len() < before {
+    if let Some(file) = c
+        .file_downloads
+        .iter_mut()
+        .find(|file| file.is_of(chat, message_id))
+        && matches!(file.transfer, Transfer::Loading(_))
+    {
+        file.transfer = Transfer::Paused;
         c.mark_dirty_slices(DirtySlices::DOWNLOADS);
         mark(c, chat, message_id, FileState::Remote);
+    }
+}
+
+pub(super) fn manage(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    message_id: i64,
+    document_id: i64,
+    action: DownloadAction,
+) {
+    let Some(at) = c
+        .file_downloads
+        .iter()
+        .position(|file| file.is_of(chat, message_id) && file.document == DocumentId(document_id))
+    else {
+        return;
+    };
+    let file = &c.file_downloads[at];
+    let current = file.still_attached(c);
+    if !current || action == DownloadAction::Cancel {
+        c.file_downloads.remove(at);
+        if current {
+            mark(c, chat, message_id, FileState::Remote);
+        }
+        c.mark_dirty_slices(DirtySlices::DOWNLOADS);
+    } else if action == DownloadAction::Pause {
+        pause(c, chat, message_id);
+    } else if !matches!(file.transfer, Transfer::Loading(_)) {
+        let export = c.file_downloads[at].export_as.take();
+        if let Err(reason) = start(c, (chat, message_id), export) {
+            c.status_banner = Some(format!("The file did not load: {reason}"));
+            c.mark_dirty_slices(DirtySlices::BANNER);
+        }
     }
 }
 
@@ -170,7 +245,11 @@ pub(super) fn tick(c: &mut TelegramClient) {
             c.mark_dirty_slices(DirtySlices::DOWNLOADS);
             continue;
         }
-        let media = file.download.media();
+        let Transfer::Loading(download) = &file.transfer else {
+            at += 1;
+            continue;
+        };
+        let media = download.media();
         if media.is_whole() {
             // The Save dialog takes one file after another.
             if file.export_as.is_some() && c.pending_export.is_some() {
@@ -180,14 +259,19 @@ pub(super) fn tick(c: &mut TelegramClient) {
             let file = c.file_downloads.remove(at);
             finish(c, file);
         } else if let Some(reason) = media.failure() {
-            let file = c.file_downloads.remove(at);
+            let reason = reason.to_string();
+            let chat = file.chat;
+            let message_id = file.message_id;
             c.mark_dirty_slices(DirtySlices::DOWNLOADS);
-            if !file.still_attached(c) {
+            if !c.file_downloads[at].still_attached(c) {
+                c.file_downloads.remove(at);
                 continue;
             }
+            c.file_downloads[at].transfer = Transfer::Failed;
+            at += 1;
             c.status_banner = Some(format!("The file did not load: {reason}"));
             c.mark_dirty_slices(DirtySlices::BANNER);
-            mark(c, file.chat, file.message_id, FileState::Remote);
+            mark(c, chat, message_id, FileState::Remote);
         } else {
             at += 1;
         }
@@ -195,7 +279,9 @@ pub(super) fn tick(c: &mut TelegramClient) {
 }
 
 fn finish(c: &mut TelegramClient, file: FileDownload) {
-    let media = file.download.media().clone();
+    let Transfer::Loading(download) = &file.transfer else {
+        return;
+    };
     let current = file.still_attached(c);
     if current {
         mark(c, file.chat, file.message_id, FileState::Here);
@@ -204,7 +290,7 @@ fn finish(c: &mut TelegramClient, file: FileDownload) {
         if current && exportable(c, file.chat, file.message_id).is_some() {
             c.pending_export = Some(MediaExport {
                 file_name,
-                content: ExportContent::File(media),
+                content: ExportContent::File(download.media().clone()),
             });
             c.status_banner = None;
         } else {
@@ -230,11 +316,11 @@ pub(super) fn mark_known(
     }
     if cache.contains(&document.uri()) {
         set_state(message, FileState::Here);
-    } else if c
-        .file_downloads
-        .iter()
-        .any(|file| file.is_of(chat, message.id) && file.document == document)
-    {
+    } else if c.file_downloads.iter().any(|file| {
+        matches!(file.transfer, Transfer::Loading(_))
+            && file.is_of(chat, message.id)
+            && file.document == document
+    }) {
         set_state(message, FileState::Loading);
     }
 }
@@ -259,6 +345,9 @@ pub(super) fn mark(c: &mut TelegramClient, chat: ChatId, message_id: i64, state:
 
 /// Removes the media files from the disk and shows that in their messages.
 pub(super) fn clear(c: &mut TelegramClient) {
+    c.file_downloads
+        .retain(|file| matches!(file.transfer, Transfer::Loading(_)));
+    c.mark_dirty_slices(DirtySlices::DOWNLOADS);
     if let Some(cache) = &c.media_cache {
         cache.clear();
     }
