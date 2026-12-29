@@ -147,6 +147,45 @@ impl SettingsViewModel {
         self.telegram.dialogs()
     }
 
+    /// Keep server exceptions available even after a dialog or contact disappears locally.
+    pub(crate) fn privacy_choices(
+        rule: &crangram_client::PrivacyRuleView,
+        dialogs: &crate::data::DialogsSlice,
+    ) -> Vec<crangram_client::PrivacyPeerEntry> {
+        use crangram_client::PrivacyPeerEntry;
+        let mut seen = std::collections::HashSet::new();
+        let mut rows = Vec::new();
+        let mut add = |id, is_chat, name: &str| {
+            if seen.insert((is_chat, id)) {
+                rows.push(PrivacyPeerEntry {
+                    id,
+                    is_chat,
+                    name: name.to_owned(),
+                });
+            }
+        };
+        for entry in rule
+            .always_allow_users
+            .iter()
+            .chain(&rule.never_allow_users)
+            .chain(&rule.always_allow_chats)
+            .chain(&rule.never_allow_chats)
+        {
+            add(entry.id, entry.is_chat, &entry.name);
+        }
+        for contact in dialogs.contacts.iter() {
+            add(contact.user_id, false, &contact.name);
+        }
+        for dialog in dialogs.dialogs.iter() {
+            match dialog.id {
+                ChatId::User(id) => add(id, false, &dialog.title),
+                ChatId::Group(id) | ChatId::Channel(id) => add(id, true, &dialog.title),
+                ChatId::Secret(_) => {}
+            }
+        }
+        rows
+    }
+
     pub(crate) fn on_open_privacy(&self) {
         self.showing_privacy.set(true);
         self.on_load_privacy_settings();

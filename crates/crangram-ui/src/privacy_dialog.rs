@@ -1,23 +1,23 @@
 // Privacy rules and per-peer exception editor opened from Settings -> Privacy (`A06`).
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, sync::Arc};
 
 use crangram_client::{
-    ChatId, PrivacyAudience, PrivacyRuleUpdate, PrivacyRuleView, PrivacySettingKind,
+    PrivacyAudience, PrivacyPeerEntry, PrivacyRuleUpdate, PrivacyRuleView, PrivacySettingKind,
     PrivacySettingsState,
 };
 use cranpose::{
     prelude::{
         Alignment, Box, BoxSpec, Column, ColumnSpec, LinearArrangement, Modifier, Row, RowSpec,
-        ScrollState, Text, VerticalAlignment, composable, remember, rememberMutableStateOf,
+        ScrollState, Text, VerticalAlignment, composable, key, remember, rememberMutableStateOf,
     },
     text::FontWeight,
-    widgets::{DialogSpec, FlowRow, FlowSpec},
+    widgets::{FlowRow, FlowSpec},
 };
 use cranpose_coroflow::{Handle, StateFlowCollect};
 
 use crate::{
-    icons::{IconButtonSpec, IconKind, VectorIconButton},
+    icons::{IconButtonSpec, IconKind, VectorIconButtonWithModifier},
     presentation::SettingsViewModel,
     theme::{CrangramPalette, text_style},
     widgets::{CrangramVerticalScrollbar, PillButton, glass_modal_modifier},
@@ -40,18 +40,18 @@ pub(crate) fn PrivacyDialog(vm: Handle<SettingsViewModel>, palette: CrangramPale
     let selected_kind = rememberMutableStateOf(|| None::<PrivacySettingKind>);
     let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
 
-    crate::glass::GlassDialog(
-        DialogSpec::default().with_alignment(Alignment::CENTER),
-        move |_| vm.get().on_close_privacy(),
-        move || {
+    crate::list_actions::ActionDialog(
+        crate::widgets::Callback::new(move || vm.get().on_close_privacy()),
+        move |place| {
             let state = privacy.clone();
             let dialogs_snap = dialogs.clone();
             let active = selected_kind.get();
             Box(
                 glass_modal_modifier(
-                    Modifier::empty()
+                    place
+                        .padding(6.0)
                         .test_tag("privacy-sheet")
-                        .width_in(300.0, 460.0)
+                        .width_in(0.0, 460.0)
                         .height_in(0.0, 640.0),
                     20.0,
                     palette,
@@ -68,7 +68,7 @@ pub(crate) fn PrivacyDialog(vm: Handle<SettingsViewModel>, palette: CrangramPale
                             .padding(20.0),
                         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
                         move || {
-                            PrivacyHeader(active, state_col.loading, selected_kind, palette, vm);
+                            PrivacyHeader(active, selected_kind, palette, vm);
                             if let Some(err) = state_col.error.clone() {
                                 Text(
                                     err,
@@ -77,15 +77,36 @@ pub(crate) fn PrivacyDialog(vm: Handle<SettingsViewModel>, palette: CrangramPale
                                 );
                             }
                             if let Some(kind) = active {
-                                let rule = state_col.rule(kind).cloned().unwrap_or_default();
-                                PrivacyRuleEditor(
-                                    kind,
-                                    rule,
-                                    state_col.saving,
-                                    dialogs_col.clone(),
-                                    palette,
-                                    vm,
-                                );
+                                if let Some(rule) = state_col.rule(kind).filter(|rule| rule.loaded)
+                                {
+                                    let rule = Arc::new(rule.clone());
+                                    let dialogs = dialogs_col.clone();
+                                    let saving = state_col.saving;
+                                    key((kind, Arc::clone(&rule)), move || {
+                                        PrivacyRuleEditor(
+                                            kind,
+                                            Arc::clone(&rule),
+                                            saving,
+                                            dialogs.clone(),
+                                            palette,
+                                            vm,
+                                        );
+                                    });
+                                } else {
+                                    Text(
+                                        if state_col.loading {
+                                            "Loading privacy exceptions…"
+                                        } else {
+                                            "Refresh to load this setting."
+                                        },
+                                        Modifier::empty().test_tag("privacy-unavailable"),
+                                        text_style(
+                                            13.0,
+                                            FontWeight::MEDIUM,
+                                            palette.text_secondary,
+                                        ),
+                                    );
+                                }
                             } else {
                                 PrivacyCategoryList(state_col.clone(), selected_kind, palette);
                             }
@@ -105,7 +126,6 @@ pub(crate) fn PrivacyDialog(vm: Handle<SettingsViewModel>, palette: CrangramPale
 #[composable]
 fn PrivacyHeader(
     active: Option<PrivacySettingKind>,
-    loading: bool,
     selected_kind: cranpose::MutableState<Option<PrivacySettingKind>>,
     palette: CrangramPalette,
     vm: Handle<SettingsViewModel>,
@@ -113,64 +133,43 @@ fn PrivacyHeader(
     Row(
         Modifier::empty().fill_max_width(),
         RowSpec::new()
-            .horizontal_arrangement(LinearArrangement::SpaceBetween)
+            .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
             .vertical_alignment(VerticalAlignment::CenterVertically),
         move || {
-            Row(
-                Modifier::empty(),
-                RowSpec::new()
-                    .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
-                    .vertical_alignment(VerticalAlignment::CenterVertically),
+            VectorIconButtonWithModifier(
+                IconKind::Back,
+                IconButtonSpec::round(palette.surface, palette.text_primary, 36.0),
+                Modifier::empty().test_tag("privacy-back"),
                 move || {
-                    Text(
-                        if active.is_some() {
-                            "← Categories"
-                        } else {
-                            "← Settings"
-                        },
-                        Modifier::empty()
-                            .clickable(move |_| {
-                                if active.is_some() {
-                                    selected_kind.set(None);
-                                } else {
-                                    vm.get().on_close_privacy();
-                                }
-                            })
-                            .test_tag("privacy-back"),
-                        text_style(13.0, FontWeight::SEMI_BOLD, palette.accent_text),
-                    );
-                    Text(
-                        active.map_or("Privacy", PrivacySettingKind::label),
-                        Modifier::empty(),
-                        text_style(16.5, FontWeight::BOLD, palette.text_primary),
-                    );
+                    if active.is_some() {
+                        selected_kind.set(None);
+                    } else {
+                        vm.get().on_close_privacy();
+                    }
                 },
             );
-            Row(
-                Modifier::empty(),
-                RowSpec::new()
-                    .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
-                    .vertical_alignment(VerticalAlignment::CenterVertically),
+            Text(
+                active.map_or("Privacy", PrivacySettingKind::label),
+                Modifier::empty().weight(1.0),
+                text_style(16.5, FontWeight::BOLD, palette.text_primary),
+            );
+            VectorIconButtonWithModifier(
+                IconKind::Refresh,
+                IconButtonSpec::round(palette.surface, palette.accent_text, 36.0),
+                Modifier::empty().test_tag("privacy-refresh"),
                 move || {
-                    PillButton(
-                        if loading { "Loading…" } else { "Refresh" }.to_owned(),
-                        palette.surface,
-                        palette.accent_text,
-                        Modifier::empty().test_tag("privacy-refresh"),
-                        move || {
-                            if let Some(kind) = active {
-                                vm.get().on_load_privacy_setting(kind);
-                            } else {
-                                vm.get().on_load_privacy_settings();
-                            }
-                        },
-                    );
-                    VectorIconButton(
-                        IconKind::Close,
-                        IconButtonSpec::round(palette.surface, palette.text_secondary, 32.0),
-                        move || vm.get().on_close_privacy(),
-                    );
+                    if let Some(kind) = active {
+                        vm.get().on_load_privacy_setting(kind);
+                    } else {
+                        vm.get().on_load_privacy_settings();
+                    }
                 },
+            );
+            VectorIconButtonWithModifier(
+                IconKind::Close,
+                IconButtonSpec::round(palette.surface, palette.text_secondary, 36.0),
+                Modifier::empty().test_tag("privacy-close"),
+                move || vm.get().on_close_privacy(),
             );
         },
     );
@@ -192,19 +191,19 @@ fn PrivacyCategoryList(
                 let allow_n = rule.always_allow_users.len() + rule.always_allow_chats.len();
                 let never_n = rule.never_allow_users.len() + rule.never_allow_chats.len();
                 let summary = match (allow_n, never_n) {
+                    _ if !rule.loaded && state.loading => "Loading…".into(),
+                    _ if !rule.loaded => "Unavailable".into(),
                     (0, 0) => rule.audience.label().to_owned(),
                     (a, 0) => format!("{} (+{a})", rule.audience.label()),
                     (0, n) => format!("{} (-{n})", rule.audience.label()),
                     (a, n) => format!("{} (+{a}, -{n})", rule.audience.label()),
                 };
-                Row(
+                Column(
                     crate::glass::card(Modifier::empty().fill_max_width(), 12.0, palette)
                         .clickable(move |_| selected_kind.set(Some(kind)))
                         .padding(12.0)
                         .test_tag(format!("privacy-kind-{}", kind.slug())),
-                    RowSpec::new()
-                        .horizontal_arrangement(LinearArrangement::SpaceBetween)
-                        .vertical_alignment(VerticalAlignment::CenterVertically),
+                    ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(2.0)),
                     move || {
                         Text(
                             kind.label(),
@@ -226,7 +225,7 @@ fn PrivacyCategoryList(
 #[composable]
 fn PrivacyRuleEditor(
     kind: PrivacySettingKind,
-    rule: PrivacyRuleView,
+    rule: Arc<PrivacyRuleView>,
     saving: bool,
     dialogs: crate::data::DialogsSlice,
     palette: CrangramPalette,
@@ -343,7 +342,7 @@ fn PrivacyRuleEditor(
                 };
                 PeerExceptionPicker(
                     bucket,
-                    dialogs.clone(),
+                    SettingsViewModel::privacy_choices(&rule, &dialogs),
                     target_users,
                     opposite_users,
                     target_chats,
@@ -352,6 +351,7 @@ fn PrivacyRuleEditor(
                 );
             }
 
+            let original = Arc::clone(&rule);
             let save_allow_u: Vec<i64> = allow_u.iter().copied().collect();
             let save_never_u: Vec<i64> = never_u.iter().copied().collect();
             let save_allow_c: Vec<i64> = allow_c.iter().copied().collect();
@@ -364,6 +364,7 @@ fn PrivacyRuleEditor(
                 move || {
                     if !saving {
                         vm.get().on_set_privacy_setting(PrivacyRuleUpdate {
+                            original: Arc::clone(&original),
                             kind,
                             audience: current_audience,
                             always_allow_users: save_allow_u.clone(),
@@ -418,7 +419,7 @@ fn ExceptionSection(
 #[composable]
 fn PeerExceptionPicker(
     bucket: ExceptionBucket,
-    dialogs: crate::data::DialogsSlice,
+    choices: Vec<PrivacyPeerEntry>,
     target_users: cranpose::MutableState<BTreeSet<i64>>,
     opposite_users: cranpose::MutableState<BTreeSet<i64>>,
     target_chats: cranpose::MutableState<BTreeSet<i64>>,
@@ -432,73 +433,33 @@ fn PeerExceptionPicker(
     let selected_u = target_users.get();
     let selected_c = target_chats.get();
 
-    let mut users: Vec<(i64, String)> = dialogs
-        .contacts
-        .iter()
-        .map(|c| (c.user_id, c.name.clone()))
-        .collect();
-    for d in dialogs.dialogs.iter() {
-        if let ChatId::User(uid) = d.id
-            && !users.iter().any(|(id, _)| *id == uid)
-        {
-            users.push((uid, d.title.clone()));
-        }
-    }
-    let chats: Vec<(i64, String)> = dialogs
-        .dialogs
-        .iter()
-        .filter_map(|d| match d.id {
-            ChatId::Group(id) | ChatId::Channel(id) => Some((id, d.title.clone())),
-            _ => None,
-        })
-        .collect();
-
     Column(
         crate::glass::card(Modifier::empty().fill_max_width(), 12.0, palette)
             .padding(10.0)
             .test_tag(format!("privacy-picker-{prefix}")),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(6.0)),
         move || {
-            for (uid, name) in users.clone() {
-                let checked = selected_u.contains(&uid);
-                let label = if checked { format!("✓ {name}") } else { name };
-                PillButton(
-                    label,
-                    if checked {
-                        palette.accent_soft
-                    } else {
-                        palette.surface
-                    },
-                    if checked {
-                        palette.accent_text
-                    } else {
-                        palette.text_primary
-                    },
-                    Modifier::empty()
-                        .fill_max_width()
-                        .test_tag(format!("privacy-{prefix}-user-{uid}")),
-                    move || {
-                        let mut next = target_users.get();
-                        if !next.remove(&uid) {
-                            next.insert(uid);
-                            let mut opp = opposite_users.get();
-                            if opp.remove(&uid) {
-                                opposite_users.set(opp);
-                            }
-                        }
-                        target_users.set(next);
-                    },
-                );
-            }
-            for (cid, title) in chats.clone() {
-                let checked = selected_c.contains(&cid);
-                let label = if checked {
-                    format!("✓ Group: {title}")
+            for peer in &choices {
+                let id = peer.id;
+                let (kind, checked, target, opposite) = if peer.is_chat {
+                    (
+                        "chat",
+                        selected_c.contains(&id),
+                        target_chats,
+                        opposite_chats,
+                    )
                 } else {
-                    format!("Group: {title}")
+                    (
+                        "user",
+                        selected_u.contains(&id),
+                        target_users,
+                        opposite_users,
+                    )
                 };
+                let group = if peer.is_chat { "Group · " } else { "" };
+                let mark = if checked { "✓ " } else { "" };
                 PillButton(
-                    label,
+                    format!("{mark}{group}{}", peer.name),
                     if checked {
                         palette.accent_soft
                     } else {
@@ -511,17 +472,17 @@ fn PeerExceptionPicker(
                     },
                     Modifier::empty()
                         .fill_max_width()
-                        .test_tag(format!("privacy-{prefix}-chat-{cid}")),
+                        .test_tag(format!("privacy-{prefix}-{kind}-{id}")),
                     move || {
-                        let mut next = target_chats.get();
-                        if !next.remove(&cid) {
-                            next.insert(cid);
-                            let mut opp = opposite_chats.get();
-                            if opp.remove(&cid) {
-                                opposite_chats.set(opp);
+                        let mut next = target.get();
+                        if !next.remove(&id) {
+                            next.insert(id);
+                            let mut other = opposite.get();
+                            if other.remove(&id) {
+                                opposite.set(other);
                             }
                         }
-                        target_chats.set(next);
+                        target.set(next);
                     },
                 );
             }

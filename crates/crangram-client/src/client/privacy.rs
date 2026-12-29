@@ -15,16 +15,32 @@ use crate::{
 };
 
 pub(crate) fn handle_load_all(c: &mut TelegramClient) {
-    if !c.link.is_ready() {
-        c.privacy_settings.loading = false;
-        c.privacy_settings.error = Some("Reconnect to load privacy settings".into());
-        c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
-        return;
-    }
-    c.privacy_settings.loading = true;
-    c.privacy_settings.error = None;
-    let mut first_error: Option<String> = None;
-    for kind in PrivacySettingKind::ALL {
+    load(c, PrivacySettingKind::ALL);
+}
+
+pub(crate) fn handle_load_one(c: &mut TelegramClient, kind: PrivacySettingKind) {
+    load(c, [kind]);
+}
+
+fn load(c: &mut TelegramClient, kinds: impl IntoIterator<Item = PrivacySettingKind>) {
+    let mut first_error = None;
+    for kind in kinds {
+        if c.pending_rpcs.values().any(|rpc| {
+            matches!(
+                rpc,
+                PendingRpc::GetPrivacy { kind: active } | PendingRpc::SetPrivacy { kind: active }
+                    if *active == kind
+            )
+        }) {
+            continue;
+        }
+        if let Some(rule) = c.privacy_settings.rule_mut(kind) {
+            rule.loaded = false;
+        }
+        if !c.link.is_ready() {
+            first_error = Some("Reconnect to load privacy settings".into());
+            continue;
+        }
         let req = functions::account::GetPrivacy {
             key: kind.to_tl_input(),
         };
@@ -42,29 +58,6 @@ pub(crate) fn handle_load_all(c: &mut TelegramClient) {
     c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
 }
 
-pub(crate) fn handle_load_one(c: &mut TelegramClient, kind: PrivacySettingKind) {
-    if !c.link.is_ready() {
-        c.privacy_settings.error = Some("Reconnect to load privacy settings".into());
-        c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
-        return;
-    }
-    c.privacy_settings.loading = true;
-    c.privacy_settings.error = None;
-    let req = functions::account::GetPrivacy {
-        key: kind.to_tl_input(),
-    };
-    if let Err(reason) = tracked_rpc(
-        &mut c.link,
-        &mut c.pending_rpcs,
-        &req,
-        PendingRpc::GetPrivacy { kind },
-    ) {
-        c.privacy_settings.loading = has_pending_loads(c);
-        c.privacy_settings.error = Some(reason);
-    }
-    c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
-}
-
 pub(crate) fn on_get_privacy_result(c: &mut TelegramClient, kind: PrivacySettingKind, body: &[u8]) {
     let Ok(data) = types::account::PrivacyRules::from_bytes(body) else {
         c.privacy_settings.loading = has_pending_loads(c);
@@ -78,8 +71,8 @@ pub(crate) fn on_get_privacy_result(c: &mut TelegramClient, kind: PrivacySetting
     if let Some(slot) = c.privacy_settings.rule_mut(kind) {
         *slot = view;
     }
+    // A successful sibling request must not hide another category's error.
     c.privacy_settings.loading = has_pending_loads(c);
-    c.privacy_settings.error = None;
     c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
 }
 
@@ -95,11 +88,19 @@ pub(crate) fn handle_set_privacy(c: &mut TelegramClient, update: PrivacyRuleUpda
         c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
         return;
     }
-    let previous = c
+    if c.privacy_settings.saving {
+        return;
+    }
+    let Some(previous) = c
         .privacy_settings
         .rule(update.kind)
-        .cloned()
-        .unwrap_or_default();
+        .filter(|current| current.loaded && **current == *update.original)
+    else {
+        c.privacy_settings.error =
+            Some("Refresh this privacy setting and review its exceptions before saving.".into());
+        c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
+        return;
+    };
 
     let allow_users = match resolve_users(c, &update.always_allow_users) {
         Ok(users) => users,
@@ -235,6 +236,11 @@ pub(crate) fn on_update_privacy(c: &mut TelegramClient, update: &types::UpdatePr
     let Some(kind) = PrivacySettingKind::from_tl(&update.key) else {
         return;
     };
+    // A push from another device supersedes a snapshot requested earlier.
+    c.pending_rpcs.retain(
+        |_, rpc| !matches!(rpc, PendingRpc::GetPrivacy { kind: active } if *active == kind),
+    );
+    c.privacy_settings.loading = has_pending_loads(c);
     let view = decode_privacy_rules(c, &update.rules);
     if let Some(slot) = c.privacy_settings.rule_mut(kind) {
         *slot = view;

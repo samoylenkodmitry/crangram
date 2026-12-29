@@ -193,13 +193,14 @@ fn privacy_loads_all_seven_categories_preserves_cached_peers_rejects_unknown_and
         !s.loading && s.entries.iter().all(|(_, v)| v.loaded)
     }));
     assert_eq!(lock(&loaded_keys).len(), 7);
-    let phone = app
-        .client
-        .snapshot_ref()
-        .privacy_settings
-        .rule(PrivacySettingKind::PhoneNumber)
-        .expect("phone rule")
-        .clone();
+    let phone = Arc::new(
+        app.client
+            .snapshot_ref()
+            .privacy_settings
+            .rule(PrivacySettingKind::PhoneNumber)
+            .expect("phone rule")
+            .clone(),
+    );
     assert_eq!(phone.audience, PrivacyAudience::Nobody);
     assert_eq!(phone.always_allow_users.len(), 1);
     assert_eq!(phone.always_allow_users[0].name, "TrustedFriend");
@@ -208,6 +209,7 @@ fn privacy_loads_all_seven_categories_preserves_cached_peers_rejects_unknown_and
     // 2. Saving with an unknown/unloaded user ID must be blocked with zero RPC (never drop or fabricate hash 0).
     app.client
         .dispatch(ClientCommand::SetPrivacySetting(PrivacyRuleUpdate {
+            original: Arc::clone(&phone),
             kind: PrivacySettingKind::PhoneNumber,
             audience: PrivacyAudience::MyContacts,
             always_allow_users: vec![888_888],
@@ -222,6 +224,7 @@ fn privacy_loads_all_seven_categories_preserves_cached_peers_rejects_unknown_and
     // 3. Saving with cached user 901 + chat exception 555 succeeds, preserves access_hash 99_901 AND allow_premium!
     app.client
         .dispatch(ClientCommand::SetPrivacySetting(PrivacyRuleUpdate {
+            original: Arc::clone(&phone),
             kind: PrivacySettingKind::PhoneNumber,
             audience: PrivacyAudience::MyContacts,
             always_allow_users: vec![901],
@@ -250,4 +253,44 @@ fn privacy_loads_all_seven_categories_preserves_cached_peers_rejects_unknown_and
     assert_eq!(updated.audience, PrivacyAudience::MyContacts);
     assert_eq!(updated.never_allow_chats.len(), 1);
     assert_eq!(updated.never_allow_chats[0].id, 555);
+
+    // A delayed tap from the first editor must not undo the new exceptions.
+    app.client
+        .dispatch(ClientCommand::SetPrivacySetting(PrivacyRuleUpdate {
+            original: phone,
+            kind: PrivacySettingKind::PhoneNumber,
+            audience: PrivacyAudience::Everybody,
+            always_allow_users: vec![],
+            never_allow_users: vec![],
+            always_allow_chats: vec![],
+            never_allow_chats: vec![],
+        }));
+    app.client.tick();
+    assert_eq!(lock(&saved_rules).len(), 1);
+    assert!(app.client.snapshot_ref().privacy_settings.error.is_some());
+}
+
+#[test]
+fn privacy_cannot_overwrite_an_unloaded_category() {
+    let mut app = SignedIn::new(|query| {
+        assert!(
+            SetPrivacy::from_bytes(query).is_err(),
+            "unloaded privacy writes must never reach Telegram"
+        );
+        Reply::Silence
+    });
+    app.client
+        .dispatch(ClientCommand::SetPrivacySetting(PrivacyRuleUpdate {
+            original: Arc::default(),
+            kind: PrivacySettingKind::PhoneNumber,
+            audience: PrivacyAudience::Everybody,
+            always_allow_users: vec![],
+            never_allow_users: vec![],
+            always_allow_chats: vec![],
+            never_allow_chats: vec![],
+        }));
+    app.client.tick();
+    let state = &app.client.snapshot_ref().privacy_settings;
+    assert!(state.error.is_some());
+    assert!(!state.saving);
 }

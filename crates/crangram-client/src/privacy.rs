@@ -101,7 +101,7 @@ impl PrivacySettingKind {
 }
 
 /// Base audience for a Telegram privacy rule.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum PrivacyAudience {
     /// Visible/allowed for everyone.
     Everybody,
@@ -125,7 +125,7 @@ impl PrivacyAudience {
 }
 
 /// One named user or chat exception attached to a privacy rule.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct PrivacyPeerEntry {
     /// Telegram user ID or bare chat/channel ID.
     pub id: i64,
@@ -136,7 +136,7 @@ pub struct PrivacyPeerEntry {
 }
 
 /// Resolved rule set for one [`PrivacySettingKind`].
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct PrivacyRuleView {
     /// Base audience rule (`Everybody`, `MyContacts`, or `Nobody`).
     pub audience: PrivacyAudience,
@@ -156,13 +156,15 @@ pub struct PrivacyRuleView {
     pub allow_bots: bool,
     /// Preserves Telegram's `PrivacyValueDisallowBots` flag across edits.
     pub disallow_bots: bool,
-    /// Whether this category has been fetched from Telegram at least once.
+    /// Whether Telegram has supplied this category since the last refresh.
     pub loaded: bool,
 }
 
 /// User-submitted update payload for `account.setPrivacy`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PrivacyRuleUpdate {
+    /// Server state at the start of editing. A newer snapshot invalidates this edit.
+    pub original: std::sync::Arc<PrivacyRuleView>,
     /// Target privacy category.
     pub kind: PrivacySettingKind,
     /// Selected base audience.
