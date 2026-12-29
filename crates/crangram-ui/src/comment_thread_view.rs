@@ -339,6 +339,7 @@ fn DiscussionPane(
         },
     );
 
+    let accepts_paste = can_send && !searching;
     let paste_ctx = PasteContext {
         chat_id: group_chat,
         scope: drop_scope,
@@ -349,9 +350,9 @@ fn DiscussionPane(
     let paste_events_ctx = paste_ctx.clone();
     CollectEvents(
         rememberClipboardPastes(),
-        (group_chat, can_send && !searching, composer_state.id()),
+        (group_chat, accepts_paste, composer_state.id()),
         move |data| {
-            if can_send && !searching {
+            if accepts_paste && !vm.get().chat_info_open() {
                 let _ = handle_clipboard_payload(
                     data,
                     PasteOrigin::PlatformEvent,
@@ -374,7 +375,9 @@ fn DiscussionPane(
             }
             return false;
         }
-        if can_send && try_shortcut_paste(event, PasteOrigin::PaneShortcut, &unhandled_paste_ctx) {
+        if accepts_paste
+            && try_shortcut_paste(event, PasteOrigin::PaneShortcut, &unhandled_paste_ctx)
+        {
             return true;
         }
         if can_send && try_format_shortcut(event, composer_state) {
@@ -565,10 +568,13 @@ fn DiscussionPane(
     let mut root_modifier = Modifier::empty()
         .fill_max_size()
         .test_tag("discussion-pane");
-    if can_send {
+    if accepts_paste {
         root_modifier = root_modifier.on_preview_key_event(move |event| {
-            try_shortcut_paste(event, PasteOrigin::FocusedComposer, &paste_ctx)
+            !vm.get().chat_info_open()
+                && try_shortcut_paste(event, PasteOrigin::FocusedComposer, &paste_ctx)
         });
+    }
+    if can_send {
         let cf_drop_target = composer_focus.clone();
         let drop_gate = drop.gate;
         let target_dnd = DragAndDropTarget::new()
@@ -656,7 +662,8 @@ fn DiscussionPane(
     // The keyboard takes room at the bottom. A reader at the end of a thread stays there.
     let keyboard = insets.ime.bottom;
     let keyboard_before = remember(|| Rc::new(Cell::new(keyboard))).with(Rc::clone);
-    let holds_end = order == ReadingOrder::Down
+    let holds_end = !searching
+        && order == ReadingOrder::Down
         && keyboard > keyboard_before.replace(keyboard)
         && !list_state.can_scroll_forward_non_reactive();
     LaunchedEffect(keyboard.to_bits(), async move |_| {
@@ -1064,6 +1071,9 @@ fn DiscussionPane(
                 .report_size_state(bottom_overlay_size),
             ColumnSpec::new(),
             move || {
+                if searching && !recording.recording_voice {
+                    return;
+                }
                 let active_selection = selected_ids.get().ids;
                 if !active_selection.is_empty() {
                     let selected_count = active_selection.len();

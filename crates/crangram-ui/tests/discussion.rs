@@ -703,6 +703,7 @@ fn search_comments_keeps_the_channel_query_and_draft_separate() {
     time.run_current();
     robot.wait_for_motion();
     assert!(!robot.find_by_tag("search-calendar").exists());
+    assert!(!robot.find_by_tag("discussion-input").exists());
     assert!(robot.find_by_tag("in-chat-search-input").click());
     assert!(robot.shell_mut().on_paste("reply"));
     time.run_current();
