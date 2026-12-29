@@ -1619,6 +1619,8 @@ pub struct AppSnapshot {
     pub blocked: Arc<BlockedPeers>,
     /// Logged-in user's extended profile editor state (`D07`).
     pub self_extended_profile: crate::SelfExtendedProfileState,
+    /// Notification category defaults, per-chat override, and custom exceptions (`C09`).
+    pub notify_settings: crate::NotifySettingsState,
     /// Installed sticker sets and saved GIFs for the composer picker.
     pub expression_picker: ExpressionPickerState,
     /// Group read-by receipts for the currently inspected outgoing message.
@@ -2735,4 +2737,23 @@ pub enum ClientCommand {
         /// Selected chats to also leave.
         peers: Vec<ChatId>,
     },
+    /// Loads all three account-wide notification category defaults (`Users`, `Chats`, `Broadcasts`).
+    LoadAllNotifyCategories,
+    /// Loads one account-wide notification category default (`account.getNotifySettings`).
+    LoadNotifyCategory(crate::NotifyCategory),
+    /// Opens and loads per-chat notification settings (`account.getNotifySettings`).
+    LoadPeerNotifySettings(ChatId),
+    /// Closes the per-chat notification settings modal.
+    ClosePeerNotifySettings,
+    /// Updates a loaded category default or per-chat notification override (`account.updateNotifySettings`).
+    UpdateNotifySettings {
+        /// Category default or specific chat.
+        target: crate::NotifyTarget,
+        /// Partial patch preserving untouched server fields.
+        patch: crate::NotifySettingsPatch,
+    },
+    /// Loads custom per-chat notification exceptions for `category` (`account.getNotifyExceptions`).
+    LoadNotifyExceptions(crate::NotifyCategory),
+    /// Resets all notification settings and custom exceptions back to Telegram defaults (`account.resetNotifySettings`).
+    ResetAllNotifySettings,
 }
