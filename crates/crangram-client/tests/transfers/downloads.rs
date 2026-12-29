@@ -4,22 +4,28 @@ use std::fs;
 
 use crangram_client::{
     media::{CloudDocKind, DownloadTarget, MediaQueue, PartsFor},
-    model::{ClientCommand, ExportContent, MessageAttachment},
+    model::{ChatMessage, ClientCommand, ExportContent, MessageAttachment},
     storage::{STORE_NAMESPACE, media_blob_key, message_media_cache_key},
 };
-use crangram_tl::api::{enums, functions, types};
+use crangram_tl::{
+    TlDeserialize, TlSerialize,
+    api::{enums, functions, types},
+};
 use cranpose_services::{BlobStore, MediaByteSource, MediaCache, ProgressiveMedia};
 use tempfile::TempDir;
 
-use crate::support::{
-    CHAT, Reply, SignedIn,
-    blobs::{Blobs, lock},
-    calls,
-    cinema::{
-        Asked, FILM, PART, cinema, film, film_message, film_message_of, play, read, settle, stream,
-        wait_for_film, wait_for_whole_film,
+use crate::{
+    dialogs::deliver,
+    support::{
+        CHAT, Reply, SignedIn,
+        blobs::{Blobs, lock},
+        calls,
+        cinema::{
+            Asked, FILM, PART, cinema, film, film_message, film_message_of, play, read, settle,
+            stream, wait_for_film, wait_for_whole_film,
+        },
+        file, file_part, history,
     },
-    file, file_part, history,
 };
 
 const COPY: i32 = 42;
@@ -130,6 +136,69 @@ fn a_file_over_64_mebibytes_goes_to_the_save_dialog() {
     assert!(save(&mut app, FILM) == film(0..size));
 
     assert_each_part_once(&asked, size);
+}
+
+// Asks for the file of the film and sends `change` to the client while the file loads.
+fn save_while_the_message_changes(change: enums::Update, changed: impl Fn(&[ChatMessage]) -> bool) {
+    let size = (16 << 20) + 5;
+    let (asked, mut film_answer) = cinema(size, |_| None);
+    let update = types::UpdateShort {
+        update: change,
+        date: 1,
+    };
+    let mut app = SignedIn::new(move |query: &[u8]| {
+        if calls::<functions::messages::ToggleDialogPin>(query) {
+            return Reply::Update(update.to_bytes());
+        }
+        film_answer(query)
+    });
+    wait_for_film(&mut app);
+
+    app.client.dispatch(ClientCommand::RequestExportMedia {
+        chat: CHAT,
+        message_id: i64::from(FILM),
+    });
+    deliver(&mut app);
+    assert!(app.tick_until(|client| changed(&client.snapshot_ref().active_messages)));
+    let state = app.client.snapshot_ref();
+    assert_eq!(state.downloads.len(), 1, "the file still loads");
+
+    assert!(app.tick_until(|client| client.snapshot_ref().downloads.is_empty()));
+    assert_each_part_once(&asked, size);
+    let state = app.client.snapshot_ref();
+    assert!(state.pending_export.is_none());
+    assert_eq!(
+        state.status_banner.as_deref(),
+        Some("This file can no longer be saved")
+    );
+}
+
+#[test]
+fn a_file_of_a_message_that_is_deleted_meanwhile_stays_in_the_app() {
+    let change = enums::Update::DeleteMessages(types::UpdateDeleteMessages {
+        messages: vec![FILM],
+        pts: 1,
+        pts_count: 1,
+    });
+    save_while_the_message_changes(change, <[ChatMessage]>::is_empty);
+}
+
+#[test]
+fn a_file_of_a_message_that_is_protected_meanwhile_stays_in_the_app() {
+    let bytes = history(&[(FILM, film_message((16 << 20) + 5))]);
+    let mut page = types::messages::Messages::from_bytes(&bytes).expect("a history");
+    let mut message = page.messages.pop().expect("the film");
+    if let enums::Message::Message(film) = &mut message {
+        film.noforwards = true;
+    }
+    let change = enums::Update::EditMessage(types::UpdateEditMessage {
+        message,
+        pts: 1,
+        pts_count: 1,
+    });
+    save_while_the_message_changes(change, |messages| {
+        messages.iter().any(|message| message.protected)
+    });
 }
 
 #[test]

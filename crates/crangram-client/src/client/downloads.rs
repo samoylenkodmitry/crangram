@@ -13,6 +13,7 @@ use crate::{
     },
     storage::{OGG_MIME, playable_mime},
     stream_queue::PartsFor,
+    updates::chat_protected,
 };
 
 /// A file that loads to the disk until it is whole or until somebody stops it.
@@ -177,11 +178,15 @@ fn finish(c: &mut TelegramClient, file: FileDownload) {
     };
     mark(c, file.chat, file.message_id, state);
     if let Some(file_name) = file.export_as {
-        c.pending_export = Some(MediaExport {
-            file_name,
-            content: ExportContent::File(media),
-        });
-        c.status_banner = None;
+        if exportable(c, file.chat, file.message_id).is_some() {
+            c.pending_export = Some(MediaExport {
+                file_name,
+                content: ExportContent::File(media),
+            });
+            c.status_banner = None;
+        } else {
+            c.status_banner = Some("This file can no longer be saved".to_owned());
+        }
         c.mark_dirty_slices(DirtySlices::EXPORT.union(DirtySlices::BANNER));
     }
     c.mark_dirty_slices(DirtySlices::DOWNLOADS);
@@ -308,6 +313,27 @@ pub(super) fn cloud_message(
         .get(&chat.stable_key())
         .and_then(|rows| rows.iter().find(|message| message.id == message_id))
         .or_else(|| discussion::find_message(c, chat, message_id))
+}
+
+/// The attachment of a message whose file may leave the app now.
+///
+/// A file on the disk can outlive its message or a change to the permissions of the chat.
+pub(super) fn exportable(
+    c: &TelegramClient,
+    chat: ChatId,
+    message_id: i64,
+) -> Option<&MessageAttachment> {
+    let message = match chat {
+        ChatId::Secret(id) => c
+            .secret_messages
+            .get(&id)
+            .and_then(|rows| rows.iter().find(|message| message.id == message_id)),
+        cloud => cloud_message(c, cloud, message_id),
+    }?;
+    if message.protected || chat_protected(chat, &c.chats) {
+        return None;
+    }
+    message.attachment.as_ref()
 }
 
 /// Opens the cache of media files after the folder of the application is known.

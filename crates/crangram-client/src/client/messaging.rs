@@ -539,21 +539,10 @@ fn download_whole(
 }
 
 pub(crate) fn handle_request_export_media(c: &mut TelegramClient, chat: ChatId, message_id: i64) {
-    let message = match chat {
-        ChatId::Secret(id) => c
-            .secret_messages
-            .get(&id)
-            .and_then(|rows| rows.iter().find(|m| m.id == message_id)),
-        other => downloads::cloud_message(c, other, message_id),
-    };
-    // The local media cache can outlive a message or a change to chat permissions.
-    if message.is_none_or(|m| m.protected || m.attachment.is_none())
-        || crate::updates::chat_protected(chat, &c.chats)
-    {
+    let Some(attachment) = downloads::exportable(c, chat, message_id) else {
         return;
-    }
-    let attachment = message.and_then(|m| m.attachment.as_ref());
-    let file_name = export_name_for(message_id, attachment).unwrap_or_else(|| {
+    };
+    let file_name = export_name_for(message_id, Some(attachment)).unwrap_or_else(|| {
         if chat.is_secret() {
             format!("secret_{message_id}.bin")
         } else {
@@ -563,12 +552,12 @@ pub(crate) fn handle_request_export_media(c: &mut TelegramClient, chat: ChatId, 
     // A gallery photo has already resolved the original variant. An older
     // message-only cache entry can be a smaller preview or a replaced photo.
     let data = match attachment {
-        Some(MessageAttachment::Photo {
+        MessageAttachment::Photo {
             bytes,
             downloading: false,
             ..
-        }) => Ok(bytes.clone().filter(|bytes| !bytes.is_empty())),
-        Some(MessageAttachment::Photo { .. }) => Ok(None),
+        } => Ok(bytes.clone().filter(|bytes| !bytes.is_empty())),
+        MessageAttachment::Photo { .. } => Ok(None),
         _ => load_media(&message_media_cache_key(chat, message_id))
             .map(|bytes| bytes.map(SharedBytes::from)),
     };
