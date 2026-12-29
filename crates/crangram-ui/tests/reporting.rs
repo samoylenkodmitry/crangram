@@ -211,6 +211,7 @@ fn peer_report_modal_supports_quick_spam_and_reason_submission_and_info_entry() 
         active_tab: SharedMediaTab::Media,
         shared_loading: false,
         shared_older: None,
+        shared_through: None,
         shared_items: vec![],
         avatar_color: 0,
         avatar_bytes: None,
