@@ -300,6 +300,12 @@ pub(crate) fn DialogListPane(
                             );
                         },
                     );
+                } else if !state.archived_mentions.is_empty() {
+                    crate::dialog_snooze::ArchivedMentionsStrip(
+                        Arc::clone(&state.archived_mentions),
+                        palette,
+                        vm,
+                    );
                 }
                 DialogBatchBar(
                     selected_chats,
@@ -617,6 +623,14 @@ fn DialogQuickActionsModal(
                 vm.get().on_toggle_mute(chat_id);
                 c2.call();
             },
+        );
+        let snooze_until = vm.get().snooze_until(chat_id);
+        crate::dialog_snooze::SnoozeChoicesSection(
+            chat_id,
+            snooze_until,
+            palette,
+            close.clone(),
+            vm,
         );
         let c3 = close.clone();
         QuickMenuItem(

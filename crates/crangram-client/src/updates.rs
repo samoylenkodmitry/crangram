@@ -76,6 +76,8 @@ pub struct UserRecord {
     pub last_name: String,
     /// Username without `@`.
     pub username: Option<String>,
+    /// All public/editable usernames attached to this user, in Telegram display order.
+    pub usernames: Vec<crate::PublicUsername>,
     /// Phone number if visible.
     pub phone: Option<String>,
     /// Whether the user is currently online.
@@ -177,8 +179,18 @@ pub struct ChatRecord {
     pub signatures: bool,
     /// Whether broadcast channel post signatures link to author profiles.
     pub signature_profiles: bool,
+    /// Whether the logged-in user has permission to manage Aggressive Anti-Spam (`G07`).
+    pub can_manage_antispam: bool,
     /// Whether Telegram marked this channel/group as verified.
     pub verified: bool,
+    /// Default member restrictions advertised on the chat/channel record, if any.
+    pub default_banned_rights: Option<crate::MemberRestrictions>,
+    /// Whether the logged-in user can restrict/ban members and edit default permissions.
+    pub can_ban_users: bool,
+    /// Whether the logged-in user can promote/edit/demote administrators.
+    pub can_add_admins: bool,
+    /// Whether the logged-in user can edit member tags/ranks.
+    pub can_manage_ranks: bool,
     /// Member or subscriber count, if advertised by Telegram.
     pub participants_count: Option<i32>,
     /// Group/channel photo ID if set.
@@ -538,12 +550,42 @@ pub fn extract_user_record(user: &enums::User, now_secs: i32) -> Option<UserReco
         ),
         _ => (None, None, None),
     };
+    let usernames = u.usernames.as_deref().map_or_else(
+        || {
+            u.username
+                .as_ref()
+                .filter(|name| !name.is_empty())
+                .map_or_default(|name| {
+                    vec![crate::PublicUsername {
+                        username: name.clone(),
+                        editable: true,
+                        active: true,
+                    }]
+                })
+        },
+        |list| {
+            list.iter()
+                .map(|entry| crate::PublicUsername {
+                    username: entry.username.clone(),
+                    editable: entry.editable,
+                    active: entry.active,
+                })
+                .collect::<Vec<_>>()
+        },
+    );
+    let primary_username = u.username.clone().or_else(|| {
+        usernames
+            .iter()
+            .find(|entry| entry.active)
+            .map(|entry| entry.username.clone())
+    });
     Some(UserRecord {
         id: u.id,
         access_hash: u.access_hash.unwrap_or(0),
         first_name: u.first_name.clone().unwrap_or_default(),
         last_name: u.last_name.clone().unwrap_or_default(),
-        username: u.username.clone(),
+        username: primary_username,
+        usernames,
         phone: u.phone.clone(),
         online,
         status_label,
@@ -611,7 +653,21 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 can_change_info,
                 signatures: false,
                 signature_profiles: false,
+                can_manage_antispam: false,
                 verified: false,
+                default_banned_rights: c
+                    .default_banned_rights
+                    .as_ref()
+                    .map(crate::MemberRestrictions::from_tl),
+                can_ban_users: !c.left
+                    && !c.deactivated
+                    && (c.creator || c.admin_rights.as_ref().is_some_and(|r| r.ban_users)),
+                can_add_admins: !c.left
+                    && !c.deactivated
+                    && (c.creator || c.admin_rights.as_ref().is_some_and(|r| r.add_admins)),
+                can_manage_ranks: !c.left
+                    && !c.deactivated
+                    && (c.creator || c.admin_rights.as_ref().is_some_and(|r| r.manage_ranks)),
                 participants_count: Some(c.participants_count),
                 photo_id,
                 photo_dc_id,
@@ -659,6 +715,15 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             } else {
                 !c.left && (c.creator || c.admin_rights.as_ref().is_some_and(|r| r.change_info))
             };
+            let can_manage_antispam = if c.min {
+                false
+            } else {
+                !c.left
+                    && (c.creator
+                        || c.admin_rights
+                            .as_ref()
+                            .is_some_and(|r| r.ban_users || r.change_info))
+            };
             Some(ChatRecord {
                 protected: c.noforwards,
                 has_discussion: c.broadcast && c.has_link,
@@ -678,7 +743,21 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 can_change_info,
                 signatures: c.signatures,
                 signature_profiles: c.signature_profiles,
+                can_manage_antispam,
                 verified: c.verified,
+                default_banned_rights: c
+                    .default_banned_rights
+                    .as_ref()
+                    .map(crate::MemberRestrictions::from_tl),
+                can_ban_users: !c.min
+                    && !c.left
+                    && (c.creator || c.admin_rights.as_ref().is_some_and(|r| r.ban_users)),
+                can_add_admins: !c.min
+                    && !c.left
+                    && (c.creator || c.admin_rights.as_ref().is_some_and(|r| r.add_admins)),
+                can_manage_ranks: !c.min
+                    && !c.left
+                    && (c.creator || c.admin_rights.as_ref().is_some_and(|r| r.manage_ranks)),
                 participants_count: c.participants_count,
                 photo_id,
                 photo_dc_id,
@@ -710,7 +789,12 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             can_change_info: false,
             signatures: false,
             signature_profiles: false,
+            can_manage_antispam: false,
             verified: false,
+            default_banned_rights: None,
+            can_ban_users: false,
+            can_add_admins: false,
+            can_manage_ranks: false,
             participants_count: None,
             photo_id: None,
             photo_dc_id: None,
@@ -737,7 +821,12 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             can_change_info: false,
             signatures: false,
             signature_profiles: false,
+            can_manage_antispam: false,
             verified: false,
+            default_banned_rights: None,
+            can_ban_users: false,
+            can_add_admins: false,
+            can_manage_ranks: false,
             participants_count: None,
             photo_id: None,
             photo_dc_id: None,

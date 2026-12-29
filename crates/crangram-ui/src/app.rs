@@ -372,6 +372,7 @@ fn AuthorizedShell(
         file_scope.get().launch(async move {
             let meta = handle.metadata();
             let (name, mime) = match options.kind {
+                _ if matches!(&dest, AttachmentTarget::ProfileVideo(_)) => ("video.mp4", "video/mp4"),
                 AttachmentKind::Media => ("photo.jpg", "image/jpeg"),
                 AttachmentKind::File => ("attachment", "application/octet-stream"),
             };
@@ -422,6 +423,34 @@ fn AuthorizedShell(
                         "Images",
                         &["jpg", "jpeg", "png", "webp", "bmp"],
                     )),
+            );
+        }
+        AppEvent::PickProfilePhoto { visibility } => {
+            if attachment.is_in_flight() {
+                return;
+            }
+            pick_target.set(Some((
+                AttachmentTarget::ProfilePhoto(visibility),
+                AttachmentOptions::default(),
+            )));
+            attachment.launch(
+                FilePickerOptions::default()
+                    .with_title("Choose profile photo")
+                    .with_filter(FileFilter::new("Images", &["jpg", "jpeg", "png", "webp"])),
+            );
+        }
+        AppEvent::PickProfileVideo { visibility } => {
+            if attachment.is_in_flight() {
+                return;
+            }
+            pick_target.set(Some((
+                AttachmentTarget::ProfileVideo(visibility),
+                AttachmentOptions::default(),
+            )));
+            attachment.launch(
+                FilePickerOptions::default()
+                    .with_title("Choose profile video")
+                    .with_filter(FileFilter::new("Videos", &["mp4", "mov"])),
             );
         }
         AppEvent::OpenSettings => show_settings.set(true),
@@ -612,6 +641,7 @@ fn AuthorizedShell(
                 ViewModelStoreOwner(move || {
                     SettingsDialog(
                         services,
+                        messages,
                         colors,
                         Callback::new(move || show_settings.set(false)),
                         Callback::new(move || {

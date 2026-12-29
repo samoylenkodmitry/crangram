@@ -5,6 +5,7 @@
 
 mod app_lock;
 pub use app_lock::{AppLock, LockAction, LockFailure, LockState};
+pub mod archive_snooze;
 pub mod audio_bridge;
 mod calendar;
 pub use calendar::{CalendarPage, CalendarSource, CalendarStatus, CalendarWindow};
@@ -52,6 +53,7 @@ pub use history_cleanup::{
     AUTO_DELETE_PRESETS, DefaultHistoryTtlState, HistoryCleanupCapabilities, HistoryDeleteAudience,
     HistoryDeleteRequest, HistoryDeleteScope, format_auto_delete_ttl,
 };
+pub mod group_moderation;
 mod history_day;
 pub use history_day::{HistoryDay, SearchDates};
 mod history_page;
@@ -72,6 +74,10 @@ mod message_filter;
 pub use message_filter::{ChatQuery, SearchFilters, SearchKind};
 mod message_quote;
 pub use message_quote::MessageQuote;
+pub mod admin_log;
+pub use admin_log::{
+    AdminLogActor, AdminLogCategory, AdminLogEntry, AdminLogFilter, AdminLogState,
+};
 pub mod model;
 mod notification_link;
 pub use notification_link::NotificationLink;
@@ -80,6 +86,7 @@ mod pinned;
 pub use pinned::PinnedListState;
 pub mod polls;
 pub mod privacy;
+pub mod profile_media;
 pub mod qr;
 mod reporting;
 pub use reporting::{PeerReportReason, ReportFlow, ReportOption, ReportStep, ReportTarget};
@@ -122,6 +129,10 @@ pub use checklists::{
     MAX_CHECKLIST_ITEM_CHARS, MAX_CHECKLIST_ITEMS, MAX_CHECKLIST_TITLE_CHARS,
     validate_append_items,
 };
+pub use archive_snooze::{
+    ArchiveBehaviorPatch, ArchiveSettingsState, ArchivedMentionSummary, DialogSnoozeDeadline,
+    SnoozeDuration, format_snooze_label, format_snooze_label_now,
+};
 pub use client::TelegramClient;
 pub use contacts_manage::{
     AddressBookContact, ContactsSyncState, SavedPhoneContact, normalize_phone, parse_contacts_file,
@@ -157,6 +168,11 @@ pub use location_contact::{
     MAX_LIVE_LOCATION_SECS, MIN_LIVE_LOCATION_SECS, is_live_location_active,
     live_location_deadline, validate_coordinates,
 };
+pub use group_moderation::{
+    AdminMemberEntry, AdminPermissions, GroupModerationState, MAX_CUSTOM_TITLE_LEN,
+    MemberRestrictions, ModerationParticipantKind, RestrictedMemberEntry, SLOW_MODE_PRESETS,
+    validate_custom_title, validate_slow_mode_seconds,
+};
 pub use model::*;
 pub use notify_settings::{
     NotifyCategory, NotifyExceptionEntry, NotifyMutePreset, NotifySettingsPatch,
@@ -169,6 +185,11 @@ pub use polls::{
 pub use privacy::{
     PrivacyAudience, PrivacyPeerEntry, PrivacyRuleUpdate, PrivacyRuleView, PrivacySettingKind,
     PrivacySettingsState,
+};
+pub use profile_media::{
+    MAX_PROFILE_MEDIA_BYTES, MAX_USERNAME_LEN, MIN_USERNAME_LEN, ProfileMediaKind,
+    ProfileMediaState, ProfilePhotoEntry, ProfilePhotoVisibility, PublicUsername,
+    UsernameCheckState, normalize_username_for_check, normalize_username_for_update,
 };
 pub use qr::QrMatrix;
 pub use rich_text::{

@@ -4,7 +4,7 @@ use coroflow::{MutableSharedFlow, SharedFlow};
 pub(crate) use crangram_client::AttachmentKind;
 use crangram_client::{
     AttachmentOptions, ChatId, ClientCommand, ContactPhotoAction, DiscussionAction,
-    DiscussionTarget, NotificationLink, client::DraftTarget,
+    DiscussionTarget, NotificationLink, ProfilePhotoVisibility, client::DraftTarget,
 };
 
 use super::CallViewModel;
@@ -22,6 +22,8 @@ const EVENT_BUFFER: usize = 16;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AttachmentTarget {
     Chat(DraftTarget),
+    ProfilePhoto(ProfilePhotoVisibility),
+    ProfileVideo(ProfilePhotoVisibility),
     Discussion(DiscussionTarget),
     ContactPhoto {
         user_id: i64,
@@ -39,6 +41,13 @@ impl AttachmentTarget {
     ) -> ClientCommand {
         let caption = String::new();
         match self {
+            Self::ProfilePhoto(visibility) | Self::ProfileVideo(visibility) => ClientCommand::UploadProfileMedia {
+                file_name,
+                mime_type,
+                bytes,
+                visibility,
+                video_start_ts: matches!(self, Self::ProfileVideo(_)).then_some(0.0),
+            },
             Self::ContactPhoto { user_id, action } => ClientCommand::SetContactProfilePhoto {
                 user_id,
                 action,
@@ -73,6 +82,12 @@ pub(crate) enum AppEvent {
     PickContactPhoto {
         user_id: i64,
         action: ContactPhotoAction,
+    },
+    PickProfilePhoto {
+        visibility: ProfilePhotoVisibility,
+    },
+    PickProfileVideo {
+        visibility: ProfilePhotoVisibility,
     },
     OpenSettings,
     OpenNewChat(NewChatStart),

@@ -1,5 +1,7 @@
 //! Cooperative pure-Rust Telegram client wired exclusively to Cranpose unified services.
 
+mod admin_log;
+mod archive_snooze;
 mod auth;
 mod blocked;
 mod chat_info;
@@ -32,6 +34,7 @@ mod history_cleanup;
 mod inactivity;
 mod instant_view;
 mod invite_links;
+mod group_moderation;
 mod jump_date;
 mod location_contact;
 mod messaging;
@@ -43,6 +46,7 @@ mod pinned;
 mod polls;
 mod privacy;
 mod reporting;
+mod profile_media;
 mod scheduled;
 mod scheduled_text;
 mod search_history;
@@ -627,6 +631,75 @@ pub(crate) enum PendingRpc {
     ConfirmTwoStepEmail,
     ResendTwoStepEmail,
     CancelTwoStepEmail,
+    GetAdminLogFull {
+        chat: ChatId,
+        generation: u64,
+    },
+    GetAdminLog(Box<admin_log::AdminLogQueryPending>),
+    ToggleAntiSpam {
+        chat: ChatId,
+        setting: admin_log::AntiSpamSetting,
+    },
+    ReportAntiSpamFalsePositive {
+        chat: ChatId,
+        msg_id: i32,
+    },
+    GetModerationFull {
+        chat: ChatId,
+    },
+    GetModerationParticipants {
+        chat: ChatId,
+        kind: crate::ModerationParticipantKind,
+        mode: group_moderation::ParticipantPageMode,
+    },
+    EditDefaultBannedRights {
+        chat: ChatId,
+        restrictions: crate::MemberRestrictions,
+    },
+    ToggleSlowMode {
+        chat: ChatId,
+        seconds: i32,
+    },
+    EditAdminRole(Box<group_moderation::EditAdminPending>),
+    EditBasicGroupAdmin(Box<group_moderation::EditAdminPending>),
+    EditMemberBanned(group_moderation::EditBannedPending),
+    EditMemberRank {
+        chat: ChatId,
+        user_id: i64,
+        rank: String,
+    },
+    CheckAccountUsername {
+        seq: u64,
+        username: String,
+    },
+    UpdateAccountUsername {
+        username: String,
+    },
+    ToggleAccountUsername {
+        username: String,
+        state: profile_media::UsernameActiveState,
+    },
+    ReorderAccountUsernames {
+        order: Vec<String>,
+    },
+    GetProfilePhotos {
+        seq: u64,
+        mode: profile_media::ProfilePhotosLoadMode,
+    },
+    UploadProfilePhoto {
+        visibility: crate::ProfilePhotoVisibility,
+    },
+    UpdateProfilePhoto {
+        visibility: crate::ProfilePhotoVisibility,
+    },
+    DeleteProfilePhotos,
+    GetArchiveSettings,
+    SetArchiveSettings,
+    SnoozeDialog {
+        chat: ChatId,
+        duration: crate::SnoozeDuration,
+        until: i32,
+    },
     SendMedia {
         chat: ChatId,
         random_id: i64,
@@ -785,6 +858,11 @@ pub struct TelegramClient {
     pub(crate) chat_settings: crate::ChatSettingsState,
     pub(crate) chat_invites: Option<crate::ChatInvitesState>,
     pub(crate) invite_requester_cache: HashMap<i64, enums::InputUser>,
+    pub(crate) admin_log: crate::AdminLogState,
+    pub(crate) admin_log_user_cache: HashMap<i64, i64>,
+    pub(crate) admin_log_load_gen: u64,
+    pub(crate) group_moderation: crate::GroupModerationState,
+    pub(crate) moderation_user_cache: HashMap<i64, i64>,
     pub(crate) active_sessions: Vec<ActiveSessionSummary>,
     pub(crate) sessions_loading: bool,
     websites: Arc<crate::WebsiteAccess>,
@@ -795,6 +873,9 @@ pub struct TelegramClient {
     pub(crate) raw_notify_settings: HashMap<crate::NotifyTarget, types::PeerNotifySettings>,
     pub(crate) notify_peer_seq: u64,
     pub(crate) notify_exceptions_seq: u64,
+    pub(crate) archive_settings: crate::ArchiveSettingsState,
+    pub(crate) raw_global_privacy: Option<types::GlobalPrivacySettings>,
+    pub(crate) dialog_unread_mentions: HashMap<i64, u32>,
     pub(crate) expression_picker: ExpressionPickerState,
     pub(crate) message_read_by: Option<MessageReadByState>,
     pub(crate) unread_alerts: HashMap<UnreadAlertScope, UnreadAlertBucket>,
@@ -883,6 +964,9 @@ pub struct TelegramClient {
     instant_view: instant_view::InstantViewStore,
     pub(crate) two_step: crate::TwoStepState,
     pub(crate) two_step_seq: u64,
+    pub(crate) profile_media: crate::ProfileMediaState,
+    pub(crate) username_check_seq: u64,
+    pub(crate) profile_photos_seq: u64,
     dirty_rebuild: DirtySlices,
     dirty_publish: DirtySlices,
     cached_snapshot: AppSnapshot,
@@ -1075,6 +1159,11 @@ impl TelegramClient {
             chat_settings: crate::ChatSettingsState::default(),
             chat_invites: None,
             invite_requester_cache: HashMap::new(),
+            admin_log: crate::AdminLogState::default(),
+            admin_log_user_cache: HashMap::new(),
+            admin_log_load_gen: 0,
+            group_moderation: crate::GroupModerationState::default(),
+            moderation_user_cache: HashMap::new(),
             active_sessions: Vec::new(),
             sessions_loading: false,
             websites: Arc::default(),
@@ -1085,6 +1174,10 @@ impl TelegramClient {
             raw_notify_settings: HashMap::new(),
             notify_peer_seq: 0,
             notify_exceptions_seq: 0,
+            profile_media: crate::ProfileMediaState::default(),
+            archive_settings: crate::ArchiveSettingsState::default(),
+            raw_global_privacy: None,
+            dialog_unread_mentions: HashMap::new(),
             expression_picker: ExpressionPickerState::default(),
             message_read_by: None,
             unread_alerts: HashMap::new(),
@@ -1179,6 +1272,8 @@ impl TelegramClient {
             instant_view: instant_view::InstantViewStore::default(),
             two_step: crate::TwoStepState::default(),
             two_step_seq: 0,
+            username_check_seq: 0,
+            profile_photos_seq: 0,
             dirty_rebuild: DirtySlices::ALL,
             dirty_publish: DirtySlices::ALL,
             cached_snapshot: empty_snapshot(),
@@ -1600,6 +1695,13 @@ impl TelegramClient {
             ClientCommand::MarkDialogUnread(chat) => dialog_mark::mark(self, chat),
             ClientCommand::MarkDialogRead(chat) => {
                 dialog_mark::clear(self, chat);
+                if self
+                    .dialog_unread_mentions
+                    .remove(&chat.stable_key())
+                    .is_some()
+                {
+                    self.mark_dirty_slices(DirtySlices::DIALOGS);
+                }
                 if self
                     .dialogs
                     .get(&chat.stable_key())
@@ -2130,6 +2232,119 @@ impl TelegramClient {
             ClientCommand::CancelTwoStepEmail => {
                 two_step::handle_cancel_email(self);
             }
+            ClientCommand::OpenAdminLog {
+                chat,
+                query,
+                filter,
+                admin_ids,
+            } => admin_log::handle_open_or_filter(self, chat, query, filter, admin_ids),
+            ClientCommand::LoadMoreAdminLog { chat } => admin_log::handle_load_more(self, chat),
+            ClientCommand::CloseAdminLog => admin_log::handle_close(self),
+            ClientCommand::SetChannelAntiSpam { chat, enabled } => {
+                let setting = if enabled {
+                    admin_log::AntiSpamSetting::Enabled
+                } else {
+                    admin_log::AntiSpamSetting::Disabled
+                };
+                admin_log::handle_set_antispam(self, chat, setting);
+            }
+            ClientCommand::ReportAntiSpamFalsePositive { chat, msg_id } => {
+                admin_log::handle_report_false_positive(self, chat, msg_id);
+            }
+            ClientCommand::OpenGroupModeration(chat) => {
+                group_moderation::handle_open_moderation(self, chat);
+            }
+            ClientCommand::CloseGroupModeration => group_moderation::handle_close_moderation(self),
+            ClientCommand::LoadMoreModerationParticipants { chat, kind } => {
+                group_moderation::handle_load_more_participants(self, chat, kind);
+            }
+            ClientCommand::UpdateDefaultPermissions { chat, restrictions } => {
+                group_moderation::handle_update_default_permissions(self, chat, restrictions);
+            }
+            ClientCommand::SetSlowMode { chat, seconds } => {
+                group_moderation::handle_set_slow_mode(self, chat, seconds);
+            }
+            ClientCommand::EditAdminRole {
+                chat,
+                user_id,
+                rights,
+                rank,
+            } => {
+                group_moderation::handle_edit_admin_role(self, chat, user_id, rights, rank);
+            }
+            ClientCommand::EditMemberRestriction {
+                chat,
+                user_id,
+                restrictions,
+            } => {
+                group_moderation::handle_edit_member_restriction(self, chat, user_id, restrictions);
+            }
+            ClientCommand::EditMemberRank {
+                chat,
+                user_id,
+                rank,
+            } => {
+                group_moderation::handle_edit_member_rank(self, chat, user_id, rank);
+            }
+            ClientCommand::CheckAccountUsername(username) => {
+                profile_media::handle_check_username(self, username);
+            }
+            ClientCommand::UpdateAccountUsername(username) => {
+                profile_media::handle_update_username(self, username);
+            }
+            ClientCommand::TogglePublicUsername { username, active } => {
+                let state = if active {
+                    profile_media::UsernameActiveState::Active
+                } else {
+                    profile_media::UsernameActiveState::Inactive
+                };
+                profile_media::handle_toggle_username(self, username, state);
+            }
+            ClientCommand::ReorderPublicUsernames(order) => {
+                profile_media::handle_reorder_usernames(self, order);
+            }
+            ClientCommand::LoadProfilePhotos { load_more } => {
+                let mode = if load_more {
+                    profile_media::ProfilePhotosLoadMode::More
+                } else {
+                    profile_media::ProfilePhotosLoadMode::Initial
+                };
+                profile_media::handle_load_photos(self, mode);
+            }
+            ClientCommand::UploadProfileMedia {
+                file_name,
+                mime_type,
+                bytes,
+                visibility,
+                video_start_ts,
+            } => {
+                profile_media::handle_upload_media(
+                    self,
+                    file_name,
+                    mime_type,
+                    bytes,
+                    visibility,
+                    video_start_ts,
+                );
+            }
+            ClientCommand::SetActiveProfilePhoto {
+                photo_id,
+                visibility,
+            } => {
+                profile_media::handle_set_active_photo(self, photo_id, visibility);
+            }
+            ClientCommand::DeleteProfilePhotos(photo_ids) => {
+                profile_media::handle_delete_photos(self, photo_ids);
+            }
+            ClientCommand::LoadArchiveSettings => {
+                archive_snooze::handle_load_archive_settings(self);
+            }
+            ClientCommand::UpdateArchiveSettings(patch) => {
+                archive_snooze::handle_update_archive_settings(self, patch);
+            }
+            ClientCommand::SnoozeDialog { chat, duration } => {
+                archive_snooze::handle_snooze_dialog(self, chat, duration);
+            }
         }
         DispatchFeedback::Handled
     }
@@ -2183,6 +2398,7 @@ impl TelegramClient {
             self.last_ttl_tick_ms = now_ms;
             secret::tick_secret_ttl(self, now_ms);
             messaging::prune_typing(self, now_ms);
+            mutes::tick_expired(self, (now_ms / 1000) as i32);
         }
 
         if !self.dirty_rebuild.is_empty() {
@@ -2298,6 +2514,10 @@ impl TelegramClient {
                 notify_settings::on_disconnect(self);
                 instant_view::on_disconnect(self);
                 two_step::on_disconnect(self);
+                admin_log::on_disconnect(self);
+                group_moderation::on_disconnect(self);
+                profile_media::on_disconnect(self);
+                archive_snooze::on_disconnect(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
                 self.dialogs_loading = false;
@@ -2761,6 +2981,89 @@ impl TelegramClient {
             }
             PendingRpc::CancelTwoStepEmail => {
                 two_step::on_cancel_email_result(self, body);
+            }
+            PendingRpc::GetAdminLogFull { chat, generation } => {
+                admin_log::on_full_result(self, chat, generation, body);
+            }
+            PendingRpc::GetAdminLog(pending) => {
+                admin_log::on_admin_log_result(self, *pending, body);
+            }
+            PendingRpc::ToggleAntiSpam { chat, setting } => {
+                admin_log::on_toggle_antispam_result(self, chat, setting, body, now_ms);
+            }
+            PendingRpc::ReportAntiSpamFalsePositive { chat, msg_id } => {
+                admin_log::on_report_false_positive_result(self, chat, msg_id, body);
+            }
+            PendingRpc::GetModerationFull { chat } => {
+                group_moderation::on_moderation_full_result(self, chat, body);
+            }
+            PendingRpc::GetModerationParticipants { chat, kind, mode } => {
+                group_moderation::on_moderation_participants_result(self, chat, kind, mode, body);
+            }
+            PendingRpc::EditDefaultBannedRights { chat, restrictions } => {
+                group_moderation::on_default_permissions_result(
+                    self,
+                    chat,
+                    restrictions,
+                    body,
+                    now_ms,
+                );
+            }
+            PendingRpc::ToggleSlowMode { chat, seconds } => {
+                group_moderation::on_toggle_slow_mode_result(self, chat, seconds, body, now_ms);
+            }
+            PendingRpc::EditAdminRole(pending) => {
+                group_moderation::on_edit_admin_result(self, *pending, body, now_ms);
+            }
+            PendingRpc::EditBasicGroupAdmin(pending) => {
+                group_moderation::on_edit_basic_admin_result(self, *pending, body);
+            }
+            PendingRpc::EditMemberBanned(pending) => {
+                group_moderation::on_edit_member_banned_result(self, pending, body, now_ms);
+            }
+            PendingRpc::EditMemberRank {
+                chat,
+                user_id,
+                rank,
+            } => {
+                group_moderation::on_edit_member_rank_result(
+                    self, chat, user_id, rank, body, now_ms,
+                );
+            }
+            PendingRpc::CheckAccountUsername { seq, username } => {
+                profile_media::on_check_username_result(self, seq, username, body);
+            }
+            PendingRpc::UpdateAccountUsername { username } => {
+                profile_media::on_update_username_result(self, username, body);
+            }
+            PendingRpc::ToggleAccountUsername { username, state } => {
+                profile_media::on_toggle_username_result(self, username, state, body);
+            }
+            PendingRpc::ReorderAccountUsernames { order } => {
+                profile_media::on_reorder_usernames_result(self, order, body);
+            }
+            PendingRpc::GetProfilePhotos { seq, mode } => {
+                profile_media::on_load_photos_result(self, seq, mode, body);
+            }
+            PendingRpc::UploadProfilePhoto { visibility }
+            | PendingRpc::UpdateProfilePhoto { visibility } => {
+                profile_media::on_photo_updated_result(self, visibility, body);
+            }
+            PendingRpc::DeleteProfilePhotos => {
+                profile_media::on_delete_photos_result(self, body);
+            }
+            PendingRpc::GetArchiveSettings => {
+                archive_snooze::on_archive_settings_result(self, body);
+            }
+            PendingRpc::SetArchiveSettings => {
+                archive_snooze::on_update_archive_settings_result(self, body);
+            }
+            PendingRpc::SnoozeDialog {
+                chat,
+                duration,
+                until,
+            } => {
+                archive_snooze::on_snooze_dialog_result(self, chat, duration, until, body);
             }
             PendingRpc::DownloadPart { job_id } => match enums::upload::File::from_bytes(body) {
                 Ok(file) => self.media.on_download_result(job_id, file),
@@ -3412,6 +3715,78 @@ impl TelegramClient {
                 two_step::on_email_action_error(self, &error);
                 return;
             }
+            PendingRpc::GetAdminLogFull { chat, generation } => {
+                admin_log::on_load_error(self, chat, generation, &error);
+                return;
+            }
+            PendingRpc::GetAdminLog(pending) => {
+                admin_log::on_load_error(self, pending.chat, pending.generation, &error);
+                return;
+            }
+            PendingRpc::ToggleAntiSpam { chat, .. }
+            | PendingRpc::ReportAntiSpamFalsePositive { chat, .. } => {
+                admin_log::on_mutation_error(self, chat, &error);
+                return;
+            }
+            PendingRpc::GetModerationFull { chat }
+            | PendingRpc::GetModerationParticipants { chat, .. } => {
+                group_moderation::on_moderation_load_error(self, chat, &error);
+                return;
+            }
+            PendingRpc::EditDefaultBannedRights { chat, .. }
+            | PendingRpc::ToggleSlowMode { chat, .. }
+            | PendingRpc::EditMemberRank { chat, .. } => {
+                group_moderation::on_mutation_error(self, chat, &error);
+                return;
+            }
+            PendingRpc::EditAdminRole(pending) | PendingRpc::EditBasicGroupAdmin(pending) => {
+                group_moderation::on_mutation_error(self, pending.chat, &error);
+                return;
+            }
+            PendingRpc::EditMemberBanned(pending) => {
+                group_moderation::on_mutation_error(self, pending.chat, &error);
+                return;
+            }
+            PendingRpc::CheckAccountUsername { seq, username } => {
+                profile_media::on_check_username_error(self, seq, username, &error);
+                return;
+            }
+            PendingRpc::UpdateAccountUsername { .. } => {
+                profile_media::on_update_username_error(self, &error);
+                return;
+            }
+            PendingRpc::ToggleAccountUsername { .. } => {
+                profile_media::on_toggle_username_error(self, &error);
+                return;
+            }
+            PendingRpc::ReorderAccountUsernames { .. } => {
+                profile_media::on_reorder_usernames_error(self, &error);
+                return;
+            }
+            PendingRpc::GetProfilePhotos { seq, .. } => {
+                profile_media::on_load_photos_error(self, seq, &error);
+                return;
+            }
+            PendingRpc::UploadProfilePhoto { .. } | PendingRpc::UpdateProfilePhoto { .. } => {
+                profile_media::on_photo_updated_error(self, &error);
+                return;
+            }
+            PendingRpc::DeleteProfilePhotos => {
+                profile_media::on_delete_photos_error(self, &error);
+                return;
+            }
+            PendingRpc::GetArchiveSettings => {
+                archive_snooze::on_archive_settings_load_error(self, &error);
+                return;
+            }
+            PendingRpc::SetArchiveSettings => {
+                archive_snooze::on_update_archive_settings_error(self, &error);
+                return;
+            }
+            PendingRpc::SnoozeDialog { .. } => {
+                archive_snooze::on_snooze_dialog_error(self, &error);
+                return;
+            }
             PendingRpc::GetAllStickers
             | PendingRpc::GetStickerSet { .. }
             | PendingRpc::GetSavedGifs => {
@@ -3775,6 +4150,10 @@ impl TelegramClient {
                 .contacts_sync
                 .clone_from(&self.contacts_sync);
             self.cached_snapshot.top_peers.clone_from(&self.top_peers);
+            let now_secs = cranpose_services::unix_time_secs() as i32;
+            self.cached_snapshot.archived_mentions = archive_snooze::archived_mentions(self);
+            self.cached_snapshot.dialog_snooze_deadlines =
+                self.mutes.active_dialog_deadlines(now_secs);
         }
 
         if mask.intersects(DirtySlices::ACTIVE_CHAT) {
@@ -4031,12 +4410,16 @@ impl TelegramClient {
                 .chat_settings
                 .clone_from(&self.chat_settings);
             self.cached_snapshot.chat_invites = self.chat_invites.clone();
+            self.cached_snapshot.admin_log = self.admin_log.clone();
+                .group_moderation
+                .clone_from(&self.group_moderation);
         }
 
         if mask.intersects(DirtySlices::ACCOUNT_SETTINGS) {
             self.cached_snapshot.inactivity = self.inactivity;
             self.cached_snapshot.blocked = Arc::clone(&self.blocked);
             self.cached_snapshot.two_step = self.two_step.clone();
+            self.cached_snapshot.profile_media = self.profile_media.clone();
             self.cached_snapshot.active_sessions = self.active_sessions.clone();
             self.cached_snapshot.sessions_loading = self.sessions_loading;
             self.cached_snapshot.websites = Arc::clone(&self.websites);
@@ -4048,6 +4431,8 @@ impl TelegramClient {
             self.cached_snapshot
                 .notify_settings
                 .clone_from(&self.notify_settings);
+                .archive_settings
+                .clone_from(&self.archive_settings);
         }
 
         if mask.intersects(DirtySlices::EXPRESSION) {
@@ -4152,6 +4537,8 @@ fn empty_snapshot() -> AppSnapshot {
         inactivity: Default::default(),
         chat_settings: crate::ChatSettingsState::default(),
         chat_invites: None,
+        admin_log: crate::AdminLogState::default(),
+        group_moderation: crate::GroupModerationState::default(),
         active_sessions: Vec::new(),
         sessions_loading: false,
         websites: Arc::default(),
@@ -4161,6 +4548,10 @@ fn empty_snapshot() -> AppSnapshot {
         privacy_settings: crate::PrivacySettingsState::default(),
         notify_settings: crate::NotifySettingsState::default(),
         two_step: crate::TwoStepState::default(),
+        profile_media: crate::ProfileMediaState::default(),
+        archive_settings: crate::ArchiveSettingsState::default(),
+        archived_mentions: Vec::new(),
+        dialog_snooze_deadlines: Vec::new(),
         expression_picker: ExpressionPickerState::default(),
         message_read_by: None,
         poll_voters: None,

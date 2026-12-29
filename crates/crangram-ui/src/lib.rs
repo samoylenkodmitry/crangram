@@ -3,6 +3,7 @@
 #![deny(unsafe_code)]
 #![deny(missing_docs)]
 
+mod admin_log_dialog;
 mod app;
 mod arrivals;
 mod auth_view;
@@ -26,6 +27,7 @@ mod device_lock;
 mod dialog_batch_bar;
 mod dialog_list;
 mod dialog_rows;
+mod dialog_snooze;
 mod drop_handler;
 mod dye;
 mod expression_picker;
@@ -39,6 +41,7 @@ mod forward_dialog;
 mod glass;
 mod glass_panel;
 mod global_filters;
+mod group_moderation_dialog;
 mod header_blur;
 mod history_cleanup_dialog;
 mod icons;

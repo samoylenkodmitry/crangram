@@ -444,6 +444,10 @@ pub(crate) fn on_upload_payload_error(c: &mut TelegramClient, payload: UploadPay
         | UploadPayload::CloudVoice {
             chat, random_id, ..
         } => (chat, random_id),
+        UploadPayload::ProfileMedia { .. } => {
+            super::profile_media::on_upload_media_failed(c);
+            return;
+        }
         UploadPayload::SecretPhoto {
             chat_id, random_id, ..
         }
@@ -1248,6 +1252,10 @@ fn send_uploaded_cloud_media(
             random_id,
             reply_to,
         ),
+        UploadPayload::ProfileMedia { visibility, kind } => {
+            super::profile_media::send_uploaded_profile_media(c, input_file, visibility, kind);
+            return;
+        }
         _ => return,
     };
     let Some(peer) = c.input_peer_for(chat) else {
