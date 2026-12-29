@@ -1100,7 +1100,7 @@ pub(crate) fn append_message(
     chat: ChatId,
     mut msg: ChatMessage,
     origin: MessageOrigin,
-) {
+) -> bool {
     let key = chat.stable_key();
     if let Some(reply_id) = msg.reply_to_id
         && msg.reply_preview.is_none()
@@ -1218,6 +1218,7 @@ pub(crate) fn append_message(
         DirtySlices::DIALOGS
     };
     c.mark_dirty_slices(dirty);
+    should_bump_unread
 }
 
 pub(crate) fn remove_cloud_messages(c: &mut TelegramClient, chat: ChatId, message_ids: &[i64]) {

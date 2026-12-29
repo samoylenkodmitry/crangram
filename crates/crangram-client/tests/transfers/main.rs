@@ -23,6 +23,8 @@ mod tags;
 mod unread_alerts;
 mod verification;
 
+mod admin_log;
+mod archive_snooze;
 mod blocked;
 mod calendar;
 mod deep_link_preview;
@@ -39,8 +41,10 @@ mod global_search;
 mod location_contact;
 mod invite_links;
 mod instant_view;
+mod group_moderation;
 mod peer_mentions;
 mod polls;
+mod profile_media;
 mod saved_sources;
 mod top_peers;
 mod send_as;
@@ -48,6 +52,7 @@ mod shared_folders;
 mod topic_actions;
 mod topic_links;
 mod transcribe_translate;
+mod two_step;
 
 mod devices;
 mod websites;

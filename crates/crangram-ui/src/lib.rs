@@ -3,6 +3,7 @@
 #![deny(unsafe_code)]
 #![deny(missing_docs)]
 
+mod admin_log_dialog;
 mod app;
 mod arrivals;
 mod auth_view;
@@ -23,6 +24,7 @@ mod deep_link_sheet;
 mod device_dialog;
 mod dialog_list;
 mod dialog_rows;
+mod dialog_snooze;
 mod drop_handler;
 mod dye;
 mod expression_picker;
@@ -35,6 +37,7 @@ mod forward_dialog;
 mod glass;
 mod glass_panel;
 mod global_filters;
+mod group_moderation_dialog;
 mod header_blur;
 mod icons;
 mod invite_links_dialog;
