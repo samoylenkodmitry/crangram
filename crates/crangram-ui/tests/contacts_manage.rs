@@ -156,6 +156,18 @@ fn settings_address_book_sync_opt_in_and_reset_saved_confirmation() {
             .any(|cmd| matches!(cmd, ClientCommand::DeleteSyncedContacts)),
         "delete synced contacts must require confirmation"
     );
+    robot.find_by_tag("contacts-reset-dialog").assert_exists();
+    assert!(robot.find_by_tag("contacts-reset-cancel").click());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("contacts-reset-dialog").exists());
+    assert!(
+        !commands
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::DeleteSyncedContacts))
+    );
+    assert!(robot.find_by_tag("settings-contacts-reset-saved").click());
+    robot.wait_for_motion();
     assert!(robot.find_by_text("Confirm Delete Synced").click());
     robot.wait_for_motion();
     assert!(

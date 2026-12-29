@@ -433,7 +433,7 @@ fn category_defaults_guard_unloaded_preserve_untouched_fields_and_support_except
             .dialogs
             .iter()
             .find(|d| d.id == alice)
-            .unwrap()
+            .expect("dialog in the loaded list")
             .muted
     );
     assert_eq!(
@@ -473,14 +473,13 @@ fn category_defaults_guard_unloaded_preserve_untouched_fields_and_support_except
             .dialogs
             .iter()
             .find(|d| d.id == alice)
-            .unwrap()
+            .expect("dialog in the loaded list")
             .muted
     );
 }
 
 #[test]
 fn local_delivery_applies_category_defaults_peer_overrides_and_preview_redaction() {
-    use crangram_tl::api::functions::messages::ToggleDialogPin;
     use cranpose_services::{
         Notifier, NotifyRequest, clear_platform_notifier, set_platform_notifier,
     };
@@ -513,126 +512,123 @@ fn local_delivery_applies_category_defaults_peer_overrides_and_preview_redaction
     let alice = ChatId::User(alice_id);
     let bob = ChatId::User(bob_id);
 
-    let incoming = Arc::new(Mutex::new(
-        vec![
-            // 1. Alice while Users category is muted (no peer override) -> suppressed!
-            types::UpdateShortMessage {
-                id: 101,
-                user_id: alice_id,
-                message: "Muted category secret".into(),
-                date: 1_700_000_101,
-                pts: 101,
-                pts_count: 1,
-                out: false,
-                mentioned: false,
-                media_unread: false,
-                silent: false,
-                fwd_from: None,
-                via_bot_id: None,
-                reply_to: None,
-                entities: None,
-                ttl_period: None,
-            }
-            .to_bytes(),
-            // 2. Bob has explicit unmute override while Users category is muted -> delivered!
-            types::UpdateShortMessage {
-                id: 102,
-                user_id: bob_id,
-                message: "Bob override alert".into(),
-                date: 1_700_000_102,
-                pts: 102,
-                pts_count: 1,
-                out: false,
-                mentioned: false,
-                media_unread: false,
-                silent: false,
-                fwd_from: None,
-                via_bot_id: None,
-                reply_to: None,
-                entities: None,
-                ttl_period: None,
-            }
-            .to_bytes(),
-            // 3. Alice after Users category unmuted but show_previews = false -> empty body!
-            types::UpdateShortMessage {
-                id: 103,
-                user_id: alice_id,
-                message: "Secret OTP 4242".into(),
-                date: 1_700_000_103,
-                pts: 103,
-                pts_count: 1,
-                out: false,
-                mentioned: false,
-                media_unread: false,
-                silent: false,
-                fwd_from: None,
-                via_bot_id: None,
-                reply_to: None,
-                entities: None,
-                ttl_period: None,
-            }
-            .to_bytes(),
-            // 4. Bob has explicit show_previews = true while Users category has false -> keeps body!
-            types::UpdateShortMessage {
-                id: 104,
-                user_id: bob_id,
-                message: "Bob visible preview".into(),
-                date: 1_700_000_104,
-                pts: 104,
-                pts_count: 1,
-                out: false,
-                mentioned: false,
-                media_unread: false,
-                silent: false,
-                fwd_from: None,
-                via_bot_id: None,
-                reply_to: None,
-                entities: None,
-                ttl_period: None,
-            }
-            .to_bytes(),
-            // 5. Alice after per-chat show_previews = false while Users category has true -> empty body!
-            types::UpdateShortMessage {
-                id: 105,
-                user_id: alice_id,
-                message: "Private bank code".into(),
-                date: 1_700_000_105,
-                pts: 105,
-                pts_count: 1,
-                out: false,
-                mentioned: false,
-                media_unread: false,
-                silent: false,
-                fwd_from: None,
-                via_bot_id: None,
-                reply_to: None,
-                entities: None,
-                ttl_period: None,
-            }
-            .to_bytes(),
-            // 6. Alice after ResetAllNotifySettings -> restored default preview body!
-            types::UpdateShortMessage {
-                id: 106,
-                user_id: alice_id,
-                message: "Restored preview text".into(),
-                date: 1_700_000_106,
-                pts: 106,
-                pts_count: 1,
-                out: false,
-                mentioned: false,
-                media_unread: false,
-                silent: false,
-                fwd_from: None,
-                via_bot_id: None,
-                reply_to: None,
-                entities: None,
-                ttl_period: None,
-            }
-            .to_bytes(),
-        ]
-        .into_iter(),
-    ));
-    let incoming_srv = Arc::clone(&incoming);
+    let mut incoming = vec![
+        // 1. Alice while Users category is muted (no peer override) -> suppressed!
+        types::UpdateShortMessage {
+            id: 101,
+            user_id: alice_id,
+            message: "Muted category secret".into(),
+            date: 1_700_000_101,
+            pts: 101,
+            pts_count: 1,
+            out: false,
+            mentioned: false,
+            media_unread: false,
+            silent: false,
+            fwd_from: None,
+            via_bot_id: None,
+            reply_to: None,
+            entities: None,
+            ttl_period: None,
+        }
+        .to_bytes(),
+        // 2. Bob has explicit unmute override while Users category is muted -> delivered!
+        types::UpdateShortMessage {
+            id: 102,
+            user_id: bob_id,
+            message: "Bob override alert".into(),
+            date: 1_700_000_102,
+            pts: 102,
+            pts_count: 1,
+            out: false,
+            mentioned: false,
+            media_unread: false,
+            silent: false,
+            fwd_from: None,
+            via_bot_id: None,
+            reply_to: None,
+            entities: None,
+            ttl_period: None,
+        }
+        .to_bytes(),
+        // 3. Alice after Users category unmuted but show_previews = false -> empty body!
+        types::UpdateShortMessage {
+            id: 103,
+            user_id: alice_id,
+            message: "Secret OTP 4242".into(),
+            date: 1_700_000_103,
+            pts: 103,
+            pts_count: 1,
+            out: false,
+            mentioned: false,
+            media_unread: false,
+            silent: false,
+            fwd_from: None,
+            via_bot_id: None,
+            reply_to: None,
+            entities: None,
+            ttl_period: None,
+        }
+        .to_bytes(),
+        // 4. Bob has explicit show_previews = true while Users category has false -> keeps body!
+        types::UpdateShortMessage {
+            id: 104,
+            user_id: bob_id,
+            message: "Bob visible preview".into(),
+            date: 1_700_000_104,
+            pts: 104,
+            pts_count: 1,
+            out: false,
+            mentioned: false,
+            media_unread: false,
+            silent: false,
+            fwd_from: None,
+            via_bot_id: None,
+            reply_to: None,
+            entities: None,
+            ttl_period: None,
+        }
+        .to_bytes(),
+        // 5. Alice after per-chat show_previews = false while Users category has true -> empty body!
+        types::UpdateShortMessage {
+            id: 105,
+            user_id: alice_id,
+            message: "Private bank code".into(),
+            date: 1_700_000_105,
+            pts: 105,
+            pts_count: 1,
+            out: false,
+            mentioned: false,
+            media_unread: false,
+            silent: false,
+            fwd_from: None,
+            via_bot_id: None,
+            reply_to: None,
+            entities: None,
+            ttl_period: None,
+        }
+        .to_bytes(),
+        // 6. Alice after ResetAllNotifySettings -> restored default preview body!
+        types::UpdateShortMessage {
+            id: 106,
+            user_id: alice_id,
+            message: "Restored preview text".into(),
+            date: 1_700_000_106,
+            pts: 106,
+            pts_count: 1,
+            out: false,
+            mentioned: false,
+            media_unread: false,
+            silent: false,
+            fwd_from: None,
+            via_bot_id: None,
+            reply_to: None,
+            entities: None,
+            ttl_period: None,
+        }
+        .to_bytes(),
+    ]
+    .into_iter();
 
     let mut app = SignedIn::new(move |query| {
         if let Ok(req) = GetDialogs::from_bytes(query) {
@@ -737,10 +733,6 @@ fn local_delivery_applies_category_defaults_peer_overrides_and_preview_redaction
             return Reply::Result(true.to_bytes());
         }
 
-        if ToggleDialogPin::from_bytes(query).is_ok() {
-            return Reply::Update(lock(&incoming_srv).next().expect("queued live message"));
-        }
-
         Reply::Silence
     });
 
@@ -763,7 +755,7 @@ fn local_delivery_applies_category_defaults_peer_overrides_and_preview_redaction
             .dialogs
             .iter()
             .find(|d| d.id == alice)
-            .unwrap()
+            .expect("dialog in the loaded list")
             .muted
     );
     assert!(
@@ -772,19 +764,11 @@ fn local_delivery_applies_category_defaults_peer_overrides_and_preview_redaction
             .dialogs
             .iter()
             .find(|d| d.id == bob)
-            .unwrap()
+            .expect("dialog in the loaded list")
             .muted
     );
 
-    let deliver = |app: &mut SignedIn| {
-        app.client.dispatch(ClientCommand::PinDialog {
-            chat: alice,
-            pinned: true,
-        });
-        for _ in 0..8 {
-            app.client.tick();
-        }
-    };
+    let mut deliver = |app: &mut SignedIn| app.deliver(incoming.next().expect("incoming message"));
 
     // 1. Incoming message from Alice while Users category is muted -> NO OS notification!
     deliver(&mut app);
@@ -819,7 +803,7 @@ fn local_delivery_applies_category_defaults_peer_overrides_and_preview_redaction
             .dialogs
             .iter()
             .find(|d| d.id == alice)
-            .unwrap()
+            .expect("dialog in the loaded list")
             .muted
     );
     deliver(&mut app);
