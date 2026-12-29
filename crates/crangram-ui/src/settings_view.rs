@@ -5,10 +5,10 @@ mod blocked;
 mod extended_profile;
 mod inactivity;
 pub(crate) mod notifications;
+mod profile_media;
 mod translation;
 mod two_step;
 mod websites;
-mod profile_media;
 
 use std::{rc::Rc, sync::Arc};
 

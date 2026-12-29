@@ -30,15 +30,15 @@ mod folders;
 mod forum_manage;
 mod forwarding;
 mod global_search;
+mod group_moderation;
 mod history_cleanup;
 mod inactivity;
 mod instant_view;
 mod invite_links;
-mod group_moderation;
 mod jump_date;
 mod location_contact;
-mod mentions;
 mod member_actions;
+mod mentions;
 mod messaging;
 mod mutes;
 mod notifications;
@@ -47,8 +47,8 @@ mod outgoing;
 mod pinned;
 mod polls;
 mod privacy;
-mod reporting;
 mod profile_media;
+mod reporting;
 mod scheduled;
 mod scheduled_text;
 mod search_history;
@@ -4512,8 +4512,10 @@ impl TelegramClient {
                 .clone_from(&self.chat_settings);
             self.cached_snapshot.chat_invites = self.chat_invites.clone();
             self.cached_snapshot.admin_log = self.admin_log.clone();
+            self.cached_snapshot
                 .group_moderation
                 .clone_from(&self.group_moderation);
+            self.cached_snapshot
                 .member_actions
                 .clone_from(&self.member_actions);
         }
@@ -4534,6 +4536,7 @@ impl TelegramClient {
             self.cached_snapshot
                 .notify_settings
                 .clone_from(&self.notify_settings);
+            self.cached_snapshot
                 .archive_settings
                 .clone_from(&self.archive_settings);
         }

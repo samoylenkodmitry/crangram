@@ -54,10 +54,6 @@ pub(crate) enum Reply {
     Hold,
     /// Flushes the oldest held request with this result bytes payload and sends nothing for the trigger.
     FlushOldestHeldResult(Vec<u8>),
-    /// Holds the request metadata so a later call can flush its reply out of order.
-    Hold,
-    /// Flushes the oldest held request with this result bytes payload and sends nothing for the trigger.
-    FlushOldestHeldResult(Vec<u8>),
     /// Flushes the oldest held request with an RPC error and sends nothing for the trigger.
     FlushOldestHeldError(i32, String),
 }
@@ -227,24 +223,6 @@ impl Connection {
                 return;
             }
             Reply::Silence => return,
-            Reply::Hold => {
-                self.held.push_back((salt, session, request));
-                return;
-            }
-            Reply::FlushOldestHeldResult(bytes) => {
-                if let Some((h_salt, h_session, h_req)) = self.held.pop_front() {
-                    self.reply(
-                        h_salt,
-                        h_session,
-                        &RpcResult {
-                            req_msg_id: h_req,
-                            result: bytes,
-                        }
-                        .to_bytes(),
-                    );
-                }
-                return;
-            }
             Reply::Hold => {
                 self.held.push_back((salt, session, request));
                 return;

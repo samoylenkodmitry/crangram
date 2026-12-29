@@ -372,7 +372,9 @@ fn AuthorizedShell(
         file_scope.get().launch(async move {
             let meta = handle.metadata();
             let (name, mime) = match options.kind {
-                _ if matches!(&dest, AttachmentTarget::ProfileVideo(_)) => ("video.mp4", "video/mp4"),
+                _ if matches!(&dest, AttachmentTarget::ProfileVideo(_)) => {
+                    ("video.mp4", "video/mp4")
+                }
                 AttachmentKind::Media => ("photo.jpg", "image/jpeg"),
                 AttachmentKind::File => ("attachment", "application/octet-stream"),
             };

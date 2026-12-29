@@ -16,6 +16,8 @@ use support::{conversation, render};
 
 fn group_info(chat: ChatId) -> ChatInfoView {
     ChatInfoView {
+        extended: Default::default(),
+        history_cleanup: Default::default(),
         chat,
         title: "Moderation Group".into(),
         username: None,

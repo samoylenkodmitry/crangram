@@ -629,7 +629,7 @@ pub(crate) fn on_batch_item_result(
             }
         }
         DialogBatchAction::ClearHistory => {
-            history_cleanup::apply_local_prune(c, chat, crate::HistoryDeleteScope::All, 0, None)
+            history_cleanup::apply_local_prune(c, chat, crate::HistoryDeleteScope::All, 0, None);
         }
         DialogBatchAction::Archive | DialogBatchAction::Unarchive => {}
     }

@@ -183,7 +183,7 @@ pub(super) fn dispatch(c: &mut TelegramClient, target: DiscussionTarget, action:
             caption,
         } if endpoint.posting == Posting::Allowed => {
             let reply =
-                transfers::UploadReplyOptions::new(options, |id| endpoint.upload_reply_ids(id));
+                transfers::UploadReplyOptions::new(c, options, |id| endpoint.upload_reply_ids(id));
             transfers::handle_send_attachment_with_reply(
                 c,
                 endpoint.group_chat(),
@@ -207,6 +207,7 @@ pub(super) fn dispatch(c: &mut TelegramClient, target: DiscussionTarget, action:
             match encode_ogg_voice(&pcm, OPUS_SAMPLE_RATE as f32) {
                 Ok(encoded) => {
                     let reply = transfers::UploadReplyOptions::new(
+                        c,
                         crate::AttachmentOptions {
                             kind: crate::AttachmentKind::Media,
                             reply: reply_to_id.map(|message_id| crate::AttachmentReply {

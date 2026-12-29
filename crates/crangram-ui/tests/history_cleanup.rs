@@ -24,6 +24,7 @@ fn info_snapshot(
 ) -> crangram_client::AppSnapshot {
     let mut snap = conversation();
     snap.chat_info = Some(ChatInfoView {
+        extended: Default::default(),
         chat,
         title: title.to_owned(),
         username: None,

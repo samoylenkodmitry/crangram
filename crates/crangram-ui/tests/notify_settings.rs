@@ -165,6 +165,8 @@ fn settings_notifications_guards_unloaded_switches_categories_patches_and_confir
 fn chat_info_peer_notify_dialog_guards_unloaded_and_dispatches_per_chat_patch() {
     let mut snap = conversation();
     snap.chat_info = Some(ChatInfoView {
+        extended: Default::default(),
+        history_cleanup: Default::default(),
         chat: CHAT,
         title: "Alice".into(),
         username: Some("alice".into()),

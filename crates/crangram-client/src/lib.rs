@@ -125,6 +125,10 @@ pub mod two_step;
 pub mod updates;
 mod website_access;
 
+pub use archive_snooze::{
+    ArchiveBehaviorPatch, ArchiveSettingsState, ArchivedMentionSummary, DialogSnoozeDeadline,
+    SnoozeDuration, format_snooze_label, format_snooze_label_now,
+};
 pub use chat_settings::{
     ChatSettingsState, EditableChatKind, MAX_CHAT_ABOUT_LEN, MAX_CHAT_TITLE_LEN,
     UsernameCheckState, validate_public_username,
@@ -133,10 +137,6 @@ pub use checklists::{
     ChecklistDraft, ChecklistEditDraft, ChecklistItemView, ChecklistValidationError,
     MAX_CHECKLIST_ITEM_CHARS, MAX_CHECKLIST_ITEMS, MAX_CHECKLIST_TITLE_CHARS,
     validate_append_items,
-};
-pub use archive_snooze::{
-    ArchiveBehaviorPatch, ArchiveSettingsState, ArchivedMentionSummary, DialogSnoozeDeadline,
-    SnoozeDuration, format_snooze_label, format_snooze_label_now,
 };
 pub use client::TelegramClient;
 pub use contacts_manage::{
@@ -159,6 +159,11 @@ pub use extended_profile::{
     ExtendedProfileView, PeerColorSummary, PeerColorTarget, PersonalChannelSummary,
     ProfileBirthday, ProfileMusicAction, ProfileMusicTrack, SelfExtendedProfileState,
 };
+pub use group_moderation::{
+    AdminMemberEntry, AdminPermissions, GroupModerationState, MAX_CUSTOM_TITLE_LEN,
+    MemberRestrictions, ModerationParticipantKind, RestrictedMemberEntry, SLOW_MODE_PRESETS,
+    validate_custom_title, validate_slow_mode_seconds,
+};
 pub use instant_view::{
     InstantViewBlock, InstantViewButton, InstantViewCaption, InstantViewLink,
     InstantViewLinkTarget, InstantViewListItem, InstantViewNavEntry, InstantViewPage,
@@ -172,11 +177,6 @@ pub use location_contact::{
     ContactShareDraft, LiveLocationAction, LocationShareDraft, LocationShareMode,
     MAX_LIVE_LOCATION_SECS, MIN_LIVE_LOCATION_SECS, is_live_location_active,
     live_location_deadline, validate_coordinates,
-};
-pub use group_moderation::{
-    AdminMemberEntry, AdminPermissions, GroupModerationState, MAX_CUSTOM_TITLE_LEN,
-    MemberRestrictions, ModerationParticipantKind, RestrictedMemberEntry, SLOW_MODE_PRESETS,
-    validate_custom_title, validate_slow_mode_seconds,
 };
 pub use member_actions::{
     GroupMemberEntry, GroupMemberRole, InvitePrivacyRestriction, MemberActionsState,
@@ -197,8 +197,8 @@ pub use privacy::{
 };
 pub use profile_media::{
     MAX_PROFILE_MEDIA_BYTES, MAX_USERNAME_LEN, MIN_USERNAME_LEN, ProfileMediaKind,
-    ProfileMediaState, ProfilePhotoEntry, ProfilePhotoVisibility, PublicUsername,
-    UsernameCheckState, normalize_username_for_check, normalize_username_for_update,
+    ProfileMediaState, ProfilePhotoEntry, ProfilePhotoVisibility, ProfileUsernameCheckState,
+    PublicUsername, normalize_username_for_check, normalize_username_for_update,
 };
 pub use qr::QrMatrix;
 pub use rich_text::{

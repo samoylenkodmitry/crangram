@@ -77,6 +77,7 @@ fn editing_peer_mention_message_preserves_markdown_token_and_clicking_opens_prof
     let mut snap = conversation();
     snap.dialogs[0].draft = None;
     snap.active_messages = vec![ChatMessage {
+        fact_check: Default::default(),
         protected: false,
         comments: None,
         id: 55,

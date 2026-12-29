@@ -41,13 +41,15 @@ impl AttachmentTarget {
     ) -> ClientCommand {
         let caption = String::new();
         match self {
-            Self::ProfilePhoto(visibility) | Self::ProfileVideo(visibility) => ClientCommand::UploadProfileMedia {
-                file_name,
-                mime_type,
-                bytes,
-                visibility,
-                video_start_ts: matches!(self, Self::ProfileVideo(_)).then_some(0.0),
-            },
+            Self::ProfilePhoto(visibility) | Self::ProfileVideo(visibility) => {
+                ClientCommand::UploadProfileMedia {
+                    file_name,
+                    mime_type,
+                    bytes,
+                    visibility,
+                    video_start_ts: matches!(self, Self::ProfileVideo(_)).then_some(0.0),
+                }
+            }
             Self::ContactPhoto { user_id, action } => ClientCommand::SetContactProfilePhoto {
                 user_id,
                 action,

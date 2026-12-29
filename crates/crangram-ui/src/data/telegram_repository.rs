@@ -4,8 +4,9 @@ use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
 use coroflow::{MainScope, MutableSharedFlow, MutableStateFlow, SharedFlow, StateFlow};
 use crangram_client::{
-    ArchiveSettingsState, ArchivedMentionSummary, DialogSnoozeDeadline, BlockedPeers, DirectorySearch, Discussion, FolderEditorState, FolderRule, NotifySettingsState,
-    ReportFlow, ScheduledOutbox, ScheduledSend, TelegramClient,
+    ArchiveSettingsState, ArchivedMentionSummary, BlockedPeers, DialogSnoozeDeadline,
+    DirectorySearch, Discussion, FolderEditorState, FolderRule, NotifySettingsState, ReportFlow,
+    ScheduledOutbox, ScheduledSend, TelegramClient,
     client::DispatchFeedback,
     model::{
         AccountProfile, ActiveSessionSummary, AppSnapshot, AuthStage, ChatId, ChatInfoView,
@@ -535,6 +536,7 @@ impl TelegramRepository {
                 .privacy_settings
                 .set(snap.privacy_settings.clone());
             self.inner.notify_settings.set(snap.notify_settings.clone());
+            self.inner
                 .archive_settings
                 .set(snap.archive_settings.clone());
         }

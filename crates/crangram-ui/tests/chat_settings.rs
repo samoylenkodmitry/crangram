@@ -14,6 +14,8 @@ use support::{conversation, render};
 
 fn group_info(chat: ChatId, title: &str, is_channel: bool) -> ChatInfoView {
     ChatInfoView {
+        extended: Default::default(),
+        history_cleanup: Default::default(),
         chat,
         title: title.into(),
         username: None,

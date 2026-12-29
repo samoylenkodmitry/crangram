@@ -25,7 +25,7 @@ pub struct PublicUsername {
 
 /// Availability check state for a candidate account username.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub enum UsernameCheckState {
+pub enum ProfileUsernameCheckState {
     /// No check requested for the current draft.
     #[default]
     Idle,
@@ -114,7 +114,7 @@ pub struct ProfileMediaState {
     /// Ordered list of account usernames (primary editable + collectible/public usernames).
     pub usernames: Vec<PublicUsername>,
     /// Live username availability check result.
-    pub username_check: UsernameCheckState,
+    pub username_check: ProfileUsernameCheckState,
     /// Whether a username update, toggle, or reorder RPC is currently in flight.
     pub username_busy: bool,
     /// Loaded profile photo/video history entries, newest first.

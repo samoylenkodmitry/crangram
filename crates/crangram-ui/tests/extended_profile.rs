@@ -70,6 +70,7 @@ fn chat_info_displays_extended_profile_loads_common_chats_and_resets_contact_pho
         avatar_bytes: None,
     });
     snap.chat_info = Some(ChatInfoView {
+        history_cleanup: Default::default(),
         chat: ChatId::User(401),
         title: "Alice".into(),
         username: Some("alice".into()),

@@ -1,7 +1,7 @@
 //! Liquid Glass sheet for account usernames and profile photo/video history (`D06`).
 
 use crangram_client::{
-    ProfilePhotoEntry, ProfilePhotoVisibility, PublicUsername, UsernameCheckState,
+    ProfilePhotoEntry, ProfilePhotoVisibility, ProfileUsernameCheckState, PublicUsername,
 };
 use cranpose::{
     prelude::{
@@ -161,7 +161,7 @@ pub(crate) fn ProfileMediaDialog(
 #[composable]
 fn UsernameSection(
     username_field: TextFieldState,
-    check_state: UsernameCheckState,
+    check_state: ProfileUsernameCheckState,
     usernames: Vec<PublicUsername>,
     busy: bool,
     palette: CrangramPalette,
@@ -223,22 +223,22 @@ fn UsernameSection(
             );
 
             match &check_state {
-                UsernameCheckState::Idle => {}
-                UsernameCheckState::Checking { username } => {
+                ProfileUsernameCheckState::Idle => {}
+                ProfileUsernameCheckState::Checking { username } => {
                     Text(
                         format!("Checking @{username}…"),
                         Modifier::empty().test_tag("profile-username-status"),
                         text_style(12.0, FontWeight::MEDIUM, palette.text_secondary),
                     );
                 }
-                UsernameCheckState::Available { username } => {
+                ProfileUsernameCheckState::Available { username } => {
                     Text(
                         format!("@{username} is available"),
                         Modifier::empty().test_tag("profile-username-status"),
                         text_style(12.0, FontWeight::MEDIUM, palette.accent_text),
                     );
                 }
-                UsernameCheckState::Unavailable { username, reason } => {
+                ProfileUsernameCheckState::Unavailable { username, reason } => {
                     let label = if username.is_empty() {
                         reason.clone()
                     } else {

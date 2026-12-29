@@ -138,6 +138,7 @@ pub(crate) struct UploadReplyOptions {
 
 impl UploadReplyOptions {
     pub(crate) fn new(
+        c: &TelegramClient,
         options: crate::AttachmentOptions,
         destination: impl FnOnce(Option<i64>) -> (Option<i64>, Option<i32>),
     ) -> Self {
@@ -148,7 +149,7 @@ impl UploadReplyOptions {
             root,
         );
         if let Some(quote) = options.reply.and_then(|value| value.quote) {
-            quote.apply(&mut header);
+            quote.apply_with_users(&mut header, |uid| c.input_user_for(uid));
         }
         Self {
             kind: options.kind,
@@ -159,7 +160,7 @@ impl UploadReplyOptions {
 
     fn active(c: &TelegramClient, chat: ChatId) -> Self {
         let target = super::DraftTarget::active(c, chat);
-        Self::new(crate::AttachmentOptions::default(), |id| {
+        Self::new(c, crate::AttachmentOptions::default(), |id| {
             target.upload_reply_ids(id)
         })
     }
@@ -187,7 +188,7 @@ pub(crate) fn handle_send_attachment(
         c.mark_dirty_slices(DirtySlices::BANNER);
         return;
     }
-    let reply = UploadReplyOptions::new(options, |id| target.upload_reply_ids(id));
+    let reply = UploadReplyOptions::new(c, options, |id| target.upload_reply_ids(id));
     handle_send_attachment_with_reply(c, chat, file_name, mime_type, bytes, caption, reply);
 }
 
