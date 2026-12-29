@@ -1606,7 +1606,7 @@ impl TelegramClient {
                 return;
             }
             PendingRpc::ScheduleText { target, .. } => {
-                scheduled_text::failed(self, target.chat, format_rpc_error(&error));
+                scheduled_text::fail_for(self, target, format_rpc_error(&error));
                 return;
             }
             PendingRpc::Discussion(_) => {
@@ -2187,6 +2187,7 @@ impl TelegramClient {
             {
                 let now = cranpose_services::unix_time_secs() as i32;
                 for row in &mut self.cached_snapshot.forum_topics {
+                    row.mute_override = self.mutes.has_override(chat, row.id);
                     row.muted = self.mutes.muted(chat, Some(row.id), now);
                 }
             }

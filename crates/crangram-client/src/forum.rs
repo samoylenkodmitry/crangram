@@ -51,6 +51,7 @@ pub fn topic_rows(
                     .notify_settings
                     .mute_until
                     .is_some_and(|until| until > now_secs),
+                mute_override: topic.notify_settings.mute_until.is_some(),
                 pinned: topic.pinned,
                 closed: topic.closed,
                 colour: topic.icon_color.cast_unsigned() & 0x00FF_FFFF,

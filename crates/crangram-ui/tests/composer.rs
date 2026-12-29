@@ -171,6 +171,7 @@ fn forum() -> crangram_client::AppSnapshot {
     snap.forum_topics = [(42, "First"), (61, "Second")]
         .into_iter()
         .map(|(id, name)| crangram_client::ForumTopicSummary {
+            mute_override: false,
             muted: false,
             id,
             title: name.into(),
