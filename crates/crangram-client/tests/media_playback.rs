@@ -394,6 +394,7 @@ fn message_preview_skips_leading_blank_lines() {
         views: None,
         post_author: None,
         grouped_id: None,
+        fact_check: None,
     };
     assert_eq!(message_preview(&msg), "Breaking headline");
 }

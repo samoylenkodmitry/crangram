@@ -6,6 +6,7 @@ mod quotes;
 
 mod comments;
 mod downloads;
+mod fact_check;
 mod member_directory;
 mod notifications;
 mod photos;
@@ -23,6 +24,7 @@ mod blocked;
 mod calendar;
 mod dialog_mark;
 mod dialogs;
+mod drafts;
 #[path = "../support/forum.rs"]
 mod forum;
 mod global_search;

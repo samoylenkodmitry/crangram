@@ -124,6 +124,7 @@ pub(crate) fn handle_send_text(
             views: None,
             post_author: None,
             grouped_id: None,
+            fact_check: None,
         };
         c.pending_random_ids.insert(random_id, (chat, random_id));
         append_message(c, chat, local_msg, MessageOrigin::Live);
@@ -999,6 +1000,7 @@ pub(crate) fn ingest_short_user_message(
         views: None,
         post_author: None,
         grouped_id: None,
+        fact_check: None,
     };
     append_message(c, chat, chat_msg, MessageOrigin::Live);
     c.sync.apply_pts(m.pts);
@@ -1060,6 +1062,7 @@ pub(crate) fn ingest_short_chat_message(
         views: None,
         post_author: None,
         grouped_id: None,
+        fact_check: None,
     };
     append_message(c, chat, chat_msg, MessageOrigin::Live);
     c.sync.apply_pts(m.pts);
@@ -1101,6 +1104,7 @@ pub(crate) fn append_message(
         .and_then(|list| list.iter_mut().find(|m| m.id == msg.id));
     let should_bump_unread = if let Some(existing) = existing {
         preserve_local_bytes(&mut msg.attachment, existing.attachment.take());
+        preserve_resolved_fact_check(&mut msg.fact_check, existing.fact_check.take());
         *existing = msg;
         false
     } else {
@@ -1309,6 +1313,21 @@ pub(super) fn dialog_title_for(c: &TelegramClient, chat: ChatId) -> String {
             .get(&id)
             .map_or_else(|| format!("Channel {id}"), |r| r.title.clone()),
         ChatId::Secret(id) => format!("Secret #{id}"),
+    }
+}
+
+fn preserve_resolved_fact_check(
+    target: &mut Option<crate::MessageFactCheck>,
+    previous: Option<crate::MessageFactCheck>,
+) {
+    if let (Some(incoming), Some(old)) = (target.as_mut(), previous)
+        && incoming.need_check
+        && incoming.text.is_empty()
+        && incoming.hash != 0
+        && incoming.hash == old.hash
+        && !old.text.is_empty()
+    {
+        *incoming = old;
     }
 }
 

@@ -82,17 +82,20 @@ impl ChatUiState {
         ))
     }
 
+    // A missing row has not loaded. A loaded row without a draft clears the field.
     pub(crate) fn draft_text(&self, target: DraftTarget) -> Option<&str> {
-        match target.topic_id {
-            Some(id) => self
-                .messages
-                .forum_topics
-                .iter()
-                .find(|t| t.id == id)?
-                .draft
-                .as_deref(),
-            None => self.dialog.as_ref()?.draft.as_deref(),
-        }
+        let draft = match target.topic_id {
+            Some(id) => {
+                &self
+                    .messages
+                    .forum_topics
+                    .iter()
+                    .find(|t| t.id == id)?
+                    .draft
+            }
+            None => &self.dialog.as_ref()?.draft,
+        };
+        Some(draft.as_deref().unwrap_or_default())
     }
 }
 
@@ -731,6 +734,11 @@ impl ChatViewModel {
                 .telegram
                 .dispatch(ClientCommand::DeleteMessages { chat, message_ids }),
         }
+    }
+
+    pub(crate) fn on_refresh_fact_check(&self, chat: ChatId, message_id: i64) {
+        self.telegram
+            .dispatch(ClientCommand::RefreshFactCheck { chat, message_id });
     }
 
     pub(crate) fn on_toggle_reaction(&self, chat: ChatId, message_id: i64, emoji: String) {
