@@ -13,6 +13,7 @@ use cranpose_services::{unix_time_ms, unix_time_secs};
 
 use super::{
     PendingRpc, TelegramClient, build_connection_config,
+    downloads::{self, FileState},
     messaging::{self, MessageOrigin},
     random_i64, secret,
 };
@@ -23,7 +24,7 @@ use crate::{
         UploadPayload,
     },
     model::{ChatId, ChatMessage, DeliveryState, DirtySlices, MessageAttachment, SharedBytes},
-    storage::{media_blob_key, message_media_cache_key, save_media},
+    storage::{media_blob_key, save_media},
     updates::format_time_label,
 };
 
@@ -766,23 +767,7 @@ pub(crate) fn drain_completed_downloads(c: &mut TelegramClient) {
         c.cached_media_keys.insert(media_blob_key(&done.cache_key));
         dirty.insert(apply_completed_download(c, done));
     }
-    if let Some((chat, message_id)) = c.export_after_download
-        && c.cached_media_keys
-            .contains(&media_blob_key(&message_media_cache_key(chat, message_id)))
-    {
-        c.export_after_download = None;
-        c.status_banner = None;
-        messaging::handle_request_export_media(c, chat, message_id);
-    }
     while let Some(failed) = c.media.pop_failed_download() {
-        if let DownloadTarget::CloudDocument {
-            chat, message_id, ..
-        } = failed
-            && c.export_after_download == Some((chat, message_id))
-        {
-            c.export_after_download = None;
-            c.status_banner = Some("The file did not arrive".to_owned());
-        }
         dirty.insert(clear_downloading_flag(c, failed));
     }
     if !dirty.is_empty() {
@@ -1049,31 +1034,7 @@ fn clear_downloading_flag(c: &mut TelegramClient, target: DownloadTarget) -> Dir
             kind: CloudDocKind::File | CloudDocKind::Video | CloudDocKind::Audio,
             ..
         } => {
-            if let Some(list) = c.messages.get_mut(&chat.stable_key())
-                && let Some(msg) = list.iter_mut().find(|m| m.id == message_id)
-                && let Some(
-                    MessageAttachment::Document { downloading, .. }
-                    | MessageAttachment::Video { downloading, .. }
-                    | MessageAttachment::Audio { downloading, .. },
-                ) = &mut msg.attachment
-            {
-                *downloading = false;
-                if c.active_chat == Some(chat) {
-                    dirty.insert(DirtySlices::MESSAGES);
-                }
-            }
-            if super::discussion::for_message_mut(c, chat, message_id, |msg| {
-                if let Some(
-                    MessageAttachment::Document { downloading, .. }
-                    | MessageAttachment::Video { downloading, .. }
-                    | MessageAttachment::Audio { downloading, .. },
-                ) = &mut msg.attachment
-                {
-                    *downloading = false;
-                }
-            }) {
-                dirty.insert(DirtySlices::DISCUSSION);
-            }
+            downloads::mark(c, chat, message_id, FileState::Remote);
         }
         DownloadTarget::SecretFile {
             chat_id,

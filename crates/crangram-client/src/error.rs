@@ -17,6 +17,9 @@ pub enum ClientError {
     /// Durable blob store error.
     #[error("storage error: {0}")]
     Storage(#[from] BlobStoreError),
+    /// The folder of media files cannot be opened.
+    #[error("media folder error: {0}")]
+    MediaFolder(String),
     /// Platform secure entropy failure.
     #[error("entropy unavailable: {0}")]
     Entropy(String),

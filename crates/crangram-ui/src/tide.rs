@@ -1,5 +1,5 @@
-// Motion of the wallpaper: a slow drift, a light that follows the pointer and rings that spread
-// from touches and messages.
+// Motion of the wallpaper: a slow drift, a light that follows the pointer, rings that spread from
+// touches and messages, and squares that change under a tap.
 
 use std::{
     cell::{Cell, OnceCell, RefCell},
@@ -24,6 +24,15 @@ const REST_FADE: f32 = 6.0;
 const DRIFT_FRAME: Duration = Duration::from_millis(50);
 const STIRRED_FRAME: Duration = Duration::from_millis(25);
 const LONGEST_STEP: f32 = 0.05;
+// The squares of the wallpaper: five across its shorter side and up to sixteen along the longer one.
+const SQUARES_ACROSS: usize = 5;
+const SQUARES: usize = SQUARES_ACROSS * 16;
+// The uniform of the first square.
+const SQUARE_SLOT: usize = 24;
+// A tapped square changes in this time.
+const SQUARE_TURN: f32 = 0.55;
+// A pointer that moves further than this draws a line. It does not tap.
+const TAP_SLOP: f32 = 10.0;
 
 /// One ring on the water. `at` is a fraction of the wallpaper.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -53,6 +62,30 @@ impl Ring {
     }
 }
 
+/// How often a person tapped each square. A part of a whole number is a change under way.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Taps([f32; SQUARES]);
+
+impl Default for Taps {
+    fn default() -> Self {
+        Self([0.0; SQUARES])
+    }
+}
+
+// The square at `at` on a wallpaper of `size`. A wallpaper far longer than wide has more squares
+// than change.
+fn square_at(at: Point, size: Size) -> Option<usize> {
+    let side = size.width.min(size.height) / SQUARES_ACROSS as f32;
+    let (across, along) = if size.height >= size.width {
+        (at.x, at.y)
+    } else {
+        (at.y, at.x)
+    };
+    let step = |way: f32| (side > 0.0 && way >= 0.0).then(|| (way / side) as usize);
+    let across = step(across).filter(|step| *step < SQUARES_ACROSS)?;
+    Some(step(along)? * SQUARES_ACROSS + across).filter(|square| *square < SQUARES)
+}
+
 /// What the shader draws in one frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct TideFrame {
@@ -61,9 +94,18 @@ pub(crate) struct TideFrame {
     surge: f32,
     light: [f32; 3],
     rings: [Ring; RINGS],
+    taps: Taps,
 }
 
 impl TideFrame {
+    /// Still water at one turn of the drift.
+    pub(crate) fn still(drift: f32) -> Self {
+        Self {
+            drift,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn write(&self, shader: &mut RuntimeShader) {
         shader.set_float(1, self.drift);
         shader.set_float(2, self.energy);
@@ -75,6 +117,9 @@ impl TideFrame {
             for (offset, value) in ring.uniform().into_iter().enumerate() {
                 shader.set_float(8 + index * 4 + offset, value);
             }
+        }
+        for (square, taps) in self.taps.0.into_iter().enumerate() {
+            shader.set_float(SQUARE_SLOT + square, taps);
         }
     }
 }
@@ -95,6 +140,10 @@ struct Motion {
     surge_speed: f32,
     quiet_for: f32,
     next_ring: usize,
+    // How often a person tapped each square. The frame follows.
+    taps: Taps,
+    // Where a finger went down that may still tap.
+    press: Option<Point>,
     last_nanos: Option<u64>,
 }
 
@@ -113,7 +162,21 @@ impl Motion {
         self.next_ring = (self.next_ring + 1) % RINGS;
     }
 
+    fn tap(&mut self, square: usize) {
+        self.taps.0[square] += 1.0;
+        self.quiet_for = 0.0;
+    }
+
+    fn turn_squares(&mut self, seconds: f32) {
+        for (shown, due) in self.frame.taps.0.iter_mut().zip(self.taps.0) {
+            // Many taps in a row do not wait for each other.
+            let speed = (due - *shown).max(1.0) / SQUARE_TURN;
+            *shown = (*shown + speed * seconds).min(due);
+        }
+    }
+
     fn step(&mut self, seconds: f32) {
+        self.turn_squares(seconds);
         let frame = &mut self.frame;
         self.quiet_for += seconds;
         let drift = 1.0 - ((self.quiet_for - REST_AFTER) / REST_FADE).clamp(0.0, 1.0);
@@ -159,6 +222,7 @@ impl Motion {
             || frame.surge.abs() > 0.0004
             || self.surge_speed.abs() > 0.004
             || frame.rings.iter().any(Ring::is_alive)
+            || frame.taps != self.taps
         {
             Pace::Lively
         } else if self.quiet_for < REST_AFTER + REST_FADE {
@@ -213,7 +277,44 @@ impl Tide {
         self.nudge(|motion| motion.stir(0.7));
     }
 
+    // A tap that no button took changes the square under it.
+    fn follow_tap(&self, event: &PointerEvent) {
+        let mut motion = self.motion.borrow_mut();
+        match event.kind {
+            PointerEventKind::Down => motion.press = Some(event.position),
+            PointerEventKind::Move => {
+                let near = |from: &Point| {
+                    let (x, y) = (event.position.x - from.x, event.position.y - from.y);
+                    x.hypot(y) <= TAP_SLOP
+                };
+                motion.press = motion.press.filter(near);
+            }
+            PointerEventKind::Up => {
+                let square = motion
+                    .press
+                    .take()
+                    .filter(|_| !event.is_consumed())
+                    .and_then(|at| square_at(at, self.size.get()));
+                let Some(square) = square else {
+                    return;
+                };
+                motion.tap(square);
+                if motion_is_reduced() {
+                    motion.frame.taps = motion.taps;
+                    drop(motion);
+                    self.publish();
+                } else {
+                    drop(motion);
+                    self.settle_pace();
+                }
+            }
+            PointerEventKind::Cancel | PointerEventKind::Scroll => motion.press = None,
+            _ => {}
+        }
+    }
+
     fn point(&self, event: &PointerEvent) {
+        self.follow_tap(event);
         let size = self.size.get();
         let at = Point::new(
             event.position.x / size.width.max(1.0),

@@ -41,7 +41,7 @@ pub(crate) struct GlassViewModel {
 impl GlassViewModel {
     pub(crate) fn new(scope: MainScope, services: &AppServices) -> Self {
         let store = Rc::clone(&services.glass);
-        let tuning = store.load();
+        let tuning = GlassTuning::from_text(&store.load());
         let state = MutableStateFlow::new(GlassPanelState {
             panel: GlassPanel::Closed,
             target: GlassTarget::All,
@@ -55,7 +55,7 @@ impl GlassViewModel {
                 .distinct_until_changed()
                 .skip(1)
                 .debounce(SAVE_AFTER)
-                .collect(move |tuning| store.save(tuning))
+                .collect(move |tuning| store.save(&tuning.to_text()))
                 .await;
         });
         Self {

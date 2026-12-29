@@ -206,7 +206,7 @@ pub(crate) fn UnmuteBar(chat: ChatId, palette: CrangramPalette, vm: Handle<ChatV
         BoxSpec::new().content_alignment(Alignment::CENTER),
         move || {
             Row(
-                crate::glass::button(
+                crate::glass::panel(
                     Modifier::empty().height(46.0).fill_max_width(),
                     23.0,
                     palette.surface,

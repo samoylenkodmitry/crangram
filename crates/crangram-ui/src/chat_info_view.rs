@@ -199,7 +199,7 @@ fn ChatInfoContents(
             .test_tag("chat-info-modal"),
         BoxSpec::new().content_alignment(Alignment::TOP_CENTER),
         move || {
-            crate::glass::Wallpaper(palette);
+            crate::wallpaper::Wallpaper(palette);
             let info = Arc::clone(&info);
             let members = Arc::clone(&members);
             let shared_items = Arc::clone(&shared_items);

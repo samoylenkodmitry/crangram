@@ -333,20 +333,23 @@ pub(crate) fn format_selected_copy_text(
     messages: &[ChatMessage],
     selected: &BTreeSet<i64>,
 ) -> String {
-    let picked: Vec<&ChatMessage> = messages
+    let picked: Vec<_> = messages
         .iter()
-        .filter(|m| selected.contains(&m.id) && !m.protected && !m.text.is_empty())
+        .filter(|m| selected.contains(&m.id))
+        .filter_map(|message| {
+            message
+                .clipboard_text()
+                .map(|body| (&message.sender_name, body))
+        })
         .collect();
-    if picked.len() <= 1 {
-        return picked.first().map_or_default(|m| m.text.clone());
-    }
+    let multiple = picked.len() > 1;
     picked
         .into_iter()
-        .map(|m| {
-            if m.sender_name.is_empty() {
-                m.text.clone()
+        .map(|(sender, body)| {
+            if multiple && !sender.is_empty() {
+                format!("{sender}: {body}")
             } else {
-                format!("{}: {}", m.sender_name, m.text)
+                body
             }
         })
         .collect::<Vec<_>>()
@@ -1756,7 +1759,7 @@ fn ScrollToBottomFab(badge: u32, palette: CrangramPalette, on_click: impl Fn() +
         move || {
             let c = Rc::clone(&click);
             Box(
-                crate::glass::button(
+                crate::glass::panel(
                     Modifier::empty()
                         .size_points(44.0, 44.0)
                         .test_tag("scroll-to-newest"),
@@ -2077,7 +2080,7 @@ fn ChatHeader(
             let sub_info = subtitle.clone();
             let avatar_info = avatar_bytes.clone();
             Row(
-                crate::glass::button(
+                crate::glass::panel(
                     Modifier::empty().weight(1.0),
                     28.0,
                     if is_secret {
@@ -2218,7 +2221,7 @@ fn ChatHeader(
             );
             if let Some(channel_id) = discussion.filter(|_| discuss_inline) {
                 Box(
-                    crate::glass::button(
+                    crate::glass::panel(
                         Modifier::empty().height_in(36.0, f32::INFINITY),
                         18.0,
                         palette.surface,
@@ -2830,7 +2833,6 @@ pub(crate) fn MessageActionsDialog(
     let can_check_read_by = outgoing_group_read_by_supported(chat_id, &msg);
     let msg_id = msg.id;
     let forward_id = msg.forward_id(chat_id);
-    let text_copy = msg.text.clone();
     let preview_reply = if msg.text.is_empty() {
         "Attachment".to_string()
     } else {
@@ -2854,7 +2856,6 @@ pub(crate) fn MessageActionsDialog(
             selected_msg.set(None);
         },
         move || {
-            let text_copy = text_copy.clone();
             let preview_reply = preview_reply.clone();
             let read_by = read_by.clone();
             let preview = Rc::clone(&preview);
@@ -2871,7 +2872,6 @@ pub(crate) fn MessageActionsDialog(
                         || {},
                     );
                     let preview = Rc::clone(&preview);
-                    let tc = text_copy.clone();
                     let pr = preview_reply.clone();
                     let rb_panel = read_by.clone();
                     Column(
@@ -2925,15 +2925,15 @@ pub(crate) fn MessageActionsDialog(
                             );
                             ActionPreview(Rc::clone(&preview), palette);
                             let pr_inner = pr.clone();
-                            let tc_inner = tc.clone();
+                            let source = Rc::clone(&preview);
                             let show_delete = can_post || outgoing;
                             let show_pin = !is_secret
                                 && can_pin
                                 && msg_id > 0
                                 && msg_id <= i64::from(i32::MAX);
-                            let show_copy = can_copy && !tc_inner.is_empty();
+                            let show_copy = can_copy && !source.text.is_empty();
                             let show_edit =
-                                can_post && outgoing && !is_secret && !tc_inner.is_empty();
+                                can_post && outgoing && !is_secret && !source.text.is_empty();
                             Column(
                                 glass_modal_modifier(
                                     entering(Modifier::empty(), Entrance::Piece(2))
@@ -2984,13 +2984,15 @@ pub(crate) fn MessageActionsDialog(
                                             GlassHairline(palette, 10.0, 10.0);
                                         }
                                         shown = true;
-                                        let tc_copy = tc_inner.clone();
+                                        let copy = Rc::clone(&source);
                                         ActionChip(
                                             IconKind::Copy,
                                             "Copy",
                                             palette.text_primary,
                                             move || {
-                                                clipboard_write_text(&tc_copy);
+                                                if let Some(content) = copy.clipboard_text() {
+                                                    clipboard_write_text(&content);
+                                                }
                                                 selected_msg.set(None);
                                             },
                                         );
@@ -3022,7 +3024,7 @@ pub(crate) fn MessageActionsDialog(
                                             GlassHairline(palette, 10.0, 10.0);
                                         }
                                         shown = true;
-                                        let orig = tc_inner.clone();
+                                        let orig = source.text.clone();
                                         ActionChip(
                                             IconKind::Edit,
                                             "Edit",
@@ -3425,6 +3427,24 @@ pub(crate) fn ComposerArea(
             },
         );
     }
+    let show_poll_composer = rememberMutableStateOf(|| false);
+    let can_create_poll = schedule_enabled && !chat_id.is_secret();
+    let active_topic_id = vm
+        .get()
+        .ui_state()
+        .collectAsStateWithLifecycle()
+        .get()
+        .messages
+        .active_forum_topic_id;
+    if show_poll_composer.get() && can_create_poll {
+        crate::poll_dialogs::PollComposerDialog(
+            chat_id,
+            active_topic_id,
+            vm,
+            palette,
+            Callback::new(move || show_poll_composer.set(false)),
+        );
+    }
     let expression_picker = vm
         .get()
         .expression_picker()
@@ -3589,6 +3609,23 @@ pub(crate) fn ComposerArea(
                                         vm.get().on_pick_attachment(chat_id, AttachmentKind::File);
                                     },
                                 );
+                                if can_create_poll {
+                                    Box(
+                                        Modifier::empty().test_tag("composer-attach-poll"),
+                                        BoxSpec::new(),
+                                        move || {
+                                            ActionChip(
+                                                IconKind::Stats,
+                                                "Poll",
+                                                palette.text_primary,
+                                                move || {
+                                                    show_attach.set(false);
+                                                    show_poll_composer.set(true);
+                                                },
+                                            );
+                                        },
+                                    );
+                                }
                                 if rich_clipboard_supported() {
                                     let paste_click = paste_menu_ctx.clone();
                                     ActionChip(

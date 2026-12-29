@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use crangram_mtproto::Environment;
 use crangram_voip::protocol::{CallEndReason, CallId, CallMedia, CallState, EndpointKind};
-use cranpose_services::DecodedFrames;
+use cranpose_services::{DecodedFrames, ProgressiveMedia};
 pub use verification::{CodeDelivery, ResendMethod, ResendOption};
 
 use crate::{
@@ -166,8 +166,10 @@ impl DirtySlices {
     pub const EXPRESSION: Self = Self(1 << 13);
     /// Scheduled message queue or delivery confirmation changed.
     pub const SCHEDULED: Self = Self(1 << 14);
+    /// A file loaded more of its parts, began or ended.
+    pub const DOWNLOADS: Self = Self(1 << 15);
     /// Every snapshot domain changed.
-    pub const ALL: Self = Self((1 << 15) - 1);
+    pub const ALL: Self = Self(u16::MAX);
 
     /// Returns whether no bits are set.
     #[must_use]
@@ -469,6 +471,8 @@ pub struct MessageReaction {
 pub struct PollOptionView {
     /// Display option label.
     pub text: String,
+    /// Rich formatting spans decoded from `PollAnswer.text.entities`.
+    pub entities: Vec<TextSpan>,
     /// Opaque option bytes passed to `messages.sendVote`.
     pub option: Vec<u8>,
     /// Number of votes cast for this option, if results are visible.
@@ -591,18 +595,28 @@ pub enum MessageAttachment {
         poll_id: i64,
         /// Poll question prompt.
         question: String,
+        /// Rich formatting spans decoded from `Poll.question.entities`.
+        question_entities: Vec<TextSpan>,
         /// Available voting choices and tallies.
         options: Vec<PollOptionView>,
         /// Total voters across all options.
         total_voters: i32,
         /// Whether voting is closed.
         closed: bool,
+        /// Whether individual voters are publicly visible (`messages.getPollVotes`).
+        public_voters: bool,
         /// Whether this poll is a quiz with a single correct answer.
         quiz: bool,
         /// Whether multiple options may be chosen.
         multiple_choice: bool,
+        /// Whether the logged-in account created this poll.
+        creator: bool,
+        /// Server poll state hash passed to `messages.getPollResults`.
+        poll_hash: i64,
         /// Optional quiz explanation revealed after answering.
         solution: Option<String>,
+        /// Rich formatting spans decoded from `PollResults.solution_entities`.
+        solution_entities: Vec<TextSpan>,
     },
     /// Shared contact card.
     Contact {
@@ -718,6 +732,13 @@ pub struct ChatMessage {
 }
 
 impl ChatMessage {
+    /// Clipboard text for a copyable message. Labels retain their destinations.
+    #[must_use]
+    pub fn clipboard_text(&self) -> Option<String> {
+        (!self.protected && !self.text.is_empty())
+            .then(|| crate::message_quote::expand_links(&self.text, &self.entities))
+    }
+
     /// Returns a server ID only for cloud messages eligible for forwarding.
     #[must_use]
     pub fn forward_id(&self, source: ChatId) -> Option<i32> {
@@ -1173,6 +1194,17 @@ pub enum CreateChatKind {
     Supergroup,
 }
 
+/// One change to an active remote device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeviceSetting {
+    /// Recognize a new login after reviewing the device.
+    ConfirmLogin,
+    /// Permit incoming calls on this device.
+    Calls(bool),
+    /// Permit new secret chats on this device.
+    SecretChats(bool),
+}
+
 /// Summary of an active Telegram device session returned by `account.getAuthorizations`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ActiveSessionSummary {
@@ -1180,6 +1212,12 @@ pub struct ActiveSessionSummary {
     pub hash: i64,
     /// Whether this entry represents the current device.
     pub current: bool,
+    /// Telegram asks the user to review this login.
+    pub unconfirmed: bool,
+    /// The session may receive incoming calls.
+    pub accepts_calls: bool,
+    /// The session may receive new secret chats.
+    pub accepts_secret_chats: bool,
     /// Device model label (e.g., `MacBook Pro`, `iPhone 15`).
     pub device_model: String,
     /// Operating system / platform label.
@@ -1194,6 +1232,21 @@ pub struct ActiveSessionSummary {
     pub ip: String,
     /// Last active UNIX timestamp in seconds.
     pub date_active: i32,
+}
+
+impl ActiveSessionSummary {
+    /// Whether the device is eligible for this change.
+    #[must_use]
+    pub fn can_change(&self, setting: DeviceSetting) -> bool {
+        !self.current
+            && match setting {
+                DeviceSetting::ConfirmLogin => self.unconfirmed,
+                DeviceSetting::Calls(allow) => !self.unconfirmed && self.accepts_calls != allow,
+                DeviceSetting::SecretChats(allow) => {
+                    !self.unconfirmed && self.accepts_secret_chats != allow
+                }
+            }
+    }
 }
 
 /// Installed sticker pack metadata for the expression picker.
@@ -1328,6 +1381,35 @@ pub struct ForumTopicSummary {
     pub time_label: String,
 }
 
+/// A file that waits for the platform Save dialog.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MediaExport {
+    /// The name that the dialog suggests.
+    pub file_name: String,
+    /// The bytes or their place.
+    pub content: ExportContent,
+}
+
+/// What the platform Save dialog writes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExportContent {
+    /// A photo, a voice note or a file of a secret chat.
+    Bytes(SharedBytes),
+    /// A whole file on the disk. It stays there at least as long as this handle.
+    File(ProgressiveMedia),
+}
+
+/// How much of a file is here while it loads to the disk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileProgress {
+    /// The chat of the message.
+    pub chat: ChatId,
+    /// The message that carries the file.
+    pub message_id: i64,
+    /// The part of the bytes that is here, in percent.
+    pub percent: u8,
+}
+
 /// Complete immutable snapshot published to Cranpose UI after each client tick.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AppSnapshot {
@@ -1425,6 +1507,8 @@ pub struct AppSnapshot {
     pub expression_picker: ExpressionPickerState,
     /// Group read-by receipts for the currently inspected outgoing message.
     pub message_read_by: Option<MessageReadByState>,
+    /// Active public-poll voter list modal state, if open.
+    pub poll_voters: Option<crate::PollVotersState>,
     /// Forum topics loaded for the active forum supergroup, if any.
     pub forum_topics: Vec<ForumTopicSummary>,
     /// Availability of the next page for the active forum.
@@ -1433,8 +1517,10 @@ pub struct AppSnapshot {
     pub active_forum_topic_id: Option<i32>,
     /// Remote `@username` / contact search results for `NewChatDialog`.
     pub contact_search_results: Vec<ContactSummary>,
-    /// Document/photo ready to export via the platform Save dialog (`(file_name, bytes)`).
-    pub pending_export: Option<(String, Vec<u8>)>,
+    /// The file that waits for the platform Save dialog.
+    pub pending_export: Option<MediaExport>,
+    /// The files that load to the disk now.
+    pub downloads: Arc<[FileProgress]>,
     /// Whether dark theme preference is enabled (`None` = follow OS).
     pub dark_theme_override: Option<bool>,
     /// Whether more dialogs are available on the server past the loaded slice.
@@ -1729,14 +1815,21 @@ pub enum ClientCommand {
     SearchContacts(String),
     /// Brings the bytes of a video or an audio file while its player reads the stream.
     StreamMedia(MediaStream),
-    /// Starts downloading a document attachment.
+    /// Loads the missing parts of a file attachment.
     DownloadDocument {
         /// Target chat.
         chat: ChatId,
         /// Message ID.
         message_id: i64,
     },
-    /// Requests the cached bytes of a downloaded document or photo for saving to disk.
+    /// Stops the download of a file. The parts that are here stay.
+    PauseDownload {
+        /// Target chat.
+        chat: ChatId,
+        /// Message ID.
+        message_id: i64,
+    },
+    /// Gives a file or a photo to the platform Save dialog after its missing parts load.
     RequestExportMedia {
         /// Target chat.
         chat: ChatId,
@@ -1910,6 +2003,13 @@ pub enum ClientCommand {
     OpenNotification(crate::NotificationLink),
     /// Fetches all active Telegram device sessions (`account.getAuthorizations`).
     LoadActiveSessions,
+    /// Update one permission or review a new login.
+    ChangeDevice {
+        /// Authorization identifier from the current device list.
+        hash: i64,
+        /// The sole setting to change.
+        setting: DeviceSetting,
+    },
     /// Refreshes the account block list from its first page.
     LoadBlocked,
     /// Fetches the next page of the account block list.
@@ -1998,4 +2098,33 @@ pub enum ClientCommand {
         /// Selected opaque option byte vectors (empty retracts vote).
         options: Vec<Vec<u8>>,
     },
+    /// Creates and sends a new poll or quiz message (`messages.sendMedia`).
+    CreatePoll(crate::PollDraft),
+    /// Closes an active poll (`messages.editMessage` with `Poll.closed = true`).
+    ClosePoll {
+        /// Owning chat.
+        chat: ChatId,
+        /// Message ID containing the poll.
+        message_id: i64,
+    },
+    /// Refreshes server-side poll tallies and quiz solution (`messages.getPollResults`).
+    RefreshPollResults {
+        /// Owning chat.
+        chat: ChatId,
+        /// Message ID containing the poll.
+        message_id: i64,
+    },
+    /// Opens or filters the public voter list modal for a non-anonymous poll (`messages.getPollVotes`).
+    OpenPollVoters {
+        /// Owning chat.
+        chat: ChatId,
+        /// Message ID containing the poll.
+        message_id: i64,
+        /// Optional option token filter (`None` lists all voters).
+        option: Option<Vec<u8>>,
+    },
+    /// Loads the next page of voters in the open voter list modal.
+    LoadMorePollVoters,
+    /// Closes the active voter list modal.
+    ClosePollVoters,
 }

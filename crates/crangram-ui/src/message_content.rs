@@ -7,6 +7,7 @@ use crangram_client::model::{
 };
 use cranpose::{
     AsyncImage, MutableState,
+    clipboard_session::clipboard_write_text,
     prelude::{
         Alignment, Box, BoxSpec, Brush, Canvas, Color, Column, ColumnSpec, ContentScale,
         CornerRadii, LinearArrangement, LinkAnnotation, LinkedText, Modifier, Point, Rect, Row,
@@ -22,6 +23,7 @@ use cranpose_animation::{Easing, animateColorAsState, animateFloatAsState, tween
 use cranpose_coroflow::Handle;
 
 use crate::{
+    file_progress::{DownloadRing, rememberDownloadPercent},
     glass::mix,
     icons::{IconKind, MorphingIcon, PlayButton, VectorIcon},
     media_cards::{
@@ -488,9 +490,6 @@ fn MessagePart(
             format!("message-text-{message_id}-{}", range.start)
         }),
         move |selection| {
-            let Some(id) = vm.get().quote_target(chat, message_id) else {
-                return Vec::new();
-            };
             let Some(quote) = crangram_client::MessageQuote::selected_in(
                 &text,
                 &entities,
@@ -500,9 +499,26 @@ fn MessagePart(
             ) else {
                 return Vec::new();
             };
-            vec![TextMenuItem::new("Quote", move || {
-                vm.get().on_quote(id, quote.clone());
-            })]
+            let mut actions = Vec::new();
+            if let Some(url) = quote.link_target() {
+                let target = url.to_owned();
+                actions.push(TextMenuItem::new("Copy link", move || {
+                    clipboard_write_text(&target);
+                }));
+            } else {
+                let expanded = quote.text_with_links();
+                if expanded != quote.text() {
+                    actions.push(TextMenuItem::new("Copy with links", move || {
+                        clipboard_write_text(&expanded);
+                    }));
+                }
+            }
+            if let Some(id) = vm.get().quote_target(chat, message_id) {
+                actions.push(TextMenuItem::new("Quote", move || {
+                    vm.get().on_quote(id, quote.clone());
+                }));
+            }
+            actions
         },
         body,
     );
@@ -677,24 +693,32 @@ pub(crate) fn AttachmentView(
         ),
         MessageAttachment::Poll {
             question,
+            question_entities,
             options,
             total_voters,
             closed,
+            public_voters,
             quiz,
             multiple_choice,
+            creator,
             solution,
+            solution_entities,
             ..
         } => PollAttachment(
             PollViewData {
                 chat: ctx.chat,
                 message_id: ctx.message_id,
                 question,
+                question_entities,
                 options,
                 total_voters,
                 closed,
+                public_voters,
                 quiz,
                 multiple_choice,
+                creator,
                 solution,
+                solution_entities,
                 outgoing: ctx.outgoing,
             },
             palette,
@@ -1146,12 +1170,16 @@ pub(crate) fn DocumentAttachment(
     palette: CrangramPalette,
     vm: Handle<ChatViewModel>,
 ) {
-    let status = if data.downloading {
-        "Downloading…"
-    } else if data.downloaded {
-        "Save copy"
+    let percent = if data.downloading {
+        rememberDownloadPercent(vm, data.chat, data.message_id)
     } else {
-        "Download"
+        None
+    };
+    let status = match percent {
+        Some(percent) => format!("{percent} %"),
+        None if data.downloading => "Downloading…".to_owned(),
+        None if data.downloaded => "Save copy".to_owned(),
+        None => "Download".to_owned(),
     };
     let meta = format!(
         "{} · {} · {status}",
@@ -1192,11 +1220,11 @@ pub(crate) fn DocumentAttachment(
             .width_in(200.0, 280.0)
             .background(card_bg)
             .rounded_corners(10.0)
+            .test_tag(format!("document-card-{message_id}"))
             .clickable(move |_: Point| {
                 if downloading {
-                    return;
-                }
-                if downloaded {
+                    vm.get().on_stop_download(chat, message_id);
+                } else if downloaded {
                     vm.get().on_export_media(chat, message_id);
                 } else {
                     vm.get().on_download_document(chat, message_id);
@@ -1215,11 +1243,7 @@ pub(crate) fn DocumentAttachment(
                 BoxSpec::new().content_alignment(Alignment::CENTER),
                 move || {
                     if downloading {
-                        CircularProgressIndicator(
-                            Modifier::empty().size_points(20.0, 20.0),
-                            icon_fg,
-                            2.5,
-                        );
+                        DownloadRing(percent, 28.0, icon_fg);
                     } else {
                         VectorIcon(
                             if downloaded {

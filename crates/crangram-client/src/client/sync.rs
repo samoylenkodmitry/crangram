@@ -7,7 +7,7 @@ use crangram_tl::{
 use cranpose_services::{PushPlatform, push_token, unix_time_secs};
 
 use super::{
-    PendingRpc, TelegramClient, auth,
+    PendingRpc, TelegramClient, auth, downloads,
     messaging::{self, MessageOrigin},
     secret, voip,
 };
@@ -1126,6 +1126,14 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
             super::pinned::apply_pin_change(c, chat, &u.messages, action);
             record_channel_pts(c, u.channel_id, u.pts);
         }
+        enums::Update::NewAuthorization(login) => {
+            if login.unconfirmed {
+                c.status_banner =
+                    Some("Review a new login in Settings under Active Sessions".into());
+                c.mark_dirty_slices(DirtySlices::BANNER);
+            }
+            super::devices::load(c);
+        }
         enums::Update::DialogPinned(u) => {
             if let enums::DialogPeer::DialogPeer(dp) = &u.peer {
                 let key = peer_to_chat_id(&dp.peer).stable_key();
@@ -1230,6 +1238,7 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
                         ref mut options,
                         ref mut total_voters,
                         ref mut solution,
+                        ref mut solution_entities,
                         ..
                     }) = msg.attachment
                     {
@@ -1240,6 +1249,13 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
                             && !sol.is_empty()
                         {
                             *solution = Some(sol.clone());
+                            *solution_entities = u
+                                .results
+                                .solution_entities
+                                .as_deref()
+                                .map_or_else(Vec::new, |ents| {
+                                    crate::updates::parse_entities(sol, ents)
+                                });
                         }
                         if let Some(ref res_list) = u.results.results {
                             for opt in options.iter_mut() {
@@ -1460,12 +1476,15 @@ pub(crate) fn register_extracted_media(
     }
     if let Some(target) = extracted.deferred_download.take() {
         let doc_key = (extracted.chat.stable_key(), extracted.message.id);
-        c.pending_doc_downloads.insert(doc_key, target);
-        messaging::mark_media_downloaded_from_cache(
+        let is_whole = messaging::mark_media_downloaded_from_cache(
             c,
             &cache_key,
             &mut extracted.message.attachment,
         );
+        if !is_whole {
+            downloads::mark_known(c, &target, extracted.chat, &mut extracted.message);
+        }
+        c.pending_doc_downloads.insert(doc_key, target);
     }
 }
 

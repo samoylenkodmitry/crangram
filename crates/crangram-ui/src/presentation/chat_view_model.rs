@@ -8,8 +8,8 @@ use crangram_client::{
     ScheduledSend, SearchFilters,
     client::DraftTarget,
     model::{
-        ChatId, ClientCommand, DialogSummary, ExpressionPickerState, MessagePinAction,
-        SendDeliveryMode,
+        ChatId, ClientCommand, DialogSummary, ExpressionPickerState, FileProgress,
+        MessagePinAction, SendDeliveryMode,
     },
     parse_markdown, rebase_spans, schedule_now, scheduled_timestamp,
 };
@@ -655,6 +655,33 @@ impl ChatViewModel {
         });
     }
 
+    pub(crate) fn on_create_poll(&self, draft: crangram_client::PollDraft) {
+        self.telegram.dispatch(ClientCommand::CreatePoll(draft));
+    }
+
+    pub(crate) fn on_close_poll(&self, chat: ChatId, message_id: i64) {
+        self.telegram
+            .dispatch(ClientCommand::ClosePoll { chat, message_id });
+    }
+
+    pub(crate) fn on_refresh_poll_results(&self, chat: ChatId, message_id: i64) {
+        self.telegram
+            .dispatch(ClientCommand::RefreshPollResults { chat, message_id });
+    }
+
+    pub(crate) fn on_open_poll_voters(
+        &self,
+        chat: ChatId,
+        message_id: i64,
+        option: Option<Vec<u8>>,
+    ) {
+        self.telegram.dispatch(ClientCommand::OpenPollVoters {
+            chat,
+            message_id,
+            option,
+        });
+    }
+
     pub(crate) fn on_toggle_mute(&self, chat: ChatId) {
         let currently_muted = self
             .ui_state
@@ -1081,6 +1108,15 @@ impl ChatViewModel {
     pub(crate) fn on_download_document(&self, chat: ChatId, message_id: i64) {
         self.telegram
             .dispatch(ClientCommand::DownloadDocument { chat, message_id });
+    }
+
+    pub(crate) fn on_stop_download(&self, chat: ChatId, message_id: i64) {
+        self.telegram
+            .dispatch(ClientCommand::PauseDownload { chat, message_id });
+    }
+
+    pub(crate) fn downloads(&self) -> StateFlow<Arc<[FileProgress]>> {
+        self.telegram.downloads()
     }
 
     pub(crate) fn on_export_media(&self, chat: ChatId, message_id: i64) {

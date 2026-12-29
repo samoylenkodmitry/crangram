@@ -1,6 +1,7 @@
 //! Files travel between a chat and a data center in memory.
 
 mod comments;
+mod downloads;
 mod member_directory;
 mod notifications;
 mod photos;
@@ -21,5 +22,8 @@ mod dialogs;
 #[path = "../support/forum.rs"]
 mod forum;
 mod global_search;
+mod polls;
 mod saved_sources;
 mod topic_actions;
+
+mod devices;

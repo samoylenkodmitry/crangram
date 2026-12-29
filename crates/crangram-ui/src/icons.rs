@@ -10,7 +10,7 @@ use cranpose::prelude::{
 use cranpose_animation::animateColorAsState;
 
 use crate::{
-    glass::{ACCENT_RIM, accent_circle, button, pebble},
+    glass::{ACCENT_RIM, accent_circle, panel, pebble},
     motion::{colour_shift, rememberTouch},
     theme::CrangramPalette,
 };
@@ -266,7 +266,7 @@ pub(crate) fn VectorIconButtonWithModifier(
             let radius = spec.visual_size * 0.5;
             let visual_mod = Modifier::empty().size_points(spec.visual_size, spec.visual_size);
             let visual_mod = if spec.bg.3 > 0.01 {
-                button(visual_mod, radius, spec.bg)
+                panel(visual_mod, radius, spec.bg)
             } else {
                 touch.wash(
                     touch.lift(visual_mod, 0.13),

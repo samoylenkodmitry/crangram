@@ -286,7 +286,7 @@ fn FolderPager(state: DialogListUiState, turn: FolderTurn, rows: DialogRowsConte
 
 #[composable]
 fn SearchLinkRow(link: SearchLink, palette: CrangramPalette, vm: Handle<DialogListViewModel>) {
-    let modifier = crate::glass::button(Modifier::empty().fill_max_width(), 22.0, palette.surface)
+    let modifier = crate::glass::panel(Modifier::empty().fill_max_width(), 22.0, palette.surface)
         .test_tag("search-link")
         .content_description(format!("{} {}", link.title, link.detail));
     let modifier = if link.can_open {
