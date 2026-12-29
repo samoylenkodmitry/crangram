@@ -12,7 +12,7 @@ use crangram_client::{
     ChatId, ChatMessage, Discussion, DiscussionAction, DiscussionStatus, Posting,
 };
 use cranpose::{
-    LaunchedEffect, TextFieldBuffer,
+    BackHandler, LaunchedEffect, TextFieldBuffer,
     clipboard_session::clipboard_write_text,
     liquid::{LiquidMotion, LiquidScrollEdge},
     prelude::{
@@ -226,6 +226,8 @@ fn DiscussionPane(
     let has_newer = view.has_newer;
     let sent = view.sent;
 
+    let searching = vm.get().search_open().collectAsStateWithLifecycle().get();
+    BackHandler(searching, move || vm.get().on_close_search(group_chat));
     let ui_state = vm.get().ui_state().collectAsStateWithLifecycle().get();
     let composer_mode = vm.get().composer_mode().collectAsStateWithLifecycle().get();
     let highlighted_msg = vm
@@ -307,7 +309,7 @@ fn DiscussionPane(
     LaunchedEffect(tail, async move |_| {
         let prev = last_tail_id.get_non_reactive();
         last_tail_id.set(tail);
-        if prev.is_some() && prev != tail && !from_page {
+        if prev.is_some() && prev != tail && !from_page && !searching {
             let total = list_state.total_items_count_non_reactive();
             if tail_outgoing || order.near_newest(list_state, total) {
                 list_state.animate_scroll_to_item(order.newest_row(total), 0.0);
@@ -347,9 +349,9 @@ fn DiscussionPane(
     let paste_events_ctx = paste_ctx.clone();
     CollectEvents(
         rememberClipboardPastes(),
-        (group_chat, can_send, composer_state.id()),
+        (group_chat, can_send && !searching, composer_state.id()),
         move |data| {
-            if can_send {
+            if can_send && !searching {
                 let _ = handle_clipboard_payload(
                     data,
                     PasteOrigin::PlatformEvent,
@@ -363,6 +365,13 @@ fn DiscussionPane(
     let unhandled_paste_ctx = paste_ctx.clone();
     UnhandledKeyEvents(move |event| {
         if vm.get().chat_info_open() || deps.media_vm.get().state().value().active_video.is_some() {
+            return false;
+        }
+        if searching {
+            if event.type_() == KeyEventType::KeyDown && event.key() == Key::Escape {
+                vm.get().on_close_search(group_chat);
+                return true;
+            }
             return false;
         }
         if can_send && try_shortcut_paste(event, PasteOrigin::PaneShortcut, &unhandled_paste_ctx) {
@@ -490,12 +499,23 @@ fn DiscussionPane(
             }) => msgs_jump
                 .get(*start_index..(*start_index + *count).min(msgs_jump.len()))
                 .is_some_and(|slice| slice.iter().any(|m| m.id == reply_id)),
-            DiscussionEntry::RootPost { msg_id, .. } => *msg_id == reply_id,
+            DiscussionEntry::RootPost { msg_id, .. } => {
+                root_chat == group_chat && *msg_id == reply_id
+            }
             _ => false,
         }) {
             let row = order.swap(pos, entries_jump.len());
             list_state.animate_scroll_to_item(row, 0.0);
             vm.get().on_highlight_message(reply_id);
+        }
+    });
+
+    let focus = view.search_focus.filter(|_| searching);
+    let focus_jump = on_jump_to_reply.clone();
+    LaunchedEffect(focus, async move |_| {
+        if let Some(id) = focus {
+            vm.get().on_close_search(group_chat);
+            focus_jump.call(id);
         }
     });
 
@@ -624,7 +644,13 @@ fn DiscussionPane(
     let insets = window_insets();
     let safe_top = insets.safe_area.top;
     let safe_bottom = insets.safe_area.bottom.max(insets.ime.bottom);
-    let top_chrome_h = safe_top + HEADER_HEIGHT;
+    let search_size = rememberMutableStateOf(|| cranpose::prelude::Size::ZERO);
+    let top_chrome_h = safe_top
+        + if searching {
+            search_size.get().height
+        } else {
+            HEADER_HEIGHT
+        };
     let bottom_chrome_h = bottom_overlay_size.get().height.max(safe_bottom);
 
     // The keyboard takes room at the bottom. A reader at the end of a thread stays there.
@@ -994,6 +1020,30 @@ fn DiscussionPane(
                 .padding_each(0.0, safe_top, 0.0, 0.0),
             BoxSpec::new(),
             move || {
+                if searching {
+                    let results = view_top.search.clone();
+                    Column(
+                        Modifier::empty()
+                            .fill_max_width()
+                            .padding_each(0.0, 0.0, 0.0, safe_bottom)
+                            .report_size_state(search_size),
+                        ColumnSpec::new(),
+                        move || {
+                            crate::chat_bars::InChatSearchBar(
+                                group_chat,
+                                results.clone(),
+                                IdCallback::new(move |id| {
+                                    discussion_vm
+                                        .get()
+                                        .on_action(DiscussionAction::ShowMatch(id));
+                                }),
+                                palette,
+                                vm,
+                            );
+                        },
+                    );
+                    return;
+                }
                 DiscussionHeader(
                     Arc::clone(&view_top),
                     group_chat,
@@ -1239,6 +1289,16 @@ fn DiscussionHeader(
                     );
                 },
             );
+            if view.root_id.is_some() && is_thread {
+                crate::icons::VectorIconButtonWithModifier(
+                    IconKind::Search,
+                    IconButtonSpec::round(palette.surface, palette.text_primary, REFRESH_SIZE),
+                    Modifier::empty()
+                        .test_tag("discussion-search")
+                        .content_description("Search comments"),
+                    move || vm.get().on_open_search(group_chat),
+                );
+            }
             // Both states take the same room, so the title keeps its width.
             Box(
                 Modifier::empty().size_points(REFRESH_SIZE, REFRESH_SIZE),

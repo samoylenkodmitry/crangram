@@ -55,6 +55,12 @@ pub enum DiscussionAction {
     Close,
     /// Return to the original broadcast post instead of the group's forwarded copy.
     ShowOriginalPost,
+    /// Search only the open post thread. An empty query dismisses its results.
+    Search(crate::ChatQuery),
+    /// Load older matches for the same query.
+    MoreMatches(crate::ChatQuery),
+    /// Open the surrounding comments for a current match.
+    ShowMatch(i64),
     /// Fetch the page before the loaded messages.
     Older,
     /// Fetch the page after the loaded messages.
@@ -148,12 +154,14 @@ pub enum PageSpan {
     Before(i32),
     /// The messages right after this ID.
     After(i32),
+    /// A window containing a selected comment and its neighbors.
+    Around(i32),
 }
 
 impl PageSpan {
     fn holds(self, id: i64) -> bool {
         match self {
-            Self::Latest => true,
+            Self::Latest | Self::Around(_) => true,
             Self::Before(end) => id < i64::from(end),
             Self::After(start) => id > i64::from(start),
         }
@@ -191,6 +199,10 @@ pub struct Discussion {
     pub posting: Posting,
     /// Most recent request state.
     pub status: DiscussionStatus,
+    /// Results scoped to the forwarded post in the linked group.
+    pub search: Option<crate::model::InChatSearchState>,
+    /// Selected result once its surrounding page is available.
+    pub search_focus: Option<i64>,
     /// Number of messages acknowledged during this visit.
     pub sent: u64,
 }
@@ -210,6 +222,7 @@ impl Discussion {
         let bounds = page.first().zip(page.last()).map(|(a, b)| (a.id, b.id));
         let reached = |start: i64| self.messages.last().is_some_and(|row| row.id >= start);
         let joins = match span {
+            PageSpan::Around(_) => false,
             PageSpan::Latest => bounds.is_some_and(|(start, _)| reached(start)),
             PageSpan::Before(_) | PageSpan::After(_) => true,
         };
@@ -230,6 +243,7 @@ impl Discussion {
         self.total = total.max(self.messages.len());
         let more = bounds.is_some() && self.messages.len() < total;
         match span {
+            PageSpan::Around(_) => (self.has_older, self.has_newer) = (more, more),
             PageSpan::Latest => (self.has_older, self.has_newer) = (more, false),
             PageSpan::Before(_) => self.has_older = more,
             PageSpan::After(_) => self.has_newer = more,

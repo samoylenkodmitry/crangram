@@ -1,5 +1,7 @@
 //! Resolve a channel discussion without treating its history as the user's dialog list.
 
+pub(super) mod search;
+
 use std::sync::Arc;
 
 use crangram_tl::{
@@ -41,6 +43,7 @@ pub(super) struct Session {
 
 pub(super) fn close(c: &mut TelegramClient) {
     if let Some(session) = c.discussion.take() {
+        search::cancel(c);
         // An old result must never populate a newly opened thread.
         if let Some(id) = session.pending {
             c.pending_rpcs.remove(&id);
@@ -50,6 +53,7 @@ pub(super) fn close(c: &mut TelegramClient) {
 }
 
 pub(super) fn disconnected(c: &mut TelegramClient) {
+    search::fail(c, crate::model::SearchPhase::Offline);
     if c.discussion.as_ref().is_some_and(|s| s.pending.is_some()) {
         fail(c, "Connection lost. Refresh the discussion.".into());
     }
@@ -111,6 +115,12 @@ pub(super) fn dispatch(c: &mut TelegramClient, target: DiscussionTarget, action:
             );
         }
         return;
+    }
+    match action {
+        DiscussionAction::Search(query) => return search::start(c, query),
+        DiscussionAction::MoreMatches(query) => return search::more(c, &query),
+        DiscussionAction::ShowMatch(id) => return search::open(c, id),
+        _ => {}
     }
     if session.pending.is_some() {
         return;
@@ -302,6 +312,8 @@ fn open(c: &mut TelegramClient, target: DiscussionTarget) {
             has_newer: false,
             posting: Posting::Unknown,
             status: DiscussionStatus::Loading,
+            search: None,
+            search_focus: None,
             sent: 0,
         }),
         endpoint: None,
@@ -491,6 +503,13 @@ fn resolve(
     };
 
     let session = c.discussion.as_mut()?;
+    if session
+        .endpoint
+        .is_some_and(|old| old.group_id != endpoint.group_id || old.root != endpoint.root)
+    {
+        search::start(c, crate::ChatQuery::default());
+    }
+    let session = c.discussion.as_mut()?;
     session.endpoint = Some(endpoint);
     let view = Arc::make_mut(&mut session.view);
     view.group_chat = Some(group_chat);
@@ -529,6 +548,9 @@ fn apply_page(c: &mut TelegramClient, body: &[u8], span: PageSpan) -> Option<()>
 
     let mut page = Vec::with_capacity(messages.len());
     for msg in &messages {
+        if matches!(span, PageSpan::Around(_)) && !endpoint.contains(msg) {
+            continue;
+        }
         let Some(mut extracted) = extract_chat_message(msg, &c.users, &c.chats, now) else {
             continue;
         };
@@ -569,6 +591,11 @@ fn apply_page(c: &mut TelegramClient, body: &[u8], span: PageSpan) -> Option<()>
         page.push(extracted.message);
     }
 
+    if let PageSpan::Around(id) = span
+        && !page.iter().any(|row| row.id == i64::from(id))
+    {
+        return None;
+    }
     let session = c.discussion.as_mut()?;
     let view = Arc::make_mut(&mut session.view);
     view.merge_page(page, span, count);
@@ -661,18 +688,9 @@ pub(super) fn on_delete(c: &mut TelegramClient, channel_id: i64, removed: &[i32]
         close(c);
         return;
     }
-    let view = Arc::make_mut(&mut session.view);
-    let initial = view.messages.len();
-    view.messages
-        .retain(|row| !i32::try_from(row.id).is_ok_and(|id| removed.contains(&id)));
-    let deleted = initial - view.messages.len();
-    if deleted > 0 {
-        view.total = view.total.saturating_sub(deleted);
-        if let Some(info) = counter(c, target) {
-            info.count = info.count.saturating_sub(deleted as u32);
-        }
-        c.mark_dirty_slices(DirtySlices::DISCUSSION);
-    }
+    remove_comments(c, |id| {
+        i32::try_from(id).is_ok_and(|message| removed.contains(&message))
+    });
 }
 
 pub(crate) fn on_local_delete(c: &mut TelegramClient, chat: ChatId, message_ids: &[i64]) {
@@ -691,14 +709,53 @@ pub(crate) fn on_local_delete(c: &mut TelegramClient, chat: ChatId, message_ids:
     if session.view.group_chat != Some(chat) {
         return;
     }
+    remove_comments(c, |id| message_ids.contains(&id));
+}
+
+fn remove_comments(c: &mut TelegramClient, deleted: impl Fn(i64) -> bool) {
+    let Some(session) = &mut c.discussion else {
+        return;
+    };
     let view = Arc::make_mut(&mut session.view);
+    let target = view.target;
+    let mut outside_window = 0;
+    if let Some(search) = &mut view.search {
+        let before = search.hits.len();
+        Arc::make_mut(&mut search.hits).retain(|hit| {
+            if !deleted(hit.message_id) {
+                return true;
+            }
+            if view
+                .messages
+                .binary_search_by_key(&hit.message_id, |row| row.id)
+                .is_err()
+            {
+                outside_window += 1;
+            }
+            false
+        });
+        let matches_removed = before - search.hits.len();
+        search.total_count = search.total_count.saturating_sub(matches_removed as u32);
+        if view.search_focus.is_some_and(&deleted) {
+            view.search_focus = None;
+        }
+        c.pending_rpcs.retain(|_, rpc| {
+            if let PendingRpc::DiscussionSearch(search::Request::Context(id)) = rpc
+                && deleted(i64::from(*id))
+            {
+                search.phase = crate::model::SearchPhase::Ready;
+                return false;
+            }
+            true
+        });
+    }
     let before = view.messages.len();
-    view.messages.retain(|m| !message_ids.contains(&m.id));
-    let removed = before - view.messages.len();
-    if removed > 0 {
-        view.total = view.total.saturating_sub(removed);
+    view.messages.retain(|m| !deleted(m.id));
+    let known = before - view.messages.len() + outside_window;
+    if known > 0 {
+        view.total = view.total.saturating_sub(known).max(view.messages.len());
         if let Some(info) = counter(c, target) {
-            info.count = info.count.saturating_sub(removed as u32);
+            info.count = info.count.saturating_sub(known as u32);
         }
         c.mark_dirty_slices(DirtySlices::DISCUSSION);
     }

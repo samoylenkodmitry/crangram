@@ -75,6 +75,18 @@ fn page(messages: Vec<enums::Message>, count: i32) -> Reply {
     )
 }
 
+fn comment(id: i32, root: i32) -> enums::Message {
+    let mut raw = message(GROUP, id, None);
+    let mut header = TlWriter::new();
+    header.write_u32(types::MessageReplyHeader::CONSTRUCTOR_ID);
+    header.write_u32(1 << 4);
+    header.write_i32(root);
+    if let enums::Message::Message(m) = &mut raw {
+        m.reply_to = Some(enums::MessageReplyHeader::from_bytes(header.as_slice()).expect("reply"));
+    }
+    raw
+}
+
 /// The comments that Telegram gives for an ID and a shift from it. It counts from the newest one.
 fn replies(query: &functions::messages::GetReplies) -> Reply {
     let ids: Vec<i32> = (ROOT + 1..=ROOT + COMMENTS).rev().collect();
@@ -86,13 +98,14 @@ fn replies(query: &functions::messages::GetReplies) -> Reply {
     let last = (start + query.add_offset + query.limit).max(0) as usize;
     let picked = &ids[first.min(ids.len())..last.min(ids.len())];
     page(
-        picked.iter().map(|id| message(GROUP, *id, None)).collect(),
+        picked.iter().map(|id| comment(*id, ROOT)).collect(),
         COMMENTS,
     )
 }
 
 #[derive(Default)]
 struct Thread {
+    searches: Mutex<Vec<(String, i32)>>,
     forwards: Mutex<Vec<Vec<i32>>>,
     pages: Mutex<Vec<(i32, i32)>>,
     card: Mutex<Option<functions::messages::SendMedia>>,
@@ -152,6 +165,32 @@ fn open_channel(thread: &Arc<Thread>, answers: bool) -> SignedIn {
         if let Ok(req) = functions::messages::SendMedia::from_bytes(query) {
             *lock(&log.card) = Some(req);
             return Reply::Silence;
+        }
+        if calls::<functions::messages::Search>(query) {
+            let search = functions::messages::Search::from_bytes(query).expect("search");
+            if search.top_msg_id.is_none() {
+                return Reply::Silence;
+            }
+            assert!(
+                matches!(search.peer, enums::InputPeer::Channel(peer) if peer.channel_id == GROUP)
+            );
+            assert_eq!(search.top_msg_id, Some(ROOT));
+            lock(&log.searches).push((search.q.clone(), search.offset_id));
+            if search.q == "hold" {
+                return Reply::Silence;
+            }
+            return match search.offset_id {
+                0 => page(
+                    vec![
+                        comment(99, ROOT),
+                        comment(98, ROOT + 1),
+                        message(CHANNEL, POST, None),
+                    ],
+                    2,
+                ),
+                99 => page(vec![comment(99, ROOT), comment(49, ROOT)], 2),
+                _ => panic!("unexpected search offset"),
+            };
         }
         if calls::<functions::messages::GetReplies>(query) {
             let query = functions::messages::GetReplies::from_bytes(query).expect("a query");
@@ -362,4 +401,127 @@ fn a_group_reaction_cannot_modify_the_channel_post_with_the_same_id() {
     let reactions = &thread.root_messages[0].reactions;
     assert_eq!(reactions.len(), 1);
     assert_eq!(reactions[0].emoji, "👍");
+}
+
+#[test]
+fn comment_search_uses_the_group_root_and_opens_a_remote_hit_with_context() {
+    use crangram_client::{ChatQuery, model::SearchPhase};
+    let log = Arc::new(Thread::default());
+    let mut app = open_channel(&log, true);
+    assert!(app.tick_until(|c| view(c).status == DiscussionStatus::Ready));
+    let command = |action| ClientCommand::Discussion(THREAD, action);
+    let query = ChatQuery::from("Text");
+    app.client
+        .dispatch(command(DiscussionAction::Search(query.clone())));
+    assert!(app.tick_until(|c| {
+        view(c)
+            .search
+            .as_ref()
+            .is_some_and(|s| s.phase == SearchPhase::Ready)
+    }));
+    let first = view(&app.client);
+    let result = first.search.as_ref().expect("search");
+    assert_eq!(result.hits.len(), 1);
+    assert_eq!(result.hits[0].message_id, 99);
+    assert_eq!(result.next_offset.map(core::num::NonZeroI32::get), Some(99));
+    assert_eq!(ids(&first), comments(1..=PAGE));
+    app.client
+        .dispatch(command(DiscussionAction::MoreMatches(ChatQuery::from(
+            "old",
+        ))));
+    app.client
+        .dispatch(command(DiscussionAction::MoreMatches(query)));
+    assert!(app.tick_until(|c| view(c).search.as_ref().is_some_and(|s| s.hits.len() == 2)));
+    assert_eq!(
+        *lock(&log.searches),
+        [("Text".into(), 0), ("Text".into(), 99)]
+    );
+    app.client
+        .dispatch(command(DiscussionAction::ShowMatch(98)));
+    app.client
+        .dispatch(command(DiscussionAction::ShowMatch(99)));
+    assert!(app.tick_until(|c| view(c).search_focus == Some(99)));
+    let loaded = view(&app.client);
+    assert!(loaded.has_older && loaded.has_newer);
+    assert_eq!(loaded.total, COMMENTS as usize);
+    assert!(ids(&loaded).windows(3).any(|w| w == [98, 99, 100]));
+    assert_eq!(lock(&log.pages).len(), 2);
+    assert_eq!(
+        app.client.snapshot_ref().active_chat,
+        Some(ChatId::Channel(CHANNEL))
+    );
+    assert!(app.client.snapshot_ref().in_chat_search.is_none());
+    app.client
+        .dispatch(command(DiscussionAction::Search(ChatQuery::default())));
+    app.client.tick();
+    let closed = view(&app.client);
+    assert!(closed.search.is_none() && closed.search_focus.is_none());
+    assert_eq!(ids(&closed), ids(&loaded));
+}
+
+#[test]
+fn an_unanswered_search_cannot_block_a_new_query_or_leave_results_after_back() {
+    let log = Arc::new(Thread::default());
+    let mut app = open_channel(&log, true);
+    assert!(app.tick_until(|c| view(c).status == DiscussionStatus::Ready));
+    let search = |q: &str| ClientCommand::Discussion(THREAD, DiscussionAction::Search(q.into()));
+    app.client.dispatch(search("hold"));
+    assert!(app.tick_until(|_| !lock(&log.searches).is_empty()));
+    app.client.dispatch(search("Text"));
+    assert!(app.tick_until(|c| {
+        view(c)
+            .search
+            .as_ref()
+            .is_some_and(|s| s.query.text == "Text" && s.hits.len() == 1)
+    }));
+    app.client.dispatch(ClientCommand::Discussion(
+        THREAD,
+        DiscussionAction::ShowMatch(99),
+    ));
+    app.client
+        .dispatch(ClientCommand::Discussion(THREAD, DiscussionAction::Close));
+    app.client
+        .dispatch(ClientCommand::Discussion(THREAD, DiscussionAction::Open));
+    app.client.tick();
+    assert!(app.tick_until(|c| view(c).status == DiscussionStatus::Ready));
+    let fresh = view(&app.client);
+    assert_eq!(ids(&fresh), comments(1..=PAGE));
+    assert!(fresh.search.is_none() && fresh.search_focus.is_none());
+}
+
+#[test]
+fn a_deleted_remote_match_disappears_before_the_reader_fetches_its_page() {
+    let log = Arc::new(Thread::default());
+    let mut app = open_channel(&log, true);
+    assert!(app.tick_until(|c| view(c).status == DiscussionStatus::Ready));
+    let command = |action| ClientCommand::Discussion(THREAD, action);
+    app.client
+        .dispatch(command(DiscussionAction::Search("Text".into())));
+    assert!(app.tick_until(|c| view(c).search.as_ref().is_some_and(|s| s.hits.len() == 1)));
+    let before = view(&app.client);
+    app.deliver(
+        types::UpdateShort {
+            update: enums::Update::DeleteChannelMessages(
+                types::UpdateDeleteChannelMessages {
+                    channel_id: GROUP,
+                    messages: vec![99],
+                    pts: 1,
+                    pts_count: 1,
+                }
+                .into(),
+            ),
+            date: 1,
+        }
+        .to_bytes(),
+    );
+    app.client.tick();
+    let after = view(&app.client);
+    let search = after.search.as_ref().expect("the query stays open");
+    assert!(search.hits.is_empty(), "deleted comment remained in search");
+    assert_eq!(search.total_count, 1);
+    assert_eq!(ids(&before), ids(&after));
+    app.client
+        .dispatch(command(DiscussionAction::ShowMatch(99)));
+    app.client.tick();
+    assert_eq!(lock(&log.pages).len(), 1);
 }

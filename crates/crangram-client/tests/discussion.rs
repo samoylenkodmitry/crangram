@@ -211,6 +211,8 @@ fn older_pages_and_refresh_keep_chronological_unique_rows() {
         has_newer: false,
         posting: Posting::Allowed,
         status: DiscussionStatus::Loading,
+        search: None,
+        search_focus: None,
         sent: 0,
     };
     view.merge_page(

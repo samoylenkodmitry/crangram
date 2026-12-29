@@ -15,6 +15,7 @@ pub(super) const PAGE_SIZE: i32 = 40;
 pub(super) fn offsets(span: PageSpan) -> (i32, i32) {
     match span {
         PageSpan::Latest => (0, 0),
+        PageSpan::Around(id) => (id, -(PAGE_SIZE / 2)),
         PageSpan::Before(end) => (end, 0),
         PageSpan::After(start) => (start.saturating_add(1), -PAGE_SIZE),
     }
