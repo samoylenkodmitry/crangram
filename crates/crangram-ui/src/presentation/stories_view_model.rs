@@ -1,0 +1,115 @@
+// Store-scoped ViewModel for Telegram Stories tray, viewer, replies/reactions/reporting,
+// publishing, editing, archive, highlights, and paginated viewer lists (B04 + B05).
+
+use std::sync::Arc;
+
+use coroflow::{MainScope, StateFlow};
+use crangram_client::{
+    ChatId, ClientCommand, StoriesState, StoryCollectionKind, StoryDraft, StoryEditDraft,
+    StoryMuteAction, StoryPinAction, StoryStepDirection, StoryViewersPage,
+};
+
+use crate::data::TelegramRepository;
+
+pub(crate) struct StoriesViewModel {
+    telegram: TelegramRepository,
+}
+
+impl StoriesViewModel {
+    pub(crate) fn new(_scope: MainScope, telegram: TelegramRepository) -> Self {
+        Self { telegram }
+    }
+
+    pub(crate) fn state(&self) -> StateFlow<Arc<StoriesState>> {
+        self.telegram.stories()
+    }
+
+    pub(crate) fn on_open_viewer(&self, peer: ChatId, story_id: Option<i32>) {
+        self.telegram
+            .dispatch(ClientCommand::OpenStoryViewer { peer, story_id });
+    }
+
+    pub(crate) fn on_step(&self, direction: StoryStepDirection) {
+        self.telegram
+            .dispatch(ClientCommand::StepStoryViewer { direction });
+    }
+
+    pub(crate) fn on_close_viewer(&self) {
+        self.telegram.dispatch(ClientCommand::CloseStoryViewer);
+    }
+
+    pub(crate) fn on_react(&self, peer: ChatId, story_id: i32, emoji: Option<String>) {
+        self.telegram.dispatch(ClientCommand::ReactToStory {
+            peer,
+            story_id,
+            emoji,
+        });
+    }
+
+    pub(crate) fn on_reply(&self, peer: ChatId, story_id: i32, text: String) {
+        self.telegram.dispatch(ClientCommand::ReplyToStory {
+            peer,
+            story_id,
+            text,
+        });
+    }
+
+    pub(crate) fn on_set_muted(&self, peer: ChatId, action: StoryMuteAction) {
+        self.telegram
+            .dispatch(ClientCommand::SetPeerStoriesMuted { peer, action });
+    }
+
+    pub(crate) fn on_report(&self, peer: ChatId, story_id: i32, message: String) {
+        self.telegram.dispatch(ClientCommand::ReportStory {
+            peer,
+            story_id,
+            message,
+        });
+    }
+
+    pub(crate) fn on_open_composer(&self) {
+        self.telegram.dispatch(ClientCommand::OpenStoryComposer);
+    }
+
+    pub(crate) fn on_close_composer(&self) {
+        self.telegram.dispatch(ClientCommand::CloseStoryComposer);
+    }
+
+    pub(crate) fn on_publish(&self, draft: StoryDraft) {
+        self.telegram.dispatch(ClientCommand::PublishStory(draft));
+    }
+
+    pub(crate) fn on_edit(&self, draft: StoryEditDraft) {
+        self.telegram.dispatch(ClientCommand::EditStory(draft));
+    }
+
+    pub(crate) fn on_delete(&self, peer: ChatId, story_id: i32) {
+        self.telegram
+            .dispatch(ClientCommand::DeleteStory { peer, story_id });
+    }
+
+    pub(crate) fn on_toggle_highlight(&self, peer: ChatId, story_id: i32, action: StoryPinAction) {
+        self.telegram.dispatch(ClientCommand::ToggleStoryHighlight {
+            peer,
+            story_id,
+            action,
+        });
+    }
+
+    pub(crate) fn on_open_collection(&self, kind: StoryCollectionKind) {
+        self.telegram
+            .dispatch(ClientCommand::OpenStoryCollection { kind });
+    }
+
+    pub(crate) fn on_close_collection(&self) {
+        self.telegram.dispatch(ClientCommand::CloseStoryCollection);
+    }
+
+    pub(crate) fn on_load_viewers(&self, peer: ChatId, story_id: i32, page: StoryViewersPage) {
+        self.telegram.dispatch(ClientCommand::LoadStoryViewers {
+            peer,
+            story_id,
+            page,
+        });
+    }
+}

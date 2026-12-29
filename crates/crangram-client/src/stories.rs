@@ -1,0 +1,354 @@
+//! Telegram Stories tray, full-screen viewer, replies/reactions/read/mute/reporting (`B04`),
+//! plus publishing, editing, audience controls, expiration, archive, highlights, and viewer lists (`B05`).
+
+use crate::{ChatId, SharedBytes};
+
+/// Supported story expiration durations `(seconds, short_label)`.
+pub const STORY_EXPIRATION_PRESETS: &[(i32, &str)] = &[
+    (21_600, "6h"),
+    (43_200, "12h"),
+    (86_400, "24h"),
+    (172_800, "48h"),
+];
+
+/// Default expiration duration for free accounts (24 hours).
+pub const DEFAULT_STORY_PERIOD_SECS: i32 = 86_400;
+
+/// Default page size for `stories.getStoryViewsList`.
+pub const STORY_VIEWS_PAGE_LIMIT: i32 = 30;
+
+/// Default page size for `stories.getStoriesArchive` and `stories.getPinnedStories`.
+pub const STORY_COLLECTION_PAGE_LIMIT: i32 = 30;
+
+/// Maximum story media upload size accepted by the client (32 MiB).
+pub const MAX_STORY_MEDIA_BYTES: usize = 32 * 1024 * 1024;
+
+/// Audience visibility rule for publishing or editing a story.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum StoryAudience {
+    /// Visible to everyone (`inputPrivacyValueAllowAll`).
+    #[default]
+    Everyone,
+    /// Visible to contacts only (`inputPrivacyValueAllowContacts`).
+    Contacts,
+    /// Visible to close friends only (`inputPrivacyValueAllowCloseFriends`).
+    CloseFriends,
+    /// Visible to explicitly selected user IDs (`inputPrivacyValueAllowUsers`).
+    SelectedContacts(Vec<i64>),
+}
+
+/// Kind of media attached to a story item.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StoryMediaKind {
+    /// Still photo story.
+    #[default]
+    Photo,
+    /// Video story.
+    Video,
+    /// Other or unsupported media kind.
+    Other,
+}
+
+/// Navigation direction inside the active story viewer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StoryStepDirection {
+    /// Move to the previous story (or previous peer in the tray).
+    Previous,
+    /// Move to the next story (or next peer in the tray, closing at the end).
+    Next,
+}
+
+/// Desired mute/hide state for a peer's stories (`stories.togglePeerStoriesHidden`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StoryMuteAction {
+    /// Hide/mute this peer's stories from the main tray.
+    Mute,
+    /// Restore this peer's stories to the main tray.
+    Unmute,
+}
+
+impl StoryMuteAction {
+    /// Returns whether this action hides the peer's stories.
+    #[must_use]
+    pub const fn is_hidden(self) -> bool {
+        matches!(self, Self::Mute)
+    }
+}
+
+/// Desired highlight pin state for a story (`stories.togglePinned`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StoryPinAction {
+    /// Pin the story to profile highlights.
+    Pin,
+    /// Remove the story from profile highlights.
+    Unpin,
+}
+
+impl StoryPinAction {
+    /// Returns whether this action pins the story.
+    #[must_use]
+    pub const fn is_pinned(self) -> bool {
+        matches!(self, Self::Pin)
+    }
+}
+
+/// Story collection browser mode (`B05`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StoryCollectionKind {
+    /// Expired and active personal stories archive (`stories.getStoriesArchive`).
+    Archive,
+    /// Profile pinned highlights (`stories.getPinnedStories`).
+    Highlights,
+}
+
+/// Pagination mode for `stories.getStoryViewsList`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StoryViewersPage {
+    /// Fetch the first page of viewers, replacing existing rows.
+    FirstPage,
+    /// Fetch the next page using `next_offset`, appending unique rows.
+    NextPage,
+}
+
+/// One decoded Telegram story (`StoryItem`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoryEntry {
+    /// Story ID unique within `peer`.
+    pub id: i32,
+    /// Owning user or channel peer.
+    pub peer: ChatId,
+    /// Publish timestamp (Unix seconds).
+    pub date: i32,
+    /// Expiration timestamp (Unix seconds).
+    pub expire_date: i32,
+    /// Optional caption text.
+    pub caption: String,
+    /// Media category (`Photo`, `Video`, `Other`).
+    pub media_kind: StoryMediaKind,
+    /// Short media description shown when full bytes are unavailable.
+    pub media_summary: String,
+    /// Inline stripped JPEG thumbnail bytes when available.
+    pub thumbnail: Option<SharedBytes>,
+    /// Whether this story is pinned to profile highlights.
+    pub pinned: bool,
+    /// Whether content protection (no forwarding/saving) is enabled.
+    pub noforwards: bool,
+    /// Whether this story was edited after publishing.
+    pub edited: bool,
+    /// Whether this story was published by the logged-in user.
+    pub outgoing: bool,
+    /// Audience visibility category.
+    pub audience: StoryAudience,
+    /// Total view count, when reported.
+    pub views_count: i32,
+    /// Total forward count, when reported.
+    pub forwards_count: i32,
+    /// Total reaction count, when reported.
+    pub reactions_count: i32,
+    /// Emoji reaction currently sent by the logged-in user, if any.
+    pub sent_reaction: Option<String>,
+}
+
+/// One peer ring in the horizontal Stories tray.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PeerStoriesTrayItem {
+    /// Owning user or channel ID.
+    pub peer: ChatId,
+    /// Display name of the peer.
+    pub title: String,
+    /// Optional public username without `@`.
+    pub username: Option<String>,
+    /// Deterministic avatar palette bucket (`0..8`).
+    pub avatar_color: u8,
+    /// Highest story ID already read by the logged-in user.
+    pub max_read_id: i32,
+    /// Whether this peer's stories are muted/hidden.
+    pub muted: bool,
+    /// Whether this peer is the logged-in user.
+    pub is_self: bool,
+    /// Ordered list of active stories for this peer.
+    pub stories: Vec<StoryEntry>,
+}
+
+impl PeerStoriesTrayItem {
+    /// Returns whether this peer has at least one unread story.
+    #[must_use]
+    pub fn has_unread(&self) -> bool {
+        self.stories.iter().any(|s| s.id > self.max_read_id)
+    }
+}
+
+/// One viewer row returned by `stories.getStoryViewsList`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoryViewerRow {
+    /// Viewer's Telegram user ID.
+    pub user_id: i64,
+    /// Resolved viewer display name.
+    pub display_name: String,
+    /// View timestamp (Unix seconds).
+    pub viewed_at: i32,
+    /// Emoji reaction left by this viewer, if any.
+    pub reaction: Option<String>,
+    /// Whether this viewer is blocked.
+    pub blocked: bool,
+}
+
+/// Paginated viewer list state for an outgoing story (`B05`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoryViewersState {
+    /// Owning peer.
+    pub peer: ChatId,
+    /// Inspected story ID.
+    pub story_id: i32,
+    /// True while loading the initial page.
+    pub loading: bool,
+    /// True while loading a subsequent page.
+    pub loading_more: bool,
+    /// Optional error message.
+    pub error: Option<String>,
+    /// Total views reported by Telegram.
+    pub views_count: i32,
+    /// Total forwards reported by Telegram.
+    pub forwards_count: i32,
+    /// Total reactions reported by Telegram.
+    pub reactions_count: i32,
+    /// Loaded viewer entries across fetched pages.
+    pub viewers: Vec<StoryViewerRow>,
+    /// Pagination cursor for loading more viewers.
+    pub next_offset: Option<String>,
+}
+
+/// Payload for publishing a new personal story (`stories.sendStory`, `B05`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoryDraft {
+    /// Raw photo or video bytes to upload.
+    pub media_bytes: Vec<u8>,
+    /// Filename with extension (e.g. `"story.jpg"` or `"clip.mp4"`).
+    pub file_name: String,
+    /// MIME type (e.g. `"image/jpeg"` or `"video/mp4"`).
+    pub mime_type: String,
+    /// Optional caption text (supports Markdown formatting).
+    pub caption: String,
+    /// Audience privacy rule.
+    pub audience: StoryAudience,
+    /// Expiration lifetime in seconds (`21600`, `43200`, `86400`, `172800`).
+    pub period_secs: i32,
+    /// Pin immediately to profile highlights.
+    pub pinned: bool,
+    /// Protect story content from forwarding and saving.
+    pub noforwards: bool,
+}
+
+/// Internal upload metadata kept on [`crate::media::UploadPayload::StoryMedia`] until upload finishes.
+#[derive(Clone, Debug)]
+pub struct StoryPublishUpload {
+    /// Sequence guard for cancellation/disconnect.
+    pub seq: u64,
+    /// Whether uploaded file is a video rather than a still photo.
+    pub is_video: bool,
+    /// MIME type for video document upload.
+    pub mime_type: String,
+    /// File name.
+    pub file_name: String,
+    /// Caption text.
+    pub caption: String,
+    /// Audience rule.
+    pub audience: StoryAudience,
+    /// Expiration period in seconds.
+    pub period_secs: i32,
+    /// Pin to highlights.
+    pub pinned: bool,
+    /// Content protection flag.
+    pub noforwards: bool,
+    /// Client correlation random ID.
+    pub random_id: i64,
+}
+
+/// Payload for editing an existing story's caption and/or audience (`stories.editStory`, `B05`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoryEditDraft {
+    /// Owning peer (`ChatId::User(self_id)` or managed channel).
+    pub peer: ChatId,
+    /// Story ID to edit.
+    pub story_id: i32,
+    /// Updated caption text.
+    pub caption: String,
+    /// Updated audience visibility.
+    pub audience: StoryAudience,
+}
+
+/// State of the full-screen Story Viewer overlay (`B04` + `B05`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActiveStoryViewer {
+    /// Peer whose stories are currently shown.
+    pub peer: ChatId,
+    /// Index into that peer's `stories` vector.
+    pub story_index: usize,
+    /// True while a direct reply to this story is in flight.
+    pub reply_sending: bool,
+    /// True after a report for this story was confirmed.
+    pub report_submitted: bool,
+    /// Optional open viewer list for an outgoing story.
+    pub viewers: Option<StoryViewersState>,
+}
+
+/// Complete snapshot slice for Telegram Stories (`B04` + `B05`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StoriesState {
+    /// True while `stories.getAllStories` is in flight.
+    pub tray_loading: bool,
+    /// Optional tray loading error.
+    pub tray_error: Option<String>,
+    /// Pagination state token returned by Telegram.
+    pub tray_state_token: Option<String>,
+    /// Whether more tray pages are available.
+    pub has_more_tray: bool,
+    /// Peers currently shown in the Stories tray.
+    pub peers: Vec<PeerStoriesTrayItem>,
+    /// Active full-screen viewer overlay, if open.
+    pub viewer: Option<ActiveStoryViewer>,
+    /// Whether the Publish Story composer modal is open.
+    pub composer_open: bool,
+    /// True while uploading media or awaiting `stories.sendStory`.
+    pub publishing: bool,
+    /// Optional error message while publishing or editing a story.
+    pub publish_error: Option<String>,
+    /// Monotonic counter bumped on successful story publish so UI resets draft fields.
+    pub publish_completed_seq: u64,
+    /// Open Archive or Highlights collection sheet, if any.
+    pub collection_open: Option<StoryCollectionKind>,
+    /// True while loading Archive or Highlights.
+    pub collection_loading: bool,
+    /// Optional error loading Archive or Highlights.
+    pub collection_error: Option<String>,
+    /// Loaded archived stories (`stories.getStoriesArchive`).
+    pub archive_stories: Vec<StoryEntry>,
+    /// Loaded profile highlight stories (`stories.getPinnedStories`).
+    pub highlight_stories: Vec<StoryEntry>,
+    /// True while a story edit/delete/pin/mute/report mutation is in flight.
+    pub action_busy: bool,
+    /// Transient confirmation banner for story operations.
+    pub status_message: Option<String>,
+}
+
+/// Validates a story draft before uploading media (`B05`).
+///
+/// # Errors
+///
+/// Returns a static message if media bytes are empty, exceed [`MAX_STORY_MEDIA_BYTES`], or use an
+/// unsupported expiration period.
+pub fn validate_story_draft(draft: &StoryDraft) -> Result<(), &'static str> {
+    if draft.media_bytes.is_empty() {
+        return Err("Select a photo or video before publishing a story");
+    }
+    if draft.media_bytes.len() > MAX_STORY_MEDIA_BYTES {
+        return Err("Story media exceeds the 32 MiB limit");
+    }
+    if !STORY_EXPIRATION_PRESETS
+        .iter()
+        .any(|(secs, _)| *secs == draft.period_secs)
+    {
+        return Err("Choose a valid story expiration duration (6h, 12h, 24h, or 48h)");
+    }
+    Ok(())
+}

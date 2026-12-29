@@ -265,6 +265,7 @@ pub(crate) fn DialogListPane(
                 if state.active_folder_id == ARCHIVE {
                     ArchivedFolderBanner(palette, vm);
                 } else {
+                    crate::stories_ui::StoryTrayBar(services, palette);
                     crate::top_peers_strip::TopPeersStrip(top_peers.clone(), palette, vm);
                 }
                 if state.active_folder_id > ARCHIVE

@@ -449,6 +449,10 @@ pub(crate) fn on_upload_payload_error(c: &mut TelegramClient, payload: UploadPay
             super::profile_media::on_upload_media_failed(c);
             return;
         }
+        UploadPayload::StoryMedia(spec) => {
+            super::stories::on_upload_failed(c, spec.seq);
+            return;
+        }
         UploadPayload::SecretPhoto {
             chat_id, random_id, ..
         }
@@ -1271,6 +1275,10 @@ fn send_uploaded_cloud_media(
         ),
         UploadPayload::ProfileMedia { visibility, kind } => {
             super::profile_media::send_uploaded_profile_media(c, input_file, visibility, kind);
+            return;
+        }
+        UploadPayload::StoryMedia(spec) => {
+            super::stories::send_uploaded_story(c, input_file, *spec);
             return;
         }
         _ => return,

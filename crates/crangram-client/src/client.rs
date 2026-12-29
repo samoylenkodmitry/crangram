@@ -59,6 +59,7 @@ mod send_as;
 mod shared_folders;
 mod social;
 mod stickers_gifs;
+mod stories;
 mod sync;
 mod text_request;
 mod top_peers;
@@ -700,6 +701,48 @@ pub(crate) enum PendingRpc {
         generation: u64,
     },
     GetAdminLog(Box<admin_log::AdminLogQueryPending>),
+    GetAllStories {
+        mode: stories::TrayFetchMode,
+        seq: u64,
+    },
+    ReadStories,
+    IncrementStoryViews,
+    SendStoryReaction(Box<stories::PendingStoryReaction>),
+    ReplyToStory {
+        seq: u64,
+    },
+    TogglePeerStoriesHidden {
+        peer: ChatId,
+        action: crate::StoryMuteAction,
+        seq: u64,
+    },
+    ReportStory {
+        seq: u64,
+    },
+    SendStory {
+        seq: u64,
+    },
+    EditStory(Box<stories::PendingStoryEdit>),
+    DeleteStory {
+        peer: ChatId,
+        story_id: i32,
+        seq: u64,
+    },
+    ToggleStoryHighlight {
+        peer: ChatId,
+        story_id: i32,
+        action: crate::StoryPinAction,
+        seq: u64,
+    },
+    GetStoriesCollection {
+        kind: crate::StoryCollectionKind,
+        seq: u64,
+    },
+    GetStoryViewsList {
+        story_id: i32,
+        page: crate::StoryViewersPage,
+        seq: u64,
+    },
     ToggleAntiSpam {
         chat: ChatId,
         setting: admin_log::AntiSpamSetting,
@@ -953,6 +996,7 @@ pub struct TelegramClient {
     pub(crate) admin_log: crate::AdminLogState,
     pub(crate) admin_log_user_cache: HashMap<i64, i64>,
     pub(crate) admin_log_load_gen: u64,
+    pub(crate) stories: stories::StoriesStore,
     pub(crate) group_moderation: crate::GroupModerationState,
     pub(crate) moderation_user_cache: HashMap<i64, i64>,
     pub(crate) member_actions: crate::MemberActionsState,
@@ -1284,6 +1328,7 @@ impl TelegramClient {
             admin_log: crate::AdminLogState::default(),
             admin_log_user_cache: HashMap::new(),
             admin_log_load_gen: 0,
+            stories: stories::StoriesStore::default(),
             group_moderation: crate::GroupModerationState::default(),
             moderation_user_cache: HashMap::new(),
             member_actions: crate::MemberActionsState::default(),
@@ -2398,6 +2443,62 @@ impl TelegramClient {
             } => admin_log::handle_open_or_filter(self, chat, query, filter, admin_ids),
             ClientCommand::LoadMoreAdminLog { chat } => admin_log::handle_load_more(self, chat),
             ClientCommand::CloseAdminLog => admin_log::handle_close(self),
+            ClientCommand::LoadStoriesTray { hidden, next_page } => {
+                let mode = if hidden {
+                    stories::TrayFetchMode::Hidden
+                } else if next_page {
+                    stories::TrayFetchMode::NextPage
+                } else {
+                    stories::TrayFetchMode::Refresh
+                };
+                stories::handle_load_tray(self, mode);
+            }
+            ClientCommand::OpenStoryViewer { peer, story_id } => {
+                stories::handle_open_viewer(self, peer, story_id);
+            }
+            ClientCommand::StepStoryViewer { direction } => {
+                stories::handle_step_viewer(self, direction);
+            }
+            ClientCommand::CloseStoryViewer => stories::handle_close_viewer(self),
+            ClientCommand::ReactToStory {
+                peer,
+                story_id,
+                emoji,
+            } => stories::handle_react_to_story(self, peer, story_id, emoji),
+            ClientCommand::ReplyToStory {
+                peer,
+                story_id,
+                text,
+            } => stories::handle_reply_to_story(self, peer, story_id, text),
+            ClientCommand::SetPeerStoriesMuted { peer, action } => {
+                stories::handle_set_peer_muted(self, peer, action);
+            }
+            ClientCommand::ReportStory {
+                peer,
+                story_id,
+                message,
+            } => stories::handle_report_story(self, peer, story_id, message),
+            ClientCommand::OpenStoryComposer => stories::handle_open_composer(self),
+            ClientCommand::CloseStoryComposer => stories::handle_close_composer(self),
+            ClientCommand::PublishStory(draft) => stories::handle_publish_story(self, draft),
+            ClientCommand::EditStory(draft) => stories::handle_edit_story(self, draft),
+            ClientCommand::DeleteStory { peer, story_id } => {
+                stories::handle_delete_story(self, peer, story_id);
+            }
+            ClientCommand::ToggleStoryHighlight {
+                peer,
+                story_id,
+                action,
+            } => stories::handle_toggle_highlight(self, peer, story_id, action),
+            ClientCommand::OpenStoryCollection { kind } => {
+                stories::handle_open_collection(self, kind);
+            }
+            ClientCommand::CloseStoryCollection => stories::handle_close_collection(self),
+            ClientCommand::LoadStoryViewers {
+                peer,
+                story_id,
+                page,
+            } => stories::handle_load_viewers(self, peer, story_id, page),
             ClientCommand::SetChannelAntiSpam { chat, enabled } => {
                 let setting = if enabled {
                     admin_log::AntiSpamSetting::Enabled
@@ -2829,6 +2930,7 @@ impl TelegramClient {
                 reactions::on_disconnect(self);
                 bot_interactions::on_disconnect(self);
                 stickers_gifs::on_disconnect(self);
+                stories::on_disconnect(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
                 self.dialogs_loading = false;
@@ -3363,6 +3465,43 @@ impl TelegramClient {
             PendingRpc::GetAdminLog(pending) => {
                 admin_log::on_admin_log_result(self, *pending, body);
             }
+            PendingRpc::GetAllStories { mode, seq } => {
+                stories::on_all_stories(self, mode, seq, body);
+            }
+            PendingRpc::ReadStories | PendingRpc::IncrementStoryViews => {}
+            PendingRpc::SendStoryReaction(pending) => {
+                stories::on_story_reaction_sent(self, *pending, body, now_ms);
+            }
+            PendingRpc::ReplyToStory { seq } => {
+                stories::on_story_reply_sent(self, seq, body, now_ms);
+            }
+            PendingRpc::TogglePeerStoriesHidden { peer, action, seq } => {
+                stories::on_peer_muted(self, peer, action, seq, body);
+            }
+            PendingRpc::ReportStory { seq } => stories::on_story_reported(self, seq),
+            PendingRpc::SendStory { seq } => stories::on_story_published(self, seq, body, now_ms),
+            PendingRpc::EditStory(pending) => {
+                stories::on_story_edited(self, *pending, body, now_ms);
+            }
+            PendingRpc::DeleteStory {
+                peer,
+                story_id,
+                seq,
+            } => stories::on_story_deleted(self, peer, story_id, seq),
+            PendingRpc::ToggleStoryHighlight {
+                peer,
+                story_id,
+                action,
+                seq,
+            } => stories::on_story_highlight_toggled(self, peer, story_id, action, seq),
+            PendingRpc::GetStoriesCollection { kind, seq } => {
+                stories::on_stories_collection(self, kind, seq, body);
+            }
+            PendingRpc::GetStoryViewsList {
+                story_id,
+                page,
+                seq,
+            } => stories::on_story_views_list(self, story_id, page, seq, body),
             PendingRpc::ToggleAntiSpam { chat, setting } => {
                 admin_log::on_toggle_antispam_result(self, chat, setting, body, now_ms);
             }
@@ -4127,6 +4266,39 @@ impl TelegramClient {
             }
             PendingRpc::GetAdminLog(pending) => {
                 admin_log::on_load_error(self, pending.chat, pending.generation, &error);
+                return;
+            }
+            PendingRpc::GetAllStories { seq, .. } => {
+                stories::on_tray_error(self, seq, &error);
+                return;
+            }
+            PendingRpc::ReadStories | PendingRpc::IncrementStoryViews => return,
+            PendingRpc::SendStory { seq } => {
+                stories::on_publish_error(self, seq, &error);
+                return;
+            }
+            PendingRpc::GetStoriesCollection { seq, .. } => {
+                stories::on_collection_error(self, seq, &error);
+                return;
+            }
+            PendingRpc::GetStoryViewsList { seq, .. } => {
+                stories::on_viewers_error(self, seq, &error);
+                return;
+            }
+            PendingRpc::SendStoryReaction(pending) => {
+                stories::on_action_error(self, pending.seq, &error);
+                return;
+            }
+            PendingRpc::EditStory(pending) => {
+                stories::on_action_error(self, pending.seq, &error);
+                return;
+            }
+            PendingRpc::ReplyToStory { seq }
+            | PendingRpc::TogglePeerStoriesHidden { seq, .. }
+            | PendingRpc::ReportStory { seq }
+            | PendingRpc::DeleteStory { seq, .. }
+            | PendingRpc::ToggleStoryHighlight { seq, .. } => {
+                stories::on_action_error(self, seq, &error);
                 return;
             }
             PendingRpc::ToggleAntiSpam { chat, .. }
@@ -4985,6 +5157,9 @@ impl TelegramClient {
             self.cached_snapshot.reaction_catalog = reactions::snapshot_catalog(self);
             self.cached_snapshot.message_reactions = self.message_reactions.clone();
         }
+        if mask.intersects(DirtySlices::STORIES) {
+            self.cached_snapshot.stories = self.stories.state.clone();
+        }
     }
 }
 
@@ -5057,6 +5232,7 @@ fn empty_snapshot() -> AppSnapshot {
         chat_settings: crate::ChatSettingsState::default(),
         chat_invites: None,
         admin_log: crate::AdminLogState::default(),
+        stories: crate::StoriesState::default(),
         group_moderation: crate::GroupModerationState::default(),
         member_actions: crate::MemberActionsState::default(),
         active_sessions: Vec::new(),
