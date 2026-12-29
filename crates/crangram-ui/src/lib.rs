@@ -10,6 +10,7 @@ mod auth_view;
 mod bot_extensions_ui;
 mod bot_interactions_ui;
 mod calendar_days;
+mod call_history_dialog;
 mod call_view;
 mod chat_bars;
 mod chat_info_extended;

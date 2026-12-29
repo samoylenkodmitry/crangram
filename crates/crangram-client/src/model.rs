@@ -1064,6 +1064,12 @@ pub struct VoipCallView {
     pub emojis: Option<[&'static str; 4]>,
     /// Active transport endpoint kind (`Reflector` or `PeerToPeer`).
     pub active_endpoint: Option<EndpointKind>,
+    /// Selected audio output route (`Earpiece`, `Speaker`, `Headset`, or `Bluetooth`).
+    pub audio_route: crate::CallAudioRoute,
+    /// Live network handoff state (`Stable`, `Switching`, or `Reconnected`).
+    pub handoff_state: crate::CallNetworkHandoffState,
+    /// Number of network handoff recoveries triggered during this call.
+    pub handoff_count: u32,
     /// Last termination reason when ended.
     pub end_reason: Option<CallEndReason>,
 }
@@ -1758,6 +1764,8 @@ pub struct AppSnapshot {
     pub active_secret_info: Option<SecretChatInfo>,
     /// Active or incoming VoIP call, if any.
     pub active_call: Option<VoipCallView>,
+    /// 1:1 call history, missed-call filter, and post-call feedback prompt (`C03`).
+    pub call_history: crate::CallHistoryState,
     /// Contacts for starting new cloud/secret chats.
     pub contacts: Vec<ContactSummary>,
     /// Recently opened search results, newest first. Only resolved cloud peers appear.
@@ -2240,8 +2248,30 @@ pub enum ClientCommand {
     ToggleCallMute,
     /// Toggles call speakerphone route.
     ToggleCallSpeaker,
+    /// Selects a specific call audio output route (`Earpiece`, `Speaker`, `Headset`, `Bluetooth`, `C03`).
+    SetCallAudioRoute(crate::CallAudioRoute),
+    /// Rebinds call media transport and probes ICE/reflectors after a network change (`C03`).
+    TriggerCallNetworkHandoff,
     /// Toggles local camera video transmission during an active call.
     ToggleCallVideo,
+    /// Loads 1:1 call history with `All` or `Missed` filter (`messages.search`, `C03`).
+    LoadCallHistory {
+        /// Whether to load all 1:1 calls or missed calls only.
+        filter: crate::CallHistoryFilter,
+        /// Whether to load the initial page or older entries.
+        page: crate::CallHistoryPage,
+    },
+    /// Submits a 1..=5 star quality rating and optional transport debug log (`C03`).
+    SubmitCallFeedback {
+        /// Star rating from `1` to `5`.
+        rating: u8,
+        /// Optional user comment.
+        comment: String,
+        /// Explicit consent for attaching anonymized transport diagnostics.
+        include_debug: crate::CallDebugConsent,
+    },
+    /// Dismisses the pending post-call feedback prompt without sending a rating (`C03`).
+    DismissCallFeedback,
     /// Clears cached downloaded media blobs.
     ClearCache,
     /// Saves or clears text for the original forum topic even after navigation.

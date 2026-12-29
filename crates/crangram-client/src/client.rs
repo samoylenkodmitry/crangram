@@ -34,6 +34,7 @@ pub use discussion_peer::DiscussionPeer;
 mod draft_target;
 pub use draft_target::DraftTarget;
 mod calendar;
+mod call_history;
 mod expressions;
 mod extended_profile;
 mod fact_check;
@@ -981,6 +982,19 @@ pub(crate) enum PendingRpc {
     ConfirmCall,
     DiscardCall,
     SendSignalingData,
+    LoadCallHistory {
+        seq: u64,
+        filter: crate::CallHistoryFilter,
+        page: crate::CallHistoryPage,
+    },
+    SetCallRating {
+        call_id: i64,
+        access_hash: i64,
+        debug_json: Option<String>,
+    },
+    SaveCallDebug {
+        call_id: i64,
+    },
     RegisterDevice {
         token: String,
     },
@@ -1123,8 +1137,12 @@ pub(crate) struct ActiveCall {
     pub(crate) call_id: Option<i64>,
     pub(crate) access_hash: Option<i64>,
     pub(crate) endpoints: Vec<CallEndpoint>,
+    pub(crate) webrtc_servers: Vec<crangram_voip::tgcalls::WebRtcIceServer>,
     pub(crate) udp: Option<UdpSocketHandle>,
     pub(crate) bg_lease: Option<BackgroundWorkLease>,
+    pub(crate) audio_route: crate::CallAudioRoute,
+    pub(crate) handoff_state: crate::CallNetworkHandoffState,
+    pub(crate) handoff_count: u32,
     pub(crate) end_reason: Option<CallEndReason>,
     pub(crate) last_ui_state: Option<CallUiState>,
 }
@@ -1287,6 +1305,8 @@ pub struct TelegramClient {
     pub(crate) pending_incoming_call: Option<types::PhoneCallRequested>,
     pub(crate) call_config_json: Option<String>,
     pub(crate) active_call: Option<ActiveCall>,
+    pub(crate) call_history: crate::CallHistoryState,
+    pub(crate) call_history_seq: u64,
     pub(crate) call_ended_at_ms: Option<u64>,
     pub(crate) last_call_ui_tick_ms: u64,
     pub(crate) pending_rpcs: HashMap<i64, PendingRpc>,
@@ -1673,6 +1693,8 @@ impl TelegramClient {
             pending_incoming_call: None,
             call_config_json: None,
             active_call: None,
+            call_history: crate::CallHistoryState::default(),
+            call_history_seq: 0,
             call_ended_at_ms: None,
             last_call_ui_tick_ms: 0,
             pending_rpcs: HashMap::new(),
@@ -2262,7 +2284,26 @@ impl TelegramClient {
             ClientCommand::HangupCall => voip::handle_hangup_call(self),
             ClientCommand::ToggleCallMute => voip::handle_toggle_call_mute(self),
             ClientCommand::ToggleCallSpeaker => voip::handle_toggle_call_speaker(self),
+            ClientCommand::SetCallAudioRoute(route) => {
+                voip::handle_set_call_audio_route(self, route);
+            }
+            ClientCommand::TriggerCallNetworkHandoff => {
+                voip::handle_trigger_network_handoff(self);
+            }
             ClientCommand::ToggleCallVideo => voip::handle_toggle_call_video(self),
+            ClientCommand::LoadCallHistory { filter, page } => {
+                call_history::handle_load_call_history(self, filter, page);
+            }
+            ClientCommand::SubmitCallFeedback {
+                rating,
+                comment,
+                include_debug,
+            } => {
+                call_history::handle_submit_feedback(self, rating, comment, include_debug);
+            }
+            ClientCommand::DismissCallFeedback => {
+                call_history::handle_dismiss_feedback(self);
+            }
             ClientCommand::UpdateProfile {
                 first_name,
                 last_name,
@@ -3523,6 +3564,7 @@ impl TelegramClient {
                 send_as::on_disconnect(self);
                 transcribe_translate::on_disconnect(self);
                 notify_settings::on_disconnect(self);
+                call_history::on_disconnect(self);
                 instant_view::on_disconnect(self);
                 two_step::on_disconnect(self);
                 admin_log::on_disconnect(self);
@@ -4389,6 +4431,26 @@ impl TelegramClient {
             | PendingRpc::ConfirmCall
             | PendingRpc::DiscardCall => voip::on_phone_call_rpc(self, body, now_ms),
             PendingRpc::SendSignalingData => {}
+            PendingRpc::LoadCallHistory { seq, filter, page } => {
+                call_history::on_load_call_history_result(self, seq, filter, page, body);
+            }
+            PendingRpc::SetCallRating {
+                call_id,
+                access_hash,
+                debug_json,
+            } => {
+                call_history::on_set_call_rating_result(
+                    self,
+                    call_id,
+                    access_hash,
+                    debug_json,
+                    body,
+                    now_ms,
+                );
+            }
+            PendingRpc::SaveCallDebug { call_id } => {
+                call_history::on_save_call_debug_result(self, call_id, body);
+            }
             PendingRpc::RegisterDevice { token } => {
                 if bool::from_bytes(body).unwrap_or(false) {
                     self.registered_push_token = Some(token);
@@ -5075,6 +5137,18 @@ impl TelegramClient {
             }
             PendingRpc::SaveRingtone { .. } => {
                 ringtones::on_save_ringtone_error(self, &error);
+                return;
+            }
+            PendingRpc::LoadCallHistory { seq, filter, .. } => {
+                call_history::on_load_call_history_error(self, seq, filter, &error);
+                return;
+            }
+            PendingRpc::SetCallRating { call_id, .. } => {
+                call_history::on_set_call_rating_error(self, call_id, &error);
+                return;
+            }
+            PendingRpc::SaveCallDebug { call_id } => {
+                call_history::on_save_call_debug_error(self, call_id, &error);
                 return;
             }
             PendingRpc::GetWebPage { seq, requested_url } => {
@@ -6018,9 +6092,13 @@ impl TelegramClient {
                         .map(|frames| RemoteVideoStream::new(frames.clone())),
                     emojis: m.emojis,
                     active_endpoint,
+                    audio_route: call.audio_route,
+                    handoff_state: call.handoff_state,
+                    handoff_count: call.handoff_count,
                     end_reason: call.end_reason,
                 }
             });
+            self.cached_snapshot.call_history = self.call_history.clone();
         }
 
         if mask.intersects(DirtySlices::PROFILE) {
@@ -6238,6 +6316,7 @@ fn empty_snapshot() -> AppSnapshot {
         active_messages: Vec::new(),
         active_secret_info: None,
         active_call: None,
+        call_history: crate::CallHistoryState::default(),
         contacts: Vec::new(),
         search_results: Vec::new(),
         recent_searches: Arc::default(),

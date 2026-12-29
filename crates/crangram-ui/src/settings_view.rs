@@ -78,6 +78,7 @@ pub(crate) fn SettingsDialog(
     let show_appearance_prefs = rememberMutableStateOf(|| false);
     let show_localization = rememberMutableStateOf(|| false);
     let show_mini_apps = rememberMutableStateOf(|| false);
+    let show_call_history = rememberMutableStateOf(|| false);
     let confirm_terminate_others = rememberMutableStateOf(|| false);
     let confirm_clear_cache = rememberMutableStateOf(|| false);
     let confirm_logout = rememberMutableStateOf(|| false);
@@ -186,6 +187,14 @@ pub(crate) fn SettingsDialog(
             active_chat,
             palette,
             Callback::new(move || show_mini_apps.set(false)),
+        );
+        return;
+    }
+    if show_call_history.get() {
+        crate::call_history_dialog::CallHistoryDialog(
+            services,
+            palette,
+            Callback::new(move || show_call_history.set(false)),
         );
         return;
     }
@@ -534,6 +543,15 @@ pub(crate) fn SettingsDialog(
                                     .fill_max_width()
                                     .test_tag("settings-mini-apps"),
                                 move || show_mini_apps.set(true),
+                            );
+                            PillButton(
+                                "Recent Calls".into(),
+                                palette.surface,
+                                palette.accent_text,
+                                Modifier::empty()
+                                    .fill_max_width()
+                                    .test_tag("settings-call-history"),
+                                move || show_call_history.set(true),
                             );
                             notifications::NotificationDefaultsSection(services, messages, palette);
                             archive::ArchiveBehaviorSection(services, palette);

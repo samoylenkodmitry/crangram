@@ -29,8 +29,9 @@ use cranpose_services::{
 };
 use zeroize::Zeroize;
 
-use super::{ActiveCall, PendingRpc, TelegramClient, random_i32, secret, sync};
+use super::{ActiveCall, PendingRpc, TelegramClient, call_history, random_i32, secret, sync};
 use crate::{
+    CallAudioRoute, CallNetworkHandoffState, DirtySlices, PendingCallFeedback,
     audio_bridge::AudioMode,
     model::ChatId,
     updates::{UserRecord, extract_call_endpoints, extract_discard_reason, extract_webrtc_servers},
@@ -416,10 +417,65 @@ pub(crate) fn handle_toggle_call_mute(c: &mut TelegramClient) {
 
 pub(crate) fn handle_toggle_call_speaker(c: &mut TelegramClient) {
     if let Some(ref mut call) = c.active_call {
-        let speaker = call.session.metrics(unix_time_ms()).speaker;
-        call.session.set_speaker(!speaker);
-        c.mark_dirty();
+        let next_speaker = !call.session.metrics(unix_time_ms()).speaker;
+        call.session.set_speaker(next_speaker);
+        call.audio_route = if next_speaker {
+            CallAudioRoute::Speaker
+        } else {
+            CallAudioRoute::Earpiece
+        };
+        c.mark_dirty_slices(DirtySlices::CALL);
     }
+}
+
+pub(crate) fn handle_set_call_audio_route(c: &mut TelegramClient, route: CallAudioRoute) {
+    if let Some(ref mut call) = c.active_call {
+        call.audio_route = route;
+        call.session.set_speaker(route == CallAudioRoute::Speaker);
+        c.mark_dirty_slices(DirtySlices::CALL);
+    }
+}
+
+pub(crate) fn handle_trigger_network_handoff(c: &mut TelegramClient) {
+    let now_ms = unix_time_ms();
+    let mut out_signaling: Option<(i64, i64, Vec<Vec<u8>>)> = None;
+    {
+        let Some(ref mut call) = c.active_call else {
+            return;
+        };
+        if call.end_reason.is_some() || matches!(call.session.state(), CallState::Ended(_)) {
+            return;
+        }
+        call.handoff_count = call.handoff_count.saturating_add(1);
+        call.handoff_state = CallNetworkHandoffState::Switching;
+        let rebound = bind_call_udp(&call.endpoints, &call.webrtc_servers);
+        if rebound.is_some() {
+            call.udp = rebound;
+        }
+        if let Some(ref mut tg) = call.tgcalls {
+            if let Some(local) = call.udp.as_ref().and_then(UdpSocketHandle::local_addr) {
+                tg.add_local_candidate(local);
+            }
+            tg.start_initial_setup(now_ms);
+            send_tgcalls_udp(&mut call.udp, &tg.drain_udp());
+            let sig = tg.drain_signaling();
+            if !sig.is_empty()
+                && let (Some(id), Some(hash)) = (call.call_id, call.access_hash)
+            {
+                out_signaling = Some((id, hash, sig));
+            }
+        } else {
+            let mut entropy = [0u8; 32];
+            if fill_random(&mut entropy).is_ok() {
+                let outbound = call.session.tick(now_ms, &entropy);
+                send_udp_datagrams(&mut call.udp, &outbound);
+            }
+        }
+    }
+    if let Some((call_id, access_hash, payloads)) = out_signaling {
+        dispatch_tgcalls_signaling(c, call_id, access_hash, payloads);
+    }
+    c.mark_dirty_slices(DirtySlices::CALL);
 }
 
 pub(crate) fn handle_toggle_call_video(c: &mut TelegramClient) {
@@ -507,8 +563,12 @@ fn begin_outgoing_call(
         call_id: None,
         access_hash: None,
         endpoints: Vec::new(),
+        webrtc_servers: Vec::new(),
         udp: None,
         bg_lease: None,
+        audio_route: CallAudioRoute::Earpiece,
+        handoff_state: CallNetworkHandoffState::Stable,
+        handoff_count: 0,
         end_reason: None,
         last_ui_state: None,
     });
@@ -578,8 +638,12 @@ fn begin_incoming_call(c: &mut TelegramClient, req: types::PhoneCallRequested, p
         call_id: Some(req.id),
         access_hash: Some(req.access_hash),
         endpoints: Vec::new(),
+        webrtc_servers: Vec::new(),
         udp: None,
         bg_lease: None,
+        audio_route: CallAudioRoute::Earpiece,
+        handoff_state: CallNetworkHandoffState::Stable,
+        handoff_count: 0,
         end_reason: None,
         last_ui_state: None,
     });
@@ -593,6 +657,8 @@ pub(crate) fn on_phone_call_rpc(c: &mut TelegramClient, body: &[u8], now_ms: u64
     if let Ok(resp) = types::phone::PhoneCall::from_bytes(body) {
         sync::ingest_users_chats(c, &resp.users, &[]);
         handle_phone_call(c, &resp.phone_call, now_ms);
+    } else {
+        sync::handle_updates_bytes(c, body, now_ms);
     }
 }
 
@@ -683,6 +749,7 @@ pub(crate) fn handle_phone_call(
                 call.call_id = Some(pc.id);
                 call.access_hash = Some(pc.access_hash);
                 call.endpoints.clone_from(&endpoints);
+                call.webrtc_servers.clone_from(&webrtc_servers);
                 if matches!(
                     call.session.state(),
                     CallState::Confirming | CallState::Accepting
@@ -707,11 +774,54 @@ pub(crate) fn handle_phone_call(
         }
         enums::PhoneCall::Discarded(d) => {
             let reason = extract_discard_reason(d.reason.as_ref());
+            let feedback = if d.need_rating || d.need_debug {
+                c.active_call.as_ref().and_then(|call| {
+                    let access_hash = call.access_hash?;
+                    let now_ms = unix_time_ms();
+                    let metrics = call.session.metrics(now_ms);
+                    let duration_secs = d
+                        .duration
+                        .and_then(|secs| u32::try_from(secs).ok())
+                        .unwrap_or(metrics.duration_secs);
+                    let relayed = call.tgcalls.as_ref().map_or_else(
+                        || metrics.active_endpoint == Some(EndpointKind::Reflector),
+                        TgCallsSession::is_relayed,
+                    );
+                    let debug_json = format!(
+                        "{{\"rtt_ms\":{:.1},\"jitter_ms\":{:.1},\"loss_rate\":{:.4},\"relayed\":{},\"handoff_count\":{},\"audio_route\":\"{}\",\"video\":{}}}",
+                        metrics.rtt_ms,
+                        metrics.jitter_ms,
+                        metrics.loss_rate,
+                        relayed,
+                        call.handoff_count,
+                        call.audio_route.slug(),
+                        d.video || call.media.is_video()
+                    );
+                    Some(PendingCallFeedback {
+                        call_id: d.id,
+                        access_hash,
+                        peer_name: call.peer_name.clone(),
+                        is_video: d.video || call.media.is_video(),
+                        duration_secs,
+                        need_rating: d.need_rating,
+                        need_debug: d.need_debug,
+                        debug_json: Some(debug_json),
+                        submitting: false,
+                        submitted: false,
+                        error: None,
+                    })
+                })
+            } else {
+                None
+            };
             if let Some(ref mut call) = c.active_call {
                 call.end_reason = Some(reason);
                 call.session.on_call_discarded(reason);
             }
             end_call_with_reason(c, reason, None);
+            if let Some(fb) = feedback {
+                call_history::record_pending_feedback(c, fb);
+            }
         }
         enums::PhoneCall::Empty(_) => {}
     }
@@ -1030,6 +1140,10 @@ pub(crate) fn tick_active_call(c: &mut TelegramClient, now_ms: u64) {
                 for _ in 0..MAX_UDP_READS_PER_TICK {
                     match udp.try_recv_from(&mut buf) {
                         Ok((n, from)) => {
+                            if call.handoff_state == CallNetworkHandoffState::Switching {
+                                call.handoff_state = CallNetworkHandoffState::Reconnected;
+                                mark_dirty = true;
+                            }
                             if let Err(err) = tg.handle_udp(from, local_addr, &buf[..n], now_ms) {
                                 log::debug!("tgcalls UDP ignored/failed: {err}");
                             }
@@ -1129,6 +1243,10 @@ pub(crate) fn tick_active_call(c: &mut TelegramClient, now_ms: u64) {
                 for _ in 0..MAX_UDP_READS_PER_TICK {
                     match udp.try_recv_from(&mut buf) {
                         Ok((n, from)) => {
+                            if call.handoff_state == CallNetworkHandoffState::Switching {
+                                call.handoff_state = CallNetworkHandoffState::Reconnected;
+                                mark_dirty = true;
+                            }
                             if let Ok(replies) =
                                 call.session.on_udp_datagram(from, &buf[..n], now_ms)
                             {

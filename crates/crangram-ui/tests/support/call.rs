@@ -1,4 +1,4 @@
-use crangram_client::VoipCallView;
+use crangram_client::{CallAudioRoute, CallNetworkHandoffState, VoipCallView};
 use crangram_voip::protocol::{CallId, CallMedia, CallState};
 
 pub(super) fn incoming() -> VoipCallView {
@@ -23,6 +23,9 @@ pub(super) fn incoming() -> VoipCallView {
         remote_video: None,
         emojis: None,
         active_endpoint: None,
+        audio_route: CallAudioRoute::Earpiece,
+        handoff_state: CallNetworkHandoffState::Stable,
+        handoff_count: 0,
         end_reason: None,
     }
 }
