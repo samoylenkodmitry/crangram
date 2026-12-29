@@ -493,3 +493,245 @@ fn timed_snooze_validates_reply_and_archived_unread_mentions_surface_and_clear()
         Some("Muted")
     );
 }
+
+#[test]
+fn live_mentions_guard_duplicates_and_open_chat_and_idle_snooze_expires() {
+    use std::time::{Duration, Instant};
+
+    use crangram_tl::api::functions::messages::SetTyping;
+
+    let alice_peer = enums::Peer::User(types::PeerUser { user_id: 301 });
+    let archived_peer = enums::Peer::Channel(types::PeerChannel { channel_id: 302 });
+    let step = Arc::new(Mutex::new(0u32));
+    let step_srv = Arc::clone(&step);
+    let archived_served = Arc::new(Mutex::new(false));
+    let archived_srv = Arc::clone(&archived_served);
+
+    let mut app = SignedIn::new(move |query| {
+        if let Ok(req) = GetDialogs::from_bytes(query) {
+            if req.folder_id == Some(1) {
+                *lock(&archived_srv) = true;
+                let slice = enums::messages::Dialogs::Dialogs(Box::new(types::messages::Dialogs {
+                    dialogs: vec![sample_dialog(archived_peer.clone(), Some(1), 0, 0)],
+                    messages: vec![],
+                    chats: vec![sample_channel(302, 777, "Archived Group")],
+                    users: vec![],
+                    topics: None,
+                }));
+                return Reply::Result(slice.to_bytes());
+            }
+            let slice = enums::messages::Dialogs::Dialogs(Box::new(types::messages::Dialogs {
+                dialogs: vec![
+                    sample_dialog(alice_peer.clone(), None, 0, 0),
+                    enums::Dialog::Folder(Box::new(types::DialogFolder {
+                        pinned: false,
+                        folder: types::Folder {
+                            autofill_new_broadcasts: false,
+                            autofill_public_groups: false,
+                            autofill_new_correspondents: false,
+                            id: 1,
+                            title: "Archive".into(),
+                            photo: None,
+                        },
+                        peer: archived_peer.clone(),
+                        top_message: 1,
+                        unread_muted_peers_count: 0,
+                        unread_unmuted_peers_count: 0,
+                        unread_muted_messages_count: 0,
+                        unread_unmuted_messages_count: 0,
+                    })),
+                ],
+                messages: vec![],
+                chats: vec![sample_channel(302, 777, "Archived Group")],
+                users: vec![sample_user(301, 555, "Alice")],
+                topics: None,
+            }));
+            return Reply::Result(slice.to_bytes());
+        }
+
+        if SetTyping::from_bytes(query).is_ok() {
+            let mut s = lock(&step_srv);
+            *s += 1;
+            let current = *s;
+            let make_mention = |msg_id: i32| {
+                let msg = enums::Message::Message(Box::new(types::Message {
+                    out: false,
+                    mentioned: true,
+                    media_unread: false,
+                    silent: false,
+                    post: false,
+                    from_scheduled: false,
+                    legacy: false,
+                    edit_hide: false,
+                    pinned: false,
+                    noforwards: false,
+                    invert_media: false,
+                    offline: false,
+                    video_processing_pending: false,
+                    paid_suggested_post_stars: false,
+                    paid_suggested_post_ton: false,
+                    id: msg_id,
+                    from_id: Some(alice_peer.clone()),
+                    guestchat_via_from: None,
+                    from_boosts_applied: None,
+                    from_rank: None,
+                    peer_id: archived_peer.clone(),
+                    saved_peer_id: None,
+                    fwd_from: None,
+                    via_bot_id: None,
+                    via_business_bot_id: None,
+                    reply_to: None,
+                    date: unix_time_secs() as i32,
+                    message: format!("@you ping {msg_id}"),
+                    media: None,
+                    reply_markup: None,
+                    entities: None,
+                    views: None,
+                    forwards: None,
+                    replies: None,
+                    edit_date: None,
+                    post_author: None,
+                    grouped_id: None,
+                    reactions: None,
+                    restriction_reason: None,
+                    ttl_period: None,
+                    quick_reply_shortcut_id: None,
+                    effect: None,
+                    factcheck: None,
+                    report_delivery_until_date: None,
+                    paid_message_stars: None,
+                    suggested_post: None,
+                    schedule_repeat_period: None,
+                    summary_from_language: None,
+                    rich_message: None,
+                }));
+                let upd = enums::Updates::Updates(Box::new(types::Updates {
+                    updates: vec![enums::Update::NewChannelMessage(
+                        types::UpdateNewChannelMessage {
+                            message: msg,
+                            pts: 10 + msg_id,
+                            pts_count: 1,
+                        },
+                    )],
+                    users: vec![],
+                    chats: vec![],
+                    date: unix_time_secs() as i32,
+                    seq: 0,
+                }));
+                Reply::Update(upd.to_bytes())
+            };
+            return match current {
+                1 | 2 => make_mention(501), // 1: new live mention; 2: duplicate same ID
+                3 => make_mention(502),     // 3: new mention while chat is open
+                4 => {
+                    let expire_at = (unix_time_secs() as i32).saturating_add(1);
+                    let upd = enums::Updates::Updates(Box::new(types::Updates {
+                        updates: vec![enums::Update::NotifySettings(types::UpdateNotifySettings {
+                            peer: enums::NotifyPeer::NotifyPeer(types::NotifyPeer {
+                                peer: alice_peer.clone(),
+                            }),
+                            notify_settings: types::PeerNotifySettings {
+                                show_previews: None,
+                                silent: None,
+                                mute_until: Some(expire_at),
+                                ios_sound: None,
+                                android_sound: None,
+                                other_sound: None,
+                                stories_muted: None,
+                                stories_hide_sender: None,
+                                stories_ios_sound: None,
+                                stories_android_sound: None,
+                                stories_other_sound: None,
+                            },
+                        })],
+                        users: vec![],
+                        chats: vec![],
+                        date: unix_time_secs() as i32,
+                        seq: 0,
+                    }));
+                    Reply::Update(upd.to_bytes())
+                }
+                _ => Reply::Result(true.to_bytes()),
+            };
+        }
+
+        Reply::Silence
+    });
+
+    let alice = ChatId::User(301);
+    let archived = ChatId::Channel(302);
+    assert!(app.tick_until(|c| {
+        *lock(&archived_served) && c.snapshot_ref().dialogs.iter().any(|d| d.id == alice)
+    }));
+    for _ in 0..4 {
+        app.client.tick();
+    }
+    assert!(app.client.snapshot_ref().archived_mentions.is_empty());
+
+    // 1. New live mention in closed archived chat bumps archived mention count to 1.
+    app.client.dispatch(ClientCommand::SendTyping(alice));
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .archived_mentions
+            .iter()
+            .any(|m| m.chat == archived && m.unread_mentions_count == 1)
+    }));
+
+    // 2. Duplicate live update with the same message ID must NOT inflate the count.
+    app.client.dispatch(ClientCommand::SendTyping(alice));
+    for _ in 0..8 {
+        app.client.tick();
+    }
+    assert_eq!(
+        app.client.snapshot_ref().archived_mentions[0].unread_mentions_count,
+        1
+    );
+
+    // 3. Live mention arriving while that archived chat is open must NOT bump unread mentions.
+    app.client.dispatch(ClientCommand::OpenChat(Some(archived)));
+    app.client.tick();
+    app.client.dispatch(ClientCommand::SendTyping(alice));
+    assert!(app.tick_until(|c| c.snapshot_ref().active_messages.iter().any(|m| m.id == 502)));
+    assert_eq!(
+        app.client.snapshot_ref().archived_mentions[0].unread_mentions_count,
+        1
+    );
+
+    // 4. Timed snooze expires automatically on idle ticks with no further updates or commands.
+    app.client.dispatch(ClientCommand::SendTyping(alice));
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .dialogs
+            .iter()
+            .any(|d| d.id == alice && d.muted)
+            && c.snapshot_ref()
+                .dialog_snooze_deadlines
+                .iter()
+                .any(|d| d.chat == alice)
+    }));
+
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let mut expired = false;
+    while Instant::now() < deadline {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "waiting for a 1s wall-clock mute deadline to expire across idle ticks"
+        )]
+        std::thread::sleep(Duration::from_millis(120));
+        app.client.tick();
+        let snap = app.client.snapshot_ref();
+        let still_muted = snap
+            .dialogs
+            .iter()
+            .find(|d| d.id == alice)
+            .is_some_and(|d| d.muted);
+        if !still_muted && snap.dialog_snooze_deadlines.is_empty() {
+            expired = true;
+            break;
+        }
+    }
+    assert!(
+        expired,
+        "timed snooze should expire on idle ticks without extra network traffic"
+    );
+}

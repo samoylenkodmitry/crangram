@@ -1168,6 +1168,7 @@ impl TelegramClient {
             self.last_ttl_tick_ms = now_ms;
             secret::tick_secret_ttl(self, now_ms);
             messaging::prune_typing(self, now_ms);
+            mutes::tick_expired(self, (now_ms / 1000) as i32);
         }
 
         if !self.dirty_rebuild.is_empty() {

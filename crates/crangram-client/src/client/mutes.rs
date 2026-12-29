@@ -55,6 +55,50 @@ impl Mutes {
         list.sort_by_key(|d| d.chat.stable_key());
         list
     }
+
+    pub(super) fn prune_expired(&mut self, now: i32) -> (bool, bool) {
+        let mut dialog_expired = false;
+        let mut topic_expired = false;
+        self.deadlines.retain(|&(_, topic), until| {
+            if topic.is_none() {
+                if *until <= now {
+                    if *until > 0 {
+                        dialog_expired = true;
+                    }
+                    return false;
+                }
+            } else if *until > 0 && *until <= now {
+                *until = 0;
+                topic_expired = true;
+            }
+            true
+        });
+        (dialog_expired, topic_expired)
+    }
+}
+
+pub(super) fn tick_expired(c: &mut TelegramClient, now: i32) {
+    let (mut dialogs_changed, topics_changed) = c.mutes.prune_expired(now);
+    for dialog in c.dialogs.values_mut() {
+        let muted = c.mutes.muted(dialog.id, None, now);
+        if dialog.muted != muted {
+            dialog.muted = muted;
+            dialogs_changed = true;
+        }
+    }
+    if c.cached_snapshot
+        .dialog_snooze_deadlines
+        .iter()
+        .any(|d| d.mute_until <= now)
+    {
+        dialogs_changed = true;
+    }
+    if dialogs_changed {
+        sync::recompute_folder_unreads(c);
+        c.mark_dirty_slices(DirtySlices::DIALOGS.union(DirtySlices::MESSAGES));
+    } else if topics_changed {
+        c.mark_dirty_slices(DirtySlices::MESSAGES);
+    }
 }
 
 pub(super) fn on_update(c: &mut TelegramClient, update: &types::UpdateNotifySettings, now: i32) {

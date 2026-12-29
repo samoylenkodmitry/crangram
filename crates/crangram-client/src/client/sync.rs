@@ -1529,19 +1529,12 @@ pub(crate) fn ingest_message(
     }
     register_extracted_media(c, &mut extracted);
     super::discussion::on_message(c, msg, &extracted.message, origin);
+    let mentioned_incoming = matches!(
+        msg,
+        enums::Message::Message(m) if m.mentioned && !m.out
+    );
     if origin == MessageOrigin::Live {
         super::expressions::observe_topic_message(c, msg, extracted.chat, &extracted.message);
-        if let enums::Message::Message(m) = msg
-            && m.mentioned
-            && !m.out
-        {
-            let count = c
-                .dialog_unread_mentions
-                .entry(extracted.chat.stable_key())
-                .or_insert(0);
-            *count = count.saturating_add(1);
-            c.mark_dirty_slices(DirtySlices::DIALOGS);
-        }
     }
     let origin = match extracted.chat {
         ChatId::Channel(cid)
@@ -1552,7 +1545,15 @@ pub(crate) fn ingest_message(
         }
         _ => origin,
     };
-    messaging::append_message(c, extracted.chat, extracted.message, origin);
+    let bumped_unread = messaging::append_message(c, extracted.chat, extracted.message, origin);
+    if bumped_unread && mentioned_incoming {
+        let count = c
+            .dialog_unread_mentions
+            .entry(extracted.chat.stable_key())
+            .or_insert(0);
+        *count = count.saturating_add(1);
+        c.mark_dirty_slices(DirtySlices::DIALOGS);
+    }
 }
 
 pub(crate) fn maybe_register_push(c: &mut TelegramClient) {
