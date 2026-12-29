@@ -1118,6 +1118,17 @@ pub enum CreateChatKind {
     Supergroup,
 }
 
+/// One change to an active remote device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeviceSetting {
+    /// Recognize a new login after reviewing the device.
+    ConfirmLogin,
+    /// Permit incoming calls on this device.
+    Calls(bool),
+    /// Permit new secret chats on this device.
+    SecretChats(bool),
+}
+
 /// Summary of an active Telegram device session returned by `account.getAuthorizations`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ActiveSessionSummary {
@@ -1125,6 +1136,12 @@ pub struct ActiveSessionSummary {
     pub hash: i64,
     /// Whether this entry represents the current device.
     pub current: bool,
+    /// Telegram asks the user to review this login.
+    pub unconfirmed: bool,
+    /// The session may receive incoming calls.
+    pub accepts_calls: bool,
+    /// The session may receive new secret chats.
+    pub accepts_secret_chats: bool,
     /// Device model label (e.g., `MacBook Pro`, `iPhone 15`).
     pub device_model: String,
     /// Operating system / platform label.
@@ -1139,6 +1156,21 @@ pub struct ActiveSessionSummary {
     pub ip: String,
     /// Last active UNIX timestamp in seconds.
     pub date_active: i32,
+}
+
+impl ActiveSessionSummary {
+    /// Whether the device is eligible for this change.
+    #[must_use]
+    pub fn can_change(&self, setting: DeviceSetting) -> bool {
+        !self.current
+            && match setting {
+                DeviceSetting::ConfirmLogin => self.unconfirmed,
+                DeviceSetting::Calls(allow) => !self.unconfirmed && self.accepts_calls != allow,
+                DeviceSetting::SecretChats(allow) => {
+                    !self.unconfirmed && self.accepts_secret_chats != allow
+                }
+            }
+    }
 }
 
 /// Installed sticker pack metadata for the expression picker.
@@ -1797,6 +1829,13 @@ pub enum ClientCommand {
     OpenNotification(crate::NotificationLink),
     /// Fetches all active Telegram device sessions (`account.getAuthorizations`).
     LoadActiveSessions,
+    /// Update one permission or review a new login.
+    ChangeDevice {
+        /// Authorization identifier from the current device list.
+        hash: i64,
+        /// The sole setting to change.
+        setting: DeviceSetting,
+    },
     /// Terminates one remote Telegram session by its authorization hash.
     TerminateSession(i64),
     /// Terminates all other active Telegram sessions except the current device.

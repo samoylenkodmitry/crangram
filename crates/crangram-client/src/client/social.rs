@@ -1,4 +1,4 @@
-//! Group/channel creation, `@username`/`t.me/` link resolution, and active session management.
+//! Group/channel creation, `@username`/`t.me/` link resolution.
 
 use crangram_tl::{
     TlDeserialize,
@@ -8,8 +8,7 @@ use crangram_tl::{
 use super::{PendingRpc, TelegramClient, chat_tools, sync};
 use crate::{
     model::{
-        ActiveSessionSummary, ChatId, CreateChatKind, DialogSummary, DirtySlices, TelegramDeepLink,
-        parse_telegram_link,
+        ChatId, CreateChatKind, DialogSummary, DirtySlices, TelegramDeepLink, parse_telegram_link,
     },
     updates::{extract_chat_record, extract_user_record, peer_to_chat_id},
 };
@@ -240,79 +239,6 @@ pub(crate) fn on_invite_imported(c: &mut TelegramClient, body: &[u8], now_ms: u6
     } else {
         sync::request_initial_sync(c);
     }
-}
-
-pub(crate) fn handle_load_active_sessions(c: &mut TelegramClient) {
-    if !c.link.is_ready() {
-        return;
-    }
-    c.sessions_loading = true;
-    c.mark_dirty_slices(DirtySlices::SESSIONS);
-    c.send_rpc_tracked(
-        &functions::account::GetAuthorizations,
-        PendingRpc::GetAuthorizations,
-    );
-}
-
-pub(crate) fn on_active_sessions(c: &mut TelegramClient, body: &[u8]) {
-    c.sessions_loading = false;
-    let Ok(resp) = types::account::Authorizations::from_bytes(body) else {
-        c.mark_dirty_slices(DirtySlices::SESSIONS);
-        return;
-    };
-    let mut sessions: Vec<ActiveSessionSummary> = resp
-        .authorizations
-        .into_iter()
-        .map(|auth| ActiveSessionSummary {
-            hash: auth.hash,
-            current: auth.current,
-            device_model: auth.device_model,
-            platform: auth.platform,
-            app_name: auth.app_name,
-            app_version: auth.app_version,
-            country: auth.country,
-            ip: auth.ip,
-            date_active: auth.date_active,
-        })
-        .collect();
-    sessions.sort_by(|a, b| {
-        b.current
-            .cmp(&a.current)
-            .then_with(|| b.date_active.cmp(&a.date_active))
-    });
-    c.active_sessions = sessions;
-    c.mark_dirty_slices(DirtySlices::SESSIONS);
-}
-
-pub(crate) fn finish_sessions_loading(c: &mut TelegramClient) {
-    c.sessions_loading = false;
-    c.mark_dirty_slices(DirtySlices::SESSIONS);
-}
-
-pub(crate) fn handle_terminate_session(c: &mut TelegramClient, hash: i64) {
-    if !c.link.is_ready() || hash == 0 {
-        return;
-    }
-    c.active_sessions.retain(|s| s.hash != hash);
-    c.status_banner = Some("Session terminated".into());
-    c.mark_dirty_slices(DirtySlices::SESSIONS.union(DirtySlices::BANNER));
-    c.send_rpc_tracked(
-        &functions::account::ResetAuthorization { hash },
-        PendingRpc::ResetAuthorization,
-    );
-}
-
-pub(crate) fn handle_terminate_other_sessions(c: &mut TelegramClient) {
-    if !c.link.is_ready() {
-        return;
-    }
-    c.active_sessions.retain(|s| s.current);
-    c.status_banner = Some("All other sessions terminated".into());
-    c.mark_dirty_slices(DirtySlices::SESSIONS.union(DirtySlices::BANNER));
-    c.send_rpc_tracked(
-        &functions::auth::ResetAuthorizations,
-        PendingRpc::ResetAuthorizations,
-    );
 }
 
 fn find_local_chat_by_username(c: &TelegramClient, username: &str) -> Option<ChatId> {

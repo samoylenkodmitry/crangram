@@ -18,3 +18,5 @@ mod dialogs;
 #[path = "../support/forum.rs"]
 mod forum;
 mod topic_actions;
+
+mod devices;

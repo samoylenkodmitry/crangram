@@ -1247,6 +1247,14 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
             super::chat_tools::apply_pin_change(c, chat, &u.messages, action);
             record_channel_pts(c, u.channel_id, u.pts);
         }
+        enums::Update::NewAuthorization(login) => {
+            if login.unconfirmed {
+                c.status_banner =
+                    Some("Review a new login in Settings under Active Sessions".into());
+                c.mark_dirty_slices(DirtySlices::BANNER);
+            }
+            super::devices::load(c);
+        }
         enums::Update::DialogPinned(u) => {
             if let enums::DialogPeer::DialogPeer(dp) = &u.peer {
                 let key = peer_to_chat_id(&dp.peer).stable_key();
