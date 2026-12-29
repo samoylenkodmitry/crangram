@@ -537,8 +537,16 @@ pub(crate) fn MessagePane(
         .collectAsStateWithLifecycle()
         .get()
         .is_some();
+    let profile_open = services
+        .get()
+        .telegram
+        .chat_info()
+        .collectAsStateWithLifecycle()
+        .get()
+        .is_some();
+    let conversation_visible = !discussion_open && !profile_open;
     let auto_focus = layout.auto_focus_composer
-        && !discussion_open
+        && conversation_visible
         && dialog.as_ref().is_none_or(|d| d.can_post);
     let cf_launch = composer_focus.clone();
     CollectFlow(
@@ -844,7 +852,7 @@ pub(crate) fn MessagePane(
     // Viewport-based debounced read receipts: only advance read_inbox_max_id for messages
     // actually visible in the viewport after a brief dwell.
     let timeline_read = Rc::clone(&timeline);
-    let is_reading = is_active && !topics_open && !discussion_open;
+    let is_reading = is_active && !topics_open && conversation_visible;
     CollectFlow(
         (
             target,
@@ -1116,7 +1124,7 @@ pub(crate) fn MessagePane(
 
         Box(
             timeline_surface(
-                (!discussion_open).then_some(chat_id),
+                conversation_visible.then_some(chat_id),
                 top_chrome_h,
                 bottom_chrome_h,
             ),
