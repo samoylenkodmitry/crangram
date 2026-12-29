@@ -37,6 +37,7 @@ enum Bound {
 
 #[composable]
 pub(crate) fn DateRange(
+    owner: Option<crate::calendar_days::CalendarOwner>,
     filters: SearchDates,
     palette: CrangramPalette,
     dismiss: impl Fn() + Copy + 'static,
@@ -52,6 +53,7 @@ pub(crate) fn DateRange(
         };
         if let Some(initial) = day.or_else(|| HistoryDay::from_unix_seconds(schedule_now())) {
             DayPicker(
+                owner,
                 initial,
                 palette,
                 title,

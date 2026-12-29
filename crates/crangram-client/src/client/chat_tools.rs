@@ -30,12 +30,14 @@ pub(super) fn cancel_chat_navigation(c: &mut TelegramClient) {
         )
     });
     super::member_directory::close(c);
+    super::calendar::clear(c);
     c.in_chat_search = None;
     c.jump_target_message_id = None;
 }
 
 pub(super) fn disconnect_searches(c: &mut TelegramClient) {
     super::pinned::disconnect(c);
+    super::calendar::disconnect(c);
     for phase in [&mut c.dialog_search.phase, &mut c.contact_search.phase]
         .into_iter()
         .chain(c.in_chat_search.as_mut().map(|s| &mut s.phase))

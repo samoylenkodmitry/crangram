@@ -4,6 +4,8 @@
 #![deny(missing_docs)]
 
 pub mod audio_bridge;
+mod calendar;
+pub use calendar::{CalendarPage, CalendarSource, CalendarStatus, CalendarWindow};
 mod cdn;
 pub mod client;
 pub mod dc_link;

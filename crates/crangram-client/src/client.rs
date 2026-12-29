@@ -14,6 +14,7 @@ mod member_directory;
 pub use discussion_peer::DiscussionPeer;
 mod draft_target;
 pub use draft_target::DraftTarget;
+mod calendar;
 mod expressions;
 mod file_reference;
 mod forwarding;
@@ -173,6 +174,10 @@ pub(crate) enum PendingRpc {
     SearchChatMessages {
         chat: ChatId,
         query: crate::ChatQuery,
+    },
+    Calendar {
+        window: crate::CalendarWindow,
+        through: crate::HistoryDay,
     },
     JumpToDate(jump_date::Lookup),
     JumpToMessage {
@@ -392,6 +397,7 @@ pub struct TelegramClient {
     pub(crate) in_chat_search: Option<InChatSearchState>,
     pub(crate) member_directory: Option<crate::MemberDirectory>,
     pub(crate) jump_target_message_id: Option<i64>,
+    calendar: Option<Arc<crate::CalendarPage>>,
     pub(crate) chat_info: Option<ChatInfoView>,
     pub(crate) active_sessions: Vec<ActiveSessionSummary>,
     pub(crate) sessions_loading: bool,
@@ -581,6 +587,7 @@ impl TelegramClient {
             in_chat_search: None,
             member_directory: None,
             jump_target_message_id: None,
+            calendar: None,
             chat_info: None,
             active_sessions: Vec::new(),
             sessions_loading: false,
@@ -840,6 +847,9 @@ impl TelegramClient {
                     chat_tools::cancel_jump(self);
                 }
             }
+            ClientCommand::LoadCalendar(window) => calendar::open(self, window),
+            ClientCommand::MoreCalendar(window) => calendar::more(self, window),
+            ClientCommand::CloseCalendar(source) => calendar::close(self, source),
             ClientCommand::JumpToDate { chat, day } => jump_date::start(self, chat, day),
             ClientCommand::JumpToMessage { chat, message_id } => {
                 chat_tools::handle_jump_to_message(self, chat, message_id);
@@ -1319,6 +1329,9 @@ impl TelegramClient {
             PendingRpc::SearchChatMessages { chat, query } => {
                 chat_tools::on_chat_search_results(self, chat, &query, body);
             }
+            PendingRpc::Calendar { window, through } => {
+                calendar::receive(self, window, through, body);
+            }
             PendingRpc::JumpToDate(lookup) => lookup.on_result(self, body),
             PendingRpc::JumpToMessage { chat, target_id } => {
                 chat_tools::on_jump_history(self, chat, target_id, body);
@@ -1611,6 +1624,10 @@ impl TelegramClient {
             }
             PendingRpc::SearchChatMessages { chat, query } => {
                 chat_tools::on_chat_search_error(self, chat, &query);
+                return;
+            }
+            PendingRpc::Calendar { .. } => {
+                calendar::failed(self);
                 return;
             }
             PendingRpc::JumpToDate(_) | PendingRpc::JumpToMessage { .. } => {
@@ -2210,6 +2227,9 @@ impl TelegramClient {
             self.cached_snapshot.pending_export = self.pending_export.clone();
         }
 
+        if mask.intersects(DirtySlices::CALENDAR) {
+            self.cached_snapshot.calendar = self.calendar.clone();
+        }
         if mask.intersects(DirtySlices::DOWNLOADS) {
             self.cached_snapshot.downloads = self
                 .file_downloads
@@ -2289,6 +2309,7 @@ fn empty_snapshot() -> AppSnapshot {
         active_forum_topic_id: None,
         contact_search_results: Vec::new(),
         pending_export: None,
+        calendar: None,
         downloads: Arc::default(),
         dark_theme_override: None,
         has_more_dialogs: false,

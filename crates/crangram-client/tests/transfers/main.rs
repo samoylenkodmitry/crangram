@@ -17,6 +17,7 @@ mod tags;
 mod verification;
 
 mod blocked;
+mod calendar;
 mod dialog_batch;
 mod dialog_mark;
 mod dialogs;
