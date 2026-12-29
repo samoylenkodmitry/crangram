@@ -20,12 +20,15 @@ const FORUM: ChatId = ChatId::Channel(700);
 
 fn topic(id: i32, title: &str) -> ForumTopicSummary {
     ForumTopicSummary {
+        mute_override: false,
         muted: false,
         draft: None,
         id,
         title: title.into(),
         top_message: 90,
         unread_count: 0,
+        unread_mentions_count: 0,
+        unread_reactions_count: 0,
         pinned: false,
         closed: false,
         read_max_id: 90,
@@ -408,15 +411,64 @@ fn the_header_protects_the_member_count_on_a_scrolled_forum_and_in_its_thread() 
 }
 
 #[test]
+fn the_schedule_labels_its_topic_and_drops_stale_confirmation_on_switch() {
+    use std::sync::Arc;
+
+    use crangram_client::{
+        OutboxStatus, ScheduleDate, ScheduledId, ScheduledMessage, ScheduledOutbox,
+    };
+    let mut view = open(forum());
+    view.robot.set_viewport(320, 640);
+    view.robot.wait_for_motion();
+    view.tap("forum-topic-42");
+    view.tap("composer-attach-btn");
+    view.tap("composer-outbox");
+    assert!(view.sent.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::Scheduled(FORUM, crangram_client::ScheduledAction::Open)
+    )));
+    for (id, label) in [
+        (Some(42), Some("Topic · Releases")),
+        (Some(1), Some("Topic · General")),
+        (None, None),
+    ] {
+        let mut state = view.server.value();
+        state.active_forum_topic_id = id;
+        let mut queue = ScheduledOutbox::open_for(FORUM, id).expect("cloud forum");
+        queue.status = OutboxStatus::Ready;
+        queue.messages.push(ScheduledMessage {
+            id: ScheduledId(6),
+            date: ScheduleDate::At(100),
+            text: "Reminder".into(),
+            repeat_period: None,
+            invert_media: false,
+        });
+        state.outbox = Some(Arc::new(queue));
+        view.server.set(state);
+        view.robot.wait_for_motion();
+        if let Some(label) = label {
+            view.robot.find_by_text(label).assert_exists();
+        } else {
+            assert!(!view.robot.find_by_tag("scheduled-topic").exists());
+        }
+        assert!(!view.robot.find_by_tag("scheduled-confirm").exists());
+        view.tap("scheduled-delete-6");
+        view.robot.find_by_tag("scheduled-confirm").assert_exists();
+    }
+}
+
+#[test]
 fn topic_actions_target_the_pressed_row_and_leave_the_list_open() {
     use crangram_client::TopicAction;
     for (topic_id, label, action) in [
         (1, "Mute topic", TopicAction::Mute),
         (42, "Unmute topic", TopicAction::Unmute),
         (42, "Mark as read", TopicAction::MarkRead),
+        (42, "Use group settings", TopicAction::UseGroupSettings),
     ] {
         let mut snap = forum();
         snap.forum_topics[1].muted = true;
+        snap.forum_topics[1].mute_override = true;
         snap.forum_topics[1].unread_count = 3;
         snap.forum_topics[1].read_max_id = 87;
         let mut view = open(snap);
@@ -444,6 +496,10 @@ fn topic_actions_target_the_pressed_row_and_leave_the_list_open() {
             view.robot.find_by_text("Mark as read").exists(),
             topic_id == 42
         );
+        assert_eq!(
+            view.robot.find_by_text("Use group settings").exists(),
+            topic_id == 42
+        );
         assert!(view.robot.find_by_text(label).click(), "{label}");
         view.robot.wait_for_motion();
         assert!(!view.robot.find_by_text(label).exists());
@@ -466,5 +522,38 @@ fn topic_actions_target_the_pressed_row_and_leave_the_list_open() {
             })
             .collect();
         assert_eq!(actions, [(FORUM, topic_id, action)]);
+    }
+}
+
+#[test]
+fn copying_a_topic_keeps_the_list_open_and_uses_the_root_instead_of_the_latest_post() {
+    for (username, id, expected) in [
+        (Some("test_group"), 42, "https://t.me/test_group/42"),
+        (None, TopicHistory::GENERAL, "https://t.me/c/700/1"),
+    ] {
+        let mut snap = forum();
+        snap.dialogs[0].username = username.map(str::to_owned);
+        let mut view = open(snap);
+        view.robot.set_viewport(320, 640);
+        view.robot.wait_for_motion();
+        view.robot
+            .shell_mut()
+            .set_pointer_source(cranpose::prelude::PointerSource::Touch);
+        assert!(
+            view.robot
+                .find_by_tag(&format!("forum-topic-{id}"))
+                .long_press()
+        );
+        view.robot.wait_for_motion();
+        assert!(view.robot.find_by_text("Copy topic link").click());
+        view.robot.wait_for_motion();
+        assert!(view.shows_topics());
+        assert!(!view.robot.find_by_tag("row-action-menu").exists());
+        let copied = view
+            .robot
+            .shell_mut()
+            .app_context()
+            .enter(cranpose::clipboard_session::clipboard_read_text);
+        assert_eq!(copied.as_deref(), Some(expected));
     }
 }

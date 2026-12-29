@@ -1,0 +1,66 @@
+//! Store-scoped ViewModel driving the Telegram deep-link & private-invite preview modal (`D09`).
+
+use coroflow::{MainScope, StateFlow};
+use crangram_client::{ChatId, ClientCommand, DeepLinkPreviewState};
+
+use crate::data::{AppServices, DialogsSlice, TelegramRepository};
+
+pub(crate) struct DeepLinkViewModel {
+    telegram: TelegramRepository,
+    state: StateFlow<DeepLinkPreviewState>,
+    dialogs: StateFlow<DialogsSlice>,
+    _scope: MainScope,
+}
+
+impl DeepLinkViewModel {
+    pub(crate) fn new(scope: MainScope, services: &AppServices) -> Self {
+        Self {
+            telegram: services.telegram.clone(),
+            state: services.telegram.deep_link_preview(),
+            dialogs: services.telegram.dialogs(),
+            _scope: scope,
+        }
+    }
+
+    pub(crate) fn state(&self) -> StateFlow<DeepLinkPreviewState> {
+        self.state.clone()
+    }
+
+    pub(crate) fn dialogs(&self) -> StateFlow<DialogsSlice> {
+        self.dialogs.clone()
+    }
+
+    pub(crate) fn on_confirm_invite(&self, hash: String) {
+        self.telegram
+            .dispatch(ClientCommand::ConfirmPrivateInviteJoin { hash });
+    }
+
+    pub(crate) fn on_open_chat(&self, chat: ChatId) {
+        self.telegram.dispatch(ClientCommand::CloseDeepLinkPreview);
+        self.telegram.dispatch(ClientCommand::OpenChat(Some(chat)));
+    }
+
+    pub(crate) fn on_confirm_bot_start(&self, target_chat: Option<ChatId>) {
+        self.telegram
+            .dispatch(ClientCommand::ConfirmBotStart { target_chat });
+    }
+
+    pub(crate) fn on_install_sticker_pack(&self, short_name: String) {
+        self.telegram
+            .dispatch(ClientCommand::ConfirmInstallStickerPack { short_name });
+    }
+
+    pub(crate) fn on_join_folder(&self, slug: String) {
+        self.telegram
+            .dispatch(ClientCommand::ConfirmJoinFolderInvite { slug });
+    }
+
+    pub(crate) fn on_apply_share(&self, chat: ChatId) {
+        self.telegram
+            .dispatch(ClientCommand::ApplyShareIntent { chat });
+    }
+
+    pub(crate) fn on_close(&self) {
+        self.telegram.dispatch(ClientCommand::CloseDeepLinkPreview);
+    }
+}

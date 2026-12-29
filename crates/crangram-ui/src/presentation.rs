@@ -5,6 +5,7 @@ mod auth_view_model;
 mod calendar_view_model;
 mod call_view_model;
 mod chat_view_model;
+mod deep_link_view_model;
 mod dialog_list_view_model;
 mod discussion_view_model;
 mod extended_profile_view_model;
@@ -12,12 +13,15 @@ mod forward_view_model;
 mod glass_view_model;
 mod link_editor;
 mod media_player_view_model;
+mod media_target;
+pub(crate) use media_target::MediaTarget;
 mod new_chat_view_model;
 mod outbox_view_model;
 mod search_author;
 mod search_link;
 mod search_query;
 mod secret_sheet_view_model;
+mod settings_page;
 mod settings_view_model;
 mod shared_media_view_model;
 
@@ -26,6 +30,7 @@ pub(crate) use auth_view_model::{AuthViewModel, AuthViewState};
 pub(crate) use calendar_view_model::CalendarViewModel;
 pub(crate) use call_view_model::{CallPresentation, CallViewModel};
 pub(crate) use chat_view_model::{ChatViewModel, ComposerMode, ForumPage, ReplyPreview};
+pub(crate) use deep_link_view_model::DeepLinkViewModel;
 pub(crate) use dialog_list_view_model::{
     ChatList, DialogListUiState, DialogListViewModel, ListPlace,
 };
@@ -43,5 +48,6 @@ pub(crate) use search_author::SearchAuthor;
 pub(crate) use search_link::SearchLink;
 pub(crate) use search_query::search_queries;
 pub(crate) use secret_sheet_view_model::SecretSheetViewModel;
+pub(crate) use settings_page::SettingsPage;
 pub(crate) use settings_view_model::{SettingsViewData, SettingsViewModel};
 pub(crate) use shared_media_view_model::{InfoTabMode, MediaAction, SharedMediaViewModel};
