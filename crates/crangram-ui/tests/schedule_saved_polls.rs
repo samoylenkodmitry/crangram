@@ -202,7 +202,12 @@ fn answered_quiz_shows_explanation_and_hides_retract() {
 fn poll_composer_validates_and_creates_quiz_from_attach_tray_on_narrow_screen() {
     let commands = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&commands);
-    let mut robot = render(conversation(), move |cmd| sink.borrow_mut().push(cmd));
+    // Other commands, such as saving a draft, can arrive during this dialog.
+    let mut robot = render(conversation(), move |cmd| {
+        if let ClientCommand::CreatePoll(draft) = cmd {
+            sink.borrow_mut().push(draft);
+        }
+    });
     robot.set_viewport(320, 640);
     robot.wait_for_motion();
 
@@ -213,10 +218,10 @@ fn poll_composer_validates_and_creates_quiz_from_attach_tray_on_narrow_screen() 
     robot.find_by_tag("poll-composer-dialog").assert_exists();
 
     // Tapping disabled submit with empty question must neither submit nor dismiss modal.
-    let before = commands.borrow().len();
+    assert_poll_submit(&mut robot, false);
     let _ = robot.find_by_tag("poll-create-submit").click();
     robot.wait_for_motion();
-    assert_eq!(commands.borrow().len(), before);
+    assert!(commands.borrow().is_empty());
     robot.find_by_tag("poll-composer-dialog").assert_exists();
 
     // Fill question, two options, toggle public + quiz mode, mark option 1, enter explanation.
@@ -235,24 +240,34 @@ fn poll_composer_validates_and_creates_quiz_from_attach_tray_on_narrow_screen() 
     assert!(robot.shell_mut().on_paste("Pure Rust!"));
     robot.wait_for_motion();
 
+    assert_poll_submit(&mut robot, true);
     assert!(robot.find_by_tag("poll-create-submit").click());
     robot.wait_for_motion();
 
-    assert!(
-        commands.borrow().iter().any(|cmd| matches!(
-            cmd,
-            ClientCommand::CreatePoll(draft)
-                if draft.chat == CHAT
-                    && draft.question == "Best UI toolkit?"
-                    && draft.options == ["Other", "**Cranpose**"]
-                    && !draft.anonymous
-                    && draft.quiz
-                    && !draft.multiple_choice
-                    && draft.correct_option == Some(1)
-                    && draft.solution == "Pure Rust!"
-        )),
-        "expected CreatePoll draft, got: {:?}",
-        commands.borrow()
+    let submitted = commands.borrow();
+    let [draft] = submitted.as_slice() else {
+        panic!("expected exactly one poll submission");
+    };
+    assert_eq!(draft.chat, CHAT);
+    assert_eq!(draft.question, "Best UI toolkit?");
+    assert_eq!(draft.options, ["Other", "**Cranpose**"]);
+    assert!(!draft.anonymous);
+    assert!(draft.quiz);
+    assert!(!draft.multiple_choice);
+    assert_eq!(draft.correct_option, Some(1));
+    assert_eq!(draft.solution, "Pure Rust!");
+}
+
+fn assert_poll_submit(robot: &mut support::Robot, enabled: bool) {
+    let tree = cranpose_testing::placed_semantics_from_shell(robot.shell_mut()).expect("screen");
+    let submit = tree
+        .find_by_tag("poll-create-submit")
+        .expect("submit button");
+    assert_eq!(submit.enabled, enabled);
+    assert_eq!(submit.clickable, enabled);
+    assert_eq!(
+        submit.widget_role,
+        Some(cranpose::SemanticsWidgetRole::Button)
     );
 }
 

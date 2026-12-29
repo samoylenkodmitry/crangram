@@ -10,14 +10,14 @@ use cranpose::{
         Alignment, AnimatedVisibility, Box, BoxSpec, Brush, Canvas, Color, Column, ColumnSpec,
         ContentScale, CornerRadii, ImageRequest, LinearArrangement, LinkedText, Modifier, Point,
         Rect, Row, RowSpec, Size, Text, TextOptions, TextOverflow, TextWithOptions,
-        VerticalAlignment, composable, expand_horizontally, fade_in, fade_out, local_uri_handler,
-        rememberMutableStateOf, scale_in, scale_out, shrink_horizontally,
+        VerticalAlignment, composable, expand_horizontally, fade_in, fade_out, key,
+        local_uri_handler, rememberMutableStateOf, scale_in, scale_out, shrink_horizontally,
     },
     text::{AnnotatedString, FontWeight, LinkAnnotation},
     widgets::{CircularProgressIndicator, FlowRow, FlowSpec},
 };
 use cranpose_animation::{animateColorAsState, animateFloatAsState};
-use cranpose_coroflow::{Handle, StateFlowCollect};
+use cranpose_coroflow::{Handle, StateFlowCollect, ViewModelStoreOwner};
 
 use crate::{
     file_progress::{DownloadRing, rememberDownloadPercent},
@@ -398,7 +398,7 @@ pub(crate) fn AudioAttachment(
     let chat = data.chat;
     let message_id = data.message_id;
     let downloaded = data.downloaded;
-    let is_pending = media_state.pending_play == Some((chat, message_id));
+    let is_pending = media_state.waiting_for(chat, message_id);
     // An Ogg file plays after all of it is here. The others play while they load.
     let busy = is_pending;
     let percent = if data.downloading {
@@ -1281,53 +1281,157 @@ pub(crate) fn VenueAttachment(data: VenueViewData, palette: CrangramPalette) {
     );
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct GeoLiveViewData {
+    pub(crate) chat: ChatId,
+    pub(crate) message_id: i64,
+    pub(crate) sent_date: i64,
+    pub(crate) lat: f64,
+    pub(crate) lon: f64,
+    pub(crate) period_secs: i32,
+    pub(crate) outgoing: bool,
+}
+
+// Recalculate the interval on lifecycle restart. An extension cancels the old deadline.
 #[composable]
-pub(crate) fn GeoLiveAttachment(lat: f64, lon: f64, period_secs: i32, palette: CrangramPalette) {
+fn rememberLiveShareActive(deadline: Option<i64>) -> bool {
+    use cranpose_coroflow::FlowCollect;
+    let Some(seconds) = deadline.and_then(|time| u64::try_from(time).ok()) else {
+        return false;
+    };
+    let end = seconds.saturating_mul(1000);
+    key(end, move || {
+        coroflow::flow(async move |emitter| {
+            let remaining = end.saturating_sub(cranpose_services::unix_time_ms());
+            if remaining > 0 {
+                coroflow::delay(std::time::Duration::from_millis(remaining)).await;
+            }
+            emitter.emit(false).await;
+        })
+        .collectAsStateWithLifecycle(cranpose_services::unix_time_ms() < end)
+        .get()
+    })
+}
+
+#[composable]
+pub(crate) fn GeoLiveAttachment(
+    data: GeoLiveViewData,
+    palette: CrangramPalette,
+    vm: Handle<ChatViewModel>,
+) {
     let uri = local_uri_handler().current();
-    let maps_url = format!("https://maps.google.com/?q={lat:.5},{lon:.5}");
-    let mins = (period_secs.max(0) / 60).max(1);
+    let maps_url = format!("https://maps.google.com/?q={:.5},{:.5}", data.lat, data.lon);
+    let deadline = crangram_client::live_location_deadline(data.sent_date, data.period_secs);
+    let active = rememberLiveShareActive(deadline);
+    let editable = active && data.outgoing && data.message_id > 0;
+    let editing = key((data.chat, data.message_id, editable), || {
+        rememberMutableStateOf(|| false)
+    });
+    let manual = if data.outgoing { " · Manual" } else { "" };
+    let mins = (data.period_secs.max(0) / 60).max(1);
+    let header_label = if deadline.is_none() {
+        "Live Location · Stopped".to_owned()
+    } else if !active {
+        "Live Location · Expired".to_owned()
+    } else if mins >= 60 && mins % 60 == 0 {
+        format!("Live Location ({}h{manual})", mins / 60)
+    } else {
+        format!("Live Location ({mins}m{manual})")
+    };
+    let icon_color = if active {
+        palette.secret_green
+    } else {
+        palette.text_muted
+    };
     Column(
-        Modifier::empty()
-            .width_in(190.0, 280.0)
-            .background(palette.code_bg)
-            .rounded_corners(10.0)
-            .padding(10.0),
+        crate::glass::row(
+            Modifier::empty().width_in(190.0, 280.0),
+            14.0,
+            palette.surface,
+        )
+        .padding(10.0),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(4.0)),
         move || {
+            let title = header_label.clone();
             Row(
                 Modifier::empty(),
                 RowSpec::new()
                     .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
                     .vertical_alignment(VerticalAlignment::CenterVertically),
                 move || {
-                    VectorIcon(IconKind::Location, palette.secret_green, 15.0);
+                    VectorIcon(IconKind::Location, icon_color, 15.0);
                     Text(
-                        format!("Live Location ({mins}m)"),
+                        title.clone(),
                         Modifier::empty(),
                         text_style(13.0, FontWeight::SEMI_BOLD, palette.text_primary),
                     );
                 },
             );
             Text(
-                format!("{lat:.5}, {lon:.5}"),
+                format!("{:.5}, {:.5}", data.lat, data.lon),
                 Modifier::empty(),
                 text_style(12.0, FontWeight::NORMAL, palette.text_secondary),
             );
-            let url = maps_url.clone();
-            let u = Rc::clone(&uri);
-            Text(
-                "Open in Maps",
-                Modifier::empty()
-                    .clickable(move |_: Point| {
-                        if let Err(err) = u.open_uri(&url) {
-                            log::warn!("failed to open live geo URL: {err}");
-                        }
-                    })
-                    .padding_vertical(2.0),
-                link_style(12.0, palette.accent_text),
+            let url_row = maps_url.clone();
+            let uri_row = Rc::clone(&uri);
+            FlowRow(
+                Modifier::empty().fill_max_width(),
+                FlowSpec::new()
+                    .main_axis_spacing(12.0)
+                    .cross_axis_spacing(6.0),
+                move || {
+                    let url = url_row.clone();
+                    let u = Rc::clone(&uri_row);
+                    PillButton(
+                        "Open in Maps".into(),
+                        palette.surface,
+                        palette.text_primary,
+                        Modifier::empty(),
+                        move || {
+                            if let Err(err) = u.open_uri(&url) {
+                                log::warn!("failed to open live geo URL: {err}");
+                            }
+                        },
+                    );
+                    if editable {
+                        PillButton(
+                            "Update".into(),
+                            palette.accent_soft,
+                            palette.accent_text,
+                            Modifier::empty()
+                                .test_tag(format!("geo-live-edit-{}", data.message_id)),
+                            move || editing.set(true),
+                        );
+                        PillButton(
+                            "Stop Sharing".into(),
+                            palette.danger_soft,
+                            palette.danger_red,
+                            Modifier::empty()
+                                .test_tag(format!("geo-live-stop-{}", data.message_id)),
+                            move || {
+                                vm.get().on_update_live_location(
+                                    data.chat,
+                                    data.message_id,
+                                    crangram_client::LiveLocationAction::Stop,
+                                );
+                            },
+                        );
+                    }
+                },
             );
         },
     );
+    if editable && editing.get() {
+        ViewModelStoreOwner(move || {
+            crate::location_contact_dialog::LocationPickerDialog(
+                data.chat,
+                crate::location_contact_dialog::LocationTarget::Update(data.message_id),
+                vm,
+                palette,
+                Callback::new(move || editing.set(false)),
+            );
+        });
+    }
 }
 
 #[composable]

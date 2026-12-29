@@ -127,12 +127,15 @@ fn a_forum_topic_and_group_seen_by_dispatch_commands() {
     snap.active_chat = Some(forum_chat);
     snap.forum_topics = vec![
         ForumTopicSummary {
+            mute_override: false,
             muted: false,
             draft: None,
             id: 1,
             title: "General".into(),
             top_message: 50,
             unread_count: 3,
+            unread_mentions_count: 0,
+            unread_reactions_count: 0,
             pinned: true,
             closed: false,
             read_max_id: 47,
@@ -141,12 +144,15 @@ fn a_forum_topic_and_group_seen_by_dispatch_commands() {
             time_label: "11:58".into(),
         },
         ForumTopicSummary {
+            mute_override: false,
             muted: false,
             draft: None,
             id: 42,
             title: "Announcements".into(),
             top_message: 49,
             unread_count: 0,
+            unread_mentions_count: 0,
+            unread_reactions_count: 0,
             pinned: false,
             closed: false,
             read_max_id: 49,
