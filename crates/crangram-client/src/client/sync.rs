@@ -26,7 +26,7 @@ use crate::{
     },
 };
 
-const INITIAL_HISTORY_LIMIT: i32 = 40;
+pub(super) const INITIAL_HISTORY_LIMIT: i32 = 40;
 const DIALOGS_LIMIT: i32 = 60;
 const CHANNEL_DIFF_LIMIT: i32 = 100;
 

@@ -122,6 +122,7 @@ pub(crate) fn conversation() -> AppSnapshot {
         active_forum_topic_id: None,
         contact_search_results: vec![],
         pending_export: None,
+        calendar: None,
         downloads: Default::default(),
         dark_theme_override: None,
         has_more_dialogs: false,

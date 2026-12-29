@@ -2320,7 +2320,7 @@ fn extract_document_media(
     (Some(attachment), None, deferred)
 }
 
-fn inline_photo_preview(sizes: &[enums::PhotoSize]) -> Option<SharedBytes> {
+pub(crate) fn inline_photo_preview(sizes: &[enums::PhotoSize]) -> Option<SharedBytes> {
     sizes
         .iter()
         .find_map(|size| match size {

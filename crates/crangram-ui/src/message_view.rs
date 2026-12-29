@@ -693,6 +693,7 @@ pub(crate) fn MessagePane(
         .get();
     if let Some(day) = selected_day {
         crate::schedule_picker::HistoryCalendar(
+            crate::calendar_days::CalendarOwner::Chat(chat_id, vm),
             day,
             palette,
             move || vm.get().on_history_calendar(None),
