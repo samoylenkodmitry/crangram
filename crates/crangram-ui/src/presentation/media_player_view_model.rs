@@ -156,6 +156,25 @@ impl MediaPlayerViewModel {
         self.state.set(next);
     }
 
+    pub(crate) fn on_play_shared_voice(&self, chat: ChatId, message_id: i64) -> bool {
+        if self.telegram.active_chat().value() != Some(chat)
+            || !self
+                .telegram
+                .messages()
+                .value()
+                .active_messages
+                .iter()
+                .any(|m| {
+                    m.id == message_id
+                        && matches!(m.attachment, Some(MessageAttachment::VoiceNote { .. }))
+                })
+        {
+            return false;
+        }
+        toggle_voice(&self.telegram, chat, message_id);
+        true
+    }
+
     pub(crate) fn on_play_shared_audio(&self, chat: ChatId, message_id: i64) -> bool {
         if self.telegram.active_chat().value() != Some(chat) {
             return false;

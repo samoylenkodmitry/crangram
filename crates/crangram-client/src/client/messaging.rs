@@ -218,7 +218,15 @@ pub(crate) fn handle_edit_message(
     let Some(peer) = c.input_peer_for(chat) else {
         return;
     };
-    let parsed = parse_markdown(&text);
+    let mut parsed = parse_markdown(&text);
+    if let Some(original) = c
+        .messages
+        .get(&chat.stable_key())
+        .and_then(|items| items.iter().find(|m| m.id == message_id))
+        .or_else(|| super::discussion::find_message(c, chat, message_id))
+    {
+        parsed.preserve_quotes(&original.text, &original.entities);
+    }
     let body = parsed.text;
     let tl_entities = encode_entities(&body, &parsed.entities);
     let req = functions::messages::EditMessage {
@@ -538,7 +546,10 @@ pub(crate) fn handle_request_export_media(c: &mut TelegramClient, chat: ChatId, 
             .and_then(|rows| rows.iter().find(|m| m.id == message_id)),
         other => downloads::cloud_message(c, other, message_id),
     };
-    if message.is_some_and(|m| m.protected) {
+    // The local media cache can outlive a message or a change to chat permissions.
+    if message.is_none_or(|m| m.protected || m.attachment.is_none())
+        || crate::updates::chat_protected(chat, &c.chats)
+    {
         return;
     }
     let attachment = message.and_then(|m| m.attachment.as_ref());

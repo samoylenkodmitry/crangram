@@ -436,6 +436,8 @@ pub enum TextStyleKind {
     Hashtag,
     /// Block quote.
     Blockquote,
+    /// An expandable block quotation folded by default.
+    ExpandableBlockquote,
 }
 
 /// Styled range within a message body (byte offsets in UTF-8 `text`).
@@ -960,6 +962,16 @@ pub enum MessagePinAction {
 /// Shared content tab shown inside the chat info drawer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SharedMediaTab {
+    /// Still images.
+    Photos,
+    /// Video clips other than round notes or animations.
+    Videos,
+    /// Recorded voice messages.
+    Voice,
+    /// Round video notes.
+    VideoNotes,
+    /// Animated clips.
+    Gifs,
     /// Photos and videos.
     Media,
     /// Uploaded documents and files.
@@ -1045,6 +1057,8 @@ pub struct ChatInfoView {
     pub active_tab: SharedMediaTab,
     /// Whether the active shared content tab is loading from Telegram.
     pub shared_loading: bool,
+    /// Exclusive message boundary for the next page of this tab.
+    pub shared_older: Option<i32>,
     /// Shared content items for `active_tab`.
     pub shared_items: Vec<SharedMediaItem>,
     /// Optional avatar bytes.
@@ -1776,6 +1790,13 @@ pub enum ClientCommand {
         /// Target chat.
         chat: ChatId,
         /// Selected shared content tab.
+        tab: SharedMediaTab,
+    },
+    /// Fetches an older page for the visible profile tab.
+    LoadOlderSharedMedia {
+        /// Profile with a visible page.
+        chat: ChatId,
+        /// Tab that owns the page.
         tab: SharedMediaTab,
     },
     /// Blocks or unblocks a user peer.

@@ -461,3 +461,39 @@ fn a_global_banner_leaves_the_chat_header_visible() {
         "Status {status:?} covers title {title:?}"
     );
 }
+
+#[test]
+fn an_expanded_quote_keeps_the_selection_offset_in_the_whole_message() {
+    let mut snap = conversation();
+    let msg = &mut snap.active_messages[0];
+    let prefix = "🦀\n";
+    let quote = "🦀 цитата конце";
+    msg.text = format!("{prefix}{quote}\nAfter");
+    msg.entities = vec![crangram_client::TextSpan {
+        start: prefix.len(),
+        end: prefix.len() + quote.len(),
+        kind: crangram_client::TextStyleKind::ExpandableBlockquote,
+    }];
+    let sent = Rc::new(RefCell::new(None));
+    let result = Rc::clone(&sent);
+    let mut robot = render(snap, move |command| {
+        if let ClientCommand::SendText { quote, .. } = command {
+            *result.borrow_mut() = quote;
+        }
+    });
+    robot.find_by_text("After").assert_exists();
+    for action in ["Expand quote", "Collapse quote", "Expand quote"] {
+        assert!(robot.find_by_text(action).click(), "{action}");
+        robot.wait_for_motion();
+    }
+    selection::hold_message(&mut robot, quote);
+    assert!(robot.find_by_text("Quote").click());
+    robot.wait_for_motion();
+    robot.find_by_text("Quoting").assert_exists();
+    assert!(robot.shell_mut().on_ime_action(ImeAction::Send));
+    robot.wait_for_motion();
+    let selected = sent.borrow();
+    let selection = selected.as_ref().expect("selected text");
+    assert_eq!(selection.text(), "цитата");
+    assert_eq!(selection.offset(), 6);
+}

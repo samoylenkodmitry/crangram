@@ -197,6 +197,7 @@ fn style_for_tag(tag: &str, attrs: &str, pre_state: PreState) -> Option<TextStyl
         "pre" => Some(TextStyleKind::Pre {
             language: String::new(),
         }),
+        "blockquote" if has_expandable_attr(attrs) => Some(TextStyleKind::ExpandableBlockquote),
         "blockquote" => Some(TextStyleKind::Blockquote),
         "a" => extract_attr(attrs, "href")
             .filter(|url| {
@@ -209,6 +210,33 @@ fn style_for_tag(tag: &str, attrs: &str, pre_state: PreState) -> Option<TextStyl
         "span" => style_from_inline_css(attrs),
         _ => None,
     }
+}
+
+// HTML boolean attributes may be bare or have a value. Skip quoted
+// attribute values so a title containing "expandable" does not opt in.
+fn has_expandable_attr(mut attrs: &str) -> bool {
+    while !attrs.is_empty() {
+        let end = attrs
+            .find(|c: char| c.is_ascii_whitespace() || c == '=')
+            .unwrap_or(attrs.len());
+        if attrs[..end].eq_ignore_ascii_case("expandable") {
+            return true;
+        }
+        attrs = attrs[end..].trim_start();
+        if let Some(rest) = attrs.strip_prefix('=') {
+            let value = rest.trim_start();
+            attrs = match value.as_bytes().first() {
+                Some(b'\'' | b'"') => value[1..]
+                    .split_once(char::from(value.as_bytes()[0]))
+                    .map_or("", |(_, rest)| rest),
+                _ => value
+                    .split_once(char::is_whitespace)
+                    .map_or("", |(_, rest)| rest),
+            }
+            .trim_start();
+        }
+    }
+    false
 }
 
 fn style_from_inline_css(attrs: &str) -> Option<TextStyleKind> {
@@ -432,9 +460,9 @@ pub fn encode_entities(text: &str, spans: &[TextSpan]) -> Vec<enums::MessageEnti
                     url: url.clone(),
                 })
             }
-            TextStyleKind::Blockquote => {
+            TextStyleKind::Blockquote | TextStyleKind::ExpandableBlockquote => {
                 enums::MessageEntity::Blockquote(types::MessageEntityBlockquote {
-                    collapsed: false,
+                    collapsed: matches!(span.kind, TextStyleKind::ExpandableBlockquote),
                     offset,
                     length,
                 })
@@ -623,4 +651,66 @@ fn parse_markdown_link(rest: &str) -> Option<(&str, &str, usize)> {
     }
     let consumed = close_bracket + 1 + close_paren + 1;
     Some((label, url, consumed))
+}
+
+impl RichText {
+    /// Carry block quotation boundaries through a plain text edit. The editor
+    /// supplies a replacement string without the original Telegram entities.
+    pub fn preserve_quotes(&mut self, original: &str, entities: &[TextSpan]) {
+        let is_quote = |span: &TextSpan| {
+            matches!(
+                span.kind,
+                TextStyleKind::Blockquote | TextStyleKind::ExpandableBlockquote
+            )
+        };
+        if !entities.iter().any(is_quote) {
+            return;
+        }
+        // The unchanged prefix and suffix delimit the replacement in each
+        // string. Count full scalars to avoid splitting a UTF-8 code point.
+        let prefix = original
+            .chars()
+            .zip(self.text.chars())
+            .take_while(|(a, b)| a == b)
+            .map(|(c, _)| c.len_utf8())
+            .sum::<usize>();
+        let suffix = original[prefix..]
+            .chars()
+            .rev()
+            .zip(self.text[prefix..].chars().rev())
+            .take_while(|(a, b)| a == b)
+            .map(|(c, _)| c.len_utf8())
+            .sum::<usize>();
+        let before = original.len() - suffix;
+        let after = self.text.len() - suffix;
+        for span in entities.iter().filter(|s| is_quote(s)) {
+            if original.get(span.start..span.end).is_none() {
+                continue;
+            }
+            let (start, end) = if span.end <= prefix {
+                (span.start, span.end)
+            } else if span.start >= before {
+                (after + (span.start - before), after + (span.end - before))
+            } else if span.start <= prefix && span.end >= before {
+                (span.start, after + (span.end - before))
+            } else {
+                // Edits crossing a boundary do not turn unrelated prose into a quote.
+                continue;
+            };
+            if start < end
+                && !self
+                    .entities
+                    .iter()
+                    .any(|s| is_quote(s) && s.start < end && start < s.end)
+            {
+                self.entities.push(TextSpan {
+                    start,
+                    end,
+                    kind: span.kind.clone(),
+                });
+            }
+        }
+        self.entities
+            .sort_by_key(|span| (span.start, std::cmp::Reverse(span.end)));
+    }
 }

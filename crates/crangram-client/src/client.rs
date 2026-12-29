@@ -179,6 +179,7 @@ pub(crate) enum PendingRpc {
         chat: ChatId,
     },
     LoadSharedMedia {
+        before: Option<i32>,
         chat: ChatId,
         tab: SharedMediaTab,
     },
@@ -793,6 +794,9 @@ impl TelegramClient {
             }
             ClientCommand::OpenChatInfo(chat) => chat_info::handle_open_chat_info(self, chat),
             ClientCommand::CloseChatInfo => chat_info::handle_close_chat_info(self),
+            ClientCommand::LoadOlderSharedMedia { chat, tab } => {
+                chat_info::load_older(self, chat, tab);
+            }
             ClientCommand::LoadSharedMedia { chat, tab } => {
                 chat_info::handle_load_shared_media(self, chat, tab);
             }
@@ -1216,8 +1220,8 @@ impl TelegramClient {
             PendingRpc::GetChannelParticipants { chat } => {
                 chat_info::on_channel_participants(self, chat, body);
             }
-            PendingRpc::LoadSharedMedia { chat, tab } => {
-                chat_info::on_shared_media(self, chat, tab, body);
+            PendingRpc::LoadSharedMedia { chat, tab, before } => {
+                chat_info::on_shared_media(self, chat, tab, before, body);
             }
             PendingRpc::UpdateUserBlock
             | PendingRpc::ClearChatHistory
@@ -1465,8 +1469,8 @@ impl TelegramClient {
                 chat_info::finish_info_loading(self, chat);
                 return;
             }
-            PendingRpc::LoadSharedMedia { chat, tab } => {
-                chat_info::finish_shared_loading(self, chat, tab);
+            PendingRpc::LoadSharedMedia { chat, tab, before } => {
+                chat_info::finish_shared_loading(self, chat, tab, before);
                 return;
             }
             PendingRpc::UpdateUserBlock
