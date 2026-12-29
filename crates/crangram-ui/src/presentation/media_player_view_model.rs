@@ -1,15 +1,16 @@
 // Shell-scoped ViewModel of the full-screen video, the inline round video notes and the audio bar that stays across chats.
 
-use std::sync::Arc;
+use std::{cell::RefCell, collections::HashMap, time::Duration};
 
 use coroflow::{FlowExt, MainScope, MutableStateFlow, StateFlow};
 use crangram_client::{
-    Discussion, MediaStream,
+    MediaStream,
     model::{ChatId, ChatMessage, ClientCommand, MessageAttachment, SharedBytes},
     storage::{OGG_MIME, playable_mime},
 };
 
-use crate::data::{MessagesSlice, TelegramRepository};
+use super::media_target::{Completion, MediaTarget, PendingClip, find_message};
+use crate::data::TelegramRepository;
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct VideoPlayRequest {
@@ -39,6 +40,7 @@ pub(crate) struct AudioPlayRequest {
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct ActiveVideo {
+    pub(crate) start: Duration,
     pub(crate) stream: MediaStream,
     pub(crate) title: String,
     pub(crate) mime_type: String,
@@ -68,11 +70,21 @@ pub(crate) struct MediaPlaybackState {
     pub(crate) active_audio: Option<ActiveAudio>,
     pub(crate) active_round: Option<ActiveRoundVideo>,
     /// The Ogg file that plays as a voice note as soon as all of it is here.
-    pub(crate) pending_play: Option<(ChatId, i64)>,
+    pending: Option<PendingClip>,
     pub(crate) audio_toggle_nonce: u64,
 }
 
+impl MediaPlaybackState {
+    pub(crate) fn waiting_for(&self, chat: ChatId, message_id: i64) -> bool {
+        self.pending == Some(PendingClip::Ogg(chat, message_id))
+    }
+}
+
+type VideoKey = (ChatId, i64, u64, i32);
+
 pub(crate) struct MediaPlayerViewModel {
+    // Session-local metadata only. No stream or media bytes survive player dismissal.
+    positions: RefCell<HashMap<VideoKey, Duration>>,
     telegram: TelegramRepository,
     state: MutableStateFlow<MediaPlaybackState>,
     _scope: MainScope,
@@ -82,33 +94,40 @@ impl MediaPlayerViewModel {
     pub(crate) fn new(scope: MainScope, telegram: TelegramRepository) -> Self {
         let state = MutableStateFlow::new(MediaPlaybackState::default());
 
-        let messages = telegram.messages();
-        let state_watch = state.clone();
-        let telegram_watch = telegram.clone();
+        let pending = state.clone();
+        let waiting = state.as_state_flow();
+        let updates = telegram.clone();
         scope.launch(async move {
-            messages
-                .collect(move |slice: MessagesSlice| {
-                    play_pending(&slice.active_messages, &state_watch, &telegram_watch);
+            updates
+                .messages()
+                .combine(updates.discussion(), move |slice, thread| {
+                    let request = waiting.value().pending?;
+                    request
+                        .resolve(slice, thread.as_deref())
+                        .map(|action| (request, action))
                 })
-                .await;
-        });
-
-        let discussion = telegram.discussion();
-        let state_disc = state.clone();
-        let telegram_disc = telegram.clone();
-        scope.launch(async move {
-            discussion
-                .collect(move |disc: Option<Arc<Discussion>>| {
-                    let Some(view) = disc else {
+                .collect(move |event| {
+                    let Some((request, action)) = event else {
                         return;
                     };
-                    play_pending(&view.messages, &state_disc, &telegram_disc);
-                    play_pending(&view.root_messages, &state_disc, &telegram_disc);
+                    let mut next = pending.value();
+                    if next.pending != Some(request) {
+                        return;
+                    }
+                    next.pending = None;
+                    match action {
+                        Completion::Dismiss => pending.set(next),
+                        Completion::Play(command) => {
+                            pending.set(MediaPlaybackState::default());
+                            updates.dispatch(command);
+                        }
+                    };
                 })
                 .await;
         });
 
         Self {
+            positions: RefCell::default(),
             telegram,
             state,
             _scope: scope,
@@ -117,6 +136,88 @@ impl MediaPlayerViewModel {
 
     pub(crate) fn state(&self) -> StateFlow<MediaPlaybackState> {
         self.state.as_state_flow()
+    }
+
+    fn message<T>(
+        &self,
+        chat: ChatId,
+        id: i64,
+        read: impl FnOnce(&ChatMessage) -> Option<T>,
+    ) -> Option<T> {
+        let messages = self.telegram.messages().value();
+        let discussion = self.telegram.discussion().value();
+        find_message(&messages, discussion.as_deref(), chat, id).and_then(read)
+    }
+
+    pub(crate) fn target(&self, chat: ChatId, message: &ChatMessage) -> Option<MediaTarget> {
+        if !message.text.contains(':') {
+            return None;
+        }
+        if message.attachment.is_some() {
+            return MediaTarget::from_message(chat, message);
+        }
+        self.message(chat, message.reply_to_id?, |msg| {
+            MediaTarget::from_message(chat, msg)
+        })
+    }
+
+    pub(crate) fn on_timestamp(&self, target: MediaTarget, position: Duration) {
+        if position >= target.duration {
+            return;
+        }
+        let chat = target.chat;
+        let message_id = target.message;
+        self.message(chat, message_id, |message| {
+            if MediaTarget::from_message(chat, message)? != target {
+                return None;
+            }
+            match message.attachment.as_ref()? {
+                MessageAttachment::Video {
+                    file_name,
+                    mime_type,
+                    size_bytes,
+                    duration_secs,
+                    thumb_bytes,
+                    downloaded,
+                    is_round,
+                    ..
+                } => {
+                    self.open_video(
+                        VideoPlayRequest {
+                            chat,
+                            message_id,
+                            file_name: file_name.clone(),
+                            mime_type: mime_type.clone(),
+                            size_bytes: *size_bytes,
+                            duration_secs: *duration_secs,
+                            is_gif: false,
+                            is_round: *is_round,
+                            thumb_bytes: thumb_bytes.clone(),
+                            downloaded: *downloaded,
+                        },
+                        Some(position),
+                    );
+                }
+                MessageAttachment::VoiceNote { ogg_bytes, .. } => {
+                    if ogg_bytes.is_none() {
+                        self.state.set(MediaPlaybackState {
+                            pending: Some(PendingClip::Voice(target, position)),
+                            ..Default::default()
+                        });
+                        self.download(chat, message_id);
+                    } else {
+                        self.state.set(MediaPlaybackState::default());
+                        self.telegram.dispatch(ClientCommand::PlayVoiceAt {
+                            chat,
+                            message_id,
+                            position,
+                        });
+                    }
+                }
+                _ => return None,
+            }
+            Some(())
+        });
     }
 
     pub(crate) fn on_play_video(&self, req: VideoPlayRequest) {
@@ -130,6 +231,7 @@ impl MediaPlayerViewModel {
             return;
         }
         let mut next = self.state.value();
+        next.pending = None;
         let playing = next.active_round.take();
         if playing.is_none_or(|round| !round.stream.is_of(req.chat, req.message_id)) {
             next.active_audio = None;
@@ -142,18 +244,28 @@ impl MediaPlayerViewModel {
     }
 
     pub(crate) fn on_open_video_fullscreen(&self, req: VideoPlayRequest) {
-        let mut next = self.state.value();
-        next.active_round = None;
-        next.active_audio = None;
-        next.active_video = Some(ActiveVideo {
-            stream: self.stream(req.chat, req.message_id, req.size_bytes),
+        self.open_video(req, None);
+    }
+
+    fn open_video(&self, req: VideoPlayRequest, position: Option<Duration>) {
+        let stream = self.stream(req.chat, req.message_id, req.size_bytes);
+        let key = (req.chat, req.message_id, stream.size(), req.duration_secs);
+        let start = position
+            .or_else(|| self.positions.borrow_mut().remove(&key))
+            .unwrap_or_default();
+        let video = ActiveVideo {
+            start,
+            stream,
             mime_type: playable_mime(&req.mime_type, &req.file_name),
             title: req.file_name,
             thumb_bytes: req.thumb_bytes,
             is_gif: req.is_gif,
             duration_secs: req.duration_secs,
+        };
+        self.state.set(MediaPlaybackState {
+            active_video: Some(video),
+            ..Default::default()
         });
-        self.state.set(next);
     }
 
     pub(crate) fn on_play_shared_voice(&self, chat: ChatId, message_id: i64) -> bool {
@@ -171,8 +283,13 @@ impl MediaPlayerViewModel {
         {
             return false;
         }
-        toggle_voice(&self.telegram, chat, message_id);
+        self.on_voice(chat, message_id);
         true
+    }
+
+    pub(crate) fn on_voice(&self, chat: ChatId, message_id: i64) {
+        self.state.set(MediaPlaybackState::default());
+        toggle_voice(&self.telegram, chat, message_id);
     }
 
     pub(crate) fn on_play_shared_audio(&self, chat: ChatId, message_id: i64) -> bool {
@@ -212,6 +329,7 @@ impl MediaPlayerViewModel {
     pub(crate) fn on_play_audio(&self, req: AudioPlayRequest) {
         let (chat, message_id) = (req.chat, req.message_id);
         let mut next = self.state.value();
+        next.pending = None;
         let active = next.active_audio.as_ref();
         if active.is_some_and(|audio| audio.stream.is_of(chat, message_id)) {
             next.audio_toggle_nonce = next.audio_toggle_nonce.wrapping_add(1);
@@ -221,7 +339,6 @@ impl MediaPlayerViewModel {
         let mime_type = playable_mime(&req.mime_type, &req.title);
         next.active_round = None;
         if mime_type != OGG_MIME {
-            next.pending_play = None;
             next.audio_toggle_nonce = 0;
             next.active_audio = Some(ActiveAudio {
                 stream: self.stream(chat, message_id, req.size_bytes),
@@ -234,12 +351,36 @@ impl MediaPlayerViewModel {
             next.active_audio = None;
             toggle_voice(&self.telegram, chat, message_id);
         } else {
-            next.pending_play = Some((chat, message_id));
+            next.pending = Some(PendingClip::Ogg(chat, message_id));
             self.state.set(next);
             self.download(chat, message_id);
             return;
         }
         self.state.set(next);
+    }
+
+    #[cfg(feature = "video")]
+    pub(crate) fn on_video_position(&self, stream: &MediaStream, seconds: i32, position: Duration) {
+        let chat = stream.chat();
+        let id = stream.message_id();
+        let key = (chat, id, stream.size(), seconds);
+        let mut positions = self.positions.borrow_mut();
+        if matches!(
+            self.telegram.auth().value().auth,
+            crangram_client::AuthStage::Authorized
+        ) && !chat.is_secret()
+            && !position.is_zero()
+            && u64::try_from(seconds).is_ok_and(|end| position.as_secs() < end)
+        {
+            positions.insert(key, position);
+        } else {
+            positions.remove(&key);
+        }
+    }
+
+    pub(crate) fn on_leave_session(&self) {
+        self.positions.borrow_mut().clear();
+        self.state.set(MediaPlaybackState::default());
     }
 
     pub(crate) fn on_close_video(&self) {
@@ -285,36 +426,4 @@ impl MediaPlayerViewModel {
 
 fn toggle_voice(telegram: &TelegramRepository, chat: ChatId, message_id: i64) {
     telegram.dispatch(ClientCommand::ToggleVoicePlayback { chat, message_id });
-}
-
-fn play_pending(
-    messages: &[ChatMessage],
-    state: &MutableStateFlow<MediaPlaybackState>,
-    telegram: &TelegramRepository,
-) {
-    let mut next = state.value();
-    let Some((chat, message_id)) = next.pending_play else {
-        return;
-    };
-    let message = messages.iter().find(|message| message.id == message_id);
-    let Some(MessageAttachment::Audio {
-        downloaded,
-        downloading,
-        ..
-    }) = message.and_then(|message| message.attachment.as_ref())
-    else {
-        return;
-    };
-    if *downloading && !downloaded {
-        return;
-    }
-    next.pending_play = None;
-    if *downloaded {
-        next.active_round = None;
-        next.active_audio = None;
-    }
-    state.set(next);
-    if *downloaded {
-        toggle_voice(telegram, chat, message_id);
-    }
 }

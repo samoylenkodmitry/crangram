@@ -17,11 +17,12 @@ use cranpose_animation::animateColorAsState;
 use cranpose_coroflow::{CollectFlow, Handle, snapshotFlow};
 
 use crate::{
+    list_actions::context_actions,
     motion::{CountBadge, colour_shift, rememberTouch},
     presentation::DialogListViewModel,
     tab_lens::{TabHop, TabLens, TabRow},
     theme::{CrangramPalette, text_style},
-    widgets::single_line_options,
+    widgets::{IdCallback, single_line_options},
 };
 
 /// The height of the row of folders with the room under it.
@@ -96,6 +97,7 @@ pub(crate) fn FolderTabsRow(
     turn: FolderTurn,
     palette: CrangramPalette,
     vm: Handle<DialogListViewModel>,
+    on_manage_folder: IdCallback,
 ) {
     let tabs = rememberLazyListState();
     let pager = turn.pager;
@@ -116,6 +118,7 @@ pub(crate) fn FolderTabsRow(
         BoxSpec::new(),
         move || {
             let folders = Arc::clone(&folders);
+            let on_manage_row = on_manage_folder.clone();
             LazyRow(
                 Modifier::empty().fill_max_width(),
                 tabs,
@@ -125,15 +128,25 @@ pub(crate) fn FolderTabsRow(
                 move |scope| {
                     let keys = Arc::clone(&folders);
                     let tabs = Arc::clone(&folders);
+                    let on_manage_item = on_manage_row.clone();
                     scope.items(
                         LazyItems::new(folders.len())
                             .key(move |idx| u64::from(keys[idx].id.cast_unsigned())),
                         move |idx| {
                             let tab = tabs[idx].clone();
                             let id = tab.id;
-                            FolderTabLabel(tab, idx == shown, palette, move || {
-                                vm.get().on_select_folder(id);
-                            });
+                            let manage_cb = on_manage_item.clone();
+                            FolderTabLabel(
+                                tab,
+                                idx == shown,
+                                palette,
+                                move || {
+                                    vm.get().on_select_folder(id);
+                                },
+                                move || {
+                                    manage_cb.call(i64::from(id));
+                                },
+                            );
                         },
                     );
                 },
@@ -158,6 +171,7 @@ fn FolderTabLabel(
     active: bool,
     palette: CrangramPalette,
     on_click: impl Fn() + 'static,
+    on_manage: impl Fn() + 'static,
 ) {
     let touch = rememberTouch();
     let ink = animateColorAsState(
@@ -171,10 +185,18 @@ fn FolderTabLabel(
     )
     .get();
     let light = Color(ink.0, ink.1, ink.2, 0.12);
-    let place = Modifier::empty().height(HEIGHT);
+    let place = Modifier::empty()
+        .height(HEIGHT)
+        .test_tag(format!("folder-tab-{}", tab.id));
+    let place = touch.wash(place, HEIGHT * 0.5, light);
+    let place = if tab.id > 1 {
+        context_actions(place, tab.id, "Shared folder options", on_manage)
+    } else {
+        place
+    };
     Row(
         touch
-            .clickable(touch.wash(place, HEIGHT * 0.5, light), move |_: Point| {
+            .clickable(place, move |_: Point| {
                 on_click();
             })
             .padding_symmetric(11.0, 0.0),

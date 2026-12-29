@@ -1,8 +1,10 @@
 // Fullscreen swipeable Liquid Glass media gallery with zoom, keyboard navigation, and filmstrip.
 
-use std::rc::Rc;
+use std::{hash::Hash, rc::Rc};
 
-use crangram_client::model::{ChatId, ChatMessage, MessageAttachment, SharedBytes};
+use crangram_client::model::{
+    ChatId, ChatMessage, MessageAttachment, PhotoDestination, SharedBytes,
+};
 use cranpose::{
     AsyncImage, LaunchedEffect,
     prelude::*,
@@ -12,10 +14,12 @@ use cranpose::{
         rememberPagerState,
     },
 };
+use cranpose_coroflow::Handle;
 use cranpose_services::{ImageLoadState, rememberAsyncImage};
 
 use crate::{
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButtonWithModifier},
+    presentation::ChatViewModel,
     theme::{CrangramPalette, text_style},
     widgets::{Callback, single_line_options},
 };
@@ -34,22 +38,24 @@ pub(crate) struct GalleryItem {
     protected: bool,
 }
 
-#[derive(Clone)]
-pub(crate) struct PhotoSaveCallback(Rc<dyn Fn(ChatId, i64)>);
-
-impl PhotoSaveCallback {
-    pub(crate) fn new(handler: impl Fn(ChatId, i64) + 'static) -> Self {
-        Self(Rc::new(handler))
-    }
-
-    pub(crate) fn call(&self, chat: ChatId, message_id: i64) {
-        (self.0)(chat, message_id);
+impl GalleryItem {
+    fn original(&self) -> Option<&SharedBytes> {
+        self.bytes
+            .as_ref()
+            .filter(|bytes| !self.protected && !self.downloading && !bytes.is_empty())
     }
 }
 
-impl PartialEq for PhotoSaveCallback {
-    fn eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.0, &other.0)
+// PagerState tracks offsets. Preserve them across redraws, but anchor the
+// next pager to the visible message when history inserts or removes pages.
+struct PageOrder<'a>(&'a [GalleryItem]);
+
+impl Hash for PageOrder<'_> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.0.len().hash(state);
+        for item in self.0 {
+            (item.chat, item.message_id).hash(state);
+        }
     }
 }
 
@@ -102,16 +108,15 @@ fn append_gallery_items(out: &mut Vec<GalleryItem>, chat: ChatId, messages: &[Ch
     }
 }
 
-pub(crate) fn single_photo_gallery_item(
+pub(crate) fn avatar_gallery_item(
     chat: ChatId,
-    message_id: i64,
     bytes: SharedBytes,
     sender_name: String,
     caption: String,
 ) -> GalleryItem {
     GalleryItem {
         chat,
-        message_id,
+        message_id: 0,
         bytes: Some(bytes),
         width: 0,
         height: 0,
@@ -129,29 +134,42 @@ pub(crate) fn MediaGalleryDialog(
     initial_target: (ChatId, i64),
     palette: CrangramPalette,
     on_close: Callback,
-    on_save: Option<PhotoSaveCallback>,
+    message_vm: Option<Handle<ChatViewModel>>,
 ) {
+    let visible = key(initial_target, || rememberMutableStateOf(|| initial_target));
+    let selected = visible.get();
     let Some(initial) = items
         .iter()
-        .position(|it| (it.chat, it.message_id) == initial_target)
+        .position(|it| (it.chat, it.message_id) == selected)
     else {
+        LaunchedEffect(selected, async move |_| on_close.call());
         return;
     };
     let focus = local_focus_manager().current();
     LaunchedEffect((), async move |_| {
         let _ = focus.clear_focus();
     });
-    let pager = rememberPagerState(initial);
+    let pager = key((initial_target, PageOrder(&items)), || {
+        rememberPagerState(initial)
+    });
     let total = items.len();
     let items = Rc::new(items);
     let index = pager.current_page().min(total - 1);
     let current = items[index].clone();
     let zoom = remember(ZoomState::new).with(|s| *s);
     let show_more = rememberMutableStateOf(|| false);
-    LaunchedEffect((current.chat, current.message_id), async move |_| {
-        zoom.reset();
-        show_more.set(false);
-    });
+    let identity = (current.chat, current.message_id);
+    LaunchedEffect(
+        (
+            identity,
+            current.bytes.as_ref().map(SharedBytes::fingerprint),
+        ),
+        async move |_| {
+            visible.set(identity);
+            zoom.reset();
+            show_more.set(false);
+        },
+    );
     let insets = window_insets().safe_area;
     let dismiss = on_close.clone();
     crate::glass::GlassDialog(
@@ -176,7 +194,6 @@ pub(crate) fn MediaGalleryDialog(
             let pages = Rc::clone(&items);
             let item = current.clone();
             let close = on_close.clone();
-            let save = on_save.clone();
             Box(
                 Modifier::empty()
                     .fill_max_size()
@@ -276,7 +293,6 @@ pub(crate) fn MediaGalleryDialog(
                         },
                     );
                     if show_more.get() {
-                        let save_menu = save.clone();
                         let item_menu = item.clone();
                         Column(
                             crate::glass::panel(
@@ -302,9 +318,8 @@ pub(crate) fn MediaGalleryDialog(
                                         .padding_vertical(4.0),
                                     text_style(14.0, FontWeight::MEDIUM, palette.text_primary),
                                 );
-                                if !item_menu.protected
-                                    && let Some(save_cb) = save_menu.clone()
-                                {
+                                if let (Some(raw), Some(vm)) = (item_menu.original(), message_vm) {
+                                    let raw = raw.clone();
                                     let chat = item_menu.chat;
                                     let id = item_menu.message_id;
                                     Text(
@@ -312,7 +327,12 @@ pub(crate) fn MediaGalleryDialog(
                                         Modifier::empty()
                                             .fill_max_width()
                                             .clickable(move |_: Point| {
-                                                save_cb.call(chat, id);
+                                                vm.get().on_gallery_photo(
+                                                    chat,
+                                                    id,
+                                                    &raw,
+                                                    PhotoDestination::Save,
+                                                );
                                                 show_more.set(false);
                                             })
                                             .padding_vertical(4.0),
@@ -330,7 +350,6 @@ pub(crate) fn MediaGalleryDialog(
                     );
                     let list = Rc::clone(&pages);
                     let item = item.clone();
-                    let save = save.clone();
                     Column(
                         bottom,
                         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
@@ -347,14 +366,7 @@ pub(crate) fn MediaGalleryDialog(
                                     },
                                 );
                             }
-                            GalleryStrip(
-                                Rc::clone(&list),
-                                index,
-                                pager,
-                                zoom,
-                                palette,
-                                save.clone(),
-                            );
+                            GalleryStrip(Rc::clone(&list), index, pager, zoom, palette, message_vm);
                         },
                     );
                 },
@@ -438,7 +450,7 @@ fn GalleryStrip(
     pager: PagerState,
     zoom: ZoomState,
     palette: CrangramPalette,
-    on_save: Option<PhotoSaveCallback>,
+    message_vm: Option<Handle<ChatViewModel>>,
 ) {
     let strip = rememberLazyListState();
     let total = items.len();
@@ -496,15 +508,11 @@ fn GalleryStrip(
                 },
             );
             let item = &items[index];
-            if !item.protected
-                && !item.downloading
-                && let Some(raw) = item.bytes.as_ref().filter(|b| !b.is_empty())
-            {
+            if let Some(raw) = item.original() {
                 let id = item.message_id;
                 let chat = item.chat;
                 let can_share = sheet.is_supported();
-                let save_opt = on_save.clone();
-                if can_share || save_opt.is_some() {
+                if can_share || message_vm.is_some() {
                     let raw = raw.clone();
                     let sheet = Rc::clone(&sheet);
                     Row(
@@ -527,29 +535,38 @@ fn GalleryStrip(
                                     spec,
                                     Modifier::empty().test_tag("gallery-share"),
                                     move || {
-                                        let (extension, mime) = if raw.starts_with(b"\x89PNG") {
-                                            ("png", "image/png")
-                                        } else if raw.starts_with(b"RIFF") {
-                                            ("webp", "image/webp")
+                                        if let Some(vm) = message_vm {
+                                            vm.get().on_gallery_photo(
+                                                chat,
+                                                id,
+                                                &raw,
+                                                PhotoDestination::Share,
+                                            );
                                         } else {
-                                            ("jpg", "image/jpeg")
-                                        };
-                                        if let Err(err) = sheet.share(ShareContent::file(
-                                            format!("photo-{id}.{extension}"),
-                                            mime,
-                                            raw.to_vec(),
-                                        )) {
-                                            log::warn!("Cannot share photo: {err}");
+                                            let name = raw.photo_file_name(id);
+                                            crate::save_files::share_photo(
+                                                sheet.as_ref(),
+                                                name,
+                                                &raw,
+                                            );
                                         }
                                     },
                                 );
                             }
-                            if let Some(save) = save_opt.clone() {
+                            if let Some(vm) = message_vm {
+                                let raw = raw.clone();
                                 VectorIconButtonWithModifier(
                                     IconKind::Download,
                                     spec,
                                     Modifier::empty().test_tag("gallery-save-btn"),
-                                    move || save.call(chat, id),
+                                    move || {
+                                        vm.get().on_gallery_photo(
+                                            chat,
+                                            id,
+                                            &raw,
+                                            PhotoDestination::Save,
+                                        );
+                                    },
                                 );
                             }
                         },

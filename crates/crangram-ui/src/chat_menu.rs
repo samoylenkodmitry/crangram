@@ -38,6 +38,7 @@ pub(crate) struct Callee {
 pub(crate) struct ChatMenu {
     pub(crate) chat: ChatId,
     pub(crate) is_muted: bool,
+    pub(crate) translations_disabled: bool,
     pub(crate) history: bool,
     pub(crate) pinned: bool,
     pub(crate) discussion: Option<i64>,
@@ -141,6 +142,23 @@ fn ChatMenuCard(
                 close();
                 vm.get().on_open_chat_info(chat);
             });
+            if !chat.is_secret() {
+                let (label, action) = if menu.translations_disabled {
+                    (
+                        "Enable translations",
+                        crangram_client::PeerTranslationAction::Enable,
+                    )
+                } else {
+                    (
+                        "Disable translations",
+                        crangram_client::PeerTranslationAction::Disable,
+                    )
+                };
+                ChatMenuRow(IconKind::Document, label, palette, move || {
+                    close();
+                    vm.get().on_toggle_peer_translations(chat, action);
+                });
+            }
             let (icon, label) = if menu.is_muted {
                 (IconKind::Speaker, "Unmute")
             } else {
