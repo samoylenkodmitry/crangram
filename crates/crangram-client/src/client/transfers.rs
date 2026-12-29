@@ -1402,6 +1402,7 @@ fn send_uploaded_cloud_media(
             random_id,
             reply_to,
             false,
+            false,
         ),
         UploadPayload::ProfileMedia { visibility, kind } => {
             super::profile_media::send_uploaded_profile_media(c, input_file, visibility, kind);

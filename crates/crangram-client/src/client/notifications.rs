@@ -343,7 +343,7 @@ fn apply_cloud_inline_reply(
         forwarded_from: None,
         forwarded_from_chat: None,
         reply_to_id: Some(i64::from(msg_id)),
-        reply_preview,
+        reply_preview: reply_preview.map(Into::into),
         delivery: DeliveryState::Pending,
         reactions: Vec::new(),
         attachment: None,

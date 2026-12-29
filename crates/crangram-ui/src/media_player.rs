@@ -10,12 +10,12 @@ use std::{
 use coroflow::{Dispatchers, with_context};
 #[cfg(feature = "video")]
 use crangram_client::storage::{load_cached_message_media, sniff_media_mime};
-#[cfg(not(feature = "video"))]
-use cranpose::prelude::rememberMutableStateOf;
 use crangram_client::{
     AudioQueueState, AudioRepeatMode, AudioStepTrigger,
     model::{ChatId, SharedBytes},
 };
+#[cfg(not(feature = "video"))]
+use cranpose::prelude::rememberMutableStateOf;
 use cranpose::{
     AsyncImage, DisposableEffect,
     prelude::{
