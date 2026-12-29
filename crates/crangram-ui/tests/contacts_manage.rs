@@ -3,14 +3,15 @@
 
 #![cfg(feature = "preview")]
 
-#[path = "support/scroll.rs"]
-mod scroll;
+#[path = "support/settings.rs"]
+mod settings;
+use settings::tap_setting;
+
 mod support;
 
 use std::{cell::RefCell, rc::Rc};
 
 use crangram_client::{ClientCommand, ContactSummary, ContactsSyncState, SavedPhoneContact};
-use scroll::scroll_to;
 use support::{conversation, render};
 
 #[test]
@@ -122,10 +123,8 @@ fn settings_address_book_sync_opt_in_and_reset_saved_confirmation() {
     robot.wait_for_motion();
 
     // Import button stays hidden while opted out.
-    scroll_to(&mut robot, "settings-contacts-sync-toggle", 700.0);
     assert!(!robot.find_by_tag("settings-contacts-import-btn").exists());
-    assert!(robot.find_by_tag("settings-contacts-sync-toggle").click());
-    robot.wait_for_motion();
+    tap_setting(&mut robot, "settings-contacts-sync-toggle");
     assert!(
         commands
             .borrow()
@@ -135,9 +134,7 @@ fn settings_address_book_sync_opt_in_and_reset_saved_confirmation() {
         commands.borrow()
     );
 
-    scroll_to(&mut robot, "settings-contacts-refresh-saved", 700.0);
-    assert!(robot.find_by_tag("settings-contacts-refresh-saved").click());
-    robot.wait_for_motion();
+    tap_setting(&mut robot, "settings-contacts-refresh-saved");
     assert!(
         commands
             .borrow()
@@ -146,9 +143,7 @@ fn settings_address_book_sync_opt_in_and_reset_saved_confirmation() {
         "refresh must dispatch LoadSavedContacts"
     );
 
-    scroll_to(&mut robot, "settings-contacts-reset-saved", 700.0);
-    assert!(robot.find_by_tag("settings-contacts-reset-saved").click());
-    robot.wait_for_motion();
+    tap_setting(&mut robot, "settings-contacts-reset-saved");
     assert!(
         !commands
             .borrow()
@@ -166,8 +161,8 @@ fn settings_address_book_sync_opt_in_and_reset_saved_confirmation() {
             .iter()
             .any(|cmd| matches!(cmd, ClientCommand::DeleteSyncedContacts))
     );
-    assert!(robot.find_by_tag("settings-contacts-reset-saved").click());
-    robot.wait_for_motion();
+    tap_setting(&mut robot, "settings-contacts-reset-saved");
+    robot.find_by_tag("contacts-reset-dialog").assert_exists();
     assert!(robot.find_by_text("Confirm Delete Synced").click());
     robot.wait_for_motion();
     assert!(
