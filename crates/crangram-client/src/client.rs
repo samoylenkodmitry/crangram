@@ -817,6 +817,9 @@ impl TelegramClient {
             }
             ClientCommand::OpenChatInfo(chat) => chat_info::handle_open_chat_info(self, chat),
             ClientCommand::CloseChatInfo => chat_info::handle_close_chat_info(self),
+            ClientCommand::SharedMediaThrough { chat, tab, through } => {
+                chat_info::through(self, chat, tab, through);
+            }
             ClientCommand::LoadOlderSharedMedia { chat, tab } => {
                 chat_info::load_older(self, chat, tab);
             }

@@ -984,6 +984,8 @@ pub enum SharedMediaTab {
 /// One shared media/file/link/audio row displayed inside [`ChatInfoView`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SharedMediaItem {
+    /// Server message ID when the source can be forwarded.
+    pub forward_id: Option<i32>,
     /// Source message ID (tap jumps to this message in chat).
     pub message_id: i64,
     /// Sender display name.
@@ -1058,6 +1060,8 @@ pub struct ChatInfoView {
     pub shared_loading: bool,
     /// Exclusive message boundary for the next page of this tab.
     pub shared_older: Option<i32>,
+    /// Show media through this UTC day, or all time.
+    pub shared_through: Option<crate::HistoryDay>,
     /// Shared content items for `active_tab`.
     pub shared_items: Vec<SharedMediaItem>,
     /// Optional avatar bytes.
@@ -1795,6 +1799,15 @@ pub enum ClientCommand {
         chat: ChatId,
         /// Selected shared content tab.
         tab: SharedMediaTab,
+    },
+    /// Restricts the active profile tab to items through a UTC day.
+    SharedMediaThrough {
+        /// Open profile.
+        chat: ChatId,
+        /// Tab that presented the calendar.
+        tab: SharedMediaTab,
+        /// Selected day, or all time.
+        through: Option<crate::HistoryDay>,
     },
     /// Fetches an older page for the visible profile tab.
     LoadOlderSharedMedia {
