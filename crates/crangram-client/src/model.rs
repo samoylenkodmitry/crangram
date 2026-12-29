@@ -2008,6 +2008,8 @@ pub struct AppSnapshot {
     pub channel_direct_messages: crate::ChannelDirectMessagesState,
     /// Group welcome messages, temporary ephemeral posts, and interactive ephemeral buttons (`G12`).
     pub group_ephemeral: crate::GroupEphemeralState,
+    /// Multi-account registry and add-account onboarding state (`A05`).
+    pub accounts: crate::AccountsState,
 }
 
 /// User actions dispatched from `crangram-ui` into `TelegramClient`.
@@ -4357,4 +4359,12 @@ pub enum ClientCommand {
         /// Raw callback payload bytes.
         data: Vec<u8>,
     },
+    /// Switches the active signed-in session to another locally stored account (`A05`).
+    SwitchAccount(crate::AccountKey),
+    /// Enters the cancelable "Add Account" onboarding flow without signing out active accounts (`A05`).
+    StartAddAccount,
+    /// Cancels an in-progress "Add Account" onboarding flow and returns to the prior account (`A05`).
+    CancelAddAccount,
+    /// Signs out one specific account independently and clears only its local stores (`A05`).
+    SignOutAccount(crate::AccountKey),
 }

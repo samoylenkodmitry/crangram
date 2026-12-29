@@ -110,8 +110,15 @@ impl MediaPlayerViewModel {
                     if next_account == loaded_account {
                         return;
                     }
+                    let switched_from_existing = loaded_account.is_some();
                     loaded_account = next_account;
-                    if let Some(account_id) = next_account {
+                    if switched_from_existing {
+                        let restored = next_account.map_or_default(load_audio_queue);
+                        queue_state.set(MediaPlaybackState {
+                            audio_queue: restored,
+                            ..MediaPlaybackState::default()
+                        });
+                    } else if let Some(account_id) = next_account {
                         let restored = load_audio_queue(account_id);
                         let mut next = queue_state.value();
                         if next.audio_queue.tracks.is_empty() && !restored.tracks.is_empty() {

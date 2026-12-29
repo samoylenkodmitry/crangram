@@ -8,6 +8,11 @@ pub use account_lifecycle::{
     AccountLifecycleState, DELETE_CONFIRMATION_PHRASE, PhoneChangeStage,
     is_delete_confirmation_valid, validate_change_phone_number,
 };
+mod accounts;
+pub use accounts::{
+    AccountKey, AccountSummary, AccountsRegistry, AccountsState, MAX_FREE_ACCOUNTS,
+    load_accounts_registry, save_accounts_registry,
+};
 mod album_composer;
 pub use album_composer::{
     AlbumCaptionPosition, AlbumComposerItem, AlbumComposerState, AlbumMediaKind,

@@ -1,6 +1,7 @@
 // Settings dialog showing account profile, edit profile, connection info, theme, and API credentials.
 
 mod account_lifecycle;
+mod accounts;
 pub(crate) mod appearance_prefs;
 mod archive;
 mod blocked;
@@ -68,6 +69,7 @@ pub(crate) fn SettingsDialog(
     let show_extended_profile = rememberMutableStateOf(|| false);
     let show_two_step = rememberMutableStateOf(|| false);
     let show_passkeys = rememberMutableStateOf(|| false);
+    let show_accounts = rememberMutableStateOf(|| false);
     let show_change_phone = rememberMutableStateOf(|| false);
     let show_delete_account = rememberMutableStateOf(|| false);
     let show_profile_media = rememberMutableStateOf(|| false);
@@ -216,6 +218,18 @@ pub(crate) fn SettingsDialog(
         );
         return;
     }
+    if show_accounts.get() {
+        accounts::AccountsDialog(
+            services,
+            palette,
+            Callback::new(move || show_accounts.set(false)),
+            Callback::new(move || {
+                show_accounts.set(false);
+                on_dismiss.call();
+            }),
+        );
+        return;
+    }
     if show_change_phone.get() {
         let current_phone = data.profile.as_ref().and_then(|p| p.phone.clone());
         account_lifecycle::ChangePhoneDialog(
@@ -330,6 +344,15 @@ pub(crate) fn SettingsDialog(
                                 ProfileCard(profile.clone(), palette, move || {
                                     show_profile_editor.set(!show_profile_editor.get());
                                 });
+                                PillButton(
+                                    "Accounts".to_string(),
+                                    palette.surface,
+                                    palette.accent_text,
+                                    Modifier::empty()
+                                        .fill_max_width()
+                                        .test_tag("settings-accounts"),
+                                    move || show_accounts.set(true),
+                                );
                                 PillButton(
                                     "Saved Messages".to_string(),
                                     palette.accent_soft,

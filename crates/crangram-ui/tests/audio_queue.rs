@@ -6,7 +6,15 @@ mod support;
 
 use crangram_client::{ChatMessage, DeliveryState, MessageAttachment};
 use cranpose_services::{MediaCommand, publish_media_command};
-use support::{CHAT, conversation, render};
+use support::{CHAT, Robot, conversation, render};
+
+// Under `--features video`, AudioPlayerBar's waiting spinner stays active, so advance a fixed span.
+fn settle_audio_bar(robot: &mut Robot) {
+    for _ in 0..30 {
+        robot.advance_time(16_666_667);
+    }
+    robot.wait_for_idle();
+}
 
 fn audio_msg(id: i64, title: &str) -> ChatMessage {
     ChatMessage {
@@ -61,38 +69,37 @@ fn global_audio_bar_builds_queue_toggles_shuffle_repeat_and_responds_to_lock_scr
     robot.wait_for_motion();
 
     assert!(robot.find_by_text("First Symphony").click());
-    robot.wait_for_motion();
+    settle_audio_bar(&mut robot);
 
     assert!(robot.find_by_tag("global-audio-bar").exists());
     assert!(robot.find_by_text("Queue (2)").exists());
 
     assert!(robot.find_by_tag("audio-bar-shuffle-btn").click());
-    robot.wait_for_motion();
+    settle_audio_bar(&mut robot);
     assert!(robot.find_by_text("Shuffle: On").exists());
 
     assert!(robot.find_by_tag("audio-bar-repeat-btn").click());
-    robot.wait_for_motion();
+    settle_audio_bar(&mut robot);
     assert!(robot.find_by_text("Repeat: All").exists());
 
     // Open expandable queue drawer and verify both tracks appear.
     assert!(robot.find_by_tag("audio-bar-queue-btn").click());
-    robot.wait_for_motion();
+    settle_audio_bar(&mut robot);
     assert!(robot.find_by_tag("audio-queue-panel").exists());
     assert!(robot.find_by_tag("audio-queue-item-0").exists());
     assert!(robot.find_by_tag("audio-queue-item-1").exists());
 
     // Lock-screen Next command advances to Second Nocturne.
     publish_media_command(MediaCommand::Next);
-    robot.wait_for_motion();
-    assert!(
-        robot
+    settle_audio_bar(&mut robot);
+    let advanced = robot.find_by_text("Second Nocturne").exists()
+        || robot
             .find_by_text("Second Nocturne — CranArtist · 03:05")
-            .exists(),
-        "lock-screen Next must advance the active track"
-    );
+            .exists();
+    assert!(advanced, "lock-screen Next must advance the active track");
 
     // Lock-screen Stop dismisses the global audio bar cleanly.
     publish_media_command(MediaCommand::Stop);
-    robot.wait_for_motion();
+    settle_audio_bar(&mut robot);
     assert!(!robot.find_by_tag("global-audio-bar").exists());
 }

@@ -1,6 +1,7 @@
 //! Cooperative pure-Rust Telegram client wired exclusively to Cranpose unified services.
 
 mod account_lifecycle;
+mod accounts;
 mod admin_log;
 mod appearance_prefs;
 mod archive_snooze;
@@ -138,8 +139,10 @@ use crate::{
     },
     pinned::{PinnedBucket, PinnedScope},
     storage::{
-        SessionRecord, list_media_keys, load_drafts, load_secrets, load_send_as_defaults,
-        load_session, load_theme_override, save_session, save_theme_override,
+        SessionRecord, list_media_keys, load_default_reaction_for_session, load_drafts_for_session,
+        load_secrets_for_session, load_send_as_defaults_for_session, load_session,
+        load_theme_override, load_topic_drafts_for_session, load_translation_prefs_for_session,
+        save_theme_override,
     },
     unread_alerts::{UnreadAlertBucket, UnreadAlertScope},
     updates::{
@@ -1476,6 +1479,7 @@ pub struct TelegramClient {
     pub(crate) album_store: album_composer::AlbumComposerStore,
     pub(crate) channel_dm: crate::ChannelDirectMessagesState,
     pub(crate) group_ephemeral: group_ephemeral::GroupEphemeralStore,
+    pub(crate) accounts: crate::AccountsState,
     last_ttl_tick_ms: u64,
     mutes: mutes::Mutes,
     pending_notification: Option<crate::NotificationLink>,
@@ -1600,15 +1604,16 @@ impl TelegramClient {
     pub fn new() -> Self {
         let mut session = load_session().ok().flatten().unwrap_or_default();
         session.apply_bundled_api_credentials();
-        let secret_chats = load_secrets().unwrap_or_else(|err| {
+        let accounts = accounts::restore_on_startup(&mut session);
+        let secret_chats = load_secrets_for_session(&session).unwrap_or_else(|err| {
             log::warn!("failed to load secret chats: {err}");
             Vec::new()
         });
-        let drafts = load_drafts().unwrap_or_else(|err| {
+        let drafts = load_drafts_for_session(&session).unwrap_or_else(|err| {
             log::warn!("failed to load drafts: {err}");
             HashMap::new()
         });
-        let topic_drafts = crate::storage::load_topic_drafts().unwrap_or_else(|err| {
+        let topic_drafts = load_topic_drafts_for_session(&session).unwrap_or_else(|err| {
             log::warn!("failed to load forum drafts: {err}");
             HashMap::new()
         });
@@ -1628,20 +1633,23 @@ impl TelegramClient {
                 None
             })
             .unwrap_or_default();
-        let send_as_defaults = load_send_as_defaults().unwrap_or_else(|err| {
+        let send_as_defaults = load_send_as_defaults_for_session(&session).unwrap_or_else(|err| {
             log::warn!("failed to load send_as defaults: {err}");
             HashMap::new()
         });
         let mut transcribe_translate = transcribe_translate::TranscribeTranslateStore::default();
-        if let Ok(Some(prefs)) = crate::storage::load_translation_prefs() {
+        if let Ok(Some(prefs)) = load_translation_prefs_for_session(&session) {
             transcribe_translate.load_preferences(prefs);
         }
-        let default_reaction = crate::storage::load_default_reaction()
+        let default_reaction = load_default_reaction_for_session(&session)
             .unwrap_or_else(|err| {
                 log::warn!("failed to load default reaction: {err}");
                 None
             })
             .unwrap_or_default();
+        let contacts_sync_enabled =
+            contacts_manage::load_persisted_sync_opt_in_for_session(&session);
+        let data_usage = data_usage::DataUsageRuntime::for_session(&session);
         let sync_state = SyncState {
             pts: session.pts,
             qts: session.qts,
@@ -1818,7 +1826,7 @@ impl TelegramClient {
             contacts: Vec::new(),
             contact_search_results: Vec::new(),
             contacts_sync: crate::ContactsSyncState {
-                sync_enabled: contacts_manage::load_persisted_sync_opt_in(),
+                sync_enabled: contacts_sync_enabled,
                 ..crate::ContactsSyncState::default()
             },
             folders,
@@ -1874,6 +1882,7 @@ impl TelegramClient {
             album_store: album_composer::AlbumComposerStore::default(),
             channel_dm: crate::ChannelDirectMessagesState::default(),
             group_ephemeral: group_ephemeral::GroupEphemeralStore::default(),
+            accounts,
             last_ttl_tick_ms: 0,
             mutes: mutes::Mutes::default(),
             pending_notification: None,
@@ -1907,7 +1916,7 @@ impl TelegramClient {
             effects_dice_emoji: effects_dice_emoji::EffectsDiceEmojiStore::default(),
             bot_ext: bot_extensions::BotExtensionsRuntime::default(),
             emoji_suggestions: emoji_suggestions::EmojiSuggestionsRuntime::default(),
-            data_usage: data_usage::DataUsageRuntime::default(),
+            data_usage,
             proxy_diag: proxy_diagnostics::ProxyDiagnosticsRuntime::default(),
             data_portability: data_portability::DataPortabilityRuntime::default(),
             dirty_rebuild: DirtySlices::ALL,
@@ -1963,6 +1972,10 @@ impl TelegramClient {
                 inactivity::Request::Write { current, requested }.send(self);
             }
             ClientCommand::LogOut => auth::handle_log_out(self),
+            ClientCommand::SwitchAccount(key) => accounts::handle_switch_account(self, key),
+            ClientCommand::StartAddAccount => accounts::handle_start_add_account(self),
+            ClientCommand::CancelAddAccount => accounts::handle_cancel_add_account(self),
+            ClientCommand::SignOutAccount(key) => accounts::handle_sign_out_account(self, key),
             ClientCommand::SelectFolder(folder_id) => {
                 self.active_folder_id = folder_id;
                 self.mark_dirty_slices(DirtySlices::DIALOGS);
@@ -3849,9 +3862,7 @@ impl TelegramClient {
                 self.session.auth_key = Some(auth_key);
                 self.session.server_salt = server_salt;
                 self.session.time_offset_secs = time_offset_secs;
-                if let Err(err) = save_session(&self.session) {
-                    log::warn!("failed to save session on ready: {err}");
-                }
+                accounts::persist_active_session(self);
                 self.media.reset_downloads_for_dc(dc_id.bare_id());
                 self.media.reset_cdn_home_requests();
                 self.media.reset_uploads();
@@ -4005,7 +4016,11 @@ impl TelegramClient {
             }
             PendingRpc::GetConfig => transfers::on_config(self, body),
             PendingRpc::Inactivity(request) => request.receive(self, body),
-            PendingRpc::LogOut => auth::clear_local_auth_state(self),
+            PendingRpc::LogOut => {
+                if self.accounts.active_account.is_none() {
+                    auth::clear_local_auth_state(self);
+                }
+            }
             PendingRpc::GetState => sync::on_updates_state(self, body),
             PendingRpc::GetDifference => sync::on_updates_difference(self, body, now_ms),
             PendingRpc::GetChannelDifference { channel_id } => {
@@ -6394,9 +6409,7 @@ impl TelegramClient {
         self.session.qts = self.sync.qts;
         self.session.seq = self.sync.seq;
         self.session.date = self.sync.date;
-        if let Err(err) = save_session(&self.session) {
-            log::warn!("failed to persist sync state: {err}");
-        }
+        accounts::persist_active_session(self);
     }
 
     pub(crate) const fn mark_dirty(&mut self) {
@@ -6428,6 +6441,7 @@ impl TelegramClient {
             self.cached_snapshot.active_layer = API_LAYER;
             self.cached_snapshot.dark_theme_override = self.dark_theme_override;
             self.cached_snapshot.passkeys.clone_from(&self.passkeys);
+            self.cached_snapshot.accounts.clone_from(&self.accounts);
         }
 
         if mask.intersects(DirtySlices::CONNECTION) {
@@ -6752,6 +6766,10 @@ impl TelegramClient {
                     self_avatar,
                 )
             });
+            if let Some(profile) = self.cached_snapshot.profile.clone() {
+                accounts::refresh_active_profile(self, &profile);
+            }
+            self.cached_snapshot.accounts.clone_from(&self.accounts);
         }
 
         if mask.intersects(DirtySlices::RECORDING) {
@@ -6820,6 +6838,7 @@ impl TelegramClient {
                 .clone_from(&self.localization);
             self.cached_snapshot.mini_apps.clone_from(&self.mini_apps);
             self.cached_snapshot.passkeys.clone_from(&self.passkeys);
+            self.cached_snapshot.accounts.clone_from(&self.accounts);
         }
 
         if mask.intersects(DirtySlices::EXPRESSION) {
@@ -7041,6 +7060,7 @@ fn empty_snapshot() -> AppSnapshot {
         album_composer: crate::AlbumComposerState::default(),
         channel_direct_messages: crate::ChannelDirectMessagesState::default(),
         group_ephemeral: crate::GroupEphemeralState::default(),
+        accounts: crate::AccountsState::default(),
     }
 }
 

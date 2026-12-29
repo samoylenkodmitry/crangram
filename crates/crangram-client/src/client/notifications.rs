@@ -81,10 +81,21 @@ pub(super) fn message(
 }
 
 pub(super) fn open(c: &mut TelegramClient, link: NotificationLink) {
-    if !matches!(c.auth_stage, AuthStage::Authorized)
-        || c.session.user_id != Some(link.owner)
-        || c.session.env != link.environment
-    {
+    if c.app_lock.hides_alerts() || !c.app_lock.admits_content() {
+        return;
+    }
+    let target_account = link.account_key();
+    let matches_active = matches!(c.auth_stage, AuthStage::Authorized)
+        && c.session.user_id == Some(link.owner)
+        && c.session.env == link.environment;
+    if !matches_active {
+        if !c.accounts.has_account(target_account) {
+            return;
+        }
+        super::accounts::handle_switch_account(c, target_account);
+        if c.session.user_id == Some(link.owner) && c.session.env == link.environment {
+            c.pending_notification = Some(link);
+        }
         return;
     }
     let (chat, destination) = match link.target {

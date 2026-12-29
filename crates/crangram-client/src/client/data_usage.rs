@@ -25,17 +25,29 @@ pub(crate) struct DataUsageRuntime {
     pub(crate) save_seq: u64,
 }
 
-impl Default for DataUsageRuntime {
-    fn default() -> Self {
+impl DataUsageRuntime {
+    pub(crate) fn for_session(session: &crate::storage::SessionRecord) -> Self {
         Self {
             state: DataUsageSettingsState {
-                usage: load_persisted_totals(),
+                usage: load_persisted_totals(session),
                 ..DataUsageSettingsState::default()
             },
             load_seq: 0,
             save_seq: 0,
         }
     }
+}
+
+pub(crate) fn reload_for_session(c: &mut TelegramClient) {
+    c.data_usage = DataUsageRuntime::for_session(&c.session);
+}
+
+pub(crate) fn reset_memory(c: &mut TelegramClient) {
+    c.data_usage = DataUsageRuntime {
+        state: DataUsageSettingsState::default(),
+        load_seq: 0,
+        save_seq: 0,
+    };
 }
 
 pub(crate) fn handle_load_settings(c: &mut TelegramClient) {
@@ -157,7 +169,7 @@ pub(crate) fn on_rules_saved(c: &mut TelegramClient, seq: u64, network: NetworkK
 pub(crate) fn handle_reset_usage(c: &mut TelegramClient) {
     let now = unix_time_ms() / 1000;
     c.data_usage.state.usage.reset(now);
-    persist_totals(&c.data_usage.state.usage);
+    persist_totals(&c.session, &c.data_usage.state.usage);
     c.data_usage.state.error = None;
     c.data_usage.state.status_message = Some("Data usage statistics reset.".into());
     c.mark_dirty_slices(DirtySlices::DATA_USAGE);
@@ -206,7 +218,7 @@ pub(crate) fn record_bytes(
         c.data_usage.state.usage.since_unix_secs = unix_time_ms() / 1000;
     }
     c.data_usage.state.usage.record(kind, direction, bytes);
-    persist_totals(&c.data_usage.state.usage);
+    persist_totals(&c.session, &c.data_usage.state.usage);
     c.mark_dirty_slices(DirtySlices::DATA_USAGE);
 }
 
@@ -228,14 +240,11 @@ pub(crate) fn on_disconnect(c: &mut TelegramClient) {
 }
 
 pub(crate) fn clear_state(c: &mut TelegramClient) {
+    let key = crate::storage::scoped_key_for_session(&c.session, DATA_USAGE_KEY);
     let store = blob_store();
-    let _ = store.remove(STORE_NAMESPACE, DATA_USAGE_KEY);
+    let _ = store.remove(STORE_NAMESPACE, &key);
     let _ = store.flush();
-    c.data_usage = DataUsageRuntime {
-        state: DataUsageSettingsState::default(),
-        load_seq: 0,
-        save_seq: 0,
-    };
+    reset_memory(c);
 }
 
 fn decode_rules(tl: &types::AutoDownloadSettings) -> AutoDownloadRuleSet {
@@ -267,17 +276,19 @@ fn encode_rules(rules: AutoDownloadRuleSet) -> types::AutoDownloadSettings {
     }
 }
 
-fn load_persisted_totals() -> DataUsageTotals {
-    match blob_store().read(STORE_NAMESPACE, DATA_USAGE_KEY) {
+fn load_persisted_totals(session: &crate::storage::SessionRecord) -> DataUsageTotals {
+    let key = crate::storage::scoped_key_for_session(session, DATA_USAGE_KEY);
+    match blob_store().read(STORE_NAMESPACE, &key) {
         Ok(Some(bytes)) => DataUsageTotals::decode_bytes(&bytes).unwrap_or_default(),
         _ => DataUsageTotals::default(),
     }
 }
 
-fn persist_totals(totals: &DataUsageTotals) {
+fn persist_totals(session: &crate::storage::SessionRecord, totals: &DataUsageTotals) {
+    let key = crate::storage::scoped_key_for_session(session, DATA_USAGE_KEY);
     let store = blob_store();
     let encoded = totals.encode_bytes();
-    if let Err(err) = store.write(STORE_NAMESPACE, DATA_USAGE_KEY, &encoded) {
+    if let Err(err) = store.write(STORE_NAMESPACE, &key, &encoded) {
         log::warn!("failed to persist data usage totals: {err}");
         return;
     }

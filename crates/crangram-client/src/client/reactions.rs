@@ -381,7 +381,7 @@ pub(crate) fn on_default_reaction_saved(
         request_missing_custom_emojis(c, [id]);
     }
     c.default_reaction = reaction.clone();
-    if let Err(err) = storage::save_default_reaction(&reaction) {
+    if let Err(err) = storage::save_default_reaction_for_session(&c.session, &reaction) {
         log::warn!("failed to persist default reaction: {err}");
     }
     let label = reaction.display_label(&c.custom_emoji_alts);
@@ -627,7 +627,7 @@ pub(crate) fn on_disconnect(c: &mut TelegramClient) {
     }
 }
 
-pub(crate) fn clear_state(c: &mut TelegramClient) {
+pub(crate) fn reset_memory(c: &mut TelegramClient) {
     c.chat_reactions.clear();
     c.available_reactions.clear();
     c.available_reactions_hash = 0;
@@ -640,6 +640,10 @@ pub(crate) fn clear_state(c: &mut TelegramClient) {
     c.reaction_catalog_saving_default = false;
     c.reaction_catalog_error = None;
     c.message_reactions = None;
+}
+
+pub(crate) fn clear_state(c: &mut TelegramClient) {
+    reset_memory(c);
     let _ = storage::clear_default_reaction();
 }
 

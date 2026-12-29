@@ -46,9 +46,12 @@ pub(crate) enum PhonePrivacyShare {
     SharePhone,
 }
 
-pub(crate) fn load_persisted_sync_opt_in() -> bool {
+pub(crate) fn load_persisted_sync_opt_in_for_session(
+    session: &crate::storage::SessionRecord,
+) -> bool {
+    let key = crate::storage::scoped_key_for_session(session, SYNC_OPT_IN_BLOB_KEY);
     blob_store()
-        .read(STORE_NAMESPACE, SYNC_OPT_IN_BLOB_KEY)
+        .read(STORE_NAMESPACE, &key)
         .ok()
         .flatten()
         .is_some_and(|bytes| bytes == b"1")
@@ -63,11 +66,8 @@ pub(crate) fn handle_set_sync_enabled(c: &mut TelegramClient, opt_in: SyncOptIn)
     } else {
         "Address-book sync disabled. Existing synced contacts stay until deleted.".into()
     });
-    if let Err(err) = blob_store().write(
-        STORE_NAMESPACE,
-        SYNC_OPT_IN_BLOB_KEY,
-        if enabled { b"1" } else { b"0" },
-    ) {
+    let key = crate::storage::scoped_key_for_session(&c.session, SYNC_OPT_IN_BLOB_KEY);
+    if let Err(err) = blob_store().write(STORE_NAMESPACE, &key, if enabled { b"1" } else { b"0" }) {
         log::warn!("failed to persist address-book sync preference: {err}");
     }
     c.mark_dirty_slices(DirtySlices::DIALOGS);

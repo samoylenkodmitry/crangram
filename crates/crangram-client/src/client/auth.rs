@@ -13,10 +13,10 @@ pub(super) use verification::{
 };
 use zeroize::Zeroize;
 
-use super::{PendingRpc, TelegramClient, sync, transfers};
+use super::{PendingRpc, TelegramClient, accounts, sync, transfers};
 use crate::{
     model::{AuthStage, CodeDelivery, ConnectionStatus, JoinNotification, RegistrationTerms},
-    storage::{clear_all_secret_messages, clear_drafts, clear_secrets, save_session},
+    storage::{clear_all_secret_messages, clear_drafts, clear_secrets},
     updates::{SyncState, base64url_encode, extract_user_record, format_rpc_error},
 };
 
@@ -53,8 +53,13 @@ pub(crate) fn handle_set_api_credentials(
         c.mark_dirty();
         return;
     }
-    super::downloads::restore::clear(c);
-    super::search_history::clear(c);
+    if c.accounts.return_to_account.is_none() {
+        super::downloads::restore::clear(c);
+        super::search_history::clear(c);
+    } else {
+        c.file_downloads.clear();
+        c.recent_searches = super::search_history::RecentSearches::default();
+    }
     c.phone_challenge = None;
     c.session.api_id = api_id;
     api_hash.trim().clone_into(&mut c.session.api_hash);
@@ -72,9 +77,7 @@ pub(crate) fn handle_set_api_credentials(
     c.link.connect_now(unix_time_ms());
     c.auth_stage = AuthStage::EnterPhone { env };
     c.connection = ConnectionStatus::Connecting;
-    if let Err(err) = save_session(&c.session) {
-        log::warn!("failed to save session credentials: {err}");
-    }
+    accounts::persist_active_session(c);
     c.mark_dirty();
 }
 
@@ -302,15 +305,12 @@ pub(crate) fn handle_update_login_token(c: &mut TelegramClient) {
 }
 
 pub(crate) fn handle_log_out(c: &mut TelegramClient) {
-    if c.link.is_ready() {
-        c.send_rpc_tracked(&functions::auth::LogOut, PendingRpc::LogOut);
-    }
-    clear_local_auth_state(c);
+    accounts::handle_sign_out_active(c);
 }
 
-pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
-    super::downloads::restore::clear(c);
-    super::search_history::clear(c);
+pub(crate) fn reset_in_memory_session_state(c: &mut TelegramClient) {
+    c.file_downloads.clear();
+    c.recent_searches = super::search_history::RecentSearches::default();
     c.phone_challenge = None;
     super::voip::handle_hangup_call(c);
     c.active_call = None;
@@ -328,8 +328,6 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     c.auth_busy = false;
     c.auth_error = None;
     c.pending_password.zeroize();
-    c.session.clear_auth();
-    c.session.apply_bundled_api_credentials();
     c.sync = SyncState::default();
     c.users.clear();
     c.chats.clear();
@@ -385,7 +383,7 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     c.message_read_by = None;
     c.unread_alerts.clear();
     super::folders::clear_state(c);
-    super::reactions::clear_state(c);
+    super::reactions::reset_memory(c);
     c.forum_topics.clear();
     c.active_topic = None;
     c.channel_pts.clear();
@@ -423,7 +421,7 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     super::forum_manage::clear_state(c);
     super::dialog_batch::clear_state(c);
     super::chat_settings::clear_state(c);
-    super::send_as::clear_state(c);
+    super::send_as::reset_memory(c);
     super::shared_folders::clear_state(c);
     super::notify_settings::clear_state(c);
     super::call_history::clear_state(c);
@@ -436,7 +434,7 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     super::bot_interactions::clear_state(c);
     super::bot_extensions::clear_state(c);
     super::emoji_suggestions::clear_state(c);
-    super::data_usage::clear_state(c);
+    super::data_usage::reset_memory(c);
     super::proxy_diagnostics::clear_session_diagnostics(c);
     super::data_portability::clear_state(c);
     super::stickers_gifs::clear_state(c);
@@ -448,6 +446,15 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     super::channel_direct_messages::clear_state(c);
     super::group_ephemeral::clear_state(c);
     c.active_chat = None;
+}
+
+pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
+    super::downloads::restore::clear(c);
+    super::search_history::clear(c);
+    super::send_as::clear_state(c);
+    super::reactions::clear_state(c);
+    super::data_usage::clear_state(c);
+    reset_in_memory_session_state(c);
     if let Err(err) = clear_secrets() {
         log::warn!("failed to clear secret chats: {err}");
     }
@@ -457,10 +464,10 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     if let Err(err) = clear_drafts() {
         log::warn!("failed to clear drafts: {err}");
     }
+    c.session.clear_auth();
+    c.session.apply_bundled_api_credentials();
     // Preserve developer api_id/api_hash across logout so users do not re-enter them.
-    if let Err(err) = save_session(&c.session) {
-        log::warn!("failed to persist cleared session: {err}");
-    }
+    accounts::persist_active_session(c);
     c.link.reset_auth();
     if c.session.has_api_credentials() {
         c.link.connect_now(unix_time_ms());
@@ -524,9 +531,7 @@ pub(crate) fn migrate_home_dc(c: &mut TelegramClient, target_dc: DcId) {
     super::group_ephemeral::on_disconnect(c);
     c.pending_rpcs.clear();
     c.connection = ConnectionStatus::Connecting;
-    if let Err(err) = save_session(&c.session) {
-        log::warn!("failed to persist migrated DC: {err}");
-    }
+    accounts::persist_active_session(c);
     c.mark_dirty();
 }
 
@@ -861,8 +866,6 @@ fn finish_authorization(c: &mut TelegramClient, auth: enums::auth::Authorization
         return;
     };
     c.session.user_id = Some(rec.id);
-    c.recent_searches = super::search_history::RecentSearches::restore(&c.session);
-    c.users.insert(rec.id, rec);
     c.phone_challenge = None;
     c.pending_password.zeroize();
     c.pending_auth_retry = None;
@@ -871,9 +874,8 @@ fn finish_authorization(c: &mut TelegramClient, auth: enums::auth::Authorization
     c.auth_error = None;
     c.auth_stage = AuthStage::Authorized;
     c.connection = ConnectionStatus::Syncing;
-    if let Err(err) = save_session(&c.session) {
-        log::warn!("failed to persist authorized session: {err}");
-    }
+    accounts::on_authorized(c, &rec);
+    c.users.insert(rec.id, rec);
     sync::request_initial_sync(c);
     c.mark_dirty();
 }

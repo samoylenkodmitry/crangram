@@ -14,7 +14,7 @@ use super::{PendingRpc, TelegramClient, format_rpc_error, tracked_rpc};
 use crate::{
     ConnectionDiagnostics, ConnectionStatus, DirtySlices, MAX_SAVED_PROXIES, ProxyDiagnosticsState,
     ProxyDraft, ProxyEnableAction, ProxyEndpoint, ProxyNetworkProfile, StaleAccessState,
-    decode_proxies, encode_proxies, storage::save_session, validate_proxy_draft,
+    decode_proxies, encode_proxies, validate_proxy_draft,
 };
 
 const STORE_NAMESPACE: &str = "crangram";
@@ -381,9 +381,7 @@ pub(crate) fn handle_recover_stale_access(c: &mut TelegramClient) {
 
     c.session.auth_key = None;
     c.session.server_salt = 0;
-    if let Err(err) = save_session(&c.session) {
-        log::warn!("failed to persist session during stale access recovery: {err}");
-    }
+    super::accounts::persist_active_session(c);
     c.pending_rpcs.clear();
     c.link.reset_auth();
     apply_effective_proxy_addr(c);

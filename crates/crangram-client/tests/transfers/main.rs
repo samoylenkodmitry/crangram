@@ -72,6 +72,7 @@ mod location_contact;
 mod media_editor;
 mod member_actions;
 mod mini_apps;
+mod multi_account;
 mod passkeys;
 mod peer_mentions;
 mod polls;

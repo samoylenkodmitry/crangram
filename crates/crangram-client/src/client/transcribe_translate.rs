@@ -644,7 +644,10 @@ pub(crate) fn handle_set_target_language(c: &mut TelegramClient, lang: String) {
         return;
     }
     c.transcribe_translate.preferences.target_lang = norm;
-    let _ = crate::storage::save_translation_prefs(c.transcribe_translate.preferences());
+    let _ = crate::storage::save_translation_prefs_for_session(
+        &c.session,
+        c.transcribe_translate.preferences(),
+    );
     c.mark_dirty_slices(DirtySlices::TRANSCRIBE_TRANSLATE);
 }
 
@@ -674,7 +677,10 @@ pub(crate) fn handle_update_excluded_language(
         }
     };
     if changed {
-        let _ = crate::storage::save_translation_prefs(c.transcribe_translate.preferences());
+        let _ = crate::storage::save_translation_prefs_for_session(
+            &c.session,
+            c.transcribe_translate.preferences(),
+        );
         c.mark_dirty_slices(DirtySlices::TRANSCRIBE_TRANSLATE);
     }
 }
@@ -688,7 +694,10 @@ pub(crate) fn handle_set_show_translate_button(
         return;
     }
     c.transcribe_translate.preferences.show_translate_button = show;
-    let _ = crate::storage::save_translation_prefs(c.transcribe_translate.preferences());
+    let _ = crate::storage::save_translation_prefs_for_session(
+        &c.session,
+        c.transcribe_translate.preferences(),
+    );
     c.mark_dirty_slices(DirtySlices::TRANSCRIBE_TRANSLATE);
 }
 

@@ -178,15 +178,22 @@ impl AppMessages {
         calls: &CallViewModel,
         input: &str,
     ) -> bool {
-        let Some(link) = telegram
-            .profile()
-            .value()
-            .and_then(|profile| NotificationLink::for_profile(input, &profile))
-        else {
+        let accounts = telegram.accounts().value();
+        let profile = telegram.profile().value();
+        let link = NotificationLink::for_accounts(input, &accounts.accounts).or_else(|| {
+            profile
+                .as_ref()
+                .and_then(|active| NotificationLink::for_profile(input, active))
+        });
+        let Some(link) = link else {
             return false;
         };
+        let is_active_account = profile.as_ref().is_some_and(|active| {
+            link.account_key().user_id == active.user_id
+                && link.account_key().environment_label() == active.environment
+        });
         if let Some(id) = link.call_id() {
-            return calls.on_notification(id);
+            return is_active_account && calls.on_notification(id);
         }
         if calls.call().value().is_some() {
             calls.on_set_minimized(true);

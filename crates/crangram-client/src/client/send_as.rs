@@ -11,7 +11,7 @@ use crate::{
     client::{PendingRpc, TelegramClient},
     model::{ChatId, DirtySlices},
     send_as::{SendAsOption, SendAsState},
-    storage::{clear_send_as_defaults, save_send_as_defaults},
+    storage::{clear_send_as_defaults, save_send_as_defaults_for_session},
     updates::{format_chat_subtitle, peer_to_chat_id},
 };
 
@@ -306,9 +306,13 @@ pub(crate) fn on_disconnect(c: &mut TelegramClient) {
     }
 }
 
-pub(crate) fn clear_state(c: &mut TelegramClient) {
+pub(crate) fn reset_memory(c: &mut TelegramClient) {
     c.send_as_peers.clear();
     c.send_as_defaults.clear();
+}
+
+pub(crate) fn clear_state(c: &mut TelegramClient) {
+    reset_memory(c);
     if let Err(err) = clear_send_as_defaults() {
         log::warn!("failed to clear send_as defaults: {err}");
     }
@@ -325,7 +329,7 @@ fn is_eligible_chat(c: &TelegramClient, chat: ChatId) -> bool {
 }
 
 fn persist_defaults(c: &TelegramClient) {
-    if let Err(err) = save_send_as_defaults(&c.send_as_defaults) {
+    if let Err(err) = save_send_as_defaults_for_session(&c.session, &c.send_as_defaults) {
         log::warn!("failed to persist send_as defaults: {err}");
     }
 }

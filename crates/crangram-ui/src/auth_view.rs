@@ -36,8 +36,10 @@ pub(crate) fn AuthView(services: Handle<AppServices>, palette: CrangramPalette) 
         AuthViewModel::new(scope, services.get().telegram.clone())
     });
     let state = vm.get().ui_state().collectAsStateWithLifecycle().get();
+    let accounts = vm.get().accounts().collectAsStateWithLifecycle().get();
+    let return_account_name = accounts.return_account().map(|a| a.display_name.clone());
     let conn_label = connection_label(&state.connection);
-    let can_go_back = state.can_go_back();
+    let can_go_back = state.can_go_back() || accounts.is_adding_account();
     BackHandler(can_go_back, move || vm.get().on_back());
     UnhandledKeyEvents(move |event| {
         if can_go_back && event.type_() == KeyEventType::KeyDown && event.key() == Key::Escape {
@@ -64,6 +66,7 @@ pub(crate) fn AuthView(services: Handle<AppServices>, palette: CrangramPalette) 
         BoxSpec::new().content_alignment(Alignment::CENTER),
         move || {
             let s = state.clone();
+            let return_name = return_account_name.clone();
             Column(
                 crate::glass::panel(
                     Modifier::empty().width_in(280.0, 420.0).fill_max_width(),
@@ -78,6 +81,17 @@ pub(crate) fn AuthView(services: Handle<AppServices>, palette: CrangramPalette) 
                 move || {
                     if !matches!(s.auth, AuthStage::Register { .. }) && insets.ime.bottom == 0.0 {
                         AuthHeader(s.connection.clone(), conn_label, palette);
+                    }
+                    if let Some(prev_name) = return_name.clone() {
+                        PillButton(
+                            format!("Cancel — Back to {prev_name}"),
+                            palette.surface_elevated,
+                            palette.accent_text,
+                            Modifier::empty()
+                                .fill_max_width()
+                                .test_tag("auth-cancel-add-account"),
+                            move || vm.get().on_cancel_add_account(),
+                        );
                     }
                     if let Some(banner) = &s.status_banner {
                         StatusStrip(banner.clone(), palette, vm);

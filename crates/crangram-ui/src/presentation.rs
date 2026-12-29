@@ -1,6 +1,7 @@
 // Pure-Rust ViewModels and event buses built on coroflow without any Cranpose dependency.
 
 mod account_lifecycle_view_model;
+mod accounts_view_model;
 mod admin_log_view_model;
 mod album_composer_view_model;
 mod app_messages;
@@ -58,6 +59,7 @@ mod translation_settings_view_model;
 mod two_step_view_model;
 
 pub(crate) use account_lifecycle_view_model::AccountLifecycleViewModel;
+pub(crate) use accounts_view_model::AccountsViewModel;
 pub(crate) use admin_log_view_model::AdminLogViewModel;
 pub(crate) use album_composer_view_model::AlbumComposerViewModel;
 pub(crate) use app_messages::{
