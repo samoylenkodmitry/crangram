@@ -1157,19 +1157,17 @@ impl MediaQueue {
     }
 
     /// Acknowledges an uploaded file part and emits a [`ReadyUpload`] once all parts finish.
-    pub fn on_upload_result(&mut self, job_id: u64, ack: UploadAck) {
-        let Some(pos) = self.uploads.iter().position(|job| job.id == job_id) else {
-            return;
-        };
+    /// Returns the original payload on rejection so the sender can mark its row failed.
+    pub fn on_upload_result(&mut self, job_id: u64, ack: UploadAck) -> Option<UploadPayload> {
         if ack == UploadAck::Rejected {
-            self.uploads.remove(pos);
-            return;
+            return self.on_upload_error(job_id);
         }
+        let pos = self.uploads.iter().position(|job| job.id == job_id)?;
         let job = &mut self.uploads[pos];
         job.in_flight = false;
         job.acked_parts += 1;
         if job.acked_parts < job.total_parts {
-            return;
+            return None;
         }
         let finished = self.uploads.remove(pos);
         let ready = match &finished.payload {
@@ -1221,6 +1219,7 @@ impl MediaQueue {
             }
         };
         self.ready_uploads.push_back(ready);
+        None
     }
 
     /// Drops a failed upload job and returns its payload so optimistic UI entries can be marked failed.

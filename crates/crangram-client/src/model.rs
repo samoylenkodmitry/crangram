@@ -270,7 +270,7 @@ pub enum ConnectionStatus {
 impl ConnectionStatus {
     /// Whether the primary link can take new requests during this phase.
     #[must_use]
-    pub const fn can_submit_text(&self) -> bool {
+    pub const fn can_submit_message(&self) -> bool {
         matches!(self, Self::Syncing | Self::Connected)
     }
 }
@@ -710,15 +710,15 @@ pub enum DeliveryState {
     Sent,
     /// Read by the peer.
     Read,
-    /// The cloud text request lost its receipt. The original request can be retried.
+    /// The cloud message lost its receipt. The original request can be retried.
     Unconfirmed,
     /// Failed to send.
     Failed,
 }
 
-/// An author decision after a cloud text request lost its receipt.
+/// An author decision after a cloud message lost its receipt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TextRecovery {
+pub enum MessageRecovery {
     /// Resend the same request with its original Telegram random ID.
     Retry,
     /// Discard the local copy. This cannot revoke a message on Telegram.
@@ -1703,9 +1703,9 @@ pub enum ClientCommand {
         delivery_mode: SendDeliveryMode,
     },
     /// Resolves an unconfirmed local message after a lost receipt.
-    RecoverText {
+    RecoverMessage {
         /// Action selected by the author.
-        action: TextRecovery,
+        action: MessageRecovery,
         /// Chat that owns the outgoing message.
         chat: ChatId,
         /// ID of the unconfirmed local bubble.

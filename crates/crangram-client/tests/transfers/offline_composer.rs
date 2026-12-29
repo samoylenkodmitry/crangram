@@ -1,4 +1,5 @@
 //! A text submission before the primary link is ready must leave the draft intact.
+mod media;
 
 use std::sync::{
     Arc,
@@ -6,8 +7,8 @@ use std::sync::{
 };
 
 use crangram_client::{
-    ClientCommand, ConnectionStatus, DeliveryState, LinkPreview, SendDeliveryMode, TelegramClient,
-    TextRecovery, client::DispatchFeedback, storage::load_drafts,
+    ClientCommand, ConnectionStatus, DeliveryState, LinkPreview, MessageRecovery, SendDeliveryMode,
+    TelegramClient, client::DispatchFeedback, storage::load_drafts,
 };
 use crangram_tl::{
     TlDeserialize, TlSerialize,
@@ -72,7 +73,7 @@ fn offline_submission_keeps_the_draft_until_a_real_retry() {
             }),
         DispatchFeedback::KeepDraft
     );
-    assert!(app.tick_until(|client| client.snapshot_ref().connection.can_submit_text()));
+    assert!(app.tick_until(|client| client.snapshot_ref().connection.can_submit_message()));
     assert_eq!(saved().as_deref(), Some(text));
     assert_eq!(sent.load(Ordering::SeqCst), 0);
     assert_eq!(
@@ -172,8 +173,8 @@ fn lost_receipt_allows_manual_retry_without_changing_the_original_request_id() {
     let row = &app.client.snapshot_ref().active_messages[0];
     assert_eq!(row.delivery, DeliveryState::Unconfirmed);
     let random_id = row.id;
-    let retry = || ClientCommand::RecoverText {
-        action: TextRecovery::Retry,
+    let retry = || ClientCommand::RecoverMessage {
+        action: MessageRecovery::Retry,
         chat: CHAT,
         random_id,
     };
@@ -183,13 +184,13 @@ fn lost_receipt_allows_manual_retry_without_changing_the_original_request_id() {
         DeliveryState::Unconfirmed
     );
     let _clock = AfterReconnect::advance();
-    assert!(app.tick_until(|client| client.snapshot_ref().connection.can_submit_text()));
+    assert!(app.tick_until(|client| client.snapshot_ref().connection.can_submit_message()));
     app.client.dispatch(ClientCommand::SaveDraft {
         chat: CHAT,
         text: "New draft".into(),
     });
-    app.client.dispatch(ClientCommand::RecoverText {
-        action: TextRecovery::Retry,
+    app.client.dispatch(ClientCommand::RecoverMessage {
+        action: MessageRecovery::Retry,
         chat: crangram_client::ChatId::Group(9),
         random_id,
     });
@@ -245,8 +246,8 @@ fn lost_receipt_does_not_make_an_explicit_rejection_retryable() {
             .is_some_and(|m| m.delivery == DeliveryState::Failed)
     }));
     let random_id = app.client.snapshot_ref().active_messages[0].id;
-    app.client.dispatch(ClientCommand::RecoverText {
-        action: TextRecovery::Retry,
+    app.client.dispatch(ClientCommand::RecoverMessage {
+        action: MessageRecovery::Retry,
         chat: CHAT,
         random_id,
     });
@@ -298,8 +299,8 @@ fn lost_receipt_can_still_be_confirmed_by_a_late_telegram_update() {
             .first()
             .is_some_and(|m| m.id == 92 && m.delivery == DeliveryState::Sent)
     }));
-    app.client.dispatch(ClientCommand::RecoverText {
-        action: TextRecovery::Retry,
+    app.client.dispatch(ClientCommand::RecoverMessage {
+        action: MessageRecovery::Retry,
         chat: CHAT,
         random_id,
     });
@@ -349,8 +350,8 @@ fn lost_receipt_replays_a_selected_link_card_with_its_reply_and_formatting() {
             .is_some_and(|m| m.delivery == DeliveryState::Unconfirmed)
     }));
     let random_id = app.client.snapshot_ref().active_messages[0].id;
-    app.client.dispatch(ClientCommand::RecoverText {
-        action: TextRecovery::Retry,
+    app.client.dispatch(ClientCommand::RecoverMessage {
+        action: MessageRecovery::Retry,
         chat: CHAT,
         random_id,
     });
@@ -390,8 +391,8 @@ fn lost_receipt_dismissal_only_removes_the_local_copy_and_invalidates_retry() {
         chat: CHAT,
         text: "Keep this draft".into(),
     });
-    for action in [TextRecovery::Dismiss, TextRecovery::Retry] {
-        app.client.dispatch(ClientCommand::RecoverText {
+    for action in [MessageRecovery::Dismiss, MessageRecovery::Retry] {
+        app.client.dispatch(ClientCommand::RecoverMessage {
             chat: CHAT,
             random_id,
             action,

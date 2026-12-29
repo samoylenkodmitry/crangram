@@ -360,10 +360,7 @@ fn push_optimistic_media(
             .map_or(0, crangram_secret::SecretChat::ttl_seconds),
         _ => 0,
     };
-    let cache_key = match chat {
-        ChatId::Secret(sid) => format!("sec_{sid}_{random_id}"),
-        other => format!("cloud_{}_{random_id}", other.stable_key()),
-    };
+    let cache_key = crate::storage::message_media_cache_key(chat, random_id);
     if let Err(err) = save_media(&cache_key, raw_bytes) {
         log::warn!("failed to cache outgoing media {cache_key}: {err}");
     } else {
@@ -406,7 +403,7 @@ fn push_optimistic_media(
         other => {
             c.pending_random_ids.insert(
                 random_id,
-                super::text_request::PendingOutgoing::media(other),
+                super::outgoing::PendingOutgoing::uploading(other),
             );
             messaging::append_message(c, other, msg, MessageOrigin::Live);
         }
@@ -1221,6 +1218,7 @@ fn send_uploaded_cloud_media(
         _ => return,
     };
     let Some(peer) = c.input_peer_for(chat) else {
+        mark_upload_failed(c, chat, random_id);
         return;
     };
     let reply_to = messaging::reply_header(
@@ -1250,7 +1248,7 @@ fn send_uploaded_cloud_media(
         allow_paid_stars: None,
         suggested_post: None,
     };
-    c.send_rpc_tracked(&req, PendingRpc::SendMedia { chat, random_id });
+    super::outgoing::submit_upload(c, chat, req);
 }
 
 fn empty_media_meta() -> crangram_secret::EncryptedMediaMeta {

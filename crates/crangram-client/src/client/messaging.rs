@@ -811,8 +811,8 @@ pub(crate) fn on_sent_message(
     if let Ok(updates) = enums::Updates::from_bytes(body) {
         match updates {
             enums::Updates::UpdateShortSentMessage(short) => {
-                c.pending_random_ids.remove(&random_id);
                 let real_id = i64::from(short.id);
+                super::outgoing::confirm(c, random_id, real_id);
                 promote_optimistic_message(c, chat, random_id, real_id, short.date);
                 if let Some(wp_id) = pending_webpage_id(short.media.as_ref()) {
                     c.pending_webpages
@@ -840,7 +840,9 @@ pub(crate) fn on_sent_message(
                         {
                             *layout = chosen;
                         }
-                        msg.attachment = Some(card);
+                        let mut attachment = Some(card);
+                        preserve_local_bytes(&mut attachment, msg.attachment.take());
+                        msg.attachment = attachment;
                     }
                 }
                 if let Some((_, auto_dl, deferred_dl)) = media_extracted {
@@ -861,32 +863,23 @@ pub(crate) fn on_sent_message(
                 c.sync.apply_pts(short.pts);
                 c.persist_sync();
             }
-            updates @ enums::Updates::TooLong(_) => {
-                sync::process_updates(c, updates, now_ms);
-                super::text_request::missing_receipt(c, random_id);
-            }
             other => {
-                // Keep random_id registered so Update::MessageId inside `other` merges the optimistic bubble.
+                // Only a matching UpdateMessageID can assign the server ID.
                 sync::process_updates(c, other, now_ms);
-                if let Some(pending) = c.pending_random_ids.remove(&random_id)
-                    && let Some(list) = c.messages.get_mut(&pending.chat.stable_key())
-                    && let Some(msg) = list.iter_mut().find(|m| m.id == random_id)
-                {
-                    msg.delivery = DeliveryState::Sent;
-                }
+                super::outgoing::missing_receipt(c, random_id);
             }
         }
     } else {
-        super::text_request::missing_receipt(c, random_id);
+        super::outgoing::missing_receipt(c, random_id);
     }
     c.mark_dirty();
 }
 
 pub(crate) fn on_message_id(c: &mut TelegramClient, random_id: i64, real_id: i64) {
-    let Some(pending) = c.pending_random_ids.remove(&random_id) else {
+    let Some(chat) = super::outgoing::confirm(c, random_id, real_id) else {
         return;
     };
-    promote_optimistic_message(c, pending.chat, random_id, real_id, unix_time_secs() as i32);
+    promote_optimistic_message(c, chat, random_id, real_id, unix_time_secs() as i32);
     c.mark_dirty();
 }
 

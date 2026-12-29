@@ -23,6 +23,7 @@ mod jump_date;
 mod messaging;
 mod mutes;
 mod notifications;
+mod outgoing;
 mod pinned;
 mod polls;
 mod scheduled;
@@ -426,7 +427,7 @@ pub struct TelegramClient {
     pub(crate) history_error: Option<(i32, String)>,
     pub(crate) first_unread_id: Option<i64>,
     pub(crate) channel_pts: HashMap<i64, i32>,
-    pending_random_ids: HashMap<i64, text_request::PendingOutgoing>,
+    pending_random_ids: HashMap<i64, outgoing::PendingOutgoing>,
     pub(crate) pending_webpages: HashMap<i64, Vec<(ChatId, i64)>>,
     pub(crate) pending_doc_downloads: HashMap<(i64, i64), DownloadTarget>,
     pub(crate) cached_media_keys: HashSet<String>,
@@ -773,12 +774,12 @@ impl TelegramClient {
                     preview,
                 );
             }
-            ClientCommand::RecoverText {
+            ClientCommand::RecoverMessage {
                 chat,
                 random_id,
                 action,
             } => {
-                text_request::recover(self, chat, random_id, action);
+                outgoing::recover(self, chat, random_id, action);
             }
             ClientCommand::ForwardMessage {
                 source,
@@ -1256,7 +1257,7 @@ impl TelegramClient {
                 devices::disconnected(self);
                 discussion::disconnected(self);
                 scheduled::disconnected(self);
-                text_request::disconnected(self);
+                outgoing::disconnected(self);
                 chat_tools::disconnect_searches(self);
                 expressions::disconnect_forums(self);
                 dialog_mark::disconnected(self);
@@ -1403,7 +1404,9 @@ impl TelegramClient {
             }
             PendingRpc::SendMedia { chat, random_id } => {
                 messaging::on_sent_message(self, chat, random_id, body, now_ms, None);
-                discussion::on_media_sent(self, chat);
+                if !self.pending_random_ids.contains_key(&random_id) {
+                    discussion::on_media_sent(self, chat);
+                }
             }
             PendingRpc::EditMessage {
                 chat,
@@ -1463,7 +1466,9 @@ impl TelegramClient {
                 } else {
                     UploadAck::Rejected
                 };
-                self.media.on_upload_result(job_id, ack);
+                if let Some(payload) = self.media.on_upload_result(job_id, ack) {
+                    transfers::on_upload_payload_error(self, payload);
+                }
             }
             PendingRpc::GetDhConfig => secret::on_dh_config(self, body),
             PendingRpc::RequestEncryption {

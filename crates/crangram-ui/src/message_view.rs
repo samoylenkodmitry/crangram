@@ -1,7 +1,7 @@
 // Conversation timeline pane with reversed layout, grouping, dividers, popovers, drafts, and composer.
 
 mod saved_sheet;
-mod unconfirmed_text;
+mod unconfirmed_message;
 
 use std::{
     cell::{Cell, RefCell},
@@ -2677,7 +2677,9 @@ pub(crate) fn MessageItemRow(
                             }
                             if unconfirmed {
                                 key((chat_id, msg_id), || {
-                                    unconfirmed_text::UnconfirmedText(chat_id, msg_id, palette, vm);
+                                    unconfirmed_message::UnconfirmedMessage(
+                                        chat_id, msg_id, palette, vm,
+                                    );
                                 });
                             }
                             let wide_bubble = unconfirmed
@@ -3485,7 +3487,7 @@ pub(crate) fn ComposerArea(
         .connection()
         .collectAsStateWithLifecycle()
         .get()
-        .can_submit_text();
+        .can_submit_message();
     let send_cb = send_override.unwrap_or_else(|| {
         Callback::new(move || {
             if vm.get().on_submit_composer(chat_id, &composer_state.text()) {

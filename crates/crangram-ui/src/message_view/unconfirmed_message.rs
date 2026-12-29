@@ -1,5 +1,5 @@
 //! A lost receipt leaves delivery uncertain until Telegram supplies the message ID.
-use crangram_client::{ChatId, TextRecovery};
+use crangram_client::{ChatId, MessageRecovery};
 use cranpose::{
     prelude::{Modifier, Text, composable, rememberMutableStateOf},
     text::FontWeight,
@@ -14,7 +14,7 @@ use crate::{
 };
 
 #[composable]
-pub(super) fn UnconfirmedText(
+pub(super) fn UnconfirmedMessage(
     chat: ChatId,
     random_id: i64,
     palette: CrangramPalette,
@@ -26,7 +26,7 @@ pub(super) fn UnconfirmedText(
         .connection()
         .collectAsStateWithLifecycle()
         .get()
-        .can_submit_text();
+        .can_submit_message();
     let writable = state.active_chat == Some(chat) && state.dialog.is_none_or(|d| d.can_post);
     let confirmation = rememberMutableStateOf(|| false);
     let confirming = confirmation.get();
@@ -60,7 +60,7 @@ pub(super) fn UnconfirmedText(
                     Modifier::empty().test_tag("remove-local-message"),
                     move || {
                         vm.get()
-                            .on_recover_text(chat, random_id, TextRecovery::Dismiss);
+                            .on_recover_message(chat, random_id, MessageRecovery::Dismiss);
                     },
                 );
             } else {
@@ -72,7 +72,7 @@ pub(super) fn UnconfirmedText(
                     Modifier::empty().test_tag("retry-message"),
                     move || {
                         vm.get()
-                            .on_recover_text(chat, random_id, TextRecovery::Retry);
+                            .on_recover_message(chat, random_id, MessageRecovery::Retry);
                     },
                 );
                 PillButton(

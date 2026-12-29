@@ -635,8 +635,25 @@ fn offline_submit_preserves_the_composer_until_explicit_retry() {
 
 #[test]
 fn lost_receipt_retry_waits_for_connectivity_and_keeps_the_new_composer_text() {
-    use crangram_client::{ConnectionStatus, DeliveryState};
+    verify_recovery(conversation());
+}
+
+#[test]
+fn media_lost_receipt_retry_checks_the_file_and_the_newer_draft_on_narrow_screens() {
     let mut snap = conversation();
+    snap.active_messages[0].attachment = Some(crangram_client::MessageAttachment::Document {
+        file_name: "notes.txt".into(),
+        mime_type: "text/plain".into(),
+        size_bytes: 2048,
+        downloaded: true,
+        downloading: false,
+    });
+    verify_recovery(snap);
+}
+
+fn verify_recovery(mut snap: crangram_client::AppSnapshot) {
+    use crangram_client::{ConnectionStatus, DeliveryState};
+    let document = snap.active_messages[0].attachment.is_some();
     snap.connection = ConnectionStatus::Disconnected;
     let msg = &mut snap.active_messages[0];
     msg.delivery = DeliveryState::Unconfirmed;
@@ -645,10 +662,10 @@ fn lost_receipt_retry_waits_for_connectivity_and_keeps_the_new_composer_text() {
     let submitted = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&submitted);
     let observer = crangram_ui::PreviewCommands::new(move |cmd| {
-        if let ClientCommand::RecoverText {
+        if let ClientCommand::RecoverMessage {
             chat,
             random_id,
-            action: crangram_client::TextRecovery::Retry,
+            action: crangram_client::MessageRecovery::Retry,
         } = cmd
         {
             sink.borrow_mut().push((chat, random_id));
@@ -656,6 +673,11 @@ fn lost_receipt_retry_waits_for_connectivity_and_keeps_the_new_composer_text() {
     })
     .with_snapshots(updates.as_state_flow());
     let mut robot = support::render_commands(snap, observer, None);
+    if document {
+        robot.set_viewport(320, 640);
+        robot.wait_for_motion();
+        robot.find_by_text("notes.txt").assert_exists();
+    }
     robot.find_by_text("Delivery unconfirmed").assert_exists();
     let draft = editor_text(&mut robot);
     let enabled = |robot: &mut Robot| {
@@ -691,7 +713,7 @@ fn lost_receipt_retry_waits_for_connectivity_and_keeps_the_new_composer_text() {
 
 #[test]
 fn lost_receipt_dismissal_requires_confirmation_even_offline() {
-    use crangram_client::{ConnectionStatus, DeliveryState, TextRecovery};
+    use crangram_client::{ConnectionStatus, DeliveryState, MessageRecovery};
     let mut snap = conversation();
     snap.connection = ConnectionStatus::Disconnected;
     let msg = &mut snap.active_messages[0];
@@ -700,7 +722,7 @@ fn lost_receipt_dismissal_requires_confirmation_even_offline() {
     let actions = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&actions);
     let observer = crangram_ui::PreviewCommands::new(move |cmd| {
-        if let ClientCommand::RecoverText {
+        if let ClientCommand::RecoverMessage {
             chat,
             random_id,
             action,
@@ -722,7 +744,7 @@ fn lost_receipt_dismissal_requires_confirmation_even_offline() {
     }
     assert_eq!(
         actions.borrow().as_slice(),
-        &[(CHAT, -73, TextRecovery::Dismiss)]
+        &[(CHAT, -73, MessageRecovery::Dismiss)]
     );
 }
 
