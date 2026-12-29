@@ -1011,3 +1011,109 @@ fn instant_view_bounds_aliases_drops_replaced_page_id_and_refetches_evicted_back
             .is_some_and(|u| u == "https://example.org/probe-stale-id")
     );
 }
+
+#[test]
+fn reader_navigation_and_message_tools_publish_independent_updates() {
+    use crangram_client::model::DirtySlices;
+
+    let mut app = SignedIn::new(|_| Reply::unknown());
+    let _ = app.client.take_dirty_slices();
+    let commands = [
+        ClientCommand::CloseInstantView,
+        ClientCommand::CloseDeepLinkPreview,
+        ClientCommand::SetTranslationTargetLanguage("sr".to_owned()),
+        ClientCommand::LoadReactionCatalog,
+    ];
+    let slices = [
+        DirtySlices::INSTANT_VIEW,
+        DirtySlices::DEEP_LINK,
+        DirtySlices::TRANSCRIBE_TRANSLATE,
+        DirtySlices::REACTIONS,
+    ];
+    for (index, command) in commands.into_iter().enumerate() {
+        app.client.dispatch(command);
+        let changed = app.client.take_dirty_slices();
+        for (other, slice) in slices.iter().enumerate() {
+            assert_eq!(
+                changed.intersects(*slice),
+                index == other,
+                "command {index} published the wrong update for subscriber {other}",
+            );
+        }
+    }
+}
+
+#[test]
+fn retry_recovers_the_failed_article_without_a_second_history_entry() {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&requests);
+    let mut app = SignedIn::new(move |query| {
+        let Ok(request) = GetWebPage::from_bytes(query) else {
+            return Reply::Silence;
+        };
+        let mut seen = lock(&log);
+        seen.push(request.url.clone());
+        if seen.len() == 2 {
+            return Reply::Error(500, "INTERNAL".into());
+        }
+        let page = sample_article_page(&request.url, false);
+        let article = make_webpage(
+            if seen.len() == 1 { 801 } else { 802 },
+            &request.url,
+            "News",
+            "Article",
+            Some(page),
+        );
+        Reply::Result(
+            types::messages::WebPage {
+                webpage: enums::WebPage::WebPage(Box::new(article)),
+                chats: vec![],
+                users: vec![],
+            }
+            .to_bytes(),
+        )
+    });
+    let previous = "https://example.org/start";
+    let next = "https://example.org/chapter";
+    let open = |url: &str, anchor: &str| ClientCommand::OpenInstantView {
+        url: url.to_owned(),
+        page_id: None,
+        anchor: Some(anchor.to_owned()),
+    };
+    let retry = |url: &str| ClientCommand::RetryInstantView {
+        url: url.to_owned(),
+    };
+    app.client.dispatch(open(previous, "start"));
+    assert!(app.tick_until(|client| client.snapshot_ref().instant_view.page.is_some()));
+    app.client.dispatch(open(next, "details"));
+    assert!(app.tick_until(|client| client.snapshot_ref().instant_view.error.is_some()));
+    assert_eq!(
+        app.client.snapshot_ref().instant_view.error.as_deref(),
+        Some("Telegram could not load this article. Try again or open it in your browser.")
+    );
+    app.client.dispatch(retry(previous));
+    app.client.tick();
+    assert!(app.client.snapshot_ref().instant_view.error.is_some());
+    app.client.dispatch(retry(next));
+    app.client.dispatch(retry(next));
+    assert!(app.tick_until(|client| {
+        let reader = &client.snapshot_ref().instant_view;
+        reader.page.as_ref().is_some_and(|page| page.url == next) && reader.loading_url.is_none()
+    }));
+    let reader = &app.client.snapshot_ref().instant_view;
+    assert!(reader.error.is_none());
+    assert_eq!(reader.active_anchor.as_deref(), Some("details"));
+    assert_eq!(reader.history.len(), 1);
+    assert_eq!(reader.history[0].url, previous);
+    app.client.dispatch(ClientCommand::InstantViewBack);
+    app.client.tick();
+    let reader = &app.client.snapshot_ref().instant_view;
+    assert_eq!(reader.external_url(), Some(previous));
+    assert_eq!(reader.active_anchor.as_deref(), Some("start"));
+    assert!(reader.history.is_empty());
+    app.client.dispatch(ClientCommand::CloseInstantView);
+    app.client.dispatch(retry(next));
+    app.client.tick();
+    assert!(!app.client.snapshot_ref().instant_view.is_open());
+    assert_eq!(*lock(&requests), [previous, next, next]);
+}

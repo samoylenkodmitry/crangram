@@ -22,7 +22,7 @@ use cranpose_coroflow::{Handle, StateFlowCollect, ViewModelStoreOwner, viewModel
 
 use crate::{
     data::AppServices,
-    icons::{IconButtonSpec, IconKind, VectorIconButton},
+    icons::{IconButtonSpec, IconKind, VectorIconButton, VectorIconButtonWithModifier},
     presentation::InstantViewViewModel,
     theme::{CrangramPalette, text_style},
     widgets::{CrangramVerticalScrollbar, PillButton, content_image_key, glass_modal_modifier},
@@ -120,7 +120,8 @@ fn InstantViewHeader(
     vm: Handle<InstantViewViewModel>,
 ) {
     let uri = local_uri_handler().current();
-    let has_back = !state.history.is_empty();
+    // The error card already exposes both navigation actions in larger controls.
+    let has_back = state.error.is_none() && !state.history.is_empty();
     let header_title = state
         .page
         .as_ref()
@@ -137,7 +138,10 @@ fn InstantViewHeader(
             }
         })
         .or_else(|| state.external_url().map(str::to_owned));
-    let browser_url = state.external_url().map(str::to_owned);
+    let browser_url = state
+        .external_url()
+        .filter(|_| state.error.is_none())
+        .map(str::to_owned);
 
     Column(
         Modifier::empty().fill_max_width(),
@@ -154,10 +158,13 @@ fn InstantViewHeader(
                     .vertical_alignment(VerticalAlignment::CenterVertically),
                 move || {
                     if has_back {
-                        PillButton(
-                            "Back".to_owned(),
-                            palette.surface_elevated,
-                            palette.text_primary,
+                        VectorIconButtonWithModifier(
+                            IconKind::Back,
+                            IconButtonSpec::round(
+                                palette.surface_elevated,
+                                palette.text_primary,
+                                34.0,
+                            ),
                             Modifier::empty().test_tag("instant-view-back"),
                             move || vm.get().on_back(),
                         );
@@ -203,7 +210,7 @@ fn InstantViewHeader(
                             Modifier::empty().test_tag("instant-view-open-browser"),
                             move || {
                                 if let Err(err) = uri_btn.open_uri(&url) {
-                                    log::warn!("failed to open Instant View URL {url}: {err}");
+                                    log::warn!("Could not open the article in the browser: {err}");
                                 }
                             },
                         );
@@ -222,10 +229,7 @@ fn InstantViewHeader(
 #[composable]
 fn LoadingCard(url: String, palette: CrangramPalette) {
     Row(
-        Modifier::empty()
-            .fill_max_width()
-            .background(palette.surface)
-            .rounded_corners(12.0)
+        glass_modal_modifier(Modifier::empty().fill_max_width(), 12.0, palette)
             .padding(12.0)
             .test_tag("instant-view-loading"),
         RowSpec::new()
@@ -255,26 +259,29 @@ fn LoadingCard(url: String, palette: CrangramPalette) {
 #[composable]
 fn ActiveAnchorBanner(anchor: String, palette: CrangramPalette, vm: Handle<InstantViewViewModel>) {
     Row(
-        Modifier::empty()
-            .fill_max_width()
-            .background(palette.surface_elevated)
-            .rounded_corners(10.0)
+        glass_modal_modifier(Modifier::empty().fill_max_width(), 10.0, palette)
             .padding_symmetric(10.0, 6.0)
             .test_tag("instant-view-active-anchor"),
         RowSpec::new()
             .horizontal_arrangement(LinearArrangement::SpaceBetween)
             .vertical_alignment(VerticalAlignment::CenterVertically),
         move || {
-            Text(
+            TextWithOptions(
                 format!("Section: #{anchor}"),
-                Modifier::empty(),
+                Modifier::empty().weight(1.0),
                 text_style(12.0, FontWeight::SEMI_BOLD, palette.accent_text),
+                TextOptions {
+                    overflow: TextOverflow::Ellipsis,
+                    soft_wrap: true,
+                    max_lines: Some(2),
+                    min_lines: 1,
+                },
             );
             PillButton(
                 "Clear".to_owned(),
                 palette.surface,
                 palette.text_secondary,
-                Modifier::empty(),
+                Modifier::empty().test_tag("instant-view-clear-anchor"),
                 move || vm.get().on_jump_anchor(String::new()),
             );
         },
@@ -291,10 +298,7 @@ fn ErrorCard(
 ) {
     let uri = local_uri_handler().current();
     Column(
-        Modifier::empty()
-            .fill_max_width()
-            .background(palette.surface)
-            .rounded_corners(12.0)
+        glass_modal_modifier(Modifier::empty().fill_max_width(), 12.0, palette)
             .padding(12.0)
             .test_tag("instant-view-error"),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
@@ -304,37 +308,52 @@ fn ErrorCard(
                 Modifier::empty(),
                 text_style(12.5, FontWeight::MEDIUM, palette.danger_red),
             );
-            let url_opt = external_url.clone();
-            let uri_row = Rc::clone(&uri);
+            let retry_url = external_url.clone();
             Row(
                 Modifier::empty().fill_max_width(),
                 RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(8.0)),
                 move || {
-                    if let Some(url) = url_opt.clone() {
-                        let uri_open = Rc::clone(&uri_row);
+                    if let Some(url) = &retry_url {
+                        let url = url.clone();
                         PillButton(
-                            "Open in Browser".to_owned(),
+                            "Retry".into(),
                             palette.accent,
                             palette.text_on_accent,
-                            Modifier::empty().test_tag("instant-view-error-browser"),
-                            move || {
-                                if let Err(err) = uri_open.open_uri(&url) {
-                                    log::warn!("failed to open external URL {url}: {err}");
-                                }
-                            },
+                            Modifier::empty()
+                                .weight(1.0)
+                                .test_tag("instant-view-error-retry"),
+                            move || vm.get().on_retry(url.clone()),
                         );
                     }
                     if can_go_back {
                         PillButton(
-                            "Go Back".to_owned(),
+                            "Go Back".into(),
                             palette.surface_elevated,
                             palette.text_primary,
-                            Modifier::empty().test_tag("instant-view-error-back"),
+                            Modifier::empty()
+                                .weight(1.0)
+                                .test_tag("instant-view-error-back"),
                             move || vm.get().on_back(),
                         );
                     }
                 },
             );
+            if let Some(url) = external_url.clone() {
+                let opener = Rc::clone(&uri);
+                PillButton(
+                    "Open in Browser".into(),
+                    palette.surface_elevated,
+                    palette.text_primary,
+                    Modifier::empty()
+                        .fill_max_width()
+                        .test_tag("instant-view-error-browser"),
+                    move || {
+                        if let Err(err) = opener.open_uri(&url) {
+                            log::warn!("Could not open the article in the browser: {err}");
+                        }
+                    },
+                );
+            }
         },
     );
 }

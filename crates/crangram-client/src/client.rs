@@ -2668,6 +2668,7 @@ impl TelegramClient {
                 page_id,
                 anchor,
             } => instant_view::handle_open(self, url, page_id, anchor),
+            ClientCommand::RetryInstantView { url } => instant_view::handle_retry(self, &url),
             ClientCommand::InstantViewBack => instant_view::handle_back(self),
             ClientCommand::InstantViewJumpAnchor { anchor } => {
                 instant_view::handle_jump_anchor(self, anchor);
@@ -5015,12 +5016,7 @@ impl TelegramClient {
                 return;
             }
             PendingRpc::GetWebPage { seq, requested_url } => {
-                instant_view::on_webpage_response(
-                    self,
-                    seq,
-                    &requested_url,
-                    Err(format_rpc_error(&error)),
-                );
+                instant_view::on_webpage_response(self, seq, &requested_url, Err(&error));
                 return;
             }
             PendingRpc::RequestPasswordRecovery { .. } => {

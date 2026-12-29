@@ -142,79 +142,118 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
     hash
 }
 
+// The compiler assigns each domain a distinct bit. The mask never crosses a process boundary.
+enum SnapshotDomain {
+    Auth,
+    Connection,
+    Profile,
+    Dialogs,
+    ActiveChat,
+    Messages,
+    Call,
+    Recording,
+    Banner,
+    Export,
+    Discussion,
+    ChatInfo,
+    AccountSettings,
+    Expression,
+    Scheduled,
+    Downloads,
+    Calendar,
+    DeepLink,
+    InstantView,
+    TranscribeTranslate,
+    Reactions,
+    EphemeralMedia,
+    EffectsDiceEmoji,
+    ChatStats,
+    CommunityDiscovery,
+    AccountLifecycle,
+    Stories,
+    BotExtensions,
+    EmojiSuggestions,
+    DataUsage,
+    ProxyDiagnostics,
+}
+
 /// Bitmask identifying which domains of [`AppSnapshot`] changed on a client tick.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct DirtySlices(u32);
+pub struct DirtySlices(u64);
 
 impl DirtySlices {
+    const fn only(domain: SnapshotDomain) -> Self {
+        Self(1 << (domain as u8))
+    }
+
     /// No slices changed.
     pub const NONE: Self = Self(0);
     /// Authentication, active DC/layer, or theme override changed.
-    pub const AUTH: Self = Self(1 << 0);
+    pub const AUTH: Self = Self::only(SnapshotDomain::Auth);
     /// Connection status changed.
-    pub const CONNECTION: Self = Self(1 << 1);
+    pub const CONNECTION: Self = Self::only(SnapshotDomain::Connection);
     /// Logged-in account profile or cache count changed.
-    pub const PROFILE: Self = Self(1 << 2);
+    pub const PROFILE: Self = Self::only(SnapshotDomain::Profile);
     /// Dialog list, folders, contacts, or search results changed.
-    pub const DIALOGS: Self = Self(1 << 3);
+    pub const DIALOGS: Self = Self::only(SnapshotDomain::Dialogs);
     /// Currently open chat selection changed.
-    pub const ACTIVE_CHAT: Self = Self(1 << 4);
+    pub const ACTIVE_CHAT: Self = Self::only(SnapshotDomain::ActiveChat);
     /// Active conversation timeline, history loading, or unread markers changed.
-    pub const MESSAGES: Self = Self(1 << 5);
+    pub const MESSAGES: Self = Self::only(SnapshotDomain::Messages);
     /// Active VoIP call state changed.
-    pub const CALL: Self = Self(1 << 6);
+    pub const CALL: Self = Self::only(SnapshotDomain::Call);
     /// Voice-note recording state changed.
-    pub const RECORDING: Self = Self(1 << 7);
+    pub const RECORDING: Self = Self::only(SnapshotDomain::Recording);
     /// Transient status banner changed.
-    pub const BANNER: Self = Self(1 << 8);
+    pub const BANNER: Self = Self::only(SnapshotDomain::Banner);
     /// Pending media export payload changed.
-    pub const EXPORT: Self = Self(1 << 9);
+    pub const EXPORT: Self = Self::only(SnapshotDomain::Export);
     /// Open channel discussion or post comments thread changed.
-    pub const DISCUSSION: Self = Self(1 << 10);
+    pub const DISCUSSION: Self = Self::only(SnapshotDomain::Discussion);
     /// Chat/user/channel info drawer changed.
-    pub const CHAT_INFO: Self = Self(1 << 11);
+    pub const CHAT_INFO: Self = Self::only(SnapshotDomain::ChatInfo);
     /// Account settings changed, including device sessions and blocked peers.
-    pub const ACCOUNT_SETTINGS: Self = Self(1 << 12);
+    pub const ACCOUNT_SETTINGS: Self = Self::only(SnapshotDomain::AccountSettings);
     /// Existing subscribers to device sessions receive account-setting changes.
     pub const SESSIONS: Self = Self::ACCOUNT_SETTINGS;
     /// Sticker sets and saved GIFs picker state changed.
-    pub const EXPRESSION: Self = Self(1 << 13);
+    pub const EXPRESSION: Self = Self::only(SnapshotDomain::Expression);
     /// Scheduled message queue or delivery confirmation changed.
-    pub const SCHEDULED: Self = Self(1 << 14);
-    /// History calendar markers changed.
-    pub const CALENDAR: Self = Self(1 << 16);
-    /// Deep-link or private-invitation preview modal state changed.
-    pub const DEEP_LINK: Self = Self(1 << 17);
-    /// Instant View reader state changed.
-    pub const INSTANT_VIEW: Self = Self(1 << 17);
+    pub const SCHEDULED: Self = Self::only(SnapshotDomain::Scheduled);
     /// A file loaded more of its parts, began or ended.
-    pub const DOWNLOADS: Self = Self(1 << 15);
+    pub const DOWNLOADS: Self = Self::only(SnapshotDomain::Downloads);
+    /// History calendar markers changed.
+    pub const CALENDAR: Self = Self::only(SnapshotDomain::Calendar);
+    /// Deep-link or private-invitation preview modal state changed.
+    pub const DEEP_LINK: Self = Self::only(SnapshotDomain::DeepLink);
+    /// Instant View reader state changed.
+    pub const INSTANT_VIEW: Self = Self::only(SnapshotDomain::InstantView);
     /// Voice/video transcription, message/caption translation, or translation preferences changed.
-    pub const TRANSCRIBE_TRANSLATE: Self = Self(1 << 17);
+    pub const TRANSCRIBE_TRANSLATE: Self = Self::only(SnapshotDomain::TranscribeTranslate);
     /// Reaction catalog, chat reaction policy, or participant list changed.
-    pub const REACTIONS: Self = Self(1 << 17);
+    pub const REACTIONS: Self = Self::only(SnapshotDomain::Reactions);
     /// Active one-time / self-destructing media viewer state changed (`M21`).
-    pub const EPHEMERAL_MEDIA: Self = Self(1 << 22);
+    pub const EPHEMERAL_MEDIA: Self = Self::only(SnapshotDomain::EphemeralMedia);
     /// Custom emoji pack search, message effects, or animated effect/reaction bursts changed (`C08`).
-    pub const EFFECTS_DICE_EMOJI: Self = Self(1 << 23);
+    pub const EFFECTS_DICE_EMOJI: Self = Self::only(SnapshotDomain::EffectsDiceEmoji);
     /// Channel or supergroup statistics and post public forwards modal state changed (`G10`).
-    pub const CHAT_STATS: Self = Self(1 << 24);
+    pub const CHAT_STATS: Self = Self::only(SnapshotDomain::ChatStats);
     /// Similar channel recommendations, joined communities, and linked community state changed (`G11`).
-    pub const COMMUNITY_DISCOVERY: Self = Self(1 << 25);
+    pub const COMMUNITY_DISCOVERY: Self = Self::only(SnapshotDomain::CommunityDiscovery);
     /// Phone number change or immediate account deletion state changed (`A10`).
-    pub const ACCOUNT_LIFECYCLE: Self = Self(1 << 26);
+    pub const ACCOUNT_LIFECYCLE: Self = Self::only(SnapshotDomain::AccountLifecycle);
     /// Telegram Stories tray, viewer, composer, archive, highlights, or viewers list changed (`B04`/`B05`).
-    pub const STORIES: Self = Self(1 << 27);
+    pub const STORIES: Self = Self::only(SnapshotDomain::Stories);
     /// Bot URL login confirmation, requested-peer picker, or Telegram Games state changed (`B03`).
-    pub const BOT_EXTENSIONS: Self = Self(1 << 28);
+    pub const BOT_EXTENSIONS: Self = Self::only(SnapshotDomain::BotExtensions);
     /// Extended emoji/sticker suggestions, keyword dictionaries, or categories changed (`B08`).
-    pub const EMOJI_SUGGESTIONS: Self = Self(1 << 29);
+    pub const EMOJI_SUGGESTIONS: Self = Self::only(SnapshotDomain::EmojiSuggestions);
     /// Auto-download rules per network or local data usage totals changed (`M13`).
-    pub const DATA_USAGE: Self = Self(1 << 30);
+    pub const DATA_USAGE: Self = Self::only(SnapshotDomain::DataUsage);
     /// Proxy configuration, connection diagnostics, or stale access recovery changed (`X05`).
-    pub const PROXY_DIAGNOSTICS: Self = Self(1 << 31);
+    pub const PROXY_DIAGNOSTICS: Self = Self::only(SnapshotDomain::ProxyDiagnostics);
     /// Every snapshot domain changed.
-    pub const ALL: Self = Self(u32::MAX);
+    pub const ALL: Self = Self(u64::MAX);
 
     /// Returns whether no bits are set.
     #[must_use]
@@ -3158,6 +3197,11 @@ pub enum ClientCommand {
         page_id: Option<i64>,
         /// Optional explicit in-page anchor target to jump to.
         anchor: Option<String>,
+    },
+    /// Retry a failed article request without adding a second history entry.
+    RetryInstantView {
+        /// URL displayed on the error card. A stale action cannot reopen another article.
+        url: String,
     },
     /// Navigates back to the previous article in the Instant View reader stack.
     InstantViewBack,

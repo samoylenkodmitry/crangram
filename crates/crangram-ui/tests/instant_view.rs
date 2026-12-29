@@ -206,17 +206,42 @@ fn instant_view_error_state_shows_browser_fallback_and_back_navigation() {
         }],
         loading_url: None,
         requested_url: Some("https://example.org/no-iv".into()),
-        active_anchor: None,
+        active_anchor: Some("a-long-article-section-with-a-title-that-wraps-across-lines".into()),
         error: Some("Instant View is not available for this page.".into()),
     };
     let commands = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&commands);
     let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
 
+    robot.set_viewport(320, 568);
+    robot.wait_for_motion();
     robot.find_by_tag("instant-view-error").assert_exists();
+    assert!(!robot.find_by_tag("instant-view-back").exists());
+    assert!(!robot.find_by_tag("instant-view-open-browser").exists());
+    for tag in [
+        "instant-view-clear-anchor",
+        "instant-view-error-back",
+        "instant-view-error-retry",
+        "instant-view-error-browser",
+    ] {
+        let button = robot.find_by_tag(tag).bounds().expect("visible action");
+        assert!(
+            button.x >= 0.0 && button.x + button.width <= 320.0,
+            "{tag}: {button:?}"
+        );
+        assert!(
+            button.y >= 0.0 && button.y + button.height <= 568.0,
+            "{tag}: {button:?}"
+        );
+    }
+    assert!(robot.find_by_tag("instant-view-error-retry").click());
+    robot.wait_for_motion();
     robot
         .find_by_tag("instant-view-error-browser")
         .assert_exists();
+    assert!(
+        matches!(commands.borrow().last(), Some(ClientCommand::RetryInstantView { url }) if url == "https://example.org/no-iv")
+    );
     assert!(robot.find_by_tag("instant-view-error-back").click());
     robot.wait_for_motion();
     assert!(
