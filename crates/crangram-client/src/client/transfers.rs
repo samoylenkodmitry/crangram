@@ -431,6 +431,10 @@ pub(crate) fn on_upload_payload_error(c: &mut TelegramClient, payload: UploadPay
         | UploadPayload::SecretVoice {
             chat_id, random_id, ..
         } => (ChatId::Secret(chat_id), random_id),
+        UploadPayload::ContactProfilePhoto { user_id, .. } => {
+            super::extended_profile::on_contact_photo_upload_failed(c, user_id);
+            return;
+        }
         UploadPayload::CreateStickerPack { .. } => {
             super::stickers_gifs::on_pack_upload_failed(c);
             return;
@@ -1093,6 +1097,21 @@ fn send_uploaded_cloud_media(
     input_file: enums::InputFile,
     payload: UploadPayload,
 ) {
+    if let UploadPayload::ContactProfilePhoto {
+        user_id,
+        access_hash,
+        action,
+    } = payload
+    {
+        super::extended_profile::on_contact_photo_uploaded(
+            c,
+            user_id,
+            access_hash,
+            action,
+            input_file,
+        );
+        return;
+    }
     if let UploadPayload::CreateStickerPack {
         title,
         short_name,
@@ -1258,7 +1277,7 @@ fn send_uploaded_cloud_media(
         entities: None,
         schedule_date: None,
         schedule_repeat_period: None,
-        send_as: None,
+        send_as: super::send_as::input_peer_for(c, chat),
         quick_reply_shortcut: None,
         effect: None,
         allow_paid_stars: None,
