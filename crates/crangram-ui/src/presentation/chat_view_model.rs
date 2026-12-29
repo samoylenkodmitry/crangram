@@ -803,6 +803,16 @@ impl ChatViewModel {
             .send(AppEvent::PickAttachment(target, options));
     }
 
+    pub(crate) fn on_pick_edited_media(&self, chat: ChatId) {
+        let (target, options) = self.attachment(chat, AttachmentKind::Media);
+        let draft_target = match target {
+            AttachmentTarget::Chat(draft) => draft,
+            _ => self.ui_state.value().draft_target(chat),
+        };
+        self.messages
+            .send(AppEvent::PickEditedMedia(draft_target, options.reply));
+    }
+
     pub(crate) fn on_send_attachment(
         &self,
         chat: ChatId,

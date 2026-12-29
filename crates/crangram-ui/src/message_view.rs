@@ -4146,6 +4146,21 @@ pub(crate) fn ComposerArea(
                                         },
                                     );
                                 }
+                                Box(
+                                    Modifier::empty().test_tag("composer-attach-edit-media"),
+                                    BoxSpec::new(),
+                                    move || {
+                                        ActionChip(
+                                            IconKind::Edit,
+                                            "Edit Photo",
+                                            palette.text_primary,
+                                            move || {
+                                                show_attach.set(false);
+                                                vm.get().on_pick_edited_media(chat_id);
+                                            },
+                                        );
+                                    },
+                                );
                                 ActionChip(
                                     IconKind::Document,
                                     "File",

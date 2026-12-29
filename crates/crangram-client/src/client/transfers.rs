@@ -369,7 +369,7 @@ pub(crate) fn enqueue_voice_upload_with_reply(
     }
 }
 
-fn push_optimistic_media(
+pub(super) fn push_optimistic_media(
     c: &mut TelegramClient,
     chat: ChatId,
     random_id: i64,
@@ -448,6 +448,9 @@ pub(crate) fn on_upload_payload_error(c: &mut TelegramClient, payload: UploadPay
         }
         | UploadPayload::CloudVoice {
             chat, random_id, ..
+        }
+        | UploadPayload::EditedMedia {
+            chat, random_id, ..
         } => (chat, random_id),
         UploadPayload::ProfileMedia { .. } => {
             super::profile_media::on_upload_media_failed(c);
@@ -490,7 +493,7 @@ pub(crate) fn on_upload_payload_error(c: &mut TelegramClient, payload: UploadPay
     mark_upload_failed(c, chat, random_id);
 }
 
-fn mark_upload_failed(c: &mut TelegramClient, chat: ChatId, random_id: i64) {
+pub(super) fn mark_upload_failed(c: &mut TelegramClient, chat: ChatId, random_id: i64) {
     match chat {
         ChatId::Secret(sid) => {
             secret::on_secret_send_error(c, sid, random_id);
@@ -1224,7 +1227,7 @@ fn send_uploaded_cloud_media(
         super::ringtones::on_ringtone_file_uploaded(c, input_file, file_name, mime_type);
         return;
     }
-    let (chat, media, caption, random_id, reply_to, noforwards) = match payload {
+    let (chat, media, caption, random_id, reply_to, noforwards, invert_media) = match payload {
         UploadPayload::CloudPhoto {
             chat,
             caption,
@@ -1245,6 +1248,7 @@ fn send_uploaded_cloud_media(
             random_id,
             reply_to,
             ttl_seconds.is_some(),
+            false,
         ),
         UploadPayload::CloudDocument {
             kind,
@@ -1312,6 +1316,7 @@ fn send_uploaded_cloud_media(
                 random_id,
                 reply_to,
                 ttl_seconds.is_some(),
+                false,
             )
         }
         UploadPayload::CloudVoice {
@@ -1348,6 +1353,28 @@ fn send_uploaded_cloud_media(
             random_id,
             reply_to,
             ttl_seconds.is_some(),
+            false,
+        ),
+        UploadPayload::EditedMedia {
+            chat,
+            file_name,
+            mime_type,
+            caption,
+            reply_to,
+            random_id,
+            delivery,
+            spoiler,
+            caption_placement,
+        } => (
+            chat,
+            super::media_editor::build_edited_cloud_media(
+                input_file, file_name, mime_type, delivery, spoiler,
+            ),
+            caption,
+            random_id,
+            reply_to,
+            false,
+            caption_placement.is_inverted(),
         ),
         UploadPayload::ProfileMedia { visibility, kind } => {
             super::profile_media::send_uploaded_profile_media(c, input_file, visibility, kind);
@@ -1379,7 +1406,7 @@ fn send_uploaded_cloud_media(
         clear_draft: false,
         noforwards,
         update_stickersets_order: false,
-        invert_media: false,
+        invert_media,
         allow_paid_floodskip: false,
         peer,
         reply_to,

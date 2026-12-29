@@ -31,6 +31,7 @@ pub(crate) enum AttachmentTarget {
     },
     Ringtone,
     Album(ChatId),
+    MediaEditor(DraftTarget, Option<crangram_client::AttachmentReply>),
 }
 
 impl AttachmentTarget {
@@ -89,6 +90,18 @@ impl AttachmentTarget {
                 caption,
                 spoiler: crangram_client::AlbumSpoilerMode::Visible,
             },
+            Self::MediaEditor(target, reply) => ClientCommand::SendEditedMedia {
+                target,
+                request: Box::new(crangram_client::EditedMediaRequest {
+                    file_name,
+                    mime_type,
+                    bytes,
+                    decoded_rgba: None,
+                    caption,
+                    spec: crangram_client::MediaEditSpec::default(),
+                    reply,
+                }),
+            },
         }
     }
 }
@@ -96,6 +109,7 @@ impl AttachmentTarget {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AppEvent {
     PickAttachment(AttachmentTarget, AttachmentOptions),
+    PickEditedMedia(DraftTarget, Option<crangram_client::AttachmentReply>),
     PickContactPhoto {
         user_id: i64,
         action: ContactPhotoAction,

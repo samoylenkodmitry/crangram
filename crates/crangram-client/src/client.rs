@@ -55,6 +55,7 @@ mod invite_links;
 mod jump_date;
 mod localization;
 mod location_contact;
+mod media_editor;
 mod member_actions;
 mod mentions;
 mod messaging;
@@ -2085,6 +2086,9 @@ impl TelegramClient {
                 transfers::handle_send_attachment(
                     self, target, options, file_name, mime_type, bytes, caption,
                 );
+            }
+            ClientCommand::SendEditedMedia { target, request } => {
+                media_editor::handle_send_edited_media(self, target, *request);
             }
             ClientCommand::StartVoiceRecording => messaging::handle_start_voice_recording(self),
             ClientCommand::StopAndSendVoiceRecording { chat } => {
