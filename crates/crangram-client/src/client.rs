@@ -37,6 +37,7 @@ mod topic_actions;
 mod transfers;
 mod unread_alerts;
 mod voip;
+mod websites;
 
 use core::net::SocketAddr;
 use std::{
@@ -243,6 +244,7 @@ pub(crate) enum PendingRpc {
     },
     ImportChatInvite,
     Devices(devices::Request),
+    Websites(websites::Request),
     GetAllStickers,
     GetStickerSet {
         set_id: i64,
@@ -426,6 +428,7 @@ pub struct TelegramClient {
     pub(crate) chat_info: Option<ChatInfoView>,
     pub(crate) active_sessions: Vec<ActiveSessionSummary>,
     pub(crate) sessions_loading: bool,
+    websites: Arc<crate::WebsiteAccess>,
     pub(crate) blocked: Arc<crate::model::BlockedPeers>,
     pub(crate) expression_picker: ExpressionPickerState,
     pub(crate) message_read_by: Option<MessageReadByState>,
@@ -616,6 +619,7 @@ impl TelegramClient {
             chat_info: None,
             active_sessions: Vec::new(),
             sessions_loading: false,
+            websites: Arc::default(),
             blocked: Default::default(),
             expression_picker: ExpressionPickerState::default(),
             message_read_by: None,
@@ -930,6 +934,8 @@ impl TelegramClient {
                 self.pending_notification = None;
                 social::handle_open_telegram_link(self, link);
             }
+            ClientCommand::LoadWebsites => websites::load(self),
+            ClientCommand::RevokeWebsite(target) => websites::revoke(self, target),
             ClientCommand::LoadBlocked => blocked::load(self, None),
             ClientCommand::LoadMoreBlocked => {
                 if let Some(offset) = self.blocked.next {
@@ -1264,6 +1270,7 @@ impl TelegramClient {
                 self.connection = ConnectionStatus::Error(reason);
                 auth::disconnected(self);
                 devices::disconnected(self);
+                websites::failed(self);
                 discussion::disconnected(self);
                 scheduled::disconnected(self);
                 chat_tools::disconnect_searches(self);
@@ -1400,6 +1407,7 @@ impl TelegramClient {
                 social::on_resolved_username(self, destination, body);
             }
             PendingRpc::ImportChatInvite => social::on_invite_imported(self, body, now_ms),
+            PendingRpc::Websites(request) => websites::receive(self, request, body),
             PendingRpc::Devices(request) => devices::receive(self, request, body),
             PendingRpc::GetAllStickers => expressions::on_all_stickers(self, body),
             PendingRpc::GetStickerSet { set_id } => {
@@ -1735,6 +1743,10 @@ impl TelegramClient {
             | PendingRpc::ImportChatInvite => {
                 self.status_banner = Some(format_rpc_error(&error));
                 self.mark_dirty();
+                return;
+            }
+            PendingRpc::Websites(_) => {
+                websites::failed(self);
                 return;
             }
             PendingRpc::Devices(_) => {
@@ -2264,6 +2276,7 @@ impl TelegramClient {
             self.cached_snapshot.blocked = Arc::clone(&self.blocked);
             self.cached_snapshot.active_sessions = self.active_sessions.clone();
             self.cached_snapshot.sessions_loading = self.sessions_loading;
+            self.cached_snapshot.websites = Arc::clone(&self.websites);
         }
 
         if mask.intersects(DirtySlices::EXPRESSION) {
@@ -2352,6 +2365,7 @@ fn empty_snapshot() -> AppSnapshot {
         chat_info: None,
         active_sessions: Vec::new(),
         sessions_loading: false,
+        websites: Arc::default(),
         blocked: Default::default(),
         expression_picker: ExpressionPickerState::default(),
         message_read_by: None,

@@ -58,7 +58,7 @@ pub use topic_history::TopicHistory;
 mod unread_alerts;
 pub use unread_alerts::{UnreadAlertKind, UnreadAlertsState};
 pub mod updates;
-
+mod website_access;
 pub use client::TelegramClient;
 pub use discussion::{
     Discussion, DiscussionAction, DiscussionStatus, DiscussionTarget, PageSpan, PostComments,
@@ -76,3 +76,4 @@ pub use rich_text::{
 };
 pub use scheduled::*;
 pub use updates::base64url_encode;
+pub use website_access::{Website, WebsiteAccess, WebsiteId, WebsiteRevocation, WebsiteStatus};
