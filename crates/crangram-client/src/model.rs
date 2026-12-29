@@ -1711,6 +1711,8 @@ pub struct AppSnapshot {
     pub active_secret_info: Option<SecretChatInfo>,
     /// Active or incoming VoIP call, if any.
     pub active_call: Option<VoipCallView>,
+    /// Active group call / live broadcast room state (`C01`, `C02`).
+    pub group_call: crate::GroupCallState,
     /// Contacts for starting new cloud/secret chats.
     pub contacts: Vec<ContactSummary>,
     /// Recently opened search results, newest first. Only resolved cloud peers appear.
@@ -2195,6 +2197,64 @@ pub enum ClientCommand {
     ToggleCallSpeaker,
     /// Toggles local camera video transmission during an active call.
     ToggleCallVideo,
+    /// Opens the group call / live broadcast room sheet for `chat` (`C01`, `C02`).
+    OpenGroupCallSheet(ChatId),
+    /// Closes the group call / live broadcast modal (stays joined in background if active).
+    CloseGroupCallSheet,
+    /// Starts or schedules a group call or live broadcast (`phone.createGroupCall`, `C01`, `C02`).
+    CreateGroupCall {
+        /// Target group or channel chat ID.
+        chat: ChatId,
+        /// Optional room title.
+        title: String,
+        /// Optional Unix timestamp to schedule the room in the future.
+        schedule_date: Option<i32>,
+        /// Voice chat vs RTMP/channel live broadcast.
+        kind: crate::GroupCallKind,
+    },
+    /// Loads details and participants for an existing group call (`phone.getGroupCall`, `C01`).
+    LoadGroupCall {
+        /// Owning group or channel chat ID.
+        chat: ChatId,
+        /// Telegram group call reference.
+        call_ref: crate::GroupCallRef,
+    },
+    /// Joins the loaded group call or live broadcast (`phone.joinGroupCall`, `C01`, `C02`).
+    JoinGroupCall {
+        /// Speaker vs listener/viewer broadcast mode.
+        mode: crate::GroupCallJoinMode,
+        /// Optional invitation hash from a `t.me` invite link.
+        invite_hash: Option<String>,
+    },
+    /// Leaves the currently joined group call or live broadcast (`phone.leaveGroupCall`).
+    LeaveGroupCall,
+    /// Discards/ends the room for all participants (`phone.discardGroupCall`, host action).
+    DiscardGroupCall,
+    /// Loads the next page of room participants (`phone.getGroupParticipants`).
+    LoadMoreGroupCallParticipants,
+    /// Applies a self or host moderation action to a participant (`phone.editGroupCallParticipant`).
+    EditGroupCallParticipant {
+        /// Target participant peer.
+        peer: ChatId,
+        /// Mute, unmute, allow-to-speak, raise/lower hand, or set volume.
+        action: crate::GroupCallParticipantAction,
+    },
+    /// Starts or stops host audio/video recording (`phone.toggleGroupCallRecord`, `C02`).
+    ToggleGroupCallRecord(crate::GroupCallRecordAction),
+    /// Starts or stops screen sharing (`phone.joinGroupCallPresentation` / `leaveGroupCallPresentation`, `C02`).
+    ToggleGroupCallScreenShare(crate::GroupCallScreenShareAction),
+    /// Exports a listener or speaker invitation link (`phone.exportGroupCallInvite`, `C01`).
+    ExportGroupCallInvite(crate::GroupCallInviteScope),
+    /// Updates host room policies (`phone.toggleGroupCallSettings`, free settings only).
+    UpdateGroupCallSettings(crate::GroupCallSettingsAction),
+    /// Starts a scheduled room immediately (`phone.startScheduledGroupCall`).
+    StartScheduledGroupCall,
+    /// Subscribes or unsubscribes from a scheduled room start reminder (`phone.toggleGroupCallStartSubscription`).
+    ToggleScheduledGroupCallReminder(crate::ScheduledReminderAction),
+    /// Loads live/replay stream channels (`phone.getGroupCallStreamChannels`, `C02`).
+    LoadGroupCallStreamChannels,
+    /// Seeks broadcast replay timestamp in milliseconds (`None` returns to live edge, `C02`).
+    SeekGroupCallReplay(Option<i64>),
     /// Clears cached downloaded media blobs.
     ClearCache,
     /// Saves or clears text for the original forum topic even after navigation.

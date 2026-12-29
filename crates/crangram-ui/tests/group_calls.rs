@@ -1,0 +1,185 @@
+//! Headless UI tests for group calls, scheduled rooms, raise hand, host moderation (`C01`),
+//! and live broadcasts with viewer mode, screen sharing, recording badge, and replay (`C02`).
+
+#![cfg(feature = "preview")]
+
+use std::{cell::RefCell, rc::Rc};
+
+mod support;
+
+use crangram_client::{
+    AccountProfile, ActiveGroupCall, ChatId, ClientCommand, GroupCallInviteScope,
+    GroupCallJoinMode, GroupCallKind, GroupCallParticipantAction, GroupCallParticipantView,
+    GroupCallRecordAction, GroupCallRef, GroupCallScreenShareAction, GroupCallState,
+    GroupCallStreamChannelView, ScheduledReminderAction,
+};
+use support::{conversation, render};
+
+fn with_profile(mut snap: crangram_client::AppSnapshot) -> crangram_client::AppSnapshot {
+    snap.profile = Some(AccountProfile {
+        user_id: 5,
+        first_name: "Dmitry".into(),
+        last_name: String::new(),
+        username: Some("notmyname2".into()),
+        phone: None,
+        dc_id: 2,
+        environment: "Production".into(),
+        secret_chat_count: 0,
+        cached_blobs: 0,
+        push_status: "Inactive".into(),
+        avatar_bytes: None,
+    });
+    snap
+}
+
+#[test]
+fn group_call_sheet_creates_scheduled_live_broadcast() {
+    let mut snap = with_profile(conversation());
+    snap.group_call = GroupCallState {
+        open: true,
+        target_chat: Some(ChatId::Channel(9_200)),
+        ..GroupCallState::default()
+    };
+
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+
+    robot.find_by_tag("group-call-create-form").assert_exists();
+    assert!(robot.find_by_tag("group-call-mode-live").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("group-call-sched-1h").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("group-call-create-submit").click());
+    robot.wait_for_motion();
+
+    assert!(commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::CreateGroupCall {
+            chat: ChatId::Channel(9_200),
+            schedule_date: Some(_),
+            kind: GroupCallKind::LiveStream,
+            ..
+        }
+    )));
+}
+
+#[test]
+fn group_call_active_room_dispatches_raise_hand_moderation_recording_screen_share_and_replay() {
+    let mut snap = with_profile(conversation());
+    snap.group_call = GroupCallState {
+        open: true,
+        target_chat: Some(ChatId::Channel(9_200)),
+        room: Some(ActiveGroupCall {
+            chat: ChatId::Channel(9_200),
+            chat_title: "Rust Live".into(),
+            call_ref: GroupCallRef {
+                id: 808_001,
+                access_hash: 909_002,
+            },
+            kind: GroupCallKind::LiveStream,
+            title: "Release Keynote".into(),
+            participants_count: 142,
+            joined: true,
+            join_mode: GroupCallJoinMode::Speaker,
+            self_source: 77,
+            self_muted: true,
+            self_hand_raised: false,
+            screen_sharing_active: false,
+            join_muted: true,
+            can_manage: true,
+            messages_enabled: true,
+            schedule_date: Some(1_700_003_600),
+            schedule_subscribed: false,
+            record_start_date: Some(1_700_000_100),
+            record_video_active: true,
+            rtmp_stream: true,
+            listeners_hidden: true,
+            invite_link: Some("https://t.me/rust_live?livestream=xyz".into()),
+            participants: vec![GroupCallParticipantView {
+                peer: ChatId::User(55),
+                display_name: "Nadia".into(),
+                source: 550,
+                is_self: false,
+                muted: true,
+                can_self_unmute: false,
+                muted_by_you: false,
+                raise_hand_rating: Some(99),
+                volume_percent: 100,
+                has_video: false,
+                is_screen_sharing: false,
+                active_date: None,
+            }],
+            participants_next_offset: String::new(),
+            stream_channels: vec![GroupCallStreamChannelView {
+                channel: 1,
+                scale: 1,
+                last_timestamp_ms: 120_000,
+            }],
+            replay_timestamp_ms: None,
+            version: 3,
+        }),
+        ..GroupCallState::default()
+    };
+
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+
+    robot
+        .find_by_tag("group-call-recording-badge")
+        .assert_exists();
+    robot.find_by_tag("group-call-invite-link").assert_exists();
+
+    assert!(robot.find_by_tag("group-call-reminder-toggle").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("group-call-raise-hand").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("group-call-screen-share").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("group-call-record-toggle").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("group-call-export-invite").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("group-call-replay-back").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("group-call-allow-speak-55").click());
+    robot.wait_for_motion();
+
+    let recorded = commands.borrow();
+    assert!(recorded.iter().any(|c| matches!(
+        c,
+        ClientCommand::ToggleScheduledGroupCallReminder(ScheduledReminderAction::Subscribe)
+    )));
+    assert!(recorded.iter().any(|c| matches!(
+        c,
+        ClientCommand::EditGroupCallParticipant {
+            peer: ChatId::User(5),
+            action: GroupCallParticipantAction::RaiseHand,
+        }
+    )));
+    assert!(recorded.iter().any(|c| matches!(
+        c,
+        ClientCommand::ToggleGroupCallScreenShare(GroupCallScreenShareAction::Start)
+    )));
+    assert!(recorded.iter().any(|c| matches!(
+        c,
+        ClientCommand::ToggleGroupCallRecord(GroupCallRecordAction::Stop)
+    )));
+    assert!(recorded.iter().any(|c| matches!(
+        c,
+        ClientCommand::ExportGroupCallInvite(GroupCallInviteScope::Speakers)
+    )));
+    assert!(
+        recorded
+            .iter()
+            .any(|c| matches!(c, ClientCommand::SeekGroupCallReplay(Some(90_000))))
+    );
+    assert!(recorded.iter().any(|c| matches!(
+        c,
+        ClientCommand::EditGroupCallParticipant {
+            peer: ChatId::User(55),
+            action: GroupCallParticipantAction::AllowSelfUnmute,
+        }
+    )));
+}

@@ -47,6 +47,14 @@ pub use bot_interactions::{
 };
 mod calendar;
 pub use calendar::{CalendarPage, CalendarSource, CalendarStatus, CalendarWindow};
+mod group_calls;
+pub use group_calls::{
+    ActiveGroupCall, GroupCallInviteScope, GroupCallJoinMode, GroupCallKind,
+    GroupCallParticipantAction, GroupCallParticipantView, GroupCallRecordAction, GroupCallRef,
+    GroupCallScreenShareAction, GroupCallSettingsAction, GroupCallState,
+    GroupCallStreamChannelView, JoinMutedPolicy, RoomMessagesPolicy, ScheduledReminderAction,
+    VideoOrientation,
+};
 mod cdn;
 pub mod chat_settings;
 mod chat_stats;

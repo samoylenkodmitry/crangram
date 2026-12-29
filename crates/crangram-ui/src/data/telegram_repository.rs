@@ -256,6 +256,7 @@ struct TelegramRepositoryInner {
     messages: MutableStateFlow<MessagesSlice>,
     reactions: MutableStateFlow<ReactionsSlice>,
     call: MutableStateFlow<Option<VoipCallView>>,
+    group_call: MutableStateFlow<crangram_client::GroupCallState>,
     recording: MutableStateFlow<RecordingSlice>,
     banner: MutableStateFlow<Option<String>>,
     exports: MutableSharedFlow<MediaExport>,
@@ -386,6 +387,7 @@ impl TelegramRepository {
                 messages: MutableStateFlow::new(messages),
                 reactions: MutableStateFlow::new(reactions),
                 call: MutableStateFlow::new(call),
+                group_call: MutableStateFlow::new(crangram_client::GroupCallState::default()),
                 recording: MutableStateFlow::new(recording),
                 banner: MutableStateFlow::new(banner),
                 exports: MutableSharedFlow::new(0, EXPORT_BUFFER),
@@ -472,6 +474,7 @@ impl TelegramRepository {
                 messages: MutableStateFlow::new(messages_slice_from(&initial)),
                 reactions: MutableStateFlow::new(reactions_slice_from(&initial)),
                 call: MutableStateFlow::new(initial.active_call.clone()),
+                group_call: MutableStateFlow::new(initial.group_call.clone()),
                 recording: MutableStateFlow::new(recording_slice_from(&initial)),
                 banner: MutableStateFlow::new(initial.status_banner.clone()),
                 exports: MutableSharedFlow::new(0, EXPORT_BUFFER),
@@ -669,6 +672,7 @@ impl TelegramRepository {
         }
         if dirty.intersects(DirtySlices::CALL) {
             self.inner.call.set(snap.active_call.clone());
+            self.inner.group_call.set(snap.group_call.clone());
         }
         if dirty.intersects(DirtySlices::RECORDING) {
             self.inner.recording.set(recording_slice_from(snap));
@@ -973,6 +977,10 @@ impl TelegramRepository {
 
     pub(crate) fn call(&self) -> StateFlow<Option<VoipCallView>> {
         self.inner.call.as_state_flow()
+    }
+
+    pub(crate) fn group_call(&self) -> StateFlow<crangram_client::GroupCallState> {
+        self.inner.group_call.as_state_flow()
     }
 
     pub(crate) fn recording(&self) -> StateFlow<RecordingSlice> {

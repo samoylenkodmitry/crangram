@@ -414,6 +414,7 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     super::send_as::clear_state(c);
     super::shared_folders::clear_state(c);
     super::notify_settings::clear_state(c);
+    super::group_calls::clear_state(c);
     super::two_step::clear_state(c);
     super::group_moderation::clear_state(c);
     super::profile_media::clear_state(c);

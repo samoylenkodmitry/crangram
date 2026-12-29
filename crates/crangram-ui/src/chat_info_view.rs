@@ -470,6 +470,20 @@ fn ChatInfoContents(
                                                 move || clipboard_write_text(&url),
                                             );
                                         }
+                                        if matches!(chat, ChatId::Group(_) | ChatId::Channel(_)) {
+                                            GlassVerticalDivider(palette, 26.0);
+                                            ProfileAction(
+                                                IconKind::Phone,
+                                                "Voice / Live",
+                                                "chat-info-group-call-btn",
+                                                palette,
+                                                move || {
+                                                    services.get().telegram.dispatch(
+                                                        ClientCommand::OpenGroupCallSheet(chat),
+                                                    );
+                                                },
+                                            );
+                                        }
                                         if matches!(chat, ChatId::Channel(_)) {
                                             GlassVerticalDivider(palette, 26.0);
                                             ProfileAction(

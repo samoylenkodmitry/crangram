@@ -1,0 +1,269 @@
+//! Group calls, voice chats, invitation links, scheduled rooms, raise hand, host moderation (`C01`),
+//! and live broadcasts with viewer mode, screen sharing, recording indicators, and stream replay (`C02`).
+
+use crate::ChatId;
+
+/// Telegram group call / live broadcast handle (`inputGroupCall`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct GroupCallRef {
+    /// Telegram group call ID.
+    pub id: i64,
+    /// Telegram group call access hash.
+    pub access_hash: i64,
+}
+
+/// Room kind distinguishing interactive group calls from channel live broadcasts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GroupCallKind {
+    /// Interactive group voice/video chat.
+    #[default]
+    VoiceChat,
+    /// Channel live broadcast (RTMP or audience livestream).
+    LiveStream,
+}
+
+impl GroupCallKind {
+    /// Human-readable badge label.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::VoiceChat => "Voice Chat",
+            Self::LiveStream => "Live Broadcast",
+        }
+    }
+}
+
+/// Role chosen when joining an active group call or live broadcast.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GroupCallJoinMode {
+    /// Join as a speaking participant (respecting room `join_muted` policy).
+    #[default]
+    Speaker,
+    /// Join in listen-only / broadcast viewer mode (muted, camera stopped).
+    ListenerViewer,
+}
+
+/// Host or self moderation action applied to a participant (`phone.editGroupCallParticipant`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GroupCallParticipantAction {
+    /// Mute this participant (or self).
+    Mute,
+    /// Unmute self (when permitted).
+    Unmute,
+    /// Allow a listener/raised-hand participant to unmute themselves (host action).
+    AllowSelfUnmute,
+    /// Raise local hand to request speaking permission.
+    RaiseHand,
+    /// Lower local hand.
+    LowerHand,
+    /// Adjust participant playback volume percentage (`0..=200`, where `100` is normal).
+    SetVolume(i32),
+}
+
+/// Orientation selected for recorded video streams in `phone.toggleGroupCallRecord`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VideoOrientation {
+    /// Landscape video recording.
+    Landscape,
+    /// Portrait video recording.
+    Portrait,
+}
+
+/// Recording start/stop command (`phone.toggleGroupCallRecord`, `C02`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GroupCallRecordAction {
+    /// Start recording audio only with an optional recording title.
+    StartAudio {
+        /// Optional title shown for the saved recording.
+        title: Option<String>,
+    },
+    /// Start recording video + audio with explicit orientation.
+    StartVideo {
+        /// Optional title shown for the saved recording.
+        title: Option<String>,
+        /// Video aspect orientation.
+        orientation: VideoOrientation,
+    },
+    /// Stop active recording.
+    Stop,
+}
+
+/// Screen sharing presentation toggle (`phone.joinGroupCallPresentation` / `leaveGroupCallPresentation`, `C02`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GroupCallScreenShareAction {
+    /// Start sharing screen presentation stream in the room.
+    Start,
+    /// Stop sharing screen presentation stream.
+    Stop,
+}
+
+/// Whether new joiners start muted (`phone.toggleGroupCallSettings`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JoinMutedPolicy {
+    /// New joiners may speak immediately.
+    SpeakFreely,
+    /// New joiners enter muted until approved by a host.
+    JoinMuted,
+}
+
+/// Whether in-room messages are allowed (`phone.toggleGroupCallSettings`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoomMessagesPolicy {
+    /// Allow room text messages.
+    Enabled,
+    /// Disable room text messages.
+    Disabled,
+}
+
+/// Host room settings update (`phone.toggleGroupCallSettings`, free settings only).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GroupCallSettingsAction {
+    /// Toggle whether new participants join muted.
+    SetJoinMuted(JoinMutedPolicy),
+    /// Toggle whether room text messages are enabled.
+    SetMessagesEnabled(RoomMessagesPolicy),
+    /// Revoke and regenerate the room's invite hash.
+    ResetInviteLink,
+}
+
+/// Permission level encoded into an exported group call invite link (`phone.exportGroupCallInvite`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GroupCallInviteScope {
+    /// Invite link for listeners / viewers.
+    Listeners,
+    /// Invite link granting speaker self-unmute permission.
+    Speakers,
+}
+
+/// Reminder subscription toggle for a scheduled group call (`phone.toggleGroupCallStartSubscription`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScheduledReminderAction {
+    /// Subscribe to a start notification when the scheduled room begins.
+    Subscribe,
+    /// Unsubscribe from the start notification.
+    Unsubscribe,
+}
+
+/// Participant row inside an active group call or live broadcast.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupCallParticipantView {
+    /// Participant peer identifier.
+    pub peer: ChatId,
+    /// Resolved participant display name.
+    pub display_name: String,
+    /// Telegram WebRTC SSRC identifier.
+    pub source: i32,
+    /// Whether this row represents the signed-in account.
+    pub is_self: bool,
+    /// Whether the participant is currently muted.
+    pub muted: bool,
+    /// Whether the participant is permitted to unmute themselves.
+    pub can_self_unmute: bool,
+    /// Whether the local user muted this participant locally.
+    pub muted_by_you: bool,
+    /// Raise-hand priority timestamp/rating when hand is raised.
+    pub raise_hand_rating: Option<i64>,
+    /// Playback volume percentage (`0..=200`; `100` is 100%).
+    pub volume_percent: i32,
+    /// Whether the participant has an active camera video stream.
+    pub has_video: bool,
+    /// Whether the participant is sharing their screen (`presentation`).
+    pub is_screen_sharing: bool,
+    /// Unix timestamp of last detected speech activity.
+    pub active_date: Option<i32>,
+}
+
+/// Live broadcast / replay stream channel metadata (`groupCallStreamChannel`, `C02`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GroupCallStreamChannelView {
+    /// Telegram stream channel ID.
+    pub channel: i32,
+    /// Telegram chunk time scale (`1000 / 2^scale` ms per segment).
+    pub scale: i32,
+    /// Latest available segment timestamp in milliseconds.
+    pub last_timestamp_ms: i64,
+}
+
+/// Active or scheduled group call / live broadcast room snapshot (`C01`, `C02`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActiveGroupCall {
+    /// Owning group or channel chat ID.
+    pub chat: ChatId,
+    /// Owning chat display title.
+    pub chat_title: String,
+    /// Telegram `InputGroupCall` handle.
+    pub call_ref: GroupCallRef,
+    /// Voice chat vs live broadcast.
+    pub kind: GroupCallKind,
+    /// Optional room title (defaults to chat title when empty).
+    pub title: String,
+    /// Total participant/viewer count reported by Telegram.
+    pub participants_count: i32,
+    /// Whether the signed-in user has joined this room.
+    pub joined: bool,
+    /// Mode used when joining (`Speaker` vs `ListenerViewer`).
+    pub join_mode: GroupCallJoinMode,
+    /// Local WebRTC source ID used for `leaveGroupCall`.
+    pub self_source: i32,
+    /// Whether local microphone is currently muted.
+    pub self_muted: bool,
+    /// Whether local hand is raised.
+    pub self_hand_raised: bool,
+    /// Whether local screen-sharing presentation is active.
+    pub screen_sharing_active: bool,
+    /// Whether new joiners enter muted.
+    pub join_muted: bool,
+    /// Whether this account can moderate/manage the room.
+    pub can_manage: bool,
+    /// Whether in-room messages are enabled.
+    pub messages_enabled: bool,
+    /// Scheduled start Unix timestamp when the room has not started yet.
+    pub schedule_date: Option<i32>,
+    /// Whether this account subscribed to the scheduled start alert.
+    pub schedule_subscribed: bool,
+    /// Unix timestamp when host recording began (`Some` shows the live REC indicator).
+    pub record_start_date: Option<i32>,
+    /// Whether active recording includes video.
+    pub record_video_active: bool,
+    /// Whether this broadcast uses an external RTMP stream.
+    pub rtmp_stream: bool,
+    /// Whether listeners are hidden (broadcast viewer mode).
+    pub listeners_hidden: bool,
+    /// Exported invite link (`t.me/...`), if loaded or exported.
+    pub invite_link: Option<String>,
+    /// Loaded participant list.
+    pub participants: Vec<GroupCallParticipantView>,
+    /// Pagination cursor for `phone.getGroupParticipants`.
+    pub participants_next_offset: String,
+    /// Available live/replay stream channels from `phone.getGroupCallStreamChannels`.
+    pub stream_channels: Vec<GroupCallStreamChannelView>,
+    /// Selected replay timestamp in milliseconds (`None` = live edge).
+    pub replay_timestamp_ms: Option<i64>,
+    /// Latest participant list version reported by Telegram.
+    pub version: i32,
+}
+
+/// Complete group call & live broadcast UI/client state (`C01`, `C02`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GroupCallState {
+    /// Whether the group call / livestream modal sheet is currently open.
+    pub open: bool,
+    /// Chat currently targeted for creating or inspecting a room when `room` is `None`.
+    pub target_chat: Option<ChatId>,
+    /// Active or scheduled room known for the currently open chat, if any.
+    pub active_chat_call: Option<(ChatId, GroupCallRef)>,
+    /// Loaded room snapshot, if open or joined.
+    pub room: Option<ActiveGroupCall>,
+    /// Whether `phone.getGroupCall` or `phone.createGroupCall` is in flight.
+    pub loading: bool,
+    /// Whether a room mutation (join, leave, moderate, record, export invite) is in flight.
+    pub busy: bool,
+    /// Whether `phone.getGroupParticipants` pagination is in flight.
+    pub participants_loading: bool,
+    /// Whether `phone.getGroupCallStreamChannels` is in flight.
+    pub stream_channels_loading: bool,
+    /// Latest validation or RPC error message.
+    pub error: Option<String>,
+    /// Latest confirmed status message.
+    pub status_message: Option<String>,
+}
