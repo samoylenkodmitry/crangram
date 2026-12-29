@@ -40,6 +40,7 @@ mod media_cards;
 mod media_gallery;
 mod media_player;
 mod message_content;
+mod message_selection;
 mod message_view;
 mod motion;
 mod paste_handler;

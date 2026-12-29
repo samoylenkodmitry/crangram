@@ -655,3 +655,40 @@ fn copying_a_labeled_link_does_not_rewrite_the_message_for_editing() {
     robot.wait_for_motion();
     assert_eq!(editor_text(&mut robot), "Read the map");
 }
+
+#[test]
+fn a_live_protection_change_dismisses_forwarding_and_rechecks_selection() {
+    let mut snap = conversation();
+    let updates = coroflow::MutableStateFlow::new(snap.clone());
+    let observer =
+        crangram_ui::PreviewCommands::new(|_| {}).with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(snap.clone(), observer, None);
+    assert!(robot.find_by_text("12:00").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_text("Forward").click());
+    robot.wait_for_motion();
+    robot.find_by_tag("forward-search").assert_exists();
+    snap.active_messages[0].protected = true;
+    updates.set(snap.clone());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("forward-search").exists());
+    snap.active_messages[0].protected = false;
+    updates.set(snap.clone());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("forward-search").exists());
+    assert!(robot.find_by_text("12:00").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_text("Select").click());
+    robot.wait_for_motion();
+    robot.find_by_tag("selection-copy").assert_exists();
+    robot.find_by_tag("selection-forward").assert_exists();
+    snap.active_messages[0].protected = true;
+    updates.set(snap.clone());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("selection-copy").exists());
+    assert!(!robot.find_by_tag("selection-forward").exists());
+    snap.active_messages.clear();
+    updates.set(snap);
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("selection-bar").exists());
+}

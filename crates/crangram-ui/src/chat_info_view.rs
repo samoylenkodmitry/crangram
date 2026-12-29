@@ -26,7 +26,7 @@ use cranpose_coroflow::{Handle, StateFlowCollect, ViewModelStoreOwner, viewModel
 use crate::{
     data::AppServices,
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButtonWithModifier},
-    media_gallery::{MediaGalleryDialog, single_photo_gallery_item},
+    media_gallery::{MediaGalleryDialog, avatar_gallery_item},
     presentation::{
         AppEvent, AppMessages, InfoTabMode, MediaAction, MediaPlayerViewModel, SharedMediaViewModel,
     },
@@ -1015,9 +1015,8 @@ fn ChatInfoContents(
     if show_avatar_gallery.get()
         && let Some(raw) = gallery_avatar_bytes.filter(|b| !b.is_empty())
     {
-        let item = single_photo_gallery_item(
+        let item = avatar_gallery_item(
             chat,
-            0,
             raw,
             gallery_title,
             gallery_username

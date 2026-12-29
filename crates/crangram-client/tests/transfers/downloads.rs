@@ -38,6 +38,7 @@ fn save(app: &mut SignedIn, message_id: i32) -> Vec<u8> {
     assert!(app.tick_until(|client| client.snapshot_ref().pending_export.is_some()));
     let export = app.client.snapshot_ref().pending_export.clone();
     match export.expect("an export").content {
+        ExportContent::Gallery(..) => panic!("unexpected photo export"),
         ExportContent::File(media) => fs::read(media.path().expect("a whole file")),
         ExportContent::Bytes(bytes) => Ok(bytes.to_vec()),
     }

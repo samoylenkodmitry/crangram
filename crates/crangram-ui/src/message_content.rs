@@ -38,12 +38,10 @@ use crate::{
     widgets::{format_bytes, format_compact_u32, format_duration, single_line_options},
 };
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct LightboxPhoto {
     pub(crate) chat: ChatId,
     pub(crate) message_id: i64,
-    pub(crate) bytes: SharedBytes,
-    pub(crate) caption: String,
 }
 
 #[derive(Clone, PartialEq)]
@@ -596,7 +594,6 @@ pub(crate) struct AttachmentContext {
     pub(crate) media_vm: Handle<MediaPlayerViewModel>,
     pub(crate) voice_speed: f32,
     pub(crate) voice_meta: Option<VoiceMeta>,
-    pub(crate) caption_fallback: String,
 }
 
 #[composable]
@@ -621,7 +618,6 @@ pub(crate) fn AttachmentView(
                 width,
                 height,
                 caption,
-                lightbox_caption: ctx.caption_fallback,
                 downloading,
                 max_width: ctx.max_width,
             },
@@ -849,7 +845,6 @@ struct PhotoViewData {
     width: i32,
     height: i32,
     caption: String,
-    lightbox_caption: String,
     downloading: bool,
     max_width: f32,
 }
@@ -870,12 +865,6 @@ fn PhotoAttachment(
     let chat = data.chat;
     let message_id = data.message_id;
     let caption = data.caption;
-    let lb_caption = if caption.is_empty() {
-        data.lightbox_caption
-    } else {
-        caption.clone()
-    };
-
     Column(
         Modifier::empty(),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(5.0)),
@@ -883,7 +872,6 @@ fn PhotoAttachment(
             match data.bytes.clone() {
                 Some(raw) if !raw.is_empty() => {
                     let request = crate::photo_request(chat, message_id, &raw);
-                    let caption_lb = lb_caption.clone();
                     Box(
                         Modifier::empty()
                             .size_points(box_w, box_h)
@@ -891,12 +879,7 @@ fn PhotoAttachment(
                             .clip_to_bounds()
                             .test_tag(format!("photo-attachment-{message_id}"))
                             .clickable(move |_: Point| {
-                                lightbox.set(Some(LightboxPhoto {
-                                    chat,
-                                    message_id,
-                                    bytes: raw.clone(),
-                                    caption: caption_lb.clone(),
-                                }));
+                                lightbox.set(Some(LightboxPhoto { chat, message_id }));
                             }),
                         BoxSpec::new(),
                         move || {

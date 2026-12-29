@@ -41,17 +41,15 @@ use crate::{
     },
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButton},
     media_album::{AlbumBubbleData, MediaAlbumBubble},
-    media_gallery::{
-        MediaGalleryDialog, PhotoSaveCallback, collect_discussion_gallery_items,
-        single_photo_gallery_item,
-    },
+    media_gallery::{MediaGalleryDialog, collect_discussion_gallery_items},
     message_content::LightboxPhoto,
+    message_selection::{MessageSelection, SelectedIds, currentSelection, toggle_selected_id},
     message_view::{
         CenteredPillDivider, ComposerArea, ComposerBindings, ComposerScheduleMode,
         HistoryAvailability, MessageActionsContext, MessageActionsDialog, MessageItemRow,
-        MessagePaneDeps, MessagePaneDrop, MessageRowData, MessageSelection, ScrollToBottomOverlay,
-        TimelineItem, build_timeline, find_last_editable_outgoing, format_selected_copy_text,
-        rememberEntrance, timeline_surface, toggle_selected_id,
+        MessagePaneDeps, MessagePaneDrop, MessageRowData, ScrollToBottomOverlay, TimelineItem,
+        build_timeline, find_last_editable_outgoing, format_selected_copy_text, rememberEntrance,
+        timeline_surface,
     },
     motion::{arriving, rememberLatest, screen_fade},
     paste_handler::{
@@ -278,7 +276,7 @@ fn DiscussionPane(
     });
 
     let selected_msg = rememberMutableStateOf(|| None::<MessageSelection>);
-    let selected_ids = rememberMutableStateOf(BTreeSet::<i64>::new);
+    let selected_ids = rememberMutableStateOf(SelectedIds::default);
     let revealed_spoilers = rememberMutableStateOf(BTreeSet::<i64>::new);
     let lightbox_photo = rememberMutableStateOf(|| None::<LightboxPhoto>);
     let show_emojis = rememberMutableStateOf(|| false);
@@ -376,8 +374,8 @@ fn DiscussionPane(
         if event.type_() != KeyEventType::KeyDown || event.key() != Key::Escape {
             return false;
         }
-        if !selected_ids.get_non_reactive().is_empty() {
-            selected_ids.set(BTreeSet::new());
+        if !selected_ids.get_non_reactive().ids.is_empty() {
+            selected_ids.set(SelectedIds::default());
             return true;
         }
         if lightbox_photo.get_non_reactive().is_some() {
@@ -513,13 +511,25 @@ fn DiscussionPane(
         }
     });
 
-    let selection = selected_msg.get();
+    let source = selected_msg
+        .get()
+        .as_ref()
+        .map(MessageSelection::chat)
+        .or_else(|| selected_ids.get().chat)
+        .unwrap_or(group_chat);
+    let is_root = source == root_chat
+        && (root_chat != group_chat
+            || root_arc.iter().any(|post| match selected_msg.get() {
+                Some(MessageSelection::Actions(_, id)) => post.id == id,
+                Some(MessageSelection::Forward(_, ids)) => {
+                    ids.iter().any(|id| post.id == i64::from(*id))
+                }
+                None => selected_ids.get().contains(source, post.id),
+            }));
+    let rows = if is_root { &root_arc } else { &messages_arc };
+    let selection = currentSelection(selected_msg, selected_ids, source, rows);
     let action_message = match &selection {
-        Some(MessageSelection::Actions(id)) => messages_arc
-            .iter()
-            .chain(root_arc.iter())
-            .find(|m| m.id == *id)
-            .cloned(),
+        Some(MessageSelection::Actions(_, id)) => rows.iter().find(|m| m.id == *id).cloned(),
         _ => None,
     };
 
@@ -635,7 +645,11 @@ fn DiscussionPane(
         let arrivals_list = Rc::clone(&arrivals);
         let msgs_list = Arc::clone(&msgs_col);
         let root_list = Arc::clone(&root_col);
-        let msgs_sel = Arc::clone(&msgs_col);
+        let msgs_sel = if is_root {
+            Arc::clone(&root_col)
+        } else {
+            Arc::clone(&msgs_col)
+        };
         let mode_c = composer_mode_col.clone();
         let focus_c = composer_focus_col.clone();
         let up_c = on_up_col.clone();
@@ -706,7 +720,9 @@ fn DiscussionPane(
                                                         grouped_with_next: false,
                                                         highlighted: highlighted_msg
                                                             == Some(msg.id),
-                                                        checked: false,
+                                                        checked: selected_ids
+                                                            .get()
+                                                            .contains(root_chat, msg.id),
                                                         bubble_max_w,
                                                         media_vm: deps.media_vm,
                                                         voice_speed,
@@ -726,8 +742,13 @@ fn DiscussionPane(
                                         let slice = &root_body[..count.min(root_body.len())];
                                         let album_items: Arc<[ChatMessage]> = Arc::from(slice);
                                         let open_actions = IdCallback::new(move |msg_id| {
-                                            selected_msg
-                                                .set(Some(MessageSelection::Actions(msg_id)));
+                                            if selected_ids.get_non_reactive().ids.is_empty() {
+                                                selected_msg.set(Some(MessageSelection::Actions(
+                                                    root_chat, msg_id,
+                                                )));
+                                            } else {
+                                                toggle_selected_id(selected_ids, root_chat, msg_id);
+                                            }
                                         });
                                         Box(
                                             Modifier::empty()
@@ -820,14 +841,19 @@ fn DiscussionPane(
                                         });
                                         let is_selected = {
                                             let sel = selected_ids.get();
-                                            slice.iter().any(|m| sel.contains(&m.id))
+                                            slice.iter().any(|m| sel.contains(group_chat, m.id))
                                         };
                                         let on_open_actions = IdCallback::new(move |msg_id| {
-                                            if !selected_ids.get_non_reactive().is_empty() {
-                                                toggle_selected_id(selected_ids, msg_id);
+                                            if !selected_ids.get_non_reactive().ids.is_empty() {
+                                                toggle_selected_id(
+                                                    selected_ids,
+                                                    group_chat,
+                                                    msg_id,
+                                                );
                                             } else {
-                                                selected_msg
-                                                    .set(Some(MessageSelection::Actions(msg_id)));
+                                                selected_msg.set(Some(MessageSelection::Actions(
+                                                    group_chat, msg_id,
+                                                )));
                                                 vm.get()
                                                     .on_load_message_read_by(group_chat, msg_id);
                                             }
@@ -869,7 +895,8 @@ fn DiscussionPane(
                                         };
                                         let top_gap = if grouped_with_prev { 2.0 } else { 6.0 };
                                         let is_highlighted = highlighted_msg == Some(msg.id);
-                                        let is_checked = selected_ids.get().contains(&msg.id);
+                                        let is_checked =
+                                            selected_ids.get().contains(group_chat, msg.id);
                                         let arrives = rememberEntrance(&arrivals_body, &msg);
                                         let jump_msg = jump_lazy.clone();
                                         Box(
@@ -971,7 +998,7 @@ fn DiscussionPane(
                 .report_size_state(bottom_overlay_size),
             ColumnSpec::new(),
             move || {
-                let active_selection = selected_ids.get();
+                let active_selection = selected_ids.get().ids;
                 if !active_selection.is_empty() {
                     let selected_count = active_selection.len();
                     let copy_text = format_selected_copy_text(&msgs_sel, &active_selection);
@@ -979,12 +1006,14 @@ fn DiscussionPane(
                     let forward_ids: Vec<i32> = msgs_sel
                         .iter()
                         .filter(|m| active_selection.contains(&m.id))
-                        .filter_map(|m| m.forward_id(group_chat))
+                        .filter_map(|m| m.forward_id(source))
                         .collect();
                     let can_forward = !forward_ids.is_empty();
                     let delete_ids: Vec<i64> = msgs_sel
                         .iter()
-                        .filter(|m| active_selection.contains(&m.id) && (can_send || m.outgoing))
+                        .filter(|m| {
+                            !is_root && active_selection.contains(&m.id) && (can_send || m.outgoing)
+                        })
                         .map(|m| m.id)
                         .collect();
                     let can_delete = !delete_ids.is_empty();
@@ -996,19 +1025,21 @@ fn DiscussionPane(
                             can_delete,
                             on_copy: Callback::new(move || {
                                 clipboard_write_text(&copy_text);
-                                selected_ids.set(BTreeSet::new());
+                                selected_ids.set(SelectedIds::default());
                             }),
                             on_forward: Callback::new(move || {
-                                selected_msg
-                                    .set(Some(MessageSelection::Forward(forward_ids.clone())));
-                                selected_ids.set(BTreeSet::new());
+                                selected_msg.set(Some(MessageSelection::Forward(
+                                    source,
+                                    forward_ids.clone(),
+                                )));
+                                selected_ids.set(SelectedIds::default());
                             }),
                             on_delete: Callback::new(move || {
                                 vm.get().on_delete_messages(group_chat, delete_ids.clone());
-                                selected_ids.set(BTreeSet::new());
+                                selected_ids.set(SelectedIds::default());
                             }),
                             on_cancel: Callback::new(move || {
-                                selected_ids.set(BTreeSet::new());
+                                selected_ids.set(SelectedIds::default());
                             }),
                         },
                         palette,
@@ -1051,16 +1082,14 @@ fn DiscussionPane(
         }
     });
 
-    if let Some(MessageSelection::Forward(ids)) = selection {
-        crate::forward_dialog::ForwardDialog(group_chat, ids, deps.services, palette, move || {
+    if let Some(MessageSelection::Forward(_, ids)) = selection {
+        crate::forward_dialog::ForwardDialog(source, ids, deps.services, palette, move || {
             selected_msg.set(None);
         });
     } else if let Some(msg) = action_message {
-        let is_root = root_arc.iter().any(|r| r.id == msg.id);
-        let action_chat = if is_root { root_chat } else { group_chat };
         MessageActionsDialog(
             MessageActionsContext {
-                chat_id: action_chat,
+                chat_id: source,
                 msg,
                 is_secret: false,
                 can_post: !is_root && can_send,
@@ -1075,26 +1104,15 @@ fn DiscussionPane(
     }
 
     if let Some(photo) = lightbox_photo.get() {
-        let mut items =
+        let items =
             collect_discussion_gallery_items(root_chat, &root_arc, group_chat, &messages_arc);
         let target = (photo.chat, photo.message_id);
-        if !items.iter().any(|it| (it.chat, it.message_id) == target) {
-            items = vec![single_photo_gallery_item(
-                photo.chat,
-                photo.message_id,
-                photo.bytes,
-                view.title.clone(),
-                photo.caption,
-            )];
-        }
         MediaGalleryDialog(
             items,
             target,
             palette,
             Callback::new(move || lightbox_photo.set(None)),
-            Some(PhotoSaveCallback::new(move |c, id| {
-                vm.get().on_export_media(c, id);
-            })),
+            Some(vm),
         );
     }
 }

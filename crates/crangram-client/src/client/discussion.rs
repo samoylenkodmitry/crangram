@@ -642,6 +642,15 @@ pub(crate) fn on_local_delete(c: &mut TelegramClient, chat: ChatId, message_ids:
     let Some(session) = &mut c.discussion else {
         return;
     };
+    let target = session.view.target;
+    if chat == ChatId::Channel(target.channel_id)
+        && target
+            .post_id
+            .is_some_and(|id| message_ids.contains(&i64::from(id)))
+    {
+        close(c);
+        return;
+    }
     if session.view.group_chat != Some(chat) {
         return;
     }
@@ -651,7 +660,6 @@ pub(crate) fn on_local_delete(c: &mut TelegramClient, chat: ChatId, message_ids:
     let removed = before - view.messages.len();
     if removed > 0 {
         view.total = view.total.saturating_sub(removed);
-        let target = view.target;
         if let Some(info) = counter(c, target) {
             info.count = info.count.saturating_sub(removed as u32);
         }
@@ -684,7 +692,7 @@ pub(crate) fn find_message(
     let root_chat = view
         .root_chat
         .unwrap_or(ChatId::Channel(view.target.channel_id));
-    if root_chat == chat || view.group_chat == Some(chat) {
+    if root_chat == chat {
         return view.root_messages.iter().find(|m| m.id == message_id);
     }
     None
@@ -704,7 +712,7 @@ pub(crate) fn for_message_mut(
         .view
         .root_chat
         .unwrap_or(ChatId::Channel(session.view.target.channel_id));
-    let matches_root = root_chat == chat || matches_group;
+    let matches_root = root_chat == chat;
     if !matches_group && !matches_root {
         return false;
     }

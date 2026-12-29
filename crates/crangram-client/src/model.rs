@@ -33,6 +33,21 @@ impl SharedBytes {
         Self { bytes, fingerprint }
     }
 
+    /// Suggested file name for a photo without converting its original format.
+    #[must_use]
+    pub fn photo_file_name(&self, id: i64) -> String {
+        let extension = if self.starts_with(b"\x89PNG\r\n\x1a\n") {
+            "png"
+        } else if self.starts_with(b"RIFF") && self.get(8..12) == Some(b"WEBP") {
+            "webp"
+        } else if self.starts_with(b"GIF8") {
+            "gif"
+        } else {
+            "jpg"
+        };
+        format!("photo_{id}.{extension}")
+    }
+
     /// Returns the underlying byte slice.
     #[must_use]
     pub fn as_slice(&self) -> &[u8] {
@@ -1427,7 +1442,29 @@ pub struct ForumTopicSummary {
     pub time_label: String,
 }
 
-/// A file that waits for the platform Save dialog.
+/// The exact photograph presented by a chat or comment viewer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GalleryPhoto {
+    /// Peer that owns the message.
+    pub chat: ChatId,
+    /// Message ID within the peer.
+    pub message_id: i64,
+    /// Open comment thread, if the viewer belongs to a discussion.
+    pub discussion: Option<DiscussionTarget>,
+    /// Original visible at the time of the gesture. Clones share the buffer.
+    pub original: SharedBytes,
+}
+
+/// Where to send the current photograph.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PhotoDestination {
+    /// Platform document picker.
+    Save,
+    /// Platform share sheet.
+    Share,
+}
+
+/// A file that waits for the platform Save dialog or share sheet.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MediaExport {
     /// The name that the dialog suggests.
@@ -1436,9 +1473,11 @@ pub struct MediaExport {
     pub content: ExportContent,
 }
 
-/// What the platform Save dialog writes.
+/// What the platform receives when the user exports media.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExportContent {
+    /// The gallery checks the source again when the platform accepts the export.
+    Gallery(GalleryPhoto, PhotoDestination),
     /// A photo, a voice note or a file of a secret chat.
     Bytes(SharedBytes),
     /// A whole file on the disk. It stays there at least as long as this handle.
@@ -1917,6 +1956,8 @@ pub enum ClientCommand {
         /// Message ID.
         message_id: i64,
     },
+    /// Exports the same original that the current chat or thread displays.
+    RequestGalleryPhoto(GalleryPhoto, PhotoDestination),
     /// Clears `pending_export` after the platform Save dialog handled it.
     ClearPendingExport,
     /// Starts a voice note at an absolute position, even if it is already playing.

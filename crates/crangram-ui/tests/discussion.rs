@@ -631,3 +631,24 @@ fn the_arrow_brings_the_newest_page_and_goes_to_its_end() {
     assert!(top_now(&mut robot, "Comment 100").is_none());
     assert_eq!(actions.borrow().len(), 1, "{:?}", actions.borrow());
 }
+
+#[test]
+fn comment_and_channel_post_with_the_same_id_keep_their_own_permissions() {
+    let mut snap = with_comments(DiscussionStatus::Ready);
+    let thread = Arc::make_mut(snap.discussion.as_mut().expect("thread"));
+    thread.root_messages[0].time_label = "12:03".into();
+    thread.messages[0].id = thread.root_messages[0].id;
+    thread.root_messages[0].protected = true;
+    let mut robot = render(snap, |_| {});
+    assert!(robot.find_by_text("12:03").click());
+    robot.wait_for_motion();
+    robot.find_by_tag("action-preview").assert_exists();
+    assert!(!robot.find_by_text("Copy").exists());
+    assert!(!robot.find_by_text("Forward").exists());
+    assert!(robot.find_by_text("Select").click());
+    robot.wait_for_motion();
+    robot.find_by_tag("selection-bar").assert_exists();
+    assert!(!robot.find_by_tag("selection-copy").exists());
+    assert!(!robot.find_by_tag("selection-forward").exists());
+    assert!(!robot.find_by_tag("selection-delete").exists());
+}
