@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use crangram_client::{
     BotCallbackFeedback, BotChatState, BotMenuAction, ChatId, InlineButtonAction,
-    MessageInlineKeyboard, ReplyKeyboardButtonKind, ReplyKeyboardState, parse_inline_bot_trigger,
+    MessageInlineKeyboard, ReplyKeyboardButtonKind, ReplyKeyboardState, RequestedPeerRequest,
+    UrlAuthTarget, parse_inline_bot_trigger,
 };
 use cranpose::{
     clipboard_session::clipboard_write_text,
@@ -90,6 +91,15 @@ pub(crate) fn MessageInlineKeyboardView(
                                     | InlineButtonAction::WebView(url) => {
                                         local_notice.set(None);
                                         vm.get().on_open_telegram_link(url.clone());
+                                    }
+                                    InlineButtonAction::UrlAuth { url, button_id, .. } => {
+                                        local_notice.set(None);
+                                        vm.get().on_request_bot_url_auth(UrlAuthTarget {
+                                            chat: Some(chat),
+                                            message_id: Some(message_id),
+                                            button_id: *button_id,
+                                            url: url.clone(),
+                                        });
                                     }
                                     InlineButtonAction::CopyText(text) => {
                                         clipboard_write_text(text);
@@ -601,6 +611,7 @@ fn BotReplyKeyboardPanel(
     vm: Handle<ChatViewModel>,
 ) {
     let single_use = kb.single_use;
+    let kb_message_id = kb.message_id;
     let placeholder = kb.placeholder.clone();
     Column(
         crate::glass::panel(
@@ -683,11 +694,22 @@ fn BotReplyKeyboardPanel(
                                                 .into(),
                                         ));
                                     }
-                                    ReplyKeyboardButtonKind::RequestPeer { .. } => {
-                                        notice.set(Some(
-                                            "Peer picker requests are not auto-shared without confirmation."
-                                                .into(),
-                                        ));
+                                    ReplyKeyboardButtonKind::RequestPeer {
+                                        button_id,
+                                        filter,
+                                        max_quantity,
+                                    } => {
+                                        notice.set(None);
+                                        vm.get().on_open_bot_requested_peer_picker(
+                                            RequestedPeerRequest {
+                                                chat,
+                                                message_id: kb_message_id,
+                                                button_id: *button_id,
+                                                button_text: label.clone(),
+                                                filter: filter.clone(),
+                                                max_quantity: *max_quantity,
+                                            },
+                                        );
                                     }
                                 },
                             );

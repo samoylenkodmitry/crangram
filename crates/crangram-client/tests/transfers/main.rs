@@ -31,6 +31,7 @@ mod verification;
 mod admin_log;
 mod archive_snooze;
 mod blocked;
+mod bot_extensions;
 mod bot_interactions;
 mod calendar;
 mod chat_settings;

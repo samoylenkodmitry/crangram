@@ -240,6 +240,7 @@ struct TelegramRepositoryInner {
     expression_picker: MutableStateFlow<Arc<ExpressionPickerState>>,
     bot_chat: MutableStateFlow<Arc<crangram_client::BotChatState>>,
     bot_inline_keyboards: MutableStateFlow<Arc<[(i64, crangram_client::MessageInlineKeyboard)]>>,
+    bot_extensions: MutableStateFlow<Arc<crangram_client::BotExtensionsState>>,
     sticker_gif_catalog: MutableStateFlow<Arc<crangram_client::StickerGifCatalogState>>,
     messages: MutableStateFlow<MessagesSlice>,
     reactions: MutableStateFlow<ReactionsSlice>,
@@ -298,6 +299,7 @@ impl TelegramRepository {
         let bot_chat = Arc::new(client.snapshot_ref().bot_chat.clone());
         let bot_inline_keyboards: Arc<[(i64, crangram_client::MessageInlineKeyboard)]> =
             Arc::from(client.snapshot_ref().bot_inline_keyboards.clone());
+        let bot_extensions = Arc::new(client.snapshot_ref().bot_extensions.clone());
         let sticker_gif_catalog = Arc::new(client.snapshot_ref().sticker_gif_catalog.clone());
         let messages = messages_slice_from(client.snapshot_ref());
         let reactions = reactions_slice_from(client.snapshot_ref());
@@ -345,6 +347,7 @@ impl TelegramRepository {
                 expression_picker: MutableStateFlow::new(expression_picker),
                 bot_chat: MutableStateFlow::new(bot_chat),
                 bot_inline_keyboards: MutableStateFlow::new(bot_inline_keyboards),
+                bot_extensions: MutableStateFlow::new(bot_extensions),
                 sticker_gif_catalog: MutableStateFlow::new(sticker_gif_catalog),
                 messages: MutableStateFlow::new(messages),
                 reactions: MutableStateFlow::new(reactions),
@@ -407,6 +410,7 @@ impl TelegramRepository {
                 bot_inline_keyboards: MutableStateFlow::new(Arc::from(
                     initial.bot_inline_keyboards.clone(),
                 )),
+                bot_extensions: MutableStateFlow::new(Arc::new(initial.bot_extensions.clone())),
                 sticker_gif_catalog: MutableStateFlow::new(Arc::new(
                     initial.sticker_gif_catalog.clone(),
                 )),
@@ -624,6 +628,11 @@ impl TelegramRepository {
                 .transcribe_translate
                 .set(snap.transcribe_translate.clone());
         }
+        if dirty.intersects(DirtySlices::BOT_EXTENSIONS) {
+            self.inner
+                .bot_extensions
+                .set(Arc::new(snap.bot_extensions.clone()));
+        }
         if dirty.intersects(DirtySlices::EXPORT) {
             snap.pending_export.clone()
         } else {
@@ -786,6 +795,10 @@ impl TelegramRepository {
         &self,
     ) -> StateFlow<Arc<[(i64, crangram_client::MessageInlineKeyboard)]>> {
         self.inner.bot_inline_keyboards.as_state_flow()
+    }
+
+    pub(crate) fn bot_extensions(&self) -> StateFlow<Arc<crangram_client::BotExtensionsState>> {
+        self.inner.bot_extensions.as_state_flow()
     }
 
     pub(crate) fn sticker_gif_catalog(

@@ -7,6 +7,13 @@ mod app_lock;
 pub use app_lock::{AppLock, LockAction, LockFailure, LockState};
 pub mod archive_snooze;
 pub mod audio_bridge;
+mod bot_extensions;
+pub use bot_extensions::{
+    ActiveGameSession, BotExtensionsState, GameHighScoreRow, GameScoreUpdate,
+    MAX_REQUESTED_PEERS_LIMIT, RequestedPeerCandidate, RequestedPeerFilter, RequestedPeerRequest,
+    UrlAuthDecision, UrlAuthPrompt, UrlAuthTarget, filter_requested_peer_candidates,
+    format_game_score_share,
+};
 mod bot_interactions;
 pub use bot_interactions::{
     BotCallbackFeedback, BotChatState, BotCommandItem, BotMenuAction, InlineBotResultItem,

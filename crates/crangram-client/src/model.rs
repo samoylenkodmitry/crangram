@@ -193,6 +193,8 @@ impl DirtySlices {
     pub const TRANSCRIBE_TRANSLATE: Self = Self(1 << 17);
     /// Reaction catalog, chat reaction policy, or participant list changed.
     pub const REACTIONS: Self = Self(1 << 17);
+    /// Bot URL login confirmation, requested-peer picker, or Telegram Games state changed (`B03`).
+    pub const BOT_EXTENSIONS: Self = Self(1 << 28);
     /// Every snapshot domain changed.
     pub const ALL: Self = Self(u32::MAX);
 
@@ -1784,6 +1786,8 @@ pub struct AppSnapshot {
     pub bot_chat: crate::BotChatState,
     /// Inline button grids keyed by message ID for the active conversation (`B01`).
     pub bot_inline_keyboards: Vec<(i64, crate::MessageInlineKeyboard)>,
+    /// Bot login confirmation, requested-peer picker, and Telegram Games state (`B03`).
+    pub bot_extensions: crate::BotExtensionsState,
 }
 
 /// User actions dispatched from `crangram-ui` into `TelegramClient`.
@@ -3354,4 +3358,34 @@ pub enum ClientCommand {
         /// Optional replied message ID.
         reply_to_id: Option<i64>,
     },
+    /// Requests Telegram Website/Bot Login confirmation metadata (`messages.requestUrlAuth`).
+    RequestBotUrlAuth(crate::UrlAuthTarget),
+    /// Confirms and accepts an active bot login prompt (`messages.acceptUrlAuth`).
+    AcceptBotUrlAuth(crate::UrlAuthDecision),
+    /// Cancels and closes an active bot login prompt.
+    CancelBotUrlAuth,
+    /// Opens the requested-peer selection dialog for a bot keyboard button (`B03`).
+    OpenBotRequestedPeerPicker(crate::RequestedPeerRequest),
+    /// Submits explicitly confirmed peers to a bot (`messages.sendBotRequestedPeer`).
+    SubmitBotRequestedPeers(Vec<ChatId>),
+    /// Closes the requested-peer selection dialog without sharing any peer.
+    CloseBotRequestedPeerPicker,
+    /// Opens a Telegram Game modal, loading its high scores and launch URL (`B03`).
+    OpenBotGame {
+        /// Chat hosting the game message.
+        chat: ChatId,
+        /// Game message ID.
+        message_id: i64,
+    },
+    /// Refreshes high scores for the currently open Telegram Game (`messages.getGameHighScores`).
+    RefreshBotGameScores,
+    /// Submits a score update for the currently open Telegram Game (`messages.setGameScore`).
+    SubmitBotGameScore(crate::GameScoreUpdate),
+    /// Shares the current Telegram Game score summary into `target_chat`.
+    ShareBotGameScore {
+        /// Destination chat to receive the shared score message.
+        target_chat: ChatId,
+    },
+    /// Closes the active Telegram Game modal.
+    CloseBotGame,
 }

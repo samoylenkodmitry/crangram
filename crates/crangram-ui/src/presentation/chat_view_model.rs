@@ -1130,12 +1130,21 @@ impl ChatViewModel {
     }
 
     pub(crate) fn on_invoke_inline_game(&self, chat: ChatId, message_id: i64) {
-        self.telegram.dispatch(ClientCommand::InvokeInlineCallback {
-            chat,
-            message_id,
-            data: Vec::new(),
-            is_game: true,
-        });
+        self.telegram
+            .dispatch(ClientCommand::OpenBotGame { chat, message_id });
+    }
+
+    pub(crate) fn on_request_bot_url_auth(&self, target: crangram_client::UrlAuthTarget) {
+        self.telegram
+            .dispatch(ClientCommand::RequestBotUrlAuth(target));
+    }
+
+    pub(crate) fn on_open_bot_requested_peer_picker(
+        &self,
+        request: crangram_client::RequestedPeerRequest,
+    ) {
+        self.telegram
+            .dispatch(ClientCommand::OpenBotRequestedPeerPicker(request));
     }
 
     pub(crate) fn on_dismiss_bot_callback_feedback(&self) {

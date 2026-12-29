@@ -787,10 +787,18 @@ fn decode_reply_rows(rows: &[types::KeyboardButtonRow]) -> Vec<Vec<ReplyKeyboard
                         }
                         enums::ButtonType::RequestPeer(p) => ReplyKeyboardButtonKind::RequestPeer {
                             button_id: p.button_id,
+                            filter: decode_requested_peer_filter(&p.peer_type),
+                            max_quantity: usize::try_from(p.max_quantity)
+                                .unwrap_or(1)
+                                .clamp(1, crate::MAX_REQUESTED_PEERS_LIMIT),
                         },
                         enums::ButtonType::InputButtonTypeRequestPeer(p) => {
                             ReplyKeyboardButtonKind::RequestPeer {
                                 button_id: p.button_id,
+                                filter: decode_requested_peer_filter(&p.peer_type),
+                                max_quantity: usize::try_from(p.max_quantity)
+                                    .unwrap_or(1)
+                                    .clamp(1, crate::MAX_REQUESTED_PEERS_LIMIT),
                             }
                         }
                         enums::ButtonType::SimpleWebView(w) => {
@@ -817,11 +825,17 @@ fn decode_inline_rows(rows: &[types::KeyboardInlineButtonRow]) -> Vec<Vec<Inline
                             requires_password: cb.requires_password,
                         },
                         enums::InlineButtonType::Url(u) => InlineButtonAction::Url(u.url.clone()),
-                        enums::InlineButtonType::UrlAuth(u) => {
-                            InlineButtonAction::Url(u.url.clone())
-                        }
+                        enums::InlineButtonType::UrlAuth(u) => InlineButtonAction::UrlAuth {
+                            url: u.url.clone(),
+                            button_id: Some(u.button_id),
+                            fwd_text: u.fwd_text.clone(),
+                        },
                         enums::InlineButtonType::InputInlineButtonTypeUrlAuth(u) => {
-                            InlineButtonAction::Url(u.url.clone())
+                            InlineButtonAction::UrlAuth {
+                                url: u.url.clone(),
+                                button_id: None,
+                                fwd_text: u.fwd_text.clone(),
+                            }
                         }
                         enums::InlineButtonType::WebView(w) => {
                             InlineButtonAction::WebView(w.url.clone())
@@ -878,4 +892,27 @@ fn decode_inline_result(res: enums::BotInlineResult) -> InlineBotResultItem {
 fn set_error(c: &mut TelegramClient, message: String) {
     c.bot_store.error = Some(message);
     c.mark_dirty_slices(DirtySlices::MESSAGES);
+}
+
+fn decode_requested_peer_filter(peer_type: &enums::RequestPeerType) -> crate::RequestedPeerFilter {
+    match peer_type {
+        enums::RequestPeerType::User(u) => crate::RequestedPeerFilter::User {
+            bot: u.bot,
+            premium: u.premium,
+        },
+        enums::RequestPeerType::Chat(ch) => crate::RequestedPeerFilter::Group {
+            creator: ch.creator,
+            bot_participant: ch.bot_participant,
+            has_username: ch.has_username,
+            forum: ch.forum,
+        },
+        enums::RequestPeerType::Broadcast(b) => crate::RequestedPeerFilter::Broadcast {
+            creator: b.creator,
+            has_username: b.has_username,
+        },
+        enums::RequestPeerType::CreateBot(cb) => crate::RequestedPeerFilter::CreateBot {
+            suggested_name: cb.suggested_name.clone(),
+            suggested_username: cb.suggested_username.clone(),
+        },
+    }
 }
