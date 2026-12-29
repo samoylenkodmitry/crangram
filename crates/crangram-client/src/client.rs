@@ -18,6 +18,7 @@ mod discussion;
 mod discussion_peer;
 mod downloads;
 mod ephemeral_media;
+mod effects_dice_emoji;
 mod member_directory;
 mod saved;
 pub mod storage_usage;
@@ -874,6 +875,29 @@ pub(crate) enum PendingRpc {
         chat: ChatId,
         message_id: i64,
     },
+    GetAvailableEffects,
+    SendDice {
+        chat: ChatId,
+        random_id: i64,
+    },
+    GetEmojiStickers,
+    GetFeaturedEmojiStickers,
+    SearchEmojiStickerSets {
+        seq: u64,
+    },
+    SearchCustomEmoji {
+        seq: u64,
+    },
+    ResolveSearchedCustomEmojis {
+        seq: u64,
+    },
+    InstallCustomEmojiPack {
+        set_id: i64,
+        short_name: String,
+    },
+    UninstallCustomEmojiPack {
+        set_id: i64,
+    },
 }
 
 pub(crate) struct ActiveCall {
@@ -1093,6 +1117,7 @@ pub struct TelegramClient {
     pub(crate) bot_store: bot_interactions::BotRuntimeStore,
     pub(crate) active_ephemeral: Option<ephemeral_media::ActiveEphemeralSession>,
     pub(crate) ephemeral_downloads: HashMap<(i64, i64), DownloadTarget>,
+    pub(crate) effects_dice_emoji: effects_dice_emoji::EffectsDiceEmojiStore,
     dirty_rebuild: DirtySlices,
     dirty_publish: DirtySlices,
     cached_snapshot: AppSnapshot,
@@ -1453,6 +1478,7 @@ impl TelegramClient {
             bot_store: bot_interactions::BotRuntimeStore::default(),
             active_ephemeral: None,
             ephemeral_downloads: HashMap::new(),
+            effects_dice_emoji: effects_dice_emoji::EffectsDiceEmojiStore::default(),
             dirty_rebuild: DirtySlices::ALL,
             dirty_publish: DirtySlices::ALL,
             cached_snapshot: empty_snapshot(),
@@ -2724,6 +2750,59 @@ impl TelegramClient {
             } => {
                 ephemeral_media::handle_update_playback_progress(self, chat, message_id, progress);
             }
+            ClientCommand::LoadMessageEffects => {
+                effects_dice_emoji::handle_load_effects(self);
+            }
+            ClientCommand::SelectMessageEffect(effect_id) => {
+                effects_dice_emoji::handle_select_effect(self, effect_id);
+            }
+            ClientCommand::ReplayMessageEffect {
+                chat,
+                message_id,
+                effect_id,
+            } => {
+                effects_dice_emoji::handle_replay_effect(
+                    self,
+                    chat,
+                    message_id,
+                    effect_id,
+                    unix_time_ms(),
+                );
+            }
+            ClientCommand::SendDice {
+                chat,
+                emoticon,
+                reply_to_id,
+            } => {
+                effects_dice_emoji::handle_send_dice(self, chat, emoticon, reply_to_id);
+            }
+            ClientCommand::LoadCustomEmojiPacks => {
+                effects_dice_emoji::handle_load_custom_emoji_packs(self);
+            }
+            ClientCommand::SearchCustomEmojiPacks { query } => {
+                effects_dice_emoji::handle_search_custom_emoji_packs(self, query);
+            }
+            ClientCommand::SearchCustomEmojiByEmoticon { emoticon } => {
+                effects_dice_emoji::handle_search_custom_emoji_by_emoticon(self, emoticon);
+            }
+            ClientCommand::InstallCustomEmojiPack {
+                set_id,
+                access_hash,
+                short_name,
+            } => {
+                effects_dice_emoji::handle_install_custom_emoji_pack(
+                    self,
+                    set_id,
+                    access_hash,
+                    short_name,
+                );
+            }
+            ClientCommand::UninstallCustomEmojiPack {
+                set_id,
+                access_hash,
+            } => {
+                effects_dice_emoji::handle_uninstall_custom_emoji_pack(self, set_id, access_hash);
+            }
         }
         DispatchFeedback::Handled
     }
@@ -2754,6 +2833,7 @@ impl TelegramClient {
         downloads::tick(self);
         transfers::drain_ready_uploads(self);
         ephemeral_media::tick_expiry(self, now_ms);
+        effects_dice_emoji::tick_bursts(self, now_ms);
 
         if self.recording_voice {
             let before = self.recording_pcm.len();
@@ -3723,6 +3803,33 @@ impl TelegramClient {
             PendingRpc::ReadEphemeralMediaContents { chat, message_id } => {
                 ephemeral_media::on_read_contents_result(self, chat, message_id);
             }
+            PendingRpc::GetAvailableEffects => {
+                effects_dice_emoji::on_available_effects(self, body);
+            }
+            PendingRpc::SendDice { chat, random_id } => {
+                effects_dice_emoji::on_send_dice_result(self, chat, random_id, body, now_ms);
+            }
+            PendingRpc::GetEmojiStickers => {
+                effects_dice_emoji::on_emoji_stickers(self, body);
+            }
+            PendingRpc::GetFeaturedEmojiStickers => {
+                effects_dice_emoji::on_featured_emoji_stickers(self, body);
+            }
+            PendingRpc::SearchEmojiStickerSets { seq } => {
+                effects_dice_emoji::on_search_emoji_packs(self, seq, body);
+            }
+            PendingRpc::SearchCustomEmoji { seq } => {
+                effects_dice_emoji::on_search_custom_emoji(self, seq, body);
+            }
+            PendingRpc::ResolveSearchedCustomEmojis { seq } => {
+                effects_dice_emoji::on_resolved_searched_custom_emojis(self, seq, body);
+            }
+            PendingRpc::InstallCustomEmojiPack { set_id, short_name } => {
+                effects_dice_emoji::on_install_custom_emoji_pack(self, set_id, &short_name);
+            }
+            PendingRpc::UninstallCustomEmojiPack { set_id } => {
+                effects_dice_emoji::on_uninstall_custom_emoji_pack(self, set_id);
+            }
         }
     }
 
@@ -4487,6 +4594,23 @@ impl TelegramClient {
                 bot_interactions::on_rpc_error(self, &error);
                 return;
             }
+            PendingRpc::SendDice { chat, random_id } if error.migrate_dc().is_none() => {
+                effects_dice_emoji::on_send_dice_error(self, chat, random_id, &error);
+                return;
+            }
+            PendingRpc::GetAvailableEffects
+            | PendingRpc::GetEmojiStickers
+            | PendingRpc::GetFeaturedEmojiStickers
+            | PendingRpc::SearchEmojiStickerSets { .. }
+            | PendingRpc::SearchCustomEmoji { .. }
+            | PendingRpc::ResolveSearchedCustomEmojis { .. }
+            | PendingRpc::InstallCustomEmojiPack { .. }
+            | PendingRpc::UninstallCustomEmojiPack { .. }
+                if error.migrate_dc().is_none() =>
+            {
+                effects_dice_emoji::on_rpc_error(self, &error);
+                return;
+            }
             _ => {}
         }
         if error.is_password_needed() {
@@ -5104,6 +5228,10 @@ impl TelegramClient {
             self.cached_snapshot.ephemeral_viewer =
                 self.active_ephemeral.as_ref().map(|s| s.viewer.clone());
         }
+        if mask.intersects(DirtySlices::EFFECTS_DICE_EMOJI.union(DirtySlices::ACTIVE_CHAT)) {
+            self.cached_snapshot.effects_dice_emoji =
+                self.effects_dice_emoji.snapshot(self.active_chat);
+        }
     }
 }
 
@@ -5211,6 +5339,7 @@ fn empty_snapshot() -> AppSnapshot {
         active_chat_reactions: Default::default(),
         reaction_catalog: Default::default(),
         ephemeral_viewer: None,
+        effects_dice_emoji: crate::EffectsDiceEmojiState::default(),
         message_reactions: None,
         has_more_dialogs: false,
         dialogs_loading: false,

@@ -907,6 +907,19 @@ pub(crate) fn AttachmentView(
                 vm,
             );
         }
+        MessageAttachment::Dice { emoticon, value } => {
+            crate::effects_dice_emoji_ui::DiceBubbleCard(
+                crate::effects_dice_emoji_ui::DiceBubbleData {
+                    chat: ctx.chat,
+                    message_id: ctx.message_id,
+                    emoticon,
+                    value,
+                    outgoing: ctx.outgoing,
+                },
+                palette,
+                vm,
+            );
+        }
     }
 }
 

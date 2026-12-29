@@ -4,9 +4,9 @@ use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
 use coroflow::{FlowExt, MainScope, MutableStateFlow, SharingStarted, StateFlow, combine4};
 use crangram_client::{
-    ChatQuery, ConnectionStatus, DiscussionAction, DiscussionTarget, EphemeralMediaMode,
-    EphemeralMediaSend, EphemeralMediaViewer, EphemeralVideoShape, Posting, RichText,
-    ScheduledAction, ScheduledSend, SearchFilters,
+    ChatQuery, ConnectionStatus, DiscussionAction, DiscussionTarget, EffectsDiceEmojiState,
+    EphemeralMediaMode, EphemeralMediaSend, EphemeralMediaViewer, EphemeralVideoShape, Posting,
+    RichText, ScheduledAction, ScheduledSend, SearchFilters,
     client::{DispatchFeedback, DraftTarget},
     model::{
         ChatId, ClientCommand, DialogSummary, ExpressionPickerState, FileProgress, GalleryPhoto,
@@ -1888,5 +1888,72 @@ impl ChatViewModel {
     pub(crate) fn on_finish_ephemeral_playback(&self, chat: ChatId, message_id: i64) {
         self.telegram
             .dispatch(ClientCommand::FinishEphemeralPlayback { chat, message_id });
+    }
+
+    pub(crate) fn effects_dice_emoji(&self) -> StateFlow<Arc<EffectsDiceEmojiState>> {
+        self.telegram.effects_dice_emoji()
+    }
+
+    pub(crate) fn on_load_message_effects(&self) {
+        self.telegram.dispatch(ClientCommand::LoadMessageEffects);
+    }
+
+    pub(crate) fn on_select_message_effect(&self, effect_id: Option<i64>) {
+        self.telegram
+            .dispatch(ClientCommand::SelectMessageEffect(effect_id));
+    }
+
+    pub(crate) fn on_replay_message_effect(&self, chat: ChatId, message_id: i64, effect_id: i64) {
+        self.telegram
+            .dispatch(ClientCommand::ReplayMessageEffect {
+                chat,
+                message_id,
+                effect_id,
+            });
+    }
+
+    pub(crate) fn on_send_dice(&self, chat: ChatId, emoticon: String, reply_to_id: Option<i64>) {
+        self.telegram.dispatch(ClientCommand::SendDice {
+            chat,
+            emoticon,
+            reply_to_id,
+        });
+    }
+
+    pub(crate) fn on_load_custom_emoji_packs(&self) {
+        self.telegram
+            .dispatch(ClientCommand::LoadCustomEmojiPacks);
+    }
+
+    pub(crate) fn on_search_custom_emoji_packs(&self, query: String) {
+        self.telegram
+            .dispatch(ClientCommand::SearchCustomEmojiPacks { query });
+    }
+
+    pub(crate) fn on_search_custom_emoji_by_emoticon(&self, emoticon: String) {
+        self.telegram
+            .dispatch(ClientCommand::SearchCustomEmojiByEmoticon { emoticon });
+    }
+
+    pub(crate) fn on_install_custom_emoji_pack(
+        &self,
+        set_id: i64,
+        access_hash: i64,
+        short_name: String,
+    ) {
+        self.telegram
+            .dispatch(ClientCommand::InstallCustomEmojiPack {
+                set_id,
+                access_hash,
+                short_name,
+            });
+    }
+
+    pub(crate) fn on_uninstall_custom_emoji_pack(&self, set_id: i64, access_hash: i64) {
+        self.telegram
+            .dispatch(ClientCommand::UninstallCustomEmojiPack {
+                set_id,
+                access_hash,
+            });
     }
 }

@@ -445,7 +445,8 @@ pub fn load_secret_messages(chat_id: i32) -> Result<Vec<StoredSecretMessage>, Cl
                 | MessageAttachment::Venue { .. }
                 | MessageAttachment::GeoLive { .. }
                 | MessageAttachment::InfoCard { .. }
-                | MessageAttachment::EphemeralMedia(_) => {}
+                | MessageAttachment::EphemeralMedia(_)
+                | MessageAttachment::Dice { .. } => {}
             }
         }
     }
@@ -1395,6 +1396,11 @@ fn write_attachment(out: &mut Vec<u8>, attachment: Option<&MessageAttachment>) {
             out.push(u8::from(summary.opened_by_recipient));
             write_string(out, &summary.caption);
         }
+        Some(MessageAttachment::Dice { emoticon, value }) => {
+            out.push(7);
+            write_string(out, emoticon);
+            out.extend_from_slice(&value.to_le_bytes());
+        }
         Some(
             MessageAttachment::Video { .. }
             | MessageAttachment::Audio { .. }
@@ -1488,6 +1494,10 @@ fn read_attachment(r: &mut SliceReader<'_>) -> Result<Option<MessageAttachment>,
                 },
             )))
         }
+        7 => Ok(Some(MessageAttachment::Dice {
+            emoticon: r.string()?,
+            value: r.i32()?,
+        })),
         _ => Err(ClientError::InvalidState("invalid attachment tag")),
     }
 }

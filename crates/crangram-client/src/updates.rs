@@ -90,6 +90,8 @@ pub struct UserRecord {
     pub verified: bool,
     /// Whether this record describes the logged-in user.
     pub is_self: bool,
+    /// Whether this account has an active Telegram Premium entitlement.
+    pub premium: bool,
     /// Whether the user is a bot.
     pub is_bot: bool,
     /// Whether the user is in the logged-in user's contacts list.
@@ -603,6 +605,7 @@ pub fn extract_user_record(user: &enums::User, now_secs: i32) -> Option<UserReco
         verified: u.verified,
         visible_offline: visible_offline(u.status.as_ref()),
         is_self: u.self_,
+        premium: u.premium,
         is_bot: u.bot,
         is_contact: u.contact || u.mutual_contact,
         can_pin: true,
@@ -1863,6 +1866,10 @@ pub(crate) fn attachment_preview(attachment: &Option<MessageAttachment>) -> Stri
         Some(MessageAttachment::EphemeralMedia(summary)) => {
             summary.kind.title(summary.mode).to_owned()
         }
+        Some(MessageAttachment::Dice { emoticon, value }) => {
+            let outcome = crate::decode_dice_outcome(emoticon, *value);
+            format!("{emoticon} {}", outcome.label)
+        }
         None => String::new(),
     }
 }
@@ -2306,10 +2313,9 @@ pub(crate) fn extract_media(
             )
         }
         enums::MessageMedia::Dice(dice) => (
-            Some(MessageAttachment::Sticker {
-                alt: format!("{} {}", dice.emoticon, dice.value),
-                animated: false,
-                bytes: None,
+            Some(MessageAttachment::Dice {
+                emoticon: dice.emoticon.clone(),
+                value: dice.value,
             }),
             None,
             None,

@@ -33,6 +33,12 @@ pub use ephemeral_media::{
     EphemeralMediaSend, EphemeralMediaSummary, EphemeralMediaViewer, EphemeralVideoShape,
     MAX_EPHEMERAL_TIMED_SECS, MIN_EPHEMERAL_TIMED_SECS, VIEW_ONCE_TTL_SECONDS,
 };
+mod effects_dice_emoji;
+pub use effects_dice_emoji::{
+    ActiveEffectBurst, AnimatedReactionBurst, CustomEmojiMatch, CustomEmojiPackSummary,
+    DiceOutcome, EFFECT_BURST_DURATION_MS, EffectsDiceEmojiState, INTERACTIVE_DICE_EMOTICONS,
+    MessageEffectItem, decode_dice_outcome, is_supported_dice_emoticon,
+};
 pub mod error;
 pub mod extended_profile;
 mod fact_check;

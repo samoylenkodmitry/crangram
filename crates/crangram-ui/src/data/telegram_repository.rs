@@ -5,8 +5,9 @@ use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 use coroflow::{MainScope, MutableSharedFlow, MutableStateFlow, SharedFlow, StateFlow};
 use crangram_client::{
     AllowedReactions, ArchiveSettingsState, ArchivedMentionSummary, BlockedPeers,
-    DialogSnoozeDeadline, DirectorySearch, Discussion, EphemeralMediaViewer, FolderEditorState,
-    FolderRule, MessageReactionsListView, NotifySettingsState, ReactionCatalogView, ReportFlow,
+    DialogSnoozeDeadline, DirectorySearch, Discussion, EffectsDiceEmojiState, EphemeralMediaViewer,
+    FolderEditorState, FolderRule, MessageReactionsListView, NotifySettingsState,
+    ReactionCatalogView, ReportFlow,
     ScheduledOutbox, ScheduledSend, TelegramClient,
     client::{DispatchFeedback, storage_usage::StorageUsage},
     model::{
@@ -252,6 +253,7 @@ struct TelegramRepositoryInner {
     deep_link_preview: MutableStateFlow<crangram_client::DeepLinkPreviewState>,
     transcribe_translate: MutableStateFlow<crangram_client::TranscribeTranslateState>,
     ephemeral_viewer: MutableStateFlow<Option<EphemeralMediaViewer>>,
+    effects_dice_emoji: MutableStateFlow<Arc<EffectsDiceEmojiState>>,
 }
 
 #[derive(Clone)]
@@ -358,6 +360,9 @@ impl TelegramRepository {
                 deep_link_preview: MutableStateFlow::new(deep_link_preview),
                 transcribe_translate: MutableStateFlow::new(transcribe_translate),
                 ephemeral_viewer: MutableStateFlow::new(None),
+                effects_dice_emoji: MutableStateFlow::new(Arc::new(
+                    EffectsDiceEmojiState::default(),
+                )),
             }),
         }
     }
@@ -423,6 +428,9 @@ impl TelegramRepository {
                 deep_link_preview: MutableStateFlow::new(initial.deep_link_preview.clone()),
                 transcribe_translate: MutableStateFlow::new(initial.transcribe_translate.clone()),
                 ephemeral_viewer: MutableStateFlow::new(initial.ephemeral_viewer.clone()),
+                effects_dice_emoji: MutableStateFlow::new(Arc::new(
+                    initial.effects_dice_emoji.clone(),
+                )),
             }),
         }
     }
@@ -631,6 +639,11 @@ impl TelegramRepository {
             self.inner
                 .ephemeral_viewer
                 .set(snap.ephemeral_viewer.clone());
+        }
+        if dirty.intersects(DirtySlices::EFFECTS_DICE_EMOJI.union(DirtySlices::ACTIVE_CHAT)) {
+            self.inner
+                .effects_dice_emoji
+                .set(Arc::new(snap.effects_dice_emoji.clone()));
         }
         if dirty.intersects(DirtySlices::EXPORT) {
             snap.pending_export.clone()
@@ -873,5 +886,9 @@ impl TelegramRepository {
 
     pub(crate) fn ephemeral_viewer(&self) -> StateFlow<Option<EphemeralMediaViewer>> {
         self.inner.ephemeral_viewer.as_state_flow()
+    }
+
+    pub(crate) fn effects_dice_emoji(&self) -> StateFlow<Arc<EffectsDiceEmojiState>> {
+        self.inner.effects_dice_emoji.as_state_flow()
     }
 }

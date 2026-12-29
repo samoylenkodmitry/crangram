@@ -307,6 +307,7 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     c.recording_pcm.clear();
     c.media.clear();
     super::ephemeral_media::clear_all(c);
+    c.effects_dice_emoji.clear();
     transfers::clear_pool(c);
     c.pending_rpcs.clear();
     c.pending_auth_retry = None;
