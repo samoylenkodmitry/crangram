@@ -4,7 +4,8 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc, time::Duration
 
 use coroflow::{FlowExt, MainScope, MutableStateFlow, SharingStarted, StateFlow, combine4};
 use crangram_client::{
-    GlobalCursor, GlobalFilters, GlobalHit, PublicPostPrompt, SearchPeers, SearchPhase,
+    ArchivedMentionSummary, DialogSnoozeDeadline, GlobalCursor, GlobalFilters, GlobalHit,
+    PublicPostPrompt, SearchPeers, SearchPhase, SnoozeDuration,
     model::{ChatId, ClientCommand, ConnectionStatus, DialogSummary, FolderPage, FolderTab},
 };
 
@@ -52,6 +53,8 @@ pub(crate) struct DialogListUiState {
     pub(crate) connection: ConnectionStatus,
     pub(crate) has_more_dialogs: bool,
     pub(crate) dialogs_loading: bool,
+    pub(crate) archived_mentions: Arc<[ArchivedMentionSummary]>,
+    pub(crate) dialog_snooze_deadlines: Arc<[DialogSnoozeDeadline]>,
 }
 
 impl DialogListUiState {
@@ -130,6 +133,8 @@ fn build_dialog_list_state(
         connection: connection.clone(),
         has_more_dialogs: !showing_search && dialogs.has_more_dialogs,
         dialogs_loading: dialogs.dialogs_loading,
+        archived_mentions: Arc::clone(&dialogs.archived_mentions),
+        dialog_snooze_deadlines: Arc::clone(&dialogs.dialog_snooze_deadlines),
     }
 }
 
@@ -375,6 +380,21 @@ impl DialogListViewModel {
             chat,
             muted: !currently_muted,
         });
+    }
+
+    pub(crate) fn on_snooze(&self, chat: ChatId, duration: SnoozeDuration) {
+        self.telegram
+            .dispatch(ClientCommand::SnoozeDialog { chat, duration });
+    }
+
+    pub(crate) fn snooze_until(&self, chat: ChatId) -> Option<i32> {
+        self.telegram
+            .dialogs()
+            .value()
+            .dialog_snooze_deadlines
+            .iter()
+            .find(|entry| entry.chat == chat)
+            .map(|entry| entry.mute_until)
     }
 
     pub(crate) fn on_toggle_archive(&self, chat: ChatId) {

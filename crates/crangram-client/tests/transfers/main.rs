@@ -24,6 +24,7 @@ mod unread_alerts;
 mod verification;
 
 mod admin_log;
+mod archive_snooze;
 mod blocked;
 mod calendar;
 mod deep_link_preview;

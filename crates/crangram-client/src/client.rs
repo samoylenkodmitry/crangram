@@ -1,6 +1,7 @@
 //! Cooperative pure-Rust Telegram client wired exclusively to Cranpose unified services.
 
 mod admin_log;
+mod archive_snooze;
 mod auth;
 mod blocked;
 mod chat_info;
@@ -609,6 +610,13 @@ pub(crate) enum PendingRpc {
         visibility: crate::ProfilePhotoVisibility,
     },
     DeleteProfilePhotos,
+    GetArchiveSettings,
+    SetArchiveSettings,
+    SnoozeDialog {
+        chat: ChatId,
+        duration: crate::SnoozeDuration,
+        until: i32,
+    },
     SendMedia {
         chat: ChatId,
         random_id: i64,
@@ -776,6 +784,9 @@ pub struct TelegramClient {
     pub(crate) raw_notify_settings: HashMap<crate::NotifyTarget, types::PeerNotifySettings>,
     pub(crate) notify_peer_seq: u64,
     pub(crate) notify_exceptions_seq: u64,
+    pub(crate) archive_settings: crate::ArchiveSettingsState,
+    pub(crate) raw_global_privacy: Option<types::GlobalPrivacySettings>,
+    pub(crate) dialog_unread_mentions: HashMap<i64, u32>,
     pub(crate) expression_picker: ExpressionPickerState,
     pub(crate) message_read_by: Option<MessageReadByState>,
     pub(crate) unread_alerts: HashMap<UnreadAlertScope, UnreadAlertBucket>,
@@ -1048,6 +1059,9 @@ impl TelegramClient {
             notify_peer_seq: 0,
             notify_exceptions_seq: 0,
             profile_media: crate::ProfileMediaState::default(),
+            archive_settings: crate::ArchiveSettingsState::default(),
+            raw_global_privacy: None,
+            dialog_unread_mentions: HashMap::new(),
             expression_picker: ExpressionPickerState::default(),
             message_read_by: None,
             unread_alerts: HashMap::new(),
@@ -1513,6 +1527,13 @@ impl TelegramClient {
             ClientCommand::MarkDialogUnread(chat) => dialog_mark::mark(self, chat),
             ClientCommand::MarkDialogRead(chat) => {
                 dialog_mark::clear(self, chat);
+                if self
+                    .dialog_unread_mentions
+                    .remove(&chat.stable_key())
+                    .is_some()
+                {
+                    self.mark_dirty_slices(DirtySlices::DIALOGS);
+                }
                 if self
                     .dialogs
                     .get(&chat.stable_key())
@@ -2088,6 +2109,15 @@ impl TelegramClient {
             ClientCommand::DeleteProfilePhotos(photo_ids) => {
                 profile_media::handle_delete_photos(self, photo_ids);
             }
+            ClientCommand::LoadArchiveSettings => {
+                archive_snooze::handle_load_archive_settings(self);
+            }
+            ClientCommand::UpdateArchiveSettings(patch) => {
+                archive_snooze::handle_update_archive_settings(self, patch);
+            }
+            ClientCommand::SnoozeDialog { chat, duration } => {
+                archive_snooze::handle_snooze_dialog(self, chat, duration);
+            }
         }
     }
 
@@ -2140,6 +2170,7 @@ impl TelegramClient {
             self.last_ttl_tick_ms = now_ms;
             secret::tick_secret_ttl(self, now_ms);
             messaging::prune_typing(self, now_ms);
+            mutes::tick_expired(self, (now_ms / 1000) as i32);
         }
 
         if !self.dirty_rebuild.is_empty() {
@@ -2250,6 +2281,7 @@ impl TelegramClient {
                 admin_log::on_disconnect(self);
                 group_moderation::on_disconnect(self);
                 profile_media::on_disconnect(self);
+                archive_snooze::on_disconnect(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
                 self.dialogs_loading = false;
@@ -2692,6 +2724,19 @@ impl TelegramClient {
             }
             PendingRpc::DeleteProfilePhotos => {
                 profile_media::on_delete_photos_result(self, body);
+            }
+            PendingRpc::GetArchiveSettings => {
+                archive_snooze::on_archive_settings_result(self, body);
+            }
+            PendingRpc::SetArchiveSettings => {
+                archive_snooze::on_update_archive_settings_result(self, body);
+            }
+            PendingRpc::SnoozeDialog {
+                chat,
+                duration,
+                until,
+            } => {
+                archive_snooze::on_snooze_dialog_result(self, chat, duration, until, body);
             }
             PendingRpc::DownloadPart { job_id } => match enums::upload::File::from_bytes(body) {
                 Ok(file) => self.media.on_download_result(job_id, file),
@@ -3324,6 +3369,18 @@ impl TelegramClient {
                 profile_media::on_delete_photos_error(self, &error);
                 return;
             }
+            PendingRpc::GetArchiveSettings => {
+                archive_snooze::on_archive_settings_load_error(self, &error);
+                return;
+            }
+            PendingRpc::SetArchiveSettings => {
+                archive_snooze::on_update_archive_settings_error(self, &error);
+                return;
+            }
+            PendingRpc::SnoozeDialog { .. } => {
+                archive_snooze::on_snooze_dialog_error(self, &error);
+                return;
+            }
             PendingRpc::GetAllStickers
             | PendingRpc::GetStickerSet { .. }
             | PendingRpc::GetSavedGifs => {
@@ -3658,6 +3715,10 @@ impl TelegramClient {
                 self.dialogs_loading
             };
             self.cached_snapshot.top_peers.clone_from(&self.top_peers);
+            let now_secs = cranpose_services::unix_time_secs() as i32;
+            self.cached_snapshot.archived_mentions = archive_snooze::archived_mentions(self);
+            self.cached_snapshot.dialog_snooze_deadlines =
+                self.mutes.active_dialog_deadlines(now_secs);
         }
 
         if mask.intersects(DirtySlices::ACTIVE_CHAT) {
@@ -3930,6 +3991,8 @@ impl TelegramClient {
             self.cached_snapshot
                 .notify_settings
                 .clone_from(&self.notify_settings);
+                .archive_settings
+                .clone_from(&self.archive_settings);
         }
 
         if mask.intersects(DirtySlices::EXPRESSION) {
@@ -4039,6 +4102,9 @@ fn empty_snapshot() -> AppSnapshot {
         notify_settings: crate::NotifySettingsState::default(),
         two_step: crate::TwoStepState::default(),
         profile_media: crate::ProfileMediaState::default(),
+        archive_settings: crate::ArchiveSettingsState::default(),
+        archived_mentions: Vec::new(),
+        dialog_snooze_deadlines: Vec::new(),
         expression_picker: ExpressionPickerState::default(),
         message_read_by: None,
         poll_voters: None,

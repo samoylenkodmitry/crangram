@@ -1,5 +1,6 @@
 // Settings dialog showing account profile, edit profile, connection info, theme, and API credentials.
 
+mod archive;
 mod blocked;
 mod websites;
 mod extended_profile;
@@ -276,6 +277,7 @@ pub(crate) fn SettingsDialog(
                                 move || show_translation.set(true),
                             );
                             notifications::NotificationDefaultsSection(services, palette);
+                            archive::ArchiveBehaviorSection(services, palette);
                             if show_api_editor.get() {
                                 ApiReconfigCard(info.saved_api_id, palette, vm, move || {
                                     show_api_editor.set(false);

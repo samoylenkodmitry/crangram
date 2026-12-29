@@ -3,6 +3,7 @@
 #![deny(unsafe_code)]
 #![deny(missing_docs)]
 
+pub mod archive_snooze;
 pub mod audio_bridge;
 mod calendar;
 pub use calendar::{CalendarPage, CalendarSource, CalendarStatus, CalendarWindow};
@@ -109,6 +110,10 @@ pub use checklists::{
     ChecklistDraft, ChecklistEditDraft, ChecklistItemView, ChecklistValidationError,
     MAX_CHECKLIST_ITEM_CHARS, MAX_CHECKLIST_ITEMS, MAX_CHECKLIST_TITLE_CHARS,
     validate_append_items,
+};
+pub use archive_snooze::{
+    ArchiveBehaviorPatch, ArchiveSettingsState, ArchivedMentionSummary, DialogSnoozeDeadline,
+    SnoozeDuration, format_snooze_label, format_snooze_label_now,
 };
 pub use client::TelegramClient;
 pub use deep_link::{BotStartScope, ProxyKind, StickerPackKind};

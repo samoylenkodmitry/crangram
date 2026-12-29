@@ -4,8 +4,9 @@ use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
 use coroflow::{MainScope, MutableSharedFlow, MutableStateFlow, SharedFlow, StateFlow};
 use crangram_client::{
-    BlockedPeers, DirectorySearch, Discussion, NotifySettingsState, ReportFlow, ScheduledOutbox,
-    ScheduledSend, TelegramClient,
+    ArchiveSettingsState, ArchivedMentionSummary, BlockedPeers, DialogSnoozeDeadline,
+    DirectorySearch, Discussion, NotifySettingsState, ReportFlow, ScheduledOutbox, ScheduledSend,
+    TelegramClient,
     model::{
         AccountProfile, ActiveSessionSummary, AppSnapshot, AuthStage, ChatId, ChatInfoView,
         ChatMessage, ClientCommand, ConnectionStatus, ContactSummary, DialogSummary, DirtySlices,
@@ -44,6 +45,8 @@ pub(crate) struct DialogsSlice {
     pub(crate) contact_search_results: Arc<[ContactSummary]>,
     pub(crate) has_more_dialogs: bool,
     pub(crate) dialogs_loading: bool,
+    pub(crate) archived_mentions: Arc<[ArchivedMentionSummary]>,
+    pub(crate) dialog_snooze_deadlines: Arc<[DialogSnoozeDeadline]>,
 }
 
 impl DialogsSlice {
@@ -132,6 +135,8 @@ fn dialogs_slice_from(snap: &AppSnapshot) -> DialogsSlice {
         contact_search_results: Arc::from(snap.contact_search_results.as_slice()),
         has_more_dialogs: snap.has_more_dialogs,
         dialogs_loading: snap.dialogs_loading,
+        archived_mentions: Arc::from(snap.archived_mentions.as_slice()),
+        dialog_snooze_deadlines: Arc::from(snap.dialog_snooze_deadlines.as_slice()),
     }
 }
 
@@ -201,6 +206,7 @@ struct TelegramRepositoryInner {
     notify_settings: MutableStateFlow<NotifySettingsState>,
     two_step: MutableStateFlow<crangram_client::TwoStepState>,
     profile_media: MutableStateFlow<crangram_client::ProfileMediaState>,
+    archive_settings: MutableStateFlow<ArchiveSettingsState>,
     expression_picker: MutableStateFlow<Arc<ExpressionPickerState>>,
     messages: MutableStateFlow<MessagesSlice>,
     call: MutableStateFlow<Option<VoipCallView>>,
@@ -249,6 +255,7 @@ impl TelegramRepository {
         let notify_settings = client.snapshot_ref().notify_settings.clone();
         let two_step = client.snapshot_ref().two_step.clone();
         let profile_media = client.snapshot_ref().profile_media.clone();
+        let archive_settings = client.snapshot_ref().archive_settings.clone();
         let expression_picker = Arc::new(client.snapshot_ref().expression_picker.clone());
         let messages = messages_slice_from(client.snapshot_ref());
         let call = client.snapshot_ref().active_call.clone();
@@ -286,6 +293,7 @@ impl TelegramRepository {
                 notify_settings: MutableStateFlow::new(notify_settings),
                 two_step: MutableStateFlow::new(two_step),
                 profile_media: MutableStateFlow::new(profile_media),
+                archive_settings: MutableStateFlow::new(archive_settings),
                 expression_picker: MutableStateFlow::new(expression_picker),
                 messages: MutableStateFlow::new(messages),
                 call: MutableStateFlow::new(call),
@@ -334,6 +342,7 @@ impl TelegramRepository {
                 notify_settings: MutableStateFlow::new(initial.notify_settings.clone()),
                 two_step: MutableStateFlow::new(initial.two_step.clone()),
                 profile_media: MutableStateFlow::new(initial.profile_media.clone()),
+                archive_settings: MutableStateFlow::new(initial.archive_settings.clone()),
                 expression_picker: MutableStateFlow::new(Arc::new(
                     initial.expression_picker.clone(),
                 )),
@@ -484,6 +493,8 @@ impl TelegramRepository {
                 .self_extended_profile
                 .set(snap.self_extended_profile.clone());
             self.inner.notify_settings.set(snap.notify_settings.clone());
+                .archive_settings
+                .set(snap.archive_settings.clone());
         }
         if dirty.intersects(DirtySlices::EXPRESSION) {
             self.inner
@@ -620,6 +631,10 @@ impl TelegramRepository {
 
     pub(crate) fn profile_media(&self) -> StateFlow<crangram_client::ProfileMediaState> {
         self.inner.profile_media.as_state_flow()
+    }
+
+    pub(crate) fn archive_settings(&self) -> StateFlow<ArchiveSettingsState> {
+        self.inner.archive_settings.as_state_flow()
     }
 
     pub(crate) fn sessions(&self) -> StateFlow<SessionsSlice> {
