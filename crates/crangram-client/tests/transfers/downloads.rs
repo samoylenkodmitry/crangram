@@ -38,6 +38,7 @@ fn save(app: &mut SignedIn, message_id: i32) -> Vec<u8> {
     assert!(app.tick_until(|client| client.snapshot_ref().pending_export.is_some()));
     let export = app.client.snapshot_ref().pending_export.clone();
     match export.expect("an export").content {
+        ExportContent::Gallery(..) => panic!("unexpected photo export"),
         ExportContent::File(media) => fs::read(media.path().expect("a whole file")),
         ExportContent::Bytes(bytes) => Ok(bytes.to_vec()),
     }
@@ -167,6 +168,20 @@ fn save_while_the_message_changes(change: enums::Update, changed: impl Fn(&[Chat
     assert_each_part_once(&asked, size);
     let state = app.client.snapshot_ref();
     assert!(state.pending_export.is_none());
+    for message in &state.active_messages {
+        if !message.protected
+            && let Some(MessageAttachment::Video {
+                downloaded,
+                downloading,
+                ..
+            }) = &message.attachment
+        {
+            assert!(
+                !downloaded && !downloading,
+                "the replacement has not been requested"
+            );
+        }
+    }
     assert_eq!(
         state.status_banner.as_deref(),
         Some("This file can no longer be saved")
@@ -198,6 +213,25 @@ fn a_file_of_a_message_that_is_protected_meanwhile_stays_in_the_app() {
     });
     save_while_the_message_changes(change, |messages| {
         messages.iter().any(|message| message.protected)
+    });
+}
+
+#[test]
+fn replacing_a_file_with_another_of_the_same_size_during_save_keeps_the_old_file_private() {
+    let bytes = history(&[(FILM, film_message_of(FILM + 1, (16 << 20) + 5))]);
+    let mut page = types::messages::Messages::from_bytes(&bytes).expect("history");
+    let mut message = page.messages.pop().expect("replacement");
+    if let enums::Message::Message(film) = &mut message {
+        film.message = "Replacement".into();
+        film.edit_date = Some(film.date + 1);
+    }
+    let change = enums::Update::EditMessage(types::UpdateEditMessage {
+        message,
+        pts: 1,
+        pts_count: 1,
+    });
+    save_while_the_message_changes(change, |messages| {
+        messages.iter().any(|message| message.text == "Replacement")
     });
 }
 
@@ -304,6 +338,31 @@ fn gif(size: usize) -> enums::MessageMedia {
         ));
     }
     media
+}
+
+#[test]
+fn a_message_only_blob_cannot_replace_the_current_cloud_document() {
+    let size = 300_000;
+    let blobs = Blobs::default();
+    let key = media_blob_key(&message_media_cache_key(CHAT, i64::from(FILM)));
+    blobs
+        .write(STORE_NAMESPACE, &key, &vec![0; size])
+        .expect("old bytes from the same message");
+    let (asked, answer) = cinema(size, |_| None);
+    let mut app = SignedIn::with_blobs(blobs, answer);
+    app.client.tick();
+    assert!(
+        app.client
+            .snapshot_ref()
+            .active_messages
+            .iter()
+            .any(|row| row.id == i64::from(FILM))
+    );
+    let stream = stream(&mut app, FILM, size);
+    let bytes = read(&mut app, &stream, 0, size).expect("playback");
+    assert!(bytes == film(0..size), "player used the old message cache");
+    assert!(save(&mut app, FILM) == film(0..size));
+    assert_each_part_once(&asked, size);
 }
 
 #[test]
