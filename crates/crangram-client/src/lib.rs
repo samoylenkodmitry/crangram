@@ -47,6 +47,12 @@ pub use bot_interactions::{
 };
 mod calendar;
 pub use calendar::{CalendarPage, CalendarSource, CalendarStatus, CalendarWindow};
+mod call_history;
+pub use call_history::{
+    CallAudioRoute, CallDebugConsent, CallDirectionKind, CallHistoryEntry, CallHistoryFilter,
+    CallHistoryPage, CallHistoryState, CallNetworkHandoffState, MAX_CALL_FEEDBACK_COMMENT_CHARS,
+    PendingCallFeedback,
+};
 mod cdn;
 pub mod chat_settings;
 mod chat_stats;

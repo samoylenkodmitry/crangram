@@ -36,6 +36,7 @@ mod blocked;
 mod bot_extensions;
 mod bot_interactions;
 mod calendar;
+mod call_history;
 mod chat_settings;
 mod chat_stats;
 mod checklists;

@@ -1,8 +1,11 @@
 // ViewModel for the VoIP call overlay and minimized banner state.
 
 use coroflow::{FlowExt, MainScope, MutableStateFlow, StateFlow};
-use crangram_client::model::{ChatId, ClientCommand, VoipCallView};
-use crangram_voip::protocol::{CallId, CallState};
+use crangram_client::{
+    CallAudioRoute, CallDebugConsent, CallHistoryFilter, CallHistoryPage, CallHistoryState,
+    model::{ChatId, ClientCommand, VoipCallView},
+};
+use crangram_voip::protocol::{CallId, CallMedia, CallState};
 
 use crate::data::TelegramRepository;
 
@@ -107,6 +110,16 @@ impl CallViewModel {
         self.telegram.dispatch(ClientCommand::ToggleCallSpeaker);
     }
 
+    pub(crate) fn on_set_audio_route(&self, route: CallAudioRoute) {
+        self.telegram
+            .dispatch(ClientCommand::SetCallAudioRoute(route));
+    }
+
+    pub(crate) fn on_trigger_network_handoff(&self) {
+        self.telegram
+            .dispatch(ClientCommand::TriggerCallNetworkHandoff);
+    }
+
     pub(crate) fn on_toggle_video(&self) {
         self.telegram.dispatch(ClientCommand::ToggleCallVideo);
     }
@@ -115,5 +128,52 @@ impl CallViewModel {
         self.minimized.set(true);
         self.telegram
             .dispatch(ClientCommand::OpenChatInfo(ChatId::User(user_id)));
+    }
+
+    pub(crate) fn call_history(&self) -> StateFlow<CallHistoryState> {
+        self.telegram.call_history()
+    }
+
+    pub(crate) fn on_load_history(&self, filter: CallHistoryFilter, page: CallHistoryPage) {
+        self.telegram
+            .dispatch(ClientCommand::LoadCallHistory { filter, page });
+    }
+
+    pub(crate) fn on_submit_feedback(
+        &self,
+        rating: u8,
+        comment: String,
+        include_debug: CallDebugConsent,
+    ) {
+        self.telegram.dispatch(ClientCommand::SubmitCallFeedback {
+            rating,
+            comment,
+            include_debug,
+        });
+    }
+
+    pub(crate) fn on_dismiss_feedback(&self) {
+        self.telegram.dispatch(ClientCommand::DismissCallFeedback);
+    }
+
+    pub(crate) fn on_open_chat(&self, chat: ChatId) {
+        self.telegram.dispatch(ClientCommand::OpenChat(Some(chat)));
+    }
+
+    pub(crate) fn on_redial(&self, user_id: i64, peer_name: String, media: CallMedia) {
+        let access_hash = self
+            .telegram
+            .dialogs()
+            .value()
+            .dialogs
+            .iter()
+            .find(|d| d.id == ChatId::User(user_id))
+            .map_or(0, |d| d.access_hash);
+        self.telegram.dispatch(ClientCommand::StartCall {
+            user_id,
+            access_hash,
+            peer_name,
+            media,
+        });
     }
 }
