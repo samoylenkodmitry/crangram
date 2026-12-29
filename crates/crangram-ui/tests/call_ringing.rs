@@ -9,36 +9,12 @@ mod support;
 use std::rc::Rc;
 
 use coroflow::{MutableStateFlow, TestScheduler};
-use crangram_client::VoipCallView;
+#[path = "support/call.rs"]
+mod call;
+use call::incoming;
 use crangram_ui::PreviewCommands;
-use crangram_voip::protocol::{CallEndReason, CallId, CallMedia, CallState};
+use crangram_voip::protocol::{CallEndReason, CallId, CallState};
 use support::{conversation, render_commands};
-
-fn incoming() -> VoipCallView {
-    VoipCallView {
-        call_id: Some(CallId(1)),
-        peer_name: "Caller".into(),
-        peer_user_id: 1,
-        state: CallState::IncomingRinging,
-        media: CallMedia::Audio,
-        duration_secs: 0,
-        rtt_ms: 0.0,
-        loss_rate: 0.0,
-        jitter_ms: 0.0,
-        bitrate_bps: 0,
-        mic_level: 0.0,
-        muted: false,
-        speaker: false,
-        peer_muted: false,
-        local_video_active: false,
-        peer_video_active: false,
-        peer_video_rotation_deg: 0,
-        remote_video: None,
-        emojis: None,
-        active_endpoint: None,
-        end_reason: None,
-    }
-}
 
 // An endless animation runs at every frame. The slow drift of the wallpaper wakes the app for one
 // frame at a time, so one busy frame proves nothing.

@@ -38,6 +38,7 @@ pub(crate) const TYPING_EXPIRY_MS: u64 = 6_000;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MessageOrigin {
     Live,
+    ForumTopic(i32),
     History,
 }
 
@@ -963,7 +964,7 @@ pub(crate) fn ingest_short_user_message(
         } else {
             Some(chat)
         },
-        sender_name: sender_name.clone(),
+        sender_name,
         outgoing: m.out,
         text: m.message,
         entities,
@@ -989,9 +990,6 @@ pub(crate) fn ingest_short_user_message(
         post_author: None,
         grouped_id: None,
     };
-    if !m.out {
-        c.maybe_notify(&sender_name, &chat_msg.text, chat);
-    }
     append_message(c, chat, chat_msg, MessageOrigin::Live);
     c.sync.apply_pts(m.pts);
     c.persist_sync();
@@ -1027,7 +1025,7 @@ pub(crate) fn ingest_short_chat_message(
         comments: None,
         id: i64::from(m.id),
         sender_id: Some(ChatId::User(m.from_id)),
-        sender_name: sender_name.clone(),
+        sender_name,
         outgoing: m.out,
         text: m.message,
         entities,
@@ -1053,9 +1051,6 @@ pub(crate) fn ingest_short_chat_message(
         post_author: None,
         grouped_id: None,
     };
-    if !m.out {
-        c.maybe_notify(&sender_name, &chat_msg.text, chat);
-    }
     append_message(c, chat, chat_msg, MessageOrigin::Live);
     c.sync.apply_pts(m.pts);
     c.persist_sync();
@@ -1083,20 +1078,32 @@ pub(crate) fn append_message(
     let preview = message_preview(&msg);
     let date = msg.date;
     let time_label = msg.time_label.clone();
-    let is_incoming = !msg.outgoing;
-    let list = c.messages.entry(key).or_default();
-    let inserted_new = if let Some(existing) = list.iter_mut().find(|m| m.id == msg.id) {
+    let topic = match origin {
+        MessageOrigin::ForumTopic(id) => Some(id),
+        MessageOrigin::Live | MessageOrigin::History => None,
+    };
+    let viewing = c.active_chat == Some(chat) && (c.topic_id().is_none() || c.topic_id() == topic);
+    let now = unix_time_secs() as i32;
+    let unread = !msg.outgoing && origin != MessageOrigin::History && !viewing;
+    let existing = c
+        .messages
+        .get_mut(&key)
+        .and_then(|list| list.iter_mut().find(|m| m.id == msg.id));
+    let should_bump_unread = if let Some(existing) = existing {
         preserve_local_bytes(&mut msg.attachment, existing.attachment.take());
         *existing = msg;
         false
     } else {
+        if unread && !c.mutes.muted(chat, topic, now) {
+            super::notifications::message(c, chat, msg.id, topic, &msg.sender_name, &preview);
+        }
+        let list = c.messages.entry(key).or_default();
         list.push(msg);
         list.sort_by_key(|m| (m.date, m.id));
-        true
+        unread
     };
-    let should_bump_unread =
-        inserted_new && is_incoming && origin == MessageOrigin::Live && c.active_chat != Some(chat);
     if let Some(dialog) = c.dialogs.get_mut(&key) {
+        dialog.muted = c.mutes.muted(chat, None, now);
         if date >= dialog.last_date {
             dialog.preview = preview;
             dialog.last_date = date;
@@ -1120,7 +1127,7 @@ pub(crate) fn append_message(
                 last_date: date,
                 unread_count: u32::from(should_bump_unread),
                 pinned: false,
-                muted: false,
+                muted: c.mutes.muted(chat, None, now),
                 online: false,
                 activity_label: None,
                 is_secret: false,

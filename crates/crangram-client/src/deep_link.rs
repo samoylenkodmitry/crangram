@@ -169,7 +169,7 @@ fn invite(hash: &str) -> Option<TelegramDeepLink> {
     })
 }
 
-fn positive<T: std::str::FromStr + Ord + From<u8>>(value: &str) -> Option<T> {
+pub(crate) fn positive<T: std::str::FromStr + Ord + From<u8>>(value: &str) -> Option<T> {
     if !value.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }

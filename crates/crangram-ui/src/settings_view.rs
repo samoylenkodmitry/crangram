@@ -244,11 +244,7 @@ fn ProfileCard(
         .or_else(|| profile.phone.clone())
         .unwrap_or_else(|| format!("ID {}", profile.user_id));
     Row(
-        Modifier::empty()
-            .fill_max_width()
-            .background(palette.surface)
-            .rounded_corners(12.0)
-            .padding(12.0),
+        settings_card(palette),
         RowSpec::new()
             .horizontal_arrangement(LinearArrangement::SpacedBy(12.0))
             .vertical_alignment(VerticalAlignment::CenterVertically),
@@ -341,11 +337,7 @@ fn ProfileEditorCard(
     });
 
     Column(
-        Modifier::empty()
-            .fill_max_width()
-            .background(palette.surface)
-            .rounded_corners(12.0)
-            .padding(12.0),
+        settings_card(palette),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
         move || {
             Text(
@@ -414,6 +406,41 @@ fn ProfileEditorCard(
     );
 }
 
+fn settings_card(palette: CrangramPalette) -> Modifier {
+    crate::glass::card(Modifier::empty().fill_max_width(), 16.0, palette).padding(12.0)
+}
+
+#[composable]
+fn NotificationAccess(delivery: String, palette: CrangramPalette) {
+    let notifier = cranpose_services::local_notifier().current();
+    let requested = rememberMutableStateOf(|| false);
+    if cranpose_services::rememberNotificationsAllowed().get() {
+        StatRow("Notifications", delivery, palette);
+    } else if notifier.supported() {
+        PillButton(
+            "Allow notifications".to_string(),
+            palette.accent_soft,
+            palette.accent_text,
+            Modifier::empty()
+                .fill_max_width()
+                .test_tag("settings-allow-notifications"),
+            move || {
+                requested.set(true);
+                notifier.request_permission();
+            },
+        );
+        if requested.get() {
+            Text(
+                "You can also enable notifications in system settings.",
+                Modifier::empty(),
+                text_style(13.0, FontWeight::NORMAL, palette.text_secondary),
+            );
+        }
+    } else {
+        StatRow("Notifications", "Unavailable".to_string(), palette);
+    }
+}
+
 #[composable]
 fn StatusRowsCard(
     profile: AccountProfile,
@@ -429,11 +456,7 @@ fn StatusRowsCard(
     let saved_api_id = info.saved_api_id;
 
     Column(
-        Modifier::empty()
-            .fill_max_width()
-            .background(palette.surface)
-            .rounded_corners(12.0)
-            .padding(12.0),
+        settings_card(palette),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
         move || {
             let c = conn.clone();
@@ -512,7 +535,7 @@ fn StatusRowsCard(
                     },
                 );
             }
-            StatRow("Push Notifications", profile.push_status.clone(), palette);
+            NotificationAccess(profile.push_status.clone(), palette);
             StatRow(
                 "Active Secret Chats",
                 profile.secret_chat_count.to_string(),
@@ -613,11 +636,7 @@ fn ActiveSessionsSection(
     let is_open = expanded.get();
     let other_count = sessions.iter().filter(|s| !s.current).count();
     Column(
-        Modifier::empty()
-            .fill_max_width()
-            .background(palette.surface)
-            .rounded_corners(12.0)
-            .padding(12.0),
+        settings_card(palette),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
         move || {
             let list = Arc::clone(&sessions);
@@ -694,11 +713,12 @@ fn ActiveSessionsSection(
                         session.platform, session.app_version, session.country, session.ip
                     );
                     Row(
-                        Modifier::empty()
-                            .fill_max_width()
-                            .background(palette.sidebar_bg)
-                            .rounded_corners(10.0)
-                            .padding_symmetric(10.0, 8.0),
+                        crate::glass::panel(
+                            Modifier::empty().fill_max_width(),
+                            10.0,
+                            palette.sidebar_bg,
+                        )
+                        .padding_symmetric(10.0, 8.0),
                         RowSpec::new()
                             .horizontal_arrangement(LinearArrangement::SpaceBetween)
                             .vertical_alignment(VerticalAlignment::CenterVertically),
@@ -816,11 +836,7 @@ fn ApiReconfigCard(
     });
 
     Column(
-        Modifier::empty()
-            .fill_max_width()
-            .background(palette.surface)
-            .rounded_corners(12.0)
-            .padding(12.0),
+        settings_card(palette),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
         move || {
             StyledTextField(

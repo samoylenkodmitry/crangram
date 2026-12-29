@@ -515,6 +515,26 @@ fn AuthorizedShell(
         }
     });
 
+    // The platform retains a launch link until its first collector. Wait for
+    // the signed-in identity before consuming it, including after a cold start.
+    if services
+        .get()
+        .telegram
+        .profile()
+        .collectAsStateWithLifecycle()
+        .read(Option::is_some)
+    {
+        CollectEvents(cranpose_services::rememberOpenedLinks(), (), move |input| {
+            if AppMessages::open_notification(&services.get().telegram, &call_vm.get(), &input) {
+                show_settings.set(false);
+                show_new_chat.set(None);
+                show_secret_sheet.set(false);
+                pending_search.set(None);
+                media_vm.get().on_close_video();
+            }
+        });
+    }
+
     UnhandledKeyEvents(move |event| {
         if is_cmd_or_ctrl_k(event) {
             messages.get().send(AppEvent::FocusSearch);

@@ -31,12 +31,6 @@ const DIALOGS_LIMIT: i32 = 60;
 const CHANNEL_DIFF_LIMIT: i32 = 100;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SyncNotify {
-    Notify,
-    Silent,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DialogPageMode {
     Initial,
     Append,
@@ -304,7 +298,7 @@ pub(crate) fn on_updates_difference(c: &mut TelegramClient, body: &[u8], now_ms:
         enums::updates::Difference::Difference(d) => {
             ingest_users_chats(c, &d.users, &d.chats);
             for msg in &d.new_messages {
-                ingest_message(c, msg, now_secs, SyncNotify::Notify, MessageOrigin::Live);
+                ingest_message(c, msg, now_secs, MessageOrigin::Live);
             }
             for enc in &d.new_encrypted_messages {
                 let _ = secret::handle_incoming_encrypted_message(c, enc, now_ms);
@@ -323,7 +317,7 @@ pub(crate) fn on_updates_difference(c: &mut TelegramClient, body: &[u8], now_ms:
         enums::updates::Difference::Slice(s) => {
             ingest_users_chats(c, &s.users, &s.chats);
             for msg in &s.new_messages {
-                ingest_message(c, msg, now_secs, SyncNotify::Notify, MessageOrigin::Live);
+                ingest_message(c, msg, now_secs, MessageOrigin::Live);
             }
             for enc in &s.new_encrypted_messages {
                 let _ = secret::handle_incoming_encrypted_message(c, enc, now_ms);
@@ -375,7 +369,7 @@ pub(crate) fn on_channel_difference(
         enums::updates::ChannelDifference::ChannelDifference(d) => {
             ingest_users_chats(c, &d.users, &d.chats);
             for msg in &d.new_messages {
-                ingest_message(c, msg, now_secs, SyncNotify::Notify, MessageOrigin::Live);
+                ingest_message(c, msg, now_secs, MessageOrigin::Live);
             }
             for upd in &d.other_updates {
                 handle_single_update(c, upd, now_ms);
@@ -388,7 +382,7 @@ pub(crate) fn on_channel_difference(
         enums::updates::ChannelDifference::TooLong(t) => {
             ingest_users_chats(c, &t.users, &t.chats);
             for msg in &t.messages {
-                ingest_message(c, msg, now_secs, SyncNotify::Silent, MessageOrigin::History);
+                ingest_message(c, msg, now_secs, MessageOrigin::History);
             }
             if let enums::Dialog::Dialog(ref d) = t.dialog
                 && let Some(pts) = d.pts
@@ -436,17 +430,25 @@ pub(crate) fn on_dialogs(c: &mut TelegramClient, body: &[u8], mode: DialogPageMo
         c.dialogs_loading = false;
     }
     let Ok(dialogs_enum) = enums::messages::Dialogs::from_bytes(body) else {
+        super::notifications::resume(c);
         c.mark_dirty();
         return;
     };
-    let (dialogs, messages, chats, users, is_slice) = match dialogs_enum {
-        enums::messages::Dialogs::Dialogs(d) => (d.dialogs, d.messages, d.chats, d.users, false),
-        enums::messages::Dialogs::Slice(d) => (d.dialogs, d.messages, d.chats, d.users, true),
+    let (dialogs, messages, chats, users, topics, is_slice) = match dialogs_enum {
+        enums::messages::Dialogs::Dialogs(d) => {
+            (d.dialogs, d.messages, d.chats, d.users, d.topics, false)
+        }
+        enums::messages::Dialogs::Slice(d) => {
+            (d.dialogs, d.messages, d.chats, d.users, d.topics, true)
+        }
         enums::messages::Dialogs::NotModified(_) => {
+            super::notifications::resume(c);
             c.mark_dirty();
             return;
         }
     };
+    c.mutes
+        .observe_topics(topics.as_deref().unwrap_or_default());
     let (ingested_count, last_cursor) =
         ingest_dialog_entries(c, &dialogs, &messages, &chats, &users, archived);
     let cursor_advanced = if let Some((offset_date, offset_id, offset_peer)) = last_cursor {
@@ -478,6 +480,7 @@ pub(crate) fn on_dialogs(c: &mut TelegramClient, body: &[u8], mode: DialogPageMo
     }
     recompute_folder_unreads(c);
     c.connection = ConnectionStatus::Connected;
+    super::notifications::resume(c);
     c.mark_dirty();
 }
 
@@ -494,6 +497,7 @@ pub(crate) fn on_peer_dialogs(c: &mut TelegramClient, body: &[u8]) {
         false,
     );
     recompute_folder_unreads(c);
+    super::notifications::resume(c);
     c.mark_dirty_slices(DirtySlices::DIALOGS);
 }
 
@@ -512,7 +516,7 @@ fn ingest_dialog_entries(
         if let Some((chat, id, date)) = message_date(msg) {
             top_dates.insert((chat.stable_key(), id), date);
         }
-        ingest_message(c, msg, now_secs, SyncNotify::Silent, MessageOrigin::History);
+        ingest_message(c, msg, now_secs, MessageOrigin::History);
     }
     let mut count = 0usize;
     let mut last_unpinned: Option<(i32, i32, enums::InputPeer)> = None;
@@ -578,6 +582,7 @@ fn ingest_dialog_entries(
                 }
                 last_any = Some(cursor);
             }
+            c.mutes.set(chat_id, None, raw.notify_settings.mute_until);
             c.dialogs.insert(key, summary);
             queue_peer_avatar(c, chat_id);
             count += 1;
@@ -918,6 +923,8 @@ pub(crate) fn handle_pin_dialog(c: &mut TelegramClient, chat: ChatId, state: Pin
 
 pub(crate) fn handle_mute_dialog(c: &mut TelegramClient, chat: ChatId, state: MuteState) {
     let muted = state == MuteState::Muted;
+    let until = if muted { i32::MAX } else { 0 };
+    c.mutes.set(chat, None, Some(until));
     if let Some(dialog) = c.dialogs.get_mut(&chat.stable_key()) {
         dialog.muted = muted;
     }
@@ -929,7 +936,7 @@ pub(crate) fn handle_mute_dialog(c: &mut TelegramClient, chat: ChatId, state: Mu
             settings: types::InputPeerNotifySettings {
                 show_previews: None,
                 silent: None,
-                mute_until: Some(if muted { i32::MAX } else { 0 }),
+                mute_until: Some(until),
                 sound: None,
                 stories_muted: None,
                 stories_hide_sender: None,
@@ -997,7 +1004,7 @@ pub(crate) fn on_history(c: &mut TelegramClient, chat: ChatId, body: &[u8]) {
     ingest_users_chats(c, &users, &chats);
     let now_secs = unix_time_secs() as i32;
     for msg in &messages {
-        ingest_message(c, msg, now_secs, SyncNotify::Silent, MessageOrigin::History);
+        ingest_message(c, msg, now_secs, MessageOrigin::History);
     }
     if c.active_chat == Some(chat) {
         compute_first_unread_id(c, chat);
@@ -1131,6 +1138,7 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
         enums::Update::NewScheduledMessage(_) | enums::Update::DeleteScheduledMessages(_) => {
             super::scheduled::on_update(c, upd);
         }
+        enums::Update::NotifySettings(u) => super::mutes::on_update(c, u, now_secs),
         enums::Update::MessageId(u) => {
             messaging::on_message_id(c, u.random_id, i64::from(u.id));
         }
@@ -1138,13 +1146,7 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
             auth::handle_update_login_token(c);
         }
         enums::Update::NewMessage(u) => {
-            ingest_message(
-                c,
-                &u.message,
-                now_secs,
-                SyncNotify::Notify,
-                MessageOrigin::Live,
-            );
+            ingest_message(c, &u.message, now_secs, MessageOrigin::Live);
             c.sync.apply_pts(u.pts);
         }
         enums::Update::NewChannelMessage(u) => {
@@ -1153,22 +1155,10 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
             {
                 record_channel_pts(c, ch.channel_id, u.pts);
             }
-            ingest_message(
-                c,
-                &u.message,
-                now_secs,
-                SyncNotify::Notify,
-                MessageOrigin::Live,
-            );
+            ingest_message(c, &u.message, now_secs, MessageOrigin::Live);
         }
         enums::Update::EditMessage(u) => {
-            ingest_message(
-                c,
-                &u.message,
-                now_secs,
-                SyncNotify::Silent,
-                MessageOrigin::History,
-            );
+            ingest_message(c, &u.message, now_secs, MessageOrigin::History);
             c.sync.apply_pts(u.pts);
         }
         enums::Update::EditChannelMessage(u) => {
@@ -1177,13 +1167,7 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
             {
                 record_channel_pts(c, ch.channel_id, u.pts);
             }
-            ingest_message(
-                c,
-                &u.message,
-                now_secs,
-                SyncNotify::Silent,
-                MessageOrigin::History,
-            );
+            ingest_message(c, &u.message, now_secs, MessageOrigin::History);
         }
         enums::Update::DeleteMessages(u) => {
             for list in c.messages.values_mut() {
@@ -1599,7 +1583,6 @@ pub(crate) fn ingest_message(
     c: &mut TelegramClient,
     msg: &enums::Message,
     now_secs: i32,
-    notify: SyncNotify,
     origin: MessageOrigin,
 ) {
     let Some(mut extracted) = extract_chat_message(msg, &c.users, &c.chats, now_secs) else {
@@ -1617,17 +1600,19 @@ pub(crate) fn ingest_message(
         topic.observe(msg);
     }
     register_extracted_media(c, &mut extracted);
-    if notify == SyncNotify::Notify && !extracted.message.outgoing {
-        c.maybe_notify(
-            &extracted.message.sender_name,
-            &message_preview(&extracted.message),
-            extracted.chat,
-        );
-    }
     super::discussion::on_message(c, msg, &extracted.message, origin);
     if origin == MessageOrigin::Live {
         super::expressions::observe_topic_message(c, msg, extracted.chat, &extracted.message);
     }
+    let origin = match extracted.chat {
+        ChatId::Channel(cid)
+            if origin == MessageOrigin::Live
+                && c.chats.get(&cid).is_some_and(|record| record.is_forum) =>
+        {
+            MessageOrigin::ForumTopic(crate::forum::topic_of(msg))
+        }
+        _ => origin,
+    };
     messaging::append_message(c, extracted.chat, extracted.message, origin);
 }
 

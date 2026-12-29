@@ -301,7 +301,7 @@ pub(crate) fn handle_update_encryption(c: &mut TelegramClient, chat_enum: &enums
                 || format!("User {}", req.admin_id),
                 UserRecord::display_name,
             );
-            c.maybe_notify(&peer_name, "Secret chat request", ChatId::Secret(req.id));
+            super::notifications::secret(c, req.id, &peer_name, "Secret chat request");
             c.pending_secret_accepts.insert(req.id, (**req).clone());
             seed_secret_dialogs(c);
             c.mark_dirty();
@@ -622,7 +622,7 @@ fn ingest_decrypted_secret_message(
         post_author: None,
         grouped_id: None,
     };
-    c.maybe_notify(&peer_name, "Encrypted message", ChatId::Secret(chat_id));
+    super::notifications::secret(c, chat_id, &peer_name, "Encrypted message");
     c.secret_messages.entry(chat_id).or_default().push(chat_msg);
     if is_open {
         // Message is viewed immediately; start TTL countdown and send ReadMessages ack.
@@ -998,7 +998,7 @@ pub(crate) fn seed_secret_dialogs(c: &mut TelegramClient) {
                 last_date: req.date,
                 unread_count: 1,
                 pinned: false,
-                muted: false,
+                muted: c.mutes.muted(cid, None, now_secs),
                 online: false,
                 activity_label: None,
                 is_secret: true,
@@ -1052,7 +1052,7 @@ pub(crate) fn seed_secret_dialogs(c: &mut TelegramClient) {
                 last_date,
                 unread_count: unread,
                 pinned: false,
-                muted: false,
+                muted: c.mutes.muted(cid, None, now_secs),
                 online: false,
                 activity_label: None,
                 is_secret: true,

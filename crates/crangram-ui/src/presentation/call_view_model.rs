@@ -2,7 +2,7 @@
 
 use coroflow::{FlowExt, MainScope, MutableStateFlow, StateFlow};
 use crangram_client::model::{ChatId, ClientCommand, VoipCallView};
-use crangram_voip::protocol::CallState;
+use crangram_voip::protocol::{CallId, CallState};
 
 use crate::data::TelegramRepository;
 
@@ -79,6 +79,16 @@ impl CallViewModel {
 
     pub(crate) fn on_set_minimized(&self, minimized: bool) {
         self.minimized.set(minimized);
+    }
+
+    pub(crate) fn on_notification(&self, id: CallId) -> bool {
+        if self.call().value().is_some_and(|call| {
+            call.call_id == Some(id) && !matches!(call.state, CallState::Ended(_))
+        }) {
+            self.on_set_minimized(false);
+            return true;
+        }
+        false
     }
 
     pub(crate) fn on_accept(&self) {

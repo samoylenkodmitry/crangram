@@ -643,10 +643,7 @@ pub fn extract_account_profile(
     secret_chat_count: usize,
     avatar_bytes: Option<SharedBytes>,
 ) -> AccountProfile {
-    let environment = match env {
-        Environment::Production => "Production".to_owned(),
-        Environment::Test => "Test".to_owned(),
-    };
+    let environment = crate::notification_link::environment_name(env).to_owned();
     if let Some(user) = self_user {
         let avatar = avatar_bytes.or_else(|| {
             user.stripped_thumb
