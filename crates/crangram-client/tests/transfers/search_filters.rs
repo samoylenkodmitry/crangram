@@ -50,6 +50,10 @@ fn filtered_pages_restart_for_general_each_topic_and_all_messages() {
             return Reply::Silence;
         }
         assert_eq!(request.q, "report");
+        assert_eq!(
+            (request.min_date, request.max_date),
+            (20_600 * 86400 - 1, 20_603 * 86400)
+        );
         assert!(matches!(request.from_id, Some(enums::InputPeer::Self_(_))));
         assert!(matches!(
             request.filter,
@@ -64,6 +68,10 @@ fn filtered_pages_restart_for_general_each_topic_and_all_messages() {
         filters: SearchFilters {
             kind: SearchKind::Photos,
             sender: Some(ChatId::User(5)),
+            dates: crangram_client::SearchDates {
+                from: crangram_client::HistoryDay::from_unix_days(20_600),
+                through: crangram_client::HistoryDay::from_unix_days(20_602),
+            },
         },
     };
     app.client.dispatch(search(&query));
@@ -84,7 +92,10 @@ fn filtered_pages_restart_for_general_each_topic_and_all_messages() {
         assert_eq!(first.query, query);
         assert_eq!(first.next_offset.map(core::num::NonZeroI32::get), Some(40));
         let stale = ChatQuery {
-            filters: SearchFilters::default(),
+            filters: SearchFilters {
+                dates: crangram_client::SearchDates::default(),
+                ..query.filters
+            },
             ..query.clone()
         };
         app.client.dispatch(ClientCommand::LoadOlderSearchMatches {
@@ -138,6 +149,7 @@ fn switching_authors_drops_the_previous_reply_without_changing_the_keyword() {
         filters: SearchFilters {
             kind: SearchKind::Photos,
             sender: Some(ChatId::User(5)),
+            ..SearchFilters::default()
         },
     };
     app.client.dispatch(search(&query));
@@ -186,6 +198,7 @@ fn secret_chat_type_search_never_leaves_the_device() {
         filters: SearchFilters {
             kind: SearchKind::Files,
             sender: None,
+            ..SearchFilters::default()
         },
     };
     app.client

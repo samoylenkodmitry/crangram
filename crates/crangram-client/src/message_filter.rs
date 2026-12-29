@@ -131,6 +131,8 @@ pub struct SearchFilters {
     pub kind: SearchKind,
     /// The exact author, including posts made on behalf of a channel.
     pub sender: Option<ChatId>,
+    /// Optional UTC boundaries shared with global search.
+    pub dates: crate::SearchDates,
 }
 
 impl SearchFilters {
@@ -145,6 +147,7 @@ impl SearchFilters {
             && self
                 .sender
                 .is_none_or(|peer| message.sender_id == Some(peer))
+            && self.dates.matches(message.date)
             && self.kind.matches(message)
     }
 }

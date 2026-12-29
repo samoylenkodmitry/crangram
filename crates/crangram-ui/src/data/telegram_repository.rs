@@ -34,13 +34,23 @@ pub(crate) struct DialogsSlice {
     pub(crate) active_folder_id: i32,
     pub(crate) dialogs: Arc<[DialogSummary]>,
     pub(crate) folder_pages: Arc<[FolderPage]>,
-    pub(crate) dialog_search: DirectorySearch,
+    pub(crate) dialog_search: crangram_client::GlobalSearch,
     pub(crate) contact_search: DirectorySearch,
     pub(crate) search_results: Arc<[DialogSummary]>,
     pub(crate) contacts: Arc<[ContactSummary]>,
     pub(crate) contact_search_results: Arc<[ContactSummary]>,
     pub(crate) has_more_dialogs: bool,
     pub(crate) dialogs_loading: bool,
+}
+
+impl DialogsSlice {
+    pub(crate) fn find_dialog(&self, chat: ChatId) -> Option<&DialogSummary> {
+        self.dialogs
+            .iter()
+            .chain(self.search_results.iter())
+            .chain(self.dialog_search.hits.iter().map(|hit| &hit.dialog))
+            .find(|d| d.id == chat)
+    }
 }
 
 #[derive(Clone, PartialEq)]

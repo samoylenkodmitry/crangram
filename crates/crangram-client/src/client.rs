@@ -14,6 +14,7 @@ pub use draft_target::DraftTarget;
 mod expressions;
 mod file_reference;
 mod forwarding;
+mod global_search;
 mod jump_date;
 mod messaging;
 mod mutes;
@@ -390,7 +391,7 @@ pub struct TelegramClient {
     pub(crate) active_folder_id: i32,
     pub(crate) active_chat: Option<ChatId>,
     pub(crate) search_results: Vec<DialogSummary>,
-    pub(crate) dialog_search: crate::DirectorySearch,
+    pub(crate) dialog_search: crate::GlobalSearch,
     pub(crate) contact_search: crate::DirectorySearch,
     pub(crate) secret_chats: Vec<SecretChat>,
     pub(crate) secret_messages: HashMap<i32, Vec<ChatMessage>>,
@@ -574,7 +575,7 @@ impl TelegramClient {
             active_folder_id: 0,
             active_chat: None,
             search_results: Vec::new(),
-            dialog_search: crate::DirectorySearch::default(),
+            dialog_search: crate::GlobalSearch::default(),
             contact_search: crate::DirectorySearch::default(),
             secret_chats,
             secret_messages: HashMap::new(),
@@ -674,7 +675,16 @@ impl TelegramClient {
                 self.mark_dirty_slices(DirtySlices::MESSAGES);
             }
             ClientCommand::LoadOlderHistory => sync::handle_load_older_history(self),
-            ClientCommand::Search(query) => sync::handle_search(self, query),
+            ClientCommand::Search(query) => {
+                global_search::start(self, query, crate::GlobalFilters::default());
+            }
+            ClientCommand::SearchScoped { query, filters } => {
+                global_search::start(self, query, filters);
+            }
+            ClientCommand::LoadMoreGlobal(cursor) => global_search::more(self, cursor),
+            ClientCommand::OpenGlobalHit { chat, message_id } => {
+                global_search::open(self, chat, message_id);
+            }
             ClientCommand::SearchContacts(query) => sync::handle_search_contacts(self, query),
             ClientCommand::SendText {
                 chat,
@@ -1251,7 +1261,7 @@ impl TelegramClient {
             PendingRpc::UpdateChannelMembership { chat, action } => {
                 chat_info::on_channel_membership_updated(self, chat, action, body, now_ms);
             }
-            PendingRpc::SearchGlobal => sync::on_search_global(self, body),
+            PendingRpc::SearchGlobal => global_search::receive(self, body),
             PendingRpc::SendText { chat, random_id } => {
                 messaging::on_sent_message(self, chat, random_id, body, now_ms);
             }
@@ -2043,7 +2053,7 @@ fn empty_snapshot() -> AppSnapshot {
         active_call: None,
         contacts: Vec::new(),
         search_results: Vec::new(),
-        dialog_search: crate::DirectorySearch::default(),
+        dialog_search: crate::GlobalSearch::default(),
         contact_search: crate::DirectorySearch::default(),
         recording_voice: false,
         recording_secs: 0,

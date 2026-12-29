@@ -4,14 +4,14 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc, time::Duration
 
 use coroflow::{FlowExt, MainScope, MutableStateFlow, SharingStarted, StateFlow, combine4};
 use crangram_client::{
-    SearchPhase,
+    GlobalCursor, GlobalFilters, GlobalHit, SearchPhase,
     model::{ChatId, ClientCommand, ConnectionStatus, DialogSummary, FolderPage, FolderTab},
 };
 
 use super::{
     app_messages::{AppEvent, AppMessages, NewChatStart},
     search_link::SearchLink,
-    search_query::observe_search,
+    search_query::scoped_queries,
 };
 use crate::data::{DialogsSlice, TelegramRepository};
 
@@ -42,6 +42,9 @@ pub(crate) struct DialogListUiState {
     pub(crate) showing_search: bool,
     pub(crate) link: Option<SearchLink>,
     pub(crate) search_phase: SearchPhase,
+    pub(crate) filters: GlobalFilters,
+    pub(crate) hits: Arc<Vec<GlobalHit>>,
+    pub(crate) next: Option<GlobalCursor>,
     pub(crate) active_chat: Option<ChatId>,
     pub(crate) connection: ConnectionStatus,
     pub(crate) has_more_dialogs: bool,
@@ -65,12 +68,13 @@ fn build_dialog_list_state(
     dialogs: &DialogsSlice,
     active_chat: &Option<ChatId>,
     connection: &ConnectionStatus,
-    query: &str,
+    input: &(String, GlobalFilters),
 ) -> DialogListUiState {
-    let query = query.trim();
+    let query = input.0.trim();
+    let filters = input.1;
     let showing_search = !query.is_empty();
     let link = SearchLink::parse(query);
-    let current = dialogs.dialog_search.query == query;
+    let current = dialogs.dialog_search.query == query && dialogs.dialog_search.filters == filters;
     // TelegramClient already filters dialogs by active_folder_id (including custom filter rules).
     let visible_dialogs = if !showing_search {
         Arc::clone(&dialogs.dialogs)
@@ -83,7 +87,7 @@ fn build_dialog_list_state(
         dialogs
             .dialogs
             .iter()
-            .filter(|dialog| dialog.matches_search(&term))
+            .filter(|dialog| filters.includes_dialog(dialog) && dialog.matches_search(&term))
             .cloned()
             .collect()
     };
@@ -93,6 +97,17 @@ fn build_dialog_list_state(
         visible_dialogs,
         folder_pages: Arc::clone(&dialogs.folder_pages),
         showing_search,
+        filters,
+        hits: if showing_search && current && link.is_none() {
+            Arc::clone(&dialogs.dialog_search.hits)
+        } else {
+            Arc::default()
+        },
+        next: if showing_search && current && link.is_none() {
+            dialogs.dialog_search.next
+        } else {
+            None
+        },
         search_phase: if link.is_some() {
             SearchPhase::Ready
         } else if current {
@@ -108,10 +123,18 @@ fn build_dialog_list_state(
     }
 }
 
+fn search_command(query: String, filters: GlobalFilters) -> ClientCommand {
+    if filters == GlobalFilters::default() {
+        ClientCommand::Search(query)
+    } else {
+        ClientCommand::SearchScoped { query, filters }
+    }
+}
+
 pub(crate) struct DialogListViewModel {
     telegram: TelegramRepository,
     messages: Rc<AppMessages>,
-    query: MutableStateFlow<String>,
+    query: MutableStateFlow<(String, GlobalFilters)>,
     ui_state: StateFlow<DialogListUiState>,
     // The pane leaves the screen when a chat opens. Its lists come back to these places.
     places: RefCell<HashMap<ChatList, ListPlace>>,
@@ -124,20 +147,22 @@ impl DialogListViewModel {
         telegram: TelegramRepository,
         messages: Rc<AppMessages>,
     ) -> Self {
-        let query = MutableStateFlow::new(String::new());
-
-        observe_search(
-            &scope,
-            query.as_state_flow().map(|text| {
-                if crangram_client::TelegramDeepLink::is_telegram_url(&text) {
-                    String::new()
-                } else {
-                    text
-                }
-            }),
-            telegram.clone(),
-            ClientCommand::Search,
-        );
+        let query = MutableStateFlow::new((String::new(), GlobalFilters::default()));
+        let input = query.as_state_flow().map(|(text, filters)| {
+            if text.trim().is_empty()
+                || crangram_client::TelegramDeepLink::is_telegram_url(text.trim())
+            {
+                (String::new(), GlobalFilters::default())
+            } else {
+                (text, filters)
+            }
+        });
+        let repo = telegram.clone();
+        scope.launch(async move {
+            scoped_queries(input)
+                .collect(move |(text, filters)| repo.dispatch(search_command(text, filters)))
+                .await;
+        });
 
         let initial = build_dialog_list_state(
             &telegram.dialogs().value(),
@@ -175,7 +200,7 @@ impl DialogListViewModel {
     }
 
     pub(crate) fn query(&self) -> String {
-        self.query.value()
+        self.query.value().0
     }
 
     pub(crate) fn on_open_search_link(&self) {
@@ -184,17 +209,51 @@ impl DialogListViewModel {
     }
 
     pub(crate) fn on_retry_search(&self) {
-        let query = self.query();
-        if !crangram_client::TelegramDeepLink::is_telegram_url(&query) {
-            self.telegram.dispatch(ClientCommand::Search(query));
+        let (query, filters) = self.query.value();
+        if crangram_client::TelegramDeepLink::is_telegram_url(&query) || query.trim().is_empty() {
+            return;
+        }
+        let slice = self.telegram.dialogs().value();
+        let state = &slice.dialog_search;
+        if state.query == query.trim()
+            && state.filters == filters
+            && let Some(next) = state.next
+        {
+            self.on_more_results(next);
+        } else {
+            self.telegram.dispatch(search_command(query, filters));
         }
     }
 
-    pub(crate) fn on_query_changed(&self, query: String) {
-        if self.query.value() != query {
-            self.places.borrow_mut().remove(&ChatList::Search);
+    pub(crate) fn on_more_results(&self, cursor: GlobalCursor) {
+        let (query, filters) = self.query.value();
+        let slice = self.telegram.dialogs().value();
+        let state = &slice.dialog_search;
+        if state.query == query.trim() && state.filters == filters && state.next == Some(cursor) {
+            self.telegram
+                .dispatch(ClientCommand::LoadMoreGlobal(cursor));
         }
-        self.query.set(query);
+    }
+
+    pub(crate) fn on_open_hit(&self, chat: ChatId, message_id: i64) {
+        self.telegram
+            .dispatch(ClientCommand::OpenGlobalHit { chat, message_id });
+    }
+
+    pub(crate) fn on_query_changed(&self, query: String) {
+        let (previous, filters) = self.query.value();
+        if previous != query {
+            self.places.borrow_mut().remove(&ChatList::Search);
+            self.query.set((query, filters));
+        }
+    }
+
+    pub(crate) fn on_filters(&self, filters: GlobalFilters) {
+        let (text, previous) = self.query.value();
+        if previous != filters && filters.dates.valid() {
+            self.places.borrow_mut().remove(&ChatList::Search);
+            self.query.set((text, filters));
+        }
     }
 
     pub(crate) fn place_of(&self, list: ChatList) -> ListPlace {
@@ -247,12 +306,7 @@ impl DialogListViewModel {
 
     fn find_dialog(&self, chat: ChatId) -> Option<DialogSummary> {
         let slice = self.telegram.dialogs().value();
-        slice
-            .dialogs
-            .iter()
-            .chain(slice.search_results.iter())
-            .find(|d| d.id == chat)
-            .cloned()
+        slice.find_dialog(chat).cloned()
     }
 
     pub(crate) fn on_toggle_pin(&self, chat: ChatId) {

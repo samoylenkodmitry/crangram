@@ -94,12 +94,7 @@ impl ChatUiState {
 }
 
 fn find_dialog(dialogs: &DialogsSlice, chat_id: ChatId) -> Option<DialogSummary> {
-    dialogs
-        .dialogs
-        .iter()
-        .chain(dialogs.search_results.iter())
-        .find(|d| d.id == chat_id)
-        .cloned()
+    dialogs.find_dialog(chat_id).cloned()
 }
 
 fn build_chat_state(

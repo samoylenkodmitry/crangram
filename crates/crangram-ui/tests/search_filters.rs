@@ -39,6 +39,7 @@ fn type_without_text_retries_cancels_and_clears_on_a_phone() {
         filters: SearchFilters {
             kind: SearchKind::Photos,
             sender: None,
+            ..SearchFilters::default()
         },
     };
     let mut results = InChatSearchState::filtered(query.clone(), &[], None);
@@ -88,6 +89,7 @@ fn same_name_senders_stay_distinct_when_combined_with_text_and_type() {
         filters: SearchFilters {
             kind: SearchKind::Files,
             sender: Some(SECOND),
+            ..SearchFilters::default()
         },
     };
     let mut old = InChatSearchState::filtered(query.clone(), &[], None);
@@ -155,6 +157,7 @@ fn local_media_search_requires_the_same_author_and_keyword() {
         filters: SearchFilters {
             kind: SearchKind::Media,
             sender: Some(FIRST),
+            ..SearchFilters::default()
         },
     };
     let hits = InChatSearchState::filtered(query.clone(), &messages, None);
@@ -311,4 +314,77 @@ fn basic_groups_filter_by_username_and_keep_posts_sent_as_a_channel() {
     assert!(robot.find_by_tag("search-filter-apply").click());
     robot.wait_for_motion();
     assert!(calls.borrow().iter().any(|c|matches!(c,ClientCommand::SearchChatMessages{query,..} if query.filters.sender==Some(ChatId::Channel(555)))));
+}
+
+#[test]
+fn date_only_search_includes_midnight_and_the_last_second_of_the_last_day() {
+    use crangram_client::{HistoryDay, SearchDates};
+    let dates = SearchDates {
+        from: HistoryDay::from_unix_days(2),
+        through: HistoryDay::from_unix_days(3),
+    };
+    let sample = conversation().active_messages.remove(0);
+    let history = [2 * 86_400 - 1, 2 * 86_400, 4 * 86_400 - 1, 4 * 86_400].map(|date| {
+        let mut msg = sample.clone();
+        msg.date = date;
+        msg.id = i64::from(date);
+        msg
+    });
+    let mut query = ChatQuery::default();
+    query.filters.dates = dates;
+    let result = InChatSearchState::filtered(query.clone(), &history, None);
+    assert_eq!(
+        result
+            .hits
+            .iter()
+            .map(|hit| hit.message_id)
+            .collect::<Vec<_>>(),
+        [4 * 86_400 - 1, 2 * 86_400]
+    );
+    query.filters.dates = SearchDates {
+        from: dates.through,
+        through: dates.from,
+    };
+    assert!(!query.filters.dates.valid());
+    assert!(
+        InChatSearchState::filtered(query, &history, None)
+            .hits
+            .is_empty()
+    );
+}
+
+#[test]
+fn day_picker_preserves_the_type_and_does_not_apply_an_unconfirmed_draft() {
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&calls);
+    let mut robot = render(conversation(), move |cmd| {
+        if let ClientCommand::SearchChatMessages { query, .. } = cmd {
+            sink.borrow_mut().push(query);
+        }
+    });
+    robot.set_viewport(320, 568);
+    robot.wait_for_motion();
+    for tag in [
+        "chat-search-btn",
+        "search-filters",
+        "search-kind-photos",
+        "chat-date-range",
+        "search-date-from",
+        "history-date-apply",
+        "search-date-through",
+        "history-date-apply",
+        "search-dates-apply",
+    ] {
+        assert!(robot.find_by_tag(tag).click(), "{tag}");
+        robot.wait_for_motion();
+    }
+    assert!(calls.borrow().is_empty());
+    assert!(robot.find_by_tag("search-filter-apply").click());
+    robot.wait_for_motion();
+    let calls = calls.borrow();
+    assert_eq!(calls.len(), 1);
+    let filters = calls[0].filters;
+    assert_eq!(filters.kind, SearchKind::Photos);
+    assert!(filters.dates.from.is_some());
+    assert_eq!(filters.dates.from, filters.dates.through);
 }

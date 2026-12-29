@@ -63,6 +63,18 @@ pub(crate) fn HistoryCalendar(
     on_cancel: impl Fn() + Copy + 'static,
     on_pick: impl Fn(HistoryDay) + Copy + 'static,
 ) {
+    DayPicker(initial, palette, "Jump to date", "Jump", on_cancel, on_pick);
+}
+
+#[composable]
+pub(crate) fn DayPicker(
+    initial: HistoryDay,
+    palette: CrangramPalette,
+    title: &'static str,
+    action: &'static str,
+    on_cancel: impl Fn() + Copy + 'static,
+    on_pick: impl Fn(HistoryDay) + Copy + 'static,
+) {
     PickerDialog(palette, on_cancel, move |panel| {
         let today = remember(|| parts(schedule_now()).0).with(|d| *d);
         let start = CalendarDate::from_unix_days(initial.unix_days());
@@ -77,7 +89,7 @@ pub(crate) fn HistoryCalendar(
                     .filter(|day| *day <= today.unix_days())
                     .and_then(HistoryDay::from_unix_days);
                 Text(
-                    "Jump to date",
+                    title,
                     Modifier::empty(),
                     text_style(17.0, FontWeight::SEMI_BOLD, palette.text_primary),
                 );
@@ -107,7 +119,7 @@ pub(crate) fn HistoryCalendar(
                         );
                         if let Some(day) = chosen {
                             PillButton(
-                                "Jump".into(),
+                                action.into(),
                                 palette.accent,
                                 palette.text_on_accent,
                                 Modifier::empty().test_tag("history-date-apply"),
@@ -122,7 +134,7 @@ pub(crate) fn HistoryCalendar(
 }
 
 #[composable]
-fn PickerDialog(
+pub(crate) fn PickerDialog(
     palette: CrangramPalette,
     on_cancel: impl Fn() + Copy + 'static,
     content: impl Fn(Modifier) + Copy + 'static,

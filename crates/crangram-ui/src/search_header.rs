@@ -78,6 +78,8 @@ impl SearchField {
     /// Clears the search and folds the field into its button.
     pub(crate) fn close(&self, vm: Handle<DialogListViewModel>) {
         self.clear(vm);
+        vm.get()
+            .on_filters(crangram_client::GlobalFilters::default());
         self.open.set(false);
         self.wants_focus.set(false);
     }
