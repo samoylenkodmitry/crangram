@@ -1889,6 +1889,8 @@ pub struct AppSnapshot {
     pub localization: crate::LocalizationState,
     /// Telegram Mini Apps, permission prompts, close confirmation, and attach-menu bots (`B02`).
     pub mini_apps: crate::MiniAppsState,
+    /// Telegram Passkey sign-in and account passkey management state (`A04`).
+    pub passkeys: crate::PasskeysState,
 }
 
 /// User actions dispatched from `crangram-ui` into `TelegramClient`.
@@ -3893,4 +3895,23 @@ pub enum ClientCommand {
     SetMiniAppCloseGuard(crate::MiniAppCloseGuard),
     /// Extends the active Mini App session (`messages.prolongWebView`).
     ProlongMiniAppSession,
+    /// Loads the account's registered passkeys (`account.getPasskeys`).
+    LoadPasskeys,
+    /// Requests passkey registration options from Telegram (`account.initPasskeyRegistration`).
+    InitPasskeyRegistration,
+    /// Completes passkey registration with an authenticator credential (`account.registerPasskey`).
+    RegisterPasskey(crate::PasskeyRegistrationCredential),
+    /// Cancels an active passkey registration challenge without committing.
+    CancelPasskeyRegistration,
+    /// Deletes a registered passkey by credential ID (`account.deletePasskey`).
+    DeletePasskey {
+        /// Passkey credential identifier to remove.
+        id: String,
+    },
+    /// Requests pre-auth passkey login options (`auth.initPasskeyLogin`).
+    InitPasskeyLogin,
+    /// Completes pre-auth passkey sign-in with an authenticator assertion (`auth.finishPasskeyLogin`).
+    FinishPasskeyLogin(crate::PasskeyLoginAssertion),
+    /// Cancels an active pre-auth passkey sign-in challenge.
+    CancelPasskeyLogin,
 }

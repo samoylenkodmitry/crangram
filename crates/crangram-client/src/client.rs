@@ -58,6 +58,7 @@ mod mutes;
 mod notifications;
 mod notify_settings;
 mod outgoing;
+mod passkeys;
 mod pinned;
 mod polls;
 mod privacy;
@@ -567,6 +568,16 @@ pub(crate) enum PendingRpc {
     },
     RequestMiniApp(mini_apps::PendingMiniAppLaunch),
     ProlongMiniApp,
+    LoadPasskeys,
+    InitPasskeyRegistration,
+    RegisterPasskey,
+    DeletePasskey {
+        id: String,
+    },
+    InitPasskeyLogin,
+    FinishPasskeyLogin {
+        assertion: Box<crate::PasskeyLoginAssertion>,
+    },
     GetMessageReadBy {
         chat: ChatId,
         message_id: i64,
@@ -1292,6 +1303,7 @@ pub struct TelegramClient {
     pub(crate) appearance_prefs: crate::AppearancePrefsState,
     pub(crate) localization: crate::LocalizationState,
     pub(crate) mini_apps: crate::MiniAppsState,
+    pub(crate) passkeys: crate::PasskeysState,
     last_ttl_tick_ms: u64,
     mutes: mutes::Mutes,
     pending_notification: Option<crate::NotificationLink>,
@@ -1678,6 +1690,7 @@ impl TelegramClient {
             appearance_prefs,
             localization,
             mini_apps: crate::MiniAppsState::default(),
+            passkeys: crate::PasskeysState::default(),
             last_ttl_tick_ms: 0,
             mutes: mutes::Mutes::default(),
             pending_notification: None,
@@ -3309,6 +3322,30 @@ impl TelegramClient {
             ClientCommand::ProlongMiniAppSession => {
                 mini_apps::prolong_session(self);
             }
+            ClientCommand::LoadPasskeys => {
+                passkeys::load_passkeys(self);
+            }
+            ClientCommand::InitPasskeyRegistration => {
+                passkeys::init_registration(self);
+            }
+            ClientCommand::RegisterPasskey(credential) => {
+                passkeys::register_passkey(self, credential);
+            }
+            ClientCommand::CancelPasskeyRegistration => {
+                passkeys::cancel_registration(self);
+            }
+            ClientCommand::DeletePasskey { id } => {
+                passkeys::delete_passkey(self, id);
+            }
+            ClientCommand::InitPasskeyLogin => {
+                passkeys::init_login(self);
+            }
+            ClientCommand::FinishPasskeyLogin(assertion) => {
+                passkeys::finish_login(self, assertion);
+            }
+            ClientCommand::CancelPasskeyLogin => {
+                passkeys::cancel_login(self);
+            }
         }
         DispatchFeedback::Handled
     }
@@ -3505,6 +3542,7 @@ impl TelegramClient {
                 appearance_prefs::clear_on_disconnect(self);
                 localization::clear_on_disconnect(self);
                 mini_apps::clear_on_disconnect(self);
+                passkeys::on_disconnect(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
                 self.dialogs_loading = false;
@@ -3840,6 +3878,12 @@ impl TelegramClient {
                 mini_apps::on_mini_app_launched(self, pending, body);
             }
             PendingRpc::ProlongMiniApp => mini_apps::on_prolonged(self),
+            PendingRpc::LoadPasskeys => passkeys::on_passkeys_loaded(self, body),
+            PendingRpc::InitPasskeyRegistration => passkeys::on_registration_options(self, body),
+            PendingRpc::RegisterPasskey => passkeys::on_passkey_registered(self, body),
+            PendingRpc::DeletePasskey { id } => passkeys::on_passkey_deleted(self, id, body),
+            PendingRpc::InitPasskeyLogin => passkeys::on_login_options(self, body),
+            PendingRpc::FinishPasskeyLogin { .. } => passkeys::on_login_finished(self, body),
             PendingRpc::GetMessageReadBy { chat, message_id } => {
                 expressions::on_message_read_by(self, chat, message_id, body);
             }
@@ -5267,6 +5311,30 @@ impl TelegramClient {
                 }
                 return;
             }
+            PendingRpc::LoadPasskeys
+            | PendingRpc::InitPasskeyRegistration
+            | PendingRpc::RegisterPasskey
+            | PendingRpc::DeletePasskey { .. } => {
+                if let Some(target_dc) = error.migrate_dc() {
+                    auth::handle_migration_error(self, &pending, target_dc);
+                } else {
+                    passkeys::on_rpc_error(self, &pending, &error);
+                }
+                return;
+            }
+            PendingRpc::InitPasskeyLogin | PendingRpc::FinishPasskeyLogin { .. } => {
+                if error.is_password_needed() {
+                    passkeys::on_password_needed_for_login(self);
+                    self.pending_auth_retry = None;
+                    auth::request_password_info(self);
+                    self.mark_dirty();
+                } else if let Some(target_dc) = error.migrate_dc() {
+                    auth::handle_migration_error(self, &pending, target_dc);
+                } else {
+                    passkeys::on_rpc_error(self, &pending, &error);
+                }
+                return;
+            }
             PendingRpc::GetMessageReadBy { chat, message_id } => {
                 expressions::finish_message_read_by_loading(self, chat, message_id);
                 return;
@@ -5662,6 +5730,7 @@ impl TelegramClient {
             self.cached_snapshot.active_dc_id = self.session.home_dc.bare_id();
             self.cached_snapshot.active_layer = API_LAYER;
             self.cached_snapshot.dark_theme_override = self.dark_theme_override;
+            self.cached_snapshot.passkeys.clone_from(&self.passkeys);
         }
 
         if mask.intersects(DirtySlices::CONNECTION) {
@@ -6045,6 +6114,7 @@ impl TelegramClient {
                 .localization
                 .clone_from(&self.localization);
             self.cached_snapshot.mini_apps.clone_from(&self.mini_apps);
+            self.cached_snapshot.passkeys.clone_from(&self.passkeys);
         }
 
         if mask.intersects(DirtySlices::EXPRESSION) {
@@ -6258,6 +6328,7 @@ fn empty_snapshot() -> AppSnapshot {
         appearance_prefs: crate::AppearancePrefsState::default(),
         localization: crate::LocalizationState::default(),
         mini_apps: crate::MiniAppsState::default(),
+        passkeys: crate::PasskeysState::default(),
     }
 }
 
