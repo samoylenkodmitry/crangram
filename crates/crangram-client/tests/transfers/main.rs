@@ -21,6 +21,7 @@ mod verification;
 
 mod blocked;
 mod calendar;
+mod contacts_manage;
 mod dialog_mark;
 mod dialogs;
 #[path = "../support/forum.rs"]

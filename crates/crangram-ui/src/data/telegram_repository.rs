@@ -169,6 +169,7 @@ struct TelegramRepositoryInner {
     connection: MutableStateFlow<ConnectionStatus>,
     profile: MutableStateFlow<Option<AccountProfile>>,
     dialogs: MutableStateFlow<DialogsSlice>,
+    contacts_sync: MutableStateFlow<crangram_client::ContactsSyncState>,
     active_chat: MutableStateFlow<Option<ChatId>>,
     discussion: MutableStateFlow<Option<Arc<Discussion>>>,
     outbox: MutableStateFlow<Option<Arc<ScheduledOutbox>>>,
@@ -203,6 +204,7 @@ impl TelegramRepository {
         let connection = client.snapshot_ref().connection.clone();
         let profile = client.snapshot_ref().profile.clone();
         let dialogs = dialogs_slice_from(client.snapshot_ref());
+        let contacts_sync = client.snapshot_ref().contacts_sync.clone();
         let active_chat = client.snapshot_ref().active_chat;
         let outbox = client.snapshot_ref().outbox.clone();
         let poll_voters = client.snapshot_ref().poll_voters.clone();
@@ -226,6 +228,7 @@ impl TelegramRepository {
                 connection: MutableStateFlow::new(connection),
                 profile: MutableStateFlow::new(profile),
                 dialogs: MutableStateFlow::new(dialogs),
+                contacts_sync: MutableStateFlow::new(contacts_sync),
                 active_chat: MutableStateFlow::new(active_chat),
                 discussion: MutableStateFlow::new(discussion),
                 outbox: MutableStateFlow::new(outbox),
@@ -260,6 +263,7 @@ impl TelegramRepository {
                 connection: MutableStateFlow::new(initial.connection.clone()),
                 profile: MutableStateFlow::new(initial.profile.clone()),
                 dialogs: MutableStateFlow::new(dialogs_slice_from(&initial)),
+                contacts_sync: MutableStateFlow::new(initial.contacts_sync.clone()),
                 active_chat: MutableStateFlow::new(initial.active_chat),
                 discussion: MutableStateFlow::new(initial.discussion.clone()),
                 outbox: MutableStateFlow::new(initial.outbox.clone()),
@@ -378,6 +382,7 @@ impl TelegramRepository {
         }
         if dirty.intersects(DirtySlices::DIALOGS) {
             self.inner.dialogs.set(dialogs_slice_from(snap));
+            self.inner.contacts_sync.set(snap.contacts_sync.clone());
         }
         if dirty.intersects(DirtySlices::ACTIVE_CHAT) {
             self.inner.active_chat.set(snap.active_chat);
@@ -444,6 +449,10 @@ impl TelegramRepository {
 
     pub(crate) fn dialogs(&self) -> StateFlow<DialogsSlice> {
         self.inner.dialogs.as_state_flow()
+    }
+
+    pub(crate) fn contacts_sync(&self) -> StateFlow<crangram_client::ContactsSyncState> {
+        self.inner.contacts_sync.as_state_flow()
     }
 
     pub(crate) fn active_chat(&self) -> StateFlow<Option<ChatId>> {

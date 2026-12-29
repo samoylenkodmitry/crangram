@@ -4,6 +4,7 @@ mod auth;
 mod blocked;
 mod chat_info;
 mod chat_tools;
+mod contacts_manage;
 mod devices;
 mod dialog_mark;
 mod discussion;
@@ -156,6 +157,15 @@ pub(crate) enum PendingRpc {
         emoji: String,
     },
     WriteSavedTags(i32),
+    SaveContact(Box<contacts_manage::SaveContactPending>),
+    DeleteContact {
+        user_id: i64,
+    },
+    ImportContacts {
+        origin: contacts_manage::ImportOrigin,
+    },
+    GetSavedContacts,
+    ResetSavedContacts,
     SearchContacts,
     SearchMembers {
         chat: ChatId,
@@ -419,6 +429,7 @@ pub struct TelegramClient {
     pub(crate) topic_drafts: crate::storage::TopicDrafts,
     pub(crate) contacts: Vec<ContactSummary>,
     pub(crate) contact_search_results: Vec<ContactSummary>,
+    pub(crate) contacts_sync: crate::ContactsSyncState,
     pub(crate) folders: Vec<FolderTab>,
     pub(crate) dialog_filters: Vec<DialogFilterRule>,
     pub(crate) active_folder_id: i32,
@@ -610,6 +621,10 @@ impl TelegramClient {
             topic_drafts,
             contacts: Vec::new(),
             contact_search_results: Vec::new(),
+            contacts_sync: crate::ContactsSyncState {
+                sync_enabled: contacts_manage::load_persisted_sync_opt_in(),
+                ..crate::ContactsSyncState::default()
+            },
             folders,
             dialog_filters: Vec::new(),
             active_folder_id: 0,
@@ -1086,6 +1101,53 @@ impl TelegramClient {
             } => polls::handle_open_poll_voters(self, chat, message_id, option),
             ClientCommand::LoadMorePollVoters => polls::handle_load_more_poll_voters(self),
             ClientCommand::ClosePollVoters => polls::handle_close_poll_voters(self),
+            ClientCommand::CreateContactByPhone {
+                phone,
+                first_name,
+                last_name,
+            } => {
+                contacts_manage::handle_create_contact_by_phone(self, phone, first_name, last_name);
+            }
+            ClientCommand::SaveContact {
+                user_id,
+                access_hash,
+                first_name,
+                last_name,
+                phone,
+                share_phone,
+            } => contacts_manage::handle_save_contact(
+                self,
+                user_id,
+                access_hash,
+                first_name,
+                last_name,
+                phone,
+                if share_phone {
+                    contacts_manage::PhonePrivacyShare::SharePhone
+                } else {
+                    contacts_manage::PhonePrivacyShare::KeepPrivate
+                },
+            ),
+            ClientCommand::DeleteContact { user_id } => {
+                contacts_manage::handle_delete_contact(self, user_id);
+            }
+            ClientCommand::SetAddressBookSyncEnabled(enabled) => {
+                contacts_manage::handle_set_sync_enabled(
+                    self,
+                    if enabled {
+                        contacts_manage::SyncOptIn::Enabled
+                    } else {
+                        contacts_manage::SyncOptIn::Disabled
+                    },
+                );
+            }
+            ClientCommand::ImportAddressBook(contacts) => {
+                contacts_manage::handle_import_address_book(self, contacts);
+            }
+            ClientCommand::LoadSavedContacts => contacts_manage::handle_load_saved_contacts(self),
+            ClientCommand::DeleteSyncedContacts => {
+                contacts_manage::handle_delete_synced_contacts(self);
+            }
         }
     }
 
@@ -1230,6 +1292,7 @@ impl TelegramClient {
                 dialog_mark::disconnected(self);
                 blocked::disconnected(self);
                 polls::on_disconnect(self);
+                contacts_manage::on_disconnect(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
                 self.dialogs_loading = false;
@@ -1292,6 +1355,21 @@ impl TelegramClient {
             PendingRpc::Saved(job) => saved::receive(self, job, body),
             PendingRpc::ReadSavedTags { id, emoji } => saved::update_tag(self, id, emoji, body),
             PendingRpc::WriteSavedTags(_) => sync::handle_updates_bytes(self, body, now_ms),
+            PendingRpc::SaveContact(pending) => {
+                contacts_manage::on_save_contact_result(self, *pending, body, now_ms);
+            }
+            PendingRpc::DeleteContact { user_id } => {
+                contacts_manage::on_delete_contact_result(self, user_id, body, now_ms);
+            }
+            PendingRpc::ImportContacts { origin } => {
+                contacts_manage::on_import_contacts_result(self, origin, body);
+            }
+            PendingRpc::GetSavedContacts => {
+                contacts_manage::on_saved_contacts_result(self, body);
+            }
+            PendingRpc::ResetSavedContacts => {
+                contacts_manage::on_reset_saved_result(self, body);
+            }
             PendingRpc::SearchMembers { chat } => member_directory::receive(self, chat, body),
             PendingRpc::SearchContacts => sync::on_contact_search(self, body),
             PendingRpc::UpdateProfile {
@@ -1657,6 +1735,26 @@ impl TelegramClient {
                 polls::on_poll_votes_rpc_error(self, request_id, &error);
                 return;
             }
+            PendingRpc::SaveContact(_) => {
+                contacts_manage::on_save_contact_error(self, &error);
+                return;
+            }
+            PendingRpc::DeleteContact { .. } => {
+                contacts_manage::on_delete_contact_error(self, &error);
+                return;
+            }
+            PendingRpc::ImportContacts { .. } => {
+                contacts_manage::on_import_contacts_error(self, &error);
+                return;
+            }
+            PendingRpc::GetSavedContacts => {
+                contacts_manage::on_saved_contacts_error(self, &error);
+                return;
+            }
+            PendingRpc::ResetSavedContacts => {
+                contacts_manage::on_reset_saved_error(self, &error);
+                return;
+            }
             PendingRpc::GetAllStickers
             | PendingRpc::GetStickerSet { .. }
             | PendingRpc::GetSavedGifs => {
@@ -1910,6 +2008,9 @@ impl TelegramClient {
             } else {
                 self.dialogs_loading
             };
+            self.cached_snapshot
+                .contacts_sync
+                .clone_from(&self.contacts_sync);
         }
 
         if mask.intersects(DirtySlices::ACTIVE_CHAT) {
@@ -2264,6 +2365,7 @@ fn empty_snapshot() -> AppSnapshot {
         dark_theme_override: None,
         has_more_dialogs: false,
         dialogs_loading: false,
+        contacts_sync: crate::ContactsSyncState::default(),
     }
 }
 

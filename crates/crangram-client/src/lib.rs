@@ -8,6 +8,7 @@ mod calendar;
 pub use calendar::{CalendarPage, CalendarSource, CalendarStatus, CalendarWindow};
 mod cdn;
 pub mod client;
+pub mod contacts_manage;
 pub mod dc_link;
 mod deep_link;
 pub mod discussion;
@@ -55,6 +56,10 @@ pub use topic_history::TopicHistory;
 pub mod updates;
 
 pub use client::TelegramClient;
+pub use contacts_manage::{
+    AddressBookContact, ContactsSyncState, SavedPhoneContact, normalize_phone, parse_contacts_file,
+    parse_csv_contacts, parse_vcard_contacts,
+};
 pub use discussion::{
     Discussion, DiscussionAction, DiscussionStatus, DiscussionTarget, PageSpan, PostComments,
     Posting,

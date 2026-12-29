@@ -1561,6 +1561,8 @@ pub struct AppSnapshot {
     pub has_more_dialogs: bool,
     /// Whether an additional page of dialogs is currently loading.
     pub dialogs_loading: bool,
+    /// Contact management and opt-in address-book sync state (`D05`).
+    pub contacts_sync: crate::ContactsSyncState,
 }
 
 /// User actions dispatched from `crangram-ui` into `TelegramClient`.
@@ -2177,4 +2179,41 @@ pub enum ClientCommand {
     LoadMorePollVoters,
     /// Closes the active voter list modal.
     ClosePollVoters,
+    /// Creates a Telegram contact by phone number (`contacts.importContacts`).
+    CreateContactByPhone {
+        /// International phone number.
+        phone: String,
+        /// Contact first name.
+        first_name: String,
+        /// Optional contact last name.
+        last_name: String,
+    },
+    /// Adds an existing Telegram user as a contact or renames an existing contact (`contacts.addContact`).
+    SaveContact {
+        /// Telegram user ID.
+        user_id: i64,
+        /// Optional access hash hint when the user is not yet in `users`.
+        access_hash: i64,
+        /// Contact first name.
+        first_name: String,
+        /// Optional contact last name.
+        last_name: String,
+        /// Optional phone number to store with the contact.
+        phone: String,
+        /// Whether to grant the contact an exception to view the caller's phone number.
+        share_phone: bool,
+    },
+    /// Deletes a Telegram contact (`contacts.deleteContacts`).
+    DeleteContact {
+        /// Telegram user ID to remove from contacts.
+        user_id: i64,
+    },
+    /// Persists the explicit opt-in preference for address-book contact syncing.
+    SetAddressBookSyncEnabled(bool),
+    /// Imports an explicit batch of address-book contacts when opt-in sync is enabled (`contacts.importContacts`).
+    ImportAddressBook(Vec<crate::AddressBookContact>),
+    /// Loads previously synced phone contacts stored on Telegram (`contacts.getSaved`).
+    LoadSavedContacts,
+    /// Deletes all previously synced phone contacts from Telegram's servers (`contacts.resetSaved`).
+    DeleteSyncedContacts,
 }
