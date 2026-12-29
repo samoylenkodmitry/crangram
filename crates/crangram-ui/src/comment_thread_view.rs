@@ -578,7 +578,7 @@ fn DiscussionPane(
     }
 
     let send_override = Callback::new(move || {
-        if busy {
+        if busy || !vm.get().connection().value().can_submit_text() {
             return;
         }
         let text = composer_state.text();

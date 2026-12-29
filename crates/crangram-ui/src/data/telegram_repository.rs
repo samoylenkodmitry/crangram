@@ -5,6 +5,7 @@ use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 use coroflow::{MainScope, MutableSharedFlow, MutableStateFlow, SharedFlow, StateFlow};
 use crangram_client::{
     BlockedPeers, DirectorySearch, Discussion, ScheduledOutbox, ScheduledSend, TelegramClient,
+    client::DispatchFeedback,
     model::{
         AccountProfile, ActiveSessionSummary, AppSnapshot, AuthStage, ChatId, ChatInfoView,
         ChatMessage, ClientCommand, ConnectionStatus, ContactSummary, DialogSummary, DirtySlices,
@@ -327,6 +328,11 @@ impl TelegramRepository {
     }
 
     pub(crate) fn dispatch(&self, cmd: ClientCommand) {
+        let _ = self.dispatch_with_feedback(cmd);
+    }
+
+    pub(crate) fn dispatch_with_feedback(&self, cmd: ClientCommand) -> DispatchFeedback {
+        let feedback;
         let pending_export = {
             let mut guard = self.inner.client.borrow_mut();
             let Some(client) = guard.as_mut() else {
@@ -338,19 +344,20 @@ impl TelegramRepository {
                         let _ = self.publish_dirty_slices(&snapshots.value(), DirtySlices::ALL);
                     }
                 }
-                return;
+                return DispatchFeedback::Handled;
             };
-            client.dispatch(cmd);
+            feedback = client.dispatch_with_feedback(cmd);
             client.tick();
             let dirty = client.take_dirty_slices();
             if dirty.is_empty() {
-                return;
+                return feedback;
             }
             self.publish_dirty_slices(client.snapshot_ref(), dirty)
         };
         if let Some(payload) = pending_export {
             self.emit_and_clear_export(payload);
         }
+        feedback
     }
 
     fn emit_and_clear_export(&self, export: MediaExport) {

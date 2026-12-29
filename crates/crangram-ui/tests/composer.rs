@@ -593,3 +593,80 @@ fn copying_a_labeled_link_does_not_rewrite_the_message_for_editing() {
     robot.wait_for_motion();
     assert_eq!(editor_text(&mut robot), "Read the map");
 }
+
+#[test]
+fn offline_submit_preserves_the_composer_until_explicit_retry() {
+    use crangram_client::ConnectionStatus;
+
+    for (action, banner) in [("Edit", "Editing"), ("Reply", "Replying")] {
+        let mut snap = conversation();
+        snap.connection = ConnectionStatus::Disconnected;
+        let updates = coroflow::MutableStateFlow::new(snap.clone());
+        let submitted = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&submitted);
+        let observer = crangram_ui::PreviewCommands::new(move |cmd| {
+            if matches!(
+                cmd,
+                ClientCommand::SendText { .. } | ClientCommand::EditMessage { .. }
+            ) {
+                sink.borrow_mut().push(cmd);
+            }
+        })
+        .with_snapshots(updates.as_state_flow());
+        let mut robot = support::render_commands(snap, observer, None);
+        choose_action(&mut robot, action);
+        let current = editor_text(&mut robot);
+        assert!(robot.shell_mut().on_ime_set_selection(0, current.len()));
+        assert!(robot.shell_mut().on_paste("keep my text"));
+        assert!(robot.shell_mut().on_ime_action(ImeAction::Send));
+        robot.wait_for_motion();
+        assert!(submitted.borrow().is_empty());
+        assert_eq!(editor_text(&mut robot), "keep my text");
+        robot.find_by_text(banner).assert_exists();
+        robot.find_by_tag("composer-offline").assert_exists();
+        let assert_send = |robot: &mut Robot, enabled| {
+            let tree =
+                cranpose_testing::placed_semantics_from_shell(robot.shell_mut()).expect("screen");
+            let button = tree.find_by_tag("composer-send-btn").expect("send button");
+            assert_eq!(button.enabled, enabled);
+            assert_eq!(button.clickable, enabled);
+        };
+        assert_send(&mut robot, false);
+
+        let mut connected = updates.value();
+        connected.connection = ConnectionStatus::Connected;
+        updates.set(connected);
+        robot.wait_for_motion();
+        assert!(!robot.find_by_tag("composer-offline").exists());
+        assert_send(&mut robot, true);
+        assert!(submitted.borrow().is_empty());
+        assert!(robot.shell_mut().on_ime_action(ImeAction::Send));
+        robot.wait_for_motion();
+        let sent = submitted.borrow();
+        match (action, sent.as_slice()) {
+            (
+                "Edit",
+                [
+                    ClientCommand::EditMessage {
+                        message_id: 1,
+                        text,
+                        ..
+                    },
+                ],
+            )
+            | (
+                "Reply",
+                [
+                    ClientCommand::SendText {
+                        reply_to_id: Some(1),
+                        text,
+                        ..
+                    },
+                ],
+            ) => {
+                assert_eq!(text, "keep my text");
+            }
+            _ => panic!("expected one {action} for the original message"),
+        }
+    }
+}

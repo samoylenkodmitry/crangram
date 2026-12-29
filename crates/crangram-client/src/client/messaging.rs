@@ -12,7 +12,7 @@ use crangram_voip::audio::OPUS_SAMPLE_RATE;
 use cranpose_services::{fill_random, unix_time_ms, unix_time_secs};
 
 use super::{
-    PendingRpc, TelegramClient,
+    DispatchFeedback, PendingRpc, TelegramClient,
     downloads::{self, FileState},
     random_i64, secret, sync,
 };
@@ -52,12 +52,12 @@ pub(crate) fn handle_send_text(
     quote: Option<crate::MessageQuote>,
     delivery_mode: SendDeliveryMode,
     preview: crate::LinkPreview,
-) {
+) -> DispatchFeedback {
     let trimmed_start = text.trim_start();
     let lead = text.len() - trimmed_start.len();
     let body = trimmed_start.trim_end().to_owned();
     if body.is_empty() {
-        return;
+        return DispatchFeedback::KeepDraft;
     }
     let body_len = body.len();
     let adjusted_entities: Vec<TextSpan> = entities
@@ -79,56 +79,36 @@ pub(crate) fn handle_send_text(
     let schedule = delivery_mode.schedule_date();
     if schedule.is_some() && chat.is_secret() {
         super::scheduled_text::failed(c, chat, "Scheduled messages require a cloud chat.".into());
-        return;
+        return DispatchFeedback::KeepDraft;
     }
-    if schedule.is_none() {
-        super::DraftTarget::active(c, chat).clear(c);
-    }
+    let target = super::DraftTarget::active(c, chat);
     if let ChatId::Secret(secret_id) = chat {
-        secret::send_secret_text(c, secret_id, body, reply_to_id, random_id, now_secs);
-        return;
+        if !c.link.is_ready() {
+            return DispatchFeedback::rejected(c, "Connect to Telegram and retry.".into());
+        }
+        return match secret::send_secret_text(c, secret_id, body, reply_to_id, random_id, now_secs)
+        {
+            Ok(()) => {
+                target.clear(c);
+                DispatchFeedback::Handled
+            }
+            Err(reason) => DispatchFeedback::rejected(c, reason),
+        };
     }
     let Some(peer) = c.input_peer_for(chat) else {
-        return;
+        return DispatchFeedback::KeepDraft;
     };
     let preview = preview.checked(&body, &adjusted_entities);
     let tl_entities = encode_entities(&body, &adjusted_entities);
-    if schedule.is_none() {
-        let reply_preview = quote
+    let reply_preview = if schedule.is_none() {
+        quote
             .as_ref()
             .map(|quote| quote.text().to_owned())
-            .or_else(|| reply_to_id.and_then(|id| resolve_reply_preview(c, chat, id)));
-        let local_msg = ChatMessage {
-            protected: crate::updates::chat_protected(chat, &c.chats),
-            comments: None,
-            id: random_id,
-            sender_id: c.session.user_id.map(ChatId::User),
-            sender_name: "You".to_owned(),
-            outgoing: true,
-            text: body.clone(),
-            entities: adjusted_entities,
-            date: now_secs,
-            time_label: format_time_label(now_secs, now_secs),
-            edited: false,
-            pinned: false,
-            forwarded_from: None,
-            forwarded_from_chat: None,
-            reply_to_id,
-            reply_preview,
-            delivery: DeliveryState::Pending,
-            reactions: Vec::new(),
-            attachment: None,
-            ttl_seconds: 0,
-            ttl_remaining_secs: None,
-            is_service: false,
-            views: None,
-            post_author: None,
-            grouped_id: None,
-        };
-        c.pending_random_ids.insert(random_id, (chat, random_id));
-        append_message(c, chat, local_msg, MessageOrigin::Live);
-    }
-    let mut reply_to = super::DraftTarget::active(c, chat).reply_header(reply_to_id);
+            .or_else(|| reply_to_id.and_then(|id| resolve_reply_preview(c, chat, id)))
+    } else {
+        None
+    };
+    let mut reply_to = target.reply_header(reply_to_id);
     if let Some(quote) = quote {
         quote.apply(&mut reply_to);
     }
@@ -141,12 +121,48 @@ pub(crate) fn handle_send_text(
     let req = super::text_request::TextRequest::new(req, preview);
     if let Some(date) = schedule {
         super::scheduled_text::send(c, chat, date, req);
-    } else {
-        match req {
-            super::text_request::TextRequest::Plain(rpc) => c.send_rpc_tracked(&rpc, pending),
-            super::text_request::TextRequest::Preview(rpc) => c.send_rpc_tracked(&rpc, pending),
-        }
+        return if c.scheduled_send == crate::ScheduledSend::Pending {
+            DispatchFeedback::Handled
+        } else {
+            DispatchFeedback::KeepDraft
+        };
     }
+    let (id, body) = match req.submit(&mut c.link) {
+        Ok(sent) => sent,
+        Err(reason) => return DispatchFeedback::rejected(c, reason),
+    };
+    c.pending_rpcs.insert(id, pending);
+    target.clear(c);
+    let local_msg = ChatMessage {
+        protected: crate::updates::chat_protected(chat, &c.chats),
+        comments: None,
+        id: random_id,
+        sender_id: c.session.user_id.map(ChatId::User),
+        sender_name: "You".to_owned(),
+        outgoing: true,
+        text: body,
+        entities: adjusted_entities,
+        date: now_secs,
+        time_label: format_time_label(now_secs, now_secs),
+        edited: false,
+        pinned: false,
+        forwarded_from: None,
+        forwarded_from_chat: None,
+        reply_to_id,
+        reply_preview,
+        delivery: DeliveryState::Pending,
+        reactions: Vec::new(),
+        attachment: None,
+        ttl_seconds: 0,
+        ttl_remaining_secs: None,
+        is_service: false,
+        views: None,
+        post_author: None,
+        grouped_id: None,
+    };
+    c.pending_random_ids.insert(random_id, (chat, random_id));
+    append_message(c, chat, local_msg, MessageOrigin::Live);
+    DispatchFeedback::Handled
 }
 
 // A direct post addresses the root. Only a reply below the root needs both IDs.
@@ -222,12 +238,12 @@ pub(crate) fn handle_edit_message(
     message_id: i64,
     text: String,
     preview: crate::LinkPreview,
-) {
+) -> DispatchFeedback {
     if chat.is_secret() {
-        return;
+        return DispatchFeedback::KeepDraft;
     }
     let Some(peer) = c.input_peer_for(chat) else {
-        return;
+        return DispatchFeedback::KeepDraft;
     };
     let mut parsed = parse_markdown(&text);
     if let Some(original) = c
@@ -256,7 +272,9 @@ pub(crate) fn handle_edit_message(
         quick_reply_shortcut_id: None,
         rich_message: None,
     };
-    c.send_rpc_tracked(
+    match super::tracked_rpc(
+        &mut c.link,
+        &mut c.pending_rpcs,
         &req,
         PendingRpc::EditMessage {
             chat,
@@ -264,7 +282,10 @@ pub(crate) fn handle_edit_message(
             text: body,
             entities: parsed.entities,
         },
-    );
+    ) {
+        Ok(_) => DispatchFeedback::Handled,
+        Err(reason) => DispatchFeedback::rejected(c, reason),
+    }
 }
 
 pub(crate) fn handle_delete_message(c: &mut TelegramClient, chat: ChatId, message_id: i64) {

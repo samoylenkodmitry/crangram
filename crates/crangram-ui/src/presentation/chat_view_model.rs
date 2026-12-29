@@ -4,9 +4,9 @@ use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
 use coroflow::{FlowExt, MainScope, MutableStateFlow, SharingStarted, StateFlow, combine4};
 use crangram_client::{
-    ChatQuery, DiscussionAction, DiscussionTarget, Posting, RichText, ScheduledAction,
-    ScheduledSend, SearchFilters,
-    client::DraftTarget,
+    ChatQuery, ConnectionStatus, DiscussionAction, DiscussionTarget, Posting, RichText,
+    ScheduledAction, ScheduledSend, SearchFilters,
+    client::{DispatchFeedback, DraftTarget},
     model::{
         ChatId, ClientCommand, DialogSummary, ExpressionPickerState, FileProgress,
         MessagePinAction, SendDeliveryMode,
@@ -263,6 +263,10 @@ impl ChatViewModel {
 
     pub(crate) fn ui_state(&self) -> StateFlow<ChatUiState> {
         self.ui_state.clone()
+    }
+
+    pub(crate) fn connection(&self) -> StateFlow<ConnectionStatus> {
+        self.telegram.connection()
     }
 
     pub(crate) fn composer_mode(&self) -> StateFlow<ComposerMode> {
@@ -547,7 +551,8 @@ impl ChatViewModel {
     }
 
     pub(crate) fn on_submit_composer(&self, chat: ChatId, raw_text: &str) -> bool {
-        if self.scheduled_send().value() == ScheduledSend::Pending
+        if !self.connection().value().can_submit_text()
+            || self.scheduled_send().value() == ScheduledSend::Pending
             || self.pending_text.borrow().is_some()
         {
             return false;
@@ -560,12 +565,18 @@ impl ChatViewModel {
         let preview = self.links.choice(target);
         match self.composer_mode.value() {
             ComposerMode::Edit { message_id, .. } => {
-                self.telegram.dispatch(ClientCommand::EditMessage {
-                    preview,
-                    chat,
-                    message_id,
-                    text,
-                });
+                if self
+                    .telegram
+                    .dispatch_with_feedback(ClientCommand::EditMessage {
+                        preview,
+                        chat,
+                        message_id,
+                        text,
+                    })
+                    == DispatchFeedback::KeepDraft
+                {
+                    return false;
+                }
             }
             mode => {
                 let (reply_to_id, quote) = match mode {
@@ -611,15 +622,21 @@ impl ChatViewModel {
                     self.composer_mode.set(ComposerMode::Normal);
                     return false;
                 }
-                self.telegram.dispatch(ClientCommand::SendText {
-                    preview,
-                    chat,
-                    text: final_text,
-                    entities,
-                    reply_to_id,
-                    quote,
-                    delivery_mode,
-                });
+                if self
+                    .telegram
+                    .dispatch_with_feedback(ClientCommand::SendText {
+                        preview,
+                        chat,
+                        text: final_text,
+                        entities,
+                        reply_to_id,
+                        quote,
+                        delivery_mode,
+                    })
+                    == DispatchFeedback::KeepDraft
+                {
+                    return false;
+                }
                 if delivery_mode.schedule_date().is_some() {
                     match self.scheduled_send().value() {
                         ScheduledSend::Pending => {

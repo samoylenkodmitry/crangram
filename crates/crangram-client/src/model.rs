@@ -267,6 +267,14 @@ pub enum ConnectionStatus {
     Error(String),
 }
 
+impl ConnectionStatus {
+    /// Whether the primary link can take new requests during this phase.
+    #[must_use]
+    pub const fn can_submit_text(&self) -> bool {
+        matches!(self, Self::Syncing | Self::Connected)
+    }
+}
+
 /// Contact notification preference for new accounts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JoinNotification {

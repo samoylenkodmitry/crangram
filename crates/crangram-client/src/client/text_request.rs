@@ -11,6 +11,14 @@ pub(super) enum TextRequest {
 }
 
 impl TextRequest {
+    /// Keeps the submitted body for the pending bubble or scheduled receipt.
+    pub(super) fn submit(self, link: &mut super::DcLink) -> Result<(i64, String), String> {
+        match self {
+            Self::Plain(req) => Ok((super::request_id(link, &req)?, req.message)),
+            Self::Preview(req) => Ok((super::request_id(link, &req)?, req.message)),
+        }
+    }
+
     pub(super) fn new(mut req: SendMessage, preview: LinkPreview) -> Self {
         req.no_webpage = preview == LinkPreview::Hidden;
         req.invert_media = preview.above();

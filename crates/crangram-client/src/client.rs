@@ -90,6 +90,23 @@ use crate::{
 const TTL_TICK_MS: u64 = 500;
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Immediate composer feedback. Server confirmation arrives through the normal updates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DispatchFeedback {
+    /// The command follows its usual completion path.
+    Handled,
+    /// Telegram could not accept a text request locally. Preserve the editor and reply context.
+    KeepDraft,
+}
+
+impl DispatchFeedback {
+    fn rejected(c: &mut TelegramClient, reason: String) -> Self {
+        c.status_banner = Some(reason);
+        c.mark_dirty_slices(DirtySlices::BANNER);
+        Self::KeepDraft
+    }
+}
+
 fn request_id(link: &mut DcLink, rpc: &impl TlFunction) -> Result<i64, String> {
     if !link.is_ready() {
         return Err("Connect to Telegram and retry.".into());
@@ -658,6 +675,12 @@ impl TelegramClient {
 
     /// Dispatches a user command from `crangram-ui` without blocking.
     pub fn dispatch(&mut self, cmd: ClientCommand) {
+        let _ = self.dispatch_with_feedback(cmd);
+    }
+
+    /// Dispatches a command and tells the composer when to keep the input for retry.
+    #[must_use]
+    pub fn dispatch_with_feedback(&mut self, cmd: ClientCommand) -> DispatchFeedback {
         match cmd {
             ClientCommand::SetApiCredentials {
                 api_id,
@@ -740,7 +763,7 @@ impl TelegramClient {
                 preview,
                 delivery_mode,
             } => {
-                messaging::handle_send_text(
+                return messaging::handle_send_text(
                     self,
                     chat,
                     crate::RichText { text, entities },
@@ -769,7 +792,7 @@ impl TelegramClient {
                 message_id,
                 text,
                 preview,
-            } => messaging::handle_edit_message(self, chat, message_id, text, preview),
+            } => return messaging::handle_edit_message(self, chat, message_id, text, preview),
             ClientCommand::DeleteMessage { chat, message_id } => {
                 messaging::handle_delete_message(self, chat, message_id);
             }
@@ -1087,6 +1110,7 @@ impl TelegramClient {
             ClientCommand::LoadMorePollVoters => polls::handle_load_more_poll_voters(self),
             ClientCommand::ClosePollVoters => polls::handle_close_poll_voters(self),
         }
+        DispatchFeedback::Handled
     }
 
     /// Cooperative non-blocking single-step pump driven by the Cranpose frame loop.
