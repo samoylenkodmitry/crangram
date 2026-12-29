@@ -76,8 +76,12 @@ fn chat_invites_modal_creates_link_confirms_revoke_and_reviews_join_requests() {
             date: 1_700_000_100,
             via_chatlist: false,
         }],
-        pending_requests_total: 1,
+        pending_requests_total: 2,
+        has_more_active: true,
+        has_more_revoked: false,
+        has_more_requests: true,
         loading: false,
+        loading_more: false,
         busy: false,
         status_message: None,
         error: None,
@@ -133,7 +137,19 @@ fn chat_invites_modal_creates_link_confirms_revoke_and_reviews_join_requests() {
             if spec.link == "https://t.me/+primary" && spec.revoke
     )));
 
-    // 3. Switch to Requests tab and approve Ada.
+    // 2b. Load more active links dispatches LoadMoreInviteLinks via ChatInvitesViewModel.
+    scroll_to(&mut robot, "invites-load-more-active", 700.0);
+    assert!(robot.find_by_tag("invites-load-more-active").click());
+    robot.wait_for_motion();
+    assert!(commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::LoadMoreInviteLinks {
+            chat,
+            revoked: false,
+        } if *chat == group
+    )));
+
+    // 3. Switch to Requests tab, approve Ada, and load more pending requests.
     assert!(robot.find_by_tag("invites-tab-requests").click());
     robot.wait_for_motion();
     assert!(robot.find_by_tag("join-request-approve-801").click());
@@ -145,5 +161,11 @@ fn chat_invites_modal_creates_link_confirms_revoke_and_reviews_join_requests() {
             user_id: 801,
             decision: JoinRequestDecision::Approve,
         } if *chat == group
+    )));
+    assert!(robot.find_by_tag("invites-load-more-requests").click());
+    robot.wait_for_motion();
+    assert!(commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::LoadMoreJoinRequests { chat } if *chat == group
     )));
 }

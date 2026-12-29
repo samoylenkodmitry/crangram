@@ -134,6 +134,9 @@ fn ChatInfoContents(
     let profile = viewModel(info.chat, move |scope| {
         SharedMediaViewModel::new(scope, info.chat, services.get().telegram.clone())
     });
+    let invites_vm = viewModel(info.chat, move |scope| {
+        crate::presentation::ChatInvitesViewModel::new(scope, services.get().telegram.clone())
+    });
     let tab_mode = profile.get().mode().collectAsStateWithLifecycle();
     let chat = info.chat;
     let is_open = services
@@ -163,16 +166,11 @@ fn ChatInfoContents(
     } else {
         InfoTabMode::Shared
     };
-    let chat_invites = services
-        .get()
-        .telegram
-        .chat_invites()
-        .collectAsStateWithLifecycle()
-        .get();
+    let chat_invites = invites_vm.get().state().collectAsStateWithLifecycle().get();
     if let Some(invites_state) = chat_invites
         && invites_state.chat == chat
     {
-        crate::invite_links_dialog::ChatInvitesDialog(invites_state, services, palette);
+        crate::invite_links_dialog::ChatInvitesDialog(invites_state, invites_vm, palette);
         return;
     }
     let active_tab = info.active_tab;
@@ -840,10 +838,7 @@ fn ChatInfoContents(
                                             .fill_max_width()
                                             .test_tag("chat-info-invites"),
                                         move || {
-                                            services
-                                                .get()
-                                                .telegram
-                                                .dispatch(ClientCommand::LoadChatInvites(chat));
+                                            invites_vm.get().on_open(chat);
                                         },
                                     );
                                 }

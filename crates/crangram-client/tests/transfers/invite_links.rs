@@ -415,3 +415,153 @@ fn invite_links_crud_validation_replacement_and_join_request_approval() {
     }));
     assert_eq!(*lock(&bulk_decisions), vec![false]);
 }
+
+#[test]
+fn invite_links_cursor_pagination_loads_second_pages_with_exact_cursors() {
+    let invite_reqs = Arc::new(Mutex::new(Vec::<(bool, Option<i32>, Option<String>)>::new()));
+    let importer_reqs = Arc::new(Mutex::new(Vec::<(i32, Option<(i64, i64)>)>::new()));
+
+    let inv_dc = Arc::clone(&invite_reqs);
+    let imp_dc = Arc::clone(&importer_reqs);
+
+    let group = ChatId::Group(950);
+    let mut app = SignedIn::new(move |data| {
+        if let Ok(req) = GetExportedChatInvites::from_bytes(data) {
+            lock(&inv_dc).push((req.revoked, req.offset_date, req.offset_link.clone()));
+            if !req.revoked {
+                let invites = if req.offset_link.is_none() {
+                    vec![exported(
+                        "https://t.me/+page1_active",
+                        Some("Page 1"),
+                        false,
+                        true,
+                        false,
+                        None,
+                        None,
+                    )]
+                } else {
+                    vec![exported(
+                        "https://t.me/+page2_active",
+                        Some("Page 2"),
+                        false,
+                        false,
+                        false,
+                        None,
+                        None,
+                    )]
+                };
+                return Reply::Result(
+                    types::messages::ExportedChatInvites {
+                        count: 2,
+                        invites,
+                        users: vec![],
+                    }
+                    .to_bytes(),
+                );
+            }
+            return Reply::Result(
+                types::messages::ExportedChatInvites {
+                    count: 0,
+                    invites: vec![],
+                    users: vec![],
+                }
+                .to_bytes(),
+            );
+        }
+        if let Ok(req) = GetChatInviteImporters::from_bytes(data) {
+            let offset_pair = match req.offset_user {
+                enums::InputUser::InputUser(u) => Some((u.user_id, u.access_hash)),
+                _ => None,
+            };
+            lock(&imp_dc).push((req.offset_date, offset_pair));
+            if req.offset_date == 0 {
+                return Reply::Result(
+                    types::messages::ChatInviteImporters {
+                        count: 2,
+                        importers: vec![types::ChatInviteImporter {
+                            requested: true,
+                            via_chatlist: false,
+                            user_id: 901,
+                            date: 1_700_000_111,
+                            about: Some("First requester".into()),
+                            approved_by: None,
+                        }],
+                        users: vec![sample_user(901, "PageOneUser", 901_777)],
+                    }
+                    .to_bytes(),
+                );
+            }
+            return Reply::Result(
+                types::messages::ChatInviteImporters {
+                    count: 2,
+                    importers: vec![types::ChatInviteImporter {
+                        requested: true,
+                        via_chatlist: false,
+                        user_id: 902,
+                        date: 1_700_000_222,
+                        about: Some("Second requester".into()),
+                        approved_by: None,
+                    }],
+                    users: vec![sample_user(902, "PageTwoUser", 902_888)],
+                }
+                .to_bytes(),
+            );
+        }
+        Reply::Silence
+    });
+
+    app.client.dispatch(ClientCommand::LoadChatInvites(group));
+    app.client.tick();
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref().chat_invites.as_ref().is_some_and(|s| {
+            !s.loading && s.active_links.len() == 1 && s.pending_requests.len() == 1
+        })
+    }));
+    let snap_p1 = app.client.snapshot_ref().chat_invites.clone().expect("p1");
+    assert!(snap_p1.has_more_active);
+    assert!(!snap_p1.has_more_revoked);
+    assert!(snap_p1.has_more_requests);
+
+    // Load page 2 of active links using cursor (date, link) from page 1.
+    app.client.dispatch(ClientCommand::LoadMoreInviteLinks {
+        chat: group,
+        revoked: false,
+    });
+    app.client.tick();
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .chat_invites
+            .as_ref()
+            .is_some_and(|s| !s.loading_more && s.active_links.len() == 2)
+    }));
+    let snap_p2_links = app.client.snapshot_ref().chat_invites.clone().expect("p2");
+    assert!(!snap_p2_links.has_more_active);
+
+    // Load page 2 of pending join requests using cursor (date, cached InputUser) from page 1.
+    app.client
+        .dispatch(ClientCommand::LoadMoreJoinRequests { chat: group });
+    app.client.tick();
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .chat_invites
+            .as_ref()
+            .is_some_and(|s| !s.loading_more && s.pending_requests.len() == 2)
+    }));
+    let snap_p2_reqs = app
+        .client
+        .snapshot_ref()
+        .chat_invites
+        .clone()
+        .expect("p2 reqs");
+    assert!(!snap_p2_reqs.has_more_requests);
+
+    assert!(lock(&invite_reqs).contains(&(
+        false,
+        Some(1_700_000_000),
+        Some("https://t.me/+page1_active".to_owned()),
+    )));
+    assert_eq!(
+        *lock(&importer_reqs),
+        vec![(0, None), (1_700_000_111, Some((901, 901_777)))]
+    );
+}

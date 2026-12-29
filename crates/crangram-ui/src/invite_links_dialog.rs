@@ -1,8 +1,8 @@
 // Group/channel invite link management and pending join request review modal (`G06`).
 
 use crangram_client::{
-    ChatId, ChatInviteLinkView, ChatInvitesState, ClientCommand, CreateInviteLinkSpec,
-    EditInviteLinkSpec, JoinRequestDecision, PendingJoinRequestView,
+    ChatId, ChatInviteLinkView, ChatInvitesState, CreateInviteLinkSpec, EditInviteLinkSpec,
+    JoinRequestDecision, PendingJoinRequestView,
 };
 use cranpose::{
     clipboard_session::clipboard_write_text,
@@ -18,8 +18,8 @@ use cranpose_coroflow::Handle;
 use cranpose_services::unix_time_secs;
 
 use crate::{
-    data::AppServices,
     icons::{IconButtonSpec, IconKind, VectorIconButton},
+    presentation::ChatInvitesViewModel,
     theme::{CrangramPalette, text_style},
     widgets::{
         ConfirmActionRow, CrangramVerticalScrollbar, InputFieldSpec, PillButton, StyledTextField,
@@ -115,7 +115,7 @@ impl LimitChoice {
 #[composable]
 pub(crate) fn ChatInvitesDialog(
     state: ChatInvitesState,
-    services: Handle<AppServices>,
+    vm: Handle<ChatInvitesViewModel>,
     palette: CrangramPalette,
 ) {
     let tab = rememberMutableStateOf(|| InvitesTab::Links);
@@ -132,12 +132,7 @@ pub(crate) fn ChatInvitesDialog(
     let chat = state.chat;
     crate::glass::GlassDialog(
         DialogSpec::default().with_alignment(Alignment::CENTER),
-        move |_| {
-            services
-                .get()
-                .telegram
-                .dispatch(ClientCommand::CloseChatInvites);
-        },
+        move |_| vm.get().on_close(),
         move || {
             let snap = state.clone();
             let active_tab = tab.get();
@@ -188,11 +183,7 @@ pub(crate) fn ChatInvitesDialog(
                                                 palette.surface,
                                                 palette.accent_text,
                                                 Modifier::empty().test_tag("invites-refresh"),
-                                                move || {
-                                                    services.get().telegram.dispatch(
-                                                        ClientCommand::LoadChatInvites(chat),
-                                                    );
-                                                },
+                                                move || vm.get().on_open(chat),
                                             );
                                             VectorIconButton(
                                                 IconKind::Close,
@@ -201,12 +192,7 @@ pub(crate) fn ChatInvitesDialog(
                                                     palette.text_secondary,
                                                     32.0,
                                                 ),
-                                                move || {
-                                                    services
-                                                        .get()
-                                                        .telegram
-                                                        .dispatch(ClientCommand::CloseChatInvites);
-                                                },
+                                                move || vm.get().on_close(),
                                             );
                                         },
                                     );
@@ -281,29 +267,20 @@ pub(crate) fn ChatInvitesDialog(
                                         expiry,
                                         limit,
                                         request_needed,
-                                        services,
+                                        vm,
                                         palette,
                                     );
                                     InviteLinksSection(
                                         chat,
-                                        s.active_links.clone(),
-                                        s.revoked_links.clone(),
-                                        s.busy,
+                                        &s,
                                         confirm_revoke,
                                         confirm_delete,
-                                        services,
+                                        vm,
                                         palette,
                                     );
                                 }
                                 InvitesTab::Requests => {
-                                    JoinRequestsSection(
-                                        chat,
-                                        s.pending_requests.clone(),
-                                        s.busy,
-                                        confirm_bulk,
-                                        services,
-                                        palette,
-                                    );
+                                    JoinRequestsSection(chat, &s, confirm_bulk, vm, palette);
                                 }
                             }
                         },
@@ -332,7 +309,7 @@ fn CreateInviteSection(
     expiry: cranpose::MutableState<ExpiryChoice>,
     limit: cranpose::MutableState<LimitChoice>,
     request_needed: cranpose::MutableState<bool>,
-    services: Handle<AppServices>,
+    vm: Handle<ChatInvitesViewModel>,
     palette: CrangramPalette,
 ) {
     let open = show_create.get();
@@ -469,16 +446,13 @@ fn CreateInviteSection(
                 move || {
                     if !busy {
                         let title = title_state.text();
-                        services
-                            .get()
-                            .telegram
-                            .dispatch(ClientCommand::CreateInviteLink(CreateInviteLinkSpec {
-                                chat,
-                                title: (!title.trim().is_empty()).then_some(title),
-                                expire_date: cur_expiry.to_timestamp(),
-                                usage_limit: if approval { None } else { cur_limit.value() },
-                                request_needed: approval,
-                            }));
+                        vm.get().on_create(CreateInviteLinkSpec {
+                            chat,
+                            title: (!title.trim().is_empty()).then_some(title),
+                            expire_date: cur_expiry.to_timestamp(),
+                            usage_limit: if approval { None } else { cur_limit.value() },
+                            request_needed: approval,
+                        });
                         show_create.set(false);
                     }
                 },
@@ -488,21 +462,17 @@ fn CreateInviteSection(
 }
 
 #[composable]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "invite lists and confirmation states"
-)]
 fn InviteLinksSection(
     chat: ChatId,
-    active_links: Vec<ChatInviteLinkView>,
-    revoked_links: Vec<ChatInviteLinkView>,
-    busy: bool,
+    state: &ChatInvitesState,
     confirm_revoke: cranpose::MutableState<Option<String>>,
     confirm_delete: cranpose::MutableState<Option<String>>,
-    services: Handle<AppServices>,
+    vm: Handle<ChatInvitesViewModel>,
     palette: CrangramPalette,
 ) {
-    if active_links.is_empty() && revoked_links.is_empty() {
+    let busy = state.busy;
+    let loading_more = state.loading_more;
+    if state.active_links.is_empty() && state.revoked_links.is_empty() {
         Text(
             "No invite links loaded yet.",
             Modifier::empty().padding_vertical(8.0),
@@ -510,13 +480,13 @@ fn InviteLinksSection(
         );
         return;
     }
-    if !active_links.is_empty() {
+    if !state.active_links.is_empty() {
         Text(
             "Active Links",
             Modifier::empty(),
             text_style(12.5, FontWeight::SEMI_BOLD, palette.text_secondary),
         );
-        for (idx, item) in active_links.into_iter().enumerate() {
+        for (idx, item) in state.active_links.iter().cloned().enumerate() {
             InviteLinkRow(
                 chat,
                 idx,
@@ -524,18 +494,38 @@ fn InviteLinksSection(
                 busy,
                 confirm_revoke,
                 confirm_delete,
-                services,
+                vm,
                 palette,
             );
         }
+        if state.has_more_active {
+            PillButton(
+                if loading_more {
+                    "Loading more…"
+                } else {
+                    "Load more active links"
+                }
+                .to_owned(),
+                palette.surface,
+                palette.accent_text,
+                Modifier::empty()
+                    .fill_max_width()
+                    .test_tag("invites-load-more-active"),
+                move || {
+                    if !loading_more {
+                        vm.get().on_load_more_active_links(chat);
+                    }
+                },
+            );
+        }
     }
-    if !revoked_links.is_empty() {
+    if !state.revoked_links.is_empty() {
         Text(
             "Revoked Links",
             Modifier::empty().padding_each(0.0, 4.0, 0.0, 0.0),
             text_style(12.5, FontWeight::SEMI_BOLD, palette.text_secondary),
         );
-        for (idx, item) in revoked_links.into_iter().enumerate() {
+        for (idx, item) in state.revoked_links.iter().cloned().enumerate() {
             InviteLinkRow(
                 chat,
                 idx,
@@ -543,8 +533,28 @@ fn InviteLinksSection(
                 busy,
                 confirm_revoke,
                 confirm_delete,
-                services,
+                vm,
                 palette,
+            );
+        }
+        if state.has_more_revoked {
+            PillButton(
+                if loading_more {
+                    "Loading more…"
+                } else {
+                    "Load more revoked links"
+                }
+                .to_owned(),
+                palette.surface,
+                palette.accent_text,
+                Modifier::empty()
+                    .fill_max_width()
+                    .test_tag("invites-load-more-revoked"),
+                move || {
+                    if !loading_more {
+                        vm.get().on_load_more_revoked_links(chat);
+                    }
+                },
             );
         }
     }
@@ -562,7 +572,7 @@ fn InviteLinkRow(
     busy: bool,
     confirm_revoke: cranpose::MutableState<Option<String>>,
     confirm_delete: cranpose::MutableState<Option<String>>,
-    services: Handle<AppServices>,
+    vm: Handle<ChatInvitesViewModel>,
     palette: CrangramPalette,
 ) {
     let link_url = item.link.clone();
@@ -633,12 +643,7 @@ fn InviteLinkRow(
                         "Confirm Delete Link",
                         palette,
                         move || {
-                            services.get().telegram.dispatch(
-                                ClientCommand::DeleteRevokedInviteLink {
-                                    chat,
-                                    link: del_link.clone(),
-                                },
-                            );
+                            vm.get().on_delete_revoked(chat, del_link.clone());
                             confirm_delete.set(None);
                         },
                         move || confirm_delete.set(None),
@@ -668,18 +673,15 @@ fn InviteLinkRow(
                     "Confirm Revoke",
                     palette,
                     move || {
-                        services
-                            .get()
-                            .telegram
-                            .dispatch(ClientCommand::EditInviteLink(EditInviteLinkSpec {
-                                chat,
-                                link: rev_link.clone(),
-                                title: orig_title.clone(),
-                                expire_date: orig_exp,
-                                usage_limit: orig_lim,
-                                request_needed: orig_req,
-                                revoke: true,
-                            }));
+                        vm.get().on_edit(EditInviteLinkSpec {
+                            chat,
+                            link: rev_link.clone(),
+                            title: orig_title.clone(),
+                            expire_date: orig_exp,
+                            usage_limit: orig_lim,
+                            request_needed: orig_req,
+                            revoke: true,
+                        });
                         confirm_revoke.set(None);
                     },
                     move || confirm_revoke.set(None),
@@ -723,13 +725,14 @@ fn InviteLinkRow(
 #[composable]
 fn JoinRequestsSection(
     chat: ChatId,
-    requests: Vec<PendingJoinRequestView>,
-    busy: bool,
+    state: &ChatInvitesState,
     confirm_bulk: cranpose::MutableState<Option<JoinRequestDecision>>,
-    services: Handle<AppServices>,
+    vm: Handle<ChatInvitesViewModel>,
     palette: CrangramPalette,
 ) {
-    if requests.is_empty() {
+    let busy = state.busy;
+    let loading_more = state.loading_more;
+    if state.pending_requests.is_empty() {
         Text(
             "No pending join requests.",
             Modifier::empty()
@@ -754,14 +757,7 @@ fn JoinRequestsSection(
             button,
             palette,
             move || {
-                services
-                    .get()
-                    .telegram
-                    .dispatch(ClientCommand::DecideAllJoinRequests {
-                        chat,
-                        link: None,
-                        decision,
-                    });
+                vm.get().on_decide_all_requests(chat, None, decision);
                 confirm_bulk.set(None);
             },
             move || confirm_bulk.set(None),
@@ -801,78 +797,100 @@ fn JoinRequestsSection(
         );
     }
 
-    for req in requests {
-        let uid = req.user_id;
-        let name = req.name.clone();
-        let detail = req
-            .username
-            .as_deref()
-            .map(|u| format!("@{u}"))
-            .or_else(|| req.about.clone())
-            .unwrap_or_else(|| format!("User {uid}"));
-        Column(
-            crate::glass::card(Modifier::empty().fill_max_width(), 12.0, palette)
-                .padding(10.0)
-                .test_tag(format!("join-request-{uid}")),
-            ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(6.0)),
+    for req in state.pending_requests.iter().cloned() {
+        JoinRequestRow(chat, req, busy, vm, palette);
+    }
+
+    if state.has_more_requests {
+        PillButton(
+            if loading_more {
+                "Loading more…"
+            } else {
+                "Load more requests"
+            }
+            .to_owned(),
+            palette.surface,
+            palette.accent_text,
+            Modifier::empty()
+                .fill_max_width()
+                .test_tag("invites-load-more-requests"),
             move || {
-                TextWithOptions(
-                    name.clone(),
-                    Modifier::empty(),
-                    text_style(13.5, FontWeight::SEMI_BOLD, palette.text_primary),
-                    single_line_options(),
-                );
-                TextWithOptions(
-                    detail.clone(),
-                    Modifier::empty(),
-                    text_style(12.0, FontWeight::NORMAL, palette.text_secondary),
-                    single_line_options(),
-                );
-                Row(
-                    Modifier::empty().fill_max_width(),
-                    RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(8.0)),
-                    move || {
-                        PillButton(
-                            "Approve".to_owned(),
-                            palette.accent,
-                            palette.text_on_accent,
-                            Modifier::empty()
-                                .weight(1.0)
-                                .test_tag(format!("join-request-approve-{uid}")),
-                            move || {
-                                if !busy {
-                                    services.get().telegram.dispatch(
-                                        ClientCommand::DecideJoinRequest {
-                                            chat,
-                                            user_id: uid,
-                                            decision: JoinRequestDecision::Approve,
-                                        },
-                                    );
-                                }
-                            },
-                        );
-                        PillButton(
-                            "Decline".to_owned(),
-                            palette.surface,
-                            palette.danger_red,
-                            Modifier::empty()
-                                .weight(1.0)
-                                .test_tag(format!("join-request-decline-{uid}")),
-                            move || {
-                                if !busy {
-                                    services.get().telegram.dispatch(
-                                        ClientCommand::DecideJoinRequest {
-                                            chat,
-                                            user_id: uid,
-                                            decision: JoinRequestDecision::Decline,
-                                        },
-                                    );
-                                }
-                            },
-                        );
-                    },
-                );
+                if !loading_more {
+                    vm.get().on_load_more_requests(chat);
+                }
             },
         );
     }
+}
+
+#[composable]
+fn JoinRequestRow(
+    chat: ChatId,
+    req: PendingJoinRequestView,
+    busy: bool,
+    vm: Handle<ChatInvitesViewModel>,
+    palette: CrangramPalette,
+) {
+    let uid = req.user_id;
+    let name = req.name.clone();
+    let detail = req
+        .username
+        .as_deref()
+        .map(|u| format!("@{u}"))
+        .or_else(|| req.about.clone())
+        .unwrap_or_else(|| format!("User {uid}"));
+    Column(
+        crate::glass::card(Modifier::empty().fill_max_width(), 12.0, palette)
+            .padding(10.0)
+            .test_tag(format!("join-request-{uid}")),
+        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(6.0)),
+        move || {
+            TextWithOptions(
+                name.clone(),
+                Modifier::empty(),
+                text_style(13.5, FontWeight::SEMI_BOLD, palette.text_primary),
+                single_line_options(),
+            );
+            TextWithOptions(
+                detail.clone(),
+                Modifier::empty(),
+                text_style(12.0, FontWeight::NORMAL, palette.text_secondary),
+                single_line_options(),
+            );
+            Row(
+                Modifier::empty().fill_max_width(),
+                RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(8.0)),
+                move || {
+                    PillButton(
+                        "Approve".to_owned(),
+                        palette.accent,
+                        palette.text_on_accent,
+                        Modifier::empty()
+                            .weight(1.0)
+                            .test_tag(format!("join-request-approve-{uid}")),
+                        move || {
+                            if !busy {
+                                vm.get()
+                                    .on_decide_request(chat, uid, JoinRequestDecision::Approve);
+                            }
+                        },
+                    );
+                    PillButton(
+                        "Decline".to_owned(),
+                        palette.surface,
+                        palette.danger_red,
+                        Modifier::empty()
+                            .weight(1.0)
+                            .test_tag(format!("join-request-decline-{uid}")),
+                        move || {
+                            if !busy {
+                                vm.get()
+                                    .on_decide_request(chat, uid, JoinRequestDecision::Decline);
+                            }
+                        },
+                    );
+                },
+            );
+        },
+    );
 }

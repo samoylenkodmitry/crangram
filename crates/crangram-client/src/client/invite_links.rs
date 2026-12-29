@@ -23,6 +23,12 @@ pub(crate) enum InviteListKind {
     Revoked,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InvitePageMode {
+    Replace,
+    Append,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct EditInvitePending {
     pub(crate) chat: ChatId,
@@ -88,7 +94,11 @@ pub(crate) fn handle_load_chat_invites(c: &mut TelegramClient, chat: ChatId) {
             &mut c.link,
             &mut c.pending_rpcs,
             &req,
-            PendingRpc::GetExportedChatInvites { chat, kind },
+            PendingRpc::GetExportedChatInvites {
+                chat,
+                kind,
+                mode: InvitePageMode::Replace,
+            },
         ) {
             first_error.get_or_insert(reason);
         }
@@ -108,7 +118,10 @@ pub(crate) fn handle_load_chat_invites(c: &mut TelegramClient, chat: ChatId) {
         &mut c.link,
         &mut c.pending_rpcs,
         &req_importers,
-        PendingRpc::GetChatInviteImporters { chat },
+        PendingRpc::GetChatInviteImporters {
+            chat,
+            mode: InvitePageMode::Replace,
+        },
     ) {
         first_error.get_or_insert(reason);
     }
@@ -117,7 +130,132 @@ pub(crate) fn handle_load_chat_invites(c: &mut TelegramClient, chat: ChatId) {
         && state.chat == chat
     {
         state.loading = has_pending_loads(&c.pending_rpcs, chat);
+        state.loading_more = false;
         state.error = first_error;
+    }
+    c.mark_dirty_slices(DirtySlices::CHAT_INFO);
+}
+
+pub(crate) fn handle_load_more_invite_links(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    kind: InviteListKind,
+) {
+    if !c.link.is_ready() {
+        set_invites_error(c, chat, "Reconnect to load more invite links".into());
+        return;
+    }
+    let Some(peer) = c.input_peer_for(chat) else {
+        set_invites_error(c, chat, "Chat peer is unavailable for invite links".into());
+        return;
+    };
+    let cursor = c
+        .chat_invites
+        .as_ref()
+        .filter(|s| s.chat == chat)
+        .and_then(|state| {
+            let (has_more, list) = match kind {
+                InviteListKind::Active => (state.has_more_active, &state.active_links),
+                InviteListKind::Revoked => (state.has_more_revoked, &state.revoked_links),
+            };
+            if !has_more {
+                return None;
+            }
+            list.last().map(|last| (last.date, last.link.clone()))
+        });
+    let Some((offset_date, offset_link)) = cursor else {
+        return;
+    };
+    if has_pending_loads(&c.pending_rpcs, chat) {
+        return;
+    }
+
+    let req = functions::messages::GetExportedChatInvites {
+        revoked: kind == InviteListKind::Revoked,
+        peer,
+        admin_id: enums::InputUser::Self_(types::InputUserSelf),
+        offset_date: Some(offset_date),
+        offset_link: Some(offset_link),
+        limit: INVITE_LINKS_LIMIT,
+    };
+    if let Some(state) = c.chat_invites.as_mut()
+        && state.chat == chat
+    {
+        state.loading_more = true;
+        state.error = None;
+    }
+    if let Err(reason) = tracked_rpc(
+        &mut c.link,
+        &mut c.pending_rpcs,
+        &req,
+        PendingRpc::GetExportedChatInvites {
+            chat,
+            kind,
+            mode: InvitePageMode::Append,
+        },
+    ) {
+        set_invites_error(c, chat, reason);
+        return;
+    }
+    c.mark_dirty_slices(DirtySlices::CHAT_INFO);
+}
+
+pub(crate) fn handle_load_more_join_requests(c: &mut TelegramClient, chat: ChatId) {
+    if !c.link.is_ready() {
+        set_invites_error(c, chat, "Reconnect to load more join requests".into());
+        return;
+    }
+    let Some(peer) = c.input_peer_for(chat) else {
+        set_invites_error(c, chat, "Chat peer is unavailable for join requests".into());
+        return;
+    };
+    let cursor = c
+        .chat_invites
+        .as_ref()
+        .filter(|s| s.chat == chat && s.has_more_requests)
+        .and_then(|state| state.pending_requests.last().map(|r| (r.date, r.user_id)));
+    let Some((offset_date, last_user_id)) = cursor else {
+        return;
+    };
+    if has_pending_loads(&c.pending_rpcs, chat) {
+        return;
+    }
+    let Some(offset_user) = resolve_requester_user(c, last_user_id) else {
+        set_invites_error(
+            c,
+            chat,
+            "Unable to resolve join-request cursor user — refresh the list".into(),
+        );
+        return;
+    };
+
+    let req = functions::messages::GetChatInviteImporters {
+        requested: true,
+        subscription_expired: false,
+        peer,
+        link: None,
+        q: None,
+        offset_date,
+        offset_user,
+        limit: JOIN_REQUESTS_LIMIT,
+    };
+    if let Some(state) = c.chat_invites.as_mut()
+        && state.chat == chat
+    {
+        state.loading_more = true;
+        state.error = None;
+    }
+    if let Err(reason) = tracked_rpc(
+        &mut c.link,
+        &mut c.pending_rpcs,
+        &req,
+        PendingRpc::GetChatInviteImporters {
+            chat,
+            mode: InvitePageMode::Append,
+        },
+    ) {
+        set_invites_error(c, chat, reason);
+        return;
     }
     c.mark_dirty_slices(DirtySlices::CHAT_INFO);
 }
@@ -132,6 +270,7 @@ pub(crate) fn on_exported_invites_result(
     c: &mut TelegramClient,
     chat: ChatId,
     kind: InviteListKind,
+    mode: InvitePageMode,
     body: &[u8],
 ) {
     let Ok(data) = types::messages::ExportedChatInvites::from_bytes(body) else {
@@ -151,17 +290,43 @@ pub(crate) fn on_exported_invites_result(
     if let Some(state) = c.chat_invites.as_mut()
         && state.chat == chat
     {
-        match kind {
-            InviteListKind::Active => state.active_links = links,
-            InviteListKind::Revoked => state.revoked_links = links,
+        let page_non_empty = !links.is_empty();
+        let (target_list, has_more_slot) = match kind {
+            InviteListKind::Active => (&mut state.active_links, &mut state.has_more_active),
+            InviteListKind::Revoked => (&mut state.revoked_links, &mut state.has_more_revoked),
+        };
+        let prev_len = target_list.len();
+        match mode {
+            InvitePageMode::Replace => {
+                *target_list = links;
+            }
+            InvitePageMode::Append => {
+                for link in links {
+                    if !target_list
+                        .iter()
+                        .any(|existing| existing.link == link.link)
+                    {
+                        target_list.push(link);
+                    }
+                }
+            }
         }
-        state.loading = has_pending_loads(&c.pending_rpcs, chat);
+        let made_progress = mode == InvitePageMode::Replace || target_list.len() > prev_len;
+        *has_more_slot = page_non_empty && made_progress && (target_list.len() as i32) < data.count;
+        let still_loading = has_pending_loads(&c.pending_rpcs, chat);
+        state.loading = still_loading && mode == InvitePageMode::Replace;
+        state.loading_more = still_loading && mode == InvitePageMode::Append;
         state.error = None;
     }
     c.mark_dirty_slices(DirtySlices::CHAT_INFO);
 }
 
-pub(crate) fn on_invite_importers_result(c: &mut TelegramClient, chat: ChatId, body: &[u8]) {
+pub(crate) fn on_invite_importers_result(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    mode: InvitePageMode,
+    body: &[u8],
+) {
     let Ok(data) = types::messages::ChatInviteImporters::from_bytes(body) else {
         set_invites_error(
             c,
@@ -191,9 +356,32 @@ pub(crate) fn on_invite_importers_result(c: &mut TelegramClient, chat: ChatId, b
     if let Some(state) = c.chat_invites.as_mut()
         && state.chat == chat
     {
-        state.pending_requests_total = data.count.max(requests.len() as i32);
-        state.pending_requests = requests;
-        state.loading = has_pending_loads(&c.pending_rpcs, chat);
+        let page_non_empty = !requests.is_empty();
+        let prev_len = state.pending_requests.len();
+        match mode {
+            InvitePageMode::Replace => {
+                state.pending_requests = requests;
+            }
+            InvitePageMode::Append => {
+                for req in requests {
+                    if !state
+                        .pending_requests
+                        .iter()
+                        .any(|existing| existing.user_id == req.user_id)
+                    {
+                        state.pending_requests.push(req);
+                    }
+                }
+            }
+        }
+        let made_progress =
+            mode == InvitePageMode::Replace || state.pending_requests.len() > prev_len;
+        state.pending_requests_total = data.count.max(state.pending_requests.len() as i32);
+        state.has_more_requests =
+            page_non_empty && made_progress && (state.pending_requests.len() as i32) < data.count;
+        let still_loading = has_pending_loads(&c.pending_rpcs, chat);
+        state.loading = still_loading && mode == InvitePageMode::Replace;
+        state.loading_more = still_loading && mode == InvitePageMode::Append;
         state.error = None;
     }
     c.mark_dirty_slices(DirtySlices::CHAT_INFO);
@@ -602,9 +790,10 @@ pub(crate) fn on_update_pending_join_requests(
 
 pub(crate) fn on_disconnect(c: &mut TelegramClient) {
     if let Some(state) = c.chat_invites.as_mut()
-        && (state.loading || state.busy)
+        && (state.loading || state.loading_more || state.busy)
     {
         state.loading = false;
+        state.loading_more = false;
         state.busy = false;
         state.error = Some("Disconnected from Telegram".into());
         c.mark_dirty_slices(DirtySlices::CHAT_INFO);
@@ -632,7 +821,11 @@ fn set_invites_error(c: &mut TelegramClient, chat: ChatId, message: String) {
     if let Some(state) = c.chat_invites.as_mut()
         && state.chat == chat
     {
-        state.loading = has_pending_loads(&c.pending_rpcs, chat);
+        let still_loading = has_pending_loads(&c.pending_rpcs, chat);
+        state.loading = still_loading;
+        if !still_loading {
+            state.loading_more = false;
+        }
         state.busy = has_pending_mutations(&c.pending_rpcs, chat);
         state.error = Some(message);
     }
@@ -722,7 +915,7 @@ fn has_pending_loads(pending_rpcs: &HashMap<i64, PendingRpc>, chat: ChatId) -> b
         matches!(
             p,
             PendingRpc::GetExportedChatInvites { chat: target, .. }
-                | PendingRpc::GetChatInviteImporters { chat: target }
+                | PendingRpc::GetChatInviteImporters { chat: target, .. }
                 if *target == chat
         )
     })

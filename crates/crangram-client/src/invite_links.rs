@@ -102,8 +102,16 @@ pub struct ChatInvitesState {
     pub pending_requests: Vec<PendingJoinRequestView>,
     /// Total pending join requests reported by Telegram.
     pub pending_requests_total: i32,
+    /// Whether additional pages of active invite links exist on Telegram.
+    pub has_more_active: bool,
+    /// Whether additional pages of revoked invite links exist on Telegram.
+    pub has_more_revoked: bool,
+    /// Whether additional pages of pending join requests exist on Telegram.
+    pub has_more_requests: bool,
     /// Whether invite links or join requests are currently loading.
     pub loading: bool,
+    /// Whether an additional cursor page is currently loading.
+    pub loading_more: bool,
     /// Whether a create/edit/revoke/delete/approval RPC is currently in flight.
     pub busy: bool,
     /// Latest human-readable status message.
@@ -122,7 +130,11 @@ impl ChatInvitesState {
             revoked_links: Vec::new(),
             pending_requests: Vec::new(),
             pending_requests_total: 0,
+            has_more_active: false,
+            has_more_revoked: false,
+            has_more_requests: false,
             loading: false,
+            loading_more: false,
             busy: false,
             status_message: None,
             error: None,

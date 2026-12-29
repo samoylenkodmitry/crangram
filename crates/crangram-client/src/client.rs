@@ -160,9 +160,11 @@ pub(crate) enum PendingRpc {
     GetExportedChatInvites {
         chat: ChatId,
         kind: invite_links::InviteListKind,
+        mode: invite_links::InvitePageMode,
     },
     GetChatInviteImporters {
         chat: ChatId,
+        mode: invite_links::InvitePageMode,
     },
     ExportChatInvite {
         chat: ChatId,
@@ -1111,6 +1113,17 @@ impl TelegramClient {
             ClientCommand::LoadChatInvites(chat) => {
                 invite_links::handle_load_chat_invites(self, chat);
             }
+            ClientCommand::LoadMoreInviteLinks { chat, revoked } => {
+                let kind = if revoked {
+                    invite_links::InviteListKind::Revoked
+                } else {
+                    invite_links::InviteListKind::Active
+                };
+                invite_links::handle_load_more_invite_links(self, chat, kind);
+            }
+            ClientCommand::LoadMoreJoinRequests { chat } => {
+                invite_links::handle_load_more_join_requests(self, chat);
+            }
             ClientCommand::CloseChatInvites => invite_links::handle_close_chat_invites(self),
             ClientCommand::CreateInviteLink(spec) => {
                 invite_links::handle_create_invite_link(self, spec);
@@ -1338,11 +1351,11 @@ impl TelegramClient {
             PendingRpc::Saved(job) => saved::receive(self, job, body),
             PendingRpc::ReadSavedTags { id, emoji } => saved::update_tag(self, id, emoji, body),
             PendingRpc::WriteSavedTags(_) => sync::handle_updates_bytes(self, body, now_ms),
-            PendingRpc::GetExportedChatInvites { chat, kind } => {
-                invite_links::on_exported_invites_result(self, chat, kind, body);
+            PendingRpc::GetExportedChatInvites { chat, kind, mode } => {
+                invite_links::on_exported_invites_result(self, chat, kind, mode, body);
             }
-            PendingRpc::GetChatInviteImporters { chat } => {
-                invite_links::on_invite_importers_result(self, chat, body);
+            PendingRpc::GetChatInviteImporters { chat, mode } => {
+                invite_links::on_invite_importers_result(self, chat, mode, body);
             }
             PendingRpc::ExportChatInvite { chat } => {
                 invite_links::on_export_invite_result(self, chat, body);
@@ -1725,7 +1738,7 @@ impl TelegramClient {
                 return;
             }
             PendingRpc::GetExportedChatInvites { chat, .. }
-            | PendingRpc::GetChatInviteImporters { chat }
+            | PendingRpc::GetChatInviteImporters { chat, .. }
             | PendingRpc::ExportChatInvite { chat }
             | PendingRpc::DeleteExportedChatInvite { chat, .. } => {
                 invite_links::on_invite_rpc_error(self, chat, &error);

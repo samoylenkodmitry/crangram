@@ -2181,6 +2181,18 @@ pub enum ClientCommand {
     ClosePollVoters,
     /// Loads active/revoked invite links and pending join requests for a group or channel (`G06`).
     LoadChatInvites(ChatId),
+    /// Loads the next cursor page of active or revoked invite links (`messages.getExportedChatInvites`).
+    LoadMoreInviteLinks {
+        /// Target group or channel.
+        chat: ChatId,
+        /// Whether to load the next page of revoked (`true`) or active (`false`) links.
+        revoked: bool,
+    },
+    /// Loads the next cursor page of pending join requests (`messages.getChatInviteImporters`).
+    LoadMoreJoinRequests {
+        /// Target group or channel.
+        chat: ChatId,
+    },
     /// Closes the active invite links and join requests modal.
     CloseChatInvites,
     /// Creates a new invite link with optional title, expiration, usage limit, or approval (`messages.exportChatInvite`).
