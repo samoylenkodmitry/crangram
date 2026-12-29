@@ -76,6 +76,8 @@ pub struct UserRecord {
     pub last_name: String,
     /// Username without `@`.
     pub username: Option<String>,
+    /// All public/editable usernames attached to this user, in Telegram display order.
+    pub usernames: Vec<crate::PublicUsername>,
     /// Phone number if visible.
     pub phone: Option<String>,
     /// Whether the user is currently online.
@@ -544,12 +546,42 @@ pub fn extract_user_record(user: &enums::User, now_secs: i32) -> Option<UserReco
         ),
         _ => (None, None, None),
     };
+    let usernames = u.usernames.as_deref().map_or_else(
+        || {
+            u.username
+                .as_ref()
+                .filter(|name| !name.is_empty())
+                .map_or_default(|name| {
+                    vec![crate::PublicUsername {
+                        username: name.clone(),
+                        editable: true,
+                        active: true,
+                    }]
+                })
+        },
+        |list| {
+            list.iter()
+                .map(|entry| crate::PublicUsername {
+                    username: entry.username.clone(),
+                    editable: entry.editable,
+                    active: entry.active,
+                })
+                .collect::<Vec<_>>()
+        },
+    );
+    let primary_username = u.username.clone().or_else(|| {
+        usernames
+            .iter()
+            .find(|entry| entry.active)
+            .map(|entry| entry.username.clone())
+    });
     Some(UserRecord {
         id: u.id,
         access_hash: u.access_hash.unwrap_or(0),
         first_name: u.first_name.clone().unwrap_or_default(),
         last_name: u.last_name.clone().unwrap_or_default(),
-        username: u.username.clone(),
+        username: primary_username,
+        usernames,
         phone: u.phone.clone(),
         online,
         status_label,

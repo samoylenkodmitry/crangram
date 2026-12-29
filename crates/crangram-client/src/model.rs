@@ -1640,6 +1640,8 @@ pub struct AppSnapshot {
     pub notify_settings: crate::NotifySettingsState,
     /// Two-step verification password and recovery email state (`A03`).
     pub two_step: crate::TwoStepState,
+    /// Account username and profile photo/video management state (`D06`).
+    pub profile_media: crate::ProfileMediaState,
     /// Installed sticker sets and saved GIFs for the composer picker.
     pub expression_picker: ExpressionPickerState,
     /// Group read-by receipts for the currently inspected outgoing message.
@@ -2915,4 +2917,44 @@ pub enum ClientCommand {
         /// Custom member tag (`0..=16` chars).
         rank: String,
     },
+    /// Checks whether a candidate account username is available (`account.checkUsername`, `D06`).
+    CheckAccountUsername(String),
+    /// Updates or clears the signed-in account's primary username (`account.updateUsername`, `D06`).
+    UpdateAccountUsername(String),
+    /// Activates or deactivates a public/collectible account username (`account.toggleUsername`, `D06`).
+    TogglePublicUsername {
+        /// Public username without `@`.
+        username: String,
+        /// Target active visibility state.
+        active: bool,
+    },
+    /// Reorders the signed-in account's public usernames (`account.reorderUsernames`, `D06`).
+    ReorderPublicUsernames(Vec<String>),
+    /// Loads or paginates the signed-in account's profile photo/video history (`photos.getUserPhotos`, `D06`).
+    LoadProfilePhotos {
+        /// When true, fetches the next page after the currently loaded photos.
+        load_more: bool,
+    },
+    /// Uploads a new profile photo or profile video (`photos.uploadProfilePhoto`, `D06`).
+    UploadProfileMedia {
+        /// Source file name.
+        file_name: String,
+        /// Source MIME type (image/* or video/*).
+        mime_type: String,
+        /// Raw image or video bytes.
+        bytes: Vec<u8>,
+        /// Primary avatar or public fallback avatar slot.
+        visibility: crate::ProfilePhotoVisibility,
+        /// Optional preview frame timestamp in seconds for profile videos.
+        video_start_ts: Option<f64>,
+    },
+    /// Promotes an existing historical profile photo as main or public fallback (`photos.updateProfilePhoto`, `D06`).
+    SetActiveProfilePhoto {
+        /// Target photo ID from loaded profile photo history.
+        photo_id: i64,
+        /// Primary avatar or public fallback avatar slot.
+        visibility: crate::ProfilePhotoVisibility,
+    },
+    /// Permanently deletes one or more historical profile photos (`photos.deletePhotos`, `D06`).
+    DeleteProfilePhotos(Vec<i64>),
 }

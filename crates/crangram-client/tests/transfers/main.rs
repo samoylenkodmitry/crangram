@@ -42,6 +42,7 @@ mod invite_links;
 mod instant_view;
 mod group_moderation;
 mod polls;
+mod profile_media;
 mod saved_sources;
 mod top_peers;
 mod send_as;

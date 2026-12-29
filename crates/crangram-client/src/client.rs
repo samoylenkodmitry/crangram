@@ -38,6 +38,7 @@ mod notify_settings;
 mod pinned;
 mod polls;
 mod reporting;
+mod profile_media;
 mod scheduled;
 mod scheduled_text;
 mod search_history;
@@ -583,6 +584,31 @@ pub(crate) enum PendingRpc {
         user_id: i64,
         rank: String,
     },
+    CheckAccountUsername {
+        seq: u64,
+        username: String,
+    },
+    UpdateAccountUsername {
+        username: String,
+    },
+    ToggleAccountUsername {
+        username: String,
+        state: profile_media::UsernameActiveState,
+    },
+    ReorderAccountUsernames {
+        order: Vec<String>,
+    },
+    GetProfilePhotos {
+        seq: u64,
+        mode: profile_media::ProfilePhotosLoadMode,
+    },
+    UploadProfilePhoto {
+        visibility: crate::ProfilePhotoVisibility,
+    },
+    UpdateProfilePhoto {
+        visibility: crate::ProfilePhotoVisibility,
+    },
+    DeleteProfilePhotos,
     SendMedia {
         chat: ChatId,
         random_id: i64,
@@ -828,6 +854,9 @@ pub struct TelegramClient {
     instant_view: instant_view::InstantViewStore,
     pub(crate) two_step: crate::TwoStepState,
     pub(crate) two_step_seq: u64,
+    pub(crate) profile_media: crate::ProfileMediaState,
+    pub(crate) username_check_seq: u64,
+    pub(crate) profile_photos_seq: u64,
     dirty_rebuild: DirtySlices,
     dirty_publish: DirtySlices,
     cached_snapshot: AppSnapshot,
@@ -1018,6 +1047,7 @@ impl TelegramClient {
             raw_notify_settings: HashMap::new(),
             notify_peer_seq: 0,
             notify_exceptions_seq: 0,
+            profile_media: crate::ProfileMediaState::default(),
             expression_picker: ExpressionPickerState::default(),
             message_read_by: None,
             unread_alerts: HashMap::new(),
@@ -1098,6 +1128,8 @@ impl TelegramClient {
             instant_view: instant_view::InstantViewStore::default(),
             two_step: crate::TwoStepState::default(),
             two_step_seq: 0,
+            username_check_seq: 0,
+            profile_photos_seq: 0,
             dirty_rebuild: DirtySlices::ALL,
             dirty_publish: DirtySlices::ALL,
             cached_snapshot: empty_snapshot(),
@@ -2006,6 +2038,56 @@ impl TelegramClient {
             } => {
                 group_moderation::handle_edit_member_rank(self, chat, user_id, rank);
             }
+            ClientCommand::CheckAccountUsername(username) => {
+                profile_media::handle_check_username(self, username);
+            }
+            ClientCommand::UpdateAccountUsername(username) => {
+                profile_media::handle_update_username(self, username);
+            }
+            ClientCommand::TogglePublicUsername { username, active } => {
+                let state = if active {
+                    profile_media::UsernameActiveState::Active
+                } else {
+                    profile_media::UsernameActiveState::Inactive
+                };
+                profile_media::handle_toggle_username(self, username, state);
+            }
+            ClientCommand::ReorderPublicUsernames(order) => {
+                profile_media::handle_reorder_usernames(self, order);
+            }
+            ClientCommand::LoadProfilePhotos { load_more } => {
+                let mode = if load_more {
+                    profile_media::ProfilePhotosLoadMode::More
+                } else {
+                    profile_media::ProfilePhotosLoadMode::Initial
+                };
+                profile_media::handle_load_photos(self, mode);
+            }
+            ClientCommand::UploadProfileMedia {
+                file_name,
+                mime_type,
+                bytes,
+                visibility,
+                video_start_ts,
+            } => {
+                profile_media::handle_upload_media(
+                    self,
+                    file_name,
+                    mime_type,
+                    bytes,
+                    visibility,
+                    video_start_ts,
+                );
+            }
+            ClientCommand::SetActiveProfilePhoto {
+                photo_id,
+                visibility,
+            } => {
+                profile_media::handle_set_active_photo(self, photo_id, visibility);
+            }
+            ClientCommand::DeleteProfilePhotos(photo_ids) => {
+                profile_media::handle_delete_photos(self, photo_ids);
+            }
         }
     }
 
@@ -2167,6 +2249,7 @@ impl TelegramClient {
                 two_step::on_disconnect(self);
                 admin_log::on_disconnect(self);
                 group_moderation::on_disconnect(self);
+                profile_media::on_disconnect(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
                 self.dialogs_loading = false;
@@ -2587,6 +2670,28 @@ impl TelegramClient {
                 group_moderation::on_edit_member_rank_result(
                     self, chat, user_id, rank, body, now_ms,
                 );
+            }
+            PendingRpc::CheckAccountUsername { seq, username } => {
+                profile_media::on_check_username_result(self, seq, username, body);
+            }
+            PendingRpc::UpdateAccountUsername { username } => {
+                profile_media::on_update_username_result(self, username, body);
+            }
+            PendingRpc::ToggleAccountUsername { username, state } => {
+                profile_media::on_toggle_username_result(self, username, state, body);
+            }
+            PendingRpc::ReorderAccountUsernames { order } => {
+                profile_media::on_reorder_usernames_result(self, order, body);
+            }
+            PendingRpc::GetProfilePhotos { seq, mode } => {
+                profile_media::on_load_photos_result(self, seq, mode, body);
+            }
+            PendingRpc::UploadProfilePhoto { visibility }
+            | PendingRpc::UpdateProfilePhoto { visibility } => {
+                profile_media::on_photo_updated_result(self, visibility, body);
+            }
+            PendingRpc::DeleteProfilePhotos => {
+                profile_media::on_delete_photos_result(self, body);
             }
             PendingRpc::DownloadPart { job_id } => match enums::upload::File::from_bytes(body) {
                 Ok(file) => self.media.on_download_result(job_id, file),
@@ -3191,6 +3296,34 @@ impl TelegramClient {
                 group_moderation::on_mutation_error(self, pending.chat, &error);
                 return;
             }
+            PendingRpc::CheckAccountUsername { seq, username } => {
+                profile_media::on_check_username_error(self, seq, username, &error);
+                return;
+            }
+            PendingRpc::UpdateAccountUsername { .. } => {
+                profile_media::on_update_username_error(self, &error);
+                return;
+            }
+            PendingRpc::ToggleAccountUsername { .. } => {
+                profile_media::on_toggle_username_error(self, &error);
+                return;
+            }
+            PendingRpc::ReorderAccountUsernames { .. } => {
+                profile_media::on_reorder_usernames_error(self, &error);
+                return;
+            }
+            PendingRpc::GetProfilePhotos { seq, .. } => {
+                profile_media::on_load_photos_error(self, seq, &error);
+                return;
+            }
+            PendingRpc::UploadProfilePhoto { .. } | PendingRpc::UpdateProfilePhoto { .. } => {
+                profile_media::on_photo_updated_error(self, &error);
+                return;
+            }
+            PendingRpc::DeleteProfilePhotos => {
+                profile_media::on_delete_photos_error(self, &error);
+                return;
+            }
             PendingRpc::GetAllStickers
             | PendingRpc::GetStickerSet { .. }
             | PendingRpc::GetSavedGifs => {
@@ -3789,6 +3922,7 @@ impl TelegramClient {
         if mask.intersects(DirtySlices::ACCOUNT_SETTINGS) {
             self.cached_snapshot.blocked = Arc::clone(&self.blocked);
             self.cached_snapshot.two_step = self.two_step.clone();
+            self.cached_snapshot.profile_media = self.profile_media.clone();
             self.cached_snapshot.active_sessions = self.active_sessions.clone();
             self.cached_snapshot.sessions_loading = self.sessions_loading;
             self.cached_snapshot.websites = Arc::clone(&self.websites);
@@ -3904,6 +4038,7 @@ fn empty_snapshot() -> AppSnapshot {
         self_extended_profile: crate::SelfExtendedProfileState::default(),
         notify_settings: crate::NotifySettingsState::default(),
         two_step: crate::TwoStepState::default(),
+        profile_media: crate::ProfileMediaState::default(),
         expression_picker: ExpressionPickerState::default(),
         message_read_by: None,
         poll_voters: None,
