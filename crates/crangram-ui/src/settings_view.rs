@@ -13,7 +13,7 @@ use cranpose::{
         TextObfuscationMode, VerticalAlignment, composable, remember, rememberMutableStateOf,
     },
     text::FontWeight,
-    widgets::CircularProgressIndicator,
+    widgets::{CircularProgressIndicator, DialogSpec},
 };
 use cranpose_coroflow::{Handle, StateFlowCollect, viewModel};
 
@@ -60,17 +60,17 @@ pub(crate) fn SettingsDialog(
         blocked::BlockedDialog(vm, palette);
         return;
     }
-    crate::list_actions::ActionDialog(on_dismiss.clone(), move |place| {
-        let info = data.clone();
-        let close = on_dismiss.clone();
-        let tune_glass = on_tune_glass.clone();
-        cranpose::liquid::LiquidTheme(palette.liquid_theme(), move || {
-            let info = info.clone();
-            let close = close.clone();
-            let tune_glass = tune_glass.clone();
+    let dismiss_bg = on_dismiss.clone();
+    crate::glass::GlassDialog(
+        DialogSpec::default().with_alignment(Alignment::CENTER),
+        move |_| dismiss_bg.call(),
+        move || {
+            let info = data.clone();
+            let close = on_dismiss.clone();
+            let tune_glass = on_tune_glass.clone();
             Box(
                 glass_modal_modifier(
-                    place
+                    Modifier::empty()
                         .padding_symmetric(8.0, 0.0)
                         .test_tag("settings-sheet")
                         .width_in(0.0, 440.0)
@@ -242,8 +242,8 @@ pub(crate) fn SettingsDialog(
                     );
                 },
             );
-        });
-    });
+        },
+    );
 }
 
 #[composable]
