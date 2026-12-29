@@ -178,8 +178,10 @@ fn poll_forward_hides_author_and_caption_toggles() {
     snap.active_messages[0].attachment = Some(MessageAttachment::Poll {
         poll_id: 99,
         question: "Vote?".into(),
+        question_entities: Vec::new(),
         options: vec![PollOptionView {
             text: "Yes".into(),
+            entities: Vec::new(),
             option: b"0".to_vec(),
             voters: None,
             chosen: false,
@@ -187,9 +189,13 @@ fn poll_forward_hides_author_and_caption_toggles() {
         }],
         total_voters: 0,
         closed: false,
+        public_voters: false,
         quiz: false,
         multiple_choice: false,
+        creator: false,
+        poll_hash: 0,
         solution: None,
+        solution_entities: Vec::new(),
     });
     let mut robot = render(snap, |_| {});
     tap(&mut robot, "12:00");
