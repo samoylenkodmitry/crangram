@@ -1915,6 +1915,15 @@ pub enum ClientCommand {
     },
     /// Clears `pending_export` after the platform Save dialog handled it.
     ClearPendingExport,
+    /// Starts a voice note at an absolute position, even if it is already playing.
+    PlayVoiceAt {
+        /// Chat that owns the voice note.
+        chat: ChatId,
+        /// Voice note in the conversation or its discussion.
+        message_id: i64,
+        /// Absolute offset in the source recording.
+        position: std::time::Duration,
+    },
     /// Seeks playback of the currently active voice note (`0.0..=1.0`).
     SeekVoicePlayback {
         /// Target chat.

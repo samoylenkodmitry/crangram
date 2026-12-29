@@ -853,7 +853,14 @@ impl TelegramClient {
                 self.mark_dirty();
             }
             ClientCommand::ToggleVoicePlayback { chat, message_id } => {
-                messaging::handle_toggle_voice_playback(self, chat, message_id);
+                messaging::handle_voice_playback(self, chat, message_id, None);
+            }
+            ClientCommand::PlayVoiceAt {
+                chat,
+                message_id,
+                position,
+            } => {
+                messaging::handle_voice_playback(self, chat, message_id, Some(position));
             }
             ClientCommand::SeekVoicePlayback {
                 chat,

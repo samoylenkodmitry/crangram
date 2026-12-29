@@ -11,6 +11,8 @@ mod forward_view_model;
 mod glass_view_model;
 mod link_editor;
 mod media_player_view_model;
+mod media_target;
+pub(crate) use media_target::MediaTarget;
 mod new_chat_view_model;
 mod outbox_view_model;
 mod search_author;

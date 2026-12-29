@@ -2649,7 +2649,14 @@ pub(crate) fn MessageItemRow(
                             }
                             let text_first = matches!(&msg_body.attachment,Some(MessageAttachment::WebPage{layout,..}) if !layout.above);
                             if text_first && !msg_body.text.is_empty() {
-                                RichMessageBody(chat_id, &msg_body, revealed_spoilers, palette, vm);
+                                RichMessageBody(
+                                    chat_id,
+                                    &msg_body,
+                                    revealed_spoilers,
+                                    palette,
+                                    vm,
+                                    media_vm,
+                                );
                             }
                             if let Some(attachment) = msg_body.attachment.clone() {
                                 AttachmentView(
@@ -2670,7 +2677,14 @@ pub(crate) fn MessageItemRow(
                                 );
                             }
                             if !text_first && !msg_body.text.is_empty() {
-                                RichMessageBody(chat_id, &msg_body, revealed_spoilers, palette, vm);
+                                RichMessageBody(
+                                    chat_id,
+                                    &msg_body,
+                                    revealed_spoilers,
+                                    palette,
+                                    vm,
+                                    media_vm,
+                                );
                             }
                             if let Some(fc) = msg_body.fact_check.clone() {
                                 crate::fact_check_card::FactCheckCard(

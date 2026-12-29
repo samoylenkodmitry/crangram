@@ -57,6 +57,7 @@ impl DialogsSlice {
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct MessagesSlice {
+    pub(crate) source: Option<ChatId>,
     pub(crate) has_discussion: bool,
     pub(crate) active_messages: Arc<[ChatMessage]>,
     pub(crate) active_secret_info: Option<SecretChatInfo>,
@@ -133,6 +134,7 @@ fn dialogs_slice_from(snap: &AppSnapshot) -> DialogsSlice {
 
 fn messages_slice_from(snap: &AppSnapshot) -> MessagesSlice {
     MessagesSlice {
+        source: snap.active_chat,
         has_discussion: snap.has_discussion,
         active_messages: Arc::from(snap.active_messages.as_slice()),
         active_secret_info: snap.active_secret_info.clone(),

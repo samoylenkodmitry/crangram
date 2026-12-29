@@ -34,6 +34,8 @@ pub use history_page::HistoryExtent;
 mod link_preview;
 pub use link_preview::{LinkPreview, PreviewLayout, PreviewSize, preview_links};
 pub mod media;
+mod media_time;
+pub use media_time::{MediaTime, SpoilerVisibility};
 mod media_stream;
 pub use media_stream::MediaStream;
 mod message_filter;
