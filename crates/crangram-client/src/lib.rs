@@ -5,6 +5,13 @@
 
 mod app_lock;
 pub use app_lock::{AppLock, LockAction, LockFailure, LockState};
+mod localization;
+pub use localization::{
+    ClockFormat, DEFAULT_LANG_PACK, LangPackEntry, LangPackLanguageEntry, LocalizationState,
+    PluralCategory, PluralizedString, TextDirection, builtin_languages, cldr_plural_category,
+    detect_text_direction, format_localized_date_divider, format_localized_time, is_rtl_language,
+    isolate_bidi_span, sanitize_display_text,
+};
 pub mod archive_snooze;
 pub mod audio_bridge;
 mod bot_interactions;

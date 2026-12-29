@@ -19,6 +19,7 @@ mod group_moderation_view_model;
 mod inactivity_editor;
 mod instant_view_view_model;
 mod link_editor;
+mod localization_view_model;
 mod lock_view_model;
 pub(crate) use lock_view_model::{LockPrompt, LockViewModel};
 mod media_player_view_model;
@@ -63,6 +64,7 @@ pub(crate) use glass_view_model::{GlassPanel, GlassPanelState, GlassShown, Glass
 pub(crate) use group_moderation_view_model::GroupModerationViewModel;
 pub(crate) use inactivity_editor::InactivityEditor;
 pub(crate) use instant_view_view_model::InstantViewViewModel;
+pub(crate) use localization_view_model::LocalizationViewModel;
 pub(crate) use media_player_view_model::{
     ActiveAudio, ActiveRoundVideo, ActiveVideo, AudioPlayRequest, MediaPlayerViewModel,
     VideoPlayRequest,

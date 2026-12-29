@@ -1784,6 +1784,8 @@ pub struct AppSnapshot {
     pub bot_chat: crate::BotChatState,
     /// Inline button grids keyed by message ID for the active conversation (`B01`).
     pub bot_inline_keyboards: Vec<(i64, crate::MessageInlineKeyboard)>,
+    /// Application localization, Telegram language packs, pluralization, and RTL state (`X01`).
+    pub localization: crate::LocalizationState,
 }
 
 /// User actions dispatched from `crangram-ui` into `TelegramClient`.
@@ -3354,4 +3356,15 @@ pub enum ClientCommand {
         /// Optional replied message ID.
         reply_to_id: Option<i64>,
     },
+    /// Loads Telegram's available UI language list (`langpack.getLanguages`).
+    LoadLanguages,
+    /// Switches the active interface language and downloads its langpack (`langpack.getLangPack`).
+    SelectLanguage {
+        /// Telegram / BCP-47 language code (e.g. `"en"`, `"ru"`, `"ar"`).
+        lang_code: String,
+    },
+    /// Refreshes the active language pack incrementally (`langpack.getDifference`).
+    RefreshLangPack,
+    /// Sets the preferred 24-hour or 12-hour clock format.
+    SetClockFormat(crate::ClockFormat),
 }

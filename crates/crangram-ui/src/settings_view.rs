@@ -4,6 +4,7 @@ mod archive;
 mod blocked;
 mod extended_profile;
 mod inactivity;
+mod localization;
 pub(crate) mod notifications;
 mod profile_media;
 mod translation;
@@ -62,6 +63,7 @@ pub(crate) fn SettingsDialog(
     let reveal_api_id = rememberMutableStateOf(|| false);
     let show_sessions = rememberMutableStateOf(|| false);
     let show_translation = rememberMutableStateOf(|| false);
+    let show_localization = rememberMutableStateOf(|| false);
     let confirm_terminate_others = rememberMutableStateOf(|| false);
     let confirm_clear_cache = rememberMutableStateOf(|| false);
     let confirm_logout = rememberMutableStateOf(|| false);
@@ -114,6 +116,14 @@ pub(crate) fn SettingsDialog(
             services,
             palette,
             Callback::new(move || show_translation.set(false)),
+        );
+        return;
+    }
+    if show_localization.get() {
+        localization::LocalizationDialog(
+            services,
+            palette,
+            Callback::new(move || show_localization.set(false)),
         );
         return;
     }
@@ -345,6 +355,15 @@ pub(crate) fn SettingsDialog(
                                     .fill_max_width()
                                     .test_tag("settings-translation"),
                                 move || show_translation.set(true),
+                            );
+                            PillButton(
+                                "App Language & Region".into(),
+                                palette.surface,
+                                palette.accent_text,
+                                Modifier::empty()
+                                    .fill_max_width()
+                                    .test_tag("settings-localization"),
+                                move || show_localization.set(true),
                             );
                             notifications::NotificationDefaultsSection(services, palette);
                             archive::ArchiveBehaviorSection(services, palette);

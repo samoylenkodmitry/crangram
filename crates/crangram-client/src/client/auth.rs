@@ -473,6 +473,7 @@ pub(crate) fn migrate_home_dc(c: &mut TelegramClient, target_dc: DcId) {
     super::profile_media::on_disconnect(c);
     super::bot_interactions::on_disconnect(c);
     super::stickers_gifs::on_disconnect(c);
+    super::localization::clear_on_disconnect(c);
     c.pending_rpcs.clear();
     c.connection = ConnectionStatus::Connecting;
     if let Err(err) = save_session(&c.session) {

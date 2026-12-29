@@ -190,41 +190,17 @@ pub(crate) fn day_bucket(unix_secs: i32) -> i64 {
     i64::from(unix_secs).div_euclid(86_400)
 }
 
-// Howard Hinnant's civil_from_days: converts days since 1970-01-01 to (year, month 1..=12, day 1..=31).
-fn civil_from_days(days: i64) -> (i64, u32, u32) {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    let year = if m <= 2 { y + 1 } else { y };
-    (year, m, d)
+pub(crate) fn set_active_localization(state: crangram_client::LocalizationState) {
+    ACTIVE_LOCALIZATION.with(|slot| *slot.borrow_mut() = state);
+}
+
+thread_local! {
+    static ACTIVE_LOCALIZATION: std::cell::RefCell<crangram_client::LocalizationState> =
+        std::cell::RefCell::new(crangram_client::LocalizationState::default());
 }
 
 pub(crate) fn format_date_divider(msg_unix: i32, now_unix: i64) -> String {
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    let msg_day = day_bucket(msg_unix);
-    let today = now_unix.div_euclid(86_400);
-    if msg_day == today {
-        return "Today".to_string();
-    }
-    if msg_day == today - 1 {
-        return "Yesterday".to_string();
-    }
-    let (year, month, day) = civil_from_days(msg_day);
-    let (now_year, _, _) = civil_from_days(today);
-    let month_name = MONTHS[(month.saturating_sub(1) as usize) % MONTHS.len()];
-    if year == now_year {
-        format!("{month_name} {day}")
-    } else {
-        format!("{month_name} {day}, {year}")
-    }
+    ACTIVE_LOCALIZATION.with(|slot| slot.borrow().format_date_divider(msg_unix, now_unix))
 }
 
 pub(crate) fn mime_from_file_name(name: &str) -> &'static str {
