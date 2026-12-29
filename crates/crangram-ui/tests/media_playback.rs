@@ -280,11 +280,12 @@ mod players {
 
     use crangram_client::{
         MediaStream,
-        media::{CloudDocKind, DownloadTarget, MediaQueue},
+        media::{CloudDocKind, DOWNLOAD_PART_BYTES, DownloadTarget, MediaQueue, PartsFor},
+        model::FileProgress,
     };
     use cranpose_services::{
-        AudioRole, LoadControl, MediaItem, PlaybackParameters, PlayerBackend, PlayerBackendFactory,
-        PlayerError, PlayerSink, PlayerState, TrackSelectionParameters,
+        AudioRole, LoadControl, MediaCache, MediaItem, PlaybackParameters, PlayerBackend,
+        PlayerBackendFactory, PlayerError, PlayerSink, PlayerState, TrackSelectionParameters,
         set_platform_player_factory,
     };
 
@@ -365,7 +366,9 @@ mod players {
     }
 
     // Asks for the first part of each stream, like the client does for a player that reads.
-    fn download(queue: &mut MediaQueue, stream: &MediaStream) {
+    fn download(queue: &mut MediaQueue, cache: &MediaCache, stream: &MediaStream) {
+        let media = cache.open_media("film", stream.size(), DOWNLOAD_PART_BYTES as u64);
+        stream.play_parts(media.clone());
         stream
             .read_at(0, &mut [0; 1], Duration::ZERO)
             .expect_err("a part that is not here");
@@ -380,18 +383,20 @@ mod players {
             file_name: "film.mp4".to_owned(),
             mime_type: "video/mp4".to_owned(),
         };
-        queue.open_stream(stream, target);
+        queue.bring_parts(&media, target, PartsFor::Playback);
     }
 
     #[test]
     fn a_film_plays_before_it_is_here_and_its_download_ends_with_the_player() {
         install_players();
+        let folder = tempfile::TempDir::new().expect("a folder");
+        let cache = MediaCache::open(folder.path(), 1 << 20).expect("a cache");
         let queue = Rc::new(RefCell::new(MediaQueue::new()));
         let whole_file = Rc::new(Cell::new(false));
         let (sink, asked) = (Rc::clone(&queue), Rc::clone(&whole_file));
         let message = message_with_attachment(FILM, film(false));
         let mut robot = render(snapshot_with_message(message, 1.0), move |cmd| match cmd {
-            ClientCommand::StreamMedia(stream) => download(&mut sink.borrow_mut(), &stream),
+            ClientCommand::StreamMedia(stream) => download(&mut sink.borrow_mut(), &cache, &stream),
             ClientCommand::DownloadDocument { .. } | ClientCommand::RequestExportMedia { .. } => {
                 asked.set(true);
             }
@@ -417,6 +422,78 @@ mod players {
         pass_half_a_second(&mut robot);
         drop(player);
         assert!(queue.borrow_mut().idle_download_dcs().is_empty());
+    }
+
+    // The message `FILM` while 42 percent of its file are on the disk.
+    fn loading(attachment: MessageAttachment) -> AppSnapshot {
+        let mut snapshot = snapshot_with_message(message_with_attachment(FILM, attachment), 1.0);
+        let chat = snapshot.active_chat.expect("an open chat");
+        snapshot.downloads = Arc::from([FileProgress {
+            chat,
+            message_id: FILM,
+            percent: 42,
+        }]);
+        snapshot
+    }
+
+    #[test]
+    fn a_film_plays_and_stops_loading_while_it_loads() {
+        install_players();
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&commands);
+        let mut film = film(false);
+        if let MessageAttachment::Video {
+            downloading,
+            size_bytes,
+            ..
+        } = &mut film
+        {
+            *downloading = true;
+            // The players of all tests are in one list, which finds them by size.
+            *size_bytes = FILM_BYTES + 2;
+        }
+        let mut robot = render(loading(film), move |cmd| sink.borrow_mut().push(cmd));
+
+        assert!(robot.find_by_tag("video-stop-45").click());
+        pass_half_a_second(&mut robot);
+        assert!(!robot.find_by_tag("video-player-modal").exists());
+        let stopped = |command: &ClientCommand| {
+            matches!(
+                command,
+                ClientCommand::PauseDownload {
+                    message_id: FILM,
+                    ..
+                }
+            )
+        };
+        assert!(commands.borrow().iter().any(stopped));
+
+        assert!(robot.find_by_tag("video-card-45").click());
+        pass_half_a_second(&mut robot);
+        robot.find_by_tag("video-player-modal").assert_exists();
+    }
+
+    #[test]
+    fn a_document_shows_how_much_is_here_and_a_tap_stops_it() {
+        let stopped = Rc::new(Cell::new(false));
+        let sink = Rc::clone(&stopped);
+        let book = MessageAttachment::Document {
+            file_name: "book.pdf".into(),
+            mime_type: "application/pdf".into(),
+            size_bytes: FILM_BYTES,
+            downloaded: false,
+            downloading: true,
+        };
+        let mut robot = render(loading(book), move |cmd| {
+            sink.set(sink.get() || matches!(cmd, ClientCommand::PauseDownload { .. }));
+        });
+
+        robot
+            .find_by_text("3.00 GB · application/pdf · 42 %")
+            .assert_exists();
+        assert!(robot.find_by_tag("document-card-45").click());
+
+        assert!(stopped.get());
     }
 
     #[test]

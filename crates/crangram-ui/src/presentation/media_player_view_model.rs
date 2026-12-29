@@ -6,12 +6,10 @@ use coroflow::{FlowExt, MainScope, MutableStateFlow, StateFlow};
 use crangram_client::{
     Discussion, MediaStream,
     model::{ChatId, ChatMessage, ClientCommand, MessageAttachment, SharedBytes},
-    storage::sniff_media_mime,
+    storage::{OGG_MIME, playable_mime},
 };
 
 use crate::data::{MessagesSlice, TelegramRepository};
-
-const OGG: &str = "audio/ogg";
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct VideoPlayRequest {
@@ -203,7 +201,7 @@ impl MediaPlayerViewModel {
         }
         let mime_type = playable_mime(&req.mime_type, &req.title);
         next.active_round = None;
-        if mime_type != OGG {
+        if mime_type != OGG_MIME {
             next.pending_play = None;
             next.audio_toggle_nonce = 0;
             next.active_audio = Some(ActiveAudio {
@@ -268,16 +266,6 @@ impl MediaPlayerViewModel {
 
 fn toggle_voice(telegram: &TelegramRepository, chat: ChatId, message_id: i64) {
     telegram.dispatch(ClientCommand::ToggleVoicePlayback { chat, message_id });
-}
-
-// The sender chooses the type of a file, so some files have none that a player knows.
-fn playable_mime(mime_type: &str, file_name: &str) -> String {
-    let given = mime_type.to_ascii_lowercase();
-    if given.starts_with("video/") || given.starts_with("audio/") {
-        given
-    } else {
-        sniff_media_mime(&[], file_name).to_owned()
-    }
 }
 
 fn play_pending(

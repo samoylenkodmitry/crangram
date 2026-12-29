@@ -7,8 +7,8 @@ use crangram_client::{
     DiscussionAction, DiscussionTarget, Posting, RichText, ScheduledAction, ScheduledSend,
     client::DraftTarget,
     model::{
-        ChatId, ClientCommand, DialogSummary, ExpressionPickerState, MessagePinAction,
-        SendDeliveryMode,
+        ChatId, ClientCommand, DialogSummary, ExpressionPickerState, FileProgress,
+        MessagePinAction, SendDeliveryMode,
     },
     parse_markdown, rebase_spans, schedule_now, scheduled_timestamp,
 };
@@ -854,6 +854,15 @@ impl ChatViewModel {
     pub(crate) fn on_download_document(&self, chat: ChatId, message_id: i64) {
         self.telegram
             .dispatch(ClientCommand::DownloadDocument { chat, message_id });
+    }
+
+    pub(crate) fn on_stop_download(&self, chat: ChatId, message_id: i64) {
+        self.telegram
+            .dispatch(ClientCommand::PauseDownload { chat, message_id });
+    }
+
+    pub(crate) fn downloads(&self) -> StateFlow<Arc<[FileProgress]>> {
+        self.telegram.downloads()
     }
 
     pub(crate) fn on_export_media(&self, chat: ChatId, message_id: i64) {

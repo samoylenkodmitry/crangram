@@ -17,6 +17,7 @@ mod dialog_list;
 mod dialog_rows;
 mod drop_handler;
 mod expression_picker;
+mod file_progress;
 mod folder_tabs;
 mod forum_topics;
 mod forward_dialog;
@@ -38,6 +39,7 @@ mod presentation;
 #[cfg(feature = "preview")]
 mod preview;
 mod reading_order;
+mod save_files;
 mod schedule_picker;
 mod scheduled_view;
 mod search_header;

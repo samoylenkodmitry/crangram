@@ -5,6 +5,7 @@ mod chat_info;
 mod chat_tools;
 mod discussion;
 mod discussion_peer;
+mod downloads;
 pub use discussion_peer::DiscussionPeer;
 mod draft_target;
 pub use draft_target::DraftTarget;
@@ -43,9 +44,10 @@ use crangram_voip::{
     tgcalls::TgCallsSession,
 };
 use cranpose_services::{
-    BackgroundWorkLease, InboxObserver, UdpSocketHandle, fill_random, observe_push_payloads,
-    push_token, request_push_registration, unix_time_ms,
+    BackgroundWorkLease, InboxObserver, MediaCache, UdpSocketHandle, fill_random,
+    observe_push_payloads, push_token, request_push_registration, unix_time_ms,
 };
+use downloads::FileDownload;
 use sync::{ArchiveState, DialogPageMode, MuteState, PinState};
 use transfers::MediaDcLink;
 use voip::{CallUiState, CallVideoPipeline};
@@ -58,14 +60,14 @@ use crate::{
         ActiveSessionSummary, AppSnapshot, AuthStage, ChannelMembershipAction, ChatId,
         ChatInfoView, ChatMessage, ClientCommand, ConnectionStatus, ContactSummary, DeliveryState,
         DialogSummary, DirtySlices, ExpressionPickerState, FolderPage, FolderTab,
-        InChatSearchState, MessageAttachment, MessageReadByState, PinnedMessageSummary,
-        RemoteVideoStream, SharedBytes, SharedMediaTab, TextSpan, VoipCallView,
+        InChatSearchState, MediaExport, MessageAttachment, MessageReadByState,
+        PinnedMessageSummary, RemoteVideoStream, SharedBytes, SharedMediaTab, TextSpan,
+        VoipCallView,
     },
     storage::{
         SessionRecord, clear_media_cache, list_media_keys, load_drafts, load_secrets, load_session,
         load_theme_override, save_session, save_theme_override,
     },
-    stream_cache::StreamCache,
     updates::{
         ChatRecord, DialogFilterRule, SyncState, UserRecord, extract_account_profile,
         format_rpc_error,
@@ -390,10 +392,9 @@ pub struct TelegramClient {
     pub(crate) last_call_ui_tick_ms: u64,
     pub(crate) pending_rpcs: HashMap<i64, PendingRpc>,
     pub(crate) typing_labels: HashMap<i64, (String, u64)>,
-    pub(crate) pending_export: Option<(String, Vec<u8>)>,
-    // The file of this message goes to the Save dialog as soon as it is here.
-    pub(crate) export_after_download: Option<(ChatId, i64)>,
-    pub(crate) stream_cache: Arc<StreamCache>,
+    pub(crate) pending_export: Option<MediaExport>,
+    pub(crate) media_cache: Option<MediaCache>,
+    pub(crate) file_downloads: Vec<FileDownload>,
     pub(crate) registered_push_token: Option<String>,
     incoming_push_flag: Arc<AtomicBool>,
     _push_observer: InboxObserver,
@@ -574,8 +575,8 @@ impl TelegramClient {
             pending_rpcs: HashMap::new(),
             typing_labels: HashMap::new(),
             pending_export: None,
-            export_after_download: None,
-            stream_cache: Arc::default(),
+            media_cache: downloads::cache(),
+            file_downloads: Vec::new(),
             registered_push_token: None,
             incoming_push_flag,
             _push_observer: push_observer,
@@ -813,6 +814,9 @@ impl TelegramClient {
             ClientCommand::DownloadDocument { chat, message_id } => {
                 messaging::handle_download_document(self, chat, message_id);
             }
+            ClientCommand::PauseDownload { chat, message_id } => {
+                downloads::pause(self, chat, message_id);
+            }
             ClientCommand::RequestExportMedia { chat, message_id } => {
                 messaging::handle_request_export_media(self, chat, message_id);
             }
@@ -903,7 +907,9 @@ impl TelegramClient {
                 if let Err(err) = clear_media_cache() {
                     log::warn!("failed to clear media cache: {err}");
                 }
-                self.stream_cache.clear();
+                if let Some(cache) = &self.media_cache {
+                    cache.clear();
+                }
                 self.cached_media_keys.clear();
                 self.status_banner = Some("Media cache cleared".to_owned());
                 self.mark_dirty();
@@ -950,6 +956,7 @@ impl TelegramClient {
         }
 
         transfers::drain_completed_downloads(self);
+        downloads::tick(self);
         transfers::drain_ready_uploads(self);
 
         if self.recording_voice {
@@ -1559,6 +1566,15 @@ impl TelegramClient {
         self.mark_dirty_slices(DirtySlices::ALL);
     }
 
+    // The photos and files of messages that the settings count.
+    fn cached_media_files(&self) -> usize {
+        let files = self
+            .media_cache
+            .as_ref()
+            .map_or(0, |cache| cache.stats().entry_count);
+        self.cached_media_keys.len() + files
+    }
+
     pub(crate) const fn mark_dirty_slices(&mut self, slices: DirtySlices) {
         self.dirty_rebuild.insert(slices);
         self.dirty_publish.insert(slices);
@@ -1823,7 +1839,7 @@ impl TelegramClient {
                     self.session.home_dc,
                     self.session.env,
                     push_status,
-                    self.cached_media_keys.len(),
+                    self.cached_media_files(),
                     self.secret_chats.len(),
                     self_avatar,
                 )
@@ -1875,6 +1891,14 @@ impl TelegramClient {
 
         if mask.intersects(DirtySlices::EXPORT) {
             self.cached_snapshot.pending_export = self.pending_export.clone();
+        }
+
+        if mask.intersects(DirtySlices::DOWNLOADS) {
+            self.cached_snapshot.downloads = self
+                .file_downloads
+                .iter()
+                .map(FileDownload::progress)
+                .collect();
         }
     }
 }
@@ -1943,6 +1967,7 @@ fn empty_snapshot() -> AppSnapshot {
         active_forum_topic_id: None,
         contact_search_results: Vec::new(),
         pending_export: None,
+        downloads: Arc::default(),
         dark_theme_override: None,
         has_more_dialogs: false,
         dialogs_loading: false,

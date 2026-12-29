@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use crangram_mtproto::{DcId, Environment};
 use crangram_secret::{SecretChat, decode_chats, encode_chats};
-use cranpose_services::blob_store;
+use cranpose_services::{MediaCache, application_directories, blob_store};
 use zeroize::Zeroize;
 
 use crate::{
@@ -18,6 +18,11 @@ use crate::{
 
 /// Blob store namespace owning all CranGram persisted records.
 pub const STORE_NAMESPACE: &str = "crangram";
+
+const MEDIA_FOLDER: &str = "media";
+const MOST_MEDIA_BYTES: u64 = 2 << 30;
+// Versions before 0.1.18 kept the pieces of streamed files here.
+const OLD_STREAM_NAMESPACE: &str = "crangram-stream";
 
 /// Blob key for the primary MTProto session record.
 pub const SESSION_KEY: &str = "session";
@@ -590,7 +595,7 @@ pub fn sniff_media_mime(bytes: &[u8], file_name: &str) -> &'static str {
         return "video/webm";
     }
     if bytes.len() >= 4 && &bytes[0..4] == b"OggS" {
-        return "audio/ogg";
+        return OGG_MIME;
     }
     if bytes.len() >= 4 && &bytes[0..4] == b"fLaC" {
         return "audio/flac";
@@ -617,7 +622,7 @@ pub fn sniff_media_mime(bytes: &[u8], file_name: &str) -> &'static str {
     } else if lower.ends_with(".m4a") || lower.ends_with(".aac") {
         "audio/mp4"
     } else if lower.ends_with(".ogg") || lower.ends_with(".oga") || lower.ends_with(".opus") {
-        "audio/ogg"
+        OGG_MIME
     } else if lower.ends_with(".flac") {
         "audio/flac"
     } else if lower.ends_with(".wav") {
@@ -627,6 +632,40 @@ pub fn sniff_media_mime(bytes: &[u8], file_name: &str) -> &'static str {
     } else {
         "video/mp4"
     }
+}
+
+/// The type of an audio file that plays as a voice note.
+pub const OGG_MIME: &str = "audio/ogg";
+
+/// The type of a video or an audio file for its player. The sender chooses the type in the
+/// message, so some files have none that a player knows.
+#[must_use]
+pub fn playable_mime(mime_type: &str, file_name: &str) -> String {
+    let given = mime_type.to_ascii_lowercase();
+    if given.starts_with("video/") || given.starts_with("audio/") {
+        given
+    } else {
+        sniff_media_mime(&[], file_name).to_owned()
+    }
+}
+
+/// Opens the files that play or load by parts. They stay in the cache folder of the application.
+pub(crate) fn open_media_cache() -> Result<MediaCache, ClientError> {
+    remove_old_stream_pieces()?;
+    let folder = application_directories()
+        .map_err(|error| ClientError::MediaFolder(error.to_string()))?
+        .cache
+        .join(MEDIA_FOLDER);
+    MediaCache::open(folder, MOST_MEDIA_BYTES)
+        .map_err(|error| ClientError::MediaFolder(error.to_string()))
+}
+
+fn remove_old_stream_pieces() -> Result<(), ClientError> {
+    let store = blob_store();
+    for key in store.list_keys(OLD_STREAM_NAMESPACE)? {
+        store.remove(OLD_STREAM_NAMESPACE, &key)?;
+    }
+    Ok(())
 }
 
 /// Reads a cached media blob stored under `media_<key>`.

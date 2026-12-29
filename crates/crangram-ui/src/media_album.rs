@@ -470,7 +470,7 @@ fn AlbumTile(
                     .background(palette.code_bg)
                     .clip_to_bounds()
                     .clickable(move |_: Point| {
-                        if !downloading {
+                        if !(downloading && is_gif) {
                             media_vm.get().on_play_video(req.clone());
                         }
                     }),
@@ -495,7 +495,7 @@ fn AlbumTile(
                             .rounded_corners(17.0),
                         BoxSpec::new().content_alignment(Alignment::CENTER),
                         move || {
-                            if downloading {
+                            if downloading && is_gif {
                                 CircularProgressIndicator(
                                     Modifier::empty().size_points(16.0, 16.0),
                                     Color::from_rgb_u8(255, 255, 255),

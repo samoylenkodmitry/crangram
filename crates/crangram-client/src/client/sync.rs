@@ -7,7 +7,7 @@ use crangram_tl::{
 use cranpose_services::{PushPlatform, push_token, unix_time_secs};
 
 use super::{
-    PendingRpc, TelegramClient, auth,
+    PendingRpc, TelegramClient, auth, downloads,
     messaging::{self, MessageOrigin},
     secret, voip,
 };
@@ -1570,12 +1570,15 @@ pub(crate) fn register_extracted_media(
     }
     if let Some(target) = extracted.deferred_download.take() {
         let doc_key = (extracted.chat.stable_key(), extracted.message.id);
-        c.pending_doc_downloads.insert(doc_key, target);
-        messaging::mark_media_downloaded_from_cache(
+        let is_whole = messaging::mark_media_downloaded_from_cache(
             c,
             &cache_key,
             &mut extracted.message.attachment,
         );
+        if !is_whole {
+            downloads::mark_known(c, &target, extracted.chat, &mut extracted.message);
+        }
+        c.pending_doc_downloads.insert(doc_key, target);
     }
 }
 

@@ -1,0 +1,286 @@
+//! A file of a chat loads to the disk and goes to the Save dialog.
+
+use std::fs;
+
+use crangram_client::{
+    media::{CloudDocKind, DownloadTarget, MediaQueue, PartsFor},
+    model::{ClientCommand, ExportContent, MessageAttachment},
+    storage::{STORE_NAMESPACE, media_blob_key, message_media_cache_key},
+};
+use crangram_tl::api::{enums, functions, types};
+use cranpose_services::{BlobStore, MediaByteSource, MediaCache, ProgressiveMedia};
+use tempfile::TempDir;
+
+use crate::support::{
+    CHAT, Reply, SignedIn,
+    blobs::{Blobs, lock},
+    calls,
+    cinema::{
+        Asked, FILM, PART, cinema, film, film_message, film_message_of, play, read, settle, stream,
+        wait_for_film,
+    },
+    file, file_part, history,
+};
+
+const COPY: i32 = 42;
+
+fn save(app: &mut SignedIn, message_id: i32) -> Vec<u8> {
+    app.client.dispatch(ClientCommand::RequestExportMedia {
+        chat: CHAT,
+        message_id: i64::from(message_id),
+    });
+    assert!(app.tick_until(|client| client.snapshot_ref().pending_export.is_some()));
+    let export = app.client.snapshot_ref().pending_export.clone();
+    match export.expect("an export").content {
+        ExportContent::File(media) => fs::read(media.path().expect("a whole file")),
+        ExportContent::Bytes(bytes) => Ok(bytes.to_vec()),
+    }
+    .expect("the bytes of the file")
+}
+
+fn download(app: &mut SignedIn) {
+    app.client.dispatch(ClientCommand::DownloadDocument {
+        chat: CHAT,
+        message_id: i64::from(FILM),
+    });
+}
+
+// Each part of the file came from the data center one time.
+fn assert_each_part_once(asked: &Asked, size: usize) {
+    let mut offsets = lock(asked).clone();
+    offsets.sort_unstable();
+    let parts: Vec<_> = (0..size).step_by(PART).collect();
+    assert_eq!(offsets, parts);
+}
+
+#[test]
+fn a_save_during_the_film_asks_only_for_the_missing_parts() {
+    let size = (8 << 20) + 5;
+    let (asked, answer) = cinema(size, |_| None);
+    let mut app = SignedIn::new(answer);
+    let stream = play(&mut app, size);
+    let middle = 3 << 20;
+    read(&mut app, &stream, middle, 2 << 20).unwrap();
+
+    assert!(save(&mut app, FILM) == film(0..size));
+
+    assert_each_part_once(&asked, size);
+    wait_for_film(&mut app, true);
+    assert!(read(&mut app, &stream, 0, size).unwrap() == film(0..size));
+    assert_each_part_once(&asked, size);
+}
+
+#[test]
+fn a_save_after_the_film_asks_only_for_the_missing_parts() {
+    let size = (8 << 20) + 5;
+    let (asked, answer) = cinema(size, |_| None);
+    let mut app = SignedIn::new(answer);
+    let stream = play(&mut app, size);
+    read(&mut app, &stream, 0, 2 << 20).unwrap();
+    settle(&mut app);
+    drop(stream);
+
+    assert!(save(&mut app, FILM) == film(0..size));
+
+    assert_each_part_once(&asked, size);
+}
+
+#[test]
+fn a_file_of_a_download_plays_and_saves_without_a_request() {
+    let size = (3 << 20) + 5;
+    let (asked, answer) = cinema(size, |_| None);
+    let mut app = SignedIn::new(answer);
+    wait_for_film(&mut app, false);
+    download(&mut app);
+    wait_for_film(&mut app, true);
+    lock(&asked).clear();
+
+    let stream = stream(&mut app, FILM, size);
+    let end = size - 1000;
+    assert_eq!(read(&mut app, &stream, end, 2000).unwrap(), film(end..size));
+    assert!(save(&mut app, FILM) == film(0..size));
+
+    assert_eq!(*lock(&asked), [0_usize; 0]);
+}
+
+#[test]
+fn a_file_over_64_mebibytes_goes_to_the_save_dialog() {
+    let size = (64 << 20) + 7;
+    let (asked, answer) = cinema(size, |_| None);
+    let mut app = SignedIn::new(answer);
+    wait_for_film(&mut app, false);
+
+    assert!(save(&mut app, FILM) == film(0..size));
+
+    assert_each_part_once(&asked, size);
+}
+
+#[test]
+fn a_stopped_download_goes_on_from_its_last_part() {
+    let size = (8 << 20) + 5;
+    let (asked, answer) = cinema(size, |_| None);
+    let mut app = SignedIn::new(answer);
+    wait_for_film(&mut app, false);
+    download(&mut app);
+    assert!(app.tick_until(|client| {
+        let downloads = &client.snapshot_ref().downloads;
+        matches!(**downloads, [file] if (20..90).contains(&file.percent))
+    }));
+
+    // Nothing new leaves the client, and the parts on the way still come to an open file.
+    let stream = stream(&mut app, FILM, size);
+    app.client.dispatch(ClientCommand::PauseDownload {
+        chat: CHAT,
+        message_id: i64::from(FILM),
+    });
+    settle(&mut app);
+    let before = lock(&asked).len();
+    settle(&mut app);
+    assert_eq!(lock(&asked).len(), before);
+    assert!(app.client.snapshot_ref().downloads.is_empty());
+    wait_for_film(&mut app, false);
+    drop(stream);
+
+    download(&mut app);
+    wait_for_film(&mut app, true);
+    assert_each_part_once(&asked, size);
+}
+
+#[test]
+fn a_post_and_its_copy_share_one_file() {
+    let size = (2 << 20) + 5;
+    let asked = Asked::default();
+    let log = Asked::clone(&asked);
+    let mut app = SignedIn::new(move |query: &[u8]| {
+        if calls::<functions::messages::GetHistory>(query) {
+            let media = film_message_of(FILM, size);
+            return Reply::Result(history(&[(FILM, media.clone()), (COPY, media)]));
+        }
+        let Some((_, offset, limit)) = file_part(query) else {
+            return Reply::unknown();
+        };
+        lock(&log).push(offset);
+        file(film(offset..size.min(offset + limit)))
+    });
+    let post = play(&mut app, size);
+    read(&mut app, &post, 0, size).unwrap();
+
+    assert!(save(&mut app, COPY) == film(0..size));
+
+    assert_each_part_once(&asked, size);
+}
+
+#[test]
+fn a_download_that_the_server_refuses_can_start_again() {
+    let size = (1 << 20) + 5;
+    let mut refused = false;
+    let (_, answer) = cinema(size, move |_| {
+        let refuse = !std::mem::replace(&mut refused, true);
+        refuse.then(|| Reply::Error(400, "LOCATION_INVALID".to_owned()))
+    });
+    let mut app = SignedIn::new(answer);
+    wait_for_film(&mut app, false);
+    download(&mut app);
+    assert!(app.tick_until(|client| {
+        let banner = &client.snapshot_ref().status_banner;
+        banner
+            .as_ref()
+            .is_some_and(|text| text.contains("LOCATION_INVALID"))
+    }));
+    assert!(
+        app.client
+            .snapshot_ref()
+            .active_messages
+            .iter()
+            .all(|message| {
+                !matches!(
+                    message.attachment,
+                    Some(MessageAttachment::Video {
+                        downloading: true,
+                        ..
+                    })
+                )
+            })
+    );
+
+    download(&mut app);
+
+    wait_for_film(&mut app, true);
+}
+
+fn gif(size: usize) -> enums::MessageMedia {
+    let mut media = film_message(size);
+    if let enums::MessageMedia::Document(message) = &mut media
+        && let Some(enums::Document::Document(document)) = &mut message.document
+    {
+        document.attributes.push(enums::DocumentAttribute::Animated(
+            types::DocumentAttributeAnimated {},
+        ));
+    }
+    media
+}
+
+#[test]
+fn a_gif_of_an_earlier_run_plays_from_the_blob_store() {
+    let size = 300_000;
+    let blobs = Blobs::default();
+    let key = media_blob_key(&message_media_cache_key(CHAT, i64::from(FILM)));
+    blobs
+        .write(STORE_NAMESPACE, &key, &film(0..size))
+        .expect("a blob");
+    let asked = Asked::default();
+    let log = Asked::clone(&asked);
+    let mut app = SignedIn::with_blobs(blobs, move |query: &[u8]| {
+        if calls::<functions::messages::GetHistory>(query) {
+            return Reply::Result(history(&[(FILM, gif(size))]));
+        }
+        if let Some((_, offset, _)) = file_part(query) {
+            lock(&log).push(offset);
+        }
+        Reply::unknown()
+    });
+    wait_for_film(&mut app, true);
+
+    let stream = stream(&mut app, FILM, size);
+
+    assert!(read(&mut app, &stream, 0, size).unwrap() == film(0..size));
+    assert!(save(&mut app, FILM) == film(0..size));
+    assert_eq!(*lock(&asked), [0_usize; 0]);
+}
+
+#[test]
+fn a_player_gets_its_parts_before_a_download() {
+    let folder = TempDir::new().expect("a folder");
+    let cache = MediaCache::open(folder.path(), 1 << 30).expect("a cache");
+    let film = cache.open_media("film", 1 << 30, PART as u64);
+    let book = cache.open_media("book", 1 << 30, PART as u64);
+    let mut queue = MediaQueue::new();
+    let bring = |queue: &mut MediaQueue, media: &ProgressiveMedia, doc_id, reader| {
+        let target = DownloadTarget::CloudDocument {
+            chat: CHAT,
+            message_id: doc_id,
+            doc_id,
+            access_hash: 1,
+            file_reference: vec![1],
+            dc_id: 2,
+            kind: CloudDocKind::File,
+            file_name: "file".to_owned(),
+            mime_type: "video/mp4".to_owned(),
+        };
+        queue.bring_parts(media, target, reader);
+    };
+    bring(&mut queue, &film, 1, PartsFor::Playback);
+    film.read_at(0, &mut [0; 1], std::time::Duration::ZERO)
+        .expect_err("a part that is not here");
+    let _download = book.download();
+    bring(&mut queue, &book, 2, PartsFor::Download);
+
+    let mut order = Vec::new();
+    while let Some(part) = queue.next_download_part_for_dc(2) {
+        if let enums::InputFileLocation::InputDocumentFileLocation(file) = part.request.location {
+            order.push(file.id);
+        }
+    }
+
+    assert_eq!(order, [1, 1, 1, 1, 2, 2, 2, 2]);
+}

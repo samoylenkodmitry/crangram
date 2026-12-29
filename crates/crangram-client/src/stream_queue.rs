@@ -1,9 +1,10 @@
-//! The requests that feed the streams of open players.
+//! The requests for the parts of files that play or load to the disk.
 
 use std::collections::BTreeMap;
 
 use crangram_mtproto::RpcErrorInfo;
 use crangram_tl::api::{enums, functions};
+use cranpose_services::{MediaDemand, ProgressiveMedia};
 
 use crate::{
     cdn::{CdnRoute, Proof},
@@ -11,8 +12,10 @@ use crate::{
         CdnHomeRequest, DOWNLOAD_PART_BYTES, DownloadTarget, OutboundCdnDownloadPart,
         OutboundDownloadPart,
     },
-    media_stream::{MediaStream, PART_BYTES, StreamFeed},
 };
+
+/// The bytes of one part. A request to a data center asks for one part.
+pub(crate) const PART_BYTES: u64 = DOWNLOAD_PART_BYTES as u64;
 
 const MOST_REQUESTS_PER_DC: usize = 8;
 const MOST_RETRIES: u8 = 5;
@@ -29,6 +32,15 @@ pub(crate) enum PartSource {
     Cdn,
 }
 
+/// Who needs the parts of a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PartsFor {
+    /// A player. The file that a player opened last goes first.
+    Playback,
+    /// A download to the disk. It gets the requests that no player needs.
+    Download,
+}
+
 /// Gives out the numbers of jobs and requests.
 #[derive(Default)]
 pub(crate) struct Ids(u64);
@@ -41,7 +53,7 @@ impl Ids {
     }
 }
 
-/// The streams of all open players.
+/// The files whose parts load now. The last one goes first.
 #[derive(Default)]
 pub(crate) struct StreamQueue {
     jobs: Vec<StreamJob>,
@@ -49,7 +61,7 @@ pub(crate) struct StreamQueue {
 
 struct StreamJob {
     id: u64,
-    feed: StreamFeed,
+    demand: MediaDemand,
     target: DownloadTarget,
     dc_id: i16,
     cdn: Option<CdnFile>,
@@ -88,15 +100,35 @@ enum Question {
 }
 
 impl StreamQueue {
-    pub(crate) fn open(&mut self, id: u64, stream: &MediaStream, target: DownloadTarget) {
-        // The parts of a file from a secret chat are encrypted, and a player cannot read them.
-        if !matches!(target, DownloadTarget::CloudDocument { .. }) {
-            stream.fail("the file has to load whole");
+    pub(crate) fn open(
+        &mut self,
+        id: u64,
+        media: &ProgressiveMedia,
+        target: DownloadTarget,
+        reader: PartsFor,
+    ) {
+        self.drop_closed();
+        let known = self
+            .jobs
+            .iter()
+            .position(|job| job.target.is_same_document(&target));
+        if let Some(at) = known {
+            if reader == PartsFor::Playback {
+                self.jobs[at..].rotate_left(1);
+            }
             return;
         }
-        self.jobs.push(StreamJob {
+        let Some(demand) = media.take_demand() else {
+            return;
+        };
+        // The parts of a file from a secret chat are encrypted, and a player cannot read them.
+        if !matches!(target, DownloadTarget::CloudDocument { .. }) {
+            demand.fail("the file has to load whole");
+            return;
+        }
+        let job = StreamJob {
             id,
-            feed: stream.feed(),
+            demand,
             dc_id: target.dc_id().max(1),
             target,
             cdn: None,
@@ -104,7 +136,11 @@ impl StreamQueue {
             retries: 0,
             wait_until_ms: 0,
             reference: Reference::Valid,
-        });
+        };
+        match reader {
+            PartsFor::Playback => self.jobs.push(job),
+            PartsFor::Download => self.jobs.insert(0, job),
+        }
     }
 
     /// The next job that needs a new file reference, with the target that lost it.
@@ -126,18 +162,18 @@ impl StreamQueue {
             job.target = target;
             job.reference = Reference::Valid;
         } else {
-            job.feed.fail("the message has another file now");
+            job.demand.fail("the message has another file now");
         }
     }
 
-    /// Drops the jobs that lost their player.
+    /// Drops the jobs that failed or that nobody needs any more.
     pub(crate) fn drop_closed(&mut self) {
-        self.jobs.retain(|job| job.feed.is_read());
+        self.jobs.retain(|job| job.demand.is_open());
     }
 
     pub(crate) fn clear(&mut self) {
         for job in self.jobs.drain(..) {
-            job.feed.fail("the account is closed");
+            job.demand.fail("the account is closed");
         }
     }
 
@@ -204,7 +240,6 @@ impl StreamQueue {
         if on_the_way >= MOST_REQUESTS_PER_DC {
             return None;
         }
-        // The player that opened last is the one on the screen.
         self.jobs
             .iter_mut()
             .rev()
@@ -262,7 +297,7 @@ impl StreamQueue {
                             reuploads: 0,
                         });
                     }
-                    Err(reason) => job.feed.fail(reason),
+                    Err(reason) => job.demand.fail(reason),
                 }
             }
         }
@@ -285,7 +320,7 @@ impl StreamQueue {
             enums::upload::CdnFile::ReuploadNeeded(needed) => {
                 cdn.reuploads += 1;
                 if cdn.reuploads > MOST_RETRIES {
-                    job.feed.fail("the CDN data center lost the file");
+                    job.demand.fail("the CDN data center lost the file");
                 } else if cdn.question.is_none() {
                     cdn.ask(Question::Reupload(needed.request_token));
                 }
@@ -297,7 +332,7 @@ impl StreamQueue {
                         cdn.unproven.insert(part, chunk.bytes);
                         job.prove(None);
                     }
-                    Err(reason) => job.feed.fail(reason),
+                    Err(reason) => job.demand.fail(reason),
                 }
             }
         }
@@ -332,7 +367,7 @@ impl StreamQueue {
             .iter()
             .find(|job| job.id == id || job.requests.iter().any(|request| request.id == id));
         if let Some(job) = job {
-            job.feed.fail(reason);
+            job.demand.fail(reason);
         }
         job.is_some()
     }
@@ -340,7 +375,7 @@ impl StreamQueue {
     pub(crate) fn fail_cdn(&self, dc_id: i16, reason: &str) {
         for job in &self.jobs {
             if job.dc_id == dc_id && job.cdn.is_some() {
-                job.feed.fail(reason);
+                job.demand.fail(reason);
             }
         }
     }
@@ -368,7 +403,7 @@ impl StreamQueue {
             job.requests.clear();
             job.reference = Reference::Expired;
         } else {
-            job.feed.fail(&error.message);
+            job.demand.fail(&error.message);
         }
         None
     }
@@ -419,7 +454,7 @@ impl StreamJob {
         if waits {
             return None;
         }
-        self.feed.wanted(|part| {
+        self.demand.next_part(|part| {
             self.requests.iter().any(|request| request.part == part)
                 || self
                     .cdn
@@ -435,22 +470,15 @@ impl StreamJob {
     }
 
     fn deliver(&mut self, part: u64, bytes: Vec<u8>) {
-        let expected = self
-            .feed
-            .size()
-            .map(|size| size.saturating_sub(part * PART_BYTES).min(PART_BYTES));
-        if expected.is_none_or(|expected| expected == bytes.len() as u64) {
-            self.retries = 0;
-            self.feed.deliver(part, bytes);
-        } else {
-            self.feed
-                .fail("the data center sent a part of another size");
+        match self.demand.deliver(part, bytes) {
+            Ok(()) => self.retries = 0,
+            Err(error) => self.demand.fail(error.to_string()),
         }
     }
 
     // `asked_for` is the offset of the hashes that the home data center just answered.
     fn prove(&mut self, asked_for: Option<i64>) {
-        let (Some(cdn), Some(size)) = (&mut self.cdn, self.feed.size()) else {
+        let (Some(cdn), Some(size)) = (&mut self.cdn, self.demand.size()) else {
             return;
         };
         let mut proven = Vec::new();
@@ -463,7 +491,7 @@ impl StreamJob {
                     }
                 }
                 Proof::NeedsHash(_) | Proof::Wrong => {
-                    self.feed.fail("a hash of the file does not match");
+                    self.demand.fail("a hash of the file does not match");
                     return;
                 }
             }

@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use crangram_mtproto::Environment;
 use crangram_voip::protocol::{CallEndReason, CallId, CallMedia, CallState, EndpointKind};
-use cranpose_services::DecodedFrames;
+use cranpose_services::{DecodedFrames, ProgressiveMedia};
 
 use crate::{
     Discussion, DiscussionAction, DiscussionTarget, MediaStream, PostComments, ScheduledAction,
@@ -162,8 +162,10 @@ impl DirtySlices {
     pub const EXPRESSION: Self = Self(1 << 13);
     /// Scheduled message queue or delivery confirmation changed.
     pub const SCHEDULED: Self = Self(1 << 14);
+    /// A file loaded more of its parts, began or ended.
+    pub const DOWNLOADS: Self = Self(1 << 15);
     /// Every snapshot domain changed.
-    pub const ALL: Self = Self((1 << 15) - 1);
+    pub const ALL: Self = Self(u16::MAX);
 
     /// Returns whether no bits are set.
     #[must_use]
@@ -1176,6 +1178,35 @@ pub struct ForumTopicSummary {
     pub time_label: String,
 }
 
+/// A file that waits for the platform Save dialog.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MediaExport {
+    /// The name that the dialog suggests.
+    pub file_name: String,
+    /// The bytes or their place.
+    pub content: ExportContent,
+}
+
+/// What the platform Save dialog writes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExportContent {
+    /// A photo, a voice note or a file of a secret chat.
+    Bytes(SharedBytes),
+    /// A whole file on the disk. It stays there at least as long as this handle.
+    File(ProgressiveMedia),
+}
+
+/// How much of a file is here while it loads to the disk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileProgress {
+    /// The chat of the message.
+    pub chat: ChatId,
+    /// The message that carries the file.
+    pub message_id: i64,
+    /// The part of the bytes that is here, in percent.
+    pub percent: u8,
+}
+
 /// Complete immutable snapshot published to Cranpose UI after each client tick.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AppSnapshot {
@@ -1273,8 +1304,10 @@ pub struct AppSnapshot {
     pub active_forum_topic_id: Option<i32>,
     /// Remote `@username` / contact search results for `NewChatDialog`.
     pub contact_search_results: Vec<ContactSummary>,
-    /// Document/photo ready to export via the platform Save dialog (`(file_name, bytes)`).
-    pub pending_export: Option<(String, Vec<u8>)>,
+    /// The file that waits for the platform Save dialog.
+    pub pending_export: Option<MediaExport>,
+    /// The files that load to the disk now.
+    pub downloads: Arc<[FileProgress]>,
     /// Whether dark theme preference is enabled (`None` = follow OS).
     pub dark_theme_override: Option<bool>,
     /// Whether more dialogs are available on the server past the loaded slice.
@@ -1529,14 +1562,21 @@ pub enum ClientCommand {
     SearchContacts(String),
     /// Brings the bytes of a video or an audio file while its player reads the stream.
     StreamMedia(MediaStream),
-    /// Starts downloading a document attachment.
+    /// Loads the missing parts of a file attachment.
     DownloadDocument {
         /// Target chat.
         chat: ChatId,
         /// Message ID.
         message_id: i64,
     },
-    /// Requests the cached bytes of a downloaded document or photo for saving to disk.
+    /// Stops the download of a file. The parts that are here stay.
+    PauseDownload {
+        /// Target chat.
+        chat: ChatId,
+        /// Message ID.
+        message_id: i64,
+    },
+    /// Gives a file or a photo to the platform Save dialog after its missing parts load.
     RequestExportMedia {
         /// Target chat.
         chat: ChatId,

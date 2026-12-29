@@ -1,7 +1,5 @@
 // Root CranGram composable shell on coroflow ViewModels, Flows, and cranpose-navigation.
 
-use std::cell::RefCell;
-
 use coroflow::MainScope;
 #[cfg(feature = "preview")]
 use crangram_client::model::AppSnapshot;
@@ -15,10 +13,9 @@ use cranpose::{
     prelude::{
         Alignment, BackHandler, Box, BoxSpec, CollectEvents, Color, Column, ColumnSpec,
         CompositionLocalProvider, EdgeInsets, FileFilter, FilePickerOptions, Key, KeyEvent,
-        KeyEventType, LinearArrangement, Modifier, Row, RowSpec, SaveDocumentRequest, Size, Text,
-        UnhandledKeyEvents, VerticalAlignment, composable, key, local_indication,
-        local_safe_area_insets, rememberDragAndDropDrops, rememberMutableStateOf,
-        rememberOpenFileLauncher, rememberSaveDocumentLauncher, window_insets, write_all,
+        KeyEventType, LinearArrangement, Modifier, Row, RowSpec, Size, Text, UnhandledKeyEvents,
+        VerticalAlignment, composable, key, local_indication, local_safe_area_insets,
+        rememberDragAndDropDrops, rememberMutableStateOf, rememberOpenFileLauncher, window_insets,
     },
     text::FontWeight,
 };
@@ -49,12 +46,13 @@ use crate::{
         AppEvent, AppMessages, AttachmentKind, CallPresentation, CallViewModel, GlassPanel,
         GlassViewModel, MediaPlayerViewModel,
     },
+    save_files::SaveExportedFiles,
     scheduled_view::ScheduledSlot,
     secret_sheet::SecretChatSheet,
     settings_view::SettingsDialog,
     theme::{ApplySystemBars, CrangramPalette, palette, text_style},
     tide::TideSurface,
-    widgets::{Callback, mime_from_file_name},
+    widgets::Callback,
 };
 
 const SPLIT_BREAKPOINT_DP: f32 = 720.0;
@@ -82,21 +80,6 @@ impl AppDriver {
     fn start(scope: MainScope, telegram: &TelegramRepository) -> Self {
         telegram.start(&scope);
         Self { _scope: scope }
-    }
-}
-
-#[derive(Default)]
-struct ExportBuffer {
-    bytes: RefCell<Option<Vec<u8>>>,
-}
-
-impl ExportBuffer {
-    fn store(&self, bytes: Vec<u8>) {
-        *self.bytes.borrow_mut() = Some(bytes);
-    }
-
-    fn take(&self) -> Option<Vec<u8>> {
-        self.bytes.borrow_mut().take()
     }
 }
 
@@ -279,8 +262,8 @@ fn AuthorizedShell(
         },
     );
 
-    let export_buffer = rememberHandle(ExportBuffer::default);
-    let export_scope = rememberCoroutineScope();
+    SaveExportedFiles(services);
+    let file_scope = rememberCoroutineScope();
     CollectEvents(rememberDragAndDropDrops(), (), move |dropped| {
         if drop_gate.get().take_handled() {
             return;
@@ -296,7 +279,7 @@ fn AuthorizedShell(
             if !dropped.items.is_empty() {
                 let repo = services.get().telegram.clone();
                 send_dropped_items(
-                    export_scope,
+                    file_scope,
                     group_chat,
                     dropped.items,
                     move |_, file_name, mime_type, bytes| {
@@ -336,7 +319,7 @@ fn AuthorizedShell(
         if !dropped.items.is_empty() {
             let repo = services.get().telegram.clone();
             send_dropped_items(
-                export_scope,
+                file_scope,
                 chat_id,
                 dropped.items,
                 move |chat, file_name, mime_type, bytes| {
@@ -353,24 +336,6 @@ fn AuthorizedShell(
             pending_dropped_text.set(Some((chat_id, text)));
         }
     });
-    let save_launcher = rememberSaveDocumentLauncher("crangram.export-media", move |result| {
-        let bytes = export_buffer.get().take();
-        let (Ok(Some(sink)), Some(payload)) = (result, bytes) else {
-            return;
-        };
-        export_scope.get().launch(async move {
-            if let Err(err) = write_all(&sink, payload).await {
-                log::warn!("failed to write exported media: {err}");
-            }
-        });
-    });
-    CollectFlow((), services.get().telegram.exports(), move |payload| {
-        let mime = mime_from_file_name(&payload.file_name);
-        export_buffer.get().store(payload.bytes);
-        save_launcher
-            .launch(SaveDocumentRequest::new(payload.file_name, mime).with_title("Save file"));
-    });
-
     // A layout change can briefly mount two chat panes. Keep the picker and its
     // original destination alive across the transition.
     #[derive(Clone, Copy, PartialEq, Eq)]
@@ -389,7 +354,7 @@ fn AuthorizedShell(
             return;
         };
         let repo = services.get().telegram.clone();
-        export_scope.get().launch(async move {
+        file_scope.get().launch(async move {
             let meta = handle.metadata();
             let (name, mime) = match kind {
                 AttachmentKind::Photo => ("photo.jpg", "image/jpeg"),

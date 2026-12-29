@@ -322,7 +322,7 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     c.dialog_search = crate::DirectorySearch::default();
     c.contact_search = crate::DirectorySearch::default();
     c.pending_export = None;
-    c.export_after_download = None;
+    c.file_downloads.clear();
     for chat in &mut c.secret_chats {
         chat.discard();
     }

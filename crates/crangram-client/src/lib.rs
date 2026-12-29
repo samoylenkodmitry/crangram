@@ -29,7 +29,6 @@ pub mod rich_text;
 pub mod scheduled;
 mod search;
 pub mod storage;
-mod stream_cache;
 mod stream_queue;
 mod topic_history;
 pub use topic_history::TopicHistory;
