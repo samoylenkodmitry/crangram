@@ -159,7 +159,20 @@ fn answered_quiz_shows_explanation_and_hides_retract() {
     quiz_robot.wait_for_motion();
     assert!(quiz_robot.find_by_tag("poll-refresh-btn").click());
     quiz_robot.wait_for_motion();
+    // First tap on Stop poll asks for confirmation without dispatching ClosePoll.
     assert!(quiz_robot.find_by_tag("poll-close-btn").click());
+    quiz_robot.wait_for_motion();
+    assert!(
+        !commands
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::ClosePoll { .. }))
+    );
+    assert!(quiz_robot.find_by_tag("poll-close-cancel-btn").click());
+    quiz_robot.wait_for_motion();
+    assert!(quiz_robot.find_by_tag("poll-close-btn").click());
+    quiz_robot.wait_for_motion();
+    assert!(quiz_robot.find_by_tag("poll-close-confirm-btn").click());
     quiz_robot.wait_for_motion();
     assert!(commands.borrow().iter().any(|cmd| matches!(
         cmd,

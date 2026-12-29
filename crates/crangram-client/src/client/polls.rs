@@ -262,14 +262,16 @@ pub(crate) fn handle_refresh_poll_results(c: &mut TelegramClient, chat: ChatId, 
     if chat.is_secret() {
         return;
     }
+    let Some(poll_info) = find_poll(c, chat, message_id) else {
+        return;
+    };
     let Some(peer) = c.input_peer_for(chat) else {
         return;
     };
-    let poll_hash = find_poll(c, chat, message_id).map_or(0, |p| p.poll_hash);
     let req = functions::messages::GetPollResults {
         peer,
         msg_id: message_id as i32,
-        poll_hash,
+        poll_hash: poll_info.poll_hash,
     };
     c.send_rpc_tracked(&req, PendingRpc::GetPollResults);
 }
@@ -505,18 +507,7 @@ fn find_poll(c: &TelegramClient, chat: ChatId, message_id: i64) -> Option<PollSn
     {
         return Some(snapshot);
     }
-    if let Some(discussion) = &c.discussion
-        && let Some(msg) = discussion
-            .view
-            .messages
-            .iter()
-            .chain(discussion.view.root_messages.iter())
-            .find(|m| m.id == message_id)
-        && let Some(snapshot) = poll_from_message(msg)
-    {
-        return Some(snapshot);
-    }
-    None
+    super::discussion::find_message(c, chat, message_id).and_then(poll_from_message)
 }
 
 fn poll_from_message(msg: &crate::model::ChatMessage) -> Option<PollSnapshot> {

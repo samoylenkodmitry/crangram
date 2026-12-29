@@ -3,9 +3,12 @@
 
 use std::sync::{Arc, Mutex};
 
-use crangram_client::{ChatId, ClientCommand, MessageAttachment, PollDraft, TextStyleKind};
+use crangram_client::{
+    ChatId, ClientCommand, DiscussionAction, DiscussionTarget, MessageAttachment, PollDraft,
+    TextStyleKind,
+};
 use crangram_tl::{
-    TlDeserialize, TlSerialize,
+    TlDeserialize, TlSerialize, TlWriter,
     api::{enums, functions, types},
 };
 
@@ -772,4 +775,282 @@ fn public_poll_voters_filter_paginate_and_refuse_anonymous_polls() {
     app.client.dispatch(ClientCommand::ClosePollVoters);
     app.client.tick();
     assert!(app.client.snapshot().poll_voters.is_none());
+}
+
+fn discussion_channel_chat(id: i64, title: &str, kind: u32) -> enums::Chat {
+    let mut wire = TlWriter::new();
+    wire.write_u32(types::Channel::CONSTRUCTOR_ID);
+    wire.write_u32(1 << 13 | kind);
+    wire.write_u32(0);
+    wire.write_i64(id);
+    wire.write_i64(123);
+    wire.write_str(title);
+    types::ChatPhotoEmpty.serialize_boxed(&mut wire);
+    wire.write_i32(1);
+    enums::Chat::from_bytes(wire.as_slice()).expect("channel chat")
+}
+
+fn plain_text_message(peer: enums::Peer, id: i32, text: &str) -> enums::Message {
+    enums::Message::Message(Box::new(types::Message {
+        out: true,
+        mentioned: false,
+        media_unread: false,
+        silent: false,
+        post: false,
+        from_scheduled: false,
+        legacy: false,
+        edit_hide: false,
+        pinned: false,
+        noforwards: false,
+        invert_media: false,
+        offline: false,
+        video_processing_pending: false,
+        paid_suggested_post_stars: false,
+        paid_suggested_post_ton: false,
+        id,
+        from_id: Some(enums::Peer::User(types::PeerUser { user_id: 5 })),
+        from_boosts_applied: None,
+        from_rank: None,
+        peer_id: peer,
+        saved_peer_id: None,
+        fwd_from: None,
+        via_bot_id: None,
+        via_business_bot_id: None,
+        reply_to: None,
+        date: 1_700_000_100 + id,
+        message: text.to_owned(),
+        media: None,
+        reply_markup: None,
+        entities: None,
+        views: None,
+        forwards: None,
+        replies: None,
+        edit_date: None,
+        post_author: None,
+        grouped_id: None,
+        reactions: None,
+        restriction_reason: None,
+        ttl_period: None,
+        quick_reply_shortcut_id: None,
+        effect: None,
+        factcheck: None,
+        report_delivery_until_date: None,
+        paid_message_stars: None,
+        suggested_post: None,
+        schedule_repeat_period: None,
+        summary_from_language: None,
+        guestchat_via_from: None,
+        rich_message: None,
+    }))
+}
+
+#[test]
+fn poll_actions_reject_other_chat_discussion_ids_and_non_poll_targets() {
+    const CHANNEL_ID: i64 = 800;
+    const GROUP_ID: i64 = 801;
+    let group_chat = ChatId::Channel(GROUP_ID);
+    let votes_sent = Arc::new(Mutex::new(Vec::<i32>::new()));
+    let closes_sent = Arc::new(Mutex::new(Vec::<i32>::new()));
+    let refreshes_sent = Arc::new(Mutex::new(Vec::<i32>::new()));
+    let votes_dc = Arc::clone(&votes_sent);
+    let closes_dc = Arc::clone(&closes_sent);
+    let refreshes_dc = Arc::clone(&refreshes_sent);
+
+    let channel_chats = vec![
+        discussion_channel_chat(CHANNEL_ID, "News", 1 << 5),
+        discussion_channel_chat(GROUP_ID, "Comments", 1 << 8),
+    ];
+
+    let mut app = SignedIn::new(move |body| {
+        if let Ok(req) = functions::messages::GetHistory::from_bytes(body) {
+            if matches!(req.peer, enums::InputPeer::Channel(_)) {
+                let mut post = plain_text_message(
+                    enums::Peer::Channel(types::PeerChannel {
+                        channel_id: CHANNEL_ID,
+                    }),
+                    9,
+                    "Channel post",
+                );
+                if let enums::Message::Message(inner) = &mut post {
+                    inner.post = true;
+                    inner.replies = Some(types::MessageReplies {
+                        comments: true,
+                        channel_id: Some(GROUP_ID),
+                        replies: 2,
+                        replies_pts: 1,
+                        recent_repliers: None,
+                        max_id: None,
+                        read_max_id: None,
+                    });
+                }
+                return Reply::Result(
+                    types::messages::ChannelMessages {
+                        inexact: false,
+                        pts: 1,
+                        count: 1,
+                        offset_id_offset: None,
+                        messages: vec![post],
+                        topics: Vec::new(),
+                        chats: channel_chats.clone(),
+                        users: Vec::new(),
+                    }
+                    .to_bytes(),
+                );
+            }
+            return Reply::Result(
+                types::messages::Messages {
+                    messages: vec![plain_text_message(
+                        enums::Peer::User(types::PeerUser { user_id: 77 }),
+                        50,
+                        "Plain message sharing numeric id 50",
+                    )],
+                    topics: Vec::new(),
+                    chats: channel_chats.clone(),
+                    users: Vec::new(),
+                }
+                .to_bytes(),
+            );
+        }
+        if functions::messages::GetDiscussionMessage::from_bytes(body).is_ok() {
+            return Reply::Result(
+                types::messages::DiscussionMessage {
+                    messages: vec![plain_text_message(
+                        enums::Peer::Channel(types::PeerChannel {
+                            channel_id: GROUP_ID,
+                        }),
+                        32,
+                        "Discussion root",
+                    )],
+                    max_id: None,
+                    read_inbox_max_id: None,
+                    read_outbox_max_id: None,
+                    unread_count: 0,
+                    chats: channel_chats.clone(),
+                    users: Vec::new(),
+                }
+                .to_bytes(),
+            );
+        }
+        if functions::messages::GetReplies::from_bytes(body).is_ok() {
+            let mut p50 = poll_message(
+                50,
+                true,
+                sample_poll(5050, false, true, false, true, 500),
+                sample_results(2, 1, 1, None),
+            );
+            let mut p99 = poll_message(
+                99,
+                true,
+                sample_poll(5099, false, true, false, true, 990),
+                sample_results(2, 1, 1, None),
+            );
+            for msg in [&mut p50, &mut p99] {
+                if let enums::Message::Message(inner) = msg {
+                    inner.peer_id = enums::Peer::Channel(types::PeerChannel {
+                        channel_id: GROUP_ID,
+                    });
+                }
+            }
+            return Reply::Result(
+                types::messages::ChannelMessages {
+                    inexact: false,
+                    pts: 1,
+                    count: 2,
+                    offset_id_offset: None,
+                    messages: vec![p99, p50],
+                    topics: Vec::new(),
+                    chats: channel_chats.clone(),
+                    users: Vec::new(),
+                }
+                .to_bytes(),
+            );
+        }
+        if let Ok(req) = functions::messages::GetPollVotes::from_bytes(body) {
+            votes_dc.lock().expect("lock").push(req.id);
+            return Reply::Result(
+                types::messages::VotesList {
+                    count: 0,
+                    votes: Vec::new(),
+                    chats: Vec::new(),
+                    users: Vec::new(),
+                    next_offset: None,
+                }
+                .to_bytes(),
+            );
+        }
+        if let Ok(req) = functions::messages::EditMessage::from_bytes(body) {
+            closes_dc.lock().expect("lock").push(req.id);
+            return Reply::Silence;
+        }
+        if let Ok(req) = functions::messages::GetPollResults::from_bytes(body) {
+            refreshes_dc.lock().expect("lock").push(req.msg_id);
+            return Reply::Silence;
+        }
+        Reply::Silence
+    });
+
+    assert!(app.tick_until(|c| c.snapshot().active_messages.len() == 1));
+    app.client
+        .dispatch(ClientCommand::OpenChat(Some(ChatId::Channel(CHANNEL_ID))));
+    assert!(app.tick_until(|c| {
+        c.snapshot().active_chat == Some(ChatId::Channel(CHANNEL_ID))
+            && c.snapshot().active_messages.len() == 1
+    }));
+    app.client.dispatch(ClientCommand::Discussion(
+        DiscussionTarget {
+            channel_id: CHANNEL_ID,
+            post_id: Some(9),
+        },
+        DiscussionAction::Open,
+    ));
+    assert!(app.tick_until(|c| {
+        c.snapshot()
+            .discussion
+            .as_ref()
+            .is_some_and(|d| d.messages.len() == 2)
+    }));
+
+    // Wrong chat (CHAT) targeting id 99 (exists only in GROUP's active discussion)
+    // and id 50 (plain non-poll in CHAT, poll in GROUP's active discussion) must all be rejected.
+    for msg_id in [99, 50] {
+        app.client.dispatch(ClientCommand::OpenPollVoters {
+            chat: CHAT,
+            message_id: msg_id,
+            option: None,
+        });
+        app.client.dispatch(ClientCommand::ClosePoll {
+            chat: CHAT,
+            message_id: msg_id,
+        });
+        app.client.dispatch(ClientCommand::RefreshPollResults {
+            chat: CHAT,
+            message_id: msg_id,
+        });
+    }
+    for _ in 0..4 {
+        app.client.tick();
+    }
+    assert!(app.client.snapshot().poll_voters.is_none());
+    assert!(votes_sent.lock().expect("lock").is_empty());
+    assert!(closes_sent.lock().expect("lock").is_empty());
+    assert!(refreshes_sent.lock().expect("lock").is_empty());
+
+    // Targeting the matching discussion group chat itself still resolves and dispatches.
+    app.client.dispatch(ClientCommand::RefreshPollResults {
+        chat: group_chat,
+        message_id: 99,
+    });
+    app.client.dispatch(ClientCommand::OpenPollVoters {
+        chat: group_chat,
+        message_id: 99,
+        option: None,
+    });
+    assert!(app.tick_until(|c| {
+        c.snapshot()
+            .poll_voters
+            .as_ref()
+            .is_some_and(|v| !v.loading)
+    }));
+    assert_eq!(*refreshes_sent.lock().expect("lock"), vec![99]);
+    assert_eq!(*votes_sent.lock().expect("lock"), vec![99]);
 }

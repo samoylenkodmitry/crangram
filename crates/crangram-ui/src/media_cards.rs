@@ -653,6 +653,7 @@ pub(crate) fn PollAttachment(
     vm: Handle<ChatViewModel>,
 ) {
     let pending_multi = rememberMutableStateOf(Vec::<Vec<u8>>::new);
+    let confirm_close = rememberMutableStateOf(|| false);
     let has_voted = data.options.iter().any(|o| o.chosen);
     let kind_label = match (
         data.closed,
@@ -902,13 +903,33 @@ pub(crate) fn PollAttachment(
                             );
                         }
                         if can_close {
-                            PillButton(
-                                "Stop poll".to_string(),
-                                palette.danger_soft,
-                                palette.danger_red,
-                                Modifier::empty().test_tag("poll-close-btn"),
-                                move || vm.get().on_close_poll(chat, message_id),
-                            );
+                            if confirm_close.get() {
+                                PillButton(
+                                    "Confirm stop".to_string(),
+                                    palette.danger_red,
+                                    palette.text_on_accent,
+                                    Modifier::empty().test_tag("poll-close-confirm-btn"),
+                                    move || {
+                                        confirm_close.set(false);
+                                        vm.get().on_close_poll(chat, message_id);
+                                    },
+                                );
+                                PillButton(
+                                    "Cancel".to_string(),
+                                    palette.surface,
+                                    palette.text_secondary,
+                                    Modifier::empty().test_tag("poll-close-cancel-btn"),
+                                    move || confirm_close.set(false),
+                                );
+                            } else {
+                                PillButton(
+                                    "Stop poll".to_string(),
+                                    palette.danger_soft,
+                                    palette.danger_red,
+                                    Modifier::empty().test_tag("poll-close-btn"),
+                                    move || confirm_close.set(true),
+                                );
+                            }
                         }
                     },
                 );
