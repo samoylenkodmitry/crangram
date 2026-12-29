@@ -1419,6 +1419,15 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
         enums::Update::EditForumTopic(u) => super::forum_manage::on_update_edit_topic(c, u),
         enums::Update::PinnedForumTopic(u) => super::forum_manage::on_update_pinned_topic(c, u),
         enums::Update::PinnedForumTopics(u) => super::forum_manage::on_update_pinned_topics(c, u),
+        enums::Update::ReadFeaturedStickers(_) => {
+            super::stickers_gifs::on_update_read_featured_stickers(c);
+        }
+        enums::Update::RecentStickers(_) => {
+            super::stickers_gifs::on_update_recent_stickers(c);
+        }
+        enums::Update::FavedStickers(_) => {
+            super::stickers_gifs::on_update_faved_stickers(c);
+        }
         _ => {}
     }
 }

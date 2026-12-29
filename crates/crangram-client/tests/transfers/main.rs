@@ -61,6 +61,7 @@ mod saved_sources;
 mod send_as;
 mod shared_folders;
 mod top_peers;
+mod stickers_gifs;
 mod topic_actions;
 mod topic_links;
 mod transcribe_translate;

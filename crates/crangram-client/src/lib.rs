@@ -118,6 +118,13 @@ pub use shared_folders::{
     MAX_SHARED_FOLDER_INVITE_TITLE_CHARS, SharedFolderPeerSummary, SharedFoldersState,
     extract_chatlist_slug, slug_from_invite_url, validate_invite_title,
 };
+pub mod stickers_gifs;
+pub use stickers_gifs::{
+    CreateStickerPackDraft, DiscoveredStickerSet, GifSaveAction, GifSearchResultItem,
+    MAX_STICKER_PACK_SHORT_NAME_CHARS, MAX_STICKER_PACK_TITLE_CHARS, MAX_STICKER_UPLOAD_BYTES,
+    StickerFavoriteAction, StickerGifCatalogState, StickerSetMove, ValidatedStickerPackDraft,
+    move_sticker_set_order, validate_sticker_pack_draft,
+};
 pub mod storage;
 mod stream_queue;
 mod topic_history;

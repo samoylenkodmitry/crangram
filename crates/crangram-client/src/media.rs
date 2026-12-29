@@ -364,6 +364,17 @@ pub enum UploadPayload {
         /// Client random correlation ID.
         random_id: i64,
     },
+    /// Sticker image upload for `stickers.createStickerSet`.
+    CreateStickerPack {
+        /// Pack title.
+        title: String,
+        /// Pack short name.
+        short_name: String,
+        /// Representative emoji.
+        emoji: String,
+        /// Source filename.
+        file_name: String,
+    },
 }
 
 /// Completed upload descriptor ready to be sent via `messages.sendMedia` or `messages.sendEncryptedFile`.
@@ -1205,7 +1216,8 @@ impl MediaQueue {
             | UploadPayload::CloudDocument { .. }
             | UploadPayload::CloudVoice { .. }
             | UploadPayload::ContactProfilePhoto { .. }
-            | UploadPayload::ProfileMedia { .. } => {
+            | UploadPayload::ProfileMedia { .. }
+            | UploadPayload::CreateStickerPack { .. } => {
                 let input_file = if finished.is_big {
                     enums::InputFile::Big(types::InputFileBig {
                         id: finished.file_id,
@@ -1274,6 +1286,23 @@ impl MediaQueue {
                 } if *uid == user_id
             )
         })
+    }
+
+    /// Whether a sticker-pack creation upload is still queued or ready to submit.
+    #[must_use]
+    pub fn has_pending_sticker_pack_upload(&self) -> bool {
+        self.uploads
+            .iter()
+            .any(|job| matches!(job.payload, UploadPayload::CreateStickerPack { .. }))
+            || self.ready_uploads.iter().any(|ready| {
+                matches!(
+                    ready,
+                    ReadyUpload::Cloud {
+                        payload: UploadPayload::CreateStickerPack { .. },
+                        ..
+                    }
+                )
+            })
     }
 
     /// Resets every in-flight upload after the main DC disconnects so dropped parts resend.

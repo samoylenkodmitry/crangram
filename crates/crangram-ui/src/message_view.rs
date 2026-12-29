@@ -3793,6 +3793,11 @@ pub(crate) fn ComposerArea(
         .messages
         .active_messages
         .is_empty();
+    let sticker_gif_catalog = vm
+        .get()
+        .sticker_gif_catalog()
+        .collectAsStateWithLifecycle()
+        .get();
     let insets = window_insets();
     let bottom_pad = insets.safe_area.bottom.max(insets.ime.bottom);
 
@@ -4064,11 +4069,13 @@ pub(crate) fn ComposerArea(
                 );
             });
             let expressions = Arc::clone(&expression_picker);
+            let catalog = Arc::clone(&sticker_gif_catalog);
             Unfolding(show_emojis.get(), move || {
                 ExpressionPickerPanel(
                     chat_id,
                     composer_state,
                     Arc::clone(&expressions),
+                    Arc::clone(&catalog),
                     palette,
                     vm,
                 );

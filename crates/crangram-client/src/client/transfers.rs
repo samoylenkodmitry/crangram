@@ -462,6 +462,10 @@ pub(crate) fn on_upload_payload_error(c: &mut TelegramClient, payload: UploadPay
             super::extended_profile::on_contact_photo_upload_failed(c, user_id);
             return;
         }
+        UploadPayload::CreateStickerPack { .. } => {
+            super::stickers_gifs::on_pack_upload_failed(c);
+            return;
+        }
     };
     mark_upload_failed(c, chat, random_id);
 }
@@ -1132,6 +1136,18 @@ fn send_uploaded_cloud_media(
             access_hash,
             action,
             input_file,
+        );
+        return;
+    }
+    if let UploadPayload::CreateStickerPack {
+        title,
+        short_name,
+        emoji,
+        file_name,
+    } = payload
+    {
+        super::stickers_gifs::on_sticker_file_uploaded(
+            c, input_file, title, short_name, emoji, file_name,
         );
         return;
     }

@@ -1183,8 +1183,112 @@ impl ChatViewModel {
         self.telegram.dispatch(ClientCommand::ClearInlineBotQuery);
     }
 
+    pub(crate) fn sticker_gif_catalog(
+        &self,
+    ) -> StateFlow<Arc<crangram_client::StickerGifCatalogState>> {
+        self.telegram.sticker_gif_catalog()
+    }
+
     pub(crate) fn on_load_sticker_sets(&self) {
         self.telegram.dispatch(ClientCommand::LoadStickerSets);
+        self.telegram
+            .dispatch(ClientCommand::LoadFavedAndRecentStickers);
+    }
+
+    pub(crate) fn on_fave_sticker(
+        &self,
+        doc_id: i64,
+        access_hash: i64,
+        file_reference: Vec<u8>,
+        action: crangram_client::StickerFavoriteAction,
+    ) {
+        self.telegram.dispatch(ClientCommand::FaveSticker {
+            doc_id,
+            access_hash,
+            file_reference,
+            action,
+        });
+    }
+
+    pub(crate) fn on_clear_recent_stickers(&self) {
+        self.telegram.dispatch(ClientCommand::ClearRecentStickers);
+    }
+
+    pub(crate) fn on_load_featured_stickers(&self) {
+        self.telegram.dispatch(ClientCommand::LoadFeaturedStickers);
+    }
+
+    pub(crate) fn on_search_sticker_sets(&self, query: String) {
+        self.telegram
+            .dispatch(ClientCommand::SearchStickerSets(query));
+    }
+
+    pub(crate) fn on_install_sticker_set(&self, set_id: i64, access_hash: i64, short_name: String) {
+        self.telegram.dispatch(ClientCommand::InstallStickerSet {
+            set_id,
+            access_hash,
+            short_name,
+        });
+    }
+
+    pub(crate) fn on_uninstall_sticker_set(&self, set_id: i64, access_hash: i64) {
+        self.telegram.dispatch(ClientCommand::UninstallStickerSet {
+            set_id,
+            access_hash,
+        });
+    }
+
+    pub(crate) fn on_move_sticker_set(
+        &self,
+        set_id: i64,
+        direction: crangram_client::StickerSetMove,
+    ) {
+        self.telegram
+            .dispatch(ClientCommand::MoveStickerSet { set_id, direction });
+    }
+
+    pub(crate) fn on_create_sticker_pack(&self, draft: crangram_client::CreateStickerPackDraft) {
+        self.telegram
+            .dispatch(ClientCommand::CreateStickerPack(draft));
+    }
+
+    pub(crate) fn on_save_gif(
+        &self,
+        doc_id: i64,
+        access_hash: i64,
+        file_reference: Vec<u8>,
+        action: crangram_client::GifSaveAction,
+    ) {
+        self.telegram.dispatch(ClientCommand::SaveGif {
+            doc_id,
+            access_hash,
+            file_reference,
+            action,
+        });
+    }
+
+    pub(crate) fn on_search_gifs(&self, chat: ChatId, query: String, offset: String) {
+        self.telegram.dispatch(ClientCommand::SearchGifs {
+            chat,
+            query,
+            offset,
+        });
+    }
+
+    pub(crate) fn on_send_inline_gif(&self, chat: ChatId, query_id: i64, result_id: String) {
+        let reply_to_id = match self.composer_mode.value() {
+            ComposerMode::Reply { message_id, .. } => Some(message_id),
+            _ => None,
+        };
+        if reply_to_id.is_some() {
+            self.composer_mode.set(ComposerMode::Normal);
+        }
+        self.telegram.dispatch(ClientCommand::SendInlineGif {
+            chat,
+            query_id,
+            result_id,
+            reply_to_id,
+        });
     }
 
     pub(crate) fn on_select_sticker_set(&self, set_id: i64, access_hash: i64) {

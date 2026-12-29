@@ -59,6 +59,7 @@ pub(crate) fn on_all_stickers(c: &mut TelegramClient, body: &[u8]) {
         if let Some(first) = c.expression_picker.sticker_sets.first().cloned() {
             handle_select_sticker_set(c, first.id, first.access_hash);
         }
+        super::stickers_gifs::sync_installed_flags(c);
     }
     c.mark_dirty_slices(DirtySlices::EXPRESSION);
 }
@@ -556,14 +557,14 @@ pub(crate) fn on_forum_topic_messages(
     c.mark_dirty_slices(DirtySlices::MESSAGES);
 }
 
-fn sticker_alt_emoji(attrs: &[enums::DocumentAttribute]) -> Option<String> {
+pub(super) fn sticker_alt_emoji(attrs: &[enums::DocumentAttribute]) -> Option<String> {
     attrs.iter().find_map(|attr| match attr {
         enums::DocumentAttribute::Sticker(s) if !s.alt.is_empty() => Some(s.alt.clone()),
         _ => None,
     })
 }
 
-fn doc_dimensions(attrs: &[enums::DocumentAttribute]) -> (u32, u32) {
+pub(super) fn doc_dimensions(attrs: &[enums::DocumentAttribute]) -> (u32, u32) {
     for attr in attrs {
         match attr {
             enums::DocumentAttribute::Video(v) => {
@@ -584,7 +585,9 @@ fn doc_dimensions(attrs: &[enums::DocumentAttribute]) -> (u32, u32) {
     (240, 180)
 }
 
-fn extract_doc_stripped_thumb(thumbs: Option<&[enums::PhotoSize]>) -> Option<SharedBytes> {
+pub(super) fn extract_doc_stripped_thumb(
+    thumbs: Option<&[enums::PhotoSize]>,
+) -> Option<SharedBytes> {
     thumbs?.iter().find_map(|size| match size {
         enums::PhotoSize::PhotoStrippedSize(s) => expand_stripped_jpeg(&s.bytes),
         enums::PhotoSize::PhotoCachedSize(s) if !s.bytes.is_empty() => {

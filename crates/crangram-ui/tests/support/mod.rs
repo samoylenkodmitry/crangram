@@ -143,6 +143,7 @@ pub(crate) fn conversation() -> AppSnapshot {
         archived_mentions: vec![],
         dialog_snooze_deadlines: vec![],
         expression_picker: Default::default(),
+        sticker_gif_catalog: Default::default(),
         message_read_by: None,
         poll_voters: None,
         unread_alerts: crangram_client::UnreadAlertsState::default(),
