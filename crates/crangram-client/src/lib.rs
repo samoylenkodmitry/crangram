@@ -48,7 +48,13 @@ pub use bot_interactions::{
 mod calendar;
 pub use calendar::{CalendarPage, CalendarSource, CalendarStatus, CalendarWindow};
 mod cdn;
+mod channel_direct_messages;
 pub mod chat_settings;
+pub use channel_direct_messages::{
+    ChannelDirectMessage, ChannelDirectMessageKind, ChannelDirectMessagesState,
+    ChannelDirectThreadSummary, ChannelInboxPermission, SuggestedPostDecision, SuggestedPostStatus,
+    SuggestedPostView,
+};
 mod chat_stats;
 pub use chat_stats::{
     BroadcastStatsSummary, ChatStatsPayload, ChatStatsState, MegagroupStatsSummary,

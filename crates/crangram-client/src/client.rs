@@ -34,6 +34,7 @@ pub use discussion_peer::DiscussionPeer;
 mod draft_target;
 pub use draft_target::DraftTarget;
 mod calendar;
+mod channel_direct_messages;
 mod expressions;
 mod extended_profile;
 mod fact_check;
@@ -567,6 +568,31 @@ pub(crate) enum PendingRpc {
     },
     RequestMiniApp(mini_apps::PendingMiniAppLaunch),
     ProlongMiniApp,
+    GetChannelDirectThreads {
+        monoforum_chat: ChatId,
+    },
+    GetChannelDirectHistory {
+        monoforum_chat: ChatId,
+        peer: ChatId,
+    },
+    ReadChannelDirectHistory {
+        monoforum_chat: ChatId,
+        peer: ChatId,
+        max_id: i32,
+    },
+    SetChannelInboxPermission {
+        channel: ChatId,
+        permission: crate::ChannelInboxPermission,
+    },
+    SendChannelDirectMessage {
+        monoforum_chat: ChatId,
+        peer: ChatId,
+        kind: crate::ChannelDirectMessageKind,
+    },
+    ReviewSuggestedPost {
+        msg_id: i32,
+        decision: crate::SuggestedPostDecision,
+    },
     GetMessageReadBy {
         chat: ChatId,
         message_id: i64,
@@ -1292,6 +1318,7 @@ pub struct TelegramClient {
     pub(crate) appearance_prefs: crate::AppearancePrefsState,
     pub(crate) localization: crate::LocalizationState,
     pub(crate) mini_apps: crate::MiniAppsState,
+    pub(crate) channel_dm: crate::ChannelDirectMessagesState,
     last_ttl_tick_ms: u64,
     mutes: mutes::Mutes,
     pending_notification: Option<crate::NotificationLink>,
@@ -1678,6 +1705,7 @@ impl TelegramClient {
             appearance_prefs,
             localization,
             mini_apps: crate::MiniAppsState::default(),
+            channel_dm: crate::ChannelDirectMessagesState::default(),
             last_ttl_tick_ms: 0,
             mutes: mutes::Mutes::default(),
             pending_notification: None,
@@ -3309,6 +3337,27 @@ impl TelegramClient {
             ClientCommand::ProlongMiniAppSession => {
                 mini_apps::prolong_session(self);
             }
+            ClientCommand::OpenChannelDirectInbox { channel } => {
+                channel_direct_messages::open_inbox(self, channel);
+            }
+            ClientCommand::CloseChannelDirectInbox => {
+                channel_direct_messages::close_inbox(self);
+            }
+            ClientCommand::SetChannelInboxPermission {
+                channel,
+                permission,
+            } => {
+                channel_direct_messages::set_inbox_permission(self, channel, permission);
+            }
+            ClientCommand::OpenChannelDirectThread { peer } => {
+                channel_direct_messages::open_thread(self, peer);
+            }
+            ClientCommand::SendChannelDirectMessage { peer, text, kind } => {
+                channel_direct_messages::send_direct_message(self, peer, text, kind);
+            }
+            ClientCommand::ReviewSuggestedPost { msg_id, decision } => {
+                channel_direct_messages::review_suggested_post(self, msg_id, decision);
+            }
         }
         DispatchFeedback::Handled
     }
@@ -3505,6 +3554,7 @@ impl TelegramClient {
                 appearance_prefs::clear_on_disconnect(self);
                 localization::clear_on_disconnect(self);
                 mini_apps::clear_on_disconnect(self);
+                channel_direct_messages::on_disconnect(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
                 self.dialogs_loading = false;
@@ -3840,6 +3890,49 @@ impl TelegramClient {
                 mini_apps::on_mini_app_launched(self, pending, body);
             }
             PendingRpc::ProlongMiniApp => mini_apps::on_prolonged(self),
+            PendingRpc::GetChannelDirectThreads { monoforum_chat } => {
+                channel_direct_messages::on_threads_loaded(self, monoforum_chat, body);
+            }
+            PendingRpc::GetChannelDirectHistory {
+                monoforum_chat,
+                peer,
+            } => {
+                channel_direct_messages::on_history_loaded(self, monoforum_chat, peer, body);
+            }
+            PendingRpc::ReadChannelDirectHistory {
+                monoforum_chat,
+                peer,
+                max_id,
+            } => {
+                channel_direct_messages::on_history_read(self, monoforum_chat, peer, max_id);
+            }
+            PendingRpc::SetChannelInboxPermission {
+                channel,
+                permission,
+            } => {
+                channel_direct_messages::on_permission_updated(
+                    self, channel, permission, body, now_ms,
+                );
+            }
+            PendingRpc::SendChannelDirectMessage {
+                monoforum_chat,
+                peer,
+                kind,
+            } => {
+                channel_direct_messages::on_message_sent(
+                    self,
+                    monoforum_chat,
+                    peer,
+                    kind,
+                    body,
+                    now_ms,
+                );
+            }
+            PendingRpc::ReviewSuggestedPost { msg_id, decision } => {
+                channel_direct_messages::on_suggested_post_reviewed(
+                    self, msg_id, decision, body, now_ms,
+                );
+            }
             PendingRpc::GetMessageReadBy { chat, message_id } => {
                 expressions::on_message_read_by(self, chat, message_id, body);
             }
@@ -5267,6 +5360,19 @@ impl TelegramClient {
                 }
                 return;
             }
+            PendingRpc::GetChannelDirectThreads { .. }
+            | PendingRpc::GetChannelDirectHistory { .. }
+            | PendingRpc::ReadChannelDirectHistory { .. }
+            | PendingRpc::SetChannelInboxPermission { .. }
+            | PendingRpc::SendChannelDirectMessage { .. }
+            | PendingRpc::ReviewSuggestedPost { .. } => {
+                if let Some(target_dc) = error.migrate_dc() {
+                    auth::handle_migration_error(self, &pending, target_dc);
+                } else {
+                    channel_direct_messages::on_rpc_error(self, &pending, &error);
+                }
+                return;
+            }
             PendingRpc::GetMessageReadBy { chat, message_id } => {
                 expressions::finish_message_read_by_loading(self, chat, message_id);
                 return;
@@ -6016,6 +6122,9 @@ impl TelegramClient {
             self.cached_snapshot
                 .member_actions
                 .clone_from(&self.member_actions);
+            self.cached_snapshot
+                .channel_direct_messages
+                .clone_from(&self.channel_dm);
         }
 
         if mask.intersects(DirtySlices::ACCOUNT_SETTINGS) {
@@ -6258,6 +6367,7 @@ fn empty_snapshot() -> AppSnapshot {
         appearance_prefs: crate::AppearancePrefsState::default(),
         localization: crate::LocalizationState::default(),
         mini_apps: crate::MiniAppsState::default(),
+        channel_direct_messages: crate::ChannelDirectMessagesState::default(),
     }
 }
 

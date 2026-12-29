@@ -175,6 +175,14 @@ pub struct ChatRecord {
     pub collapsed_in_dialogs: bool,
     /// Linked community ID (`Channel.linked_community_id`), if any.
     pub linked_community_id: Option<i64>,
+    /// Whether this broadcast channel allows subscribers to send direct messages.
+    pub broadcast_messages_allowed: bool,
+    /// Whether this channel record is a direct-messages monoforum inbox.
+    pub is_monoforum: bool,
+    /// Linked direct-messages monoforum ID (`Channel.linked_monoforum_id`), if any.
+    pub linked_monoforum_id: Option<i64>,
+    /// Whether this channel currently requires paid Telegram Stars for direct messages.
+    pub requires_paid_stars: bool,
     /// Whether this megagroup has Telegram Forum Topics enabled.
     pub is_forum: bool,
     /// Whether the logged-in user can post messages into this group or channel.
@@ -685,6 +693,10 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 left: c.left,
                 collapsed_in_dialogs: false,
                 linked_community_id: None,
+                broadcast_messages_allowed: false,
+                is_monoforum: false,
+                linked_monoforum_id: None,
+                requires_paid_stars: false,
                 is_forum: false,
                 can_post: !c.left && !c.deactivated,
                 can_pin,
@@ -798,6 +810,10 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 left: c.left,
                 collapsed_in_dialogs: false,
                 linked_community_id: c.linked_community_id,
+                broadcast_messages_allowed: c.broadcast_messages_allowed,
+                is_monoforum: c.monoforum,
+                linked_monoforum_id: c.linked_monoforum_id,
+                requires_paid_stars: c.send_paid_messages_stars.is_some_and(|stars| stars > 0),
                 is_forum: c.forum,
                 can_post,
                 can_pin,
@@ -851,6 +867,10 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             left: true,
             collapsed_in_dialogs: false,
             linked_community_id: None,
+            broadcast_messages_allowed: false,
+            is_monoforum: false,
+            linked_monoforum_id: None,
+            requires_paid_stars: false,
             is_forum: false,
             can_post: false,
             can_pin: false,
@@ -890,6 +910,10 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             left: true,
             collapsed_in_dialogs: false,
             linked_community_id: None,
+            broadcast_messages_allowed: false,
+            is_monoforum: c.monoforum,
+            linked_monoforum_id: None,
+            requires_paid_stars: false,
             is_forum: false,
             can_post: false,
             can_pin: false,
@@ -931,6 +955,10 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 left: c.left,
                 collapsed_in_dialogs: c.collapsed_in_dialogs,
                 linked_community_id: None,
+                broadcast_messages_allowed: false,
+                is_monoforum: false,
+                linked_monoforum_id: None,
+                requires_paid_stars: false,
                 is_forum: false,
                 can_post: false,
                 can_pin: false,
@@ -980,6 +1008,10 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             left: true,
             collapsed_in_dialogs: false,
             linked_community_id: None,
+            broadcast_messages_allowed: false,
+            is_monoforum: false,
+            linked_monoforum_id: None,
+            requires_paid_stars: false,
             is_forum: false,
             can_post: false,
             can_pin: false,
@@ -2160,6 +2192,22 @@ fn format_message_action(
         }
         enums::MessageAction::CustomAction(a) => a.message.clone(),
         enums::MessageAction::ContactSignUp(_) => "Joined Telegram".to_owned(),
+        enums::MessageAction::PaidMessagesPrice(p) => {
+            if p.broadcast_messages_allowed {
+                "Enabled channel direct messages".to_owned()
+            } else {
+                "Disabled channel direct messages".to_owned()
+            }
+        }
+        enums::MessageAction::SuggestedPostApproval(a) => {
+            if a.rejected {
+                "Rejected a suggested post".to_owned()
+            } else {
+                "Approved a suggested post".to_owned()
+            }
+        }
+        enums::MessageAction::SuggestedPostSuccess(_) => "Published a suggested post".to_owned(),
+        enums::MessageAction::SuggestedPostRefund(_) => "Suggested post refunded".to_owned(),
         enums::MessageAction::TodoCompletions(c) => {
             let done = c.completed.len();
             let undone = c.incompleted.len();

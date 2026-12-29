@@ -473,6 +473,20 @@ fn ChatInfoContents(
                                         if matches!(chat, ChatId::Channel(_)) {
                                             GlassVerticalDivider(palette, 26.0);
                                             ProfileAction(
+                                                IconKind::Send,
+                                                "Direct",
+                                                "chat-info-direct-messages-btn",
+                                                palette,
+                                                move || {
+                                                    services.get().telegram.dispatch(
+                                                        ClientCommand::OpenChannelDirectInbox {
+                                                            channel: chat,
+                                                        },
+                                                    );
+                                                },
+                                            );
+                                            GlassVerticalDivider(palette, 26.0);
+                                            ProfileAction(
                                                 IconKind::Stats,
                                                 "Statistics",
                                                 "chat-info-stats-btn",

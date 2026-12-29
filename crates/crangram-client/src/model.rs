@@ -1889,6 +1889,8 @@ pub struct AppSnapshot {
     pub localization: crate::LocalizationState,
     /// Telegram Mini Apps, permission prompts, close confirmation, and attach-menu bots (`B02`).
     pub mini_apps: crate::MiniAppsState,
+    /// Channel direct messages (monoforum inbox), free suggested posts, and inbox permissions (`G09`).
+    pub channel_direct_messages: crate::ChannelDirectMessagesState,
 }
 
 /// User actions dispatched from `crangram-ui` into `TelegramClient`.
@@ -3893,4 +3895,39 @@ pub enum ClientCommand {
     SetMiniAppCloseGuard(crate::MiniAppCloseGuard),
     /// Extends the active Mini App session (`messages.prolongWebView`).
     ProlongMiniAppSession,
+    /// Opens a broadcast channel's direct-messages monoforum inbox and loads its threads (`G09`).
+    OpenChannelDirectInbox {
+        /// Target broadcast channel.
+        channel: ChatId,
+    },
+    /// Closes the channel direct-messages inbox modal.
+    CloseChannelDirectInbox,
+    /// Enables or disables free channel direct messages (`channels.updatePaidMessagesPrice` with 0 Stars).
+    SetChannelInboxPermission {
+        /// Target broadcast channel.
+        channel: ChatId,
+        /// Free inbox permission state.
+        permission: crate::ChannelInboxPermission,
+    },
+    /// Opens a subscriber's thread inside the active channel direct-messages inbox.
+    OpenChannelDirectThread {
+        /// Subscriber or sender peer inside the monoforum.
+        peer: ChatId,
+    },
+    /// Sends a direct message or free suggested post into a channel inbox thread.
+    SendChannelDirectMessage {
+        /// Subscriber peer inside the monoforum.
+        peer: ChatId,
+        /// Markdown message or post body.
+        text: String,
+        /// Regular direct message or free suggested post.
+        kind: crate::ChannelDirectMessageKind,
+    },
+    /// Approves or rejects a free pending suggested post (`messages.toggleSuggestedPostApproval`).
+    ReviewSuggestedPost {
+        /// Suggested post message ID in the monoforum.
+        msg_id: i32,
+        /// Approve (with optional schedule) or reject (with optional comment).
+        decision: crate::SuggestedPostDecision,
+    },
 }

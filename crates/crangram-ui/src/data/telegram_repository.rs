@@ -244,6 +244,7 @@ struct TelegramRepositoryInner {
     appearance_prefs: MutableStateFlow<crangram_client::AppearancePrefsState>,
     localization: MutableStateFlow<crangram_client::LocalizationState>,
     mini_apps: MutableStateFlow<crangram_client::MiniAppsState>,
+    channel_direct_messages: MutableStateFlow<Arc<crangram_client::ChannelDirectMessagesState>>,
     expression_picker: MutableStateFlow<Arc<ExpressionPickerState>>,
     bot_chat: MutableStateFlow<Arc<crangram_client::BotChatState>>,
     bot_inline_keyboards: MutableStateFlow<Arc<[(i64, crangram_client::MessageInlineKeyboard)]>>,
@@ -314,6 +315,8 @@ impl TelegramRepository {
         let appearance_prefs = client.snapshot_ref().appearance_prefs.clone();
         let localization = client.snapshot_ref().localization.clone();
         let mini_apps = client.snapshot_ref().mini_apps.clone();
+        let channel_direct_messages =
+            Arc::new(client.snapshot_ref().channel_direct_messages.clone());
         let expression_picker = Arc::new(client.snapshot_ref().expression_picker.clone());
         let bot_chat = Arc::new(client.snapshot_ref().bot_chat.clone());
         let bot_inline_keyboards: Arc<[(i64, crangram_client::MessageInlineKeyboard)]> =
@@ -374,6 +377,7 @@ impl TelegramRepository {
                 appearance_prefs: MutableStateFlow::new(appearance_prefs),
                 localization: MutableStateFlow::new(localization),
                 mini_apps: MutableStateFlow::new(mini_apps),
+                channel_direct_messages: MutableStateFlow::new(channel_direct_messages),
                 expression_picker: MutableStateFlow::new(expression_picker),
                 bot_chat: MutableStateFlow::new(bot_chat),
                 bot_inline_keyboards: MutableStateFlow::new(bot_inline_keyboards),
@@ -450,6 +454,9 @@ impl TelegramRepository {
                 appearance_prefs: MutableStateFlow::new(initial.appearance_prefs.clone()),
                 localization: MutableStateFlow::new(initial.localization.clone()),
                 mini_apps: MutableStateFlow::new(initial.mini_apps.clone()),
+                channel_direct_messages: MutableStateFlow::new(Arc::new(
+                    initial.channel_direct_messages.clone(),
+                )),
                 expression_picker: MutableStateFlow::new(Arc::new(
                     initial.expression_picker.clone(),
                 )),
@@ -630,6 +637,9 @@ impl TelegramRepository {
                 .group_moderation
                 .set(snap.group_moderation.clone());
             self.inner.member_actions.set(snap.member_actions.clone());
+            self.inner
+                .channel_direct_messages
+                .set(Arc::new(snap.channel_direct_messages.clone()));
         }
         if dirty.intersects(DirtySlices::ACCOUNT_SETTINGS) {
             self.inner
@@ -903,6 +913,12 @@ impl TelegramRepository {
 
     pub(crate) fn mini_apps(&self) -> StateFlow<crangram_client::MiniAppsState> {
         self.inner.mini_apps.as_state_flow()
+    }
+
+    pub(crate) fn channel_direct_messages(
+        &self,
+    ) -> StateFlow<Arc<crangram_client::ChannelDirectMessagesState>> {
+        self.inner.channel_direct_messages.as_state_flow()
     }
 
     pub(crate) fn sessions(&self) -> StateFlow<SessionsSlice> {
