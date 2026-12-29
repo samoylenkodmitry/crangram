@@ -203,6 +203,8 @@ impl DirtySlices {
     pub const COMMUNITY_DISCOVERY: Self = Self(1 << 25);
     /// Phone number change or immediate account deletion state changed (`A10`).
     pub const ACCOUNT_LIFECYCLE: Self = Self(1 << 26);
+    /// Telegram Stories tray, viewer, composer, archive, highlights, or viewers list changed (`B04`/`B05`).
+    pub const STORIES: Self = Self(1 << 27);
     /// Every snapshot domain changed.
     pub const ALL: Self = Self(u32::MAX);
 
@@ -1773,6 +1775,8 @@ pub struct AppSnapshot {
     pub chat_stats: crate::ChatStatsState,
     /// Similar channel recommendations, joined communities, and linked community modal state (`G11`).
     pub community_discovery: crate::CommunityDiscoveryState,
+    /// Telegram Stories tray, viewer, composer, archive, highlights, and viewers list (`B04`/`B05`).
+    pub stories: crate::StoriesState,
     /// Open group/channel moderation & permissions dialog state.
     pub group_moderation: crate::GroupModerationState,
     /// Open group/channel member search, invite, and removal dialog state (`G04`).
@@ -3260,6 +3264,101 @@ pub enum ClientCommand {
     CloseCommunityDetail,
     /// Closes the similar channels & communities discovery modal (`G11`).
     CloseCommunityDiscovery,
+    /// Loads or refreshes the active Telegram Stories tray (`stories.getAllStories`, `B04`).
+    LoadStoriesTray {
+        /// Whether to fetch hidden/muted stories instead of active tray stories.
+        hidden: bool,
+        /// Whether to paginate the next page using the cached state token.
+        next_page: bool,
+    },
+    /// Opens the full-screen Story Viewer on a peer's stories, marking the active story read and viewed (`B04`).
+    OpenStoryViewer {
+        /// Peer whose stories should be opened.
+        peer: ChatId,
+        /// Specific story ID to focus, or `None` for the first unread story.
+        story_id: Option<i32>,
+    },
+    /// Steps forward or backward inside the open Story Viewer (`B04`).
+    StepStoryViewer {
+        /// Step direction (`Previous` or `Next`).
+        direction: crate::StoryStepDirection,
+    },
+    /// Closes the Story Viewer overlay (`B04`).
+    CloseStoryViewer,
+    /// Sends or clears an emoji reaction on a story (`stories.sendReaction`, `B04`).
+    ReactToStory {
+        /// Story owner peer.
+        peer: ChatId,
+        /// Story ID.
+        story_id: i32,
+        /// Emoji reaction to apply, or `None` to remove reaction.
+        emoji: Option<String>,
+    },
+    /// Replies directly to a story (`messages.sendMessage` with `InputReplyTo::Story`, `B04`).
+    ReplyToStory {
+        /// Story owner peer.
+        peer: ChatId,
+        /// Story ID.
+        story_id: i32,
+        /// Reply message text.
+        text: String,
+    },
+    /// Mutes or unmutes a peer's stories (`stories.togglePeerStoriesHidden`, `B04`).
+    SetPeerStoriesMuted {
+        /// Target peer.
+        peer: ChatId,
+        /// Desired mute action (`Mute` or `Unmute`).
+        action: crate::StoryMuteAction,
+    },
+    /// Reports a story to Telegram (`stories.report`, `B04`).
+    ReportStory {
+        /// Story owner peer.
+        peer: ChatId,
+        /// Story ID.
+        story_id: i32,
+        /// User-provided reason details.
+        message: String,
+    },
+    /// Opens the Publish Story composer modal (`B05`).
+    OpenStoryComposer,
+    /// Closes the Publish Story composer modal (`B05`).
+    CloseStoryComposer,
+    /// Uploads story media and publishes a new story (`stories.sendStory`, `B05`).
+    PublishStory(crate::StoryDraft),
+    /// Edits an existing story's caption and audience privacy rules (`stories.editStory`, `B05`).
+    EditStory(crate::StoryEditDraft),
+    /// Deletes an outgoing story (`stories.deleteStories`, `B05`).
+    DeleteStory {
+        /// Story owner peer.
+        peer: ChatId,
+        /// Story ID to delete.
+        story_id: i32,
+    },
+    /// Pins or unpins a story in profile highlights (`stories.togglePinned`, `B05`).
+    ToggleStoryHighlight {
+        /// Story owner peer.
+        peer: ChatId,
+        /// Story ID.
+        story_id: i32,
+        /// Desired pin action (`Pin` or `Unpin`).
+        action: crate::StoryPinAction,
+    },
+    /// Opens the personal Stories Archive or Profile Highlights browser (`B05`).
+    OpenStoryCollection {
+        /// Which collection to load (`Archive` or `Highlights`).
+        kind: crate::StoryCollectionKind,
+    },
+    /// Closes the Stories Archive / Highlights browser (`B05`).
+    CloseStoryCollection,
+    /// Loads the first or next page of viewers for an outgoing story (`stories.getStoryViewsList`, `B05`).
+    LoadStoryViewers {
+        /// Story owner peer.
+        peer: ChatId,
+        /// Story ID.
+        story_id: i32,
+        /// Whether to load the initial page or append the next page.
+        page: crate::StoryViewersPage,
+    },
     /// Toggles Telegram Aggressive Anti-Spam (`channels.toggleAntiSpam`).
     SetChannelAntiSpam {
         /// Target supergroup.

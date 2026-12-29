@@ -635,6 +635,7 @@ fn AuthorizedShell(
             ChatInfoSlot(services, messages, media_vm, colors);
             crate::chat_stats_dialog::ChatStatsSlot(services, colors);
             crate::community_discovery_dialog::CommunityDiscoverySlot(services, colors);
+            crate::stories_ui::StoriesSlot(services, colors);
             ScheduledSlot(services, colors);
             PollVotersSlot(services, colors);
             ReportSlot(services, colors);

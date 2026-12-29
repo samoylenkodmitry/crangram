@@ -1,0 +1,1385 @@
+//! Client orchestration for Telegram Stories (`B04` + `B05`): tray loading, full-screen viewer,
+//! read receipts & view counting, replies, reactions, mute, reporting, media-uploaded publishing,
+//! editing, deletion, highlights pinning, archive, and paginated viewer lists.
+
+use std::collections::HashMap;
+
+use crangram_mtproto::RpcErrorInfo;
+use crangram_tl::{
+    TlDeserialize,
+    api::{enums, functions, types},
+};
+
+use super::{PendingRpc, TelegramClient, format_rpc_error, random_i64, sync};
+use crate::{
+    ActiveStoryViewer, ChatId, DirtySlices, MAX_STORY_MEDIA_BYTES, PeerStoriesTrayItem,
+    STORY_COLLECTION_PAGE_LIMIT, STORY_VIEWS_PAGE_LIMIT, SharedBytes, StoriesState, StoryAudience,
+    StoryCollectionKind, StoryDraft, StoryEditDraft, StoryEntry, StoryMediaKind, StoryMuteAction,
+    StoryPinAction, StoryPublishUpload, StoryStepDirection, StoryViewerRow, StoryViewersPage,
+    StoryViewersState,
+    media::{NewUpload, UploadPayload},
+    updates::{
+        expand_stripped_jpeg, extract_chat_record, extract_user_record, peer_display_name,
+        peer_to_chat_id,
+    },
+    validate_story_draft,
+};
+
+pub(crate) struct PendingStoryReaction {
+    pub(crate) peer: ChatId,
+    pub(crate) story_id: i32,
+    pub(crate) emoji: Option<String>,
+    pub(crate) seq: u64,
+}
+
+pub(crate) struct PendingStoryEdit {
+    pub(crate) peer: ChatId,
+    pub(crate) story_id: i32,
+    pub(crate) caption: String,
+    pub(crate) audience: StoryAudience,
+    pub(crate) seq: u64,
+}
+
+#[derive(Default)]
+pub(crate) struct StoriesStore {
+    pub(crate) state: StoriesState,
+    pub(crate) tray_seq: u64,
+    pub(crate) publish_seq: u64,
+    pub(crate) collection_seq: u64,
+    pub(crate) viewers_seq: u64,
+    pub(crate) action_seq: u64,
+}
+
+impl StoriesStore {
+    pub(crate) fn clear(&mut self) {
+        self.state = StoriesState::default();
+        self.tray_seq = self.tray_seq.wrapping_add(1);
+        self.publish_seq = self.publish_seq.wrapping_add(1);
+        self.collection_seq = self.collection_seq.wrapping_add(1);
+        self.viewers_seq = self.viewers_seq.wrapping_add(1);
+        self.action_seq = self.action_seq.wrapping_add(1);
+    }
+}
+
+pub(crate) fn on_disconnect(c: &mut TelegramClient) {
+    let mut changed = false;
+    if c.stories.state.tray_loading {
+        c.stories.state.tray_loading = false;
+        c.stories.state.tray_error = Some("Disconnected before stories loaded".to_owned());
+        c.stories.tray_seq = c.stories.tray_seq.wrapping_add(1);
+        changed = true;
+    }
+    if c.stories.state.publishing {
+        c.stories.state.publishing = false;
+        c.stories.state.publish_error = Some("Disconnected before story published".to_owned());
+        c.stories.publish_seq = c.stories.publish_seq.wrapping_add(1);
+        changed = true;
+    }
+    if c.stories.state.collection_loading {
+        c.stories.state.collection_loading = false;
+        c.stories.state.collection_error =
+            Some("Disconnected before story collection loaded".to_owned());
+        c.stories.collection_seq = c.stories.collection_seq.wrapping_add(1);
+        changed = true;
+    }
+    if c.stories.state.action_busy {
+        c.stories.state.action_busy = false;
+        c.stories.action_seq = c.stories.action_seq.wrapping_add(1);
+        changed = true;
+    }
+    if let Some(viewer) = &mut c.stories.state.viewer {
+        if viewer.reply_sending {
+            viewer.reply_sending = false;
+            changed = true;
+        }
+        if let Some(v) = &mut viewer.viewers
+            && (v.loading || v.loading_more)
+        {
+            v.loading = false;
+            v.loading_more = false;
+            v.error = Some("Disconnected before story viewers loaded".to_owned());
+            c.stories.viewers_seq = c.stories.viewers_seq.wrapping_add(1);
+            changed = true;
+        }
+    }
+    if changed {
+        c.mark_dirty_slices(DirtySlices::STORIES);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TrayFetchMode {
+    Refresh,
+    NextPage,
+    Hidden,
+}
+
+pub(crate) fn handle_load_tray(c: &mut TelegramClient, mode: TrayFetchMode) {
+    if !c.link.is_ready() {
+        return;
+    }
+    c.stories.tray_seq = c.stories.tray_seq.wrapping_add(1);
+    let seq = c.stories.tray_seq;
+    c.stories.state.tray_loading = true;
+    c.stories.state.tray_error = None;
+
+    let (next, hidden, state) = match mode {
+        TrayFetchMode::Refresh => (false, false, None),
+        TrayFetchMode::NextPage => (true, false, c.stories.state.tray_state_token.clone()),
+        TrayFetchMode::Hidden => (false, true, None),
+    };
+    let req = functions::stories::GetAllStories {
+        next,
+        hidden,
+        state,
+    };
+    c.send_rpc_tracked(&req, PendingRpc::GetAllStories { mode, seq });
+    c.mark_dirty_slices(DirtySlices::STORIES);
+}
+
+pub(crate) fn on_all_stories(c: &mut TelegramClient, mode: TrayFetchMode, seq: u64, body: &[u8]) {
+    if seq != c.stories.tray_seq {
+        return;
+    }
+    c.stories.state.tray_loading = false;
+    let Ok(resp) = enums::stories::AllStories::from_bytes(body) else {
+        c.stories.state.tray_error = Some("Unable to decode stories feed".to_owned());
+        c.mark_dirty_slices(DirtySlices::STORIES);
+        return;
+    };
+
+    match resp {
+        enums::stories::AllStories::NotModified(nm) => {
+            c.stories.state.tray_state_token = Some(nm.state);
+        }
+        enums::stories::AllStories::AllStories(all) => {
+            let mut resp_chats = HashMap::new();
+            for ch in &all.chats {
+                if let Some(rec) = extract_chat_record(ch) {
+                    c.chats.insert(rec.id, rec.clone());
+                    resp_chats.insert(rec.id, rec);
+                }
+            }
+            let mut resp_users = HashMap::new();
+            for u in &all.users {
+                if let Some(rec) = extract_user_record(u, 0) {
+                    c.users.insert(rec.id, rec.clone());
+                    resp_users.insert(rec.id, rec);
+                }
+            }
+
+            let self_uid = c.session.user_id;
+            let mut parsed = Vec::new();
+            for ps in all.peer_stories {
+                let peer = peer_to_chat_id(&ps.peer);
+                let stories: Vec<StoryEntry> = ps
+                    .stories
+                    .into_iter()
+                    .filter_map(|item| decode_story_item(peer, item, self_uid))
+                    .collect();
+                if stories.is_empty() {
+                    continue;
+                }
+                let title = resolve_peer_title(c, &resp_users, &resp_chats, &ps.peer);
+                let username = resolve_peer_username(c, &resp_users, &resp_chats, peer);
+                let is_self = matches!(peer, ChatId::User(uid) if Some(uid) == self_uid);
+                let key = peer.stable_key();
+                parsed.push(PeerStoriesTrayItem {
+                    peer,
+                    title,
+                    username,
+                    avatar_color: (key.unsigned_abs() % 8) as u8,
+                    max_read_id: ps.max_read_id.unwrap_or(0),
+                    muted: mode == TrayFetchMode::Hidden,
+                    is_self,
+                    stories,
+                });
+            }
+
+            c.stories.state.tray_state_token = Some(all.state);
+            c.stories.state.has_more_tray = all.has_more;
+            if mode == TrayFetchMode::NextPage {
+                for item in parsed {
+                    if let Some(existing) = c
+                        .stories
+                        .state
+                        .peers
+                        .iter_mut()
+                        .find(|p| p.peer == item.peer)
+                    {
+                        *existing = item;
+                    } else {
+                        c.stories.state.peers.push(item);
+                    }
+                }
+            } else {
+                c.stories.state.peers = parsed;
+            }
+        }
+    }
+    c.mark_dirty_slices(DirtySlices::STORIES);
+}
+
+pub(crate) fn on_tray_error(c: &mut TelegramClient, seq: u64, error: &RpcErrorInfo) {
+    if seq != c.stories.tray_seq {
+        return;
+    }
+    c.stories.state.tray_loading = false;
+    c.stories.state.tray_error = Some(format_rpc_error(error));
+    c.mark_dirty_slices(DirtySlices::STORIES);
+}
+
+pub(crate) fn handle_open_viewer(c: &mut TelegramClient, peer: ChatId, story_id: Option<i32>) {
+    let Some(peer_item) = c.stories.state.peers.iter().find(|p| p.peer == peer) else {
+        return;
+    };
+    if peer_item.stories.is_empty() {
+        return;
+    }
+    let idx = story_id
+        .and_then(|sid| peer_item.stories.iter().position(|s| s.id == sid))
+        .or_else(|| {
+            peer_item
+                .stories
+                .iter()
+                .position(|s| s.id > peer_item.max_read_id)
+        })
+        .unwrap_or(0);
+
+    c.stories.state.viewer = Some(ActiveStoryViewer {
+        peer,
+        story_index: idx,
+        reply_sending: false,
+        report_submitted: false,
+        viewers: None,
+    });
+    c.stories.state.status_message = None;
+    mark_active_story_viewed(c, peer, idx);
+    c.mark_dirty_slices(DirtySlices::STORIES);
+}
+
+pub(crate) fn handle_step_viewer(c: &mut TelegramClient, direction: StoryStepDirection) {
+    let Some(viewer) = c.stories.state.viewer.clone() else {
+        return;
+    };
+    let Some(peer_idx) = c
+        .stories
+        .state
+        .peers
+        .iter()
+        .position(|p| p.peer == viewer.peer)
+    else {
+        c.stories.state.viewer = None;
+        c.mark_dirty_slices(DirtySlices::STORIES);
+        return;
+    };
+    let story_count = c.stories.state.peers[peer_idx].stories.len();
+    let next_target = match direction {
+        StoryStepDirection::Next => {
+            if viewer.story_index + 1 < story_count {
+                Some((viewer.peer, viewer.story_index + 1))
+            } else if peer_idx + 1 < c.stories.state.peers.len() {
+                let next_peer = &c.stories.state.peers[peer_idx + 1];
+                let idx = next_peer
+                    .stories
+                    .iter()
+                    .position(|s| s.id > next_peer.max_read_id)
+                    .unwrap_or(0);
+                Some((next_peer.peer, idx))
+            } else {
+                None
+            }
+        }
+        StoryStepDirection::Previous => {
+            if viewer.story_index > 0 {
+                Some((viewer.peer, viewer.story_index - 1))
+            } else if peer_idx > 0 {
+                let prev_peer = &c.stories.state.peers[peer_idx - 1];
+                let last_idx = prev_peer.stories.len().saturating_sub(1);
+                Some((prev_peer.peer, last_idx))
+            } else {
+                Some((viewer.peer, 0))
+            }
+        }
+    };
+
+    if let Some((next_peer, next_idx)) = next_target {
+        c.stories.state.viewer = Some(ActiveStoryViewer {
+            peer: next_peer,
+            story_index: next_idx,
+            reply_sending: false,
+            report_submitted: false,
+            viewers: None,
+        });
+        mark_active_story_viewed(c, next_peer, next_idx);
+    } else {
+        c.stories.state.viewer = None;
+    }
+    c.mark_dirty_slices(DirtySlices::STORIES);
+}
+
+pub(crate) fn handle_close_viewer(c: &mut TelegramClient) {
+    c.stories.viewers_seq = c.stories.viewers_seq.wrapping_add(1);
+    c.stories.state.viewer = None;
+    c.mark_dirty_slices(DirtySlices::STORIES);
+}
+
+fn mark_active_story_viewed(c: &mut TelegramClient, peer: ChatId, story_index: usize) {
+    let Some(peer_item) = c.stories.state.peers.iter_mut().find(|p| p.peer == peer) else {
+        return;
+    };
+    let Some(story) = peer_item.stories.get(story_index) else {
+        return;
+    };
+    let story_id = story.id;
+    let is_self = peer_item.is_self || story.outgoing;
+    let should_mark_read = story_id > peer_item.max_read_id;
+    if should_mark_read {
+        peer_item.max_read_id = story_id;
+    }
+
+    let Some(input_peer) = input_peer_for_story(c, peer) else {
+        return;
+    };
+    if should_mark_read {
+        let read_req = functions::stories::ReadStories {
+            peer: input_peer.clone(),
+            max_id: story_id,
+        };
+        c.send_rpc_tracked(&read_req, PendingRpc::ReadStories);
+    }
+    if !is_self {
+        let inc_req = functions::stories::IncrementStoryViews {
+            peer: input_peer,
+            id: vec![story_id],
+        };
+        c.send_rpc_tracked(&inc_req, PendingRpc::IncrementStoryViews);
+    }
+}
+
+pub(crate) fn handle_react_to_story(
+    c: &mut TelegramClient,
+    peer: ChatId,
+    story_id: i32,
+    emoji: Option<String>,
+) {
+    let Some(input_peer) = input_peer_for_story(c, peer) else {
+        return;
+    };
+    let reaction = match emoji.as_deref().filter(|e| !e.is_empty()) {
+        Some(emoticon) => enums::Reaction::Emoji(types::ReactionEmoji {
+            emoticon: emoticon.to_owned(),
+        }),
+        None => enums::Reaction::Empty(types::ReactionEmpty),
+    };
+    c.stories.action_seq = c.stories.action_seq.wrapping_add(1);
+    let seq = c.stories.action_seq;
+
+    let req = functions::stories::SendReaction {
+        add_to_recent: true,
+        peer: input_peer,
+        story_id,
+        reaction,
+    };
+    c.send_rpc_tracked(
+        &req,
+        PendingRpc::SendStoryReaction(Box::new(PendingStoryReaction {
+            peer,
+            story_id,
+            emoji,
+            seq,
+        })),
+    );
+    c.mark_dirty_slices(DirtySlices::STORIES);
+}
+
+pub(crate) fn on_story_reaction_sent(
+    c: &mut TelegramClient,
+    pending: PendingStoryReaction,
+    body: &[u8],
+    now_ms: u64,
+) {
+    if pending.seq != c.stories.action_seq {
+        return;
+    }
+    sync::handle_updates_bytes(c, body, now_ms);
+    update_story_in_all_lists(c, pending.peer, pending.story_id, |story| {
+        let had = story.sent_reaction.is_some();
+        let has = pending.emoji.is_some();
+        story.sent_reaction.clone_from(&pending.emoji);
+        if !had && has {
+            story.reactions_count = story.reactions_count.saturating_add(1);
+        } else if had && !has {
+            story.reactions_count = story.reactions_count.saturating_sub(1);
+        }
+    });
+    c.mark_dirty_slices(DirtySlices::STORIES);
+}
+
+pub(crate) fn handle_reply_to_story(
+    c: &mut TelegramClient,
+    peer: ChatId,
+    story_id: i32,
+    text: String,
+) {
+    let trimmed = text.trim().to_owned();
+    if trimmed.is_empty() {
+        return;
+    }
+    let Some(input_peer) = input_peer_for_story(c, peer) else {
+        return;
+    };
+    if let Some(viewer) = &mut c.stories.state.viewer {
+        viewer.reply_sending = true;
+    }
+    c.stories.action_seq = c.stories.action_seq.wrapping_add(1);
+    let seq = c.stories.action_seq;
+
+    let req = functions::messages::SendMessage {
+        no_webpage: false,
+        silent: false,
+        background: false,
+        clear_draft: false,
+        noforwards: false,
+        update_stickersets_order: false,
+        invert_media: false,
+        allow_paid_floodskip: false,
+        peer: input_peer.clone(),
+        reply_to: Some(enums::InputReplyTo::Story(types::InputReplyToStory {
+            peer: input_peer,
+            story_id,
+        })),
+        message: trimmed,
+        random_id: random_i64(),
+        reply_markup: None,
+        entities: None,
+        schedule_date: None,
+        schedule_repeat_period: None,
+        send_as: None,
+        quick_reply_shortcut: None,
+        effect: None,
+        allow_paid_stars: None,
+        suggested_post: None,
+        rich_message: None,
+    };
+    c.send_rpc_tracked(&req, PendingRpc::ReplyToStory { seq });
+    c.mark_dirty_slices(DirtySlices::STORIES);
+}
+
+pub(crate) fn on_story_reply_sent(c: &mut TelegramClient, seq: u64, body: &[u8], now_ms: u64) {
+    if seq != c.stories.action_seq {
+        return;
+    }
+    sync::handle_updates_bytes(c, body, now_ms);
+    if let Some(viewer) = &mut c.stories.state.viewer {
+        viewer.reply_sending = false;
+    }
+    c.stories.state.status_message = Some("Reply sent".to_owned());
+    c.mark_dirty_slices(DirtySlices::STORIES);
+}
+
+pub(crate) fn handle_set_peer_muted(c: &mut TelegramClient, peer: ChatId, action: StoryMuteAction) {
+    let Some(input_peer) = input_peer_for_story(c, peer) else {
+        return;
+    };
+    c.stories.action_seq = c.stories.action_seq.wrapping_add(1);
+    let seq = c.stories.action_seq;
+    c.stories.state.action_busy = true;
+    let req = functions::stories::TogglePeerStoriesHidden {
+        peer: input_peer,
+        hidden: action.is_hidden(),
+    };
+    c.send_rpc_tracked(
+        &req,
+        PendingRpc::TogglePeerStoriesHidden { peer, action, seq },
+    );
+    c.mark_dirty_slices(DirtySlices::STORIES);
+}
+
+pub(crate) fn on_peer_muted(
+    c: &mut TelegramClient,
+    peer: ChatId,
+    action: StoryMuteAction,
+    seq: u64,
+    body: &[u8],
+) {
+    if seq != c.stories.action_seq {
+        return;
+    }
+    c.stories.state.action_busy = false;
+    if matches!(bool::from_bytes(body), Ok(true)) {
+        if let Some(p) = c.stories.state.peers.iter_mut().find(|p| p.peer == peer) {
+            p.muted = action.is_hidden();
+        }
+        c.stories.state.status_message = Some(if action.is_hidden() {
+            "Stories muted for this contact".to_owned()
+        } else {
+            "Stories unmuted".to_owned()
+        });
+    }
+    c.mark_dirty_slices(DirtySlices::STORIES);
+}
+
+pub(crate) fn handle_report_story(
+    c: &mut TelegramClient,
+    peer: ChatId,
+    story_id: i32,
+    message: String,
+) {
+    let Some(input_peer) = input_peer_for_story(c, peer) else {
+        return;
+    };
+    c.stories.action_seq = c.stories.action_seq.wrapping_add(1);
+    let seq = c.stories.action_seq;
+    c.stories.state.action_busy = true;
+    let req = functions::stories::Report {
+        peer: input_peer,
+        id: vec![story_id],
+        option: Vec::new(),
+        message: message.trim().to_owned(),
+    };
+    c.send_rpc_tracked(&req, PendingRpc::ReportStory { seq });
+    c.mark_dirty_slices(DirtySlices::STORIES);
+}
+
+pub(crate) fn on_story_reported(c: &mut TelegramClient, seq: u64) {
+    if seq != c.stories.action_seq {
+        return;
+    }
+    c.stories.state.action_busy = false;
+    if let Some(viewer) = &mut c.stories.state.viewer {
+        viewer.report_submitted = true;
+    }
+    c.stories.state.status_message = Some("Story reported to Telegram".to_owned());
+    c.mark_dirty_slices(DirtySlices::STORIES);
+}
+
+pub(crate) fn handle_open_composer(c: &mut TelegramClient) {
+    c.stories.state.composer_open = true;
+    c.stories.state.publish_error = None;
+    c.mark_dirty_slices(DirtySlices::STORIES);
+}
+
+pub(crate) fn handle_close_composer(c: &mut TelegramClient) {
+    c.stories.state.composer_open = false;
+    c.stories.state.publish_error = None;
+    c.mark_dirty_slices(DirtySlices::STORIES);
+}
+
+pub(crate) fn handle_publish_story(c: &mut TelegramClient, draft: StoryDraft) {
+    if c.stories.state.publishing {
+        return;
+    }
+    if let Err(err) = validate_story_draft(&draft) {
+        c.stories.state.publish_error = Some(err.to_owned());
+        c.mark_dirty_slices(DirtySlices::STORIES);
+        return;
+    }
+    if draft.media_bytes.len() > MAX_STORY_MEDIA_BYTES {
+        return;
+    }
+    if !c.link.is_ready() {
+        c.stories.state.publish_error = Some("Reconnect before publishing a story".to_owned());
+        c.mark_dirty_slices(DirtySlices::STORIES);
+        return;
+    }
+
+    c.stories.publish_seq = c.stories.publish_seq.wrapping_add(1);
+    let seq = c.stories.publish_seq;
+    c.stories.state.publishing = true;
+    c.stories.state.publish_error = None;
+    c.stories.state.status_message = None;
+
+    let is_video = draft.mime_type.starts_with("video/")
+        || draft.file_name.to_ascii_lowercase().ends_with(".mp4")
+        || draft.file_name.to_ascii_lowercase().ends_with(".mov");
+    let spec = StoryPublishUpload {
+        seq,
+        is_video,
+        mime_type: draft.mime_type,
+        file_name: draft.file_name.clone(),
+        caption: draft.caption,
+        audience: draft.audience,
+        period_secs: draft.period_secs,
+        pinned: draft.pinned,
+        noforwards: draft.noforwards,
+        random_id: random_i64(),
+    };
+    if let Err(err) = c.media.enqueue_upload(NewUpload {
+        file_name: draft.file_name,
+        bytes: draft.media_bytes,
+        payload: UploadPayload::StoryMedia(Box::new(spec)),
+    }) {
+        c.stories.state.publishing = false;
+        c.stories.state.publish_error = Some(err.to_string());
+    }
+    c.mark_dirty_slices(DirtySlices::STORIES);
+}
+
+pub(crate) fn send_uploaded_story(
+    c: &mut TelegramClient,
+    input_file: enums::InputFile,
+    spec: StoryPublishUpload,
+) {
+    if spec.seq != c.stories.publish_seq {
+        return;
+    }
+    let media = if spec.is_video {
+        enums::InputMedia::UploadedDocument(Box::new(types::InputMediaUploadedDocument {
+            nosound_video: false,
+            force_file: false,
+            spoiler: false,
+            file: input_file,
+            thumb: None,
+            mime_type: spec.mime_type,
+            attributes: vec![enums::DocumentAttribute::Filename(
+                types::DocumentAttributeFilename {
+                    file_name: spec.file_name,
+                },
+            )],
+            stickers: None,
+            video_cover: None,
+            video_timestamp: None,
+            ttl_seconds: None,
+        }))
+    } else {
+        enums::InputMedia::UploadedPhoto(Box::new(types::InputMediaUploadedPhoto {
+            spoiler: false,
+            live_photo: false,
+            file: input_file,
+            stickers: None,
+            ttl_seconds: None,
+            video: None,
+        }))
+    };
+
+    let parsed = crate::parse_markdown(&spec.caption);
+    let entities = crate::rich_text::encode_entities(&parsed.text, &parsed.entities);
+    let caption_opt = (!parsed.text.is_empty()).then_some(parsed.text);
+    let entities_opt = (!entities.is_empty()).then_some(entities);
+    let privacy_rules = encode_story_audience(c, &spec.audience);
+
+    let req = functions::stories::SendStory {
+        pinned: spec.pinned,
+        noforwards: spec.noforwards,
+        fwd_modified: false,
+        peer: enums::InputPeer::Self_(types::InputPeerSelf),
+        media,
+        media_areas: None,
+        caption: caption_opt,
+        entities: entities_opt,
+        privacy_rules,
+        random_id: spec.random_id,
+        period: Some(spec.period_secs),
+        fwd_from_id: None,
+        fwd_from_story: None,
+        albums: None,
+        music: None,
+    };
+    c.send_rpc_tracked(&req, PendingRpc::SendStory { seq: spec.seq });
+    c.mark_dirty_slices(DirtySlices::STORIES);
+}
+
+pub(crate) fn on_upload_failed(c: &mut TelegramClient, seq: u64) {
+    if seq != c.stories.publish_seq {
+        return;
+    }
+    c.stories.state.publishing = false;
+    c.stories.state.publish_error = Some("Story media upload failed".to_owned());
+    c.mark_dirty_slices(DirtySlices::STORIES);
+}
+
+pub(crate) fn on_story_published(c: &mut TelegramClient, seq: u64, body: &[u8], now_ms: u64) {
+    if seq != c.stories.publish_seq {
+        return;
+    }
+    c.stories.state.publishing = false;
+    c.stories.state.composer_open = false;
+    c.stories.state.publish_error = None;
+    c.stories.state.publish_completed_seq = c.stories.state.publish_completed_seq.wrapping_add(1);
+    c.stories.state.status_message = Some("Story published".to_owned());
+    sync::handle_updates_bytes(c, body, now_ms);
+    c.mark_dirty_slices(DirtySlices::STORIES);
+}
+
+pub(crate) fn on_publish_error(c: &mut TelegramClient, seq: u64, error: &RpcErrorInfo) {
+    if seq != c.stories.publish_seq {
+        return;
+    }
+    c.stories.state.publishing = false;
+    c.stories.state.publish_error = Some(friendly_story_error(error));
+    c.mark_dirty_slices(DirtySlices::STORIES);
+}
+
+pub(crate) fn handle_edit_story(c: &mut TelegramClient, draft: StoryEditDraft) {
+    let Some(input_peer) = input_peer_for_story(c, draft.peer) else {
+        return;
+    };
+    c.stories.action_seq = c.stories.action_seq.wrapping_add(1);
+    let seq = c.stories.action_seq;
+    c.stories.state.action_busy = true;
+
+    let parsed = crate::parse_markdown(&draft.caption);
+    let entities = crate::rich_text::encode_entities(&parsed.text, &parsed.entities);
+    let privacy_rules = encode_story_audience(c, &draft.audience);
+
+    let req = functions::stories::EditStory {
+        peer: input_peer,
+        id: draft.story_id,
+        media: None,
+        media_areas: None,
+        caption: Some(parsed.text.clone()),
+        entities: Some(entities),
+        privacy_rules: Some(privacy_rules),
+        music: None,
+    };
+    c.send_rpc_tracked(
+        &req,
+        PendingRpc::EditStory(Box::new(PendingStoryEdit {
+            peer: draft.peer,
+            story_id: draft.story_id,
+            caption: parsed.text,
+            audience: draft.audience,
+            seq,
+        })),
+    );
+    c.mark_dirty_slices(DirtySlices::STORIES);
+}
+
+pub(crate) fn on_story_edited(
+    c: &mut TelegramClient,
+    pending: PendingStoryEdit,
+    body: &[u8],
+    now_ms: u64,
+) {
+    if pending.seq != c.stories.action_seq {
+        return;
+    }
+    c.stories.state.action_busy = false;
+    sync::handle_updates_bytes(c, body, now_ms);
+    update_story_in_all_lists(c, pending.peer, pending.story_id, |story| {
+        story.caption.clone_from(&pending.caption);
+        story.audience.clone_from(&pending.audience);
+        story.edited = true;
+    });
+    c.stories.state.status_message = Some("Story updated".to_owned());
+    c.mark_dirty_slices(DirtySlices::STORIES);
+}
+
+pub(crate) fn handle_delete_story(c: &mut TelegramClient, peer: ChatId, story_id: i32) {
+    let Some(input_peer) = input_peer_for_story(c, peer) else {
+        return;
+    };
+    c.stories.action_seq = c.stories.action_seq.wrapping_add(1);
+    let seq = c.stories.action_seq;
+    c.stories.state.action_busy = true;
+    let req = functions::stories::DeleteStories {
+        peer: input_peer,
+        id: vec![story_id],
+    };
+    c.send_rpc_tracked(
+        &req,
+        PendingRpc::DeleteStory {
+            peer,
+            story_id,
+            seq,
+        },
+    );
+    c.mark_dirty_slices(DirtySlices::STORIES);
+}
+
+pub(crate) fn on_story_deleted(c: &mut TelegramClient, peer: ChatId, story_id: i32, seq: u64) {
+    if seq != c.stories.action_seq {
+        return;
+    }
+    c.stories.state.action_busy = false;
+    for peer_item in &mut c.stories.state.peers {
+        if peer_item.peer == peer {
+            peer_item.stories.retain(|s| s.id != story_id);
+        }
+    }
+    c.stories.state.peers.retain(|p| !p.stories.is_empty());
+    c.stories
+        .state
+        .archive_stories
+        .retain(|s| !(s.peer == peer && s.id == story_id));
+    c.stories
+        .state
+        .highlight_stories
+        .retain(|s| !(s.peer == peer && s.id == story_id));
+    if let Some(viewer) = &mut c.stories.state.viewer
+        && viewer.peer == peer
+    {
+        let remaining = c
+            .stories
+            .state
+            .peers
+            .iter()
+            .find(|p| p.peer == peer)
+            .map_or(0, |p| p.stories.len());
+        if remaining == 0 {
+            c.stories.state.viewer = None;
+        } else if viewer.story_index >= remaining {
+            viewer.story_index = remaining - 1;
+        }
+    }
+    c.stories.state.status_message = Some("Story deleted".to_owned());
+    c.mark_dirty_slices(DirtySlices::STORIES);
+}
+
+pub(crate) fn handle_toggle_highlight(
+    c: &mut TelegramClient,
+    peer: ChatId,
+    story_id: i32,
+    action: StoryPinAction,
+) {
+    let Some(input_peer) = input_peer_for_story(c, peer) else {
+        return;
+    };
+    c.stories.action_seq = c.stories.action_seq.wrapping_add(1);
+    let seq = c.stories.action_seq;
+    c.stories.state.action_busy = true;
+    let req = functions::stories::TogglePinned {
+        peer: input_peer,
+        id: vec![story_id],
+        pinned: action.is_pinned(),
+    };
+    c.send_rpc_tracked(
+        &req,
+        PendingRpc::ToggleStoryHighlight {
+            peer,
+            story_id,
+            action,
+            seq,
+        },
+    );
+    c.mark_dirty_slices(DirtySlices::STORIES);
+}
+
+pub(crate) fn on_story_highlight_toggled(
+    c: &mut TelegramClient,
+    peer: ChatId,
+    story_id: i32,
+    action: StoryPinAction,
+    seq: u64,
+) {
+    if seq != c.stories.action_seq {
+        return;
+    }
+    c.stories.state.action_busy = false;
+    let pinned = action.is_pinned();
+    update_story_in_all_lists(c, peer, story_id, |story| {
+        story.pinned = pinned;
+    });
+    if !pinned {
+        c.stories
+            .state
+            .highlight_stories
+            .retain(|s| !(s.peer == peer && s.id == story_id));
+    }
+    c.stories.state.status_message = Some(if pinned {
+        "Pinned to profile highlights".to_owned()
+    } else {
+        "Removed from highlights".to_owned()
+    });
+    c.mark_dirty_slices(DirtySlices::STORIES);
+}
+
+pub(crate) fn handle_open_collection(c: &mut TelegramClient, kind: StoryCollectionKind) {
+    if !c.link.is_ready() {
+        return;
+    }
+    c.stories.collection_seq = c.stories.collection_seq.wrapping_add(1);
+    let seq = c.stories.collection_seq;
+    c.stories.state.collection_open = Some(kind);
+    c.stories.state.collection_loading = true;
+    c.stories.state.collection_error = None;
+
+    let peer = enums::InputPeer::Self_(types::InputPeerSelf);
+    match kind {
+        StoryCollectionKind::Archive => {
+            let req = functions::stories::GetStoriesArchive {
+                peer,
+                offset_id: 0,
+                limit: STORY_COLLECTION_PAGE_LIMIT,
+            };
+            c.send_rpc_tracked(&req, PendingRpc::GetStoriesCollection { kind, seq });
+        }
+        StoryCollectionKind::Highlights => {
+            let req = functions::stories::GetPinnedStories {
+                peer,
+                offset_id: 0,
+                limit: STORY_COLLECTION_PAGE_LIMIT,
+            };
+            c.send_rpc_tracked(&req, PendingRpc::GetStoriesCollection { kind, seq });
+        }
+    }
+    c.mark_dirty_slices(DirtySlices::STORIES);
+}
+
+pub(crate) fn handle_close_collection(c: &mut TelegramClient) {
+    c.stories.collection_seq = c.stories.collection_seq.wrapping_add(1);
+    c.stories.state.collection_open = None;
+    c.stories.state.collection_loading = false;
+    c.stories.state.collection_error = None;
+    c.mark_dirty_slices(DirtySlices::STORIES);
+}
+
+pub(crate) fn on_stories_collection(
+    c: &mut TelegramClient,
+    kind: StoryCollectionKind,
+    seq: u64,
+    body: &[u8],
+) {
+    if seq != c.stories.collection_seq {
+        return;
+    }
+    c.stories.state.collection_loading = false;
+    let Ok(resp) = types::stories::Stories::from_bytes(body) else {
+        c.stories.state.collection_error = Some("Unable to decode stories collection".to_owned());
+        c.mark_dirty_slices(DirtySlices::STORIES);
+        return;
+    };
+    let self_uid = c.session.user_id;
+    let self_peer = ChatId::User(self_uid.unwrap_or(0));
+    let items: Vec<StoryEntry> = resp
+        .stories
+        .into_iter()
+        .filter_map(|item| decode_story_item(self_peer, item, self_uid))
+        .collect();
+    match kind {
+        StoryCollectionKind::Archive => c.stories.state.archive_stories = items,
+        StoryCollectionKind::Highlights => c.stories.state.highlight_stories = items,
+    }
+    c.mark_dirty_slices(DirtySlices::STORIES);
+}
+
+pub(crate) fn on_collection_error(c: &mut TelegramClient, seq: u64, error: &RpcErrorInfo) {
+    if seq != c.stories.collection_seq {
+        return;
+    }
+    c.stories.state.collection_loading = false;
+    c.stories.state.collection_error = Some(format_rpc_error(error));
+    c.mark_dirty_slices(DirtySlices::STORIES);
+}
+
+pub(crate) fn handle_load_viewers(
+    c: &mut TelegramClient,
+    peer: ChatId,
+    story_id: i32,
+    page: StoryViewersPage,
+) {
+    let Some(input_peer) = input_peer_for_story(c, peer) else {
+        return;
+    };
+    let offset = match page {
+        StoryViewersPage::FirstPage => String::new(),
+        StoryViewersPage::NextPage => {
+            let Some(next) = c
+                .stories
+                .state
+                .viewer
+                .as_ref()
+                .and_then(|v| v.viewers.as_ref())
+                .filter(|vs| vs.story_id == story_id && !vs.loading_more)
+                .and_then(|vs| vs.next_offset.clone())
+                .filter(|o| !o.is_empty())
+            else {
+                return;
+            };
+            next
+        }
+    };
+
+    c.stories.viewers_seq = c.stories.viewers_seq.wrapping_add(1);
+    let seq = c.stories.viewers_seq;
+
+    if let Some(viewer) = &mut c.stories.state.viewer {
+        match page {
+            StoryViewersPage::FirstPage => {
+                viewer.viewers = Some(StoryViewersState {
+                    peer,
+                    story_id,
+                    loading: true,
+                    loading_more: false,
+                    error: None,
+                    views_count: 0,
+                    forwards_count: 0,
+                    reactions_count: 0,
+                    viewers: Vec::new(),
+                    next_offset: None,
+                });
+            }
+            StoryViewersPage::NextPage => {
+                if let Some(vs) = &mut viewer.viewers {
+                    vs.loading_more = true;
+                    vs.error = None;
+                }
+            }
+        }
+    }
+
+    let req = functions::stories::GetStoryViewsList {
+        just_contacts: false,
+        reactions_first: true,
+        forwards_first: false,
+        peer: input_peer,
+        q: None,
+        id: story_id,
+        offset,
+        limit: STORY_VIEWS_PAGE_LIMIT,
+    };
+    c.send_rpc_tracked(
+        &req,
+        PendingRpc::GetStoryViewsList {
+            story_id,
+            page,
+            seq,
+        },
+    );
+    c.mark_dirty_slices(DirtySlices::STORIES);
+}
+
+pub(crate) fn on_story_views_list(
+    c: &mut TelegramClient,
+    story_id: i32,
+    page: StoryViewersPage,
+    seq: u64,
+    body: &[u8],
+) {
+    if seq != c.stories.viewers_seq {
+        return;
+    }
+    let Ok(resp) = types::stories::StoryViewsList::from_bytes(body) else {
+        if let Some(vs) = c
+            .stories
+            .state
+            .viewer
+            .as_mut()
+            .and_then(|v| v.viewers.as_mut())
+        {
+            vs.loading = false;
+            vs.loading_more = false;
+            vs.error = Some("Unable to decode story viewers list".to_owned());
+        }
+        c.mark_dirty_slices(DirtySlices::STORIES);
+        return;
+    };
+
+    let mut resp_users = HashMap::new();
+    for u in &resp.users {
+        if let Some(rec) = extract_user_record(u, 0) {
+            c.users.insert(rec.id, rec.clone());
+            resp_users.insert(rec.id, rec);
+        }
+    }
+
+    let mut parsed_rows = Vec::new();
+    for view in resp.views {
+        if let enums::StoryView::StoryView(v) = view {
+            let display_name = resp_users
+                .get(&v.user_id)
+                .or_else(|| c.users.get(&v.user_id))
+                .map_or_else(
+                    || format!("User {}", v.user_id),
+                    crate::updates::UserRecord::display_name,
+                );
+            parsed_rows.push(StoryViewerRow {
+                user_id: v.user_id,
+                display_name,
+                viewed_at: v.date,
+                reaction: v.reaction.as_ref().and_then(reaction_to_emoji),
+                blocked: v.blocked,
+            });
+        }
+    }
+
+    if let Some(vs) = c
+        .stories
+        .state
+        .viewer
+        .as_mut()
+        .and_then(|v| v.viewers.as_mut())
+        && vs.story_id == story_id
+    {
+        vs.loading = false;
+        vs.loading_more = false;
+        vs.views_count = resp.views_count;
+        vs.forwards_count = resp.forwards_count;
+        vs.reactions_count = resp.reactions_count;
+        vs.next_offset = resp.next_offset.filter(|o| !o.is_empty());
+        if page == StoryViewersPage::FirstPage {
+            vs.viewers.clear();
+        }
+        for row in parsed_rows {
+            if !vs
+                .viewers
+                .iter()
+                .any(|existing| existing.user_id == row.user_id)
+            {
+                vs.viewers.push(row);
+            }
+        }
+    }
+    c.mark_dirty_slices(DirtySlices::STORIES);
+}
+
+pub(crate) fn on_viewers_error(c: &mut TelegramClient, seq: u64, error: &RpcErrorInfo) {
+    if seq != c.stories.viewers_seq {
+        return;
+    }
+    if let Some(vs) = c
+        .stories
+        .state
+        .viewer
+        .as_mut()
+        .and_then(|v| v.viewers.as_mut())
+    {
+        vs.loading = false;
+        vs.loading_more = false;
+        vs.error = Some(friendly_story_error(error));
+    }
+    c.mark_dirty_slices(DirtySlices::STORIES);
+}
+
+pub(crate) fn on_action_error(c: &mut TelegramClient, seq: u64, error: &RpcErrorInfo) {
+    if seq != c.stories.action_seq {
+        return;
+    }
+    c.stories.state.action_busy = false;
+    if let Some(viewer) = &mut c.stories.state.viewer {
+        viewer.reply_sending = false;
+    }
+    c.stories.state.status_message = Some(friendly_story_error(error));
+    c.mark_dirty_slices(DirtySlices::STORIES);
+}
+
+fn decode_story_item(
+    peer: ChatId,
+    item: enums::StoryItem,
+    self_uid: Option<i64>,
+) -> Option<StoryEntry> {
+    let enums::StoryItem::StoryItem(st) = item else {
+        return None;
+    };
+    let (media_kind, media_summary, thumbnail) = extract_story_media(&st.media);
+    let audience = if st.close_friends {
+        StoryAudience::CloseFriends
+    } else if st.selected_contacts {
+        StoryAudience::SelectedContacts(Vec::new())
+    } else if st.contacts {
+        StoryAudience::Contacts
+    } else {
+        StoryAudience::Everyone
+    };
+    let (views_count, forwards_count, reactions_count) = st.views.as_ref().map_or((0, 0, 0), |v| {
+        (
+            v.views_count,
+            v.forwards_count.unwrap_or(0),
+            v.reactions_count.unwrap_or(0),
+        )
+    });
+    let outgoing = st.out || matches!(peer, ChatId::User(uid) if Some(uid) == self_uid);
+    Some(StoryEntry {
+        id: st.id,
+        peer,
+        date: st.date,
+        expire_date: st.expire_date,
+        caption: st.caption.unwrap_or_default(),
+        media_kind,
+        media_summary,
+        thumbnail,
+        pinned: st.pinned,
+        noforwards: st.noforwards,
+        edited: st.edited,
+        outgoing,
+        audience,
+        views_count,
+        forwards_count,
+        reactions_count,
+        sent_reaction: st.sent_reaction.as_ref().and_then(reaction_to_emoji),
+    })
+}
+
+fn extract_story_media(
+    media: &enums::MessageMedia,
+) -> (StoryMediaKind, String, Option<SharedBytes>) {
+    match media {
+        enums::MessageMedia::Photo(mp) => {
+            let thumb = mp.photo.as_ref().and_then(|p| match p {
+                enums::Photo::Photo(photo) => photo.sizes.iter().find_map(|sz| match sz {
+                    enums::PhotoSize::PhotoStrippedSize(s) => expand_stripped_jpeg(&s.bytes),
+                    _ => None,
+                }),
+                enums::Photo::Empty(_) => None,
+            });
+            (StoryMediaKind::Photo, "Photo story".to_owned(), thumb)
+        }
+        enums::MessageMedia::Document(md) => {
+            let is_video = md.document.as_ref().is_some_and(|d| match d {
+                enums::Document::Document(doc) => doc.mime_type.starts_with("video/"),
+                enums::Document::Empty(_) => false,
+            });
+            if is_video {
+                (StoryMediaKind::Video, "Video story".to_owned(), None)
+            } else {
+                (StoryMediaKind::Other, "Media story".to_owned(), None)
+            }
+        }
+        _ => (StoryMediaKind::Other, "Story".to_owned(), None),
+    }
+}
+
+fn reaction_to_emoji(reaction: &enums::Reaction) -> Option<String> {
+    match reaction {
+        enums::Reaction::Emoji(e) => Some(e.emoticon.clone()),
+        enums::Reaction::CustomEmoji(c) => Some(format!("⭐{}", c.document_id)),
+        enums::Reaction::Empty(_) | enums::Reaction::Paid(_) => None,
+    }
+}
+
+fn encode_story_audience(
+    c: &TelegramClient,
+    audience: &StoryAudience,
+) -> Vec<enums::InputPrivacyRule> {
+    match audience {
+        StoryAudience::Everyone => vec![enums::InputPrivacyRule::InputPrivacyValueAllowAll(
+            types::InputPrivacyValueAllowAll,
+        )],
+        StoryAudience::Contacts => vec![enums::InputPrivacyRule::InputPrivacyValueAllowContacts(
+            types::InputPrivacyValueAllowContacts,
+        )],
+        StoryAudience::CloseFriends => {
+            vec![enums::InputPrivacyRule::InputPrivacyValueAllowCloseFriends(
+                types::InputPrivacyValueAllowCloseFriends,
+            )]
+        }
+        StoryAudience::SelectedContacts(ids) => {
+            let users: Vec<enums::InputUser> = ids
+                .iter()
+                .filter_map(|uid| {
+                    let rec = c.users.get(uid)?;
+                    Some(enums::InputUser::InputUser(types::InputUser {
+                        user_id: *uid,
+                        access_hash: rec.access_hash,
+                    }))
+                })
+                .collect();
+            if users.is_empty() {
+                vec![enums::InputPrivacyRule::InputPrivacyValueAllowContacts(
+                    types::InputPrivacyValueAllowContacts,
+                )]
+            } else {
+                vec![enums::InputPrivacyRule::InputPrivacyValueAllowUsers(
+                    types::InputPrivacyValueAllowUsers { users },
+                )]
+            }
+        }
+    }
+}
+
+fn input_peer_for_story(c: &TelegramClient, peer: ChatId) -> Option<enums::InputPeer> {
+    if let ChatId::User(uid) = peer
+        && c.session.user_id == Some(uid)
+    {
+        return Some(enums::InputPeer::Self_(types::InputPeerSelf));
+    }
+    c.input_peer_for(peer)
+}
+
+fn resolve_peer_title(
+    c: &TelegramClient,
+    resp_users: &HashMap<i64, crate::updates::UserRecord>,
+    resp_chats: &HashMap<i64, crate::updates::ChatRecord>,
+    peer: &enums::Peer,
+) -> String {
+    match peer {
+        enums::Peer::User(u) => resp_users
+            .get(&u.user_id)
+            .or_else(|| c.users.get(&u.user_id))
+            .map_or_else(
+                || peer_display_name(resp_users, resp_chats, peer),
+                crate::updates::UserRecord::display_name,
+            ),
+        enums::Peer::Channel(ch) => resp_chats
+            .get(&ch.channel_id)
+            .or_else(|| c.chats.get(&ch.channel_id))
+            .map_or_else(
+                || peer_display_name(resp_users, resp_chats, peer),
+                |r| r.title.clone(),
+            ),
+        enums::Peer::Chat(ch) => resp_chats
+            .get(&ch.chat_id)
+            .or_else(|| c.chats.get(&ch.chat_id))
+            .map_or_else(
+                || peer_display_name(resp_users, resp_chats, peer),
+                |r| r.title.clone(),
+            ),
+    }
+}
+
+fn resolve_peer_username(
+    c: &TelegramClient,
+    resp_users: &HashMap<i64, crate::updates::UserRecord>,
+    resp_chats: &HashMap<i64, crate::updates::ChatRecord>,
+    peer: ChatId,
+) -> Option<String> {
+    match peer {
+        ChatId::User(uid) => resp_users
+            .get(&uid)
+            .or_else(|| c.users.get(&uid))
+            .and_then(|u| u.username.clone()),
+        ChatId::Channel(cid) | ChatId::Group(cid) => resp_chats
+            .get(&cid)
+            .or_else(|| c.chats.get(&cid))
+            .and_then(|r| r.username.clone()),
+        ChatId::Secret(_) => None,
+    }
+}
+
+fn update_story_in_all_lists(
+    c: &mut TelegramClient,
+    peer: ChatId,
+    story_id: i32,
+    mut f: impl FnMut(&mut StoryEntry),
+) {
+    for p in &mut c.stories.state.peers {
+        if p.peer == peer
+            && let Some(s) = p.stories.iter_mut().find(|s| s.id == story_id)
+        {
+            f(s);
+        }
+    }
+    if let Some(s) = c
+        .stories
+        .state
+        .archive_stories
+        .iter_mut()
+        .find(|s| s.peer == peer && s.id == story_id)
+    {
+        f(s);
+    }
+    if let Some(s) = c
+        .stories
+        .state
+        .highlight_stories
+        .iter_mut()
+        .find(|s| s.peer == peer && s.id == story_id)
+    {
+        f(s);
+    }
+}
+
+fn friendly_story_error(error: &RpcErrorInfo) -> String {
+    match error.message.as_str() {
+        "STORIES_TOO_MUCH" => "Daily story limit reached for this account".to_owned(),
+        "STORY_PERIOD_INVALID" => {
+            "This expiration duration requires a higher account tier; try 24h".to_owned()
+        }
+        "PREMIUM_ACCOUNT_REQUIRED" => {
+            "This story option requires Telegram Premium and is not enabled in CranGram".to_owned()
+        }
+        "STORY_NOT_MODIFIED" => "Story already matches these settings".to_owned(),
+        _ => format_rpc_error(error),
+    }
+}

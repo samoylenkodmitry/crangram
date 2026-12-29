@@ -334,6 +334,8 @@ pub enum UploadPayload {
         /// Still photo vs profile video payload details.
         kind: crate::ProfileMediaKind,
     },
+    /// Personal story photo or video upload (`stories.sendStory`, `B05`).
+    StoryMedia(Box<crate::StoryPublishUpload>),
     /// Secret Chat encrypted photo.
     SecretPhoto {
         /// Target secret chat ID.
@@ -1257,6 +1259,7 @@ impl MediaQueue {
             | UploadPayload::CloudVoice { .. }
             | UploadPayload::ContactProfilePhoto { .. }
             | UploadPayload::ProfileMedia { .. }
+            | UploadPayload::StoryMedia(_)
             | UploadPayload::CreateStickerPack { .. } => {
                 let input_file = if finished.is_big {
                     enums::InputFile::Big(types::InputFileBig {
