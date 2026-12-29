@@ -1671,6 +1671,8 @@ pub struct AppSnapshot {
     pub dialog_snooze_deadlines: Vec<crate::DialogSnoozeDeadline>,
     /// Installed sticker sets and saved GIFs for the composer picker.
     pub expression_picker: ExpressionPickerState,
+    /// Extended sticker discovery, favorites, recents, pack management, and GIF search (`C07`).
+    pub sticker_gif_catalog: crate::StickerGifCatalogState,
     /// Group read-by receipts for the currently inspected outgoing message.
     pub message_read_by: Option<MessageReadByState>,
     /// Active public-poll voter list modal state, if open.
@@ -3114,4 +3116,79 @@ pub enum ClientCommand {
     },
     /// Clears the active inline bot query panel and drops in-flight replies.
     ClearInlineBotQuery,
+    /// Loads favorite and recent stickers (`messages.getFavedStickers`, `messages.getRecentStickers`).
+    LoadFavedAndRecentStickers,
+    /// Adds or removes a sticker from Telegram favorites (`messages.faveSticker`).
+    FaveSticker {
+        /// Telegram document ID.
+        doc_id: i64,
+        /// Telegram document access hash.
+        access_hash: i64,
+        /// Current file reference bytes.
+        file_reference: Vec<u8>,
+        /// Favorite or unfavorite action.
+        action: crate::StickerFavoriteAction,
+    },
+    /// Clears recent stickers on Telegram (`messages.clearRecentStickers`).
+    ClearRecentStickers,
+    /// Loads featured sticker packs (`messages.getFeaturedStickers`).
+    LoadFeaturedStickers,
+    /// Searches sticker packs by keyword (`messages.searchStickerSets`).
+    SearchStickerSets(String),
+    /// Installs a sticker pack (`messages.installStickerSet`).
+    InstallStickerSet {
+        /// Telegram sticker set ID (`0` to install by `short_name`).
+        set_id: i64,
+        /// Sticker set access hash.
+        access_hash: i64,
+        /// Fallback pack short name.
+        short_name: String,
+    },
+    /// Uninstalls a sticker pack (`messages.uninstallStickerSet`).
+    UninstallStickerSet {
+        /// Telegram sticker set ID.
+        set_id: i64,
+        /// Sticker set access hash.
+        access_hash: i64,
+    },
+    /// Moves an installed sticker pack up or down (`messages.reorderStickerSets`).
+    MoveStickerSet {
+        /// Installed sticker set ID.
+        set_id: i64,
+        /// Direction to move in the installed pack list.
+        direction: crate::StickerSetMove,
+    },
+    /// Creates a new custom sticker pack (`messages.uploadMedia` + `stickers.createStickerSet`).
+    CreateStickerPack(crate::CreateStickerPackDraft),
+    /// Saves or removes a GIF in Telegram (`messages.saveGif`).
+    SaveGif {
+        /// Telegram document ID.
+        doc_id: i64,
+        /// Telegram document access hash.
+        access_hash: i64,
+        /// Current file reference bytes.
+        file_reference: Vec<u8>,
+        /// Save or remove action.
+        action: crate::GifSaveAction,
+    },
+    /// Searches GIFs via `@gif` inline bot (`messages.getInlineBotResults`).
+    SearchGifs {
+        /// Target cloud chat context.
+        chat: ChatId,
+        /// Search query text.
+        query: String,
+        /// Pagination offset (`""` for first page).
+        offset: String,
+    },
+    /// Sends a GIF from `@gif` inline results (`messages.sendInlineBotResult`).
+    SendInlineGif {
+        /// Target cloud chat.
+        chat: ChatId,
+        /// Inline bot query ID.
+        query_id: i64,
+        /// Inline result ID.
+        result_id: String,
+        /// Optional replied message ID.
+        reply_to_id: Option<i64>,
+    },
 }
