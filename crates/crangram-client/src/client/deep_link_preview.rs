@@ -619,7 +619,7 @@ pub(crate) fn handle_confirm_bot_start(c: &mut TelegramClient, target_chat: Opti
         &mut c.link,
         &mut c.pending_rpcs,
         &req,
-        PendingRpc::StartBot { seq, peer_chat },
+        PendingRpc::DeepLinkStartBot { seq, peer_chat },
     ) {
         c.deep_link_preview.busy = false;
         c.deep_link_preview.error = Some(err);

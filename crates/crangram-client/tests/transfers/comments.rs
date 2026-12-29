@@ -348,7 +348,7 @@ fn a_group_reaction_cannot_modify_the_channel_post_with_the_same_id() {
         app.client.dispatch(ClientCommand::ToggleReaction {
             chat: ChatId::Channel(peer),
             message_id: i64::from(POST),
-            emoji: emoji.into(),
+            reaction: crangram_client::ReactionKind::emoji(emoji),
         });
         app.client.tick();
     }

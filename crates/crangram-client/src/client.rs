@@ -49,8 +49,8 @@ mod pinned;
 mod polls;
 mod privacy;
 mod profile_media;
-mod reporting;
 mod reactions;
+mod reporting;
 mod scheduled;
 mod scheduled_text;
 mod search_history;
@@ -471,7 +471,7 @@ pub(crate) enum PendingRpc {
         peer_chat: ChatId,
         story_id: i32,
     },
-    StartBot {
+    DeepLinkStartBot {
         seq: u64,
         peer_chat: ChatId,
     },
@@ -3392,7 +3392,7 @@ impl TelegramClient {
                     self, seq, username, peer_chat, story_id, body,
                 );
             }
-            PendingRpc::StartBot { seq, peer_chat } => {
+            PendingRpc::DeepLinkStartBot { seq, peer_chat } => {
                 deep_link_preview::on_bot_started(self, seq, peer_chat, body, now_ms);
             }
             PendingRpc::InstallStickerPack { seq, short_name } => {
@@ -3732,7 +3732,7 @@ impl TelegramClient {
                 return;
             }
             PendingRpc::ImportChatInvite { seq }
-            | PendingRpc::StartBot { seq, .. }
+            | PendingRpc::DeepLinkStartBot { seq, .. }
             | PendingRpc::InstallStickerPack { seq, .. }
             | PendingRpc::DeepLinkJoinFolderInvite { seq, .. }
                 if error.migrate_dc().is_none() =>
