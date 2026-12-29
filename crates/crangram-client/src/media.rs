@@ -1434,17 +1434,52 @@ impl VoicePlayer {
             self.stop(bridge);
             return Ok(false);
         }
-        let (pcm, _dur) = decode_voice_note(ogg_bytes)?;
-        self.active = Some((chat, message_id));
-        self.pcm_48k = pcm;
-        self.base_src_pos = 0.0;
-        self.src_cursor = 0.0;
+        self.play_from(
+            chat,
+            message_id,
+            ogg_bytes,
+            std::time::Duration::ZERO,
+            bridge,
+        )?;
+        Ok(true)
+    }
+
+    /// Opens or repositions a voice note before publishing its first audio samples.
+    pub fn play_from(
+        &mut self,
+        chat: ChatId,
+        message_id: i64,
+        ogg_bytes: &[u8],
+        position: std::time::Duration,
+        bridge: &mut CallAudioBridge,
+    ) -> Result<(), ClientError> {
+        let target = position.as_secs_f64() * f64::from(OPUS_SAMPLE_RATE);
+        if self.active != Some((chat, message_id)) {
+            let (pcm, _) = decode_voice_note(ogg_bytes)?;
+            if target >= pcm.len() as f64 {
+                return Ok(());
+            }
+            self.pcm_48k = pcm;
+            self.active = Some((chat, message_id));
+        }
+        if target < self.pcm_48k.len() as f64 {
+            self.restart_at(target, bridge)?;
+        }
+        Ok(())
+    }
+
+    fn restart_at(&mut self, sample: f64, bridge: &mut CallAudioBridge) -> Result<(), ClientError> {
+        self.base_src_pos = sample;
+        self.src_cursor = sample;
         self.played_samples = 0;
         self.last_reported_samples = 0;
         bridge.clear_playback();
-        bridge.start_playback()?;
+        if let Err(error) = bridge.start_playback() {
+            self.stop(bridge);
+            return Err(error);
+        }
         self.pump(bridge);
-        Ok(true)
+        Ok(())
     }
 
     /// Seeks the currently playing voice note to `fraction` (`0.0..=1.0`).
@@ -1464,15 +1499,9 @@ impl VoicePlayer {
             0.0
         };
         let target = f64::from(clamped) * self.pcm_48k.len().saturating_sub(1) as f64;
-        self.base_src_pos = target;
-        self.src_cursor = target;
-        self.played_samples = 0;
-        self.last_reported_samples = 0;
-        bridge.clear_playback();
-        if let Err(err) = bridge.start_playback() {
+        if let Err(err) = self.restart_at(target, bridge) {
             log::warn!("failed to restart playback after seek: {err}");
         }
-        self.pump(bridge);
         true
     }
 

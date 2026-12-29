@@ -516,3 +516,66 @@ fn opening_a_local_match_during_debounce_uses_the_search_path() {
             .any(|c| matches!(c, ClientCommand::Search(term) if !term.is_empty()))
     );
 }
+
+#[test]
+fn public_posts_require_an_explicit_tap_then_slot_consent_for_this_query_only() {
+    use crangram_client::{GlobalFilters, PublicPostPrompt};
+    let mut snap = conversation();
+    snap.active_chat = None;
+    snap.dialog_search.query = "Comet".into();
+    snap.dialog_search.filters = GlobalFilters::public_posts();
+    snap.dialog_search.public_prompt = Some(PublicPostPrompt::UseSlot {
+        remaining: 2,
+        total: 3,
+    });
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&sent);
+    let updates = MutableStateFlow::new(snap.clone());
+    let observer = PreviewCommands::new(move |cmd| sink.borrow_mut().push(cmd))
+        .with_snapshots(updates.as_state_flow());
+    let time = Rc::new(TestScheduler::new());
+    let mut robot = render_commands(snap.clone(), observer, Some(Rc::clone(&time)));
+    open_search(&mut robot);
+    assert!(robot.shell_mut().on_paste("Comet"));
+    time.advance_until_idle();
+    robot.wait_for_motion();
+    let requests = || {
+        sent.borrow().iter().filter(|c|matches!(c, ClientCommand::SearchScoped{filters,..} if *filters==GlobalFilters::public_posts())).count()
+    };
+    assert_eq!(requests(), 0);
+    assert!(!robot.find_by_tag("use-free-search").exists());
+    assert!(robot.find_by_tag("global-posts").click());
+    time.advance_until_idle();
+    robot.wait_for_motion();
+    assert_eq!(requests(), 1);
+    robot.find_by_text("2 of 3").assert_exists();
+    assert!(!robot.find_by_text("No matching chats").exists());
+    assert!(
+        !sent
+            .borrow()
+            .iter()
+            .any(|c| matches!(c, ClientCommand::ConfirmPublicPostSearch(_)))
+    );
+    assert!(robot.find_by_tag("use-free-search").click());
+    time.run_current();
+    assert!(
+        sent.borrow()
+            .iter()
+            .any(|c| matches!(c,ClientCommand::ConfirmPublicPostSearch(q) if q=="Comet"))
+    );
+    snap.dialog_search.public_prompt = Some(PublicPostPrompt::Limit {
+        wait_till: Some(1_780_000_000),
+    });
+    updates.set(snap);
+    time.run_current();
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("use-free-search").exists());
+    robot.find_by_text("UTC").assert_exists();
+    assert!(robot.find_by_tag("dialog-search-input").click());
+    assert!(robot.shell_mut().on_paste("s"));
+    time.advance_until_idle();
+    robot.wait_for_motion();
+    assert_eq!(requests(), 1);
+    assert!(!robot.find_by_tag("check-search-limit").exists());
+    robot.find_by_tag("global-posts").assert_exists();
+}

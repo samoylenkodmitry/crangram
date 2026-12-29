@@ -573,6 +573,7 @@ fn apply_local_prune(c: &mut TelegramClient, chat: ChatId, scope: HistoryDeleteS
     };
     if empty_after && matches!(scope, HistoryDeleteScope::All) {
         super::pinned::clear_chat(c, key);
+        super::unread_alerts::clear_chat(c, key);
     } else {
         super::pinned::prune_chat_ids(c, key, &removed_ids);
     }

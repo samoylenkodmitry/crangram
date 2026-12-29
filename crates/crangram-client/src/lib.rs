@@ -24,7 +24,8 @@ pub use saved::{
 };
 mod global_search;
 pub use global_search::{
-    GlobalCursor, GlobalFilters, GlobalHit, GlobalSearch, SearchFolder, SearchPeers,
+    GlobalCursor, GlobalFilters, GlobalHit, GlobalSearch, PublicPostPrompt, SearchFolder,
+    SearchPeers,
 };
 mod history_cleanup;
 pub use history_cleanup::{
@@ -36,8 +37,11 @@ pub use history_day::{HistoryDay, SearchDates};
 mod history_page;
 pub use history_page::HistoryExtent;
 mod link_preview;
+pub mod location_contact;
 pub use link_preview::{LinkPreview, PreviewLayout, PreviewSize, preview_links};
 pub mod media;
+mod media_time;
+pub use media_time::{MediaTime, SpoilerVisibility};
 mod media_stream;
 pub use media_stream::MediaStream;
 mod message_filter;
@@ -51,6 +55,8 @@ mod pinned;
 pub use pinned::PinnedListState;
 pub mod polls;
 pub mod qr;
+mod reporting;
+pub use reporting::{PeerReportReason, ReportFlow, ReportOption, ReportStep, ReportTarget};
 mod rich_message;
 pub mod rich_text;
 pub mod scheduled;
@@ -59,14 +65,21 @@ pub mod storage;
 mod stream_queue;
 mod topic_history;
 pub use topic_history::TopicHistory;
+mod unread_alerts;
+pub use unread_alerts::{UnreadAlertKind, UnreadAlertsState};
 pub mod updates;
-
+mod website_access;
 pub use client::TelegramClient;
 pub use discussion::{
     Discussion, DiscussionAction, DiscussionStatus, DiscussionTarget, PageSpan, PostComments,
     Posting,
 };
 pub use error::ClientError;
+pub use location_contact::{
+    ContactShareDraft, LiveLocationAction, LocationShareDraft, LocationShareMode,
+    MAX_LIVE_LOCATION_SECS, MIN_LIVE_LOCATION_SECS, is_live_location_active,
+    live_location_deadline, validate_coordinates,
+};
 pub use model::*;
 pub use polls::{
     MAX_POLL_OPTION_CHARS, MAX_POLL_OPTIONS, MAX_POLL_QUESTION_CHARS, MAX_POLL_SOLUTION_CHARS,
@@ -78,3 +91,4 @@ pub use rich_text::{
 };
 pub use scheduled::*;
 pub use updates::base64url_encode;
+pub use website_access::{Website, WebsiteAccess, WebsiteId, WebsiteRevocation, WebsiteStatus};
