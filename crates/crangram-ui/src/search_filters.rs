@@ -1,24 +1,28 @@
 //! Filter drafts stay inside the dialog until the user applies them.
 use std::sync::Arc;
 
-use crangram_client::{ChatId, SearchFilters, SearchKind};
+use crangram_client::{ChatId, SearchFilters, SearchKind, SearchPhase};
 use cranpose::{
+    DisposableEffect, LaunchedEffect,
     liquid::{LiquidSegmentedControl, LiquidTheme},
     prelude::{
         Color, Column, ColumnSpec, LazyColumn, LazyColumnSpec, LazyItems, LazyListScope,
-        LinearArrangement, Modifier, Row, RowSpec, SemanticsWidgetRole, Text, TextWithOptions,
-        VerticalAlignment, composable, key, remember, rememberLazyListState,
+        LinearArrangement, Modifier, Row, RowSpec, SemanticsWidgetRole, Text, TextFieldState,
+        TextWithOptions, VerticalAlignment, composable, key, remember, rememberLazyListState,
         rememberMutableStateOf,
     },
     text::FontWeight,
 };
-use cranpose_coroflow::{Handle, ViewModelStoreOwner};
+use cranpose_coroflow::{CollectFlow, Handle, StateFlowCollect, ViewModelStoreOwner, snapshotFlow};
 
 use crate::{
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButtonWithModifier},
-    presentation::ChatViewModel,
+    presentation::{ChatViewModel, SearchAuthor, search_queries},
     theme::{CrangramPalette, text_style},
-    widgets::{Callback, PillButton, glass_modal_modifier, single_line_options},
+    widgets::{
+        Callback, InputFieldSpec, PillButton, StyledTextField, glass_modal_modifier,
+        single_line_options,
+    },
 };
 
 const KINDS: &[(SearchKind, &str)] = &[
@@ -38,18 +42,13 @@ const KINDS: &[(SearchKind, &str)] = &[
     (SearchKind::Locations, "Locations"),
 ];
 
-pub(crate) fn description(filters: SearchFilters, vm: Handle<ChatViewModel>) -> String {
+pub(crate) fn description(filters: SearchFilters, label: Option<String>) -> String {
     let kind = KINDS
         .iter()
         .find(|(kind, _)| *kind == filters.kind)
         .map_or("Filters", |(_, label)| *label);
     if let Some(id) = filters.sender {
-        let author = vm
-            .get()
-            .search_authors()
-            .into_iter()
-            .find(|a| a.id == id)
-            .map_or_else(|| id.stable_key().to_string(), |a| a.label);
+        let author = label.unwrap_or_else(|| id.stable_key().to_string());
         if filters.kind == SearchKind::All {
             return format!("From {author}");
         }
@@ -69,13 +68,19 @@ pub(crate) fn FilterDialog(
     vm: Handle<ChatViewModel>,
     palette: CrangramPalette,
     dismiss: impl Fn() + Copy + 'static,
-    apply: impl Fn(SearchFilters) + Copy + 'static,
+    apply: impl Fn(SearchFilters, Option<String>) + Copy + 'static,
 ) {
     let group = matches!(chat, ChatId::Group(_) | ChatId::Channel(_));
     ViewModelStoreOwner(move || {
         crate::list_actions::ActionDialog(Callback::new(dismiss), move |place| {
             LiquidTheme(palette.liquid_theme(), move || {
                 let draft = rememberMutableStateOf(move || applied);
+                let label = rememberMutableStateOf(|| None::<String>);
+                if group {
+                    DisposableEffect(chat, move |scope| {
+                        scope.on_dispose(move || vm.get().on_close_members(chat))
+                    });
+                }
                 let from = rememberMutableStateOf(|| false);
                 Column(
                     glass_modal_modifier(
@@ -127,8 +132,11 @@ pub(crate) fn FilterDialog(
                         }
                         key(show_authors, move || {
                             if show_authors {
-                                SenderList(vm, draft.get(), palette, move |filters| {
-                                    draft.set(filters);
+                                let current = draft.get();
+                                SenderList(chat, vm, current.sender, palette, move |author| {
+                                    let sender = author.as_ref().map(|a| a.id);
+                                    label.set(author.map(|a| a.label));
+                                    draft.set(SearchFilters { sender, ..current });
                                 });
                             } else {
                                 TypeList(draft.get(), palette, move |filters| {
@@ -147,7 +155,7 @@ pub(crate) fn FilterDialog(
                                     Modifier::empty()
                                         .weight(1.0)
                                         .test_tag("search-filter-reset"),
-                                    move || apply(SearchFilters::default()),
+                                    move || apply(SearchFilters::default(), None),
                                 );
                                 PillButton(
                                     "Apply".into(),
@@ -156,7 +164,9 @@ pub(crate) fn FilterDialog(
                                     Modifier::empty()
                                         .weight(1.0)
                                         .test_tag("search-filter-apply"),
-                                    move || apply(draft.get_non_reactive()),
+                                    move || {
+                                        apply(draft.get_non_reactive(), label.get_non_reactive());
+                                    },
                                 );
                             },
                         );
@@ -202,38 +212,150 @@ fn TypeList(
 
 #[composable]
 fn SenderList(
+    chat: ChatId,
     vm: Handle<ChatViewModel>,
-    filters: SearchFilters,
+    selected: Option<ChatId>,
     palette: CrangramPalette,
-    select: impl Fn(SearchFilters) + Copy + 'static,
+    select: impl Fn(Option<SearchAuthor>) + Copy + 'static,
 ) {
-    let authors: Arc<[crate::presentation::SearchAuthor]> =
-        remember(move || Arc::from(vm.get().search_authors())).with(Arc::clone);
-    let count = authors.len() + 1;
-    LazyColumn(
-        choices(count),
-        rememberLazyListState(),
-        LazyColumnSpec::new(),
-        move |scope| {
-            let rows = Arc::clone(&authors);
-            scope.items(LazyItems::new(count), move |i| {
-                let author = i.checked_sub(1).map(|index| &rows[index]);
-                let sender = author.map(|a| a.id);
-                let label = author.map_or("Everyone", |a| a.label.as_str());
-                let tag = sender.map_or_else(
-                    || "search-sender-all".into(),
-                    |id| format!("search-sender-{}", id.stable_key()),
-                );
+    let field = remember(|| TextFieldState::new("")).with(|s| *s);
+    let group = matches!(chat, ChatId::Group(_));
+    if group {
+        LaunchedEffect(chat, async move |_| {
+            vm.get().on_find_members(chat, String::new());
+        });
+    } else {
+        CollectFlow(
+            chat,
+            search_queries(snapshotFlow(move || field.text())),
+            move |text| vm.get().on_find_members(chat, text),
+        );
+    }
+    let input = field.text();
+    let term = input.trim().trim_start_matches('@');
+    let state = vm.get().ui_state().collectAsStateWithLifecycle().get();
+    let page = state
+        .messages
+        .member_directory
+        .as_ref()
+        .filter(|p| p.chat == chat && (group || p.restricted || p.query == term));
+    let authors: Arc<[SearchAuthor]> = Arc::from(SearchAuthor::matching(
+        &state.messages.active_messages,
+        vm.get().account_id(),
+        page,
+        term,
+    ));
+    let phase = page.map(|p| p.phase);
+    let more = page.is_some_and(|p| p.next.is_some());
+    let show_all = term.is_empty();
+    let list = rememberLazyListState();
+    LaunchedEffect(input, async move |_| {
+        list.scroll_to_item(0, 0.0);
+    });
+    StyledTextField(
+        field,
+        InputFieldSpec::single_line("Find a member"),
+        Modifier::empty()
+            .fill_max_width()
+            .test_tag("search-member-input"),
+        palette,
+    );
+    let restricted = page.is_some_and(|p| p.restricted);
+    let empty = authors.is_empty();
+    let show_footer = restricted
+        || more
+        || !matches!(phase, Some(SearchPhase::Ready) | None)
+        || (empty && !show_all);
+    let count = authors.len() + usize::from(show_all) + usize::from(show_footer);
+    LazyColumn(choices(count), list, LazyColumnSpec::new(), move |scope| {
+        let rows = Arc::clone(&authors);
+        let keys = Arc::clone(&authors);
+        if show_all {
+            scope.item(move || {
                 FilterRow(
-                    label.to_owned(),
-                    tag,
-                    filters.sender == sender,
+                    "Everyone".into(),
+                    "search-sender-all".into(),
+                    selected.is_none(),
                     palette,
-                    move || select(SearchFilters { sender, ..filters }),
+                    move || select(None),
                 );
             });
-        },
-    );
+        }
+        scope.items(
+            LazyItems::new(rows.len()).key(move |i| keys[i].id.stable_key().cast_unsigned()),
+            move |i| {
+                let author = rows[i].clone();
+                let tag = format!("search-sender-{}", author.id.stable_key());
+                FilterRow(
+                    author.label.clone(),
+                    tag,
+                    selected == Some(author.id),
+                    palette,
+                    move || select(Some(author.clone())),
+                );
+            },
+        );
+        if show_footer {
+            scope.item(move || {
+                if restricted {
+                    Text(
+                        "Only recent senders are available",
+                        Modifier::empty(),
+                        text_style(12.0, FontWeight::NORMAL, palette.text_secondary),
+                    );
+                } else {
+                    MemberFooter(chat, field, phase, more, palette, vm);
+                }
+            });
+        }
+    });
+}
+
+#[composable]
+fn MemberFooter(
+    chat: ChatId,
+    field: TextFieldState,
+    phase: Option<SearchPhase>,
+    more: bool,
+    palette: CrangramPalette,
+    vm: Handle<ChatViewModel>,
+) {
+    match phase {
+        None | Some(SearchPhase::Loading) => {
+            Text(
+                "Finding members…",
+                Modifier::empty(),
+                text_style(12.0, FontWeight::NORMAL, palette.text_secondary),
+            );
+        }
+        Some(SearchPhase::Offline | SearchPhase::Failed) => PillButton(
+            "Retry member search".into(),
+            palette.surface,
+            palette.accent_text,
+            Modifier::empty().test_tag("member-retry"),
+            move || {
+                if more {
+                    vm.get().on_more_members(chat, field.text());
+                } else {
+                    vm.get().on_find_members(chat, field.text());
+                }
+            },
+        ),
+        Some(SearchPhase::Ready) if more => PillButton(
+            "More members".into(),
+            palette.surface,
+            palette.accent_text,
+            Modifier::empty().test_tag("member-more"),
+            move || vm.get().on_more_members(chat, field.text()),
+        ),
+        Some(SearchPhase::Ready) => {
+            Text(
+                "No matching members",
+                Modifier::empty(),
+                text_style(12.0, FontWeight::NORMAL, palette.text_secondary),
+            );
+        }
+    }
 }
 
 #[composable]

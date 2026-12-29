@@ -172,6 +172,7 @@ pub(super) fn cancel_chat_navigation(c: &mut TelegramClient) {
                 | PendingRpc::GetForumTopicMessages { .. }
         )
     });
+    super::member_directory::close(c);
     c.in_chat_search = None;
     c.jump_target_message_id = None;
 }
@@ -180,6 +181,7 @@ pub(super) fn disconnect_searches(c: &mut TelegramClient) {
     for phase in [&mut c.dialog_search.phase, &mut c.contact_search.phase]
         .into_iter()
         .chain(c.in_chat_search.as_mut().map(|s| &mut s.phase))
+        .chain(c.member_directory.as_mut().map(|s| &mut s.phase))
     {
         if *phase == SearchPhase::Loading {
             *phase = SearchPhase::Offline;

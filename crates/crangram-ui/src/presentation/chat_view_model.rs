@@ -281,15 +281,35 @@ impl ChatViewModel {
         self.delivery_mode.set(mode);
     }
 
-    pub(crate) fn mention_candidates(&self) -> Vec<crate::composer_assist::MentionCandidate> {
-        let dialogs = self.telegram.dialogs().value().dialogs;
-        if self.discussion_target.is_some()
-            && let Some(disc) = self.telegram.discussion().value()
-        {
-            return crate::composer_assist::collect_mention_candidates(&disc.messages, &dialogs);
-        }
-        let messages = self.telegram.messages().value().active_messages;
-        crate::composer_assist::collect_mention_candidates(&messages, &dialogs)
+    pub(crate) fn mention_candidates(&self, query: &str) -> Vec<(String, String)> {
+        let state = self.telegram.dialogs().value();
+        let contacts = state
+            .contacts
+            .iter()
+            .filter_map(|c| Some((c.username.as_deref()?, c.name.as_str())));
+        let dialogs = state
+            .dialogs
+            .iter()
+            .filter(|d| matches!(d.id, ChatId::User(_) | ChatId::Channel(_)))
+            .filter_map(|d| Some((d.username.as_deref()?, d.title.as_str())));
+        let mut seen = std::collections::HashSet::new();
+        // A display name is not a Telegram address. Only server usernames are safe to insert as text.
+        contacts
+            .chain(dialogs)
+            .filter_map(|(username, label)| {
+                if username.is_empty() {
+                    return None;
+                }
+                let name = username.to_ascii_lowercase();
+                if !(name.contains(query) || label.to_lowercase().contains(query))
+                    || !seen.insert(name)
+                {
+                    return None;
+                }
+                Some((format!("@{username}"), label.into()))
+            })
+            .take(6)
+            .collect()
     }
 
     pub(crate) fn highlighted_msg_id(&self) -> StateFlow<Option<i64>> {
@@ -918,14 +938,26 @@ impl ChatViewModel {
         self.applied_search.as_state_flow()
     }
 
-    pub(crate) fn search_authors(&self) -> Vec<super::SearchAuthor> {
-        super::SearchAuthor::recent(
-            &self.telegram.messages().value().active_messages,
-            self.telegram
-                .profile()
-                .value()
-                .map(|p| ChatId::User(p.user_id)),
-        )
+    pub(crate) fn account_id(&self) -> Option<ChatId> {
+        self.telegram
+            .profile()
+            .value()
+            .map(|p| ChatId::User(p.user_id))
+    }
+
+    pub(crate) fn on_find_members(&self, chat: ChatId, query: String) {
+        self.telegram
+            .dispatch(ClientCommand::SearchMembers { chat, query });
+    }
+
+    pub(crate) fn on_more_members(&self, chat: ChatId, query: String) {
+        self.telegram
+            .dispatch(ClientCommand::MoreMembers { chat, query });
+    }
+
+    pub(crate) fn on_close_members(&self, chat: ChatId) {
+        self.telegram
+            .dispatch(ClientCommand::CloseMemberSearch(chat));
     }
 
     pub(crate) fn on_search_text(&self, chat: ChatId, text: String) {
