@@ -45,6 +45,7 @@ mod scheduled;
 mod scheduled_text;
 mod search_history;
 mod secret;
+mod send_as;
 mod social;
 mod sync;
 mod text_request;
@@ -98,8 +99,9 @@ use crate::{
     },
     pinned::{PinnedBucket, PinnedScope},
     storage::{
-        SessionRecord, clear_media_cache, list_media_keys, load_drafts, load_secrets, load_session,
-        load_theme_override, save_session, save_theme_override,
+        SessionRecord, clear_media_cache, list_media_keys, load_drafts, load_secrets,
+        load_send_as_defaults, load_session, load_theme_override, save_session,
+        save_theme_override,
     },
     unread_alerts::{UnreadAlertBucket, UnreadAlertScope},
     updates::{
@@ -553,6 +555,14 @@ pub(crate) enum PendingRpc {
         message_id: i64,
         action: &'static str,
     },
+    GetSendAs {
+        chat: ChatId,
+    },
+    SaveDefaultSendAs {
+        chat: ChatId,
+        send_as: ChatId,
+        previous: Option<ChatId>,
+    },
     SendMedia {
         chat: ChatId,
         random_id: i64,
@@ -778,6 +788,8 @@ pub struct TelegramClient {
     pub(crate) archived_pin_limit: Option<usize>,
     pub(crate) dialog_batch: Option<dialog_batch::ActiveDialogBatch>,
     pub(crate) dialog_batch_seq: u64,
+    send_as_peers: HashMap<i64, send_as::SendAsChatState>,
+    send_as_defaults: HashMap<i64, ChatId>,
     dirty_rebuild: DirtySlices,
     dirty_publish: DirtySlices,
     cached_snapshot: AppSnapshot,
@@ -859,6 +871,10 @@ impl TelegramClient {
         let dark_theme_override = load_theme_override().unwrap_or_else(|err| {
             log::warn!("failed to load theme override: {err}");
             None
+        });
+        let send_as_defaults = load_send_as_defaults().unwrap_or_else(|err| {
+            log::warn!("failed to load send_as defaults: {err}");
+            HashMap::new()
         });
         let sync_state = SyncState {
             pts: session.pts,
@@ -1051,6 +1067,8 @@ impl TelegramClient {
             archived_pin_limit: None,
             dialog_batch: None,
             dialog_batch_seq: 0,
+            send_as_peers: HashMap::new(),
+            send_as_defaults,
             dirty_rebuild: DirtySlices::ALL,
             dirty_publish: DirtySlices::ALL,
             cached_snapshot: empty_snapshot(),
@@ -1849,6 +1867,10 @@ impl TelegramClient {
                     },
                 );
             }
+            ClientCommand::SelectSendAs { chat, peer } => {
+                send_as::handle_select_send_as(self, chat, peer);
+            }
+            ClientCommand::RefreshSendAs(chat) => send_as::handle_refresh_send_as(self, chat),
         }
         DispatchFeedback::Handled
     }
@@ -2011,6 +2033,7 @@ impl TelegramClient {
                 chat_settings::on_disconnect(self);
                 invite_links::on_disconnect(self);
                 top_peers::on_disconnect(self);
+                send_as::on_disconnect(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
                 self.dialogs_loading = false;
@@ -2399,6 +2422,12 @@ impl TelegramClient {
             }
             PendingRpc::ChecklistMutation { action, .. } => {
                 checklists::on_mutation_result(self, action, body, now_ms);
+            PendingRpc::GetSendAs { chat } => send_as::on_send_as_peers(self, chat, body),
+            PendingRpc::SaveDefaultSendAs {
+                chat,
+                send_as: identity,
+                previous,
+            } => send_as::on_save_default_result(self, chat, identity, previous, body),
             PendingRpc::DownloadPart { job_id } => match enums::upload::File::from_bytes(body) {
                 Ok(file) => self.media.on_download_result(job_id, file),
                 Err(err) => {
@@ -2961,6 +2990,14 @@ impl TelegramClient {
                 top_peers::on_toggle_top_peers_error(self, *pending, &error);
                 return;
             }
+            PendingRpc::GetSendAs { chat } => {
+                send_as::on_get_send_as_error(self, chat, &error);
+                return;
+            }
+            PendingRpc::SaveDefaultSendAs { chat, previous, .. } => {
+                send_as::on_save_default_error(self, chat, previous, &error);
+                return;
+            }
             PendingRpc::GetAllStickers
             | PendingRpc::GetStickerSet { .. }
             | PendingRpc::GetSavedGifs => {
@@ -3371,6 +3408,7 @@ impl TelegramClient {
             self.cached_snapshot.poll_voters = self.poll_voters.clone();
             self.cached_snapshot.unread_alerts =
                 unread_alerts::snapshot(self, self.active_chat, self.topic_id());
+            self.cached_snapshot.send_as = send_as::snapshot_for_active(self);
             let forum = self
                 .active_chat
                 .and_then(|chat| self.forum_topics.get(&chat.stable_key()));
@@ -3644,6 +3682,7 @@ fn empty_snapshot() -> AppSnapshot {
         poll_voters: None,
         unread_alerts: UnreadAlertsState::default(),
         deep_link_preview: crate::DeepLinkPreviewState::default(),
+        send_as: None,
         forum_topics: Vec::new(),
         forum_paging: crate::ForumPaging::Complete,
         forum_manage: crate::ForumManageState::default(),

@@ -887,6 +887,19 @@ impl ChatViewModel {
         self.telegram.dispatch(ClientCommand::EditChecklist(draft));
     }
 
+    pub(crate) fn send_as(&self) -> StateFlow<Option<crangram_client::SendAsState>> {
+        self.telegram.send_as()
+    }
+
+    pub(crate) fn on_select_send_as(&self, chat: ChatId, peer: ChatId) {
+        self.telegram
+            .dispatch(ClientCommand::SelectSendAs { chat, peer });
+    }
+
+    pub(crate) fn on_refresh_send_as(&self, chat: ChatId) {
+        self.telegram.dispatch(ClientCommand::RefreshSendAs(chat));
+    }
+
     pub(crate) fn on_toggle_mute(&self, chat: ChatId) {
         let currently_muted = self
             .ui_state

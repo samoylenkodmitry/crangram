@@ -49,6 +49,7 @@ mod polls;
 mod privacy;
 mod saved_sources;
 mod top_peers;
+mod send_as;
 mod topic_actions;
 mod topic_links;
 

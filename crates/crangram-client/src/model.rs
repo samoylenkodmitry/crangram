@@ -1686,6 +1686,8 @@ pub struct AppSnapshot {
     pub unread_alerts: UnreadAlertsState,
     /// Active extended deep-link or private-invite preview modal state (`D09`).
     pub deep_link_preview: crate::DeepLinkPreviewState,
+    /// Active chat's posting identity options and selected default (`channels.getSendAs`).
+    pub send_as: Option<crate::SendAsState>,
     /// Forum topics loaded for the active forum supergroup, if any.
     pub forum_topics: Vec<ForumTopicSummary>,
     /// Availability of the next page for the active forum.
@@ -2764,4 +2766,13 @@ pub enum ClientCommand {
     ClearAllTopPeers,
     /// Enables or disables Telegram frequent-peer suggestions (`contacts.toggleTopPeers`).
     SetTopPeersEnabled(bool),
+    /// Selects and persists the default posting identity for an eligible group or channel.
+    SelectSendAs {
+        /// Target supergroup or channel.
+        chat: ChatId,
+        /// Peer identity to post as (personal account or channel).
+        peer: ChatId,
+    },
+    /// Reloads eligible posting identities from Telegram (`channels.getSendAs`).
+    RefreshSendAs(ChatId),
 }
