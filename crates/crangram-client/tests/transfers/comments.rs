@@ -93,6 +93,7 @@ fn replies(query: &functions::messages::GetReplies) -> Reply {
 
 #[derive(Default)]
 struct Thread {
+    forwards: Mutex<Vec<Vec<i32>>>,
     pages: Mutex<Vec<(i32, i32)>>,
     card: Mutex<Option<functions::messages::SendMedia>>,
 }
@@ -100,6 +101,25 @@ struct Thread {
 fn open_channel(thread: &Arc<Thread>, answers: bool) -> SignedIn {
     let log = Arc::clone(thread);
     let mut app = SignedIn::new(move |query| {
+        if calls::<functions::messages::SendReaction>(query) {
+            return Reply::Result(
+                types::Updates {
+                    updates: vec![],
+                    users: vec![],
+                    chats: vec![],
+                    date: 1,
+                    seq: 1,
+                }
+                .to_bytes(),
+            );
+        }
+        if let Ok(forward) = functions::messages::ForwardMessages::from_bytes(query) {
+            lock(&log.forwards).push(forward.id);
+            return Reply::Silence;
+        }
+        if calls::<functions::messages::GetDialogs>(query) {
+            return Reply::Result(super::dialogs::forum_dialogs().to_bytes());
+        }
         if calls::<functions::messages::GetHistory>(query) {
             let info = types::MessageReplies {
                 comments: true,
@@ -272,4 +292,50 @@ fn a_comment_with_a_chosen_preview_still_replies_to_the_group_root() {
     assert!(
         matches!(rpc.media,enums::InputMedia::WebPage(page) if page.force_large_media && !page.force_small_media && page.url==url)
     );
+}
+
+#[test]
+fn forwards_resolve_only_comments_from_the_open_group() {
+    let thread = Arc::new(Thread::default());
+    let mut app = open_channel(&thread, true);
+    assert!(app.tick_until(|client| !view(client).messages.is_empty()));
+    let comment = i32::try_from(view(&app.client).messages[0].id).expect("comment id");
+    let request = || ClientCommand::ForwardMessages {
+        source: ChatId::Channel(GROUP),
+        message_ids: vec![POST, comment],
+        destination: ChatId::Channel(super::forum::FORUM),
+    };
+    app.client.dispatch(request());
+    app.client.tick();
+    assert_eq!(*lock(&thread.forwards), [vec![comment]]);
+    app.client
+        .dispatch(ClientCommand::Discussion(THREAD, DiscussionAction::Close));
+    app.client.tick();
+    app.client.dispatch(request());
+    app.client.tick();
+    assert_eq!(*lock(&thread.forwards), [vec![comment]]);
+}
+
+#[test]
+fn a_group_reaction_cannot_modify_the_channel_post_with_the_same_id() {
+    let mut app = open_channel(&Arc::default(), true);
+    assert!(app.tick_until(|client| !view(client).messages.is_empty()));
+    for (peer, emoji) in [(GROUP, "🔥"), (CHANNEL, "👍")] {
+        app.client.dispatch(ClientCommand::ToggleReaction {
+            chat: ChatId::Channel(peer),
+            message_id: i64::from(POST),
+            emoji: emoji.into(),
+        });
+        app.client.tick();
+    }
+    assert!(app.tick_until(|client| {
+        view(client).root_messages[0]
+            .reactions
+            .iter()
+            .any(|r| r.emoji == "👍")
+    }));
+    let thread = view(&app.client);
+    let reactions = &thread.root_messages[0].reactions;
+    assert_eq!(reactions.len(), 1);
+    assert_eq!(reactions[0].emoji, "👍");
 }

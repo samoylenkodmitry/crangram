@@ -465,6 +465,39 @@ impl Default for TelegramClient {
 }
 
 impl TelegramClient {
+    /// Checks the current origin, permissions and original bytes at the point of export.
+    #[must_use]
+    pub fn can_export_photo(&self, photo: &crate::model::GalleryPhoto) -> bool {
+        let chat = photo.chat;
+        if photo.original.is_empty() || crate::updates::chat_protected(chat, &self.chats) {
+            return false;
+        }
+        let current = match (&self.discussion, photo.discussion) {
+            (Some(session), Some(target)) if session.view.target == target => {
+                discussion::find_message(self, chat, photo.message_id)
+            }
+            (None, None)
+                if self.active_chat == Some(chat)
+                    && self
+                        .active_topic
+                        .as_ref()
+                        .is_none_or(|topic| topic.contains(photo.message_id)) =>
+            {
+                downloads::cloud_message(self, chat, photo.message_id)
+            }
+            _ => None,
+        };
+        let Some(message) = current else {
+            return false;
+        };
+        !message.protected
+            && matches!(
+                &message.attachment,
+                Some(MessageAttachment::Photo { bytes: Some(bytes), downloading: false, .. })
+                    if *bytes == photo.original
+            )
+    }
+
     pub(crate) fn topic_id(&self) -> Option<i32> {
         self.active_topic.as_ref().map(|topic| topic.topic_id)
     }
@@ -946,6 +979,15 @@ impl TelegramClient {
             }
             ClientCommand::RequestExportMedia { chat, message_id } => {
                 messaging::handle_request_export_media(self, chat, message_id);
+            }
+            ClientCommand::RequestGalleryPhoto(photo, destination) => {
+                if self.can_export_photo(&photo) {
+                    self.pending_export = Some(MediaExport {
+                        file_name: photo.original.photo_file_name(photo.message_id),
+                        content: crate::model::ExportContent::Gallery(photo, destination),
+                    });
+                    self.mark_dirty();
+                }
             }
             ClientCommand::ClearPendingExport => {
                 self.pending_export = None;

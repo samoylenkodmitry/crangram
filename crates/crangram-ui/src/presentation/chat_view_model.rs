@@ -8,8 +8,8 @@ use crangram_client::{
     ScheduledSend, SearchFilters,
     client::DraftTarget,
     model::{
-        ChatId, ClientCommand, DialogSummary, ExpressionPickerState, FileProgress,
-        MessagePinAction, SendDeliveryMode,
+        ChatId, ClientCommand, DialogSummary, ExpressionPickerState, FileProgress, GalleryPhoto,
+        MessagePinAction, PhotoDestination, SendDeliveryMode, SharedBytes,
     },
     parse_markdown, rebase_spans, schedule_now, scheduled_timestamp,
 };
@@ -1220,6 +1220,23 @@ impl ChatViewModel {
 
     pub(crate) fn downloads(&self) -> StateFlow<Arc<[FileProgress]>> {
         self.telegram.downloads()
+    }
+
+    pub(crate) fn on_gallery_photo(
+        &self,
+        chat: ChatId,
+        message_id: i64,
+        original: &SharedBytes,
+        destination: PhotoDestination,
+    ) {
+        let photo = GalleryPhoto {
+            chat,
+            message_id,
+            discussion: self.discussion_target,
+            original: original.clone(),
+        };
+        self.telegram
+            .dispatch(ClientCommand::RequestGalleryPhoto(photo, destination));
     }
 
     pub(crate) fn on_export_media(&self, chat: ChatId, message_id: i64) {
