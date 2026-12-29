@@ -483,3 +483,34 @@ fn cancelling_a_queued_save_stops_the_transfer_and_invalidates_its_actions() {
     assert_eq!(lock(&asked).len(), requests);
     assert!(app.client.snapshot_ref().pending_export.is_none());
 }
+
+#[test]
+fn deleting_a_message_drops_its_paused_download_and_save_request() {
+    let size = (8 << 20) + 5;
+    let (_, answer) = cinema(size, |_| None);
+    let mut app = SignedIn::new(answer);
+    wait_for_film(&mut app);
+    request_export(&mut app, FILM);
+    assert!(app.tick_until(|c| !c.snapshot_ref().downloads.is_empty()));
+    let id = app.client.snapshot_ref().downloads[0].document_id;
+    app.client.dispatch(queue_action(id, DownloadAction::Pause));
+    app.deliver(
+        types::UpdateShort {
+            update: enums::Update::DeleteMessages(types::UpdateDeleteMessages {
+                messages: vec![FILM],
+                pts: 1,
+                pts_count: 1,
+            }),
+            date: 1,
+        }
+        .to_bytes(),
+    );
+    assert!(app.tick_until(|c| {
+        let snap = c.snapshot_ref();
+        snap.active_messages.is_empty() && snap.downloads.is_empty()
+    }));
+    app.client
+        .dispatch(queue_action(id, DownloadAction::Resume));
+    settle(&mut app);
+    assert!(app.client.snapshot_ref().pending_export.is_none());
+}
