@@ -7,6 +7,7 @@ mod quotes;
 mod comments;
 mod downloads;
 mod fact_check;
+mod forwarding;
 mod member_directory;
 mod notifications;
 mod offline_composer;

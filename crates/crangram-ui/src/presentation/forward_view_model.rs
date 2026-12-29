@@ -1,9 +1,13 @@
-// The picker reads the open folder without changing the active chat or its draft.
+// The picker reads the open folder without changing the active chat or its draft,
+// supports multiple destinations, album grouping, optional comments, and attribution options.
 
 use std::{sync::Arc, time::Duration};
 
 use coroflow::{FlowExt, MainScope, MutableStateFlow, SharingStarted, StateFlow};
-use crangram_client::model::{ChatId, ClientCommand};
+use crangram_client::{
+    ForwardBatch, ForwardOptions, can_hide_author, expand_album_ids, message_has_media_caption,
+    model::{ChatId, ClientCommand},
+};
 
 use crate::data::{DialogsSlice, TelegramRepository};
 
@@ -40,7 +44,11 @@ pub(crate) struct ForwardViewModel {
     telegram: TelegramRepository,
     source: ChatId,
     message_ids: Vec<i32>,
+    album_expanded: bool,
+    allow_hide_author: bool,
+    allow_hide_captions: bool,
     query: MutableStateFlow<String>,
+    all_recipients: StateFlow<Arc<[Recipient]>>,
     recipients: StateFlow<Arc<[Recipient]>>,
     _scope: MainScope,
 }
@@ -52,30 +60,81 @@ impl ForwardViewModel {
         message_ids: Vec<i32>,
         telegram: TelegramRepository,
     ) -> Self {
+        let same_chat = telegram.active_chat().value() == Some(source);
+        let active_msgs = if same_chat {
+            telegram.messages().value().active_messages
+        } else {
+            Arc::from([])
+        };
+        let mut input_ids = message_ids;
+        input_ids.sort_unstable();
+        input_ids.dedup();
+        let mut resolved_ids = input_ids.clone();
+        if !active_msgs.is_empty() {
+            resolved_ids.extend(expand_album_ids(&active_msgs, source, &input_ids));
+            resolved_ids.sort_unstable();
+            resolved_ids.dedup();
+        }
+        let album_expanded = resolved_ids.len() > input_ids.len();
+        let matched: Vec<_> = resolved_ids
+            .iter()
+            .filter_map(|id| active_msgs.iter().find(|m| m.id == i64::from(*id)))
+            .collect();
+        let allow_hide_author = matched.is_empty() || can_hide_author(&matched);
+        let allow_hide_captions = matched.iter().any(|msg| message_has_media_caption(msg));
+
         let query = MutableStateFlow::new(String::new());
         let dialogs = telegram.dialogs();
-        let initial = recipients(&dialogs.value(), "");
-        let recipients = dialogs
+        let initial_all = recipients(&dialogs.value(), "");
+        let all_recipients = dialogs
+            .clone()
+            .map(|dialogs| recipients(&dialogs, ""))
+            .state_in(
+                &scope,
+                SharingStarted::while_subscribed(Duration::ZERO),
+                Arc::clone(&initial_all),
+            );
+        let filtered = dialogs
             .combine(query.as_state_flow(), |dialogs, text| {
                 recipients(dialogs, text)
             })
             .state_in(
                 &scope,
                 SharingStarted::while_subscribed(Duration::ZERO),
-                initial,
+                initial_all,
             );
         Self {
             telegram,
             source,
-            message_ids,
+            message_ids: resolved_ids,
+            album_expanded,
+            allow_hide_author,
+            allow_hide_captions,
             query,
-            recipients,
+            all_recipients,
+            recipients: filtered,
             _scope: scope,
         }
     }
 
     pub(crate) fn message_count(&self) -> usize {
         self.message_ids.len()
+    }
+
+    pub(crate) fn album_expanded(&self) -> bool {
+        self.album_expanded
+    }
+
+    pub(crate) fn allow_hide_author(&self) -> bool {
+        self.allow_hide_author
+    }
+
+    pub(crate) fn allow_hide_captions(&self) -> bool {
+        self.allow_hide_author && self.allow_hide_captions
+    }
+
+    pub(crate) fn all_recipients(&self) -> StateFlow<Arc<[Recipient]>> {
+        self.all_recipients.clone()
     }
 
     pub(crate) fn recipients(&self) -> StateFlow<Arc<[Recipient]>> {
@@ -86,27 +145,60 @@ impl ForwardViewModel {
         self.query.set(query);
     }
 
-    pub(crate) fn on_confirm(&self, destination: ChatId) {
-        if !self
-            .recipients
-            .value()
-            .iter()
-            .any(|row| row.id == destination)
-        {
+    pub(crate) fn on_confirm_batch(
+        &self,
+        destinations: Vec<ChatId>,
+        comment: String,
+        options: ForwardOptions,
+    ) {
+        let valid_pool = self.all_recipients.value();
+        let mut valid_destinations = Vec::new();
+        for dest in destinations {
+            if !valid_destinations.contains(&dest) && valid_pool.iter().any(|row| row.id == dest) {
+                valid_destinations.push(dest);
+            }
+        }
+        if valid_destinations.is_empty() || self.message_ids.is_empty() {
             return;
         }
-        match self.message_ids.as_slice() {
-            [] => {}
-            [single] => self.telegram.dispatch(ClientCommand::ForwardMessage {
-                source: self.source,
-                message_id: *single,
-                destination,
-            }),
-            many => self.telegram.dispatch(ClientCommand::ForwardMessages {
-                source: self.source,
-                message_ids: many.to_vec(),
-                destination,
-            }),
+        let normalized = options.normalized();
+        let drop_media_captions = self.allow_hide_captions() && normalized.drop_media_captions;
+        let drop_author = self.allow_hide_author && (normalized.drop_author || drop_media_captions);
+        let effective = ForwardOptions {
+            drop_author,
+            drop_media_captions,
+            preserve_albums: normalized.preserve_albums,
+        };
+        let has_comment = !comment.trim().is_empty();
+        if valid_destinations.len() == 1
+            && !has_comment
+            && !effective.drop_author
+            && !effective.drop_media_captions
+            && !self.album_expanded
+        {
+            let destination = valid_destinations[0];
+            match self.message_ids.as_slice() {
+                [] => {}
+                [single] => self.telegram.dispatch(ClientCommand::ForwardMessage {
+                    source: self.source,
+                    message_id: *single,
+                    destination,
+                }),
+                many => self.telegram.dispatch(ClientCommand::ForwardMessages {
+                    source: self.source,
+                    message_ids: many.to_vec(),
+                    destination,
+                }),
+            }
+            return;
         }
+        self.telegram
+            .dispatch(ClientCommand::ForwardBatch(ForwardBatch {
+                source: self.source,
+                message_ids: self.message_ids.clone(),
+                destinations: valid_destinations,
+                comment,
+                options: effective,
+            }));
     }
 }

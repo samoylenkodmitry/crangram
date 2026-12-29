@@ -32,6 +32,10 @@ pub use saved::{
     SavedAction, SavedBrowser, SavedFilter, SavedHistory, SavedOffset, SavedReaction, SavedSource,
     SavedTag,
 };
+pub mod forwarding;
+pub use forwarding::{
+    ForwardBatch, ForwardOptions, can_hide_author, expand_album_ids, message_has_media_caption,
+};
 mod global_search;
 pub use global_search::{
     GlobalCursor, GlobalFilters, GlobalHit, GlobalSearch, PublicPostPrompt, SearchFolder,
