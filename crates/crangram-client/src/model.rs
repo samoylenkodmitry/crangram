@@ -158,8 +158,10 @@ impl DirtySlices {
     pub const DISCUSSION: Self = Self(1 << 10);
     /// Chat/user/channel info drawer changed.
     pub const CHAT_INFO: Self = Self(1 << 11);
-    /// Active sessions list changed.
-    pub const SESSIONS: Self = Self(1 << 12);
+    /// Account settings changed, including device sessions and blocked peers.
+    pub const ACCOUNT_SETTINGS: Self = Self(1 << 12);
+    /// Existing subscribers to device sessions receive account-setting changes.
+    pub const SESSIONS: Self = Self::ACCOUNT_SETTINGS;
     /// Sticker sets and saved GIFs picker state changed.
     pub const EXPRESSION: Self = Self(1 << 13);
     /// Scheduled message queue or delivery confirmation changed.
@@ -986,6 +988,8 @@ pub enum SharedMediaTab {
 /// One shared media/file/link/audio row displayed inside [`ChatInfoView`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SharedMediaItem {
+    /// Server message ID when the source can be forwarded.
+    pub forward_id: Option<i32>,
     /// Source message ID (tap jumps to this message in chat).
     pub message_id: i64,
     /// Sender display name.
@@ -1060,12 +1064,60 @@ pub struct ChatInfoView {
     pub shared_loading: bool,
     /// Exclusive message boundary for the next page of this tab.
     pub shared_older: Option<i32>,
+    /// Show media through this UTC day, or all time.
+    pub shared_through: Option<crate::HistoryDay>,
     /// Shared content items for `active_tab`.
     pub shared_items: Vec<SharedMediaItem>,
     /// Optional avatar bytes.
     pub avatar_bytes: Option<SharedBytes>,
     /// Fallback avatar palette index.
     pub avatar_color: u8,
+}
+
+/// A peer returned by Telegram's account block list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlockedPeer {
+    /// Telegram conversation identifier.
+    pub chat: ChatId,
+    /// Name resolved from the same page as the block.
+    pub name: String,
+}
+
+/// Progress of the account block list.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BlockStatus {
+    /// The last action finished.
+    #[default]
+    Ready,
+    /// Fetching the first or next page.
+    Loading,
+    /// Waiting for Telegram to confirm a profile change.
+    Updating(ChatId),
+    /// Loading failed. The last successful page and cursor remain valid.
+    LoadFailed,
+    /// Fetching the next page failed. Retry the current cursor.
+    NextFailed,
+    /// Telegram did not confirm a change.
+    ChangeFailed,
+}
+
+impl BlockStatus {
+    /// Account block edits and paging share one server offset.
+    #[must_use]
+    pub const fn busy(self) -> bool {
+        matches!(self, Self::Loading | Self::Updating(_))
+    }
+}
+
+/// Blocked peers in server order. The server cursor counts raw entries before deduplication.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BlockedPeers {
+    /// Pages loaded for the current account.
+    pub peers: Vec<BlockedPeer>,
+    /// Offset for the next page, if Telegram reported more.
+    pub next: Option<i32>,
+    /// Progress or retry state.
+    pub status: BlockStatus,
 }
 
 /// User blocking action requested from the chat info drawer.
@@ -1367,6 +1419,8 @@ pub struct AppSnapshot {
     pub active_sessions: Vec<ActiveSessionSummary>,
     /// Whether active sessions are currently being fetched from Telegram.
     pub sessions_loading: bool,
+    /// Account block list, separate from story visibility.
+    pub blocked: Arc<BlockedPeers>,
     /// Installed sticker sets and saved GIFs for the composer picker.
     pub expression_picker: ExpressionPickerState,
     /// Group read-by receipts for the currently inspected outgoing message.
@@ -1802,6 +1856,15 @@ pub enum ClientCommand {
         /// Selected shared content tab.
         tab: SharedMediaTab,
     },
+    /// Restricts the active profile tab to items through a UTC day.
+    SharedMediaThrough {
+        /// Open profile.
+        chat: ChatId,
+        /// Tab that presented the calendar.
+        tab: SharedMediaTab,
+        /// Selected day, or all time.
+        through: Option<crate::HistoryDay>,
+    },
     /// Fetches an older page for the visible profile tab.
     LoadOlderSharedMedia {
         /// Profile with a visible page.
@@ -1847,6 +1910,10 @@ pub enum ClientCommand {
     OpenNotification(crate::NotificationLink),
     /// Fetches all active Telegram device sessions (`account.getAuthorizations`).
     LoadActiveSessions,
+    /// Refreshes the account block list from its first page.
+    LoadBlocked,
+    /// Fetches the next page of the account block list.
+    LoadMoreBlocked,
     /// Terminates one remote Telegram session by its authorization hash.
     TerminateSession(i64),
     /// Terminates all other active Telegram sessions except the current device.

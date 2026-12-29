@@ -41,14 +41,28 @@ fn request(
     if target.id != destination || !target.accepts_forwards() || chat_protected(source, &c.chats) {
         return None;
     }
-    let list = c.messages.get(&source.stable_key())?;
+    let list = c
+        .messages
+        .get(&source.stable_key())
+        .map_or(&[][..], Vec::as_slice);
+    let profile = c
+        .chat_info
+        .as_ref()
+        .filter(|i| i.chat == source && !source.is_secret());
     let mut ids: Vec<i32> = message_ids
         .iter()
         .copied()
         .filter(|id| {
-            list.iter()
-                .find(|m| m.id == i64::from(*id))
-                .is_some_and(|m| m.forward_id(source) == Some(*id))
+            list.iter().find(|m| m.id == i64::from(*id)).map_or_else(
+                || {
+                    profile.is_some_and(|info| {
+                        info.shared_items.iter().any(|item| {
+                            item.message_id == i64::from(*id) && item.forward_id == Some(*id)
+                        })
+                    })
+                },
+                |m| m.forward_id(source) == Some(*id),
+            )
         })
         .collect();
     ids.sort_unstable();

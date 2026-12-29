@@ -11,8 +11,8 @@ use cranpose_services::unix_time_secs;
 use super::{PendingRpc, TelegramClient, secret, sync};
 use crate::{
     model::{
-        BlockAction, ChannelMembershipAction, ChatId, ChatInfoView, ChatMemberSummary, ChatMessage,
-        DirtySlices, MessageAttachment, SharedMediaItem, SharedMediaTab,
+        ChannelMembershipAction, ChatId, ChatInfoView, ChatMemberSummary, ChatMessage, DirtySlices,
+        MessageAttachment, SharedMediaItem, SharedMediaTab,
     },
     updates::{expand_stripped_jpeg, extract_chat_message, message_preview},
 };
@@ -82,13 +82,13 @@ pub(crate) fn handle_open_chat_info(c: &mut TelegramClient, chat: ChatId) {
 
     let is_secret = chat.is_secret();
     let initial_shared = if let ChatId::Secret(sid) = chat {
-        c.secret_messages
-            .get(&sid)
-            .map_or_default(|list| collect_local_shared_media(list, SharedMediaTab::Media))
+        c.secret_messages.get(&sid).map_or_default(|list| {
+            collect_local_shared_media(list, chat, SharedMediaTab::Media, None)
+        })
     } else {
-        c.messages
-            .get(&key)
-            .map_or_default(|list| collect_local_shared_media(list, SharedMediaTab::Media))
+        c.messages.get(&key).map_or_default(|list| {
+            collect_local_shared_media(list, chat, SharedMediaTab::Media, None)
+        })
     };
 
     c.chat_info = Some(ChatInfoView {
@@ -116,6 +116,7 @@ pub(crate) fn handle_open_chat_info(c: &mut TelegramClient, chat: ChatId) {
         active_tab: SharedMediaTab::Media,
         shared_loading: !is_secret,
         shared_older: None,
+        shared_through: None,
         shared_items: initial_shared,
         avatar_bytes,
         avatar_color,
@@ -389,15 +390,42 @@ pub(crate) fn handle_load_shared_media(c: &mut TelegramClient, chat: ChatId, tab
     if info.active_tab == tab && info.shared_loading {
         return;
     }
+    reload(c, chat, tab, None);
+}
+
+pub(crate) fn through(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    tab: SharedMediaTab,
+    day: Option<crate::HistoryDay>,
+) {
+    if c.chat_info
+        .as_ref()
+        .is_some_and(|i| i.chat == chat && i.active_tab == tab)
+    {
+        reload(c, chat, tab, day);
+    }
+}
+
+fn reload(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    tab: SharedMediaTab,
+    day: Option<crate::HistoryDay>,
+) {
+    let Some(info) = c.chat_info.as_mut() else {
+        return;
+    };
+    info.shared_through = day;
     let local_items = match chat {
         ChatId::Secret(sid) => c
             .secret_messages
             .get(&sid)
-            .map_or_default(|list| collect_local_shared_media(list, tab)),
+            .map_or_default(|list| collect_local_shared_media(list, chat, tab, day)),
         other => c
             .messages
             .get(&other.stable_key())
-            .map_or_default(|list| collect_local_shared_media(list, tab)),
+            .map_or_default(|list| collect_local_shared_media(list, chat, tab, day)),
     };
     info.active_tab = tab;
     info.shared_older = None;
@@ -440,6 +468,7 @@ fn fetch_shared_media(
         return;
     };
     let filter = crate::SearchKind::from(tab).telegram();
+    let through = c.chat_info.as_ref().and_then(|info| info.shared_through);
     let req = functions::messages::Search {
         peer,
         q: String::new(),
@@ -449,7 +478,7 @@ fn fetch_shared_media(
         top_msg_id: None,
         filter,
         min_date: 0,
-        max_date: 0,
+        max_date: through.map_or(0, crate::HistoryDay::before),
         offset_id: before.unwrap_or_default(),
         add_offset: 0,
         limit: SHARED_MEDIA_LIMIT,
@@ -495,7 +524,7 @@ pub(crate) fn on_shared_media(
     let mut items = Vec::with_capacity(messages.len());
     for raw in &messages {
         if let Some(extracted) = extract_chat_message(raw, &c.users, &c.chats, now_secs) {
-            items.push(shared_item_from_message(&extracted.message, tab));
+            items.push(shared_item_from_message(&extracted.message, chat, tab));
         }
     }
 
@@ -530,35 +559,6 @@ pub(crate) fn finish_shared_loading(
         info.shared_loading = false;
         c.mark_dirty_slices(DirtySlices::CHAT_INFO);
     }
-}
-
-pub(crate) fn handle_update_user_block(c: &mut TelegramClient, chat: ChatId, action: BlockAction) {
-    let ChatId::User(_) = chat else {
-        return;
-    };
-    let Some(peer) = c.input_peer_for(chat) else {
-        return;
-    };
-    if let Some(info) = c.chat_info.as_mut().filter(|i| i.chat == chat) {
-        info.blocked = action == BlockAction::Block;
-    }
-    match action {
-        BlockAction::Block => {
-            let req = functions::contacts::Block {
-                my_stories_from: false,
-                id: peer,
-            };
-            c.send_rpc_tracked(&req, PendingRpc::UpdateUserBlock);
-        }
-        BlockAction::Unblock => {
-            let req = functions::contacts::Unblock {
-                my_stories_from: false,
-                id: peer,
-            };
-            c.send_rpc_tracked(&req, PendingRpc::UpdateUserBlock);
-        }
-    }
-    c.mark_dirty_slices(DirtySlices::CHAT_INFO);
 }
 
 pub(crate) fn handle_update_channel_membership(
@@ -688,18 +688,29 @@ fn extract_invite_link(invite: enums::ExportedChatInvite) -> Option<String> {
     }
 }
 
-fn collect_local_shared_media(list: &[ChatMessage], tab: SharedMediaTab) -> Vec<SharedMediaItem> {
+fn collect_local_shared_media(
+    list: &[ChatMessage],
+    chat: ChatId,
+    tab: SharedMediaTab,
+    day: Option<crate::HistoryDay>,
+) -> Vec<SharedMediaItem> {
     let mut items: Vec<SharedMediaItem> = list
         .iter()
         .rev()
-        .filter(|msg| crate::SearchKind::from(tab).matches(msg))
-        .map(|msg| shared_item_from_message(msg, tab))
+        .filter(|msg| {
+            day.is_none_or(|d| msg.date < d.before()) && crate::SearchKind::from(tab).matches(msg)
+        })
+        .map(|msg| shared_item_from_message(msg, chat, tab))
         .collect();
     items.sort_by_key(|item| Reverse(item.message_id));
     items
 }
 
-fn shared_item_from_message(msg: &ChatMessage, tab: SharedMediaTab) -> SharedMediaItem {
+fn shared_item_from_message(
+    msg: &ChatMessage,
+    chat: ChatId,
+    tab: SharedMediaTab,
+) -> SharedMediaItem {
     let (title, subtitle, thumb_bytes) = match &msg.attachment {
         Some(MessageAttachment::Photo { bytes, caption, .. }) => (
             if caption.is_empty() {
@@ -774,6 +785,7 @@ fn shared_item_from_message(msg: &ChatMessage, tab: SharedMediaTab) -> SharedMed
         }
     };
     SharedMediaItem {
+        forward_id: msg.forward_id(chat),
         message_id: msg.id,
         sender_name: msg.sender_name.clone(),
         title,
