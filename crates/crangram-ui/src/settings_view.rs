@@ -5,6 +5,7 @@ mod archive;
 mod blocked;
 mod downloads;
 mod data_usage;
+mod data_portability;
 mod extended_profile;
 mod inactivity;
 pub(crate) mod notifications;
@@ -71,6 +72,7 @@ pub(crate) fn SettingsDialog(
     let show_translation = rememberMutableStateOf(|| false);
     let show_data_usage = rememberMutableStateOf(|| false);
     let show_proxy_diag = rememberMutableStateOf(|| false);
+    let show_portability = rememberMutableStateOf(|| false);
     let confirm_terminate_others = rememberMutableStateOf(|| false);
     let confirm_clear_cache = rememberMutableStateOf(|| false);
     let confirm_logout = rememberMutableStateOf(|| false);
@@ -145,6 +147,14 @@ pub(crate) fn SettingsDialog(
             services,
             palette,
             Callback::new(move || show_proxy_diag.set(false)),
+        );
+        return;
+    }
+    if show_portability.get() {
+        data_portability::DataPortabilityDialog(
+            services,
+            palette,
+            Callback::new(move || show_portability.set(false)),
         );
         return;
     }
@@ -439,6 +449,15 @@ pub(crate) fn SettingsDialog(
                                     .fill_max_width()
                                     .test_tag("settings-proxy-diagnostics"),
                                 move || show_proxy_diag.set(true),
+                            );
+                            PillButton(
+                                "Export & History Import".into(),
+                                palette.surface,
+                                palette.accent_text,
+                                Modifier::empty()
+                                    .fill_max_width()
+                                    .test_tag("settings-data-portability"),
+                                move || show_portability.set(true),
                             );
                             notifications::NotificationDefaultsSection(services, palette);
                             archive::ArchiveBehaviorSection(services, palette);

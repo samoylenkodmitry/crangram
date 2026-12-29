@@ -52,6 +52,12 @@ pub use data_usage::{
     FILE_LIMIT_PRESETS, MediaUsageKind, NetworkKind, PHOTO_LIMIT_PRESETS, TransferDirection,
     VIDEO_LIMIT_PRESETS, format_byte_size,
 };
+mod data_portability;
+pub use data_portability::{
+    AccountExportFormat, AccountExportOptions, DataPortabilityState, ExportJobPhase,
+    HISTORY_IMPORT_HEAD_LINES, HistoryImportDraft, HistoryImportPhase, HistoryImportPreview,
+    MAX_HISTORY_IMPORT_BYTES, extract_import_head, html_escape, json_escape,
+};
 pub mod dc_link;
 mod deep_link;
 pub mod deep_link_preview;

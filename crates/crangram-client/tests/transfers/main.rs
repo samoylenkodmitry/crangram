@@ -41,6 +41,7 @@ mod checklists;
 mod community_discovery;
 mod contacts_manage;
 mod data_usage;
+mod data_portability;
 mod deep_link_preview;
 mod dialog_batch;
 mod dialog_mark;

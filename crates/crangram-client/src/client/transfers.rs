@@ -474,6 +474,10 @@ pub(crate) fn on_upload_payload_error(c: &mut TelegramClient, payload: UploadPay
             super::stickers_gifs::on_pack_upload_failed(c);
             return;
         }
+        UploadPayload::HistoryImport { seq, .. } => {
+            super::data_portability::on_history_import_upload_failed(c, seq);
+            return;
+        }
     };
     mark_upload_failed(c, chat, random_id);
 }
@@ -1186,6 +1190,21 @@ fn send_uploaded_cloud_media(
     {
         super::stickers_gifs::on_sticker_file_uploaded(
             c, input_file, title, short_name, emoji, file_name,
+        );
+        return;
+    }
+    if let UploadPayload::HistoryImport {
+        seq,
+        target_chat,
+        media_count,
+    } = payload
+    {
+        super::data_portability::on_history_import_file_uploaded(
+            c,
+            seq,
+            target_chat,
+            media_count,
+            input_file,
         );
         return;
     }

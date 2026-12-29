@@ -179,6 +179,7 @@ pub(crate) fn conversation() -> AppSnapshot {
         emoji_suggestions: crangram_client::EmojiSuggestionsState::default(),
         data_usage: crangram_client::DataUsageSettingsState::default(),
         proxy_diagnostics: crangram_client::ProxyDiagnosticsState::default(),
+        data_portability: crangram_client::DataPortabilityState::default(),
     }
 }
 

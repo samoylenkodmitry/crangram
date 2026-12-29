@@ -1881,6 +1881,8 @@ pub struct AppSnapshot {
     pub data_usage: crate::DataUsageSettingsState,
     /// Proxy configuration, per-network policy, connection diagnostics, and stale access recovery (`X05`).
     pub proxy_diagnostics: crate::ProxyDiagnosticsState,
+    /// Account data export and Telegram message-history import state (`E10`).
+    pub data_portability: crate::DataPortabilityState,
 }
 
 /// User actions dispatched from `crangram-ui` into `TelegramClient`.
@@ -3821,4 +3823,14 @@ pub enum ClientCommand {
     RunConnectionDiagnostics,
     /// Resets stale DC authorization key and salt, reconnecting visibly via a fresh handshake.
     RecoverStaleAccess,
+    /// Starts a cooperative local account data export (`JSON` or `HTML`, `E10`).
+    StartAccountDataExport(crate::AccountExportOptions),
+    /// Cancels an active local account data export job.
+    CancelAccountDataExport,
+    /// Checks a chat transcript and destination peer for Telegram history import (`E10`).
+    CheckHistoryImport(crate::HistoryImportDraft),
+    /// Confirms and uploads a checked chat transcript to initialize and start import.
+    ConfirmHistoryImport,
+    /// Cancels an active or pending chat history import.
+    CancelHistoryImport,
 }

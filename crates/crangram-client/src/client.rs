@@ -15,6 +15,7 @@ mod checklists;
 mod community_discovery;
 mod contacts_manage;
 mod data_usage;
+mod data_portability;
 mod deep_link_preview;
 mod devices;
 mod dialog_batch;
@@ -1058,6 +1059,21 @@ pub(crate) enum PendingRpc {
     GetNearestDcDiag {
         seq: u64,
     },
+    CheckHistoryImport {
+        seq: u64,
+    },
+    CheckHistoryImportPeer {
+        seq: u64,
+    },
+    InitHistoryImport {
+        seq: u64,
+        target_chat: ChatId,
+    },
+    StartHistoryImport {
+        seq: u64,
+        target_chat: ChatId,
+        import_id: i64,
+    },
 }
 
 pub(crate) struct ActiveCall {
@@ -1286,6 +1302,7 @@ pub struct TelegramClient {
     pub(crate) emoji_suggestions: emoji_suggestions::EmojiSuggestionsRuntime,
     pub(crate) data_usage: data_usage::DataUsageRuntime,
     pub(crate) proxy_diag: proxy_diagnostics::ProxyDiagnosticsRuntime,
+    pub(crate) data_portability: data_portability::DataPortabilityRuntime,
     dirty_rebuild: DirtySlices,
     dirty_publish: DirtySlices,
     cached_snapshot: AppSnapshot,
@@ -1655,6 +1672,7 @@ impl TelegramClient {
             emoji_suggestions: emoji_suggestions::EmojiSuggestionsRuntime::default(),
             data_usage: data_usage::DataUsageRuntime::default(),
             proxy_diag: proxy_diagnostics::ProxyDiagnosticsRuntime::default(),
+            data_portability: data_portability::DataPortabilityRuntime::default(),
             dirty_rebuild: DirtySlices::ALL,
             dirty_publish: DirtySlices::ALL,
             cached_snapshot: empty_snapshot(),
@@ -3038,6 +3056,21 @@ impl TelegramClient {
             ClientCommand::RecoverStaleAccess => {
                 proxy_diagnostics::handle_recover_stale_access(self);
             }
+            ClientCommand::StartAccountDataExport(options) => {
+                data_portability::handle_start_export(self, options);
+            }
+            ClientCommand::CancelAccountDataExport => {
+                data_portability::handle_cancel_export(self);
+            }
+            ClientCommand::CheckHistoryImport(draft) => {
+                data_portability::handle_check_history_import(self, draft);
+            }
+            ClientCommand::ConfirmHistoryImport => {
+                data_portability::handle_confirm_history_import(self);
+            }
+            ClientCommand::CancelHistoryImport => {
+                data_portability::handle_cancel_history_import(self);
+            }
             ClientCommand::LoadFavedAndRecentStickers => {
                 stickers_gifs::handle_load_faved_and_recent_stickers(self);
             }
@@ -3202,6 +3235,7 @@ impl TelegramClient {
         }
         transfers::tick_media_links(self, now_ms);
         proxy_diagnostics::tick_probe(self, now_ms);
+        data_portability::tick_export(self);
 
         if self.link.is_ready() {
             transfers::pump_media_transfers(self);
@@ -3367,6 +3401,7 @@ impl TelegramClient {
                 emoji_suggestions::on_disconnect(self);
                 data_usage::on_disconnect(self);
                 proxy_diagnostics::on_disconnect(self);
+                data_portability::on_disconnect(self);
                 stickers_gifs::on_disconnect(self);
                 chat_stats::on_disconnect(self);
                 community_discovery::on_disconnect(self);
@@ -4369,6 +4404,22 @@ impl TelegramClient {
             PendingRpc::GetNearestDcDiag { seq } => {
                 proxy_diagnostics::on_nearest_dc_diag(self, seq, body, now_ms);
             }
+            PendingRpc::CheckHistoryImport { seq } => {
+                data_portability::on_history_import_checked(self, seq, body);
+            }
+            PendingRpc::CheckHistoryImportPeer { seq } => {
+                data_portability::on_history_import_peer_checked(self, seq, body);
+            }
+            PendingRpc::InitHistoryImport { seq, target_chat } => {
+                data_portability::on_history_import_initialized(self, seq, target_chat, body);
+            }
+            PendingRpc::StartHistoryImport {
+                seq,
+                target_chat,
+                import_id,
+            } => {
+                data_portability::on_history_import_started(self, seq, target_chat, import_id);
+            }
         }
     }
 
@@ -5268,6 +5319,15 @@ impl TelegramClient {
                 proxy_diagnostics::on_rpc_error(self, &error);
                 return;
             }
+            PendingRpc::CheckHistoryImport { .. }
+            | PendingRpc::CheckHistoryImportPeer { .. }
+            | PendingRpc::InitHistoryImport { .. }
+            | PendingRpc::StartHistoryImport { .. }
+                if error.migrate_dc().is_none() =>
+            {
+                data_portability::on_rpc_error(self, &error);
+                return;
+            }
             _ => {}
         }
         if error.is_password_needed() {
@@ -5810,6 +5870,7 @@ impl TelegramClient {
         }
 
         if mask.intersects(DirtySlices::ACCOUNT_SETTINGS) {
+            self.cached_snapshot.data_portability = self.data_portability.state.clone();
             self.cached_snapshot.inactivity = self.inactivity;
             self.cached_snapshot.blocked = Arc::clone(&self.blocked);
             self.cached_snapshot.two_step = self.two_step.clone();
@@ -6037,6 +6098,7 @@ fn empty_snapshot() -> AppSnapshot {
         emoji_suggestions: crate::EmojiSuggestionsState::default(),
         data_usage: crate::DataUsageSettingsState::default(),
         proxy_diagnostics: crate::ProxyDiagnosticsState::default(),
+        data_portability: crate::DataPortabilityState::default(),
     }
 }
 

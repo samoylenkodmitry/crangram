@@ -388,6 +388,15 @@ pub enum UploadPayload {
         /// Source filename.
         file_name: String,
     },
+    /// Chat transcript upload for `messages.initHistoryImport` (`E10`).
+    HistoryImport {
+        /// Generation counter for cancellation safety.
+        seq: u64,
+        /// Destination chat receiving the imported history.
+        target_chat: ChatId,
+        /// Number of referenced media items (0 for text-only).
+        media_count: i32,
+    },
 }
 
 /// Completed upload descriptor ready to be sent via `messages.sendMedia` or `messages.sendEncryptedFile`.
@@ -1260,7 +1269,8 @@ impl MediaQueue {
             | UploadPayload::ContactProfilePhoto { .. }
             | UploadPayload::ProfileMedia { .. }
             | UploadPayload::StoryMedia(_)
-            | UploadPayload::CreateStickerPack { .. } => {
+            | UploadPayload::CreateStickerPack { .. }
+            | UploadPayload::HistoryImport { .. } => {
                 let input_file = if finished.is_big {
                     enums::InputFile::Big(types::InputFileBig {
                         id: finished.file_id,

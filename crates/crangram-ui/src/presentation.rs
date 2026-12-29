@@ -14,6 +14,7 @@ mod chat_stats_view_model;
 mod chat_view_model;
 mod community_discovery_view_model;
 mod data_usage_view_model;
+mod data_portability_view_model;
 mod deep_link_view_model;
 mod dialog_list_view_model;
 mod discussion_view_model;
@@ -64,6 +65,7 @@ pub(crate) use chat_stats_view_model::ChatStatsViewModel;
 pub(crate) use chat_view_model::{ChatViewModel, ComposerMode, ForumPage, ReplyPreview};
 pub(crate) use community_discovery_view_model::CommunityDiscoveryViewModel;
 pub(crate) use data_usage_view_model::DataUsageViewModel;
+pub(crate) use data_portability_view_model::DataPortabilityViewModel;
 pub(crate) use deep_link_view_model::DeepLinkViewModel;
 pub(crate) use dialog_list_view_model::{
     ChatList, DialogListUiState, DialogListViewModel, ListPlace,
