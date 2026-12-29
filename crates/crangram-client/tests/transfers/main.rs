@@ -17,4 +17,5 @@ mod dialog_mark;
 mod dialogs;
 #[path = "../support/forum.rs"]
 mod forum;
+mod global_search;
 mod topic_actions;

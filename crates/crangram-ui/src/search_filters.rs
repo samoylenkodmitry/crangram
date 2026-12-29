@@ -25,7 +25,7 @@ use crate::{
     },
 };
 
-const KINDS: &[(SearchKind, &str)] = &[
+pub(crate) const KINDS: &[(SearchKind, &str)] = &[
     (SearchKind::All, "All messages"),
     (SearchKind::Media, "Photos and videos"),
     (SearchKind::Photos, "Photos"),
@@ -43,6 +43,18 @@ const KINDS: &[(SearchKind, &str)] = &[
 ];
 
 pub(crate) fn description(filters: SearchFilters, label: Option<String>) -> String {
+    let date = crate::search_dates::range(filters.dates);
+    let details = type_and_author(filters, label);
+    if filters.dates.is_empty() {
+        details
+    } else if filters.sender.is_none() && filters.kind == SearchKind::All {
+        date
+    } else {
+        format!("{date} · {details}")
+    }
+}
+
+fn type_and_author(filters: SearchFilters, label: Option<String>) -> String {
     let kind = KINDS
         .iter()
         .find(|(kind, _)| *kind == filters.kind)
@@ -70,12 +82,26 @@ pub(crate) fn FilterDialog(
     dismiss: impl Fn() + Copy + 'static,
     apply: impl Fn(SearchFilters, Option<String>) + Copy + 'static,
 ) {
+    let draft = rememberMutableStateOf(move || applied);
+    let label = rememberMutableStateOf(|| None::<String>);
+    let editing_dates = rememberMutableStateOf(|| false);
+    if editing_dates.get() {
+        let current = draft.get();
+        crate::search_dates::DateRange(
+            current.dates,
+            palette,
+            move || editing_dates.set(false),
+            move |dates| {
+                draft.set(SearchFilters { dates, ..current });
+                editing_dates.set(false);
+            },
+        );
+        return;
+    }
     let group = matches!(chat, ChatId::Group(_) | ChatId::Channel(_));
     ViewModelStoreOwner(move || {
         crate::list_actions::ActionDialog(Callback::new(dismiss), move |place| {
             LiquidTheme(palette.liquid_theme(), move || {
-                let draft = rememberMutableStateOf(move || applied);
-                let label = rememberMutableStateOf(|| None::<String>);
                 if group {
                     DisposableEffect(chat, move |scope| {
                         scope.on_dispose(move || vm.get().on_close_members(chat))
@@ -102,6 +128,28 @@ pub(crate) fn FilterDialog(
                                     "Search filters",
                                     Modifier::empty().weight(1.0),
                                     text_style(17.0, FontWeight::SEMI_BOLD, palette.text_primary),
+                                );
+                                let dates = draft.get().dates;
+                                let selected = !dates.is_empty();
+                                PillButton(
+                                    "Dates".into(),
+                                    if selected {
+                                        palette.accent
+                                    } else {
+                                        palette.surface
+                                    },
+                                    if selected {
+                                        palette.text_on_accent
+                                    } else {
+                                        palette.accent_text
+                                    },
+                                    Modifier::empty()
+                                        .test_tag("chat-date-range")
+                                        .content_description(format!(
+                                            "Filter dates, {}",
+                                            crate::search_dates::range(dates)
+                                        )),
+                                    move || editing_dates.set(true),
                                 );
                                 VectorIconButtonWithModifier(
                                     IconKind::Close,
@@ -359,7 +407,7 @@ fn MemberFooter(
 }
 
 #[composable]
-fn FilterRow(
+pub(crate) fn FilterRow(
     label: String,
     tag: String,
     selected: bool,

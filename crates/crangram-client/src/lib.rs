@@ -13,8 +13,12 @@ pub mod error;
 pub mod forum;
 mod forum_list;
 pub use forum_list::{ForumList, ForumPaging, ForumRequest};
+mod global_search;
+pub use global_search::{
+    GlobalCursor, GlobalFilters, GlobalHit, GlobalSearch, SearchFolder, SearchPeers,
+};
 mod history_day;
-pub use history_day::HistoryDay;
+pub use history_day::{HistoryDay, SearchDates};
 mod history_page;
 pub use history_page::HistoryExtent;
 pub mod media;
