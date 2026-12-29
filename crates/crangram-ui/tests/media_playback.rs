@@ -502,9 +502,21 @@ mod players {
             sink.set(sink.get() || matches!(cmd, ClientCommand::PauseDownload { .. }));
         });
 
-        robot
-            .find_by_text("3.00 GB · application/pdf · 42 %")
-            .assert_exists();
+        let metadata = robot
+            .find_by_text("3.00 GB · application/pdf")
+            .bounds()
+            .expect("file details");
+        let progress = robot
+            .find_by_text("42 %")
+            .bounds()
+            .expect("download progress");
+        assert!(metadata.y + metadata.height <= progress.y);
+        let card = robot
+            .find_by_tag("document-card-45")
+            .bounds()
+            .expect("document");
+        assert!(progress.x >= card.x && progress.x + progress.width <= card.x + card.width);
+        assert!(progress.y + progress.height <= card.y + card.height);
         assert!(robot.find_by_tag("document-card-45").click());
 
         assert!(stopped.get());

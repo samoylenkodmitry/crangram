@@ -16,7 +16,7 @@ use crangram_client::{
 use crangram_voip::protocol::CallMedia;
 
 use super::{
-    app_messages::{AppEvent, AppMessages, AttachmentKind},
+    app_messages::{AppEvent, AppMessages, AttachmentKind, AttachmentTarget},
     link_editor::{ComposerTarget, LinkEditor},
 };
 use crate::data::{DialogsSlice, MessagesSlice, RecordingSlice, TelegramRepository};
@@ -711,20 +711,35 @@ impl ChatViewModel {
         self.telegram.dispatch(ClientCommand::OpenChatInfo(chat));
     }
 
+    fn attachment(
+        &self,
+        chat: ChatId,
+        kind: AttachmentKind,
+    ) -> (AttachmentTarget, crangram_client::AttachmentOptions) {
+        let target = match self.discussion_target {
+            Some(target) => AttachmentTarget::Discussion(target),
+            None => AttachmentTarget::Chat(self.ui_state.value().draft_target(chat)),
+        };
+        let reply = match self.composer_mode.value() {
+            ComposerMode::Reply {
+                message_id,
+                preview,
+            } if !chat.is_secret() => {
+                let quote = match preview {
+                    ReplyPreview::Message(_) => None,
+                    ReplyPreview::Quote(quote) => Some(quote),
+                };
+                Some(crangram_client::AttachmentReply { message_id, quote })
+            }
+            _ => None,
+        };
+        (target, crangram_client::AttachmentOptions { kind, reply })
+    }
+
     pub(crate) fn on_pick_attachment(&self, chat: ChatId, kind: AttachmentKind) {
-        if let Some(target) = self.discussion_target {
-            let reply_to_id = match self.composer_mode.value() {
-                ComposerMode::Reply { message_id, .. } => Some(message_id),
-                _ => None,
-            };
-            self.messages.send(AppEvent::PickDiscussionAttachment {
-                target,
-                kind,
-                reply_to_id,
-            });
-            return;
-        }
-        self.messages.send(AppEvent::PickAttachment(chat, kind));
+        let (target, options) = self.attachment(chat, kind);
+        self.messages
+            .send(AppEvent::PickAttachment(target, options));
     }
 
     pub(crate) fn on_send_attachment(
@@ -734,35 +749,9 @@ impl ChatViewModel {
         mime_type: String,
         bytes: Vec<u8>,
     ) {
-        if let Some(target) = self.discussion_target {
-            let reply_to_id = match self.composer_mode.value() {
-                ComposerMode::Reply { message_id, .. } => Some(message_id),
-                _ => None,
-            };
-            if reply_to_id.is_some() {
-                self.composer_mode.set(ComposerMode::Normal);
-            }
-            self.telegram.dispatch(ClientCommand::Discussion(
-                target,
-                DiscussionAction::SendAttachment {
-                    kind: AttachmentKind::Media,
-                    file_name,
-                    mime_type,
-                    bytes,
-                    caption: String::new(),
-                    reply_to_id,
-                },
-            ));
-            return;
-        }
-        self.telegram.dispatch(ClientCommand::SendAttachment {
-            kind: AttachmentKind::Media,
-            chat,
-            file_name,
-            mime_type,
-            bytes,
-            caption: String::new(),
-        });
+        let (target, options) = self.attachment(chat, AttachmentKind::Media);
+        self.telegram
+            .dispatch(target.send(options, file_name, mime_type, bytes));
     }
 
     pub(crate) fn on_delete_message(&self, chat: ChatId, message_id: i64) {

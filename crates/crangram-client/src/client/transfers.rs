@@ -130,38 +130,64 @@ pub(crate) fn on_config_error(c: &mut TelegramClient, error: &RpcErrorInfo) {
 }
 
 // An upload does not consume the independent text editor. Leave its cloud draft alone.
-#[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct UploadReplyOptions {
-    pub(crate) kind: crate::AttachmentKind,
-    pub(crate) reply_to_id: Option<i64>,
-    pub(crate) top_msg_id: Option<i32>,
-    pub(crate) clear_draft: bool,
+    kind: crate::AttachmentKind,
+    parent: Option<i64>,
+    header: Option<enums::InputReplyTo>,
 }
 
 impl UploadReplyOptions {
-    fn active(c: &TelegramClient, chat: ChatId) -> Self {
-        let (reply_to_id, top_msg_id) = super::DraftTarget::active(c, chat).upload_reply_ids(None);
+    pub(crate) fn new(
+        options: crate::AttachmentOptions,
+        destination: impl FnOnce(Option<i64>) -> (Option<i64>, Option<i32>),
+    ) -> Self {
+        let parent = options.reply.as_ref().map(|value| value.message_id);
+        let (id, root) = destination(parent);
+        let mut header = messaging::reply_header(
+            id.and_then(|n| i32::try_from(n).ok().filter(|&i| i > 0)),
+            root,
+        );
+        if let Some(quote) = options.reply.and_then(|value| value.quote) {
+            quote.apply(&mut header);
+        }
         Self {
-            reply_to_id,
-            top_msg_id,
-            ..Self::default()
+            kind: options.kind,
+            parent,
+            header,
+        }
+    }
+
+    fn active(c: &TelegramClient, chat: ChatId) -> Self {
+        let target = super::DraftTarget::active(c, chat);
+        Self::new(crate::AttachmentOptions::default(), |id| {
+            target.upload_reply_ids(id)
+        })
+    }
+
+    fn preview(&self) -> Option<String> {
+        match self.header.as_ref()? {
+            enums::InputReplyTo::Message(reply) => reply.quote_text.clone(),
+            _ => None,
         }
     }
 }
 
 pub(crate) fn handle_send_attachment(
     c: &mut TelegramClient,
-    chat: ChatId,
-    kind: crate::AttachmentKind,
+    target: super::DraftTarget,
+    options: crate::AttachmentOptions,
     file_name: String,
     mime_type: String,
     bytes: Vec<u8>,
     caption: String,
 ) {
-    let reply = UploadReplyOptions {
-        kind,
-        ..UploadReplyOptions::active(c, chat)
-    };
+    let chat = target.chat;
+    if target != super::DraftTarget::active(c, chat) {
+        c.status_banner = Some("The selected topic changed. Choose the attachment again.".into());
+        c.mark_dirty_slices(DirtySlices::BANNER);
+        return;
+    }
+    let reply = UploadReplyOptions::new(options, |id| target.upload_reply_ids(id));
     handle_send_attachment_with_reply(c, chat, file_name, mime_type, bytes, caption, reply);
 }
 
@@ -232,6 +258,7 @@ pub(crate) fn handle_send_attachment_with_reply(
         local_attachment,
         caption.clone(),
         &bytes,
+        &reply,
     );
 
     let payload = match chat {
@@ -253,9 +280,7 @@ pub(crate) fn handle_send_attachment_with_reply(
         other if is_image => UploadPayload::CloudPhoto {
             chat: other,
             caption,
-            reply_to_id: reply.reply_to_id,
-            top_msg_id: reply.top_msg_id,
-            clear_draft: reply.clear_draft,
+            reply_to: reply.header,
             random_id,
         },
         other => UploadPayload::CloudDocument {
@@ -264,9 +289,7 @@ pub(crate) fn handle_send_attachment_with_reply(
             file_name: file_name.clone(),
             mime_type,
             caption,
-            reply_to_id: reply.reply_to_id,
-            top_msg_id: reply.top_msg_id,
-            clear_draft: reply.clear_draft,
+            reply_to: reply.header,
             random_id,
         },
     };
@@ -312,6 +335,7 @@ pub(crate) fn enqueue_voice_upload_with_reply(
         local_attachment,
         String::new(),
         &encoded.ogg_bytes,
+        &reply,
     );
 
     let payload = match chat {
@@ -326,9 +350,7 @@ pub(crate) fn enqueue_voice_upload_with_reply(
             chat: other,
             duration_secs: encoded.duration_secs,
             waveform: encoded.waveform,
-            reply_to_id: reply.reply_to_id,
-            top_msg_id: reply.top_msg_id,
-            clear_draft: reply.clear_draft,
+            reply_to: reply.header,
             random_id,
         },
     };
@@ -349,6 +371,7 @@ fn push_optimistic_media(
     attachment: MessageAttachment,
     text: String,
     raw_bytes: &[u8],
+    reply: &UploadReplyOptions,
 ) {
     let now_secs = unix_time_secs() as i32;
     let ttl_seconds = match chat {
@@ -366,7 +389,7 @@ fn push_optimistic_media(
         c.cached_media_keys.insert(media_blob_key(&cache_key));
     }
     let msg = ChatMessage {
-        protected: false,
+        protected: crate::updates::chat_protected(chat, &c.chats),
         comments: None,
         id: random_id,
         sender_id: c.session.user_id.map(ChatId::User),
@@ -380,8 +403,8 @@ fn push_optimistic_media(
         pinned: false,
         forwarded_from: None,
         forwarded_from_chat: None,
-        reply_to_id: None,
-        reply_preview: None,
+        reply_to_id: reply.parent,
+        reply_preview: reply.preview(),
         delivery: DeliveryState::Pending,
         reactions: Vec::new(),
         attachment: Some(attachment),
@@ -1088,13 +1111,11 @@ fn send_uploaded_cloud_media(
     input_file: enums::InputFile,
     payload: UploadPayload,
 ) {
-    let (chat, media, caption, random_id, reply_to_id, top_msg_id, clear_draft) = match payload {
+    let (chat, media, caption, random_id, reply_to) = match payload {
         UploadPayload::CloudPhoto {
             chat,
             caption,
-            reply_to_id,
-            top_msg_id,
-            clear_draft,
+            reply_to,
             random_id,
         } => (
             chat,
@@ -1108,9 +1129,7 @@ fn send_uploaded_cloud_media(
             })),
             caption,
             random_id,
-            reply_to_id,
-            top_msg_id,
-            clear_draft,
+            reply_to,
         ),
         UploadPayload::CloudDocument {
             kind,
@@ -1118,9 +1137,7 @@ fn send_uploaded_cloud_media(
             file_name,
             mime_type,
             caption,
-            reply_to_id,
-            top_msg_id,
-            clear_draft,
+            reply_to,
             random_id,
         } => {
             let mut attributes = vec![enums::DocumentAttribute::Filename(
@@ -1176,18 +1193,14 @@ fn send_uploaded_cloud_media(
                 })),
                 caption,
                 random_id,
-                reply_to_id,
-                top_msg_id,
-                clear_draft,
+                reply_to,
             )
         }
         UploadPayload::CloudVoice {
             chat,
             duration_secs,
             waveform,
-            reply_to_id,
-            top_msg_id,
-            clear_draft,
+            reply_to,
             random_id,
         } => (
             chat,
@@ -1214,9 +1227,7 @@ fn send_uploaded_cloud_media(
             })),
             String::new(),
             random_id,
-            reply_to_id,
-            top_msg_id,
-            clear_draft,
+            reply_to,
         ),
         _ => return,
     };
@@ -1224,14 +1235,10 @@ fn send_uploaded_cloud_media(
         mark_upload_failed(c, chat, random_id);
         return;
     };
-    let reply_to = messaging::reply_header(
-        reply_to_id.and_then(|id| i32::try_from(id).ok().filter(|&n| n > 0)),
-        top_msg_id,
-    );
     let req = functions::messages::SendMedia {
         silent: false,
         background: false,
-        clear_draft,
+        clear_draft: false,
         noforwards: false,
         update_stickersets_order: false,
         invert_media: false,

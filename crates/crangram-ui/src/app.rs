@@ -4,7 +4,8 @@ use coroflow::MainScope;
 #[cfg(feature = "preview")]
 use crangram_client::model::AppSnapshot;
 use crangram_client::{
-    DiscussionAction, DiscussionTarget, Posting,
+    AttachmentOptions, DiscussionAction, Posting,
+    client::DraftTarget,
     model::{AuthStage, ChatId, ClientCommand},
 };
 use cranpose::{
@@ -44,8 +45,8 @@ use crate::{
     motion::{Entrance, Unfolding, entering, rememberLatest, screen_fade},
     poll_dialogs::PollVotersSlot,
     presentation::{
-        AppEvent, AppMessages, AttachmentKind, CallPresentation, CallViewModel, GlassPanel,
-        GlassViewModel, MediaPlayerViewModel,
+        AppEvent, AppMessages, AttachmentKind, AttachmentTarget, CallPresentation, CallViewModel,
+        GlassPanel, GlassViewModel, MediaPlayerViewModel,
     },
     save_files::SaveExportedFiles,
     scheduled_view::ScheduledSlot,
@@ -294,16 +295,11 @@ fn AuthorizedShell(
                     group_chat,
                     dropped.items,
                     move |_, file_name, mime_type, bytes| {
-                        repo.dispatch(ClientCommand::Discussion(
-                            target,
-                            DiscussionAction::SendAttachment {
-                                kind: AttachmentKind::Media,
-                                file_name,
-                                mime_type,
-                                bytes,
-                                caption: String::new(),
-                                reply_to_id: None,
-                            },
+                        repo.dispatch(AttachmentTarget::Discussion(target).send(
+                            AttachmentOptions::default(),
+                            file_name,
+                            mime_type,
+                            bytes,
                         ));
                     },
                 );
@@ -327,19 +323,18 @@ fn AuthorizedShell(
         }
         if !dropped.items.is_empty() {
             let repo = services.get().telegram.clone();
+            let topic_id = repo.messages().value().active_forum_topic_id;
             send_dropped_items(
                 file_scope,
                 chat_id,
                 dropped.items,
                 move |chat, file_name, mime_type, bytes| {
-                    repo.dispatch(ClientCommand::SendAttachment {
-                        kind: AttachmentKind::Media,
-                        chat,
+                    repo.dispatch(AttachmentTarget::Chat(DraftTarget { chat, topic_id }).send(
+                        AttachmentOptions::default(),
                         file_name,
                         mime_type,
                         bytes,
-                        caption: String::new(),
-                    });
+                    ));
                 },
             );
         } else if let Some(text) = dropped_text_payload(&dropped) {
@@ -348,25 +343,17 @@ fn AuthorizedShell(
     });
     // A layout change can briefly mount two chat panes. Keep the picker and its
     // original destination alive across the transition.
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    enum PickDestination {
-        Chat(ChatId),
-        Discussion {
-            target: DiscussionTarget,
-            reply_to_id: Option<i64>,
-        },
-    }
-    let pick_target = rememberMutableStateOf(|| None::<(PickDestination, AttachmentKind)>);
+    let pick_target = rememberMutableStateOf(|| None::<(AttachmentTarget, AttachmentOptions)>);
     let attachment = rememberOpenFileLauncher("crangram.attach-file", move |picked| {
         let target = pick_target.get_non_reactive();
         pick_target.set(None);
-        let (Some((dest, kind)), Ok(Some(handle))) = (target, picked) else {
+        let (Some((dest, options)), Ok(Some(handle))) = (target, picked) else {
             return;
         };
         let repo = services.get().telegram.clone();
         file_scope.get().launch(async move {
             let meta = handle.metadata();
-            let (name, mime) = match kind {
+            let (name, mime) = match options.kind {
                 AttachmentKind::Media => ("photo.jpg", "image/jpeg"),
                 AttachmentKind::File => ("attachment", "application/octet-stream"),
             };
@@ -377,67 +364,31 @@ fn AuthorizedShell(
             };
             let mime_type = meta.mime_type.unwrap_or_else(|| mime.into());
             match handle.read_all().await {
-                Ok(bytes) => match dest {
-                    PickDestination::Chat(chat) => repo.dispatch(ClientCommand::SendAttachment {
-                        kind,
-                        chat,
-                        file_name,
-                        mime_type,
-                        bytes,
-                        caption: String::new(),
-                    }),
-                    PickDestination::Discussion {
-                        target,
-                        reply_to_id,
-                    } => repo.dispatch(ClientCommand::Discussion(
-                        target,
-                        DiscussionAction::SendAttachment {
-                            kind,
-                            file_name,
-                            mime_type,
-                            bytes,
-                            caption: String::new(),
-                            reply_to_id,
-                        },
-                    )),
-                },
+                Ok(bytes) => repo.dispatch(dest.send(options, file_name, mime_type, bytes)),
                 Err(err) => log::warn!("failed to read picked attachment: {err}"),
             }
         });
     });
-    let launch_attachment = move |destination, kind| {
-        if attachment.is_in_flight() {
-            return;
-        }
-        pick_target.set(Some((destination, kind)));
-        let options = FilePickerOptions::default();
-        attachment.launch(match kind {
-            AttachmentKind::Media => {
-                options
-                    .with_title("Choose photo")
-                    .with_filter(FileFilter::new(
-                        "Images",
-                        &["jpg", "jpeg", "png", "webp", "gif", "bmp"],
-                    ))
-            }
-            AttachmentKind::File => options.with_title("Choose file"),
-        });
-    };
     CollectFlow((), messages.get().events(), move |event| match event {
-        AppEvent::PickAttachment(chat, kind) => {
-            launch_attachment(PickDestination::Chat(chat), kind);
+        AppEvent::PickAttachment(destination, options) => {
+            if attachment.is_in_flight() {
+                return;
+            }
+            let kind = options.kind;
+            pick_target.set(Some((destination, options)));
+            let picker = FilePickerOptions::default();
+            attachment.launch(match kind {
+                AttachmentKind::Media => {
+                    picker
+                        .with_title("Choose photo")
+                        .with_filter(FileFilter::new(
+                            "Images",
+                            &["jpg", "jpeg", "png", "webp", "gif", "bmp"],
+                        ))
+                }
+                AttachmentKind::File => picker.with_title("Choose file"),
+            });
         }
-        AppEvent::PickDiscussionAttachment {
-            target,
-            kind,
-            reply_to_id,
-        } => launch_attachment(
-            PickDestination::Discussion {
-                target,
-                reply_to_id,
-            },
-            kind,
-        ),
         AppEvent::OpenSettings => show_settings.set(true),
         AppEvent::OpenNewChat(start) => show_new_chat.set(Some(start)),
         AppEvent::OpenSecretSheet => show_secret_sheet.set(true),

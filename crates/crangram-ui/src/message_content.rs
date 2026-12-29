@@ -1203,7 +1203,7 @@ pub(crate) fn DocumentAttachment(
         None => "Download".to_owned(),
     };
     let meta = format!(
-        "{} · {} · {status}",
+        "{} · {}",
         format_bytes(data.size_bytes),
         if data.mime_type.is_empty() {
             "file"
@@ -1280,6 +1280,7 @@ pub(crate) fn DocumentAttachment(
             );
             let name_col = data.file_name.clone();
             let meta_col = meta.clone();
+            let status_col = status.clone();
             Column(
                 Modifier::empty().weight(1.0),
                 ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(2.0)),
@@ -1294,12 +1295,12 @@ pub(crate) fn DocumentAttachment(
                         meta_col.clone(),
                         Modifier::empty(),
                         text_style(11.5, FontWeight::NORMAL, meta_fg),
-                        TextOptions {
-                            overflow: TextOverflow::Ellipsis,
-                            soft_wrap: false,
-                            max_lines: Some(1),
-                            min_lines: 1,
-                        },
+                        single_line_options(),
+                    );
+                    Text(
+                        status_col.clone(),
+                        Modifier::empty(),
+                        text_style(12.0, FontWeight::MEDIUM, icon_fg),
                     );
                 },
             );

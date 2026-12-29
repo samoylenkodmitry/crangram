@@ -738,6 +738,16 @@ fn verify_recovery(mut snap: crangram_client::AppSnapshot) {
         robot.set_viewport(320, 640);
         robot.wait_for_motion();
         robot.find_by_text("notes.txt").assert_exists();
+        let action = robot
+            .find_by_text("Save copy")
+            .bounds()
+            .expect("file action");
+        let card = robot
+            .find_by_tag("document-card--71")
+            .bounds()
+            .expect("document");
+        assert!(action.x >= card.x && action.x + action.width <= card.x + card.width);
+        assert!(action.y >= card.y && action.y + action.height <= card.y + card.height);
     }
     robot.find_by_text("Delivery unconfirmed").assert_exists();
     let draft = editor_text(&mut robot);

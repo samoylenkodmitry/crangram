@@ -6,7 +6,9 @@ use std::sync::{
 };
 
 use crangram_client::{
-    ClientCommand, ConnectionStatus, DeliveryState, ExportContent, MessageRecovery,
+    AttachmentOptions, ClientCommand, ConnectionStatus, DeliveryState, ExportContent,
+    MessageRecovery,
+    client::DraftTarget,
     media::UPLOAD_PART_BYTES,
     storage::{load_cached_message_media, load_drafts},
 };
@@ -19,8 +21,11 @@ use super::{AfterReconnect, CHAT, Reply, SignedIn, accepted};
 
 fn send_document() -> ClientCommand {
     ClientCommand::SendAttachment {
-        kind: crangram_client::AttachmentKind::Media,
-        chat: CHAT,
+        target: DraftTarget {
+            chat: CHAT,
+            topic_id: None,
+        },
+        options: AttachmentOptions::default(),
         file_name: "notes.txt".into(),
         mime_type: "text/plain".into(),
         bytes: vec![b'x'; UPLOAD_PART_BYTES + 1],
@@ -241,8 +246,11 @@ fn original_file_preserves_the_selected_jpeg_and_never_clears_a_text_draft() {
             text: "Keep this text".into(),
         });
         app.client.dispatch(ClientCommand::SendAttachment {
-            kind,
-            chat: CHAT,
+            target: DraftTarget {
+                chat: CHAT,
+                topic_id: None,
+            },
+            options: AttachmentOptions { kind, reply: None },
             file_name: "cover.jpg".into(),
             mime_type: "image/jpeg".into(),
             bytes: b"unchanged image payload".to_vec(),
@@ -279,4 +287,75 @@ fn original_file_preserves_the_selected_jpeg_and_never_clears_a_text_draft() {
             b"unchanged image payload"
         );
     }
+}
+
+#[test]
+fn a_picker_uses_the_original_topic_and_the_quote_survives_upload() {
+    use crangram_client::{AttachmentKind, AttachmentReply, ChatId, MessageQuote, TopicHistory};
+    use crangram_tl::api::enums::InputReplyTo;
+
+    use super::super::{forum::FORUM, topic_actions::forum_with};
+    let chat = ChatId::Channel(FORUM);
+    let mut app = forum_with(|query| {
+        if SaveFilePart::from_bytes(query).is_ok() {
+            return Reply::Result(true.to_bytes());
+        }
+        let Ok(req) = SendMedia::from_bytes(query) else {
+            return Reply::Silence;
+        };
+        let Some(InputReplyTo::Message(reply)) = req.reply_to else {
+            panic!("lost quoted reply")
+        };
+        assert_eq!(reply.top_msg_id, Some(42));
+        assert_eq!(reply.reply_to_msg_id, 77);
+        assert_eq!(reply.quote_text.as_deref(), Some("notes"));
+        assert_eq!(reply.quote_offset, Some(3));
+        assert!(!req.clear_draft);
+        accepted()
+    });
+    let open = |id| ClientCommand::SelectForumTopic {
+        chat,
+        topic_id: Some(id),
+    };
+    let picked = || ClientCommand::SendAttachment {
+        target: DraftTarget {
+            chat,
+            topic_id: Some(42),
+        },
+        options: AttachmentOptions {
+            kind: AttachmentKind::File,
+            reply: Some(AttachmentReply {
+                message_id: 77,
+                quote: MessageQuote::selected("🦀 notes", &[], 5, 10),
+            }),
+        },
+        file_name: "notes.txt".into(),
+        mime_type: "text/plain".into(),
+        bytes: b"notes".to_vec(),
+        caption: "Notes".into(),
+    };
+    app.client.dispatch(open(42));
+    app.client.dispatch(open(TopicHistory::GENERAL));
+    app.client.dispatch(picked());
+    app.client.tick();
+    let snap = app.client.snapshot_ref();
+    assert_eq!(snap.active_forum_topic_id, Some(TopicHistory::GENERAL));
+    assert!(snap.active_messages.iter().all(|msg| msg.text != "Notes"));
+    assert!(
+        snap.status_banner
+            .as_ref()
+            .is_some_and(|text| text.contains("topic changed"))
+    );
+    app.client.dispatch(open(42));
+    app.client.dispatch(picked());
+    assert!(app.tick_until(|c| c.snapshot_ref().active_messages.iter().any(|m| m.id == 91)));
+    let row = app
+        .client
+        .snapshot_ref()
+        .active_messages
+        .iter()
+        .find(|m| m.id == 91)
+        .expect("delivered");
+    assert_eq!(row.reply_to_id, Some(77));
+    assert_eq!(row.reply_preview.as_deref(), Some("notes"));
 }

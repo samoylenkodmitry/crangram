@@ -527,6 +527,24 @@ pub enum AttachmentKind {
     File,
 }
 
+/// The specific message and optional selection addressed by an uploaded file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AttachmentReply {
+    /// Message identifier in the destination thread.
+    pub message_id: i64,
+    /// Selected text with its Telegram UTF-16 offset.
+    pub quote: Option<crate::MessageQuote>,
+}
+
+/// Choices that must survive a platform picker and an asynchronous read.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AttachmentOptions {
+    /// How Telegram should present the attachment.
+    pub kind: AttachmentKind,
+    /// Optional original message or excerpt.
+    pub reply: Option<AttachmentReply>,
+}
+
 /// Media attachment displayed inside a message bubble.
 #[derive(Clone, Debug, PartialEq)]
 pub enum MessageAttachment {
@@ -1784,10 +1802,10 @@ pub enum ClientCommand {
     },
     /// Sends a file or image attachment chosen via `cranpose_services` picker.
     SendAttachment {
-        /// Presentation requested by the sender.
-        kind: AttachmentKind,
-        /// Target chat.
-        chat: ChatId,
+        /// Destination captured when the user started the upload.
+        target: crate::client::DraftTarget,
+        /// Presentation and reply selected in the composer.
+        options: AttachmentOptions,
         /// Filename.
         file_name: String,
         /// MIME type.

@@ -20,7 +20,9 @@ mod secret_sheet_view_model;
 mod settings_view_model;
 mod shared_media_view_model;
 
-pub(crate) use app_messages::{AppEvent, AppMessages, AttachmentKind, NewChatStart};
+pub(crate) use app_messages::{
+    AppEvent, AppMessages, AttachmentKind, AttachmentTarget, NewChatStart,
+};
 pub(crate) use auth_view_model::{AuthViewModel, AuthViewState};
 pub(crate) use calendar_view_model::CalendarViewModel;
 pub(crate) use call_view_model::{CallPresentation, CallViewModel};

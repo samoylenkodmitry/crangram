@@ -51,19 +51,19 @@ fn original_file_and_photo_actions_keep_the_same_bytes_but_request_distinct_pres
         let sink = Rc::clone(&choices);
         let mut robot = conversation_screen(move |cmd| {
             if let ClientCommand::SendAttachment {
-                chat,
-                kind,
+                target,
+                options,
                 file_name,
                 mime_type,
                 bytes,
                 ..
             } = cmd
             {
-                assert_eq!(chat, CHAT);
+                assert_eq!(target.chat, CHAT);
                 assert_eq!(file_name, "cover.jpg");
                 assert_eq!(mime_type, "image/jpeg");
                 assert_eq!(bytes, b"original bytes");
-                sink.borrow_mut().push(kind);
+                sink.borrow_mut().push(options.kind);
             }
         });
         robot.set_viewport(320, 640);
@@ -75,4 +75,39 @@ fn original_file_and_photo_actions_keep_the_same_bytes_but_request_distinct_pres
         assert_eq!(choices.borrow().as_slice(), &[expected]);
         assert_eq!(editor_text(&mut robot), DRAFT);
     }
+}
+
+#[test]
+fn picking_a_file_keeps_the_selected_excerpt_separate_from_the_text_draft() {
+    set_platform_file_picker(Rc::new(JpegPicker));
+    let _scope = PickerScope;
+    let mut snap = super::conversation();
+    snap.active_messages[0].text = "🦀 цитата конце".to_owned();
+    let submitted = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&submitted);
+    let mut robot = super::render(snap, move |cmd| {
+        if let ClientCommand::SendAttachment {
+            target, options, ..
+        } = cmd
+        {
+            assert_eq!(target.chat, CHAT);
+            assert_eq!(options.kind, AttachmentKind::File);
+            sink.borrow_mut()
+                .push(options.reply.expect("selected reply"));
+        }
+    });
+    super::selection::hold_message(&mut robot, "🦀 цитата конце");
+    assert!(robot.find_by_text("Quote").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("composer-attach-btn").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_text("File").click());
+    robot.wait_for_motion();
+    let sends = submitted.borrow();
+    assert_eq!(sends.len(), 1);
+    assert_eq!(sends[0].message_id, 1);
+    let quote = sends[0].quote.as_ref().expect("quoted selection");
+    assert_eq!(quote.text(), "цитата");
+    assert_eq!(quote.offset(), 3);
+    assert_eq!(editor_text(&mut robot), DRAFT);
 }
