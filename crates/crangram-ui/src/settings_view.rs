@@ -5,6 +5,7 @@ mod websites;
 mod extended_profile;
 mod translation;
 pub(crate) mod notifications;
+mod two_step;
 mod profile_media;
 
 use std::{rc::Rc, sync::Arc};
@@ -53,6 +54,7 @@ pub(crate) fn SettingsDialog(
     let show_api_editor = rememberMutableStateOf(|| false);
     let show_profile_editor = rememberMutableStateOf(|| false);
     let show_extended_profile = rememberMutableStateOf(|| false);
+    let show_two_step = rememberMutableStateOf(|| false);
     let show_profile_media = rememberMutableStateOf(|| false);
     let reveal_api_id = rememberMutableStateOf(|| false);
     let show_sessions = rememberMutableStateOf(|| false);
@@ -82,6 +84,14 @@ pub(crate) fn SettingsDialog(
             services,
             palette,
             Callback::new(move || show_translation.set(false)),
+        );
+        return;
+    }
+    if show_two_step.get() {
+        two_step::TwoStepDialog(
+            services,
+            palette,
+            Callback::new(move || show_two_step.set(false)),
         );
         return;
     }
@@ -214,6 +224,15 @@ pub(crate) fn SettingsDialog(
                                 confirm_terminate_others,
                                 palette,
                                 vm,
+                            );
+                            PillButton(
+                                "Two-Step Verification".into(),
+                                palette.surface,
+                                palette.accent_text,
+                                Modifier::empty()
+                                    .fill_max_width()
+                                    .test_tag("settings-two-step"),
+                                move || show_two_step.set(true),
                             );
                             PillButton(
                                 "Blocked users".into(),

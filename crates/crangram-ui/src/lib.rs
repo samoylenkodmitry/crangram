@@ -3,6 +3,7 @@
 #![deny(unsafe_code)]
 #![deny(missing_docs)]
 
+mod admin_log_dialog;
 mod app;
 mod arrivals;
 mod auth_view;
@@ -35,6 +36,7 @@ mod forward_dialog;
 mod glass;
 mod glass_panel;
 mod global_filters;
+mod group_moderation_dialog;
 mod header_blur;
 mod icons;
 mod invite_links_dialog;
