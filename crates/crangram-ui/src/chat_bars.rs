@@ -192,6 +192,16 @@ pub(crate) fn InChatSearchBar(
     vm: Handle<ChatViewModel>,
 ) {
     let field = remember(|| TextFieldState::new("")).with(|s| *s);
+    CollectFlow(chat_id, vm.get().pending_tag(), move |tag| {
+        if let Some(tag) = tag {
+            field.edit(|buffer| {
+                buffer.clear();
+                buffer.insert(&tag);
+                buffer.place_cursor_at_end();
+            });
+            vm.get().on_tag_shown(&tag);
+        }
+    });
     CollectFlow(
         chat_id,
         search_queries(snapshotFlow(move || field.text())),
