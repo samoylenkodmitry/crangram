@@ -193,6 +193,8 @@ impl DirtySlices {
     pub const TRANSCRIBE_TRANSLATE: Self = Self(1 << 17);
     /// Reaction catalog, chat reaction policy, or participant list changed.
     pub const REACTIONS: Self = Self(1 << 17);
+    /// Phone number change or immediate account deletion state changed (`A10`).
+    pub const ACCOUNT_LIFECYCLE: Self = Self(1 << 26);
     /// Every snapshot domain changed.
     pub const ALL: Self = Self(u32::MAX);
 
@@ -1694,6 +1696,8 @@ pub struct AppSnapshot {
     pub report_flow: Option<ReportFlow>,
     /// Account lifetime after inactivity on every device.
     pub inactivity: crate::AccountInactivity,
+    /// Phone number change and immediate account deletion state (`A10`).
+    pub account_lifecycle: crate::AccountLifecycleState,
     /// Open group/channel editable settings dialog state.
     pub chat_settings: crate::ChatSettingsState,
     /// Open group/channel invite links and pending join requests state (`G06`).
@@ -3057,6 +3061,29 @@ pub enum ClientCommand {
     ResendTwoStepEmail,
     /// Cancels a pending unconfirmed recovery email (`account.cancelPasswordEmail`, `A03`).
     CancelTwoStepEmail,
+    /// Requests a verification code to move the account to a new phone number (`account.sendChangePhoneCode`, `A10`).
+    SendChangePhoneCode {
+        /// New phone number in international format.
+        phone_number: String,
+    },
+    /// Resends the active phone-change verification code (`auth.resendCode`, `A10`).
+    ResendChangePhoneCode,
+    /// Cancels an active phone-change challenge (`auth.cancelCode`, `A10`).
+    CancelChangePhoneCode,
+    /// Confirms the phone number change with the delivered code (`account.changePhone`, `A10`).
+    ConfirmChangePhone {
+        /// Verification code entered by the user (redacted & zeroized).
+        code: crate::SensitiveText,
+    },
+    /// Permanently deletes the Telegram account after explicit confirmation (`account.deleteAccount`, `A10`).
+    DeleteAccount {
+        /// Explicit confirmation phrase (`DELETE`).
+        confirmation_phrase: String,
+        /// Optional deletion reason sent to Telegram.
+        reason: String,
+        /// Optional two-step verification password (redacted & zeroized).
+        password: Option<crate::SensitiveText>,
+    },
     /// Opens or filters the channel/supergroup admin event log (`channels.getAdminLog`).
     OpenAdminLog {
         /// Target supergroup or broadcast channel.
