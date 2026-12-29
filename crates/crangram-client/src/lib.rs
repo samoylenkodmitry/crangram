@@ -52,6 +52,7 @@ pub mod storage;
 mod stream_queue;
 mod topic_history;
 pub use topic_history::TopicHistory;
+pub mod two_step;
 pub mod updates;
 
 pub use client::TelegramClient;
@@ -70,4 +71,8 @@ pub use rich_text::{
     RichText, encode_entities, parse_clipboard_html, parse_markdown, rebase_spans,
 };
 pub use scheduled::*;
+pub use two_step::{
+    MAX_TWO_STEP_HINT_CHARS, MIN_TWO_STEP_PASSWORD_CHARS, TwoStepPasswordDraft, TwoStepState,
+    validate_new_password, validate_recovery_email,
+};
 pub use updates::base64url_encode;

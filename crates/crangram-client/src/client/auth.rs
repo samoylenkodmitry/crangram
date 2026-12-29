@@ -382,6 +382,7 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     super::discussion::close(c);
     super::scheduled::switch_chat(c, None);
     super::polls::clear_state(c);
+    super::two_step::clear_state(c);
     c.active_chat = None;
     if let Err(err) = clear_secrets() {
         log::warn!("failed to clear secret chats: {err}");
@@ -425,6 +426,7 @@ pub(crate) fn migrate_home_dc(c: &mut TelegramClient, target_dc: DcId) {
     super::devices::disconnected(c);
     super::blocked::disconnected(c);
     super::polls::on_disconnect(c);
+    super::two_step::on_disconnect(c);
     c.pending_rpcs.clear();
     c.connection = ConnectionStatus::Connecting;
     if let Err(err) = save_session(&c.session) {
@@ -544,11 +546,12 @@ pub(crate) fn on_get_password(c: &mut TelegramClient, body: &[u8]) {
         return;
     };
     let hint = pwd.hint.unwrap_or_default();
+    let has_recovery = pwd.has_recovery;
     let Some(mut password) = c.pending_password.take() else {
         c.auth_busy = false;
         c.auth_error = None;
         c.phone_challenge = None;
-        c.auth_stage = AuthStage::EnterPassword { hint };
+        c.auth_stage = AuthStage::EnterPassword { hint, has_recovery };
         c.mark_dirty();
         return;
     };
@@ -602,7 +605,7 @@ pub(crate) fn on_get_password(c: &mut TelegramClient, body: &[u8]) {
         Err(err) => {
             c.auth_busy = false;
             c.phone_challenge = None;
-            c.auth_stage = AuthStage::EnterPassword { hint };
+            c.auth_stage = AuthStage::EnterPassword { hint, has_recovery };
             c.auth_error = Some(err.to_string());
             c.mark_dirty();
         }
@@ -723,6 +726,13 @@ pub(super) fn register(
     c.auth_error = None;
     send_auth_rpc(c, &req, PendingRpc::SignUp);
     c.mark_dirty();
+}
+
+pub(crate) fn finish_recovered_authorization(
+    c: &mut TelegramClient,
+    auth: enums::auth::Authorization,
+) {
+    finish_authorization(c, auth);
 }
 
 fn finish_authorization(c: &mut TelegramClient, auth: enums::auth::Authorization) {

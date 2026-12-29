@@ -19,6 +19,7 @@ mod search_query;
 mod secret_sheet_view_model;
 mod settings_view_model;
 mod shared_media_view_model;
+mod two_step_view_model;
 
 pub(crate) use app_messages::{AppEvent, AppMessages, AttachmentKind, NewChatStart};
 pub(crate) use auth_view_model::{AuthViewModel, AuthViewState};
@@ -43,3 +44,4 @@ pub(crate) use search_query::search_queries;
 pub(crate) use secret_sheet_view_model::SecretSheetViewModel;
 pub(crate) use settings_view_model::{SettingsViewData, SettingsViewModel};
 pub(crate) use shared_media_view_model::{InfoTabMode, MediaAction, SharedMediaViewModel};
+pub(crate) use two_step_view_model::TwoStepViewModel;
