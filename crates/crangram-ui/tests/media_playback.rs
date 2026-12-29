@@ -523,12 +523,28 @@ mod players {
         }
         let mut message = message_with_attachment(FILM, clip);
         message.text = "1:23".into();
+        message.fact_check = Some(crangram_client::MessageFactCheck {
+            need_check: false,
+            country: None,
+            text: "0:42".into(),
+            entities: Vec::new(),
+            hash: 42,
+            loading: false,
+            error: None,
+        });
         let first = snapshot_with_message(message, 1.0);
         let server = coroflow::MutableStateFlow::new(first.clone());
         let mut robot = support::render_commands(
             first.clone(),
             PreviewCommands::new(|_| {}).with_snapshots(server.as_state_flow()),
             None,
+        );
+        let note = robot.find_by_text("0:42").center().expect("fact check");
+        robot.click_at(note.x, note.y);
+        robot.wait_for_idle();
+        assert!(
+            player_of(size).is_none(),
+            "fact check must leave the video closed"
         );
         assert!(robot.find_by_text("1:23").click());
         robot.wait_for_idle();
