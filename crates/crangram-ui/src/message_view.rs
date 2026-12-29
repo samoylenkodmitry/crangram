@@ -56,7 +56,7 @@ use crate::{
         send_dropped_items,
     },
     expression_picker::ExpressionPickerPanel,
-    forum_topics::{CoveredEdges, ForumTopicsPage},
+    forum_topics::{CoveredEdges, ForumTopicsModel, ForumTopicsPage},
     icons::{
         AccentIconButton, BrandMark, IconButtonSpec, IconKind, VectorIcon, VectorIconButton,
         VectorIconButtonWithModifier,
@@ -677,6 +677,7 @@ pub(crate) fn MessagePane(
     // Keep the topic position while the message timeline occupies the pane.
     let topic_list = rememberLazyListState();
     let forum_topics = msgs_slice.forum_topics;
+    let forum_manage = msgs_slice.forum_manage;
     let active_forum_topic_id = msgs_slice.active_forum_topic_id;
     let forum_page = vm.get().forum_page().collectAsStateWithLifecycle().get();
     let forum_paging = msgs_slice.forum_paging;
@@ -1111,6 +1112,7 @@ pub(crate) fn MessagePane(
         let pinned_list_col = pinned_list.clone();
         let unread_alerts_col = unread_alerts.clone();
         let forum_topics_page = Arc::clone(&forum_topics);
+        let forum_manage_page = forum_manage.clone();
         let topic_title = topic_title.clone();
         let history_error = history_error.clone();
         let search_col = in_chat_search.clone();
@@ -1135,9 +1137,12 @@ pub(crate) fn MessagePane(
                 if topics_open {
                     ForumTopicsPage(
                         chat_id,
-                        Arc::clone(&forum_topics_page),
+                        ForumTopicsModel {
+                            topics: Arc::clone(&forum_topics_page),
+                            paging: forum_paging,
+                            manage: forum_manage_page.clone(),
+                        },
                         topic_list,
-                        forum_paging,
                         CoveredEdges {
                             top: top_chrome_h,
                             bottom: bottom_chrome_h,

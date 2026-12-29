@@ -18,6 +18,7 @@ mod calendar;
 mod expressions;
 mod fact_check;
 mod file_reference;
+mod forum_manage;
 mod forwarding;
 mod global_search;
 mod jump_date;
@@ -272,6 +273,31 @@ pub(crate) enum PendingRpc {
         chat: ChatId,
         topic_id: i32,
     },
+    CreateForumTopic {
+        chat: ChatId,
+        title: String,
+    },
+    EditForumTopic {
+        chat: ChatId,
+        topic_id: i32,
+        title: Option<String>,
+        closed: Option<crate::TopicClosedState>,
+        hidden: Option<crate::GeneralTopicVisibility>,
+    },
+    PinForumTopic {
+        chat: ChatId,
+        topic_id: i32,
+        action: crate::TopicPinAction,
+    },
+    ReorderPinnedForumTopics {
+        chat: ChatId,
+        order: Vec<i32>,
+    },
+    DeleteForumTopic {
+        chat: ChatId,
+        topic_id: i32,
+        batches: u8,
+    },
     SearchGlobal,
     CheckPublicPostSearch,
     SendText {
@@ -447,6 +473,7 @@ pub struct TelegramClient {
     pub(crate) message_read_by: Option<MessageReadByState>,
     pub(crate) unread_alerts: HashMap<UnreadAlertScope, UnreadAlertBucket>,
     pub(crate) forum_topics: HashMap<i64, crate::ForumList>,
+    pub(crate) forum_manage: crate::ForumManageState,
     pub(crate) active_topic: Option<crate::TopicHistory>,
     pub(crate) history_pages: HashMap<i64, crate::history_page::HistoryPage>,
     pub(crate) history_loading: Option<(ChatId, Option<i32>)>,
@@ -673,6 +700,7 @@ impl TelegramClient {
             message_read_by: None,
             unread_alerts: HashMap::new(),
             forum_topics: HashMap::new(),
+            forum_manage: crate::ForumManageState::default(),
             active_topic: None,
             history_pages: HashMap::new(),
             discussion: None,
@@ -1062,6 +1090,29 @@ impl TelegramClient {
                     expressions::request_forum_page(self, chat, crate::ForumRequest::Continue);
                 }
             }
+            ClientCommand::CreateForumTopic(draft) => {
+                forum_manage::handle_create_topic(self, draft);
+            }
+            ClientCommand::EditForumTopic(draft) => {
+                forum_manage::handle_edit_topic(self, draft);
+            }
+            ClientCommand::PinForumTopic {
+                chat,
+                topic_id,
+                action,
+            } => {
+                forum_manage::handle_pin_topic(self, chat, topic_id, action);
+            }
+            ClientCommand::MovePinnedForumTopic {
+                chat,
+                topic_id,
+                direction,
+            } => {
+                forum_manage::handle_move_pinned_topic(self, chat, topic_id, direction);
+            }
+            ClientCommand::DeleteForumTopic { chat, topic_id } => {
+                forum_manage::handle_delete_topic(self, chat, topic_id);
+            }
             ClientCommand::DownloadDocument { chat, message_id } => {
                 messaging::handle_download_document(self, chat, message_id);
             }
@@ -1369,6 +1420,7 @@ impl TelegramClient {
                 reporting::disconnect(self);
                 polls::on_disconnect(self);
                 fact_check::on_disconnect(self);
+                forum_manage::on_disconnect(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
                 self.dialogs_loading = false;
@@ -1519,6 +1571,46 @@ impl TelegramClient {
             }
             PendingRpc::GetForumTopicMessages { chat, topic_id } => {
                 expressions::on_forum_topic_messages(self, chat, topic_id, body);
+            }
+            PendingRpc::CreateForumTopic { chat, title } => {
+                forum_manage::on_topic_created(self, chat, title, body, now_ms);
+            }
+            PendingRpc::EditForumTopic {
+                chat,
+                topic_id,
+                title,
+                closed,
+                hidden,
+            } => {
+                forum_manage::on_topic_edited(
+                    self,
+                    forum_manage::TopicEditAck {
+                        chat,
+                        topic_id,
+                        title,
+                        closed,
+                        hidden,
+                    },
+                    body,
+                    now_ms,
+                );
+            }
+            PendingRpc::PinForumTopic {
+                chat,
+                topic_id,
+                action,
+            } => {
+                forum_manage::on_topic_pinned(self, chat, topic_id, action, body, now_ms);
+            }
+            PendingRpc::ReorderPinnedForumTopics { chat, order } => {
+                forum_manage::on_pinned_topics_reordered(self, chat, order, body, now_ms);
+            }
+            PendingRpc::DeleteForumTopic {
+                chat,
+                topic_id,
+                batches,
+            } => {
+                forum_manage::on_topic_deleted(self, chat, topic_id, batches, body);
             }
             PendingRpc::UpdateChannelMembership { chat, action } => {
                 chat_info::on_channel_membership_updated(self, chat, action, body, now_ms);
@@ -1894,6 +1986,18 @@ impl TelegramClient {
                 self.fail_history(chat, Some(topic_id), 0, &error);
                 return;
             }
+            PendingRpc::CreateForumTopic { .. }
+            | PendingRpc::EditForumTopic { .. }
+            | PendingRpc::PinForumTopic { .. }
+            | PendingRpc::ReorderPinnedForumTopics { .. }
+            | PendingRpc::DeleteForumTopic { .. } => {
+                if let Some(target_dc) = error.migrate_dc() {
+                    auth::handle_migration_error(self, &pending, target_dc);
+                } else {
+                    forum_manage::on_mutation_error(self, &error);
+                }
+                return;
+            }
             PendingRpc::GetChannelDifference { channel_id } => {
                 log::debug!(
                     "updates.getChannelDifference skipped for channel {channel_id}: {error}"
@@ -2244,6 +2348,7 @@ impl TelegramClient {
                 .active_chat
                 .and_then(|chat| self.forum_topics.get(&chat.stable_key()));
             self.cached_snapshot.forum_paging = forum.map_or_default(crate::ForumList::paging);
+            self.cached_snapshot.forum_manage = forum_manage::snapshot_for_active(self);
             self.cached_snapshot.forum_topics =
                 forum.map_or_else(Vec::new, |topics| topics.rows().to_vec());
             if let Some(chat) = self.active_chat
@@ -2491,6 +2596,7 @@ fn empty_snapshot() -> AppSnapshot {
         unread_alerts: UnreadAlertsState::default(),
         forum_topics: Vec::new(),
         forum_paging: crate::ForumPaging::Complete,
+        forum_manage: crate::ForumManageState::default(),
         active_forum_topic_id: None,
         contact_search_results: Vec::new(),
         pending_export: None,

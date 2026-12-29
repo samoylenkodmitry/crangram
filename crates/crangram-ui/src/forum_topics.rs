@@ -3,7 +3,8 @@
 use std::sync::Arc;
 
 use crangram_client::{
-    ForumPaging, TopicAction, TopicHistory,
+    EditTopicDraft, ForumManageState, ForumPaging, GeneralTopicVisibility, PinnedTopicMove,
+    TopicAction, TopicClosedState, TopicHistory, TopicPinAction,
     model::{ChatId, ForumTopicSummary},
 };
 use cranpose::{
@@ -18,12 +19,18 @@ use cranpose::{
 use cranpose_coroflow::Handle;
 
 use crate::{
+    forum_manage_dialog::{
+        DeleteTopicConfirmDialog, ForumManageFloatingBar, ForumTopicEditorDialog, TopicEditorMode,
+        TopicMutationAvailability,
+    },
     icons::{IconKind, VectorIcon},
-    list_actions::{QuickMenu, QuickMenuItem, context_actions},
+    list_actions::{ActionChip, QuickMenu, QuickMenuItem, context_actions},
     motion::{CountBadge, Entrance, entering, rememberTouch},
     presentation::ChatViewModel,
     theme::{CrangramPalette, avatar_color, text_style},
-    widgets::{CrangramVerticalScrollbar, GlassHairline, PillButton, single_line_options},
+    widgets::{
+        Callback, CrangramVerticalScrollbar, GlassHairline, PillButton, single_line_options,
+    },
 };
 
 const ROW_RADIUS: f32 = 18.0;
@@ -37,17 +44,31 @@ pub(crate) struct CoveredEdges {
     pub(crate) bottom: f32,
 }
 
+#[derive(Clone, PartialEq)]
+pub(crate) struct ForumTopicsModel {
+    pub(crate) topics: Arc<[ForumTopicSummary]>,
+    pub(crate) paging: ForumPaging,
+    pub(crate) manage: ForumManageState,
+}
+
 #[composable]
 pub(crate) fn ForumTopicsPage(
     chat_id: ChatId,
-    topics: Arc<[ForumTopicSummary]>,
+    model: ForumTopicsModel,
     list: LazyListState,
-    paging: ForumPaging,
     covered: CoveredEdges,
     palette: CrangramPalette,
     vm: Handle<ChatViewModel>,
 ) {
+    let ForumTopicsModel {
+        topics,
+        paging,
+        manage,
+    } = model;
     let menu = rememberMutableStateOf(|| None::<(ChatId, i32)>);
+    let editor = rememberMutableStateOf(|| None::<(ChatId, TopicEditorMode)>);
+    let delete_confirm = rememberMutableStateOf(|| None::<(ChatId, i32, String)>);
+    let pinned_ids: Vec<i32> = topics.iter().filter(|r| r.pinned).map(|r| r.id).collect();
     if let Some((owner, id)) = menu.get()
         && owner == chat_id
         && let Some(row) = topics.iter().find(|r| r.id == id)
@@ -55,10 +76,17 @@ pub(crate) fn ForumTopicsPage(
         let unread = row.unread_count > 0;
         let muted = row.muted;
         let mute_override = row.mute_override;
+        let pinned = row.pinned;
+        let closed = row.closed;
+        let is_general = id == TopicHistory::GENERAL;
+        let pin_pos = pinned_ids.iter().position(|&pid| pid == id);
+        let can_move_up = pin_pos.is_some_and(|p| p > 0);
+        let can_move_down = pin_pos.is_some_and(|p| p + 1 < pinned_ids.len());
+        let row_title = row.title.clone();
         QuickMenu(
             row.title.clone(),
             palette,
-            crate::widgets::Callback::new(move || menu.set(None)),
+            Callback::new(move || menu.set(None)),
             move || {
                 let run = move |action| {
                     vm.get().on_topic_action(chat_id, id, action);
@@ -101,9 +129,132 @@ pub(crate) fn ForumTopicsPage(
                         },
                     );
                 }
+                let edit_title = row_title.clone();
+                QuickMenuItem(IconKind::Edit, "Edit topic", palette, move || {
+                    menu.set(None);
+                    editor.set(Some((
+                        chat_id,
+                        TopicEditorMode::Edit {
+                            topic_id: id,
+                            initial_title: edit_title.clone(),
+                        },
+                    )));
+                });
+                QuickMenuItem(
+                    IconKind::Pin,
+                    if pinned { "Unpin topic" } else { "Pin topic" },
+                    palette,
+                    move || {
+                        vm.get().on_pin_forum_topic(
+                            chat_id,
+                            id,
+                            if pinned {
+                                TopicPinAction::Unpin
+                            } else {
+                                TopicPinAction::Pin
+                            },
+                        );
+                        menu.set(None);
+                    },
+                );
+                if can_move_up {
+                    QuickMenuItem(IconKind::OlderMatch, "Move pinned up", palette, move || {
+                        vm.get()
+                            .on_move_pinned_forum_topic(chat_id, id, PinnedTopicMove::Up);
+                        menu.set(None);
+                    });
+                }
+                if can_move_down {
+                    QuickMenuItem(
+                        IconKind::NewerMatch,
+                        "Move pinned down",
+                        palette,
+                        move || {
+                            vm.get()
+                                .on_move_pinned_forum_topic(chat_id, id, PinnedTopicMove::Down);
+                            menu.set(None);
+                        },
+                    );
+                }
+                QuickMenuItem(
+                    IconKind::Lock,
+                    if closed {
+                        "Reopen topic"
+                    } else {
+                        "Close topic"
+                    },
+                    palette,
+                    move || {
+                        vm.get().on_edit_forum_topic(EditTopicDraft {
+                            chat: chat_id,
+                            topic_id: id,
+                            title: None,
+                            icon_emoji_id: None,
+                            closed: Some(if closed {
+                                TopicClosedState::Reopen
+                            } else {
+                                TopicClosedState::Close
+                            }),
+                            hidden: None,
+                        });
+                        menu.set(None);
+                    },
+                );
+                if is_general {
+                    QuickMenuItem(IconKind::EyeOff, "Hide General", palette, move || {
+                        vm.get().on_edit_forum_topic(EditTopicDraft {
+                            chat: chat_id,
+                            topic_id: id,
+                            title: None,
+                            icon_emoji_id: None,
+                            closed: None,
+                            hidden: Some(GeneralTopicVisibility::Hide),
+                        });
+                        menu.set(None);
+                    });
+                } else {
+                    let del_title = row_title.clone();
+                    GlassHairline(palette, 10.0, 10.0);
+                    ActionChip(
+                        IconKind::Trash,
+                        "Delete topic",
+                        palette.danger_red,
+                        move || {
+                            menu.set(None);
+                            delete_confirm.set(Some((chat_id, id, del_title.clone())));
+                        },
+                    );
+                }
             },
         );
     }
+    let availability = TopicMutationAvailability::from_state(&manage);
+    if let Some((owner, mode)) = editor.get()
+        && owner == chat_id
+    {
+        ForumTopicEditorDialog(
+            chat_id,
+            mode,
+            availability,
+            palette,
+            vm,
+            Callback::new(move || editor.set(None)),
+        );
+    }
+    if let Some((owner, id, title)) = delete_confirm.get()
+        && owner == chat_id
+    {
+        DeleteTopicConfirmDialog(
+            chat_id,
+            id,
+            title,
+            availability,
+            palette,
+            vm,
+            Callback::new(move || delete_confirm.set(None)),
+        );
+    }
+    let manage_bar = manage;
     Box(
         crate::glass::list_veil(Modifier::empty(), palette)
             .fill_max_size()
@@ -118,7 +269,7 @@ pub(crate) fn ForumTopicsPage(
                     0.0,
                     covered.top + 2.0,
                     0.0,
-                    covered.bottom + 8.0,
+                    covered.bottom + 64.0,
                 )),
                 move |scope| {
                     let count = topics.len() + 1;
@@ -152,6 +303,14 @@ pub(crate) fn ForumTopicsPage(
                         scope.item(move || ForumFooter(chat_id, paging, palette, vm));
                     }
                 },
+            );
+            ForumManageFloatingBar(
+                chat_id,
+                manage_bar.clone(),
+                covered.bottom,
+                palette,
+                vm,
+                Callback::new(move || editor.set(Some((chat_id, TopicEditorMode::Create)))),
             );
             CrangramVerticalScrollbar(
                 list,

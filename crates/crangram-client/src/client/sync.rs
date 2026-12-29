@@ -1332,6 +1332,9 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
         enums::Update::PhoneCallSignalingData(u) => {
             voip::handle_signaling_data(c, u.phone_call_id, &u.data, now_ms);
         }
+        enums::Update::EditForumTopic(u) => super::forum_manage::on_update_edit_topic(c, u),
+        enums::Update::PinnedForumTopic(u) => super::forum_manage::on_update_pinned_topic(c, u),
+        enums::Update::PinnedForumTopics(u) => super::forum_manage::on_update_pinned_topics(c, u),
         _ => {}
     }
 }

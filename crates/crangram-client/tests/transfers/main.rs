@@ -29,6 +29,7 @@ mod dialogs;
 mod drafts;
 #[path = "../support/forum.rs"]
 mod forum;
+mod forum_manage;
 mod global_search;
 mod location_contact;
 mod polls;

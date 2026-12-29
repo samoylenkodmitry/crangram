@@ -1032,6 +1032,46 @@ impl ChatViewModel {
         });
     }
 
+    pub(crate) fn on_create_forum_topic(&self, draft: crangram_client::CreateTopicDraft) {
+        self.telegram
+            .dispatch(ClientCommand::CreateForumTopic(draft));
+    }
+
+    pub(crate) fn on_edit_forum_topic(&self, draft: crangram_client::EditTopicDraft) {
+        self.telegram.dispatch(ClientCommand::EditForumTopic(draft));
+    }
+
+    pub(crate) fn on_pin_forum_topic(
+        &self,
+        chat: ChatId,
+        topic_id: i32,
+        action: crangram_client::TopicPinAction,
+    ) {
+        self.telegram.dispatch(ClientCommand::PinForumTopic {
+            chat,
+            topic_id,
+            action,
+        });
+    }
+
+    pub(crate) fn on_move_pinned_forum_topic(
+        &self,
+        chat: ChatId,
+        topic_id: i32,
+        direction: crangram_client::PinnedTopicMove,
+    ) {
+        self.telegram.dispatch(ClientCommand::MovePinnedForumTopic {
+            chat,
+            topic_id,
+            direction,
+        });
+    }
+
+    pub(crate) fn on_delete_forum_topic(&self, chat: ChatId, topic_id: i32) {
+        self.telegram
+            .dispatch(ClientCommand::DeleteForumTopic { chat, topic_id });
+    }
+
     pub(crate) fn on_select_forum_topic(&self, chat: ChatId, topic_id: Option<i32>) {
         self.forum_page.set(ForumPage::Messages);
         if self.ui_state.value().draft_target(chat).topic_id != topic_id {
