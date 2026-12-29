@@ -498,7 +498,11 @@ pub(crate) fn PillButtonEnabled(
         "pill text",
     )
     .get();
-    let mut mod_chain = crate::glass::pill(modifier.height_in(40.0, f32::INFINITY), eff_bg);
+    let mut mod_chain = crate::glass::pill(modifier.height_in(40.0, f32::INFINITY), eff_bg)
+        .semantics(move |config| {
+            config.role = Some(cranpose::SemanticsWidgetRole::Button);
+            config.enabled = enabled;
+        });
     if enabled {
         mod_chain = mod_chain.clickable(move |_: Point| on_click());
     }
