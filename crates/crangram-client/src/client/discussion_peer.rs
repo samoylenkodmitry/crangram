@@ -4,12 +4,22 @@ use crangram_tl::api::{enums, functions, types};
 
 use super::messaging;
 use crate::{
-    ChatId, PostComments, SendDeliveryMode, TextSpan,
+    ChatId, PageSpan, PostComments, Posting, SendDeliveryMode, TextSpan,
     rich_text::{encode_entities, parse_markdown},
     updates::peer_to_chat_id,
 };
 
 pub(super) const PAGE_SIZE: i32 = 40;
+
+/// The message ID and the shift from it that select a page. Telegram counts from the newest
+/// message, so a page after an ID starts one whole page above it.
+pub(super) fn offsets(span: PageSpan) -> (i32, i32) {
+    match span {
+        PageSpan::Latest => (0, 0),
+        PageSpan::Before(end) => (end, 0),
+        PageSpan::After(start) => (start.saturating_add(1), -PAGE_SIZE),
+    }
+}
 
 /// A discussion destination verified against the channel metadata.
 #[derive(Clone, Copy)]
@@ -17,8 +27,7 @@ pub struct DiscussionPeer {
     pub(super) group_id: i64,
     pub(super) root: Option<i32>,
     access_hash: i64,
-    pub(super) can_send: bool,
-    pub(super) needs_join: bool,
+    pub(super) posting: Posting,
 }
 
 impl DiscussionPeer {
@@ -50,14 +59,18 @@ impl DiscussionPeer {
             || (!group.creator
                 && group.admin_rights.is_none()
                 && group.default_banned_rights.as_ref().is_some_and(banned));
-        let needs_join = group.left && group.join_to_send && !member_banned;
-        let restricted = (group.left && group.join_to_send) || member_banned;
+        let posting = if member_banned {
+            Posting::Closed
+        } else if group.left && group.join_to_send {
+            Posting::AfterJoining
+        } else {
+            Posting::Allowed
+        };
         Some(Self {
             group_id,
             root,
             access_hash: group.access_hash?,
-            can_send: !restricted,
-            needs_join,
+            posting,
         })
     }
 
@@ -76,10 +89,10 @@ impl DiscussionPeer {
         ChatId::Channel(self.group_id)
     }
 
-    /// Returns whether joining the linked group unlocks posting.
+    /// Returns whether this account may write into the discussion.
     #[must_use]
-    pub const fn needs_join(self) -> bool {
-        self.needs_join
+    pub const fn posting(self) -> Posting {
+        self.posting
     }
 
     pub(super) fn peer(self) -> enums::InputPeer {
@@ -129,15 +142,22 @@ impl DiscussionPeer {
         crate::topic_history::matches_thread(header, group, root)
     }
 
-    /// Fetches a thread page before an optional exclusive message ID.
-    /// A linked group without a post uses normal history instead.
-    pub fn replies(self, before: Option<i32>) -> Option<functions::messages::GetReplies> {
+    /// The page that opens the discussion: the first comments of a post, or the newest messages of
+    /// a group.
+    #[must_use]
+    pub fn opening(self) -> PageSpan {
+        self.root.map_or(PageSpan::Latest, PageSpan::After)
+    }
+
+    /// Fetches one page of a thread. A linked group without a post uses normal history instead.
+    pub fn replies(self, span: PageSpan) -> Option<functions::messages::GetReplies> {
+        let (offset_id, add_offset) = offsets(span);
         Some(functions::messages::GetReplies {
             peer: self.peer(),
             msg_id: self.root?,
-            offset_id: before.unwrap_or_default(),
+            offset_id,
             offset_date: 0,
-            add_offset: 0,
+            add_offset,
             limit: PAGE_SIZE,
             max_id: 0,
             min_id: 0,
@@ -180,7 +200,7 @@ impl DiscussionPeer {
         delivery_mode: SendDeliveryMode,
         random_id: i64,
     ) -> Option<functions::messages::SendMessage> {
-        if !self.can_send {
+        if self.posting != Posting::Allowed {
             return None;
         }
         let trimmed_start = text.trim_start();

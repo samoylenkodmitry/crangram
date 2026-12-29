@@ -4,7 +4,7 @@ use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
 use coroflow::{FlowExt, MainScope, MutableStateFlow, SharingStarted, StateFlow, combine4};
 use crangram_client::{
-    DiscussionAction, DiscussionTarget, RichText, ScheduledAction, ScheduledSend,
+    DiscussionAction, DiscussionTarget, Posting, RichText, ScheduledAction, ScheduledSend,
     client::DraftTarget,
     model::{
         ChatId, ClientCommand, DialogSummary, ExpressionPickerState, MessagePinAction,
@@ -303,7 +303,7 @@ impl ChatViewModel {
         }
         if let Some(target) = self.discussion_target {
             let discussion = self.telegram.discussion().value()?;
-            if discussion.target != target || !discussion.can_send {
+            if discussion.target != target || discussion.posting != Posting::Allowed {
                 return None;
             }
             if discussion.root_chat == Some(chat)

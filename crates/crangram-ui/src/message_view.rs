@@ -78,6 +78,7 @@ use crate::{
     presentation::{
         AppMessages, AttachmentKind, ChatViewModel, ComposerMode, ForumPage, MediaPlayerViewModel,
     },
+    reading_order::ReadingOrder,
     theme::{CrangramPalette, text_style},
     tide::{Splash, local_tide},
     widgets::{
@@ -1264,7 +1265,16 @@ pub(crate) fn MessagePane(
                     ),
                     BoxSpec::new(),
                     move || {
-                        ScrollToBottomOverlay(list_state, unseen_below, unread_count, palette);
+                        ScrollToBottomOverlay(
+                            list_state,
+                            ReadingOrder::Up,
+                            unseen_below.get().max(unread_count),
+                            palette,
+                            move || {
+                                list_state.animate_scroll_to_item(0, 0.0);
+                                unseen_below.set(0);
+                            },
+                        );
                     },
                 );
             },
@@ -1616,28 +1626,24 @@ fn UnreadDividerRow(palette: CrangramPalette) {
 #[composable]
 pub(crate) fn ScrollToBottomOverlay(
     list_state: LazyListState,
-    unseen_below: MutableState<u32>,
-    unread_count: u32,
+    order: ReadingOrder,
+    badge: u32,
     palette: CrangramPalette,
+    on_newest: impl Fn() + Clone + 'static,
 ) {
-    let away = list_state.first_visible_item_index() > 0;
-    let badge = unseen_below.get().max(unread_count);
+    let away = order.away_from_newest(list_state);
     Box(
         Modifier::empty()
             .align(Alignment::BOTTOM_END)
             .padding_each(0.0, 0.0, 14.0, 14.0),
         BoxSpec::new(),
         move || {
+            let on_newest = on_newest.clone();
             AnimatedVisibility(
                 away,
                 (fade_in() + scale_in(0.3)).with_animation(LiquidMotion::bouncy()),
                 (fade_out() + scale_out(0.3)).with_animation(colour_shift()),
-                move || {
-                    ScrollToBottomFab(badge, palette, move || {
-                        list_state.animate_scroll_to_item(0, 0.0);
-                        unseen_below.set(0);
-                    });
-                },
+                move || ScrollToBottomFab(badge, palette, on_newest.clone()),
             );
         },
     );
@@ -1653,7 +1659,9 @@ fn ScrollToBottomFab(badge: u32, palette: CrangramPalette, on_click: impl Fn() +
             let c = Rc::clone(&click);
             Box(
                 crate::glass::button(
-                    Modifier::empty().size_points(44.0, 44.0),
+                    Modifier::empty()
+                        .size_points(44.0, 44.0)
+                        .test_tag("scroll-to-newest"),
                     22.0,
                     palette.sidebar_bg,
                 )

@@ -1,21 +1,29 @@
 // Full-screen native Telegram conversation pane for a channel's linked discussion group or a single post's comments.
 
-use std::{cell::RefCell, collections::BTreeSet, rc::Rc, sync::Arc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeSet,
+    rc::Rc,
+    sync::Arc,
+};
 
 use coroflow::FlowExt;
-use crangram_client::{ChatId, ChatMessage, Discussion, DiscussionAction, DiscussionStatus};
+use crangram_client::{
+    ChatId, ChatMessage, Discussion, DiscussionAction, DiscussionStatus, Posting,
+};
 use cranpose::{
     LaunchedEffect, TextFieldBuffer,
     clipboard_session::clipboard_write_text,
-    liquid::LiquidScrollEdge,
+    liquid::{LiquidMotion, LiquidScrollEdge},
     prelude::{
-        Alignment, AnimateScroll, Box, BoxSpec, CollectEvents, Column, ColumnSpec,
-        DragAndDropTarget, DragHover, DroppedData, Key, KeyEventType, LazyColumn, LazyColumnSpec,
-        LazyItems, LazyListScope, LinearArrangement, Modifier, PaddingValues, Point,
-        PointerEventKind, Row, RowSpec, Text, TextFieldState, TextWithOptions, UnhandledKeyEvents,
-        VerticalAlignment, composable, key, local_focus_manager, remember, rememberClipboardPastes,
-        rememberDragAndDropHover, rememberLazyListState, rememberMutableStateOf, unix_time_secs,
-        window_insets,
+        Alignment, AnimateScroll, AnimatedVisibility, Box, BoxSpec, CollectEvents, Column,
+        ColumnSpec, DragAndDropTarget, DragHover, DroppedData, Key, KeyEventType, LazyColumn,
+        LazyColumnSpec, LazyItems, LazyListScope, LinearArrangement, Modifier, PaddingValues,
+        Point, PointerEventKind, Row, RowSpec, Text, TextFieldState, TextWithOptions,
+        UnhandledKeyEvents, VerticalAlignment, composable, fade_in, fade_out, key,
+        local_focus_manager, remember, rememberClipboardPastes, rememberDragAndDropHover,
+        rememberLazyListState, rememberMutableStateOf, slide_in_horizontally,
+        slide_out_horizontally, unix_time_secs, window_insets,
     },
     text::FontWeight,
     widgets::CircularProgressIndicator,
@@ -46,11 +54,12 @@ use crate::{
         TimelineItem, build_timeline, find_last_editable_outgoing, format_selected_copy_text,
         rememberEntrance, toggle_selected_id,
     },
-    motion::arriving,
+    motion::{arriving, rememberLatest, screen_fade},
     paste_handler::{
         PasteContext, PasteOrigin, ShortcutKind, handle_clipboard_payload, try_shortcut_paste,
     },
     presentation::{ChatViewModel, ComposerMode, DiscussionViewModel},
+    reading_order::ReadingOrder,
     theme::{CrangramPalette, text_style},
     widgets::{
         Avatar, AvatarSpec, Callback, CrangramVerticalScrollbar, FocusRef, IdCallback, PillButton,
@@ -64,6 +73,27 @@ enum DiscussionEntry {
     RootAlbum { count: usize, first_msg_id: i64 },
     CommentsDivider { label: String },
     Timeline(TimelineItem),
+    Tail(Tail),
+}
+
+/// What stands where the next messages will come.
+#[derive(Clone, PartialEq)]
+enum Tail {
+    Loading,
+    Empty,
+    Failed(String),
+}
+
+impl Tail {
+    fn of(view: &Discussion) -> Option<Self> {
+        match &view.status {
+            DiscussionStatus::Failed(error) => Some(Self::Failed(error.clone())),
+            _ if view.has_newer => Some(Self::Loading),
+            DiscussionStatus::Loading if view.messages.is_empty() => Some(Self::Loading),
+            DiscussionStatus::Ready if view.messages.is_empty() => Some(Self::Empty),
+            _ => None,
+        }
+    }
 }
 
 impl DiscussionEntry {
@@ -75,6 +105,7 @@ impl DiscussionEntry {
                 ((first_msg_id.cast_unsigned() & MASK_58) << 3) | 7
             }
             Self::CommentsDivider { .. } => 8,
+            Self::Tail(_) => 9,
             Self::Timeline(item) => item.stable_key(arrivals).wrapping_add(16),
         }
     }
@@ -85,9 +116,16 @@ impl DiscussionEntry {
             Self::RootAlbum { .. } => 21,
             Self::CommentsDivider { .. } => 22,
             Self::Timeline(item) => item.content_type(),
+            Self::Tail(_) => 23,
         }
     }
 }
+
+// The share of its width that the page slides when it opens.
+const PAGE_WAY: f32 = 0.2;
+// The header has one height, so the content under it never moves.
+const HEADER_HEIGHT: f32 = 64.0;
+const REFRESH_SIZE: f32 = 42.0;
 
 #[composable]
 pub(crate) fn DiscussionSlot(
@@ -96,21 +134,42 @@ pub(crate) fn DiscussionSlot(
     max_width_dp: f32,
     palette: CrangramPalette,
 ) {
-    let Some(view) = deps
+    let view = deps
         .services
         .get()
         .telegram
         .discussion()
         .collectAsStateWithLifecycle()
-        .get()
-    else {
-        return;
-    };
+        .get();
+    let open = view.is_some();
+    // The page keeps its content while it leaves.
+    let shown = rememberLatest(view);
+    AnimatedVisibility(
+        open,
+        (fade_in() + slide_in_horizontally(PAGE_WAY)).with_animation(LiquidMotion::smooth()),
+        (fade_out() + slide_out_horizontally(PAGE_WAY)).with_animation(screen_fade()),
+        move || {
+            if let Some(view) = &shown {
+                DiscussionPage(Arc::clone(view), deps, drop, max_width_dp, palette);
+            }
+        },
+    );
+}
+
+#[composable]
+fn DiscussionPage(
+    view: Arc<Discussion>,
+    deps: MessagePaneDeps,
+    drop: MessagePaneDrop,
+    max_width_dp: f32,
+    palette: CrangramPalette,
+) {
     let target = view.target;
     let group_chat = view
         .group_chat
         .unwrap_or(ChatId::Channel(target.channel_id));
-    key((target, group_chat), move || {
+    // The group becomes known while the page is open. The page stays.
+    key(target, move || {
         ViewModelStoreOwner(move || {
             let discussion_vm = viewModel(target, move |scope| {
                 DiscussionViewModel::new(scope, target, deps.services.get().telegram.clone())
@@ -154,6 +213,11 @@ fn DiscussionPane(
     vm: Handle<ChatViewModel>,
 ) {
     let is_thread = view.target.post_id.is_some();
+    let order = if is_thread {
+        ReadingOrder::Down
+    } else {
+        ReadingOrder::Up
+    };
     let root_chat = view
         .root_chat
         .unwrap_or(ChatId::Channel(view.target.channel_id));
@@ -161,8 +225,8 @@ fn DiscussionPane(
         view.status,
         DiscussionStatus::Loading | DiscussionStatus::Sending
     );
-    let can_send = view.can_send;
-    let needs_join = view.needs_join;
+    let can_send = view.posting == Posting::Allowed;
+    let has_newer = view.has_newer;
     let sent = view.sent;
 
     let ui_state = vm.get().ui_state().collectAsStateWithLifecycle().get();
@@ -199,6 +263,8 @@ fn DiscussionPane(
     };
 
     let submitted = rememberMutableStateOf(|| None::<(u64, u64)>);
+    // Set while the newest page loads for a reader who asked for it.
+    let to_newest = rememberMutableStateOf(|| false);
     // Clear the comment composer only after Telegram acknowledges delivery while unchanged.
     LaunchedEffect(sent, async move |_| {
         if let Some((previous, revision)) = submitted.get_non_reactive()
@@ -208,6 +274,7 @@ fn DiscussionPane(
                 draft_state.edit(TextFieldBuffer::clear);
             }
             submitted.set(None);
+            to_newest.set(has_newer);
         }
     });
 
@@ -237,12 +304,16 @@ fn DiscussionPane(
     let tail = messages_arc
         .last()
         .map(|message| arrivals.borrow().first_id(message.id));
+    // The rest of a history comes page by page. Its messages did not arrive now.
+    let paging = remember(|| Rc::new(Cell::new(has_newer))).with(Rc::clone);
+    let from_page = paging.replace(has_newer);
     LaunchedEffect(tail, async move |_| {
         let prev = last_tail_id.get_non_reactive();
         last_tail_id.set(tail);
-        if prev.is_some() && prev != tail {
-            if tail_outgoing || list_state.first_visible_item_index_non_reactive() <= 1 {
-                list_state.animate_scroll_to_item(0, 0.0);
+        if prev.is_some() && prev != tail && !from_page {
+            let total = list_state.total_items_count_non_reactive();
+            if tail_outgoing || order.near_newest(list_state, total) {
+                list_state.animate_scroll_to_item(order.newest_row(total), 0.0);
                 unseen_below.set(0);
             } else {
                 unseen_below.set(unseen_below.get_non_reactive().saturating_add(1));
@@ -331,7 +402,7 @@ fn DiscussionPane(
     });
 
     let now_unix = unix_time_secs() as i64;
-    let history_avail = if view.has_more {
+    let history_avail = if view.has_older {
         HistoryAvailability::HasMore
     } else {
         HistoryAvailability::Exhausted
@@ -351,47 +422,64 @@ fn DiscussionPane(
                 });
             }
         }
-        let divider_label = match messages_arc.len() {
-            0 => "Comments".to_owned(),
-            1 => "1 comment".to_owned(),
-            n => format!("{n} comments"),
-        };
         entries.push(DiscussionEntry::CommentsDivider {
-            label: divider_label,
+            label: comments_label(view.total),
         });
     }
     for item in build_timeline(&messages_arc, None, history_avail, now_unix) {
         entries.push(DiscussionEntry::Timeline(item));
     }
+    entries.extend(Tail::of(&view).map(DiscussionEntry::Tail));
     let entries = Rc::new(entries);
     let total_items = entries.len();
-    let has_more = view.has_more;
+    let has_older = view.has_older;
+    let failed = matches!(view.status, DiscussionStatus::Failed(_));
 
-    let last_older_total = rememberMutableStateOf(|| None::<usize>);
-    // Auto-fetch older comments once the user scrolls near the top of the reversed timeline.
+    LaunchedEffect(
+        (to_newest.get(), has_newer, failed, total_items),
+        async move |_| {
+            if to_newest.get_non_reactive() && (failed || !has_newer) {
+                to_newest.set(false);
+                unseen_below.set(0);
+                if !failed {
+                    // Other messages stand here now, so there is no way to glide along.
+                    list_state.scroll_to_item(order.newest_row(total_items), 0.0);
+                }
+            }
+        },
+    );
+    let on_newest = Rc::new(move || {
+        if has_newer {
+            to_newest.set(true);
+            discussion_vm.get().on_action(DiscussionAction::Latest);
+        } else {
+            list_state.animate_scroll_to_item(order.newest_row(total_items), 0.0);
+            unseen_below.set(0);
+        }
+    });
+
+    // The end of the list that was asked for last, and the number of entries at that time.
+    let asked = rememberMutableStateOf(|| None::<(ReadingOrder, usize)>);
     CollectFlow(
-        (view.target, has_more, busy, total_items),
-        snapshotFlow(move || {
-            let first_vis = list_state.first_visible_item_index();
-            let last_vis = list_state
-                .with_layout_info(|info| info.visible_items_info.last().map(|item| item.index))
-                .flatten();
-            (first_vis, last_vis)
-        })
-        .distinct_until_changed(),
-        move |(first_visible, last_visible)| {
-            if first_visible == 0 && unseen_below.get_non_reactive() > 0 {
+        (view.target, (has_older, has_newer), busy, total_items),
+        snapshotFlow(move || ReadingOrder::visible(list_state)).distinct_until_changed(),
+        move |rows| {
+            if unseen_below.get_non_reactive() > 0 && order.near_newest(list_state, total_items) {
                 unseen_below.set(0);
             }
-            if has_more
-                && !busy
-                && first_visible > 0
-                && total_items > 4
-                && last_visible.is_some_and(|idx| idx.saturating_add(6) >= total_items)
-                && last_older_total.get_non_reactive() != Some(total_items)
-            {
-                last_older_total.set(Some(total_items));
-                discussion_vm.get().on_action(DiscussionAction::Older);
+            if busy || failed || to_newest.get_non_reactive() {
+                return;
+            }
+            let (end, action) = if has_newer && order.wants_newer(rows, total_items) {
+                (ReadingOrder::Down, DiscussionAction::Newer)
+            } else if has_older && order.wants_older(rows, total_items) {
+                (ReadingOrder::Up, DiscussionAction::Older)
+            } else {
+                return;
+            };
+            if asked.get_non_reactive() != Some((end, total_items)) {
+                asked.set(Some((end, total_items)));
+                discussion_vm.get().on_action(action);
             }
         },
     );
@@ -430,8 +518,8 @@ fn DiscussionPane(
             DiscussionEntry::RootPost { msg_id, .. } => *msg_id == reply_id,
             _ => false,
         }) {
-            let rev_idx = entries_jump.len() - 1 - pos;
-            list_state.animate_scroll_to_item(rev_idx, 0.0);
+            let row = order.swap(pos, entries_jump.len());
+            list_state.animate_scroll_to_item(row, 0.0);
             vm.get().on_highlight_message(reply_id);
         }
     });
@@ -542,13 +630,24 @@ fn DiscussionPane(
         view.title.clone()
     };
 
-    let top_overlay_size = rememberMutableStateOf(|| cranpose::prelude::Size::ZERO);
     let bottom_overlay_size = rememberMutableStateOf(|| cranpose::prelude::Size::ZERO);
     let insets = window_insets();
     let safe_top = insets.safe_area.top;
     let safe_bottom = insets.safe_area.bottom.max(insets.ime.bottom);
-    let top_chrome_h = top_overlay_size.get().height.max(safe_top);
+    let top_chrome_h = safe_top + HEADER_HEIGHT;
     let bottom_chrome_h = bottom_overlay_size.get().height.max(safe_bottom);
+
+    // The keyboard takes room at the bottom. A reader at the end of a thread stays there.
+    let keyboard = insets.ime.bottom;
+    let keyboard_before = remember(|| Rc::new(Cell::new(keyboard))).with(Rc::clone);
+    let holds_end = order == ReadingOrder::Down
+        && keyboard > keyboard_before.replace(keyboard)
+        && !list_state.can_scroll_forward_non_reactive();
+    LaunchedEffect(keyboard.to_bits(), async move |_| {
+        if holds_end {
+            list_state.scroll_to_item(order.newest_row(total_items), 0.0);
+        }
+    });
 
     Box(root_modifier, BoxSpec::new(), move || {
         crate::glass::Wallpaper(palette);
@@ -563,6 +662,7 @@ fn DiscussionPane(
         let up_c = on_up_col.clone();
         let jump_c = jump_col.clone();
         let send_c = send_col.clone();
+        let newest_c = Rc::clone(&on_newest);
 
         Box(
             Modifier::empty()
@@ -587,12 +687,13 @@ fn DiscussionPane(
                 let msgs_lazy = Arc::clone(&msgs_list);
                 let root_lazy = Arc::clone(&root_list);
                 let jump_lazy = jump_c.clone();
+                let on_newest = Rc::clone(&newest_c);
 
                 LazyColumn(
                     Modifier::empty().fill_max_size(),
                     list_state,
                     LazyColumnSpec::new()
-                        .reverse_layout(true)
+                        .reverse_layout(order == ReadingOrder::Up)
                         .content_padding(PaddingValues::new(
                             14.0,
                             top_chrome_h + 4.0,
@@ -609,15 +710,15 @@ fn DiscussionPane(
                         let root_body = Arc::clone(&root_lazy);
                         scope.items(
                             LazyItems::new(total_items)
-                                .key(move |rev_idx| {
-                                    ent_key[total_items - 1 - rev_idx]
+                                .key(move |row| {
+                                    ent_key[order.swap(row, total_items)]
                                         .stable_key(&arrivals_key.borrow())
                                 })
-                                .content_type(move |rev_idx| {
-                                    ent_type[total_items - 1 - rev_idx].content_type()
+                                .content_type(move |row| {
+                                    ent_type[order.swap(row, total_items)].content_type()
                                 }),
-                            move |rev_idx| {
-                                let entry = ent_body[total_items - 1 - rev_idx].clone();
+                            move |row| {
+                                let entry = ent_body[order.swap(row, total_items)].clone();
                                 match entry {
                                     DiscussionEntry::RootPost { msg_index, .. } => {
                                         let Some(msg) = root_body.get(msg_index).cloned() else {
@@ -695,6 +796,9 @@ fn DiscussionPane(
                                             palette.accent_soft,
                                             palette.accent_text,
                                         );
+                                    }
+                                    DiscussionEntry::Tail(tail) => {
+                                        TailRow(tail, is_thread, palette);
                                     }
                                     DiscussionEntry::Timeline(TimelineItem::LoadOlder) => {
                                         Box(
@@ -858,7 +962,14 @@ fn DiscussionPane(
                     ),
                     BoxSpec::new(),
                     move || {
-                        ScrollToBottomOverlay(list_state, unseen_below, 0, palette);
+                        let on_newest = Rc::clone(&on_newest);
+                        ScrollToBottomOverlay(
+                            list_state,
+                            order,
+                            unseen_below.get(),
+                            palette,
+                            move || on_newest(),
+                        );
                     },
                 );
             },
@@ -868,14 +979,12 @@ fn DiscussionPane(
         crate::glass::ScrollEdgeOverlay(LiquidScrollEdge::Bottom, bottom_chrome_h + 12.0);
 
         let view_top = Arc::clone(&view_hdr);
-        let root_top = Arc::clone(&root_col);
-        Column(
+        Box(
             Modifier::empty()
                 .fill_max_width()
                 .align(Alignment::TOP_CENTER)
-                .report_size_state(top_overlay_size)
                 .padding_each(0.0, safe_top, 0.0, 0.0),
-            ColumnSpec::new(),
+            BoxSpec::new(),
             move || {
                 DiscussionHeader(
                     Arc::clone(&view_top),
@@ -886,32 +995,6 @@ fn DiscussionPane(
                     discussion_vm,
                     vm,
                 );
-                if is_thread
-                    && root_top.is_empty()
-                    && let Some(preview) = &view_top.post
-                {
-                    let text = preview.clone();
-                    Box(
-                        crate::glass::panel(
-                            Modifier::empty()
-                                .fill_max_width()
-                                .padding_symmetric(12.0, 3.0),
-                            16.0,
-                            palette.accent_soft,
-                        )
-                        .padding_symmetric(12.0, 6.0),
-                        BoxSpec::new(),
-                        move || {
-                            TextWithOptions(
-                                text.clone(),
-                                Modifier::empty(),
-                                text_style(13.0, FontWeight::MEDIUM, palette.accent_text),
-                                single_line_options(),
-                            );
-                        },
-                    );
-                }
-                DiscussionStatusStrip(Arc::clone(&view_top), is_thread, palette);
             },
         );
 
@@ -965,7 +1048,8 @@ fn DiscussionPane(
                         },
                         palette,
                     );
-                } else if can_send {
+                } else if matches!(view_bot.posting, Posting::Unknown | Posting::Allowed) {
+                    // The input is here from the start. It sends when Telegram has answered.
                     ComposerArea(
                         ComposerBindings {
                             chat_id: group_chat,
@@ -990,8 +1074,7 @@ fn DiscussionPane(
                     );
                 } else {
                     DiscussionReadOnlyBar(
-                        view_bot.status == DiscussionStatus::Ready,
-                        needs_join,
+                        view_bot.posting == Posting::AfterJoining,
                         palette,
                         discussion_vm,
                     );
@@ -1061,15 +1144,7 @@ fn DiscussionHeader(
     vm: Handle<ChatViewModel>,
 ) {
     let heading = if is_thread {
-        let count = view.messages.len();
-        if count > 0 {
-            format!(
-                "{count} {}",
-                if count == 1 { "comment" } else { "comments" }
-            )
-        } else {
-            "Comments".to_owned()
-        }
+        comments_label(view.total)
     } else if !view.title.is_empty() {
         view.title.clone()
     } else {
@@ -1092,6 +1167,7 @@ fn DiscussionHeader(
     Row(
         Modifier::empty()
             .fill_max_width()
+            .height(HEADER_HEIGHT)
             .padding_symmetric(10.0, 8.0),
         RowSpec::new()
             .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
@@ -1163,108 +1239,87 @@ fn DiscussionHeader(
                     );
                 },
             );
-            if busy {
-                CircularProgressIndicator(
-                    Modifier::empty().size_points(32.0, 32.0),
-                    palette.accent,
-                    2.0,
-                );
-            } else {
-                crate::icons::VectorIconButtonWithModifier(
-                    IconKind::Refresh,
-                    IconButtonSpec::round(palette.surface, palette.text_primary, 42.0),
-                    Modifier::empty().test_tag("discussion-refresh"),
-                    move || discussion_vm.get().on_action(DiscussionAction::Refresh),
-                );
-            }
+            // Both states take the same room, so the title keeps its width.
+            Box(
+                Modifier::empty().size_points(REFRESH_SIZE, REFRESH_SIZE),
+                BoxSpec::new().content_alignment(Alignment::CENTER),
+                move || {
+                    if busy {
+                        CircularProgressIndicator(
+                            Modifier::empty().size_points(32.0, 32.0),
+                            palette.accent,
+                            2.0,
+                        );
+                    } else {
+                        crate::icons::VectorIconButtonWithModifier(
+                            IconKind::Refresh,
+                            IconButtonSpec::round(
+                                palette.surface,
+                                palette.text_primary,
+                                REFRESH_SIZE,
+                            ),
+                            Modifier::empty().test_tag("discussion-refresh"),
+                            move || discussion_vm.get().on_action(DiscussionAction::Refresh),
+                        );
+                    }
+                },
+            );
+        },
+    );
+}
+
+fn comments_label(count: usize) -> String {
+    match count {
+        0 => "Comments".to_owned(),
+        1 => "1 comment".to_owned(),
+        n => format!("{n} comments"),
+    }
+}
+
+#[composable]
+fn TailRow(tail: Tail, is_thread: bool, palette: CrangramPalette) {
+    Row(
+        Modifier::empty()
+            .fill_max_width()
+            .padding_symmetric(14.0, 14.0),
+        RowSpec::new()
+            .horizontal_arrangement(LinearArrangement::SpacedByAligned {
+                spacing: 8.0,
+                bias: 0.0,
+            })
+            .vertical_alignment(VerticalAlignment::CenterVertically),
+        move || {
+            let (text, colour) = match &tail {
+                Tail::Loading => {
+                    CircularProgressIndicator(
+                        Modifier::empty().size_points(22.0, 22.0),
+                        palette.accent,
+                        2.0,
+                    );
+                    return;
+                }
+                Tail::Empty if is_thread => ("No comments yet".to_owned(), palette.text_muted),
+                Tail::Empty => ("No messages yet".to_owned(), palette.text_muted),
+                Tail::Failed(error) => {
+                    VectorIcon(IconKind::Alert, palette.danger_red, 14.0);
+                    (error.clone(), palette.danger_red)
+                }
+            };
+            Text(
+                text,
+                Modifier::empty(),
+                text_style(13.0, FontWeight::MEDIUM, colour),
+            );
         },
     );
 }
 
 #[composable]
-fn DiscussionStatusStrip(view: Arc<Discussion>, is_thread: bool, palette: CrangramPalette) {
-    match &view.status {
-        DiscussionStatus::Loading | DiscussionStatus::Sending => {
-            let text = if matches!(view.status, DiscussionStatus::Sending) {
-                "Sending…"
-            } else {
-                "Loading…"
-            };
-            Row(
-                Modifier::empty()
-                    .fill_max_width()
-                    .background(palette.sidebar_bg)
-                    .padding_symmetric(14.0, 6.0),
-                RowSpec::new()
-                    .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
-                    .vertical_alignment(VerticalAlignment::CenterVertically),
-                move || {
-                    CircularProgressIndicator(
-                        Modifier::empty().size_points(14.0, 14.0),
-                        palette.accent,
-                        2.0,
-                    );
-                    Text(
-                        text,
-                        Modifier::empty(),
-                        text_style(12.5, FontWeight::MEDIUM, palette.text_secondary),
-                    );
-                },
-            );
-        }
-        DiscussionStatus::Failed(error) => {
-            let err = error.clone();
-            Row(
-                Modifier::empty()
-                    .fill_max_width()
-                    .background(palette.danger_soft)
-                    .padding_symmetric(14.0, 7.0),
-                RowSpec::new()
-                    .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
-                    .vertical_alignment(VerticalAlignment::CenterVertically),
-                move || {
-                    VectorIcon(IconKind::Alert, palette.danger_red, 14.0);
-                    Text(
-                        err.clone(),
-                        Modifier::empty().weight(1.0),
-                        text_style(12.5, FontWeight::MEDIUM, palette.danger_red),
-                    );
-                },
-            );
-        }
-        DiscussionStatus::Ready if view.messages.is_empty() => {
-            Box(
-                Modifier::empty()
-                    .fill_max_width()
-                    .padding_symmetric(16.0, 10.0),
-                BoxSpec::new().content_alignment(Alignment::CENTER),
-                move || {
-                    Text(
-                        if is_thread {
-                            "No comments yet"
-                        } else {
-                            "No messages yet"
-                        },
-                        Modifier::empty(),
-                        text_style(13.0, FontWeight::MEDIUM, palette.text_muted),
-                    );
-                },
-            );
-        }
-        DiscussionStatus::Ready => {}
-    }
-}
-
-#[composable]
 fn DiscussionReadOnlyBar(
-    ready: bool,
     needs_join: bool,
     palette: CrangramPalette,
     discussion_vm: Handle<DiscussionViewModel>,
 ) {
-    if !ready {
-        return;
-    }
     let insets = window_insets();
     let bottom_pad = insets.safe_area.bottom;
     Column(

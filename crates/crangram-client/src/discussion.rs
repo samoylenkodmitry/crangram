@@ -53,9 +53,13 @@ pub enum DiscussionAction {
     Open,
     /// Dismiss the discussion without leaving the channel.
     Close,
-    /// Fetch the previous page.
+    /// Fetch the page before the loaded messages.
     Older,
-    /// Refresh the latest page or retry a failed lookup.
+    /// Fetch the page after the loaded messages.
+    Newer,
+    /// Fetch the newest page, wherever the loaded messages end.
+    Latest,
+    /// Look for new messages or repeat the request that failed.
     Refresh,
     /// Post a plain text message to the group or a comment to the thread.
     Send(String),
@@ -118,12 +122,46 @@ pub enum DiscussionStatus {
     Failed(String),
 }
 
+/// Whether this account may write into a discussion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Posting {
+    /// Telegram has not answered yet.
+    Unknown,
+    /// Messages are welcome.
+    Allowed,
+    /// The group takes messages of its members only. This account may join it.
+    AfterJoining,
+    /// The discussion is read only.
+    Closed,
+}
+
+/// The place of a page of messages in the discussion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageSpan {
+    /// The newest messages.
+    Latest,
+    /// The messages right before this ID.
+    Before(i32),
+    /// The messages right after this ID.
+    After(i32),
+}
+
+impl PageSpan {
+    fn holds(self, id: i64) -> bool {
+        match self {
+            Self::Latest => true,
+            Self::Before(end) => id < i64::from(end),
+            Self::After(start) => id > i64::from(start),
+        }
+    }
+}
+
 /// Visible discussion state, independent of the channel timeline.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Discussion {
     /// Channel and optional post from which this discussion opened.
     pub target: DiscussionTarget,
-    /// Resolved linked supergroup chat ID once loaded.
+    /// Linked supergroup. A post with comments names it before the first answer.
     pub group_chat: Option<ChatId>,
     /// Chat that owns `root_messages` (the source channel or the linked group fallback).
     pub root_chat: Option<ChatId>,
@@ -137,14 +175,16 @@ pub struct Discussion {
     pub post: Option<String>,
     /// Full channel post message(s) (multiple entries when the post is a media album).
     pub root_messages: Vec<ChatMessage>,
-    /// Loaded messages ordered by increasing message ID.
+    /// Loaded messages without a gap, ordered by increasing message ID.
     pub messages: Vec<ChatMessage>,
-    /// Whether another page of older messages may exist.
-    pub has_more: bool,
-    /// Whether this account may post plain text to the linked group.
-    pub can_send: bool,
-    /// Whether joining the linked group would unlock posting (`join_to_send`).
-    pub needs_join: bool,
+    /// Number of messages in the discussion, reported by Telegram.
+    pub total: usize,
+    /// Whether messages before the loaded ones may exist.
+    pub has_older: bool,
+    /// Whether messages after the loaded ones may exist.
+    pub has_newer: bool,
+    /// Whether this account may write here.
+    pub posting: Posting,
     /// Most recent request state.
     pub status: DiscussionStatus,
     /// Number of messages acknowledged during this visit.
@@ -152,33 +192,44 @@ pub struct Discussion {
 }
 
 impl Discussion {
-    /// Replaces the requested range with the server page. A refresh starts at
-    /// the newest message. An older page starts below its exclusive cursor.
+    /// Adds the server page of `span`. The loaded messages stay without a gap: the newest page
+    /// replaces them when it does not reach them.
     pub fn merge_page(
         &mut self,
         page: impl IntoIterator<Item = ChatMessage>,
-        before: Option<i32>,
+        span: PageSpan,
         total: usize,
     ) {
-        let limit = before.map(i64::from);
-        let mut page: Vec<_> = page
-            .into_iter()
-            .filter(|row| limit.is_none_or(|cursor| row.id < cursor))
-            .collect();
+        let mut page: Vec<_> = page.into_iter().filter(|row| span.holds(row.id)).collect();
         page.sort_unstable_by_key(|row| row.id);
         page.dedup_by_key(|row| row.id);
-        let oldest = page.first().map(|row| row.id);
-        self.messages.retain(|row| {
-            limit.is_some_and(|cursor| row.id >= cursor)
-                || oldest.is_some_and(|start| row.id < start)
-        });
+        let bounds = page.first().zip(page.last()).map(|(a, b)| (a.id, b.id));
+        let reached = |start: i64| self.messages.last().is_some_and(|row| row.id >= start);
+        let joins = match span {
+            PageSpan::Latest => bounds.is_some_and(|(start, _)| reached(start)),
+            PageSpan::Before(_) | PageSpan::After(_) => true,
+        };
+        if !joins {
+            self.messages.clear();
+        }
+        if let Some((start, end)) = bounds {
+            let newest = span == PageSpan::Latest;
+            self.messages
+                .retain(|row| row.id < start || (!newest && row.id > end));
+        }
         self.messages.extend(page);
         self.messages.sort_unstable_by_key(|row| row.id);
-        if self.messages.len() > total {
+        if self.messages.len() > total && !matches!(span, PageSpan::After(_)) {
             self.messages.drain(..self.messages.len() - total);
         }
         self.resolve_reply_previews();
-        self.has_more = oldest.is_some() && self.messages.len() < total;
+        self.total = total.max(self.messages.len());
+        let more = bounds.is_some() && self.messages.len() < total;
+        match span {
+            PageSpan::Latest => (self.has_older, self.has_newer) = (more, false),
+            PageSpan::Before(_) => self.has_older = more,
+            PageSpan::After(_) => self.has_newer = more,
+        }
         self.status = DiscussionStatus::Ready;
     }
 

@@ -6,7 +6,7 @@ use coroflow::MainScope;
 #[cfg(feature = "preview")]
 use crangram_client::model::AppSnapshot;
 use crangram_client::{
-    DiscussionAction, DiscussionTarget,
+    DiscussionAction, DiscussionTarget, Posting,
     model::{AuthStage, ChatId, ClientCommand},
 };
 use cranpose::{
@@ -286,7 +286,7 @@ fn AuthorizedShell(
             return;
         }
         if let Some(disc) = services.get().telegram.discussion().value() {
-            if !disc.can_send {
+            if disc.posting != Posting::Allowed {
                 return;
             }
             let target = disc.target;
