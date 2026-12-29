@@ -349,3 +349,30 @@ fn suggestions_keep_a_single_touch_row_and_scroll_to_later_matches() {
         "@edit"
     );
 }
+
+#[test]
+fn selected_messages_copy_link_destinations_in_timeline_order() {
+    let mut snap = conversation();
+    let mut labeled = sample_msg(101, "Plan");
+    labeled.entities.push(TextSpan {
+        start: 0,
+        end: 4,
+        kind: TextStyleKind::Link("https://example.org/plan".into()),
+    });
+    snap.active_messages = vec![labeled, sample_msg(102, "Tomorrow")];
+    let mut robot = render(snap, |_| {});
+    for text in ["12:42", "Select", "12:41"] {
+        assert!(robot.find_by_text(text).click(), "{text}");
+        robot.wait_for_motion();
+    }
+    assert!(robot.find_by_tag("selection-copy").click());
+    robot.wait_for_motion();
+    let copied = robot
+        .shell_mut()
+        .app_context()
+        .enter(cranpose::clipboard_session::clipboard_read_text);
+    assert_eq!(
+        copied.as_deref(),
+        Some("You: Plan (https://example.org/plan)\n\nYou: Tomorrow")
+    );
+}

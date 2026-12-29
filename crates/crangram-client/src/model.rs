@@ -714,6 +714,13 @@ pub struct ChatMessage {
 }
 
 impl ChatMessage {
+    /// Clipboard text for a copyable message. Labels retain their destinations.
+    #[must_use]
+    pub fn clipboard_text(&self) -> Option<String> {
+        (!self.protected && !self.text.is_empty())
+            .then(|| crate::message_quote::expand_links(&self.text, &self.entities))
+    }
+
     /// Returns a server ID only for cloud messages eligible for forwarding.
     #[must_use]
     pub fn forward_id(&self, source: ChatId) -> Option<i32> {
