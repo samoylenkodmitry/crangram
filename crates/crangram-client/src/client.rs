@@ -813,13 +813,16 @@ impl TelegramClient {
                 emoji,
             } => messaging::handle_toggle_reaction(self, chat, message_id, emoji),
             ClientCommand::SendAttachment {
+                kind,
                 chat,
                 file_name,
                 mime_type,
                 bytes,
                 caption,
             } => {
-                transfers::handle_send_attachment(self, chat, file_name, mime_type, bytes, caption);
+                transfers::handle_send_attachment(
+                    self, chat, kind, file_name, mime_type, bytes, caption,
+                );
             }
             ClientCommand::StartVoiceRecording => messaging::handle_start_voice_recording(self),
             ClientCommand::StopAndSendVoiceRecording { chat } => {

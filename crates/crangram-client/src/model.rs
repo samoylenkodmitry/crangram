@@ -517,6 +517,16 @@ pub struct PollOptionView {
     pub correct: bool,
 }
 
+/// Author's choice of presentation for a new attachment.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AttachmentKind {
+    /// Let the media type choose a photo, video, audio or document bubble.
+    #[default]
+    Media,
+    /// Keep the original bytes and filename as a document.
+    File,
+}
+
 /// Media attachment displayed inside a message bubble.
 #[derive(Clone, Debug, PartialEq)]
 pub enum MessageAttachment {
@@ -1765,6 +1775,8 @@ pub enum ClientCommand {
     },
     /// Sends a file or image attachment chosen via `cranpose_services` picker.
     SendAttachment {
+        /// Presentation requested by the sender.
+        kind: AttachmentKind,
         /// Target chat.
         chat: ChatId,
         /// Filename.

@@ -80,6 +80,8 @@ pub enum DiscussionAction {
     },
     /// Upload and send a photo, video, audio, or document attachment into the thread.
     SendAttachment {
+        /// Presentation requested by the sender.
+        kind: crate::AttachmentKind,
         /// Original filename.
         file_name: String,
         /// MIME type of the file.

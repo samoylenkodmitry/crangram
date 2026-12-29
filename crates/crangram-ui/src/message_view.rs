@@ -3650,7 +3650,7 @@ pub(crate) fn ComposerArea(
                                     palette.text_primary,
                                     move || {
                                         show_attach.set(false);
-                                        vm.get().on_pick_attachment(chat_id, AttachmentKind::Photo);
+                                        vm.get().on_pick_attachment(chat_id, AttachmentKind::Media);
                                     },
                                 );
                                 ActionChip(

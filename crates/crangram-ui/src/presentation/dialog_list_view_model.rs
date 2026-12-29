@@ -307,6 +307,7 @@ impl DialogListViewModel {
         bytes: Vec<u8>,
     ) {
         self.telegram.dispatch(ClientCommand::SendAttachment {
+            kind: crangram_client::AttachmentKind::Media,
             chat,
             file_name,
             mime_type,

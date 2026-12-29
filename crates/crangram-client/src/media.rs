@@ -283,6 +283,8 @@ pub enum UploadPayload {
     },
     /// Cloud generic document message.
     CloudDocument {
+        /// Whether the sender chose to keep the original file.
+        kind: crate::AttachmentKind,
         /// Target chat.
         chat: ChatId,
         /// Original filename.

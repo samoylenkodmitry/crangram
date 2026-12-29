@@ -297,6 +297,7 @@ fn AuthorizedShell(
                         repo.dispatch(ClientCommand::Discussion(
                             target,
                             DiscussionAction::SendAttachment {
+                                kind: AttachmentKind::Media,
                                 file_name,
                                 mime_type,
                                 bytes,
@@ -332,6 +333,7 @@ fn AuthorizedShell(
                 dropped.items,
                 move |chat, file_name, mime_type, bytes| {
                     repo.dispatch(ClientCommand::SendAttachment {
+                        kind: AttachmentKind::Media,
                         chat,
                         file_name,
                         mime_type,
@@ -365,7 +367,7 @@ fn AuthorizedShell(
         file_scope.get().launch(async move {
             let meta = handle.metadata();
             let (name, mime) = match kind {
-                AttachmentKind::Photo => ("photo.jpg", "image/jpeg"),
+                AttachmentKind::Media => ("photo.jpg", "image/jpeg"),
                 AttachmentKind::File => ("attachment", "application/octet-stream"),
             };
             let file_name = if meta.name.is_empty() {
@@ -377,6 +379,7 @@ fn AuthorizedShell(
             match handle.read_all().await {
                 Ok(bytes) => match dest {
                     PickDestination::Chat(chat) => repo.dispatch(ClientCommand::SendAttachment {
+                        kind,
                         chat,
                         file_name,
                         mime_type,
@@ -389,6 +392,7 @@ fn AuthorizedShell(
                     } => repo.dispatch(ClientCommand::Discussion(
                         target,
                         DiscussionAction::SendAttachment {
+                            kind,
                             file_name,
                             mime_type,
                             bytes,
@@ -401,53 +405,39 @@ fn AuthorizedShell(
             }
         });
     });
+    let launch_attachment = move |destination, kind| {
+        if attachment.is_in_flight() {
+            return;
+        }
+        pick_target.set(Some((destination, kind)));
+        let options = FilePickerOptions::default();
+        attachment.launch(match kind {
+            AttachmentKind::Media => {
+                options
+                    .with_title("Choose photo")
+                    .with_filter(FileFilter::new(
+                        "Images",
+                        &["jpg", "jpeg", "png", "webp", "gif", "bmp"],
+                    ))
+            }
+            AttachmentKind::File => options.with_title("Choose file"),
+        });
+    };
     CollectFlow((), messages.get().events(), move |event| match event {
         AppEvent::PickAttachment(chat, kind) => {
-            if attachment.is_in_flight() {
-                return;
-            }
-            pick_target.set(Some((PickDestination::Chat(chat), kind)));
-            let options = FilePickerOptions::default();
-            attachment.launch(match kind {
-                AttachmentKind::Photo => {
-                    options
-                        .with_title("Choose photo")
-                        .with_filter(FileFilter::new(
-                            "Images",
-                            &["jpg", "jpeg", "png", "webp", "gif", "bmp"],
-                        ))
-                }
-                AttachmentKind::File => options.with_title("Choose file"),
-            });
+            launch_attachment(PickDestination::Chat(chat), kind);
         }
         AppEvent::PickDiscussionAttachment {
             target,
             kind,
             reply_to_id,
-        } => {
-            if attachment.is_in_flight() {
-                return;
-            }
-            pick_target.set(Some((
-                PickDestination::Discussion {
-                    target,
-                    reply_to_id,
-                },
-                kind,
-            )));
-            let options = FilePickerOptions::default();
-            attachment.launch(match kind {
-                AttachmentKind::Photo => {
-                    options
-                        .with_title("Choose photo")
-                        .with_filter(FileFilter::new(
-                            "Images",
-                            &["jpg", "jpeg", "png", "webp", "gif", "bmp"],
-                        ))
-                }
-                AttachmentKind::File => options.with_title("Choose file"),
-            });
-        }
+        } => launch_attachment(
+            PickDestination::Discussion {
+                target,
+                reply_to_id,
+            },
+            kind,
+        ),
         AppEvent::OpenSettings => show_settings.set(true),
         AppEvent::OpenNewChat(start) => show_new_chat.set(Some(start)),
         AppEvent::OpenSecretSheet => show_secret_sheet.set(true),

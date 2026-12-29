@@ -742,6 +742,7 @@ impl ChatViewModel {
             self.telegram.dispatch(ClientCommand::Discussion(
                 target,
                 DiscussionAction::SendAttachment {
+                    kind: AttachmentKind::Media,
                     file_name,
                     mime_type,
                     bytes,
@@ -752,6 +753,7 @@ impl ChatViewModel {
             return;
         }
         self.telegram.dispatch(ClientCommand::SendAttachment {
+            kind: AttachmentKind::Media,
             chat,
             file_name,
             mime_type,

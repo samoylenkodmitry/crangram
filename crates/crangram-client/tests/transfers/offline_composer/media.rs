@@ -19,6 +19,7 @@ use super::{AfterReconnect, CHAT, Reply, SignedIn, accepted};
 
 fn send_document() -> ClientCommand {
     ClientCommand::SendAttachment {
+        kind: crangram_client::AttachmentKind::Media,
         chat: CHAT,
         file_name: "notes.txt".into(),
         mime_type: "text/plain".into(),
@@ -206,4 +207,76 @@ fn media_lost_receipt_dismissal_discards_only_the_pending_file() {
     });
     app.client.tick();
     assert!(app.client.snapshot_ref().active_messages.is_empty());
+}
+
+#[test]
+fn original_file_preserves_the_selected_jpeg_and_never_clears_a_text_draft() {
+    use crangram_client::{AttachmentKind, MessageAttachment};
+    use crangram_tl::api::enums::{DocumentAttribute, InputMedia};
+    for kind in [AttachmentKind::File, AttachmentKind::Media] {
+        let mut app = SignedIn::new(move |query| {
+            if let Ok(part) = SaveFilePart::from_bytes(query) {
+                assert_eq!(part.bytes, b"unchanged image payload");
+                return Reply::Result(true.to_bytes());
+            }
+            let Ok(req) = SendMedia::from_bytes(query) else {
+                return Reply::Silence;
+            };
+            assert!(!req.clear_draft);
+            match (kind, req.media) {
+                (AttachmentKind::File, InputMedia::UploadedDocument(file)) => {
+                    assert!(file.force_file);
+                    assert_eq!(file.mime_type, "image/jpeg");
+                    assert!(
+                        matches!(file.attributes.as_slice(),[DocumentAttribute::Filename(name)] if name.file_name=="cover.jpg")
+                    );
+                }
+                (AttachmentKind::Media, InputMedia::UploadedPhoto(_)) => {}
+                _ => panic!("wrong upload kind"),
+            }
+            accepted()
+        });
+        app.client.dispatch(ClientCommand::SaveDraft {
+            chat: CHAT,
+            text: "Keep this text".into(),
+        });
+        app.client.dispatch(ClientCommand::SendAttachment {
+            kind,
+            chat: CHAT,
+            file_name: "cover.jpg".into(),
+            mime_type: "image/jpeg".into(),
+            bytes: b"unchanged image payload".to_vec(),
+            caption: "Cover".into(),
+        });
+        assert!(app.tick_until(|c| {
+            c.snapshot_ref()
+                .active_messages
+                .first()
+                .is_some_and(|m| m.id == 91)
+        }));
+        let row = &app.client.snapshot_ref().active_messages[0];
+        assert!(matches!(
+            (kind, &row.attachment),
+            (
+                AttachmentKind::File,
+                Some(MessageAttachment::Document {
+                    downloaded: true,
+                    ..
+                })
+            ) | (
+                AttachmentKind::Media,
+                Some(MessageAttachment::Photo { bytes: Some(_), .. })
+            )
+        ));
+        assert_eq!(
+            load_drafts().expect("drafts")[&CHAT.stable_key()],
+            "Keep this text"
+        );
+        assert_eq!(
+            load_cached_message_media(CHAT, 91)
+                .expect("original")
+                .as_slice(),
+            b"unchanged image payload"
+        );
+    }
 }

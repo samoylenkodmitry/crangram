@@ -149,6 +149,7 @@ pub(super) fn dispatch(c: &mut TelegramClient, target: DiscussionTarget, action:
             }
         }
         DiscussionAction::SendAttachment {
+            kind,
             file_name,
             mime_type,
             bytes,
@@ -164,6 +165,7 @@ pub(super) fn dispatch(c: &mut TelegramClient, target: DiscussionTarget, action:
                 bytes,
                 caption,
                 transfers::UploadReplyOptions {
+                    kind,
                     reply_to_id: reply_id,
                     top_msg_id,
                     clear_draft: false,
@@ -188,6 +190,7 @@ pub(super) fn dispatch(c: &mut TelegramClient, target: DiscussionTarget, action:
                         endpoint.group_chat(),
                         encoded,
                         transfers::UploadReplyOptions {
+                            kind: crate::AttachmentKind::Media,
                             reply_to_id: reply_id,
                             top_msg_id,
                             clear_draft: false,

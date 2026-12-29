@@ -1,16 +1,11 @@
 // Root one-shot event bus coordinating overlays, chat dismissal, and search focus across ViewModels.
 
 use coroflow::{MutableSharedFlow, SharedFlow};
+pub(crate) use crangram_client::AttachmentKind;
 use crangram_client::{ChatId, DiscussionTarget, NotificationLink};
 
 use super::CallViewModel;
 use crate::data::TelegramRepository;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum AttachmentKind {
-    Photo,
-    File,
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum NewChatStart {

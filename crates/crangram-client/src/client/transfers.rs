@@ -129,8 +129,10 @@ pub(crate) fn on_config_error(c: &mut TelegramClient, error: &RpcErrorInfo) {
     log::warn!("help.getConfig failed: {error}");
 }
 
-#[derive(Clone, Copy, Debug)]
+// An upload does not consume the independent text editor. Leave its cloud draft alone.
+#[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct UploadReplyOptions {
+    pub(crate) kind: crate::AttachmentKind,
     pub(crate) reply_to_id: Option<i64>,
     pub(crate) top_msg_id: Option<i32>,
     pub(crate) clear_draft: bool,
@@ -147,25 +149,19 @@ impl UploadReplyOptions {
     }
 }
 
-impl Default for UploadReplyOptions {
-    fn default() -> Self {
-        Self {
-            reply_to_id: None,
-            top_msg_id: None,
-            clear_draft: true,
-        }
-    }
-}
-
 pub(crate) fn handle_send_attachment(
     c: &mut TelegramClient,
     chat: ChatId,
+    kind: crate::AttachmentKind,
     file_name: String,
     mime_type: String,
     bytes: Vec<u8>,
     caption: String,
 ) {
-    let reply = UploadReplyOptions::active(c, chat);
+    let reply = UploadReplyOptions {
+        kind,
+        ..UploadReplyOptions::active(c, chat)
+    };
     handle_send_attachment_with_reply(c, chat, file_name, mime_type, bytes, caption, reply);
 }
 
@@ -178,13 +174,15 @@ pub(crate) fn handle_send_attachment_with_reply(
     caption: String,
     reply: UploadReplyOptions,
 ) {
-    let is_image = matches!(
-        mime_type.as_str(),
-        "image/jpeg" | "image/png" | "image/webp"
-    );
-    let is_gif = mime_type == "image/gif";
-    let is_video = mime_type.starts_with("video/");
-    let is_audio = mime_type.starts_with("audio/");
+    let as_media = reply.kind == crate::AttachmentKind::Media;
+    let is_image = as_media
+        && matches!(
+            mime_type.as_str(),
+            "image/jpeg" | "image/png" | "image/webp"
+        );
+    let is_gif = as_media && mime_type == "image/gif";
+    let is_video = as_media && mime_type.starts_with("video/");
+    let is_audio = as_media && mime_type.starts_with("audio/");
     let random_id = random_i64();
     let local_attachment = if is_image {
         MessageAttachment::Photo {
@@ -261,6 +259,7 @@ pub(crate) fn handle_send_attachment_with_reply(
             random_id,
         },
         other => UploadPayload::CloudDocument {
+            kind: reply.kind,
             chat: other,
             file_name: file_name.clone(),
             mime_type,
@@ -1113,6 +1112,7 @@ fn send_uploaded_cloud_media(
             clear_draft,
         ),
         UploadPayload::CloudDocument {
+            kind,
             chat,
             file_name,
             mime_type,
@@ -1127,40 +1127,42 @@ fn send_uploaded_cloud_media(
                     file_name: file_name.clone(),
                 },
             )];
-            if mime_type == "image/gif" {
-                attributes.push(enums::DocumentAttribute::Animated(
-                    types::DocumentAttributeAnimated,
-                ));
-            } else if mime_type.starts_with("video/") {
-                attributes.push(enums::DocumentAttribute::Video(Box::new(
-                    types::DocumentAttributeVideo {
-                        round_message: false,
-                        supports_streaming: mime_type == "video/mp4",
-                        nosound: false,
-                        duration: 0.0,
-                        w: 0,
-                        h: 0,
-                        preload_prefix_size: None,
-                        video_start_ts: None,
-                        video_codec: None,
-                    },
-                )));
-            } else if mime_type.starts_with("audio/") {
-                attributes.push(enums::DocumentAttribute::Audio(Box::new(
-                    types::DocumentAttributeAudio {
-                        voice: false,
-                        duration: 0,
-                        title: Some(file_name),
-                        performer: None,
-                        waveform: None,
-                    },
-                )));
+            if kind == crate::AttachmentKind::Media {
+                if mime_type == "image/gif" {
+                    attributes.push(enums::DocumentAttribute::Animated(
+                        types::DocumentAttributeAnimated,
+                    ));
+                } else if mime_type.starts_with("video/") {
+                    attributes.push(enums::DocumentAttribute::Video(Box::new(
+                        types::DocumentAttributeVideo {
+                            round_message: false,
+                            supports_streaming: mime_type == "video/mp4",
+                            nosound: false,
+                            duration: 0.0,
+                            w: 0,
+                            h: 0,
+                            preload_prefix_size: None,
+                            video_start_ts: None,
+                            video_codec: None,
+                        },
+                    )));
+                } else if mime_type.starts_with("audio/") {
+                    attributes.push(enums::DocumentAttribute::Audio(Box::new(
+                        types::DocumentAttributeAudio {
+                            voice: false,
+                            duration: 0,
+                            title: Some(file_name),
+                            performer: None,
+                            waveform: None,
+                        },
+                    )));
+                }
             }
             (
                 chat,
                 enums::InputMedia::UploadedDocument(Box::new(types::InputMediaUploadedDocument {
                     nosound_video: false,
-                    force_file: false,
+                    force_file: kind == crate::AttachmentKind::File,
                     spoiler: false,
                     file: input_file,
                     thumb: None,

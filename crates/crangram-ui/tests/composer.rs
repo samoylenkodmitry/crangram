@@ -4,6 +4,8 @@
 
 use std::{cell::RefCell, rc::Rc};
 
+#[path = "composer/file_picker.rs"]
+mod file_picker;
 #[path = "support/selection.rs"]
 mod selection;
 mod support;
