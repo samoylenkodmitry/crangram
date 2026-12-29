@@ -937,3 +937,16 @@ fn StatusBanner(message: String, services: Handle<AppServices>, colors: Crangram
         },
     );
 }
+
+/// Paints the current app wallpaper behind a full-screen page, including the system insets.
+#[composable]
+pub(crate) fn AppPage(palette: CrangramPalette, content: impl Fn() + 'static) {
+    Box(
+        Modifier::empty().fill_max_size(),
+        BoxSpec::new().content_alignment(Alignment::TOP_CENTER),
+        move || {
+            Wallpaper(palette);
+            content();
+        },
+    );
+}

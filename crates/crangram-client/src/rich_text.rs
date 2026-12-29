@@ -467,7 +467,7 @@ pub fn encode_entities(text: &str, spans: &[TextSpan]) -> Vec<enums::MessageEnti
                     length,
                 })
             }
-            TextStyleKind::Mention | TextStyleKind::Hashtag => continue,
+            TextStyleKind::Mention | TextStyleKind::Hashtag | TextStyleKind::Cashtag => continue,
         };
         out.push(entity);
     }

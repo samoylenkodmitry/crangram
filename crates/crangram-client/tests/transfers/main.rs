@@ -13,8 +13,10 @@ mod search_filters;
 mod shared_media;
 mod streams;
 mod support;
+mod tags;
 mod verification;
 
+mod blocked;
 mod dialog_mark;
 mod dialogs;
 #[path = "../support/forum.rs"]
