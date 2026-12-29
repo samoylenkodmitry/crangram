@@ -217,6 +217,8 @@ pub struct ChatRecord {
     pub can_add_admins: bool,
     /// Whether the logged-in user can edit member tags/ranks.
     pub can_manage_ranks: bool,
+    /// Whether the logged-in user can manage group welcome messages.
+    pub can_manage_welcome: bool,
     /// Member or subscriber count, if advertised by Telegram.
     pub participants_count: Option<i32>,
     /// Group/channel photo ID if set.
@@ -723,6 +725,12 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 can_manage_ranks: !c.left
                     && !c.deactivated
                     && (c.creator || c.admin_rights.as_ref().is_some_and(|r| r.manage_ranks)),
+                can_manage_welcome: !c.left
+                    && !c.deactivated
+                    && (c.creator
+                        || c.admin_rights
+                            .as_ref()
+                            .is_some_and(|r| r.manage_welcome_messages)),
                 participants_count: Some(c.participants_count),
                 photo_id,
                 photo_dc_id,
@@ -840,6 +848,12 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 can_manage_ranks: !c.min
                     && !c.left
                     && (c.creator || c.admin_rights.as_ref().is_some_and(|r| r.manage_ranks)),
+                can_manage_welcome: !c.min
+                    && !c.left
+                    && (c.creator
+                        || c.admin_rights
+                            .as_ref()
+                            .is_some_and(|r| r.manage_welcome_messages)),
                 participants_count: c.participants_count,
                 photo_id,
                 photo_dc_id,
@@ -888,6 +902,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             can_ban_users: false,
             can_add_admins: false,
             can_manage_ranks: false,
+            can_manage_welcome: false,
             participants_count: None,
             photo_id: None,
             photo_dc_id: None,
@@ -931,6 +946,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             can_ban_users: false,
             can_add_admins: false,
             can_manage_ranks: false,
+            can_manage_welcome: false,
             participants_count: None,
             photo_id: None,
             photo_dc_id: None,
@@ -985,6 +1001,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                     && !c.left
                     && (c.creator || c.admin_rights.as_ref().is_some_and(|r| r.add_admins)),
                 can_manage_ranks: false,
+                can_manage_welcome: false,
                 participants_count: None,
                 photo_id,
                 photo_dc_id,
@@ -1029,6 +1046,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             can_ban_users: false,
             can_add_admins: false,
             can_manage_ranks: false,
+            can_manage_welcome: false,
             participants_count: None,
             photo_id: None,
             photo_dc_id: None,

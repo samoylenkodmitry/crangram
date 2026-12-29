@@ -2004,6 +2004,8 @@ pub struct AppSnapshot {
     pub album_composer: crate::AlbumComposerState,
     /// Channel direct messages (monoforum inbox), free suggested posts, and inbox permissions (`G09`).
     pub channel_direct_messages: crate::ChannelDirectMessagesState,
+    /// Group welcome messages, temporary ephemeral posts, and interactive ephemeral buttons (`G12`).
+    pub group_ephemeral: crate::GroupEphemeralState,
 }
 
 /// User actions dispatched from `crangram-ui` into `TelegramClient`.
@@ -4267,5 +4269,51 @@ pub enum ClientCommand {
         msg_id: i32,
         /// Approve (with optional schedule) or reject (with optional comment).
         decision: crate::SuggestedPostDecision,
+    },
+    /// Opens the group welcome messages & ephemeral posts panel and loads templates (`ephemeral.getWelcomeMessages`).
+    OpenGroupEphemeralPanel {
+        /// Target group or supergroup.
+        chat: ChatId,
+    },
+    /// Closes the group welcome & ephemeral posts panel.
+    CloseGroupEphemeralPanel,
+    /// Sends a new group welcome template or temporary ephemeral post (`ephemeral.sendMessage`).
+    SendEphemeralPost(crate::EphemeralPostDraft),
+    /// Edits an existing welcome message or temporary ephemeral post (`ephemeral.editMessage`).
+    EditEphemeralPost {
+        /// Existing ephemeral message ID.
+        msg_id: i32,
+        /// Updated draft content and interactive buttons.
+        draft: crate::EphemeralPostDraft,
+    },
+    /// Deletes a single group welcome message (`ephemeral.deleteWelcomeMessage`).
+    DeleteWelcomeMessage {
+        /// Target group.
+        chat: ChatId,
+        /// Welcome message ID.
+        msg_id: i32,
+    },
+    /// Deletes all welcome messages for a group (`ephemeral.deleteAllWelcomeMessages`).
+    DeleteAllWelcomeMessages {
+        /// Target group.
+        chat: ChatId,
+    },
+    /// Deletes a temporary ephemeral group post (`ephemeral.deleteMessage`).
+    DeleteTemporaryEphemeralPost {
+        /// Target group.
+        chat: ChatId,
+        /// Temporary post ID.
+        msg_id: i32,
+        /// Recipient user ID (defaults to self when `None`).
+        receiver_user_id: Option<i64>,
+    },
+    /// Invokes an interactive callback button on an ephemeral group message (`ephemeral.getCallbackAnswer`).
+    InvokeEphemeralCallback {
+        /// Target group.
+        chat: ChatId,
+        /// Ephemeral message ID.
+        msg_id: i32,
+        /// Raw callback payload bytes.
+        data: Vec<u8>,
     },
 }

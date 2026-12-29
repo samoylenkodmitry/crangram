@@ -46,6 +46,7 @@ mod forum_manage;
 mod forwarding;
 mod global_search;
 mod group_calls;
+mod group_ephemeral;
 mod group_moderation;
 mod history_cleanup;
 mod inactivity;
@@ -625,6 +626,29 @@ pub(crate) enum PendingRpc {
     ReviewSuggestedPost {
         msg_id: i32,
         decision: crate::SuggestedPostDecision,
+    },
+    GetWelcomeMessages {
+        chat: ChatId,
+    },
+    SendEphemeralMessage {
+        role: crate::EphemeralMessageRole,
+    },
+    EditEphemeralMessage {
+        role: crate::EphemeralMessageRole,
+    },
+    DeleteWelcomeMessage {
+        chat: ChatId,
+        msg_id: i32,
+    },
+    DeleteAllWelcomeMessages {
+        chat: ChatId,
+    },
+    DeleteEphemeralMessage {
+        chat: ChatId,
+        msg_id: i32,
+    },
+    EphemeralCallbackAnswer {
+        msg_id: i32,
     },
     GetMessageReadBy {
         chat: ChatId,
@@ -1440,6 +1464,7 @@ pub struct TelegramClient {
     pub(crate) rich_docs: rich_documents::RichDocumentsStore,
     pub(crate) album_store: album_composer::AlbumComposerStore,
     pub(crate) channel_dm: crate::ChannelDirectMessagesState,
+    pub(crate) group_ephemeral: group_ephemeral::GroupEphemeralStore,
     last_ttl_tick_ms: u64,
     mutes: mutes::Mutes,
     pending_notification: Option<crate::NotificationLink>,
@@ -1836,6 +1861,7 @@ impl TelegramClient {
             rich_docs: rich_documents::RichDocumentsStore::default(),
             album_store: album_composer::AlbumComposerStore::default(),
             channel_dm: crate::ChannelDirectMessagesState::default(),
+            group_ephemeral: group_ephemeral::GroupEphemeralStore::default(),
             last_ttl_tick_ms: 0,
             mutes: mutes::Mutes::default(),
             pending_notification: None,
@@ -3667,6 +3693,34 @@ impl TelegramClient {
             ClientCommand::ReviewSuggestedPost { msg_id, decision } => {
                 channel_direct_messages::review_suggested_post(self, msg_id, decision);
             }
+            ClientCommand::OpenGroupEphemeralPanel { chat } => {
+                group_ephemeral::open_panel(self, chat);
+            }
+            ClientCommand::CloseGroupEphemeralPanel => {
+                group_ephemeral::close_panel(self);
+            }
+            ClientCommand::SendEphemeralPost(draft) => {
+                group_ephemeral::send_post(self, draft);
+            }
+            ClientCommand::EditEphemeralPost { msg_id, draft } => {
+                group_ephemeral::edit_post(self, msg_id, draft);
+            }
+            ClientCommand::DeleteWelcomeMessage { chat, msg_id } => {
+                group_ephemeral::delete_welcome_message(self, chat, msg_id);
+            }
+            ClientCommand::DeleteAllWelcomeMessages { chat } => {
+                group_ephemeral::delete_all_welcome_messages(self, chat);
+            }
+            ClientCommand::DeleteTemporaryEphemeralPost {
+                chat,
+                msg_id,
+                receiver_user_id,
+            } => {
+                group_ephemeral::delete_temporary_post(self, chat, msg_id, receiver_user_id);
+            }
+            ClientCommand::InvokeEphemeralCallback { chat, msg_id, data } => {
+                group_ephemeral::invoke_callback(self, chat, msg_id, data);
+            }
         }
         DispatchFeedback::Handled
     }
@@ -3870,6 +3924,7 @@ impl TelegramClient {
                 rich_documents::on_disconnect(self);
                 album_composer::on_disconnect(self);
                 channel_direct_messages::on_disconnect(self);
+                group_ephemeral::on_disconnect(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
                 self.dialogs_loading = false;
@@ -4272,6 +4327,37 @@ impl TelegramClient {
                 channel_direct_messages::on_suggested_post_reviewed(
                     self, msg_id, decision, body, now_ms,
                 );
+            }
+            PendingRpc::GetWelcomeMessages { chat } => {
+                group_ephemeral::on_welcome_loaded(self, chat, body);
+            }
+            PendingRpc::SendEphemeralMessage { role } => {
+                group_ephemeral::on_send_or_edit_result(
+                    self,
+                    role,
+                    group_ephemeral::EphemeralWriteKind::Created,
+                    body,
+                    now_ms,
+                );
+            }
+            PendingRpc::EditEphemeralMessage { role } => {
+                group_ephemeral::on_send_or_edit_result(
+                    self,
+                    role,
+                    group_ephemeral::EphemeralWriteKind::Updated,
+                    body,
+                    now_ms,
+                );
+            }
+            PendingRpc::DeleteWelcomeMessage { chat, msg_id }
+            | PendingRpc::DeleteEphemeralMessage { chat, msg_id } => {
+                group_ephemeral::on_delete_single_result(self, chat, msg_id, body);
+            }
+            PendingRpc::DeleteAllWelcomeMessages { chat } => {
+                group_ephemeral::on_delete_all_welcome_result(self, chat, body);
+            }
+            PendingRpc::EphemeralCallbackAnswer { msg_id } => {
+                group_ephemeral::on_callback_answer(self, msg_id, body);
             }
             PendingRpc::GetMessageReadBy { chat, message_id } => {
                 expressions::on_message_read_by(self, chat, message_id, body);
@@ -5893,6 +5979,20 @@ impl TelegramClient {
                 }
                 return;
             }
+            PendingRpc::GetWelcomeMessages { .. }
+            | PendingRpc::SendEphemeralMessage { .. }
+            | PendingRpc::EditEphemeralMessage { .. }
+            | PendingRpc::DeleteWelcomeMessage { .. }
+            | PendingRpc::DeleteAllWelcomeMessages { .. }
+            | PendingRpc::DeleteEphemeralMessage { .. }
+            | PendingRpc::EphemeralCallbackAnswer { .. } => {
+                if let Some(target_dc) = error.migrate_dc() {
+                    auth::handle_migration_error(self, &pending, target_dc);
+                } else {
+                    group_ephemeral::on_rpc_error(self, &pending, &error);
+                }
+                return;
+            }
             PendingRpc::GetMessageReadBy { chat, message_id } => {
                 expressions::finish_message_read_by_loading(self, chat, message_id);
                 return;
@@ -6488,6 +6588,8 @@ impl TelegramClient {
             self.cached_snapshot
                 .album_composer
                 .clone_from(&self.album_store.state);
+            self.cached_snapshot.group_ephemeral =
+                self.group_ephemeral.snapshot_for(self.active_chat);
             let forum = self
                 .active_chat
                 .and_then(|chat| self.forum_topics.get(&chat.stable_key()));
@@ -6904,6 +7006,7 @@ fn empty_snapshot() -> AppSnapshot {
         rich_documents: crate::RichDocumentsState::default(),
         album_composer: crate::AlbumComposerState::default(),
         channel_direct_messages: crate::ChannelDirectMessagesState::default(),
+        group_ephemeral: crate::GroupEphemeralState::default(),
     }
 }
 

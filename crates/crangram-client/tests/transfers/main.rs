@@ -61,6 +61,7 @@ mod forum;
 mod forum_manage;
 mod global_search;
 mod group_calls;
+mod group_ephemeral;
 mod group_moderation;
 mod history_cleanup;
 mod instant_view;

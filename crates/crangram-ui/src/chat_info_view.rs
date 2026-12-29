@@ -544,6 +544,20 @@ fn ChatInfoContents(
                                         if !is_user && !chat.is_secret() {
                                             GlassVerticalDivider(palette, 26.0);
                                             ProfileAction(
+                                                IconKind::Document,
+                                                "Welcome",
+                                                "chat-info-welcome-ephemeral-btn",
+                                                palette,
+                                                move || {
+                                                    services.get().telegram.dispatch(
+                                                        ClientCommand::OpenGroupEphemeralPanel {
+                                                            chat,
+                                                        },
+                                                    );
+                                                },
+                                            );
+                                            GlassVerticalDivider(palette, 26.0);
+                                            ProfileAction(
                                                 IconKind::Search,
                                                 "Members",
                                                 "chat-info-members-manage",

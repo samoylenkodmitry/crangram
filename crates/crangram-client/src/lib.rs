@@ -165,7 +165,12 @@ pub use history_cleanup::{
     AUTO_DELETE_PRESETS, DefaultHistoryTtlState, HistoryCleanupCapabilities, HistoryDeleteAudience,
     HistoryDeleteRequest, HistoryDeleteScope, format_auto_delete_ttl,
 };
+mod group_ephemeral;
 pub mod group_moderation;
+pub use group_ephemeral::{
+    EphemeralButton, EphemeralButtonAction, EphemeralCallbackFeedback, EphemeralMessageRole,
+    EphemeralPostDraft, EphemeralPostItem, GroupEphemeralState, MAX_EPHEMERAL_BUTTONS,
+};
 mod history_day;
 pub use history_day::{HistoryDay, SearchDates};
 mod history_page;

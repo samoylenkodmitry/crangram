@@ -189,6 +189,7 @@ pub(crate) fn conversation() -> AppSnapshot {
         rich_documents: crangram_client::RichDocumentsState::default(),
         album_composer: crangram_client::AlbumComposerState::default(),
         channel_direct_messages: crangram_client::ChannelDirectMessagesState::default(),
+        group_ephemeral: crangram_client::GroupEphemeralState::default(),
     }
 }
 
