@@ -1440,6 +1440,8 @@ pub struct AppSnapshot {
     pub active_sessions: Vec<ActiveSessionSummary>,
     /// Whether active sessions are currently being fetched from Telegram.
     pub sessions_loading: bool,
+    /// Websites signed in through Telegram Login.
+    pub websites: Arc<crate::WebsiteAccess>,
     /// Account block list, separate from story visibility.
     pub blocked: Arc<BlockedPeers>,
     /// Installed sticker sets and saved GIFs for the composer picker.
@@ -1886,6 +1888,10 @@ pub enum ClientCommand {
         /// The sole setting to change.
         setting: DeviceSetting,
     },
+    /// Fetch websites that have access through Telegram Login.
+    LoadWebsites,
+    /// Disconnect a website or all websites after explicit confirmation.
+    RevokeWebsite(crate::WebsiteRevocation),
     /// Refreshes the account block list from its first page.
     LoadBlocked,
     /// Fetches the next page of the account block list.

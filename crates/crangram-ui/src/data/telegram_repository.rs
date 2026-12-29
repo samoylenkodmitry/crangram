@@ -72,6 +72,7 @@ pub(crate) struct MessagesSlice {
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct SessionsSlice {
     pub(crate) sessions: Arc<[ActiveSessionSummary]>,
+    pub(crate) websites: Arc<crangram_client::WebsiteAccess>,
     pub(crate) loading: bool,
 }
 
@@ -79,6 +80,7 @@ fn sessions_slice_from(snap: &AppSnapshot) -> SessionsSlice {
     SessionsSlice {
         sessions: Arc::from(snap.active_sessions.as_slice()),
         loading: snap.sessions_loading,
+        websites: Arc::clone(&snap.websites),
     }
 }
 
