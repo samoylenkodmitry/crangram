@@ -508,22 +508,20 @@ pub(crate) fn handle_set_voice_playback_speed(c: &mut TelegramClient, speed: f32
 pub(crate) fn handle_stream_media(c: &mut TelegramClient, stream: &MediaStream) {
     let message = (stream.chat(), stream.message_id());
     let stored = message_media_cache_key(stream.chat(), stream.message_id());
-    if c.cached_media_keys.contains(&media_blob_key(&stored)) {
+    if !downloads::uses_document_cache(c, stream.chat(), stream.message_id())
+        && c.cached_media_keys.contains(&media_blob_key(&stored))
+    {
         stream.play_stored(stored);
         return;
     }
     match downloads::open(c, message, stream.size(), PartsFor::Playback) {
-        Ok(media) => stream.play_parts(media),
+        Ok((media, _)) => stream.play_parts(media),
         Err(reason) => stream.fail(reason),
     }
 }
 
 pub(crate) fn handle_download_document(c: &mut TelegramClient, chat: ChatId, message_id: i64) {
-    let by_parts = c.media_cache.is_some()
-        && downloads::cloud_message(c, chat, message_id)
-            .and_then(|message| message.attachment.as_ref())
-            .is_some_and(downloads::loads_by_parts);
-    let refused = if by_parts {
+    let refused = if downloads::uses_document_cache(c, chat, message_id) {
         downloads::start(c, (chat, message_id), None).err()
     } else {
         download_whole(c, chat, message_id).err()
@@ -576,6 +574,7 @@ pub(crate) fn handle_request_export_media(c: &mut TelegramClient, chat: ChatId, 
             ..
         } => Ok(bytes.clone().filter(|bytes| !bytes.is_empty())),
         MessageAttachment::Photo { .. } => Ok(None),
+        _ if downloads::uses_document_cache(c, chat, message_id) => Ok(None),
         _ => load_media(&message_media_cache_key(chat, message_id))
             .map(|bytes| bytes.map(SharedBytes::from)),
     };
