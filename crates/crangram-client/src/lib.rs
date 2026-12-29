@@ -12,6 +12,8 @@ pub mod dc_link;
 mod deep_link;
 pub mod discussion;
 pub mod error;
+mod fact_check;
+pub use fact_check::MessageFactCheck;
 pub mod forum;
 mod forum_list;
 pub use forum_list::{ForumList, ForumPaging, ForumRequest};

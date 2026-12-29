@@ -759,6 +759,8 @@ pub struct ChatMessage {
     pub post_author: Option<String>,
     /// Optional Telegram media album group ID (`grouped_id`).
     pub grouped_id: Option<i64>,
+    /// Fact-check note attached to this message, if any.
+    pub fact_check: Option<crate::MessageFactCheck>,
 }
 
 impl ChatMessage {
@@ -1727,6 +1729,13 @@ pub enum ClientCommand {
         chat: ChatId,
         /// Message IDs to delete.
         message_ids: Vec<i64>,
+    },
+    /// Refreshes an incomplete Telegram fact check attached to a message (`messages.getFactCheck`).
+    RefreshFactCheck {
+        /// Target chat.
+        chat: ChatId,
+        /// Message ID carrying the fact check.
+        message_id: i64,
     },
     /// Toggles an emoji reaction on a cloud message.
     ToggleReaction {

@@ -362,6 +362,7 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     c.avatar_cache.clear();
     c.drafts.clear();
     c.topic_drafts.clear();
+    c.draft_versions.clear();
     c.contacts.clear();
     c.contact_search_results.clear();
     c.dialog_filters.clear();
