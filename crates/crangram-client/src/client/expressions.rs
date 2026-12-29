@@ -377,6 +377,8 @@ pub(crate) fn on_forum_topics(c: &mut TelegramClient, chat: ChatId, body: &[u8])
         unix_time_secs() as i32,
         |id| c.topic_drafts.get(&(key, id)).cloned(),
     );
+    let synced_rows = list.rows().to_vec();
+    super::unread_alerts::sync_forum_topics(c, chat, &synced_rows);
     if c.active_chat == Some(chat) {
         c.mark_dirty_slices(DirtySlices::MESSAGES);
     }

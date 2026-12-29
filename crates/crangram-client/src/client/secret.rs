@@ -621,6 +621,7 @@ fn ingest_decrypted_secret_message(
         views: None,
         post_author: None,
         grouped_id: None,
+        fact_check: None,
     };
     super::notifications::secret(c, chat_id, &peer_name, "Encrypted message");
     c.secret_messages.entry(chat_id).or_default().push(chat_msg);
@@ -698,6 +699,7 @@ pub(crate) fn send_secret_text(
         views: None,
         post_author: None,
         grouped_id: None,
+        fact_check: None,
     };
     c.secret_messages.entry(chat_id).or_default().push(local);
     persist_secret_messages(c, chat_id);
@@ -931,6 +933,7 @@ fn push_secret_service_notice(c: &mut TelegramClient, chat_id: i32, text: String
         views: None,
         post_author: None,
         grouped_id: None,
+        fact_check: None,
     };
     c.secret_messages.entry(chat_id).or_default().push(msg);
 }
@@ -998,6 +1001,8 @@ pub(crate) fn seed_secret_dialogs(c: &mut TelegramClient) {
                 last_date: req.date,
                 unread_count: 1,
                 unread_mark: false,
+                unread_mentions_count: 0,
+                unread_reactions_count: 0,
                 pinned: false,
                 muted: c.mutes.muted(cid, None, now_secs),
                 online: false,
@@ -1053,6 +1058,8 @@ pub(crate) fn seed_secret_dialogs(c: &mut TelegramClient) {
                 last_date,
                 unread_count: unread,
                 unread_mark: false,
+                unread_mentions_count: 0,
+                unread_reactions_count: 0,
                 pinned: false,
                 muted: c.mutes.muted(cid, None, now_secs),
                 online: false,

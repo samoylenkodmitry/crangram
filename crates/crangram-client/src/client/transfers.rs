@@ -395,6 +395,7 @@ fn push_optimistic_media(
         views: None,
         post_author: None,
         grouped_id: None,
+        fact_check: None,
     };
     match chat {
         ChatId::Secret(sid) => {

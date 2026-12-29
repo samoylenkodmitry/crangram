@@ -80,6 +80,12 @@ pub(crate) fn ForumTopicsPage(
                         });
                     },
                 );
+                if let Some(url) = vm.get().topic_link(chat_id, id) {
+                    QuickMenuItem(IconKind::Copy, "Copy topic link", palette, move || {
+                        cranpose::clipboard_session::clipboard_write_text(&url);
+                        menu.set(None);
+                    });
+                }
                 if unread {
                     QuickMenuItem(IconKind::DoubleCheck, "Mark as read", palette, move || {
                         run(TopicAction::MarkRead);

@@ -1113,6 +1113,8 @@ pub fn extract_dialog_summary(
         last_date,
         unread_count: u32::try_from(d.unread_count.max(0)).unwrap_or(0),
         unread_mark: d.unread_mark,
+        unread_mentions_count: u32::try_from(d.unread_mentions_count.max(0)).unwrap_or(0),
+        unread_reactions_count: u32::try_from(d.unread_reactions_count.max(0)).unwrap_or(0),
         pinned: d.pinned,
         muted,
         online,
@@ -1333,6 +1335,10 @@ pub fn extract_chat_message(
                 views: m.views,
                 post_author: m.post_author.clone(),
                 grouped_id: m.grouped_id,
+                fact_check: m
+                    .factcheck
+                    .as_ref()
+                    .and_then(crate::fact_check::extract_fact_check),
             };
             Some(ExtractedMessage {
                 chat,
@@ -1375,6 +1381,7 @@ pub fn extract_chat_message(
                 views: None,
                 post_author: None,
                 grouped_id: None,
+                fact_check: None,
             };
             Some(ExtractedMessage {
                 chat,
