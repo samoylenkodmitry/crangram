@@ -10,6 +10,7 @@ use crate::{ChatId, DirtySlices, updates::peer_to_chat_id};
 #[derive(Default)]
 pub(super) struct Mutes {
     deadlines: HashMap<(ChatId, Option<i32>), i32>,
+    next_expiry: Option<i32>,
 }
 
 impl Mutes {
@@ -20,19 +21,26 @@ impl Mutes {
         } else {
             self.deadlines.remove(&key);
         }
+        self.recompute_next_expiry();
     }
 
     pub(super) fn observe_topics(&mut self, topics: &[enums::ForumTopic]) {
+        let mut changed = false;
         for topic in topics {
             if let enums::ForumTopic::ForumTopic(topic) = topic
                 && !topic.short
             {
-                self.set(
-                    peer_to_chat_id(&topic.peer),
-                    Some(topic.id),
-                    topic.notify_settings.mute_until,
-                );
+                let key = (peer_to_chat_id(&topic.peer), Some(topic.id));
+                if let Some(until) = topic.notify_settings.mute_until {
+                    self.deadlines.insert(key, until);
+                } else {
+                    self.deadlines.remove(&key);
+                }
+                changed = true;
             }
+        }
+        if changed {
+            self.recompute_next_expiry();
         }
     }
 
@@ -56,6 +64,10 @@ impl Mutes {
         list
     }
 
+    pub(super) fn has_due_expiry(&self, now: i32) -> bool {
+        self.next_expiry.is_some_and(|deadline| deadline <= now)
+    }
+
     pub(super) fn prune_expired(&mut self, now: i32) -> (bool, bool) {
         let mut dialog_expired = false;
         let mut topic_expired = false;
@@ -73,11 +85,24 @@ impl Mutes {
             }
             true
         });
+        self.recompute_next_expiry();
         (dialog_expired, topic_expired)
+    }
+
+    fn recompute_next_expiry(&mut self) {
+        self.next_expiry = self
+            .deadlines
+            .values()
+            .copied()
+            .filter(|&until| until > 0 && until < i32::MAX)
+            .min();
     }
 }
 
 pub(super) fn tick_expired(c: &mut TelegramClient, now: i32) {
+    if !c.mutes.has_due_expiry(now) {
+        return;
+    }
     let (mut dialogs_changed, topics_changed) = c.mutes.prune_expired(now);
     for dialog in c.dialogs.values_mut() {
         let muted = c.mutes.muted(dialog.id, None, now);
