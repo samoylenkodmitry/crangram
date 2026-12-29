@@ -2123,4 +2123,17 @@ pub enum ClientCommand {
     LoadMorePollVoters,
     /// Closes the active voter list modal.
     ClosePollVoters,
+    /// Sends a contact card attachment (`InputMediaContact`) (`M11`).
+    SendContact(crate::ContactShareDraft),
+    /// Sends a static pin (`InputMediaGeoPoint`) or live location (`InputMediaGeoLive`) (`M11`).
+    SendLocation(crate::LocationShareDraft),
+    /// Updates coordinates on or stops an active outgoing live-location message (`messages.editMessage`) (`M11`).
+    UpdateLiveLocation {
+        /// Owning conversation.
+        chat: ChatId,
+        /// Server message ID of the live-location message.
+        message_id: i64,
+        /// Coordinate update or immediate stop.
+        action: crate::LiveLocationAction,
+    },
 }

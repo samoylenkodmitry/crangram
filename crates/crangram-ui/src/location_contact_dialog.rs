@@ -1,0 +1,584 @@
+//! Liquid Glass location picker (static & live) and contact card sharing dialogs (`M11`).
+
+use std::sync::Arc;
+
+use crangram_client::{
+    ChatId, ContactShareDraft, LocationShareDraft, LocationShareMode, model::ContactSummary,
+    validate_coordinates,
+};
+use cranpose::{
+    liquid::LiquidTheme,
+    prelude::{
+        Alignment, Box, BoxSpec, Column, ColumnSpec, LinearArrangement, Modifier, Point, Row,
+        RowSpec, ScrollState, Text, TextFieldState, TextWithOptions, VerticalAlignment, composable,
+        key, remember, rememberMutableStateOf,
+    },
+    text::FontWeight,
+    widgets::{FlowRow, FlowSpec},
+};
+use cranpose_coroflow::{Handle, StateFlowCollect};
+
+use crate::{
+    icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButtonWithModifier},
+    presentation::ChatViewModel,
+    theme::{CrangramPalette, text_style},
+    widgets::{
+        Avatar, AvatarSpec, Callback, InputFieldSpec, PillButtonEnabled, StyledTextField,
+        glass_modal_modifier, single_line_options,
+    },
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ShareModeTab {
+    Static,
+    Live,
+}
+
+const LIVE_DURATION_PRESETS: [(&str, i32, &str); 3] = [
+    ("15 min", 900, "location-period-900"),
+    ("1 hour", 3_600, "location-period-3600"),
+    ("8 hours", 28_800, "location-period-28800"),
+];
+
+const LANDMARK_PRESETS: [(&str, f64, f64, &str); 3] = [
+    ("Belgrade", 44.8125, 20.4612, "location-preset-belgrade"),
+    ("London", 51.5074, -0.1278, "location-preset-london"),
+    ("San Francisco", 37.7749, -122.4194, "location-preset-sf"),
+];
+
+#[composable]
+pub(crate) fn LocationPickerDialog(
+    chat: ChatId,
+    reply_to_id: Option<i64>,
+    topic_id: Option<i32>,
+    vm: Handle<ChatViewModel>,
+    palette: CrangramPalette,
+    on_close: Callback,
+) {
+    let lat_field = remember(|| TextFieldState::new("44.81250")).with(|s| *s);
+    let lon_field = remember(|| TextFieldState::new("20.46120")).with(|s| *s);
+    let mode_tab = rememberMutableStateOf(|| ShareModeTab::Static);
+    let period_secs = rememberMutableStateOf(|| 3_600i32);
+    let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
+
+    crate::list_actions::ActionDialog(on_close.clone(), move |place| {
+        let on_close = on_close.clone();
+        LiquidTheme(palette.liquid_theme(), move || {
+            let lat_text = lat_field.text();
+            let lon_text = lon_field.text();
+            let parsed_coords = parse_coordinates(&lat_text, &lon_text);
+            let mode = mode_tab.get();
+            let chosen_period = period_secs.get();
+            let can_submit = parsed_coords.is_ok();
+            let validation_error = parsed_coords.as_ref().err().cloned();
+            let close_outer = on_close.clone();
+
+            Column(
+                glass_modal_modifier(
+                    place.padding(10.0).width_in(300.0, 440.0).fill_max_width(),
+                    22.0,
+                    palette,
+                )
+                .clickable(|_: Point| {})
+                .height_in(260.0, 560.0)
+                .padding(16.0)
+                .test_tag("location-picker-dialog"),
+                ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(12.0)),
+                move || {
+                    DialogHeader(
+                        "Share Location",
+                        IconKind::Location,
+                        palette,
+                        close_outer.clone(),
+                    );
+
+                    Row(
+                        Modifier::empty().fill_max_width(),
+                        RowSpec::new()
+                            .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
+                            .vertical_alignment(VerticalAlignment::CenterVertically),
+                        move || {
+                            ModeChip(
+                                "Static Pin",
+                                mode == ShareModeTab::Static,
+                                "location-mode-static",
+                                palette,
+                                Callback::new(move || mode_tab.set(ShareModeTab::Static)),
+                            );
+                            ModeChip(
+                                "Live Location",
+                                mode == ShareModeTab::Live,
+                                "location-mode-live",
+                                palette,
+                                Callback::new(move || mode_tab.set(ShareModeTab::Live)),
+                            );
+                        },
+                    );
+
+                    let validation_err_col = validation_error.clone();
+                    Column(
+                        Modifier::empty()
+                            .fill_max_width()
+                            .weight(1.0)
+                            .vertical_scroll(scroll, false),
+                        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
+                        move || {
+                            Text(
+                                "Quick Coordinates",
+                                Modifier::empty(),
+                                text_style(12.0, FontWeight::SEMI_BOLD, palette.text_muted),
+                            );
+                            FlowRow(
+                                Modifier::empty().fill_max_width(),
+                                FlowSpec::new()
+                                    .main_axis_spacing(8.0)
+                                    .cross_axis_spacing(6.0),
+                                move || {
+                                    for (name, lat, lon, tag) in LANDMARK_PRESETS {
+                                        ModeChip(
+                                            name,
+                                            false,
+                                            tag,
+                                            palette,
+                                            Callback::new(move || {
+                                                lat_field.set_text(format!("{lat:.5}"));
+                                                lon_field.set_text(format!("{lon:.5}"));
+                                            }),
+                                        );
+                                    }
+                                },
+                            );
+
+                            Text(
+                                "Latitude (-90 to 90)",
+                                Modifier::empty(),
+                                text_style(12.0, FontWeight::SEMI_BOLD, palette.text_secondary),
+                            );
+                            StyledTextField(
+                                lat_field,
+                                InputFieldSpec::single_line("e.g. 44.81250"),
+                                Modifier::empty()
+                                    .fill_max_width()
+                                    .test_tag("location-lat-input"),
+                                palette,
+                            );
+
+                            Text(
+                                "Longitude (-180 to 180)",
+                                Modifier::empty(),
+                                text_style(12.0, FontWeight::SEMI_BOLD, palette.text_secondary),
+                            );
+                            StyledTextField(
+                                lon_field,
+                                InputFieldSpec::single_line("e.g. 20.46120"),
+                                Modifier::empty()
+                                    .fill_max_width()
+                                    .test_tag("location-lon-input"),
+                                palette,
+                            );
+
+                            if mode == ShareModeTab::Live {
+                                Text(
+                                    "Share Live Duration",
+                                    Modifier::empty(),
+                                    text_style(12.0, FontWeight::SEMI_BOLD, palette.text_secondary),
+                                );
+                                FlowRow(
+                                    Modifier::empty().fill_max_width(),
+                                    FlowSpec::new()
+                                        .main_axis_spacing(8.0)
+                                        .cross_axis_spacing(6.0),
+                                    move || {
+                                        for (label, secs, tag) in LIVE_DURATION_PRESETS {
+                                            ModeChip(
+                                                label,
+                                                chosen_period == secs,
+                                                tag,
+                                                palette,
+                                                Callback::new(move || period_secs.set(secs)),
+                                            );
+                                        }
+                                    },
+                                );
+                            }
+
+                            if let Some(err) = validation_err_col.clone() {
+                                Text(
+                                    err,
+                                    Modifier::empty().test_tag("location-validation-error"),
+                                    text_style(12.0, FontWeight::MEDIUM, palette.danger_red),
+                                );
+                            }
+                        },
+                    );
+
+                    let submit_label = if mode == ShareModeTab::Live {
+                        "Share Live Location"
+                    } else {
+                        "Send Location"
+                    };
+                    let coords_row = parsed_coords.clone();
+                    let close_submit = close_outer.clone();
+                    Row(
+                        Modifier::empty().fill_max_width(),
+                        RowSpec::new()
+                            .horizontal_arrangement(LinearArrangement::End)
+                            .vertical_alignment(VerticalAlignment::CenterVertically),
+                        move || {
+                            let coords = coords_row.clone();
+                            let close_click = close_submit.clone();
+                            PillButtonEnabled(
+                                submit_label.to_owned(),
+                                palette.accent,
+                                palette.text_on_accent,
+                                can_submit,
+                                Modifier::empty().test_tag("location-send-submit"),
+                                move || {
+                                    let Ok((lat, lon)) = coords else {
+                                        return;
+                                    };
+                                    let share_mode = match mode {
+                                        ShareModeTab::Static => LocationShareMode::Static,
+                                        ShareModeTab::Live => LocationShareMode::Live {
+                                            period_secs: chosen_period,
+                                            heading: None,
+                                            proximity_radius: None,
+                                        },
+                                    };
+                                    vm.get().on_send_location(LocationShareDraft {
+                                        chat,
+                                        lat,
+                                        lon,
+                                        mode: share_mode,
+                                        reply_to_id,
+                                        topic_id,
+                                    });
+                                    close_click.call();
+                                },
+                            );
+                        },
+                    );
+                },
+            );
+        });
+    });
+}
+
+#[composable]
+pub(crate) fn ContactShareDialog(
+    chat: ChatId,
+    reply_to_id: Option<i64>,
+    topic_id: Option<i32>,
+    vm: Handle<ChatViewModel>,
+    palette: CrangramPalette,
+    on_close: Callback,
+) {
+    let first_name_field = remember(|| TextFieldState::new("")).with(|s| *s);
+    let last_name_field = remember(|| TextFieldState::new("")).with(|s| *s);
+    let phone_field = remember(|| TextFieldState::new("")).with(|s| *s);
+    let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
+    let dialogs = vm.get().dialogs_slice().collectAsStateWithLifecycle().get();
+    let contacts = dialogs.contacts;
+
+    crate::list_actions::ActionDialog(on_close.clone(), move |place| {
+        let on_close = on_close.clone();
+        let contacts = Arc::clone(&contacts);
+        LiquidTheme(palette.liquid_theme(), move || {
+            let first = first_name_field.text();
+            let last = last_name_field.text();
+            let phone = phone_field.text();
+            let can_submit = !first.trim().is_empty() && !phone.trim().is_empty();
+            let contacts_col = Arc::clone(&contacts);
+            let close_outer = on_close.clone();
+
+            Column(
+                glass_modal_modifier(
+                    place.padding(10.0).width_in(300.0, 440.0).fill_max_width(),
+                    22.0,
+                    palette,
+                )
+                .clickable(|_: Point| {})
+                .height_in(280.0, 560.0)
+                .padding(16.0)
+                .test_tag("contact-share-dialog"),
+                ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(12.0)),
+                move || {
+                    DialogHeader(
+                        "Share Contact",
+                        IconKind::Phone,
+                        palette,
+                        close_outer.clone(),
+                    );
+
+                    let contacts_list = Arc::clone(&contacts_col);
+                    let close_list = close_outer.clone();
+                    Column(
+                        Modifier::empty()
+                            .fill_max_width()
+                            .weight(1.0)
+                            .vertical_scroll(scroll, false),
+                        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
+                        move || {
+                            if !contacts_list.is_empty() {
+                                Text(
+                                    "Pick a Saved Contact",
+                                    Modifier::empty(),
+                                    text_style(12.0, FontWeight::SEMI_BOLD, palette.text_muted),
+                                );
+                                for (idx, contact) in contacts_list.iter().take(12).enumerate() {
+                                    let entry = contact.clone();
+                                    let close_pick = close_list.clone();
+                                    key(entry.user_id, move || {
+                                        let pick_entry = entry.clone();
+                                        let pick_close = close_pick.clone();
+                                        ContactPickRow(
+                                            idx,
+                                            entry.clone(),
+                                            palette,
+                                            Callback::new(move || {
+                                                let (first_pick, last_pick) =
+                                                    split_display_name(&pick_entry.name);
+                                                let phone_pick =
+                                                    pick_entry.phone.clone().unwrap_or_default();
+                                                if !phone_pick.trim().is_empty() {
+                                                    vm.get().on_send_contact(ContactShareDraft {
+                                                        chat,
+                                                        phone: phone_pick,
+                                                        first_name: first_pick,
+                                                        last_name: last_pick,
+                                                        vcard: String::new(),
+                                                        reply_to_id,
+                                                        topic_id,
+                                                    });
+                                                    pick_close.call();
+                                                } else {
+                                                    first_name_field.set_text(first_pick);
+                                                    last_name_field.set_text(last_pick);
+                                                }
+                                            }),
+                                        );
+                                    });
+                                }
+                            }
+
+                            Text(
+                                "Or Enter Contact Details",
+                                Modifier::empty(),
+                                text_style(12.0, FontWeight::SEMI_BOLD, palette.text_muted),
+                            );
+                            StyledTextField(
+                                first_name_field,
+                                InputFieldSpec::single_line("First name"),
+                                Modifier::empty()
+                                    .fill_max_width()
+                                    .test_tag("contact-share-first-name"),
+                                palette,
+                            );
+                            StyledTextField(
+                                last_name_field,
+                                InputFieldSpec::single_line("Last name (optional)"),
+                                Modifier::empty()
+                                    .fill_max_width()
+                                    .test_tag("contact-share-last-name"),
+                                palette,
+                            );
+                            StyledTextField(
+                                phone_field,
+                                InputFieldSpec::single_line("Phone number (e.g. +15551234567)"),
+                                Modifier::empty()
+                                    .fill_max_width()
+                                    .test_tag("contact-share-phone"),
+                                palette,
+                            );
+                        },
+                    );
+
+                    let first_row = first.clone();
+                    let last_row = last.clone();
+                    let phone_row = phone.clone();
+                    let close_submit = close_outer.clone();
+                    Row(
+                        Modifier::empty().fill_max_width(),
+                        RowSpec::new()
+                            .horizontal_arrangement(LinearArrangement::End)
+                            .vertical_alignment(VerticalAlignment::CenterVertically),
+                        move || {
+                            let f = first_row.clone();
+                            let l = last_row.clone();
+                            let p = phone_row.clone();
+                            let close_click = close_submit.clone();
+                            PillButtonEnabled(
+                                "Send Contact".to_owned(),
+                                palette.accent,
+                                palette.text_on_accent,
+                                can_submit,
+                                Modifier::empty().test_tag("contact-share-submit"),
+                                move || {
+                                    vm.get().on_send_contact(ContactShareDraft {
+                                        chat,
+                                        phone: p.clone(),
+                                        first_name: f.clone(),
+                                        last_name: l.clone(),
+                                        vcard: String::new(),
+                                        reply_to_id,
+                                        topic_id,
+                                    });
+                                    close_click.call();
+                                },
+                            );
+                        },
+                    );
+                },
+            );
+        });
+    });
+}
+
+#[composable]
+fn DialogHeader(title: &str, icon: IconKind, palette: CrangramPalette, on_close: Callback) {
+    let title_owned = title.to_owned();
+    Row(
+        Modifier::empty().fill_max_width(),
+        RowSpec::new()
+            .horizontal_arrangement(LinearArrangement::SpaceBetween)
+            .vertical_alignment(VerticalAlignment::CenterVertically),
+        move || {
+            let t = title_owned.clone();
+            Row(
+                Modifier::empty(),
+                RowSpec::new()
+                    .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
+                    .vertical_alignment(VerticalAlignment::CenterVertically),
+                move || {
+                    VectorIcon(icon, palette.accent_text, 18.0);
+                    Text(
+                        t.clone(),
+                        Modifier::empty(),
+                        text_style(16.0, FontWeight::BOLD, palette.text_primary),
+                    );
+                },
+            );
+            let close_btn = on_close.clone();
+            VectorIconButtonWithModifier(
+                IconKind::Close,
+                IconButtonSpec::round(palette.surface, palette.text_secondary, 32.0),
+                Modifier::empty(),
+                move || close_btn.call(),
+            );
+        },
+    );
+}
+
+#[composable]
+fn ModeChip(label: &str, selected: bool, tag: &str, palette: CrangramPalette, on_click: Callback) {
+    let bg = if selected {
+        palette.accent
+    } else {
+        palette.surface_elevated
+    };
+    let fg = if selected {
+        palette.text_on_accent
+    } else {
+        palette.text_primary
+    };
+    let text = label.to_owned();
+    Box(
+        crate::glass::pill(
+            Modifier::empty()
+                .test_tag(tag)
+                .clickable(move |_: Point| on_click.call())
+                .padding_symmetric(12.0, 6.0),
+            bg,
+        ),
+        BoxSpec::new().content_alignment(Alignment::CENTER),
+        move || {
+            Text(
+                text.clone(),
+                Modifier::empty(),
+                text_style(12.5, FontWeight::SEMI_BOLD, fg),
+            );
+        },
+    );
+}
+
+#[composable]
+fn ContactPickRow(
+    idx: usize,
+    contact: ContactSummary,
+    palette: CrangramPalette,
+    on_pick: Callback,
+) {
+    let subtitle = contact
+        .phone
+        .clone()
+        .or_else(|| contact.username.as_deref().map(|u| format!("@{u}")))
+        .unwrap_or_else(|| "Tap to fill name".into());
+    Row(
+        Modifier::empty()
+            .fill_max_width()
+            .background(palette.surface_elevated)
+            .rounded_corners(10.0)
+            .test_tag(format!("contact-share-pick-{idx}"))
+            .clickable(move |_: Point| on_pick.call())
+            .padding_symmetric(10.0, 8.0),
+        RowSpec::new()
+            .horizontal_arrangement(LinearArrangement::SpacedBy(10.0))
+            .vertical_alignment(VerticalAlignment::CenterVertically),
+        move || {
+            Avatar(
+                contact.name.clone(),
+                AvatarSpec {
+                    color_index: (contact.user_id.unsigned_abs() % 8) as u8,
+                    size: 32.0,
+                    online: contact.online,
+                    is_secret: false,
+                    ring_color: palette.surface_elevated,
+                    cache_key: None,
+                    image_bytes: None,
+                },
+                palette,
+            );
+            let name_col = contact.name.clone();
+            let sub_col = subtitle.clone();
+            Column(
+                Modifier::empty().weight(1.0),
+                ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(2.0)),
+                move || {
+                    TextWithOptions(
+                        name_col.clone(),
+                        Modifier::empty(),
+                        text_style(13.5, FontWeight::SEMI_BOLD, palette.text_primary),
+                        single_line_options(),
+                    );
+                    TextWithOptions(
+                        sub_col.clone(),
+                        Modifier::empty(),
+                        text_style(11.5, FontWeight::NORMAL, palette.text_muted),
+                        single_line_options(),
+                    );
+                },
+            );
+        },
+    );
+}
+
+fn parse_coordinates(lat_raw: &str, lon_raw: &str) -> Result<(f64, f64), String> {
+    let lat = lat_raw
+        .trim()
+        .parse::<f64>()
+        .map_err(|_| "Enter a numeric latitude".to_owned())?;
+    let lon = lon_raw
+        .trim()
+        .parse::<f64>()
+        .map_err(|_| "Enter a numeric longitude".to_owned())?;
+    validate_coordinates(lat, lon)?;
+    Ok((lat, lon))
+}
+
+fn split_display_name(full: &str) -> (String, String) {
+    let trimmed = full.trim();
+    match trimmed.split_once(char::is_whitespace) {
+        Some((first, rest)) => (first.to_owned(), rest.trim().to_owned()),
+        None => (trimmed.to_owned(), String::new()),
+    }
+}
