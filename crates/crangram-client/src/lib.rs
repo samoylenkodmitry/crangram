@@ -10,6 +10,7 @@ mod calendar;
 pub use calendar::{CalendarPage, CalendarSource, CalendarStatus, CalendarWindow};
 mod cdn;
 pub mod client;
+pub mod contacts_manage;
 pub mod dc_link;
 mod deep_link;
 pub mod deep_link_preview;
@@ -94,6 +95,10 @@ pub use deep_link_preview::{DeepLinkPreview, DeepLinkPreviewState, FolderInviteP
 pub use dialog_batch::{
     DEFAULT_ARCHIVED_PIN_LIMIT, DEFAULT_MAIN_PIN_LIMIT, DialogBatchAction, DialogBatchFailure,
     DialogBatchSummary, MAX_ARCHIVE_BATCH_CHUNK,
+};
+pub use contacts_manage::{
+    AddressBookContact, ContactsSyncState, SavedPhoneContact, normalize_phone, parse_contacts_file,
+    parse_csv_contacts, parse_vcard_contacts,
 };
 pub use discussion::{
     Discussion, DiscussionAction, DiscussionStatus, DiscussionTarget, PageSpan, PostComments,

@@ -30,6 +30,7 @@ mod blocked;
 mod calendar;
 mod deep_link_preview;
 mod dialog_batch;
+mod contacts_manage;
 mod dialog_mark;
 mod dialogs;
 mod drafts;

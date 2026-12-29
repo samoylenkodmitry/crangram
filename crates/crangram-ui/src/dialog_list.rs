@@ -613,6 +613,7 @@ pub(crate) fn NewChatDialog(
     let channel_title_state = remember(|| TextFieldState::new("")).with(|s| *s);
     let channel_about_state = remember(|| TextFieldState::new("")).with(|s| *s);
     let link_state = remember(|| TextFieldState::new(invite.unwrap_or_default())).with(|s| *s);
+    let editing_contact = rememberMutableStateOf(|| None::<ContactSummary>);
     let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
     let list_state = rememberLazyListState();
 
@@ -893,6 +894,17 @@ pub(crate) fn NewChatDialog(
                                         })),
                                         None,
                                     );
+                                    if !highlight_secret {
+                                        crate::contacts_manage_ui::AddContactCard(palette, vm);
+                                        if let Some(editing) = editing_contact.get() {
+                                            crate::contacts_manage_ui::EditContactCard(
+                                                editing,
+                                                palette,
+                                                vm,
+                                                Callback::new(move || editing_contact.set(None)),
+                                            );
+                                        }
+                                    }
                                     if searching_remote
                                         && (!remote_col.is_empty()
                                             || list_col.is_empty()
@@ -942,6 +954,7 @@ pub(crate) fn NewChatDialog(
                                                         vm.get().on_start_secret_chat(uid, hash);
                                                         c2.call();
                                                     },
+                                                    None,
                                                 );
                                             }
                                         }
@@ -982,6 +995,7 @@ pub(crate) fn NewChatDialog(
                                                     let contact = items[idx].clone();
                                                     let c1 = close_item.clone();
                                                     let c2 = close_item.clone();
+                                                    let edit_contact = contact.clone();
                                                     ContactRow(
                                                         contact,
                                                         highlight_secret,
@@ -995,6 +1009,13 @@ pub(crate) fn NewChatDialog(
                                                                 .on_start_secret_chat(uid, hash);
                                                             c2.call();
                                                         },
+                                                        (!highlight_secret).then(|| {
+                                                            Callback::new(move || {
+                                                                editing_contact.set(Some(
+                                                                    edit_contact.clone(),
+                                                                ));
+                                                            })
+                                                        }),
                                                     );
                                                 });
                                             },
@@ -1032,6 +1053,7 @@ fn ContactRow(
     palette: CrangramPalette,
     on_cloud: impl Fn(i64) + 'static,
     on_secret: impl Fn(i64, i64) + 'static,
+    on_edit: Option<Callback>,
 ) {
     let uid = contact.user_id;
     let hash = contact.access_hash;
@@ -1093,6 +1115,15 @@ fn ContactRow(
                     );
                 },
             );
+            if let Some(edit_cb) = on_edit.clone() {
+                PillButton(
+                    "Edit".to_string(),
+                    palette.surface_elevated,
+                    palette.text_secondary,
+                    Modifier::empty().test_tag(format!("contact-edit-{uid}")),
+                    move || edit_cb.call(),
+                );
+            }
             let oc = Rc::clone(&on_cloud_rc);
             PillButton(
                 "Cloud".to_string(),

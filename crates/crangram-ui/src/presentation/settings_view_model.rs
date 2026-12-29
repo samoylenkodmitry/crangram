@@ -57,6 +57,7 @@ pub(crate) struct SettingsViewModel {
     ui_state: StateFlow<SettingsViewData>,
     page: MutableStateFlow<super::SettingsPage>,
     showing_folders: MutableStateFlow<bool>,
+    contacts_import_error: MutableStateFlow<Option<String>>,
     _scope: MainScope,
 }
 
@@ -85,6 +86,7 @@ impl SettingsViewModel {
         Self {
             page: MutableStateFlow::new(super::SettingsPage::Overview),
             showing_folders: MutableStateFlow::new(false),
+            contacts_import_error: MutableStateFlow::new(None),
             telegram,
             appearance: services.appearance.clone(),
             inactivity_editor: MutableStateFlow::new(InactivityEditor::Closed),
@@ -289,6 +291,51 @@ impl SettingsViewModel {
 
     pub(crate) fn on_clear_cache(&self) {
         self.telegram.dispatch(ClientCommand::ClearCache);
+    }
+
+    pub(crate) fn contacts_sync(&self) -> StateFlow<crangram_client::ContactsSyncState> {
+        self.telegram.contacts_sync()
+    }
+
+    pub(crate) fn contacts_import_error(&self) -> StateFlow<Option<String>> {
+        self.contacts_import_error.as_state_flow()
+    }
+
+    pub(crate) fn on_set_address_book_sync_enabled(&self, enabled: bool) {
+        self.contacts_import_error.set(None);
+        self.telegram
+            .dispatch(ClientCommand::SetAddressBookSyncEnabled(enabled));
+    }
+
+    pub(crate) fn on_import_contacts_handle(&self, handle: cranpose_services::ContentHandle) {
+        let repo = self.telegram.clone();
+        let error_flow = self.contacts_import_error.clone();
+        error_flow.set(None);
+        self._scope.launch(async move {
+            let meta = handle.metadata();
+            let file_name = if meta.name.is_empty() {
+                "contacts.vcf".to_owned()
+            } else {
+                meta.name
+            };
+            match handle.read_all().await {
+                Ok(bytes) => match crangram_client::parse_contacts_file(&file_name, &bytes) {
+                    Ok(contacts) => repo.dispatch(ClientCommand::ImportAddressBook(contacts)),
+                    Err(msg) => error_flow.set(Some(msg)),
+                },
+                Err(err) => error_flow.set(Some(format!("Could not read contacts file: {err}"))),
+            }
+        });
+    }
+
+    pub(crate) fn on_load_saved_contacts(&self) {
+        self.contacts_import_error.set(None);
+        self.telegram.dispatch(ClientCommand::LoadSavedContacts);
+    }
+
+    pub(crate) fn on_delete_synced_contacts(&self) {
+        self.contacts_import_error.set(None);
+        self.telegram.dispatch(ClientCommand::DeleteSyncedContacts);
     }
 
     pub(crate) fn on_log_out(&self) {

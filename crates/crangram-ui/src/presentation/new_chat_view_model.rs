@@ -131,6 +131,46 @@ impl NewChatViewModel {
             .dispatch(ClientCommand::OpenChat(Some(ChatId::User(user_id))));
     }
 
+    pub(crate) fn contacts_sync(&self) -> StateFlow<crangram_client::ContactsSyncState> {
+        self.telegram.contacts_sync()
+    }
+
+    pub(crate) fn on_create_contact_by_phone(
+        &self,
+        phone: String,
+        first_name: String,
+        last_name: String,
+    ) {
+        self.telegram.dispatch(ClientCommand::CreateContactByPhone {
+            phone,
+            first_name,
+            last_name,
+        });
+    }
+
+    pub(crate) fn on_save_contact(
+        &self,
+        user_id: i64,
+        access_hash: i64,
+        first_name: String,
+        last_name: String,
+        phone: String,
+    ) {
+        self.telegram.dispatch(ClientCommand::SaveContact {
+            user_id,
+            access_hash,
+            first_name,
+            last_name,
+            phone,
+            share_phone: false,
+        });
+    }
+
+    pub(crate) fn on_delete_contact(&self, user_id: i64) {
+        self.telegram
+            .dispatch(ClientCommand::DeleteContact { user_id });
+    }
+
     pub(crate) fn on_start_secret_chat(&self, user_id: i64, access_hash: i64) {
         self.telegram.dispatch(ClientCommand::StartSecretChat {
             user_id,

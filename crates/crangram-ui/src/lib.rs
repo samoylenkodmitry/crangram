@@ -15,6 +15,7 @@ mod chat_menu;
 mod comment_thread_view;
 mod composer_assist;
 mod composer_preview;
+mod contacts_manage_ui;
 mod data;
 mod deep_link_sheet;
 mod device_dialog;

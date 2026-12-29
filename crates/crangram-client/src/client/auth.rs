@@ -373,6 +373,7 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     c.draft_versions.clear();
     c.contacts.clear();
     c.contact_search_results.clear();
+    super::contacts_manage::clear_state(c);
     c.dialog_filters.clear();
     c.search_results.clear();
     c.dialog_search = crate::GlobalSearch::default();

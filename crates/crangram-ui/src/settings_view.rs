@@ -46,6 +46,7 @@ pub(crate) fn SettingsDialog(
         SettingsViewModel::new(scope, services.get().as_ref())
     });
     let data = vm.get().ui_state().collectAsStateWithLifecycle().get();
+    let contacts_sync = vm.get().contacts_sync().collectAsStateWithLifecycle().get();
     let show_api_editor = rememberMutableStateOf(|| false);
     let show_profile_editor = rememberMutableStateOf(|| false);
     let show_extended_profile = rememberMutableStateOf(|| false);
@@ -95,6 +96,7 @@ pub(crate) fn SettingsDialog(
         move |_| dismiss_bg.call(),
         move || {
             let info = data.clone();
+            let contacts_sync_dialog = contacts_sync.clone();
             let close = on_dismiss.clone();
             let tune_glass = on_tune_glass.clone();
             Box(
@@ -111,6 +113,7 @@ pub(crate) fn SettingsDialog(
                 BoxSpec::new(),
                 move || {
                     let info_col = info.clone();
+                    let contacts_sync_col = contacts_sync_dialog.clone();
                     let close_col = close.clone();
                     let tune_glass = tune_glass.clone();
                     Column(
@@ -248,6 +251,11 @@ pub(crate) fn SettingsDialog(
                                     .fill_max_width()
                                     .test_tag("settings-folders"),
                                 move || vm.get().on_open_folders(),
+                            );
+                            crate::contacts_manage_ui::ContactsSyncSettingsCard(
+                                contacts_sync_col.clone(),
+                                palette,
+                                vm,
                             );
                             if show_api_editor.get() {
                                 ApiReconfigCard(info.saved_api_id, palette, vm, move || {

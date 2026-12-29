@@ -144,6 +144,7 @@ pub(crate) fn conversation() -> AppSnapshot {
         has_more_dialogs: false,
         dialogs_loading: false,
         deep_link_preview: Default::default(),
+        contacts_sync: crangram_client::ContactsSyncState::default(),
     }
 }
 
