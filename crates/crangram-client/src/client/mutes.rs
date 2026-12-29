@@ -4,12 +4,14 @@ use std::collections::HashMap;
 
 use crangram_tl::api::{enums, functions, types};
 
-use super::{TelegramClient, sync};
+use super::TelegramClient;
 use crate::{ChatId, DirtySlices, updates::peer_to_chat_id};
 
 #[derive(Default)]
 pub(super) struct Mutes {
     deadlines: HashMap<(ChatId, Option<i32>), i32>,
+    // Telegram replaces these flags together. Keep unrelated topic preferences intact.
+    preferences: HashMap<(ChatId, i32), types::InputPeerNotifySettings>,
 }
 
 impl Mutes {
@@ -22,18 +24,70 @@ impl Mutes {
         }
     }
 
+    pub(super) fn has_override(&self, chat: ChatId, topic_id: i32) -> bool {
+        self.deadlines.contains_key(&(chat, Some(topic_id)))
+    }
+
+    fn observe_topic(&mut self, chat: ChatId, id: i32, value: &types::PeerNotifySettings) {
+        self.set(chat, Some(id), value.mute_until);
+        let preferences = types::InputPeerNotifySettings {
+            show_previews: value.show_previews,
+            silent: value.silent,
+            mute_until: None,
+            sound: value.other_sound.clone(),
+            stories_muted: value.stories_muted,
+            stories_hide_sender: value.stories_hide_sender,
+            stories_sound: value.stories_other_sound.clone(),
+        };
+        if preferences == defaults() {
+            self.preferences.remove(&(chat, id));
+        } else {
+            self.preferences.insert((chat, id), preferences);
+        }
+    }
+
+    pub(super) fn topic_request(
+        &self,
+        chat: ChatId,
+        id: i32,
+        peer: enums::InputPeer,
+        until: Option<i32>,
+    ) -> functions::account::UpdateNotifySettings {
+        let mut settings = self
+            .preferences
+            .get(&(chat, id))
+            .cloned()
+            .unwrap_or_else(defaults);
+        settings.mute_until = until;
+        functions::account::UpdateNotifySettings {
+            peer: enums::InputNotifyPeer::InputNotifyForumTopic(types::InputNotifyForumTopic {
+                peer,
+                top_msg_id: id,
+            }),
+            settings,
+        }
+    }
+
     pub(super) fn observe_topics(&mut self, topics: &[enums::ForumTopic]) {
         for topic in topics {
             if let enums::ForumTopic::ForumTopic(topic) = topic
                 && !topic.short
             {
-                self.set(
+                self.observe_topic(
                     peer_to_chat_id(&topic.peer),
-                    Some(topic.id),
-                    topic.notify_settings.mute_until,
+                    topic.id,
+                    &topic.notify_settings,
                 );
             }
         }
+    }
+
+    pub(super) fn topic_deadline(&self, chat: ChatId, topic_id: i32) -> Option<i32> {
+        self.deadlines.get(&(chat, Some(topic_id))).copied()
+    }
+
+    pub(super) fn dialog_deadline(&self, chat: ChatId) -> Option<i32> {
+        self.deadlines.get(&(chat, None)).copied()
     }
 
     pub(super) fn muted(&self, chat: ChatId, topic: Option<i32>, now: i32) -> bool {
@@ -50,19 +104,18 @@ pub(super) fn on_update(c: &mut TelegramClient, update: &types::UpdateNotifySett
         enums::NotifyPeer::NotifyPeer(peer) => {
             let chat = peer_to_chat_id(&peer.peer);
             c.mutes.set(chat, None, until);
-            if let Some(dialog) = c.dialogs.get_mut(&chat.stable_key()) {
-                dialog.muted = c.mutes.muted(chat, None, now);
-                sync::recompute_folder_unreads(c);
-                c.mark_dirty_slices(DirtySlices::DIALOGS.union(DirtySlices::MESSAGES));
-            }
         }
         enums::NotifyPeer::NotifyForumTopic(peer) => {
-            c.mutes
-                .set(peer_to_chat_id(&peer.peer), Some(peer.top_msg_id), until);
+            c.mutes.observe_topic(
+                peer_to_chat_id(&peer.peer),
+                peer.top_msg_id,
+                &update.notify_settings,
+            );
             c.mark_dirty_slices(DirtySlices::MESSAGES);
         }
         _ => {}
     }
+    super::notify_settings::on_live_notify_update(c, update, now);
 }
 
 pub(super) fn request(
@@ -72,13 +125,20 @@ pub(super) fn request(
     functions::account::UpdateNotifySettings {
         peer,
         settings: types::InputPeerNotifySettings {
-            show_previews: None,
-            silent: None,
             mute_until: Some(until),
-            sound: None,
-            stories_muted: None,
-            stories_hide_sender: None,
-            stories_sound: None,
+            ..defaults()
         },
+    }
+}
+
+fn defaults() -> types::InputPeerNotifySettings {
+    types::InputPeerNotifySettings {
+        show_previews: None,
+        silent: None,
+        mute_until: None,
+        sound: None,
+        stories_muted: None,
+        stories_hide_sender: None,
+        stories_sound: None,
     }
 }

@@ -51,6 +51,7 @@ fn sample_comment(id: i64, author: &str, text: &str, time: &str) -> ChatMessage 
         views: None,
         post_author: None,
         grouped_id: None,
+        fact_check: None,
     }
 }
 
@@ -94,6 +95,35 @@ fn with_comments(status: DiscussionStatus) -> AppSnapshot {
         status,
     }));
     snapshot
+}
+
+#[test]
+fn original_post_navigation_belongs_only_to_a_post_thread() {
+    for target in [
+        THREAD,
+        DiscussionTarget {
+            post_id: None,
+            ..THREAD
+        },
+    ] {
+        let mut snap = with_comments(DiscussionStatus::Ready);
+        let view = Arc::make_mut(snap.discussion.as_mut().expect("thread"));
+        view.target = target;
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&opened);
+        let mut robot = render(snap, move |cmd| {
+            if let ClientCommand::Discussion(chat, DiscussionAction::ShowOriginalPost) = cmd {
+                sink.borrow_mut().push(chat);
+            }
+        });
+        if target == THREAD {
+            assert!(robot.find_by_tag("discussion-original-post").click());
+            robot.wait_for_idle();
+            assert_eq!(opened.borrow().as_slice(), [THREAD]);
+        } else {
+            assert!(!robot.find_by_tag("discussion-original-post").exists());
+        }
+    }
 }
 
 #[test]
@@ -629,4 +659,25 @@ fn the_arrow_brings_the_newest_page_and_goes_to_its_end() {
     assert!(top_now(&mut robot, "Comment 299").is_some(), "the end");
     assert!(top_now(&mut robot, "Comment 100").is_none());
     assert_eq!(actions.borrow().len(), 1, "{:?}", actions.borrow());
+}
+
+#[test]
+fn comment_and_channel_post_with_the_same_id_keep_their_own_permissions() {
+    let mut snap = with_comments(DiscussionStatus::Ready);
+    let thread = Arc::make_mut(snap.discussion.as_mut().expect("thread"));
+    thread.root_messages[0].time_label = "12:03".into();
+    thread.messages[0].id = thread.root_messages[0].id;
+    thread.root_messages[0].protected = true;
+    let mut robot = render(snap, |_| {});
+    assert!(robot.find_by_text("12:03").click());
+    robot.wait_for_motion();
+    robot.find_by_tag("action-preview").assert_exists();
+    assert!(!robot.find_by_text("Copy").exists());
+    assert!(!robot.find_by_text("Forward").exists());
+    assert!(robot.find_by_text("Select").click());
+    robot.wait_for_motion();
+    robot.find_by_tag("selection-bar").assert_exists();
+    assert!(!robot.find_by_tag("selection-copy").exists());
+    assert!(!robot.find_by_tag("selection-forward").exists());
+    assert!(!robot.find_by_tag("selection-delete").exists());
 }
