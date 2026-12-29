@@ -191,3 +191,56 @@ fn the_linked_group_stays_available_in_a_narrow_channel() {
         }]
     );
 }
+
+fn covers_chat(node: &cranpose::LayoutBox, width: f32, height: f32) -> bool {
+    use cranpose_ui_graphics::RenderEffect;
+    let slices = node.node_data.modifier_slices();
+    let layer = slices.graphics_layer();
+    let effect = layer
+        .as_ref()
+        .and_then(|layer| layer.backdrop_effect.as_ref());
+    (node.rect.width >= width
+        && node.rect.height >= height
+        && matches!(effect, Some(RenderEffect::Blur { radius_x, radius_y, .. }) if *radius_x > 0.0 && *radius_y > 0.0))
+        || node
+            .children
+            .iter()
+            .any(|child| covers_chat(child, width, height))
+}
+
+fn check_calendar_background(controls: &[&str], cancel: &str) {
+    let mut robot = render(conversation(), |_| {});
+    robot.set_viewport(320, 640);
+    robot.wait_for_motion();
+    for control in controls {
+        assert!(robot.find_by_tag(control).click(), "{control}");
+        robot.wait_for_motion();
+    }
+    robot.find_by_tag(cancel).assert_exists();
+    assert!(
+        robot.shell_mut().with_layout_tree(|tree| {
+            let root = tree.expect("calendar layout").root();
+            covers_chat(root, root.rect.width, root.rect.height)
+        }),
+        "chat text behind the calendar must be blurred"
+    );
+    assert!(robot.find_by_tag(cancel).click());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag(cancel).exists());
+}
+
+#[test]
+fn search_calendar_blurs_the_messages_behind_the_days() {
+    check_calendar_background(
+        &["chat-search-btn", "search-calendar"],
+        "history-date-dismiss",
+    );
+}
+
+#[test]
+fn send_calendar_blurs_the_messages_behind_the_days() {
+    check_calendar_background(
+        &["composer-attach-btn", "composer-pick-date"],
+        "schedule-dismiss",
+    );
+}
