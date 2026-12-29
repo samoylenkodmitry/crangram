@@ -69,8 +69,8 @@ impl Material {
     /// The glass of `surface` over `tint`.
     ///
     /// Its edge bends the backdrop inwards, so what lies near the edge shows mirrored there. Two
-    /// lights from above and below draw a thin line on the rim in the colour of the glass. It
-    /// glows under a finger and follows it.
+    /// lights from above and below draw a thin line on the rim in the colour of the glass. Under a
+    /// finger it grows, lights up and leans after it.
     pub(crate) fn glass(&self, shape: LiquidShape, tint: Color) -> Glass {
         let mut glass = Glass::regular()
             .shape(shape)
@@ -86,7 +86,7 @@ impl Material {
             .contrast(self.value(GlassKnob::Contrast))
             .lift(self.value(GlassKnob::Brightness))
             .shadow_style(self.shadow())
-            .touch(GlassTouch::Glow);
+            .touch(GlassTouch::Lift);
         glass.adaptive_frost = self.value(GlassKnob::Frost);
         glass.specular_highlight = Some(self.rim());
         glass.contour_highlight = Some(GlassContourHighlight {

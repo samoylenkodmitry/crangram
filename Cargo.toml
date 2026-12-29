@@ -30,16 +30,16 @@ crangram-voip = { path = "crates/crangram-voip", version = "0.1.17" }
 crangram-client = { path = "crates/crangram-client", version = "0.1.17" }
 crangram-ui = { path = "crates/crangram-ui", version = "0.1.17" }
 
-cranpose = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "bef8fb6ad24b4f2f6864d389c7d392c62b098bbf", default-features = false }
-cranpose-animation = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "bef8fb6ad24b4f2f6864d389c7d392c62b098bbf" }
-cranpose-capabilities = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "bef8fb6ad24b4f2f6864d389c7d392c62b098bbf" }
-cranpose-services = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "bef8fb6ad24b4f2f6864d389c7d392c62b098bbf", default-features = false }
-cranpose-audio = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "bef8fb6ad24b4f2f6864d389c7d392c62b098bbf", default-features = false }
-coroflow = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "bef8fb6ad24b4f2f6864d389c7d392c62b098bbf" }
-cranpose-coroflow = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "bef8fb6ad24b4f2f6864d389c7d392c62b098bbf" }
-cranpose-navigation = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "bef8fb6ad24b4f2f6864d389c7d392c62b098bbf" }
-cranpose-testing = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "bef8fb6ad24b4f2f6864d389c7d392c62b098bbf" }
-cranpose-ui-graphics = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "bef8fb6ad24b4f2f6864d389c7d392c62b098bbf" }
+cranpose = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "3355ce25268c723483323eac49f03db48c82f47f", default-features = false }
+cranpose-animation = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "3355ce25268c723483323eac49f03db48c82f47f" }
+cranpose-capabilities = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "3355ce25268c723483323eac49f03db48c82f47f" }
+cranpose-services = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "3355ce25268c723483323eac49f03db48c82f47f", default-features = false }
+cranpose-audio = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "3355ce25268c723483323eac49f03db48c82f47f", default-features = false }
+coroflow = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "3355ce25268c723483323eac49f03db48c82f47f" }
+cranpose-coroflow = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "3355ce25268c723483323eac49f03db48c82f47f" }
+cranpose-navigation = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "3355ce25268c723483323eac49f03db48c82f47f" }
+cranpose-testing = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "3355ce25268c723483323eac49f03db48c82f47f" }
+cranpose-ui-graphics = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "3355ce25268c723483323eac49f03db48c82f47f" }
 
 thiserror = "2.0"
 anyhow = "1.0"
@@ -61,9 +61,9 @@ is = { version = "0.12", default-features = false }
 p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8", "pem"] }
 
 [patch.crates-io]
-cranpose-wgpu = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "bef8fb6ad24b4f2f6864d389c7d392c62b098bbf" }
-cranpose-naga = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "bef8fb6ad24b4f2f6864d389c7d392c62b098bbf" }
-cranpose-tiny-skia = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "bef8fb6ad24b4f2f6864d389c7d392c62b098bbf" }
+cranpose-wgpu = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "3355ce25268c723483323eac49f03db48c82f47f" }
+cranpose-naga = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "3355ce25268c723483323eac49f03db48c82f47f" }
+cranpose-tiny-skia = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "3355ce25268c723483323eac49f03db48c82f47f" }
 
 # Copied from Cranpose workspace lints to keep the codebase strictly safe, clean, and fast.
 [workspace.lints.rust]

@@ -7,7 +7,7 @@ use std::{
 
 use cranpose::{
     liquid::{
-        Glass, GlassTouch, LiquidModifierExt, LiquidScrollEdge, LiquidScrollEdgeEffect,
+        Glass, LiquidModifierExt, LiquidScrollEdge, LiquidScrollEdgeEffect,
         LiquidScrollEdgeEffectStyle, LiquidShape,
     },
     prelude::*,
@@ -108,14 +108,8 @@ impl Pane {
         material(self.surface).glass(self.shape, self.tint)
     }
 
-    /// A surface that keeps its place. It glows under the finger.
     fn lay(self, modifier: Modifier) -> Modifier {
         modifier.glass_effect(self.glass())
-    }
-
-    /// A button. It glows, swells and leans after the finger.
-    fn button(self, modifier: Modifier) -> Modifier {
-        modifier.glass_effect(self.glass().touch(GlassTouch::Lift))
     }
 
     fn panel(radius: f32, tint: Color) -> Self {
@@ -162,7 +156,7 @@ pub(crate) fn pill(modifier: Modifier, tint: Color) -> Modifier {
         shape: LiquidShape::Capsule,
         tint,
     }
-    .button(modifier)
+    .lay(modifier)
 }
 
 /// The glass of a row that acts as a button.
@@ -172,7 +166,7 @@ pub(crate) fn row(modifier: Modifier, radius: f32, tint: Color) -> Modifier {
         shape: LiquidShape::RoundedRect(radius),
         tint,
     }
-    .button(modifier)
+    .lay(modifier)
 }
 
 fn rim(modifier: Modifier, width: f32, color: Color, radius: f32) -> Modifier {
@@ -198,11 +192,6 @@ pub(crate) fn floating_bar(modifier: Modifier, palette: CrangramPalette) -> Modi
     )
 }
 
-/// A panel that acts as a button.
-pub(crate) fn button(modifier: Modifier, radius: f32, tint: Color) -> Modifier {
-    Pane::panel(radius, tint).button(modifier)
-}
-
 /// The bright edge of an accent surface.
 pub(crate) const ACCENT_RIM: Color = Color::from_rgba_u8(188, 239, 255, 150);
 
@@ -222,7 +211,7 @@ pub(crate) fn accent_circle(modifier: Modifier, size: f32, fill: Color) -> Modif
         shape: LiquidShape::Circle,
         tint: fill,
     }
-    .button(modifier.size_points(size, size))
+    .lay(modifier.size_points(size, size))
 }
 
 /// The hover and press light of a control that has no glass of its own. A control without a shape

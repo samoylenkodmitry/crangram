@@ -22,7 +22,7 @@ use cranpose::prelude::{
 };
 use cranpose_coroflow::{ProvideViewModelStore, ViewModelStore};
 use cranpose_services::{BlobStore, BlobStoreError, set_platform_blob_store};
-use cranpose_testing::create_headless_robot_test;
+use cranpose_testing::{create_headless_robot_test, placed_semantics_from_shell};
 use support::{CHAT, Robot, conversation, render};
 
 #[derive(Default)]
@@ -340,6 +340,16 @@ mod players {
         set_platform_player_factory(Arc::new(Players));
     }
 
+    // Whether a player shows that it loads.
+    fn waits(robot: &mut Robot) -> bool {
+        robot.shell_mut().set_semantics_enabled(true);
+        placed_semantics_from_shell(robot.shell_mut())
+            .expect("the screen")
+            .flatten()
+            .iter()
+            .any(|node| node.label.as_deref() == Some("Loading"))
+    }
+
     // The list lets go of the player, for its sink keeps the item.
     fn player_of(size: i64) -> Option<PlayerSink> {
         let mut streams = STREAMS.lock().expect("streams");
@@ -409,17 +419,20 @@ mod players {
         let player = player_of(FILM_BYTES).expect("a player with the stream");
         assert!(!whole_file.get(), "the tap asked for the whole file");
         assert_eq!(queue.borrow_mut().idle_download_dcs(), [2]);
-        robot.find_by_tag("player-waits").assert_exists();
+        assert!(waits(&mut robot));
         player.set_playback_state(PlayerState::Ready);
         pass_half_a_second(&mut robot);
-        assert!(!robot.find_by_tag("player-waits").exists());
+        assert!(!waits(&mut robot));
         player.report_error(PlayerError::Decoder("an unknown codec".into()));
         pass_half_a_second(&mut robot);
-        robot.find_by_tag("player-failed").assert_exists();
+        robot
+            .find_by_text("This item does not play here")
+            .assert_exists();
 
         let escape = KeyEvent::key_down(Key::Escape, "");
         assert!(robot.shell_mut().on_key_event(&escape));
         pass_half_a_second(&mut robot);
+        assert!(!robot.find_by_tag("video-player-modal").exists());
         drop(player);
         assert!(queue.borrow_mut().idle_download_dcs().is_empty());
     }
@@ -515,7 +528,7 @@ mod players {
         pass_half_a_second(&mut robot);
 
         robot.find_by_tag("global-audio-bar").assert_exists();
-        robot.find_by_tag("player-waits").assert_exists();
+        assert!(waits(&mut robot));
         assert!(player_of(FILM_BYTES + 1).is_some());
     }
 

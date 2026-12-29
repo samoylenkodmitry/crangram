@@ -16,13 +16,15 @@ use cranpose::{
     prelude::{Key, KeyEvent},
 };
 use cranpose_ui_graphics::RenderEffect;
-use glass::{SATURATION, glass_number};
+use glass::glass_number;
 use support::{DRAFT, Robot, SENT, conversation, render, render_commands};
 
 // The slot of the dispersion in the shader of a glass in Cranpose.
 const DISPERSION: usize = 95;
 
 // The shipped values of all surfaces.
+// The slot of the saturation in the shader of a glass.
+const SATURATION: usize = 18;
 const SHIPPED_SATURATION: f32 = 1.6;
 const SHIPPED_DISPERSION: f32 = 0.2;
 

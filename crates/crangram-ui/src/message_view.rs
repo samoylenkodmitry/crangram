@@ -1658,7 +1658,7 @@ fn ScrollToBottomFab(badge: u32, palette: CrangramPalette, on_click: impl Fn() +
         move || {
             let c = Rc::clone(&click);
             Box(
-                crate::glass::button(
+                crate::glass::panel(
                     Modifier::empty()
                         .size_points(44.0, 44.0)
                         .test_tag("scroll-to-newest"),
@@ -1929,7 +1929,7 @@ fn ChatHeader(
             let sub_info = subtitle.clone();
             let avatar_info = avatar_bytes.clone();
             Row(
-                crate::glass::button(
+                crate::glass::panel(
                     Modifier::empty().weight(1.0),
                     28.0,
                     if is_secret {
@@ -2070,7 +2070,7 @@ fn ChatHeader(
             );
             if has_discussion && let ChatId::Channel(channel_id) = chat_id {
                 Box(
-                    crate::glass::button(
+                    crate::glass::panel(
                         Modifier::empty().height_in(36.0, f32::INFINITY),
                         18.0,
                         palette.surface,
