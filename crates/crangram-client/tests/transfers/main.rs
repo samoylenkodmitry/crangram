@@ -22,6 +22,7 @@ mod dialogs;
 #[path = "../support/forum.rs"]
 mod forum;
 mod global_search;
+mod history_cleanup;
 mod polls;
 mod topic_actions;
 

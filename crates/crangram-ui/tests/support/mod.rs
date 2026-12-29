@@ -115,6 +115,7 @@ pub(crate) fn conversation() -> AppSnapshot {
         active_sessions: vec![],
         sessions_loading: false,
         blocked: Default::default(),
+        default_history_ttl: Default::default(),
         expression_picker: Default::default(),
         message_read_by: None,
         poll_voters: None,

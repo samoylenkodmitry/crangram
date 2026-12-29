@@ -127,6 +127,23 @@ pub(crate) fn handle_set_secret_ttl(c: &mut TelegramClient, chat_id: i32, ttl_se
     }
 }
 
+pub(crate) fn handle_flush_secret_history(c: &mut TelegramClient, chat_id: i32) {
+    let Some(chat) = c.secret_chats.iter_mut().find(|s| s.id().0 == chat_id) else {
+        return;
+    };
+    let random_id = random_i64();
+    let mut entropy = [0u8; 64];
+    if fill_random(&mut entropy).is_err() {
+        return;
+    }
+    let now_secs = unix_time_secs() as i32;
+    if let Ok(data) = chat.encrypt_flush_history(random_id, &entropy, now_secs) {
+        let access_hash = chat.access_hash();
+        send_encrypted_service(c, chat_id, access_hash, random_id, data);
+        save_chats_logged(&c.secret_chats);
+    }
+}
+
 pub(crate) fn handle_rekey_secret_chat(c: &mut TelegramClient, chat_id: i32) {
     trigger_rekey(c, chat_id);
 }

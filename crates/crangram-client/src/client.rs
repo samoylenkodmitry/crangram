@@ -17,6 +17,7 @@ mod expressions;
 mod file_reference;
 mod forwarding;
 mod global_search;
+mod history_cleanup;
 mod jump_date;
 mod messaging;
 mod mutes;
@@ -200,7 +201,25 @@ pub(crate) enum PendingRpc {
         chat: ChatId,
         action: ChannelMembershipAction,
     },
-    ClearChatHistory,
+    DeleteMessagesHistory {
+        chat: ChatId,
+        scope: crate::HistoryDeleteScope,
+        audience: crate::HistoryDeleteAudience,
+        max_id: i32,
+        page: u8,
+    },
+    DeleteChannelHistory {
+        chat: ChatId,
+        audience: crate::HistoryDeleteAudience,
+    },
+    SetChatHistoryTtl {
+        chat: ChatId,
+        period: i32,
+    },
+    GetDefaultHistoryTtl,
+    SetDefaultHistoryTtl {
+        period: i32,
+    },
     CreateChat,
     ResolveUsername {
         destination: social::Destination,
@@ -380,6 +399,8 @@ pub struct TelegramClient {
     pub(crate) member_directory: Option<crate::MemberDirectory>,
     pub(crate) jump_target_message_id: Option<i64>,
     pub(crate) chat_info: Option<ChatInfoView>,
+    pub(crate) peer_history_ttl: HashMap<i64, i32>,
+    pub(crate) default_history_ttl: crate::DefaultHistoryTtlState,
     pub(crate) active_sessions: Vec<ActiveSessionSummary>,
     pub(crate) sessions_loading: bool,
     pub(crate) blocked: Arc<crate::model::BlockedPeers>,
@@ -564,6 +585,8 @@ impl TelegramClient {
             member_directory: None,
             jump_target_message_id: None,
             chat_info: None,
+            peer_history_ttl: HashMap::new(),
+            default_history_ttl: crate::DefaultHistoryTtlState::default(),
             active_sessions: Vec::new(),
             sessions_loading: false,
             blocked: Default::default(),
@@ -846,7 +869,19 @@ impl TelegramClient {
                 chat_info::handle_update_channel_membership(self, chat, action);
             }
             ClientCommand::ClearChatHistory(chat) => {
-                chat_info::handle_clear_chat_history(self, chat);
+                history_cleanup::handle_clear_chat_history(self, chat);
+            }
+            ClientCommand::DeleteChatHistory(request) => {
+                history_cleanup::handle_delete_history(self, request);
+            }
+            ClientCommand::SetChatHistoryTtl { chat, period } => {
+                history_cleanup::handle_set_chat_history_ttl(self, chat, period);
+            }
+            ClientCommand::LoadDefaultHistoryTtl => {
+                history_cleanup::handle_load_default_history_ttl(self);
+            }
+            ClientCommand::SetDefaultHistoryTtl(period) => {
+                history_cleanup::handle_set_default_history_ttl(self, period);
             }
             ClientCommand::CreateGroup {
                 title,
@@ -1200,6 +1235,7 @@ impl TelegramClient {
                 dialog_mark::disconnected(self);
                 blocked::disconnected(self);
                 polls::on_disconnect(self);
+                history_cleanup::on_disconnect(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
                 self.dialogs_loading = false;
@@ -1300,7 +1336,27 @@ impl TelegramClient {
                 chat_info::on_shared_media(self, chat, tab, before, body);
             }
             PendingRpc::AccountBlock(request) => request.on_result(self, body),
-            PendingRpc::ClearChatHistory => {}
+            PendingRpc::DeleteMessagesHistory {
+                chat,
+                scope,
+                audience,
+                max_id,
+                page,
+            } => history_cleanup::on_messages_history_deleted(
+                self, chat, scope, audience, max_id, page, body,
+            ),
+            PendingRpc::DeleteChannelHistory { chat, audience } => {
+                history_cleanup::on_channel_history_deleted(self, chat, audience, body, now_ms);
+            }
+            PendingRpc::SetChatHistoryTtl { chat, period } => {
+                history_cleanup::on_chat_ttl_updated(self, chat, period, body, now_ms);
+            }
+            PendingRpc::GetDefaultHistoryTtl => {
+                history_cleanup::on_default_history_ttl(self, body);
+            }
+            PendingRpc::SetDefaultHistoryTtl { period } => {
+                history_cleanup::on_default_history_ttl_saved(self, period, body);
+            }
             PendingRpc::CreateChat => social::on_chat_created(self, body, now_ms),
             PendingRpc::ResolveUsername { destination } => {
                 social::on_resolved_username(self, destination, body);
@@ -1571,12 +1627,23 @@ impl TelegramClient {
                 return;
             }
             PendingRpc::UpdateChannelMembership { .. }
-            | PendingRpc::ClearChatHistory
             | PendingRpc::CreateChat
             | PendingRpc::ResolveUsername { .. }
             | PendingRpc::ImportChatInvite => {
                 self.status_banner = Some(format_rpc_error(&error));
                 self.mark_dirty();
+                return;
+            }
+            PendingRpc::DeleteMessagesHistory { .. } | PendingRpc::DeleteChannelHistory { .. } => {
+                history_cleanup::on_delete_history_error(self, &error);
+                return;
+            }
+            PendingRpc::SetChatHistoryTtl { .. } => {
+                history_cleanup::on_chat_ttl_error(self, &error);
+                return;
+            }
+            PendingRpc::GetDefaultHistoryTtl | PendingRpc::SetDefaultHistoryTtl { .. } => {
+                history_cleanup::on_default_history_ttl_error(self, &error);
                 return;
             }
             PendingRpc::Devices(_) => {
@@ -2091,6 +2158,7 @@ impl TelegramClient {
             self.cached_snapshot.blocked = Arc::clone(&self.blocked);
             self.cached_snapshot.active_sessions = self.active_sessions.clone();
             self.cached_snapshot.sessions_loading = self.sessions_loading;
+            self.cached_snapshot.default_history_ttl = self.default_history_ttl.clone();
         }
 
         if mask.intersects(DirtySlices::EXPRESSION) {
@@ -2175,6 +2243,7 @@ fn empty_snapshot() -> AppSnapshot {
         active_sessions: Vec::new(),
         sessions_loading: false,
         blocked: Default::default(),
+        default_history_ttl: crate::DefaultHistoryTtlState::default(),
         expression_picker: ExpressionPickerState::default(),
         message_read_by: None,
         poll_voters: None,
