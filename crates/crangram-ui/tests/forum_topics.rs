@@ -468,3 +468,36 @@ fn topic_actions_target_the_pressed_row_and_leave_the_list_open() {
         assert_eq!(actions, [(FORUM, topic_id, action)]);
     }
 }
+
+#[test]
+fn copying_a_topic_keeps_the_list_open_and_uses_the_root_instead_of_the_latest_post() {
+    for (username, id, expected) in [
+        (Some("test_group"), 42, "https://t.me/test_group/42"),
+        (None, TopicHistory::GENERAL, "https://t.me/c/700/1"),
+    ] {
+        let mut snap = forum();
+        snap.dialogs[0].username = username.map(str::to_owned);
+        let mut view = open(snap);
+        view.robot.set_viewport(320, 640);
+        view.robot.wait_for_motion();
+        view.robot
+            .shell_mut()
+            .set_pointer_source(cranpose::prelude::PointerSource::Touch);
+        assert!(
+            view.robot
+                .find_by_tag(&format!("forum-topic-{id}"))
+                .long_press()
+        );
+        view.robot.wait_for_motion();
+        assert!(view.robot.find_by_text("Copy topic link").click());
+        view.robot.wait_for_motion();
+        assert!(view.shows_topics());
+        assert!(!view.robot.find_by_tag("row-action-menu").exists());
+        let copied = view
+            .robot
+            .shell_mut()
+            .app_context()
+            .enter(cranpose::clipboard_session::clipboard_read_text);
+        assert_eq!(copied.as_deref(), Some(expected));
+    }
+}

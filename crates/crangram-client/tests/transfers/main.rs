@@ -24,5 +24,6 @@ mod forum;
 mod global_search;
 mod polls;
 mod topic_actions;
+mod topic_links;
 
 mod devices;
