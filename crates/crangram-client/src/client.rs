@@ -115,8 +115,9 @@ pub(crate) enum PendingRpc {
         text: String,
     },
     ForwardMessage {
-        count: usize,
+        batch_id: u64,
     },
+    ForwardComment,
     SendCode {
         phone: String,
     },
@@ -451,6 +452,8 @@ pub struct TelegramClient {
     pending_notification: Option<crate::NotificationLink>,
     poll_voters: Option<crate::PollVotersState>,
     poll_voters_request_seq: u64,
+    forward_batches: HashMap<u64, forwarding::ForwardBatchProgress>,
+    forward_batch_seq: u64,
     dirty_rebuild: DirtySlices,
     dirty_publish: DirtySlices,
     cached_snapshot: AppSnapshot,
@@ -640,6 +643,8 @@ impl TelegramClient {
             pending_notification: None,
             poll_voters: None,
             poll_voters_request_seq: 0,
+            forward_batches: HashMap::new(),
+            forward_batch_seq: 0,
             dirty_rebuild: DirtySlices::ALL,
             dirty_publish: DirtySlices::ALL,
             cached_snapshot: empty_snapshot(),
@@ -754,6 +759,9 @@ impl TelegramClient {
                 destination,
             } => {
                 forwarding::send_many(self, source, message_ids, destination);
+            }
+            ClientCommand::ForwardBatch(batch) => {
+                forwarding::send_batch(self, batch);
             }
             ClientCommand::EditMessage {
                 chat,
@@ -1220,6 +1228,7 @@ impl TelegramClient {
                 dialog_mark::disconnected(self);
                 blocked::disconnected(self);
                 polls::on_disconnect(self);
+                forwarding::clear_batches(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
                 self.dialogs_loading = false;
@@ -1246,8 +1255,11 @@ impl TelegramClient {
         now_ms: u64,
     ) {
         match pending {
-            PendingRpc::ForwardMessage { count } => {
-                forwarding::on_result(self, count, body, now_ms);
+            PendingRpc::ForwardMessage { batch_id } => {
+                forwarding::on_result(self, batch_id, body, now_ms);
+            }
+            PendingRpc::ForwardComment => {
+                forwarding::on_comment_result(self, body, now_ms);
             }
             PendingRpc::ScheduledHistory => scheduled::on_history(self, req_msg_id, body),
             PendingRpc::ScheduledChange => scheduled::on_change(self, req_msg_id, body, now_ms),
@@ -1638,6 +1650,14 @@ impl TelegramClient {
             }
             PendingRpc::GetPollVotes { request_id, .. } => {
                 polls::on_poll_votes_rpc_error(self, request_id, &error);
+                return;
+            }
+            PendingRpc::ForwardMessage { batch_id } => {
+                forwarding::on_error(self, batch_id, &error);
+                return;
+            }
+            PendingRpc::ForwardComment => {
+                log::warn!("forward comment send failed: {error}");
                 return;
             }
             PendingRpc::GetAllStickers

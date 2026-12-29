@@ -1663,6 +1663,8 @@ pub enum ClientCommand {
         /// Writable cloud chat selected by the user.
         destination: ChatId,
     },
+    /// Forwards one or more cloud messages to one or more chats with options and optional comment.
+    ForwardBatch(crate::ForwardBatch),
     /// Edits an existing outgoing cloud message.
     EditMessage {
         /// Target chat.

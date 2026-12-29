@@ -1,15 +1,22 @@
-//! Forwarding through message actions, recipient filtering and confirmation.
+//! Forwarding through message actions, multi-destination selection, comments,
+//! author/caption options, album preservation, and confirmation.
 
 #![cfg(feature = "preview")]
 
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 mod support;
 
-use crangram_client::{AppSnapshot, ChatId, ClientCommand, DeliveryState};
+use crangram_client::{
+    AppSnapshot, ChatId, ClientCommand, DeliveryState, MessageAttachment, PollOptionView,
+};
 use support::{CHAT, DRAFT, Robot, conversation, render};
 
 const DESTINATION: ChatId = ChatId::Group(72);
+const SECOND_DEST: ChatId = ChatId::User(88);
 
 fn chats() -> AppSnapshot {
     let mut snapshot = conversation();
@@ -17,6 +24,7 @@ fn chats() -> AppSnapshot {
         (ChatId::Secret(4), "Secret", true),
         (ChatId::Channel(23), "Announcements", false),
         (DESTINATION, "Project group", true),
+        (SECOND_DEST, "Alice", true),
     ] {
         let mut dialog = snapshot.dialogs[0].clone();
         dialog.id = id;
@@ -73,20 +81,121 @@ fn forward_requires_confirmation_and_preserves_the_source_draft() {
 }
 
 #[test]
-fn changing_the_search_clears_selection_and_cancel_sends_nothing() {
+fn multi_destination_selection_persists_across_search_and_cancel_sends_nothing() {
     let mut robot = picker(|command| {
-        assert!(!matches!(command, ClientCommand::ForwardMessage { .. }));
+        assert!(!matches!(
+            command,
+            ClientCommand::ForwardMessage { .. }
+                | ClientCommand::ForwardMessages { .. }
+                | ClientCommand::ForwardBatch(_)
+        ));
     });
     tap(&mut robot, "Project group");
     assert!(robot.find_by_tag("forward-search").click());
     assert!(robot.shell_mut().on_paste("MISSING"));
     robot.wait_for_motion();
-    assert!(!robot.find_by_tag("confirm-forward").exists());
     robot
         .find_by_text("No matching chats in this folder")
         .assert_exists();
+    // Previously chosen recipient stays selected as a removable chip across searches.
+    robot.find_by_tag("forward-chip-0").assert_exists();
+    assert!(robot.find_by_tag("forward-chip-0").click());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("confirm-forward").exists());
     tap(&mut robot, "Cancel");
     robot.find_by_text(DRAFT).assert_exists();
+}
+
+#[test]
+fn forward_batch_dispatches_comment_options_and_album_expansion_on_narrow_screen() {
+    let commands = Rc::new(RefCell::new(Vec::<ClientCommand>::new()));
+    let sink = Rc::clone(&commands);
+    let mut snap = chats();
+    snap.active_messages[0].id = 10;
+    snap.active_messages[0].grouped_id = Some(555);
+    snap.active_messages[0].attachment = Some(MessageAttachment::Photo {
+        bytes: None,
+        width: 320,
+        height: 240,
+        caption: "Sunset".into(),
+        downloading: false,
+    });
+    let mut second_photo = snap.active_messages[0].clone();
+    second_photo.id = 11;
+    second_photo.text = String::new();
+    second_photo.time_label = "12:00".into();
+    second_photo.attachment = Some(MessageAttachment::Photo {
+        bytes: None,
+        width: 320,
+        height: 240,
+        caption: String::new(),
+        downloading: false,
+    });
+    snap.active_messages.push(second_photo);
+
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+    robot.set_viewport(320, 640);
+    robot.wait_for_motion();
+
+    tap(&mut robot, "12:00");
+    tap(&mut robot, "Forward");
+    robot.find_by_tag("forward-album-badge").assert_exists();
+
+    tap(&mut robot, "Project group");
+    tap(&mut robot, "Alice");
+    robot.find_by_text("Forward to 2 chats?").assert_exists();
+
+    // Toggling Hide captions automatically enables Hide sender names.
+    assert!(robot.find_by_tag("forward-hide-captions").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("forward-comment-input").click());
+    assert!(robot.shell_mut().on_paste("From our trip"));
+    robot.wait_for_motion();
+
+    assert!(robot.find_by_tag("confirm-forward").click());
+    robot.wait_for_motion();
+
+    assert!(
+        commands.borrow().iter().any(|cmd| matches!(
+            cmd,
+            ClientCommand::ForwardBatch(batch)
+                if batch.source == CHAT
+                    && batch.message_ids == [10, 11]
+                    && batch.destinations == [DESTINATION, SECOND_DEST]
+                    && batch.comment == "From our trip"
+                    && batch.options.drop_author
+                    && batch.options.drop_media_captions
+                    && batch.options.preserve_albums
+        )),
+        "expected ForwardBatch with album+comment+options, got: {:?}",
+        commands.borrow()
+    );
+}
+
+#[test]
+fn poll_forward_hides_author_and_caption_toggles() {
+    let mut snap = chats();
+    snap.active_messages[0].attachment = Some(MessageAttachment::Poll {
+        poll_id: 99,
+        question: "Vote?".into(),
+        options: vec![PollOptionView {
+            text: "Yes".into(),
+            option: b"0".to_vec(),
+            voters: None,
+            chosen: false,
+            correct: false,
+        }],
+        total_voters: 0,
+        closed: false,
+        quiz: false,
+        multiple_choice: false,
+        solution: None,
+    });
+    let mut robot = render(snap, |_| {});
+    tap(&mut robot, "12:00");
+    tap(&mut robot, "Forward");
+    assert!(!robot.find_by_tag("forward-hide-author").exists());
+    assert!(!robot.find_by_tag("forward-hide-captions").exists());
 }
 
 #[test]
