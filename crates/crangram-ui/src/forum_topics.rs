@@ -75,6 +75,7 @@ pub(crate) fn ForumTopicsPage(
     {
         let unread = row.unread_count > 0;
         let muted = row.muted;
+        let mute_override = row.mute_override;
         let pinned = row.pinned;
         let closed = row.closed;
         let is_general = id == TopicHistory::GENERAL;
@@ -107,10 +108,26 @@ pub(crate) fn ForumTopicsPage(
                         });
                     },
                 );
+                if let Some(url) = vm.get().topic_link(chat_id, id) {
+                    QuickMenuItem(IconKind::Copy, "Copy topic link", palette, move || {
+                        cranpose::clipboard_session::clipboard_write_text(&url);
+                        menu.set(None);
+                    });
+                }
                 if unread {
                     QuickMenuItem(IconKind::DoubleCheck, "Mark as read", palette, move || {
                         run(TopicAction::MarkRead);
                     });
+                }
+                if mute_override {
+                    QuickMenuItem(
+                        IconKind::Refresh,
+                        "Use group settings",
+                        palette,
+                        move || {
+                            run(TopicAction::UseGroupSettings);
+                        },
+                    );
                 }
                 let edit_title = row_title.clone();
                 QuickMenuItem(IconKind::Edit, "Edit topic", palette, move || {

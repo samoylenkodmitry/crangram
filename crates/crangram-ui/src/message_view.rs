@@ -63,13 +63,12 @@ use crate::{
     },
     list_actions::ActionChip,
     media_album::{AlbumBubbleData, MediaAlbumBubble},
-    media_gallery::{
-        MediaGalleryDialog, PhotoSaveCallback, collect_gallery_items, single_photo_gallery_item,
-    },
+    media_gallery::{MediaGalleryDialog, collect_gallery_items},
     message_content::{
         AttachmentContext, AttachmentView, LightboxPhoto, MessageMetaRow, ReactionsStrip,
         RichMessageBody, VoiceMeta, rememberFirstReactions,
     },
+    message_selection::{MessageSelection, SelectedIds, currentSelection, toggle_selected_id},
     motion::{
         Entrance, TypingDots, Unfolding, arriving, colour_shift, entering, floating, popping,
         rememberLatest, rememberTouch, ring_colour,
@@ -315,20 +314,6 @@ fn field_with_cursor_at_end(text: &str) -> TextFieldState {
     field
 }
 
-#[derive(Clone, PartialEq, Eq)]
-pub(crate) enum MessageSelection {
-    Actions(i64),
-    Forward(Vec<i32>),
-}
-
-pub(crate) fn toggle_selected_id(selected_ids: MutableState<BTreeSet<i64>>, msg_id: i64) {
-    let mut set = selected_ids.get_non_reactive();
-    if !set.remove(&msg_id) {
-        set.insert(msg_id);
-    }
-    selected_ids.set(set);
-}
-
 pub(crate) fn format_selected_copy_text(
     messages: &[ChatMessage],
     selected: &BTreeSet<i64>,
@@ -503,9 +488,14 @@ pub(crate) fn MessagePane(
     };
 
     let selected_msg = rememberMutableStateOf(|| None::<MessageSelection>);
-    let selected_ids = rememberMutableStateOf(BTreeSet::<i64>::new);
-    let selection = selected_msg.get();
-    let action_message = if let Some(MessageSelection::Actions(id)) = selection {
+    let selected_ids = rememberMutableStateOf(SelectedIds::default);
+    let selection = currentSelection(
+        selected_msg,
+        selected_ids,
+        chat_id,
+        &state.messages.active_messages,
+    );
+    let action_message = if let Some(MessageSelection::Actions(_, id)) = selection {
         state
             .messages
             .active_messages
@@ -634,8 +624,8 @@ pub(crate) fn MessagePane(
         if event.type_() != KeyEventType::KeyDown || event.key() != Key::Escape {
             return false;
         }
-        if !selected_ids.get_non_reactive().is_empty() {
-            selected_ids.set(BTreeSet::new());
+        if !selected_ids.get_non_reactive().ids.is_empty() {
+            selected_ids.set(SelectedIds::default());
             return true;
         }
         if search_open {
@@ -683,6 +673,7 @@ pub(crate) fn MessagePane(
     let in_chat_search = msgs_slice.in_chat_search;
     let jump_target_id = msgs_slice.jump_target_message_id;
     let message_read_by = msgs_slice.message_read_by;
+    let unread_alerts = msgs_slice.unread_alerts;
     // Keep the topic position while the message timeline occupies the pane.
     let topic_list = rememberLazyListState();
     let forum_topics = msgs_slice.forum_topics;
@@ -1037,7 +1028,6 @@ pub(crate) fn MessagePane(
     let chat_title = dialog
         .as_ref()
         .map_or_else(String::new, |d| d.title.clone());
-    let chat_title_gallery = chat_title.clone();
     let active_drop_hover = if can_post {
         pane_drag_hover
             .get()
@@ -1120,6 +1110,7 @@ pub(crate) fn MessagePane(
         let msgs_col = Arc::clone(&msgs_for_list);
         let pinned_col = Arc::clone(&pinned_messages);
         let pinned_list_col = pinned_list.clone();
+        let unread_alerts_col = unread_alerts.clone();
         let forum_topics_page = Arc::clone(&forum_topics);
         let forum_manage_page = forum_manage.clone();
         let topic_title = topic_title.clone();
@@ -1240,14 +1231,15 @@ pub(crate) fn MessagePane(
                                         });
                                         let is_selected = {
                                             let sel = selected_ids.get();
-                                            slice.iter().any(|m| sel.contains(&m.id))
+                                            slice.iter().any(|m| sel.contains(chat_id, m.id))
                                         };
                                         let on_open_actions = IdCallback::new(move |msg_id| {
-                                            if !selected_ids.get_non_reactive().is_empty() {
-                                                toggle_selected_id(selected_ids, msg_id);
+                                            if !selected_ids.get_non_reactive().ids.is_empty() {
+                                                toggle_selected_id(selected_ids, chat_id, msg_id);
                                             } else {
-                                                selected_msg
-                                                    .set(Some(MessageSelection::Actions(msg_id)));
+                                                selected_msg.set(Some(MessageSelection::Actions(
+                                                    chat_id, msg_id,
+                                                )));
                                                 if is_group && !is_secret {
                                                     vm.get()
                                                         .on_load_message_read_by(chat_id, msg_id);
@@ -1291,7 +1283,8 @@ pub(crate) fn MessagePane(
                                         };
                                         let top_gap = if grouped_with_prev { 2.0 } else { 6.0 };
                                         let is_highlighted = highlighted_msg == Some(msg.id);
-                                        let is_checked = selected_ids.get().contains(&msg.id);
+                                        let is_checked =
+                                            selected_ids.get().contains(chat_id, msg.id);
                                         let jump_msg = jump_inner.clone();
                                         let arrives = rememberEntrance(&arrivals_body, &msg);
                                         Box(
@@ -1343,15 +1336,22 @@ pub(crate) fn MessagePane(
                         bottom_chrome_h,
                     ),
                 );
-                Box(
+                let alerts_box = unread_alerts_col.clone();
+                Column(
                     Modifier::empty().align(Alignment::BOTTOM_END).padding_each(
                         0.0,
                         0.0,
                         0.0,
                         bottom_chrome_h,
                     ),
-                    BoxSpec::new(),
+                    ColumnSpec::new().horizontal_alignment(HorizontalAlignment::End),
                     move || {
+                        crate::unread_alerts_overlay::UnreadAlertsOverlay(
+                            chat_id,
+                            alerts_box.clone(),
+                            palette,
+                            vm,
+                        );
                         ScrollToBottomOverlay(
                             list_state,
                             ReadingOrder::Up,
@@ -1505,7 +1505,7 @@ pub(crate) fn MessagePane(
                 if topics_open || search_open {
                     return;
                 }
-                let active_selection = selected_ids.get();
+                let active_selection = selected_ids.get().ids;
                 if !active_selection.is_empty() {
                     let selected_count = active_selection.len();
                     let copy_text = format_selected_copy_text(&msgs_col, &active_selection);
@@ -1530,19 +1530,21 @@ pub(crate) fn MessagePane(
                             can_delete,
                             on_copy: Callback::new(move || {
                                 clipboard_write_text(&copy_text);
-                                selected_ids.set(BTreeSet::new());
+                                selected_ids.set(SelectedIds::default());
                             }),
                             on_forward: Callback::new(move || {
-                                selected_msg
-                                    .set(Some(MessageSelection::Forward(forward_ids.clone())));
-                                selected_ids.set(BTreeSet::new());
+                                selected_msg.set(Some(MessageSelection::Forward(
+                                    chat_id,
+                                    forward_ids.clone(),
+                                )));
+                                selected_ids.set(SelectedIds::default());
                             }),
                             on_delete: Callback::new(move || {
                                 vm.get().on_delete_messages(chat_id, delete_ids.clone());
-                                selected_ids.set(BTreeSet::new());
+                                selected_ids.set(SelectedIds::default());
                             }),
                             on_cancel: Callback::new(move || {
-                                selected_ids.set(BTreeSet::new());
+                                selected_ids.set(SelectedIds::default());
                             }),
                         },
                         palette,
@@ -1591,7 +1593,7 @@ pub(crate) fn MessagePane(
         );
     }
 
-    if let Some(MessageSelection::Forward(ids)) = selection {
+    if let Some(MessageSelection::Forward(_, ids)) = selection {
         crate::forward_dialog::ForwardDialog(chat_id, ids, services, palette, move || {
             selected_msg.set(None);
         });
@@ -1613,25 +1615,14 @@ pub(crate) fn MessagePane(
     }
 
     if let Some(photo) = lightbox_photo.get() {
-        let mut items = collect_gallery_items(chat_id, &msgs_for_gallery);
+        let items = collect_gallery_items(chat_id, &msgs_for_gallery);
         let target = (photo.chat, photo.message_id);
-        if !items.iter().any(|it| (it.chat, it.message_id) == target) {
-            items = vec![single_photo_gallery_item(
-                photo.chat,
-                photo.message_id,
-                photo.bytes,
-                chat_title_gallery,
-                photo.caption,
-            )];
-        }
         MediaGalleryDialog(
             items,
             target,
             palette,
             Callback::new(move || lightbox_photo.set(None)),
-            Some(PhotoSaveCallback::new(move |c, id| {
-                vm.get().on_export_media(c, id);
-            })),
+            Some(vm),
         );
     }
 }
@@ -2349,7 +2340,7 @@ pub(crate) struct MessageRowData {
     pub(crate) media_vm: Handle<MediaPlayerViewModel>,
     pub(crate) voice_speed: f32,
     pub(crate) selected_msg: MutableState<Option<MessageSelection>>,
-    pub(crate) selected_ids: MutableState<BTreeSet<i64>>,
+    pub(crate) selected_ids: MutableState<SelectedIds>,
 }
 
 #[composable]
@@ -2509,10 +2500,11 @@ pub(crate) fn MessageItemRow(
                         bubble_mod
                             .clickable(move |_: Point| {
                                 let _ = bubble_focus.clear_focus();
-                                if !selected_ids.get_non_reactive().is_empty() {
-                                    toggle_selected_id(selected_ids, msg_id);
+                                if !selected_ids.get_non_reactive().ids.is_empty() {
+                                    toggle_selected_id(selected_ids, chat_id, msg_id);
                                 } else {
-                                    selected_msg.set(Some(MessageSelection::Actions(msg_id)));
+                                    selected_msg
+                                        .set(Some(MessageSelection::Actions(chat_id, msg_id)));
                                 }
                             })
                             .padding_symmetric(12.0, 7.0),
@@ -2645,20 +2637,27 @@ pub(crate) fn MessageItemRow(
                             }
                             let text_first = matches!(&msg_body.attachment,Some(MessageAttachment::WebPage{layout,..}) if !layout.above);
                             if text_first && !msg_body.text.is_empty() {
-                                RichMessageBody(chat_id, &msg_body, revealed_spoilers, palette, vm);
+                                RichMessageBody(
+                                    chat_id,
+                                    &msg_body,
+                                    revealed_spoilers,
+                                    palette,
+                                    vm,
+                                    media_vm,
+                                );
                             }
                             if let Some(attachment) = msg_body.attachment.clone() {
                                 AttachmentView(
                                     AttachmentContext {
                                         chat: chat_id,
                                         message_id: msg_id,
+                                        sent_date: i64::from(msg_body.date),
                                         outgoing,
                                         max_width: effective_max_w,
                                         lightbox: lightbox_photo,
                                         media_vm,
                                         voice_speed,
                                         voice_meta: inline_voice_meta.then(|| meta.clone()),
-                                        caption_fallback: msg_body.text.clone(),
                                     },
                                     attachment,
                                     palette,
@@ -2666,7 +2665,14 @@ pub(crate) fn MessageItemRow(
                                 );
                             }
                             if !text_first && !msg_body.text.is_empty() {
-                                RichMessageBody(chat_id, &msg_body, revealed_spoilers, palette, vm);
+                                RichMessageBody(
+                                    chat_id,
+                                    &msg_body,
+                                    revealed_spoilers,
+                                    palette,
+                                    vm,
+                                    media_vm,
+                                );
                             }
                             if let Some(fc) = msg_body.fact_check.clone() {
                                 crate::fact_check_card::FactCheckCard(
@@ -2818,7 +2824,8 @@ pub(crate) fn MessageItemRow(
                             IconKind::Forward,
                             IconButtonSpec::compact(palette.surface, palette.text_primary, 32.0),
                             move || {
-                                selected_msg.set(Some(MessageSelection::Forward(vec![fwd_id])));
+                                selected_msg
+                                    .set(Some(MessageSelection::Forward(chat_id, vec![fwd_id])));
                             },
                         );
                     },
@@ -2836,7 +2843,7 @@ pub(crate) struct MessageActionsContext {
     pub(crate) can_post: bool,
     pub(crate) can_pin: bool,
     pub(crate) selected_msg: MutableState<Option<MessageSelection>>,
-    pub(crate) selected_ids: MutableState<BTreeSet<i64>>,
+    pub(crate) selected_ids: MutableState<SelectedIds>,
     pub(crate) read_by: Option<MessageReadByState>,
 }
 
@@ -3000,8 +3007,10 @@ pub(crate) fn MessageActionsDialog(
                                             "Forward",
                                             palette.text_primary,
                                             move || {
-                                                selected_msg
-                                                    .set(Some(MessageSelection::Forward(vec![id])));
+                                                selected_msg.set(Some(MessageSelection::Forward(
+                                                    chat_id,
+                                                    vec![id],
+                                                )));
                                             },
                                         );
                                     }
@@ -3072,9 +3081,7 @@ pub(crate) fn MessageActionsDialog(
                                         "Select",
                                         palette.text_primary,
                                         move || {
-                                            let mut set = BTreeSet::new();
-                                            set.insert(msg_id);
-                                            selected_ids.set(set);
+                                            selected_ids.set(SelectedIds::single(chat_id, msg_id));
                                             selected_msg.set(None);
                                         },
                                     );
@@ -3092,6 +3099,31 @@ pub(crate) fn MessageActionsDialog(
                                                         vm.get().on_load_message_read_by(
                                                             chat_id, msg_id,
                                                         );
+                                                    },
+                                                );
+                                            },
+                                        );
+                                    }
+                                    if !is_secret
+                                        && !outgoing
+                                        && let Ok(tl_id) = i32::try_from(msg_id)
+                                        && tl_id > 0
+                                    {
+                                        GlassHairline(palette, 10.0, 10.0);
+                                        Box(
+                                            Modifier::empty().test_tag("msg-action-report"),
+                                            BoxSpec::new(),
+                                            move || {
+                                                ActionChip(
+                                                    IconKind::Alert,
+                                                    "Report",
+                                                    palette.danger_red,
+                                                    move || {
+                                                        vm.get().on_report_messages(
+                                                            chat_id,
+                                                            vec![tl_id],
+                                                        );
+                                                        selected_msg.set(None);
                                                     },
                                                 );
                                             },
@@ -3454,6 +3486,8 @@ pub(crate) fn ComposerArea(
         );
     }
     let show_poll_composer = rememberMutableStateOf(|| false);
+    let show_location_picker = rememberMutableStateOf(|| false);
+    let show_contact_picker = rememberMutableStateOf(|| false);
     let can_create_poll = schedule_enabled && !chat_id.is_secret();
     let active_topic_id = vm
         .get()
@@ -3462,6 +3496,10 @@ pub(crate) fn ComposerArea(
         .get()
         .messages
         .active_forum_topic_id;
+    let reply_to_id = match composer_mode {
+        ComposerMode::Reply { message_id, .. } => Some(message_id),
+        _ => None,
+    };
     if show_poll_composer.get() && can_create_poll {
         crate::poll_dialogs::PollComposerDialog(
             chat_id,
@@ -3469,6 +3507,28 @@ pub(crate) fn ComposerArea(
             vm,
             palette,
             Callback::new(move || show_poll_composer.set(false)),
+        );
+    }
+    if show_location_picker.get() && can_create_poll {
+        crate::location_contact_dialog::LocationPickerDialog(
+            chat_id,
+            crate::location_contact_dialog::LocationTarget::Send {
+                reply_to_id,
+                topic_id: active_topic_id,
+            },
+            vm,
+            palette,
+            Callback::new(move || show_location_picker.set(false)),
+        );
+    }
+    if show_contact_picker.get() && can_create_poll {
+        crate::location_contact_dialog::ContactShareDialog(
+            chat_id,
+            reply_to_id,
+            active_topic_id,
+            vm,
+            palette,
+            Callback::new(move || show_contact_picker.set(false)),
         );
     }
     let expression_picker = vm
@@ -3656,6 +3716,36 @@ pub(crate) fn ComposerArea(
                                                 move || {
                                                     show_attach.set(false);
                                                     show_poll_composer.set(true);
+                                                },
+                                            );
+                                        },
+                                    );
+                                    Box(
+                                        Modifier::empty().test_tag("composer-attach-location"),
+                                        BoxSpec::new(),
+                                        move || {
+                                            ActionChip(
+                                                IconKind::Location,
+                                                "Location",
+                                                palette.text_primary,
+                                                move || {
+                                                    show_attach.set(false);
+                                                    show_location_picker.set(true);
+                                                },
+                                            );
+                                        },
+                                    );
+                                    Box(
+                                        Modifier::empty().test_tag("composer-attach-contact"),
+                                        BoxSpec::new(),
+                                        move || {
+                                            ActionChip(
+                                                IconKind::Phone,
+                                                "Contact",
+                                                palette.text_primary,
+                                                move || {
+                                                    show_attach.set(false);
+                                                    show_contact_picker.set(true);
                                                 },
                                             );
                                         },
