@@ -8,46 +8,50 @@ use std::{
 
 #[cfg(feature = "video")]
 use coroflow::{Dispatchers, with_context};
-use crangram_client::model::{ChatId, SharedBytes};
 #[cfg(feature = "video")]
 use crangram_client::storage::{load_cached_message_media, sniff_media_mime};
 #[cfg(not(feature = "video"))]
-use cranpose::prelude::{Column, ColumnSpec, Text, TextWithOptions, rememberMutableStateOf};
+use cranpose::prelude::rememberMutableStateOf;
+use crangram_client::{
+    AudioQueueState, AudioRepeatMode, AudioStepTrigger,
+    model::{ChatId, SharedBytes},
+};
 use cranpose::{
-    AsyncImage,
+    AsyncImage, DisposableEffect,
     prelude::{
-        Alignment, Box, BoxSpec, Color, ContentScale, ImageRequest, LinearArrangement, Modifier,
-        Row, RowSpec, VerticalAlignment, composable, window_insets,
+        Alignment, Box, BoxSpec, CollectEvents, Color, Column, ColumnSpec, ContentScale,
+        ImageRequest, LinearArrangement, Modifier, Row, RowSpec, Text, TextWithOptions,
+        VerticalAlignment, composable, window_insets,
     },
     text::FontWeight,
-    widgets::DialogSpec,
+    widgets::{DialogSpec, FlowRow, FlowSpec},
 };
 #[cfg(feature = "video")]
 use cranpose::{
     LaunchedEffect,
     prelude::{
         AudioPlayerBar, AudioPlayerSpec, Brush, Canvas, ContentFrame, Key, KeyEventType,
-        MediaPlayback, PlayMedia, PlaybackNotice, Point, Stroke, StrokeCap, Text,
-        UnhandledKeyEvents, VideoPlayer, VideoPlayerSpec, produceState, rememberMuteButtonState,
+        MediaPlayback, PlayMedia, PlaybackNotice, Point, Stroke, StrokeCap, UnhandledKeyEvents,
+        VideoPlayer, VideoPlayerSpec, produceState, rememberMuteButtonState,
         rememberPlayPauseButtonState, rememberPlaybackSpeedState, rememberPlaybackStatus,
         rememberPlaybackTimeline, rememberPlayer,
     },
 };
 use cranpose_coroflow::{Handle, StateFlowCollect};
+use cranpose_services::{
+    MediaCommand, MediaMetadata, acquire_background_work, rememberMediaCommands, set_media_metadata,
+};
 #[cfg(feature = "video")]
 use cranpose_services::{MediaItem, PlayerState, rememberPlayerState};
 
 #[cfg(not(feature = "video"))]
-use crate::{
-    icons::VectorIcon,
-    widgets::{format_duration, single_line_options},
-};
+use crate::{icons::VectorIcon, widgets::format_duration};
 use crate::{
     icons::{IconButtonSpec, IconKind, VectorIconButton},
     motion::{Entrance, entering},
     presentation::{ActiveAudio, ActiveRoundVideo, ActiveVideo, MediaPlayerViewModel},
     theme::{CrangramPalette, text_style},
-    widgets::{Callback, PillButton, content_image_key},
+    widgets::{Callback, GlassHairline, PillButton, content_image_key, single_line_options},
 };
 
 #[composable]
@@ -56,7 +60,37 @@ pub(crate) fn GlobalAudioBar(media_vm: Handle<MediaPlayerViewModel>, palette: Cr
     let Some(audio) = state.active_audio else {
         return;
     };
-    GlobalAudioBarContent(audio, state.audio_toggle_nonce, media_vm, palette);
+    CollectEvents(rememberMediaCommands(), (), move |cmd| match cmd {
+        MediaCommand::Next => media_vm.get().on_audio_next(AudioStepTrigger::Manual),
+        MediaCommand::Previous => media_vm.get().on_audio_previous(),
+        MediaCommand::TogglePlayPause | MediaCommand::Play | MediaCommand::Pause => {
+            media_vm.get().on_toggle_audio_play_pause();
+        }
+        MediaCommand::Stop => media_vm.get().on_close_audio(),
+        MediaCommand::SeekTo(_) => {}
+    });
+    let meta_title = audio.title.clone();
+    let meta_artist = audio.performer.clone();
+    DisposableEffect((meta_title.clone(), meta_artist.clone()), move |scope| {
+        let mut meta = MediaMetadata::titled(&meta_title);
+        if let Some(artist) = meta_artist.as_deref() {
+            meta = meta.artist(artist);
+        }
+        set_media_metadata(meta);
+        scope.on_dispose(|| set_media_metadata(MediaMetadata::default()))
+    });
+    DisposableEffect((), |scope| {
+        let lease = acquire_background_work("CranGram audio");
+        scope.on_dispose(move || drop(lease))
+    });
+    GlobalAudioBarContent(
+        audio,
+        state.audio_toggle_nonce,
+        state.audio_queue,
+        state.audio_queue_open,
+        media_vm,
+        palette,
+    );
 }
 
 #[cfg(feature = "video")]
@@ -64,6 +98,8 @@ pub(crate) fn GlobalAudioBar(media_vm: Handle<MediaPlayerViewModel>, palette: Cr
 fn GlobalAudioBarContent(
     audio: ActiveAudio,
     toggle_nonce: u64,
+    queue: AudioQueueState,
+    queue_open: bool,
     media_vm: Handle<MediaPlayerViewModel>,
     palette: CrangramPalette,
 ) {
@@ -74,16 +110,22 @@ fn GlobalAudioBarContent(
         MediaPlayback::Once,
     );
     let play_pause = rememberPlayPauseButtonState(&player);
+    let playback_state = rememberPlayerState(&player).value();
     LaunchedEffect((audio.stream.clone(), toggle_nonce), async move |_| {
         if toggle_nonce > 0 {
             play_pause.on_click();
         }
     });
+    LaunchedEffect((audio.stream.clone(), playback_state), async move |_| {
+        if playback_state == PlayerState::Ended {
+            media_vm.get().on_audio_next(AudioStepTrigger::AutoEnd);
+        }
+    });
     let (chat, message_id) = (audio.stream.chat(), audio.stream.message_id());
-    Box(
+    Column(
         crate::glass::floating_bar(entering(Modifier::empty(), Entrance::Piece(0)), palette)
             .test_tag("global-audio-bar"),
-        BoxSpec::new(),
+        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(4.0)),
         move || {
             AudioPlayerBar(
                 player.clone(),
@@ -95,6 +137,190 @@ fn GlobalAudioBarContent(
                 },
                 move || AudioBarActions(chat, message_id, media_vm, palette),
             );
+            AudioQueueControlsRow(queue.clone(), queue_open, media_vm, palette);
+            if queue_open {
+                AudioQueueDrawer(queue.clone(), media_vm, palette);
+            }
+        },
+    );
+}
+
+#[composable]
+fn AudioQueueControlsRow(
+    queue: AudioQueueState,
+    queue_open: bool,
+    media_vm: Handle<MediaPlayerViewModel>,
+    palette: CrangramPalette,
+) {
+    let shuffle_on = queue.shuffle;
+    let repeat_mode = queue.repeat;
+    let track_count = queue.tracks.len();
+    FlowRow(
+        Modifier::empty()
+            .fill_max_width()
+            .padding_symmetric(10.0, 4.0)
+            .test_tag("audio-queue-controls"),
+        FlowSpec::new()
+            .main_axis_spacing(6.0)
+            .cross_axis_spacing(4.0),
+        move || {
+            PillButton(
+                "Prev".to_owned(),
+                palette.surface,
+                palette.text_primary,
+                Modifier::empty().test_tag("audio-bar-prev-btn"),
+                move || media_vm.get().on_audio_previous(),
+            );
+            PillButton(
+                "Next".to_owned(),
+                palette.surface,
+                palette.text_primary,
+                Modifier::empty().test_tag("audio-bar-next-btn"),
+                move || media_vm.get().on_audio_next(AudioStepTrigger::Manual),
+            );
+            PillButton(
+                if shuffle_on {
+                    "Shuffle: On".to_owned()
+                } else {
+                    "Shuffle: Off".to_owned()
+                },
+                if shuffle_on {
+                    palette.accent_soft
+                } else {
+                    palette.surface
+                },
+                if shuffle_on {
+                    palette.accent_text
+                } else {
+                    palette.text_primary
+                },
+                Modifier::empty().test_tag("audio-bar-shuffle-btn"),
+                move || media_vm.get().on_toggle_audio_shuffle(),
+            );
+            PillButton(
+                repeat_mode.label().to_owned(),
+                if repeat_mode == AudioRepeatMode::Off {
+                    palette.surface
+                } else {
+                    palette.accent_soft
+                },
+                if repeat_mode == AudioRepeatMode::Off {
+                    palette.text_primary
+                } else {
+                    palette.accent_text
+                },
+                Modifier::empty().test_tag("audio-bar-repeat-btn"),
+                move || media_vm.get().on_cycle_audio_repeat(),
+            );
+            PillButton(
+                format!("Queue ({track_count})"),
+                if queue_open {
+                    palette.accent_soft
+                } else {
+                    palette.surface
+                },
+                if queue_open {
+                    palette.accent_text
+                } else {
+                    palette.text_primary
+                },
+                Modifier::empty().test_tag("audio-bar-queue-btn"),
+                move || media_vm.get().on_toggle_audio_queue_panel(),
+            );
+        },
+    );
+}
+
+#[composable]
+fn AudioQueueDrawer(
+    queue: AudioQueueState,
+    media_vm: Handle<MediaPlayerViewModel>,
+    palette: CrangramPalette,
+) {
+    let active_idx = queue.current_index;
+    let tracks = queue.tracks;
+    Column(
+        Modifier::empty()
+            .fill_max_width()
+            .padding_symmetric(10.0, 6.0)
+            .test_tag("audio-queue-panel"),
+        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(4.0)),
+        move || {
+            GlassHairline(palette, 0.0, 0.0);
+            Row(
+                Modifier::empty().fill_max_width(),
+                RowSpec::new()
+                    .horizontal_arrangement(LinearArrangement::SpaceBetween)
+                    .vertical_alignment(VerticalAlignment::CenterVertically),
+                move || {
+                    TextWithOptions(
+                        "Up Next",
+                        Modifier::empty(),
+                        text_style(12.0, FontWeight::SEMI_BOLD, palette.text_secondary),
+                        single_line_options(),
+                    );
+                    PillButton(
+                        "Clear".to_owned(),
+                        palette.danger_soft,
+                        palette.danger_red,
+                        Modifier::empty().test_tag("audio-queue-clear-btn"),
+                        move || media_vm.get().on_clear_audio_queue(),
+                    );
+                },
+            );
+            for (idx, track) in tracks.iter().take(8).enumerate() {
+                let is_active = active_idx == Some(idx);
+                let title = match track.performer.as_deref() {
+                    Some(artist) => format!("{} — {artist}", track.title),
+                    None => track.title.clone(),
+                };
+                let item_tag = format!("audio-queue-item-{idx}");
+                let remove_tag = format!("audio-queue-remove-{idx}");
+                Row(
+                    Modifier::empty()
+                        .fill_max_width()
+                        .rounded_corners(10.0)
+                        .background(if is_active {
+                            palette.accent_soft
+                        } else {
+                            palette.surface
+                        })
+                        .padding_symmetric(8.0, 4.0)
+                        .test_tag(&item_tag)
+                        .clickable(move |_| media_vm.get().on_select_queue_track(idx)),
+                    RowSpec::new()
+                        .horizontal_arrangement(LinearArrangement::SpaceBetween)
+                        .vertical_alignment(VerticalAlignment::CenterVertically),
+                    move || {
+                        TextWithOptions(
+                            title.clone(),
+                            Modifier::empty().weight(1.0),
+                            text_style(
+                                12.0,
+                                if is_active {
+                                    FontWeight::BOLD
+                                } else {
+                                    FontWeight::NORMAL
+                                },
+                                if is_active {
+                                    palette.accent_text
+                                } else {
+                                    palette.text_primary
+                                },
+                            ),
+                            single_line_options(),
+                        );
+                        Text(
+                            "Remove",
+                            Modifier::empty()
+                                .padding_symmetric(6.0, 2.0)
+                                .test_tag(&remove_tag)
+                                .clickable(move |_| media_vm.get().on_remove_queue_track(idx)),
+                            text_style(11.0, FontWeight::MEDIUM, palette.danger_red),
+                        );
+                    },
+                );
+            }
         },
     );
 }
@@ -125,6 +351,8 @@ fn seconds(whole: i32) -> Option<Duration> {
 fn GlobalAudioBarContent(
     audio: ActiveAudio,
     _toggle_nonce: u64,
+    queue: AudioQueueState,
+    queue_open: bool,
     media_vm: Handle<MediaPlayerViewModel>,
     palette: CrangramPalette,
 ) {
@@ -153,13 +381,19 @@ fn GlobalAudioBarContent(
                     VectorIcon(IconKind::Speaker, palette.accent, 18.0);
                     TextWithOptions(
                         format!("{display_row} · {dur_row}"),
-                        Modifier::empty().weight(1.0),
+                        Modifier::empty()
+                            .weight(1.0)
+                            .test_tag("global-audio-bar-title"),
                         text_style(12.5, FontWeight::SEMI_BOLD, palette.text_primary),
                         single_line_options(),
                     );
                     AudioBarActions(chat, message_id, media_vm, palette);
                 },
             );
+            AudioQueueControlsRow(queue.clone(), queue_open, media_vm, palette);
+            if queue_open {
+                AudioQueueDrawer(queue.clone(), media_vm, palette);
+            }
         },
     );
 }
@@ -206,7 +440,7 @@ fn VideoPlayerModalBody(
         let stream = video.stream.clone();
         let duration = video.duration_secs;
         let start = video.start;
-        cranpose::DisposableEffect((player.id(), stream.clone()), move |scope| {
+        DisposableEffect((player.id(), stream.clone()), move |scope| {
             handle.set_media_items(vec![item], 0, start);
             handle.prepare();
             handle.play();
