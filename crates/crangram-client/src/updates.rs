@@ -404,6 +404,9 @@ pub fn input_peer_to_chat_id(peer: &enums::InputPeer, self_user_id: Option<i64>)
     }
 }
 
+/// Label for a channel that Telegram cannot resolve.
+pub(crate) const CHANNEL_UNAVAILABLE: &str = "Channel unavailable";
+
 /// Formats an [`RpcErrorInfo`] into a user-friendly string (handling `FLOOD_WAIT_X`).
 #[must_use]
 pub fn format_rpc_error(error: &RpcErrorInfo) -> String {
@@ -411,7 +414,7 @@ pub fn format_rpc_error(error: &RpcErrorInfo) -> String {
         return format!("Too many attempts — wait {wait_secs}s");
     }
     match error.message.as_str() {
-        "CHANNEL_INVALID" | "CHANNEL_PRIVATE" => "Channel unavailable".to_owned(),
+        "CHANNEL_INVALID" | "CHANNEL_PRIVATE" => CHANNEL_UNAVAILABLE.to_owned(),
         "PHONE_NUMBER_INVALID" => "Invalid phone number".to_owned(),
         "FIRSTNAME_INVALID" => "Enter a valid first name.".to_owned(),
         "LASTNAME_INVALID" => "Enter a valid last name.".to_owned(),

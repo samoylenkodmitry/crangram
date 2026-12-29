@@ -340,3 +340,26 @@ fn a_supergroup_profile_has_members_and_keeps_its_leave_action() {
     robot.wait_for_motion();
     assert!(cmds.borrow().iter().any(|cmd|matches!(cmd,ClientCommand::UpdateChannelMembership{chat,action:ChannelMembershipAction::Leave} if *chat==group)));
 }
+
+#[test]
+fn a_limited_profile_can_browse_saved_media_without_server_actions() {
+    let group = ChatId::Channel(701);
+    let mut snap = conversation();
+    let mut info = group_info(group, "Readers", false);
+    info.extended.local_preview = true;
+    snap.chat_info = Some(info);
+    let cmds = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&cmds);
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+    robot.set_viewport(320, 640);
+    robot.wait_for_motion();
+    robot.find_by_tag("info-local-preview").assert_exists();
+    robot
+        .find_by_text("No saved items in this tab")
+        .assert_exists();
+    assert!(!robot.find_by_tag("info-more").exists());
+    assert!(!robot.find_by_tag("chat-info-invites").exists());
+    assert!(robot.find_by_tag("shared-tab-files").click());
+    robot.wait_for_motion();
+    assert!(cmds.borrow().iter().any(|cmd|matches!(cmd, ClientCommand::LoadSharedMedia {chat, tab:SharedMediaTab::Files} if *chat == group)));
+}

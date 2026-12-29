@@ -1556,6 +1556,9 @@ pub(crate) fn ingest_users_chats(
             }
         }
     }
+    if !chats.is_empty() {
+        super::chat_info::resume_preview(c);
+    }
 }
 
 pub(crate) fn queue_peer_avatar(c: &mut TelegramClient, chat: ChatId) {

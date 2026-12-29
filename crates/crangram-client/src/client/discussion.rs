@@ -339,10 +339,10 @@ fn locate(c: &mut TelegramClient, target: DiscussionTarget) {
             );
         }
         None => {
-            let channel = enums::InputChannel::InputChannel(types::InputChannel {
-                channel_id: target.channel_id,
-                access_hash: c.access_hash_for(channel),
-            });
+            let Some(channel) = c.input_channel_for(target.channel_id) else {
+                fail(c, crate::updates::CHANNEL_UNAVAILABLE.to_owned());
+                return;
+            };
             request(
                 c,
                 &functions::channels::GetFullChannel { channel },

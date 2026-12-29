@@ -137,3 +137,181 @@ fn rejected_and_malformed_leave_replies_keep_the_group_and_its_membership() {
         assert!(snapshot.chat_info.as_ref().expect("profile").is_member);
     }
 }
+
+/// A preview may contain just a photo-only peer or refer to a missing channel.
+#[test]
+fn limited_profiles_show_local_data_without_invalid_channel_requests() {
+    use crangram_client::SharedMediaTab;
+    use crangram_tl::api::functions::messages::Search;
+
+    let unknown = ChatId::Channel(703);
+    let mut app = SignedIn::new(|query| {
+        if GetDialogs::from_bytes(query).is_ok_and(|req| req.folder_id != Some(1)) {
+            let mut page = types::messages::Dialogs::from_bytes(&dialogs()).expect("dialogs");
+            if let enums::Chat::Channel(group) = &mut page.chats[1] {
+                group.min = true;
+            }
+            return Reply::Result(page.to_bytes());
+        }
+        if let Ok(req) = GetFullChannel::from_bytes(query)
+            && let enums::InputChannel::InputChannel(peer) = req.channel
+        {
+            assert_eq!(peer.channel_id, NEWS, "invalid profile request");
+            assert_eq!(peer.access_hash, NEWS * 100);
+            return Reply::Result(detail(NEWS, None).to_bytes());
+        }
+        if let Ok(req) = Search::from_bytes(query)
+            && let enums::InputPeer::Channel(peer) = req.peer
+        {
+            assert_eq!(peer.channel_id, NEWS, "invalid shared media request");
+            assert_eq!(peer.access_hash, NEWS * 100);
+        }
+        Reply::Silence
+    });
+    assert!(app.tick_until(|c| c.snapshot_ref().dialogs.len() >= 2));
+    for chat in [GROUP_CHAT, unknown] {
+        app.client.dispatch(ClientCommand::OpenChatInfo(chat));
+        app.client.tick();
+        let info = app
+            .client
+            .snapshot_ref()
+            .chat_info
+            .as_ref()
+            .expect("profile");
+        assert_eq!(info.chat, chat);
+        assert!(info.extended.local_preview);
+        assert!(
+            !info.loading && !info.shared_loading,
+            "missing channel access left a spinner"
+        );
+        if chat == GROUP_CHAT {
+            assert_eq!(info.title, "Readers");
+        }
+        app.client.dispatch(ClientCommand::LoadSharedMedia {
+            chat,
+            tab: SharedMediaTab::Files,
+        });
+        app.client.tick();
+        let info = app.client.snapshot_ref().chat_info.as_ref().expect("files");
+        assert_eq!(info.active_tab, SharedMediaTab::Files);
+        assert!(!info.shared_loading);
+    }
+    app.client.dispatch(ClientCommand::OpenChatInfo(NEWS_CHAT));
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .chat_info
+            .as_ref()
+            .is_some_and(|info| info.chat == NEWS_CHAT && !info.loading)
+    }));
+}
+
+#[test]
+fn a_new_channel_record_restores_the_visible_profile_and_selected_tab() {
+    use crangram_client::SharedMediaTab;
+    use crangram_tl::api::functions::messages::Search;
+
+    let chat = ChatId::Channel(703);
+    let mut app = SignedIn::new(|query| {
+        if GetDialogs::from_bytes(query).is_ok_and(|req| req.folder_id != Some(1)) {
+            return Reply::Result(dialogs());
+        }
+        if let Ok(req) = GetFullChannel::from_bytes(query)
+            && let enums::InputChannel::InputChannel(peer) = req.channel
+        {
+            assert_eq!(peer.channel_id, 703);
+            assert_eq!(peer.access_hash, 70300);
+            return Reply::Result(detail(703, Some(NEWS)).to_bytes());
+        }
+        if let Ok(req) = Search::from_bytes(query)
+            && let enums::InputPeer::Channel(peer) = req.peer
+        {
+            assert_eq!(peer.channel_id, 703);
+            assert_eq!(peer.access_hash, 70300);
+            assert!(matches!(
+                req.filter,
+                enums::MessagesFilter::InputMessagesFilterDocument(_)
+            ));
+            return Reply::Result(super::super::support::history(&[]));
+        }
+        Reply::Silence
+    });
+    assert!(app.tick_until(|c| c.snapshot_ref().dialogs.len() >= 2));
+    app.client.dispatch(ClientCommand::OpenChatInfo(chat));
+    app.client.dispatch(ClientCommand::LoadSharedMedia {
+        chat,
+        tab: SharedMediaTab::Files,
+    });
+    app.client.tick();
+    assert!(
+        app.client
+            .snapshot_ref()
+            .chat_info
+            .as_ref()
+            .expect("limited")
+            .extended
+            .local_preview
+    );
+    app.deliver(
+        enums::Updates::Updates(Box::new(types::Updates {
+            updates: vec![],
+            users: vec![],
+            chats: vec![sample_channel(703, 70300, "Readers", false, true, None)],
+            date: 1_700_000_500,
+            seq: 1,
+        }))
+        .to_bytes(),
+    );
+    assert!(
+        app.tick_until(
+            |c| c.snapshot_ref().chat_info.as_ref().is_some_and(|info| !info
+                .extended
+                .local_preview
+                && !info.loading
+                && !info.shared_loading)
+        )
+    );
+    let info = app
+        .client
+        .snapshot_ref()
+        .chat_info
+        .as_ref()
+        .expect("loaded");
+    assert_eq!(info.chat, chat);
+    assert_eq!(info.title, "Readers");
+    assert_eq!(info.linked_chat_id, Some(NEWS_CHAT));
+    assert_eq!(info.active_tab, SharedMediaTab::Files);
+}
+
+#[test]
+fn a_missing_discussion_channel_fails_locally_without_a_raw_rpc_error() {
+    use crangram_client::{DiscussionAction, DiscussionStatus, DiscussionTarget};
+
+    let mut app = SignedIn::new(|query| {
+        if GetDialogs::from_bytes(query).is_ok_and(|req| req.folder_id != Some(1)) {
+            return Reply::Result(dialogs());
+        }
+        assert!(
+            GetFullChannel::from_bytes(query).is_err(),
+            "a missing peer reached Telegram"
+        );
+        Reply::Silence
+    });
+    assert!(app.tick_until(|c| c.snapshot_ref().dialogs.len() >= 2));
+    let target = DiscussionTarget {
+        channel_id: 703,
+        post_id: None,
+    };
+    app.client
+        .dispatch(ClientCommand::OpenChat(Some(ChatId::Channel(
+            target.channel_id,
+        ))));
+    app.client
+        .dispatch(ClientCommand::Discussion(target, DiscussionAction::Open));
+    app.client.tick();
+    let snapshot = app.client.snapshot_ref();
+    assert_eq!(
+        snapshot.discussion.as_ref().expect("discussion").status,
+        DiscussionStatus::Failed("Channel unavailable".into())
+    );
+    assert!(snapshot.status_banner.is_none());
+}

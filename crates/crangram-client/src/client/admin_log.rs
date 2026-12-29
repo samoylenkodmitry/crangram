@@ -92,9 +92,9 @@ pub(crate) fn handle_open_or_filter(
         return;
     }
 
-    let Some(channel) = input_channel(c, cid) else {
+    let Some(channel) = c.input_channel_for(cid) else {
         c.admin_log.loading = false;
-        c.admin_log.error = Some("Channel access hash is unavailable".into());
+        c.admin_log.error = Some(crate::updates::CHANNEL_UNAVAILABLE.into());
         c.mark_dirty_slices(DirtySlices::CHAT_INFO);
         return;
     };
@@ -188,8 +188,8 @@ pub(crate) fn handle_load_more(c: &mut TelegramClient, chat: ChatId) {
         set_error(c, "Reconnect to load older admin log events");
         return;
     }
-    let Some(channel) = input_channel(c, cid) else {
-        set_error(c, "Channel access hash is unavailable");
+    let Some(channel) = c.input_channel_for(cid) else {
+        set_error(c, crate::updates::CHANNEL_UNAVAILABLE);
         return;
     };
 
@@ -350,8 +350,8 @@ pub(crate) fn handle_set_antispam(c: &mut TelegramClient, chat: ChatId, setting:
         set_error(c, "Reconnect to update anti-spam settings");
         return;
     }
-    let Some(channel) = input_channel(c, cid) else {
-        set_error(c, "Channel access hash is unavailable");
+    let Some(channel) = c.input_channel_for(cid) else {
+        set_error(c, crate::updates::CHANNEL_UNAVAILABLE);
         return;
     };
 
@@ -412,8 +412,8 @@ pub(crate) fn handle_report_false_positive(c: &mut TelegramClient, chat: ChatId,
         set_error(c, "Reconnect to report anti-spam false positives");
         return;
     }
-    let Some(channel) = input_channel(c, cid) else {
-        set_error(c, "Channel access hash is unavailable");
+    let Some(channel) = c.input_channel_for(cid) else {
+        set_error(c, crate::updates::CHANNEL_UNAVAILABLE);
         return;
     };
 
@@ -912,17 +912,6 @@ fn register_actor(c: &mut TelegramClient, user_id: i64) {
         name,
         username,
     });
-}
-
-fn input_channel(c: &TelegramClient, channel_id: i64) -> Option<enums::InputChannel> {
-    let rec = c.chats.get(&channel_id)?;
-    if rec.access_hash == 0 {
-        return None;
-    }
-    Some(enums::InputChannel::InputChannel(types::InputChannel {
-        channel_id,
-        access_hash: rec.access_hash,
-    }))
 }
 
 fn cache_users(c: &mut TelegramClient, users: &[enums::User]) {

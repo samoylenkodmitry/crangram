@@ -1216,7 +1216,7 @@ pub struct ChatInfoView {
     pub members: Vec<ChatMemberSummary>,
     /// Whether this user is currently blocked.
     pub blocked: bool,
-    /// Whether this chat is a channel or megagroup.
+    /// Whether this profile belongs to a broadcast channel. Supergroups show members.
     pub is_channel: bool,
     /// Whether the logged-in user is currently a member/subscriber.
     pub is_member: bool,

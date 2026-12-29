@@ -5,7 +5,7 @@ use crangram_tl::{
     api::{enums, functions, types},
 };
 
-use super::{PendingRpc, TelegramClient, input_channel, sync, tracked_rpc};
+use super::{PendingRpc, TelegramClient, sync, tracked_rpc};
 use crate::{
     ChatId, DirtySlices, EditableChatKind,
     discussion_link::{
@@ -102,7 +102,7 @@ fn request(c: &mut TelegramClient, chat: ChatId, step: Step, rpc: &impl TlFuncti
 
 fn channel(c: &TelegramClient, id: i64) -> Option<enums::InputChannel> {
     c.chats.get(&id).filter(|r| r.is_channel)?;
-    input_channel(c, id)
+    c.input_channel_for(id)
 }
 
 pub(in crate::client) fn dispatch(c: &mut TelegramClient, chat: ChatId, action: Action) {
