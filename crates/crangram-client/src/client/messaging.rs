@@ -47,11 +47,11 @@ pub(crate) enum MessageOrigin {
 pub(crate) fn handle_send_text(
     c: &mut TelegramClient,
     chat: ChatId,
-    text: String,
-    entities: Vec<TextSpan>,
+    crate::RichText { text, entities }: crate::RichText,
     reply_to_id: Option<i64>,
     quote: Option<crate::MessageQuote>,
     delivery_mode: SendDeliveryMode,
+    preview: crate::LinkPreview,
 ) {
     let trimmed_start = text.trim_start();
     let lead = text.len() - trimmed_start.len();
@@ -91,6 +91,7 @@ pub(crate) fn handle_send_text(
     let Some(peer) = c.input_peer_for(chat) else {
         return;
     };
+    let preview = preview.checked(&body, &adjusted_entities);
     let tl_entities = encode_entities(&body, &adjusted_entities);
     if schedule.is_none() {
         let reply_preview = quote
@@ -132,10 +133,19 @@ pub(crate) fn handle_send_text(
         quote.apply(&mut reply_to);
     }
     let req = text_request(peer, body, tl_entities, reply_to, random_id, delivery_mode);
+    let pending = PendingRpc::SendText {
+        chat,
+        random_id,
+        preview: preview.layout(),
+    };
+    let req = super::text_request::TextRequest::new(req, preview);
     if let Some(date) = schedule {
         super::scheduled_text::send(c, chat, date, req);
     } else {
-        c.send_rpc_tracked(&req, PendingRpc::SendText { chat, random_id });
+        match req {
+            super::text_request::TextRequest::Plain(rpc) => c.send_rpc_tracked(&rpc, pending),
+            super::text_request::TextRequest::Preview(rpc) => c.send_rpc_tracked(&rpc, pending),
+        }
     }
 }
 
@@ -211,6 +221,7 @@ pub(crate) fn handle_edit_message(
     chat: ChatId,
     message_id: i64,
     text: String,
+    preview: crate::LinkPreview,
 ) {
     if chat.is_secret() {
         return;
@@ -226,16 +237,18 @@ pub(crate) fn handle_edit_message(
         .or_else(|| super::discussion::find_message(c, chat, message_id))
     {
         parsed.preserve_quotes(&original.text, &original.entities);
+        parsed.preserve_links(&original.text, &original.entities);
     }
     let body = parsed.text;
     let tl_entities = encode_entities(&body, &parsed.entities);
+    let preview = preview.checked(&body, &parsed.entities);
     let req = functions::messages::EditMessage {
-        no_webpage: false,
-        invert_media: false,
+        no_webpage: preview == crate::LinkPreview::Hidden,
+        invert_media: preview.above(),
         peer,
         id: message_id as i32,
         message: Some(body.clone()),
-        media: None,
+        media: preview.into_media(),
         reply_markup: None,
         entities: (!tl_entities.is_empty()).then_some(tl_entities),
         schedule_date: None,
@@ -343,6 +356,10 @@ pub(crate) fn handle_toggle_reaction(
     let Some(peer) = c.input_peer_for(chat) else {
         return;
     };
+    if matches!(chat,ChatId::User(uid) if Some(uid)==c.session.user_id) {
+        super::saved::toggle_tag(c, message_id, emoji);
+        return;
+    }
     let already_chosen = c
         .messages
         .get(&chat.stable_key())
@@ -774,6 +791,7 @@ pub(crate) fn on_sent_message(
     random_id: i64,
     body: &[u8],
     now_ms: u64,
+    preview: Option<crate::PreviewLayout>,
 ) {
     if let Ok(updates) = enums::Updates::from_bytes(body) {
         match updates {
@@ -801,7 +819,13 @@ pub(crate) fn on_sent_message(
                         msg.ttl_seconds = ttl;
                     }
                     if let Some((Some(att), _, _)) = &media_extracted {
-                        msg.attachment = Some(att.clone());
+                        let mut card = att.clone();
+                        if let (Some(chosen), MessageAttachment::WebPage { layout, .. }) =
+                            (preview, &mut card)
+                        {
+                            *layout = chosen;
+                        }
+                        msg.attachment = Some(card);
                     }
                 }
                 if let Some((_, auto_dl, deferred_dl)) = media_extracted {
@@ -1372,12 +1396,17 @@ pub(crate) fn preserve_local_bytes(
             *bytes = old_bytes;
         }
         (
-            MessageAttachment::WebPage { photo_bytes, .. },
             MessageAttachment::WebPage {
+                page_id,
+                photo_bytes,
+                ..
+            },
+            MessageAttachment::WebPage {
+                page_id: old_id,
                 photo_bytes: old_bytes,
                 ..
             },
-        ) if photo_bytes.is_none() && old_bytes.is_some() => {
+        ) if *page_id == old_id && photo_bytes.is_none() && old_bytes.is_some() => {
             *photo_bytes = old_bytes;
         }
         _ => {}

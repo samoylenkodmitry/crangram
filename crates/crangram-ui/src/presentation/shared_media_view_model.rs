@@ -49,6 +49,17 @@ impl SharedMediaViewModel {
     pub(crate) fn on_browse(&self) {
         self.action.set(MediaAction::Browse);
     }
+    pub(crate) fn calendar(
+        &self,
+        scope: MainScope,
+        tab: SharedMediaTab,
+    ) -> super::CalendarViewModel {
+        super::CalendarViewModel::new(
+            scope,
+            crangram_client::CalendarSource::Shared(self.chat, tab),
+            self.telegram.clone(),
+        )
+    }
     pub(crate) fn on_calendar(&self, current: Option<HistoryDay>) {
         if let Some(day) =
             current.or_else(|| HistoryDay::from_unix_seconds(crangram_client::schedule_now()))
