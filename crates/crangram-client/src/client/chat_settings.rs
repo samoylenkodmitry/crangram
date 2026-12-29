@@ -60,7 +60,7 @@ pub(crate) fn handle_open_settings(c: &mut TelegramClient, chat: ChatId) {
     let no_forwards = rec.is_some_and(|r| r.protected);
     let signatures_enabled = rec.is_some_and(|r| r.signatures);
     let signature_profiles_enabled = rec.is_some_and(|r| r.signature_profiles);
-    let can_change_info = rec.is_none_or(|r| r.can_change_info);
+    let can_change_info = rec.is_some_and(|r| r.can_change_info);
 
     c.chat_settings = ChatSettingsState {
         chat: Some(chat),
@@ -171,6 +171,8 @@ pub(crate) fn on_full_settings_result(c: &mut TelegramClient, chat: ChatId, body
         c.chat_settings.signatures_enabled = r.signatures;
         c.chat_settings.signature_profiles_enabled = r.signature_profiles;
         c.chat_settings.can_change_info = r.can_change_info;
+    } else {
+        c.chat_settings.can_change_info = false;
     }
     c.chat_settings.can_migrate =
         c.chat_settings.kind == EditableChatKind::BasicGroup && c.chat_settings.can_change_info;
@@ -195,7 +197,7 @@ pub(crate) fn handle_update_identity(
     title: String,
     about: String,
 ) {
-    if !require_loaded_target(c, chat) {
+    if !require_info_permission(c, chat) {
         return;
     }
     let clean_title = title.trim().to_owned();
@@ -300,7 +302,7 @@ pub(crate) fn handle_update_identity(
         }
     }
 
-    c.chat_settings.busy = sent > 0 || has_pending_mutations(&c.pending_rpcs);
+    c.chat_settings.busy = sent > 0 || has_pending_mutations(&c.pending_rpcs, chat);
     c.chat_settings.error = first_error;
     c.mark_dirty_slices(DirtySlices::CHAT_INFO);
 }
@@ -313,7 +315,7 @@ pub(crate) fn on_edit_title_result(
     now_ms: u64,
 ) {
     if enums::Updates::from_bytes(body).is_err() {
-        c.chat_settings.busy = has_pending_mutations(&c.pending_rpcs);
+        c.chat_settings.busy = has_pending_mutations(&c.pending_rpcs, chat);
         c.chat_settings.error = Some("Unexpected title update reply from Telegram".into());
         c.mark_dirty_slices(DirtySlices::CHAT_INFO);
         return;
@@ -338,7 +340,7 @@ pub(crate) fn on_edit_title_result(
             c.chat_settings.status_message = Some("Group identity updated".into());
         }
     }
-    c.chat_settings.busy = has_pending_mutations(&c.pending_rpcs);
+    c.chat_settings.busy = has_pending_mutations(&c.pending_rpcs, chat);
     c.mark_dirty_slices(DirtySlices::CHAT_INFO.union(DirtySlices::DIALOGS));
 }
 
@@ -348,7 +350,7 @@ pub(crate) fn on_edit_about_result(
     about: String,
     body: &[u8],
 ) {
-    c.chat_settings.busy = has_pending_mutations(&c.pending_rpcs);
+    c.chat_settings.busy = has_pending_mutations(&c.pending_rpcs, chat);
     if !matches!(bool::from_bytes(body), Ok(true)) {
         if c.chat_settings.chat == Some(chat) {
             c.chat_settings.error = Some("Telegram declined updating the description".into());
@@ -371,7 +373,7 @@ pub(crate) fn on_edit_about_result(
 }
 
 pub(crate) fn handle_check_username(c: &mut TelegramClient, chat: ChatId, raw_username: String) {
-    if !require_loaded_target(c, chat) {
+    if !require_username_permission(c, chat) {
         return;
     }
     let ChatId::Channel(cid) = chat else {
@@ -472,7 +474,7 @@ pub(crate) fn on_check_username_error(
 }
 
 pub(crate) fn handle_update_username(c: &mut TelegramClient, chat: ChatId, raw_username: String) {
-    if !require_loaded_target(c, chat) {
+    if !require_username_permission(c, chat) {
         return;
     }
     let ChatId::Channel(cid) = chat else {
@@ -513,7 +515,7 @@ pub(crate) fn handle_update_username(c: &mut TelegramClient, chat: ChatId, raw_u
             username: clean,
         },
     ) {
-        c.chat_settings.busy = has_pending_mutations(&c.pending_rpcs);
+        c.chat_settings.busy = has_pending_mutations(&c.pending_rpcs, chat);
         c.chat_settings.error = Some(reason);
     }
     c.mark_dirty_slices(DirtySlices::CHAT_INFO);
@@ -525,7 +527,7 @@ pub(crate) fn on_update_username_result(
     username: String,
     body: &[u8],
 ) {
-    c.chat_settings.busy = has_pending_mutations(&c.pending_rpcs);
+    c.chat_settings.busy = has_pending_mutations(&c.pending_rpcs, chat);
     if !matches!(bool::from_bytes(body), Ok(true)) {
         if c.chat_settings.chat == Some(chat) {
             c.chat_settings.error = Some("Telegram declined updating the public username".into());
@@ -562,7 +564,7 @@ pub(crate) fn handle_set_pre_history_hidden(
     chat: ChatId,
     visibility: PreHistoryVisibility,
 ) {
-    if !require_loaded_target(c, chat) {
+    if !require_info_permission(c, chat) {
         return;
     }
     if c.chat_settings.kind != EditableChatKind::Supergroup {
@@ -593,7 +595,7 @@ pub(crate) fn handle_set_pre_history_hidden(
         },
         PendingRpc::TogglePreHistoryHidden { chat, visibility },
     ) {
-        c.chat_settings.busy = has_pending_mutations(&c.pending_rpcs);
+        c.chat_settings.busy = has_pending_mutations(&c.pending_rpcs, chat);
         c.chat_settings.error = Some(reason);
     }
     c.mark_dirty_slices(DirtySlices::CHAT_INFO);
@@ -607,7 +609,7 @@ pub(crate) fn on_toggle_pre_history_result(
     now_ms: u64,
 ) {
     if enums::Updates::from_bytes(body).is_err() {
-        c.chat_settings.busy = has_pending_mutations(&c.pending_rpcs);
+        c.chat_settings.busy = has_pending_mutations(&c.pending_rpcs, chat);
         c.chat_settings.error = Some("Unexpected history visibility reply from Telegram".into());
         c.mark_dirty_slices(DirtySlices::CHAT_INFO);
         return;
@@ -623,7 +625,7 @@ pub(crate) fn on_toggle_pre_history_result(
             "Chat history visible for new members".into()
         });
     }
-    c.chat_settings.busy = has_pending_mutations(&c.pending_rpcs);
+    c.chat_settings.busy = has_pending_mutations(&c.pending_rpcs, chat);
     c.mark_dirty_slices(DirtySlices::CHAT_INFO);
 }
 
@@ -632,7 +634,7 @@ pub(crate) fn handle_set_signatures(
     chat: ChatId,
     options: SignatureOptions,
 ) {
-    if !require_loaded_target(c, chat) {
+    if !require_info_permission(c, chat) {
         return;
     }
     if c.chat_settings.kind != EditableChatKind::Channel {
@@ -670,7 +672,7 @@ pub(crate) fn handle_set_signatures(
             options: normalized,
         },
     ) {
-        c.chat_settings.busy = has_pending_mutations(&c.pending_rpcs);
+        c.chat_settings.busy = has_pending_mutations(&c.pending_rpcs, chat);
         c.chat_settings.error = Some(reason);
     }
     c.mark_dirty_slices(DirtySlices::CHAT_INFO);
@@ -684,7 +686,7 @@ pub(crate) fn on_toggle_signatures_result(
     now_ms: u64,
 ) {
     if enums::Updates::from_bytes(body).is_err() {
-        c.chat_settings.busy = has_pending_mutations(&c.pending_rpcs);
+        c.chat_settings.busy = has_pending_mutations(&c.pending_rpcs, chat);
         c.chat_settings.error = Some("Unexpected signatures reply from Telegram".into());
         c.mark_dirty_slices(DirtySlices::CHAT_INFO);
         return;
@@ -706,7 +708,7 @@ pub(crate) fn on_toggle_signatures_result(
             "Author signatures disabled".into()
         });
     }
-    c.chat_settings.busy = has_pending_mutations(&c.pending_rpcs);
+    c.chat_settings.busy = has_pending_mutations(&c.pending_rpcs, chat);
     c.mark_dirty_slices(DirtySlices::CHAT_INFO);
 }
 
@@ -715,7 +717,7 @@ pub(crate) fn handle_set_content_protection(
     chat: ChatId,
     protection: ContentProtection,
 ) {
-    if !require_loaded_target(c, chat) {
+    if !require_info_permission(c, chat) {
         return;
     }
     if !c.link.is_ready() {
@@ -740,7 +742,7 @@ pub(crate) fn handle_set_content_protection(
         },
         PendingRpc::ToggleNoForwards { chat, protection },
     ) {
-        c.chat_settings.busy = has_pending_mutations(&c.pending_rpcs);
+        c.chat_settings.busy = has_pending_mutations(&c.pending_rpcs, chat);
         c.chat_settings.error = Some(reason);
     }
     c.mark_dirty_slices(DirtySlices::CHAT_INFO);
@@ -754,7 +756,7 @@ pub(crate) fn on_toggle_no_forwards_result(
     now_ms: u64,
 ) {
     if enums::Updates::from_bytes(body).is_err() {
-        c.chat_settings.busy = has_pending_mutations(&c.pending_rpcs);
+        c.chat_settings.busy = has_pending_mutations(&c.pending_rpcs, chat);
         c.chat_settings.error = Some("Unexpected content protection reply from Telegram".into());
         c.mark_dirty_slices(DirtySlices::CHAT_INFO);
         return;
@@ -775,12 +777,12 @@ pub(crate) fn on_toggle_no_forwards_result(
             "Content protection disabled".into()
         });
     }
-    c.chat_settings.busy = has_pending_mutations(&c.pending_rpcs);
+    c.chat_settings.busy = has_pending_mutations(&c.pending_rpcs, chat);
     c.mark_dirty_slices(DirtySlices::CHAT_INFO.union(DirtySlices::MESSAGES));
 }
 
 pub(crate) fn handle_migrate_chat(c: &mut TelegramClient, chat: ChatId) {
-    if !require_loaded_target(c, chat) {
+    if !require_migrate_permission(c, chat) {
         return;
     }
     let ChatId::Group(cid) = chat else {
@@ -808,7 +810,7 @@ pub(crate) fn handle_migrate_chat(c: &mut TelegramClient, chat: ChatId) {
         &functions::messages::MigrateChat { chat_id: cid },
         PendingRpc::MigrateChat { chat },
     ) {
-        c.chat_settings.busy = has_pending_mutations(&c.pending_rpcs);
+        c.chat_settings.busy = has_pending_mutations(&c.pending_rpcs, chat);
         c.chat_settings.error = Some(reason);
     }
     c.mark_dirty_slices(DirtySlices::CHAT_INFO);
@@ -821,7 +823,7 @@ pub(crate) fn on_migrate_chat_result(
     now_ms: u64,
 ) {
     let Ok(updates) = enums::Updates::from_bytes(body) else {
-        c.chat_settings.busy = has_pending_mutations(&c.pending_rpcs);
+        c.chat_settings.busy = has_pending_mutations(&c.pending_rpcs, old_chat);
         c.chat_settings.error = Some("Unexpected group migration reply from Telegram".into());
         c.mark_dirty_slices(DirtySlices::CHAT_INFO);
         return;
@@ -844,20 +846,24 @@ pub(crate) fn on_migrate_chat_result(
         if let Some(target) = new_chat {
             c.chat_settings.chat = Some(target);
             c.chat_settings.migrated_to = Some(target);
+            if let ChatId::Channel(cid) = target {
+                c.chat_settings.can_change_info =
+                    c.chats.get(&cid).is_some_and(|r| r.can_change_info);
+            }
         }
         c.chat_settings.kind = EditableChatKind::Supergroup;
         c.chat_settings.can_migrate = false;
-        c.chat_settings.can_set_username = true;
+        c.chat_settings.can_set_username = c.chat_settings.can_change_info;
         c.chat_settings.error = None;
         c.chat_settings.status_message = Some("Migrated group to supergroup".into());
         c.status_banner = Some("Migrated group to supergroup".into());
     }
-    c.chat_settings.busy = has_pending_mutations(&c.pending_rpcs);
+    c.chat_settings.busy = has_pending_mutations(&c.pending_rpcs, old_chat);
     c.mark_dirty();
 }
 
 pub(crate) fn on_mutation_error(c: &mut TelegramClient, chat: ChatId, err: &RpcErrorInfo) {
-    c.chat_settings.busy = has_pending_mutations(&c.pending_rpcs);
+    c.chat_settings.busy = has_pending_mutations(&c.pending_rpcs, chat);
     if c.chat_settings.chat == Some(chat) {
         c.chat_settings.error = Some(format_rpc_error(err));
     }
@@ -892,10 +898,51 @@ pub(crate) fn clear_state(c: &mut TelegramClient) {
     c.chat_settings = ChatSettingsState::default();
 }
 
-fn require_loaded_target(c: &mut TelegramClient, chat: ChatId) -> bool {
+fn require_mutation_target(c: &mut TelegramClient, chat: ChatId) -> bool {
     if c.chat_settings.chat != Some(chat) || !c.chat_settings.loaded {
         c.chat_settings.error = Some("Wait for group settings to finish loading".into());
         c.mark_dirty_slices(DirtySlices::CHAT_INFO);
+        return false;
+    }
+    if c.chat_settings.busy || has_pending_mutations(&c.pending_rpcs, chat) {
+        c.chat_settings.error = Some("Wait for the previous settings change to finish".into());
+        c.mark_dirty_slices(DirtySlices::CHAT_INFO);
+        return false;
+    }
+    true
+}
+
+fn require_info_permission(c: &mut TelegramClient, chat: ChatId) -> bool {
+    if !require_mutation_target(c, chat) {
+        return false;
+    }
+    if !c.chat_settings.can_change_info {
+        set_error(c, "You do not have permission to edit group settings");
+        return false;
+    }
+    true
+}
+
+fn require_username_permission(c: &mut TelegramClient, chat: ChatId) -> bool {
+    if !require_mutation_target(c, chat) {
+        return false;
+    }
+    if !c.chat_settings.can_set_username {
+        set_error(
+            c,
+            "You do not have permission to change the public username",
+        );
+        return false;
+    }
+    true
+}
+
+fn require_migrate_permission(c: &mut TelegramClient, chat: ChatId) -> bool {
+    if !require_info_permission(c, chat) {
+        return false;
+    }
+    if !c.chat_settings.can_migrate {
+        set_error(c, "You do not have permission to migrate this group");
         return false;
     }
     true
@@ -917,17 +964,21 @@ fn input_channel(c: &TelegramClient, channel_id: i64) -> Option<enums::InputChan
     }))
 }
 
-fn has_pending_mutations(pending: &std::collections::HashMap<i64, PendingRpc>) -> bool {
+fn has_pending_mutations(
+    pending: &std::collections::HashMap<i64, PendingRpc>,
+    chat: ChatId,
+) -> bool {
     pending.values().any(|p| {
         matches!(
             p,
-            PendingRpc::EditChatTitle { .. }
-                | PendingRpc::EditChatAbout { .. }
-                | PendingRpc::UpdateChatUsername { .. }
-                | PendingRpc::TogglePreHistoryHidden { .. }
-                | PendingRpc::ToggleSignatures { .. }
-                | PendingRpc::ToggleNoForwards { .. }
-                | PendingRpc::MigrateChat { .. }
+            PendingRpc::EditChatTitle { chat: target, .. }
+                | PendingRpc::EditChatAbout { chat: target, .. }
+                | PendingRpc::UpdateChatUsername { chat: target, .. }
+                | PendingRpc::TogglePreHistoryHidden { chat: target, .. }
+                | PendingRpc::ToggleSignatures { chat: target, .. }
+                | PendingRpc::ToggleNoForwards { chat: target, .. }
+                | PendingRpc::MigrateChat { chat: target }
+                if *target == chat
         )
     })
 }

@@ -148,3 +148,42 @@ fn basic_group_migration_requires_two_step_confirmation() {
         ClientCommand::MigrateGroupToSupergroup { chat } if *chat == basic
     )));
 }
+
+#[test]
+fn readonly_group_settings_disables_all_mutation_controls() {
+    let group = ChatId::Channel(801);
+    let mut snap = conversation();
+    snap.chat_info = Some(group_info(group, "Readonly SG", false));
+    snap.chat_settings = ChatSettingsState {
+        chat: Some(group),
+        kind: EditableChatKind::Supergroup,
+        loaded: true,
+        title: "Readonly SG".into(),
+        about: "Bio".into(),
+        username: Some("readonly_sg".into()),
+        can_set_username: false,
+        can_change_info: false,
+        ..ChatSettingsState::default()
+    };
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+
+    robot.find_by_tag("chat-settings-readonly").assert_exists();
+    for tag in [
+        "chat-settings-save-identity",
+        "chat-settings-username-check",
+        "chat-settings-username-save",
+        "chat-settings-username-clear",
+        "chat-settings-prehistory-toggle",
+        "chat-settings-noforwards-toggle",
+    ] {
+        let _ = robot.find_by_tag(tag).click();
+    }
+    robot.wait_for_motion();
+    assert!(
+        commands.borrow().is_empty(),
+        "read-only settings must disable all edit, username, and toggle actions, got {:?}",
+        *commands.borrow()
+    );
+}

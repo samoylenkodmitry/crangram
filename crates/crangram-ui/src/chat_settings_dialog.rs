@@ -173,7 +173,9 @@ fn LoadedSettingsBody(
     let title_text = title_field.text();
     let about_text = about_field.text();
     let username_text = username_field.text();
-    let can_save_identity = !state.busy && !title_text.trim().is_empty();
+    let can_edit_info = state.can_change_info && !state.busy;
+    let can_edit_username = state.can_set_username && !state.busy;
+    let can_save_identity = can_edit_info && !title_text.trim().is_empty();
     let username_valid = validate_public_username(&username_text);
     let confirming_migration = confirm_migrate.get() == Some(chat);
 
@@ -189,6 +191,14 @@ fn LoadedSettingsBody(
             let about_now = about_text.clone();
             let user_now = username_text.clone();
             let user_valid = username_valid.clone();
+
+            if !state.can_change_info && !state.can_set_username {
+                Text(
+                    "Read-only: you do not have permission to edit settings.",
+                    Modifier::empty().test_tag("chat-settings-readonly"),
+                    text_style(12.0, FontWeight::MEDIUM, palette.text_muted),
+                );
+            }
 
             Text(
                 "Identity",
@@ -241,8 +251,8 @@ fn LoadedSettingsBody(
                 let user_for_check = user_now.clone();
                 let user_for_save = user_now.clone();
                 let has_public = state.username.is_some();
-                let check_enabled = !state.busy && !user_now.trim().is_empty();
-                let save_user_enabled = !state.busy && user_valid.is_ok();
+                let check_enabled = can_edit_username && !user_now.trim().is_empty();
+                let save_user_enabled = can_edit_username && user_valid.is_ok();
                 Row(
                     Modifier::empty().fill_max_width(),
                     RowSpec::new()
@@ -272,7 +282,7 @@ fn LoadedSettingsBody(
                                 "Make Private".to_owned(),
                                 palette.surface,
                                 palette.danger_red,
-                                !state.busy,
+                                can_edit_username,
                                 Modifier::empty().test_tag("chat-settings-username-clear"),
                                 move || {
                                     username_field.set_text(String::new());
@@ -304,7 +314,7 @@ fn LoadedSettingsBody(
                         "Visible"
                     },
                     "chat-settings-prehistory-toggle",
-                    !state.busy,
+                    can_edit_info,
                     palette,
                     Callback::new(move || vm.get().on_set_pre_history(chat, next_setting)),
                 );
@@ -321,7 +331,7 @@ fn LoadedSettingsBody(
                         "Off"
                     },
                     "chat-settings-signatures-toggle",
-                    !state.busy,
+                    can_edit_info,
                     palette,
                     Callback::new(move || {
                         vm.get().on_set_signatures(
@@ -343,7 +353,7 @@ fn LoadedSettingsBody(
                             "Off"
                         },
                         "chat-settings-profiles-toggle",
-                        !state.busy,
+                        can_edit_info,
                         palette,
                         Callback::new(move || {
                             vm.get().on_set_signatures(
@@ -367,7 +377,7 @@ fn LoadedSettingsBody(
                 "Protect Content (No Forwards)",
                 if state.no_forwards { "On" } else { "Off" },
                 "chat-settings-noforwards-toggle",
-                !state.busy,
+                can_edit_info,
                 palette,
                 Callback::new(move || vm.get().on_set_content_protection(chat, next_protect)),
             );
@@ -409,7 +419,7 @@ fn LoadedSettingsBody(
                         "Upgrade to Supergroup".to_owned(),
                         palette.surface_elevated,
                         palette.accent_text,
-                        !state.busy,
+                        can_edit_info,
                         Modifier::empty().test_tag("chat-settings-migrate-btn"),
                         move || confirm_migrate.set(Some(chat)),
                     );
@@ -475,6 +485,16 @@ fn SettingToggleRow(
             );
             let click_cb = on_click.clone();
             let val_text = value_owned.clone();
+            let pill_bg = if enabled {
+                palette.accent_soft
+            } else {
+                palette.surface
+            };
+            let pill_fg = if enabled {
+                palette.accent_text
+            } else {
+                palette.text_muted
+            };
             Box(
                 crate::glass::pill(
                     Modifier::empty()
@@ -485,14 +505,14 @@ fn SettingToggleRow(
                             }
                         })
                         .padding_symmetric(12.0, 5.0),
-                    palette.accent_soft,
+                    pill_bg,
                 ),
                 BoxSpec::new().content_alignment(Alignment::CENTER),
                 move || {
                     Text(
                         val_text.clone(),
                         Modifier::empty(),
-                        text_style(12.0, FontWeight::SEMI_BOLD, palette.accent_text),
+                        text_style(12.0, FontWeight::SEMI_BOLD, pill_fg),
                     );
                 },
             );

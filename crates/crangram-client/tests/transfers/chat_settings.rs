@@ -665,3 +665,283 @@ fn chat_settings_identity_username_toggles_and_basic_group_migration() {
     );
     assert_eq!(*lock(&migrated_chats), vec![703]);
 }
+
+#[test]
+fn chat_settings_readonly_group_blocks_mutations_and_busy_guards_duplicate_writes() {
+    let readonly_channel = |id: i64, access_hash: i64, title: &str| {
+        enums::Chat::Channel(Box::new(types::Channel {
+            creator: false,
+            left: false,
+            broadcast: false,
+            verified: false,
+            megagroup: true,
+            restricted: false,
+            signatures: false,
+            min: false,
+            scam: false,
+            has_link: false,
+            has_geo: false,
+            slowmode_enabled: false,
+            call_active: false,
+            call_not_empty: false,
+            fake: false,
+            gigagroup: false,
+            noforwards: false,
+            join_to_send: false,
+            join_request: false,
+            forum: false,
+            stories_hidden: false,
+            stories_hidden_min: false,
+            stories_unavailable: false,
+            signature_profiles: false,
+            autotranslation: false,
+            broadcast_messages_allowed: false,
+            monoforum: false,
+            forum_tabs: false,
+            in_news: false,
+            forum_sidebar: false,
+            id,
+            access_hash: Some(access_hash),
+            title: title.into(),
+            username: Some("readonly_sg".into()),
+            photo: enums::ChatPhoto::Empty(types::ChatPhotoEmpty),
+            date: 1_700_000_000,
+            restriction_reason: None,
+            admin_rights: None,
+            banned_rights: None,
+            default_banned_rights: None,
+            participants_count: Some(20),
+            usernames: None,
+            stories_max_id: None,
+            color: None,
+            profile_color: None,
+            emoji_status: None,
+            level: None,
+            subscription_until_date: None,
+            bot_verification_icon: None,
+            send_paid_messages_stars: None,
+            linked_monoforum_id: None,
+            linked_community_id: None,
+            pinned_msg_id: None,
+        }))
+    };
+
+    let mutation_count = Arc::new(Mutex::new(0usize));
+    let mut_dc = Arc::clone(&mutation_count);
+    let ro_chat_dc = readonly_channel(801, 80_100, "Readonly Group");
+
+    let mut app = SignedIn::new(move |data| {
+        if let Ok(req) = GetDialogs::from_bytes(data)
+            && req.folder_id != Some(1)
+        {
+            return Reply::Result(
+                enums::messages::Dialogs::Dialogs(Box::new(types::messages::Dialogs {
+                    dialogs: vec![
+                        enums::Dialog::Dialog(Box::new(types::Dialog {
+                            pinned: false,
+                            unread_mark: false,
+                            view_forum_as_messages: false,
+                            spam: false,
+                            peer: enums::Peer::Channel(types::PeerChannel { channel_id: 801 }),
+                            top_message: 1,
+                            read_inbox_max_id: 1,
+                            read_outbox_max_id: 1,
+                            unread_count: 0,
+                            unread_mentions_count: 0,
+                            unread_reactions_count: 0,
+                            unread_poll_votes_count: 0,
+                            notify_settings: types::PeerNotifySettings {
+                                show_previews: None,
+                                silent: None,
+                                mute_until: None,
+                                ios_sound: None,
+                                android_sound: None,
+                                other_sound: None,
+                                stories_muted: None,
+                                stories_hide_sender: None,
+                                stories_ios_sound: None,
+                                stories_android_sound: None,
+                                stories_other_sound: None,
+                            },
+                            pts: Some(1),
+                            draft: None,
+                            folder_id: None,
+                            ttl_period: None,
+                        })),
+                        enums::Dialog::Dialog(Box::new(types::Dialog {
+                            pinned: false,
+                            unread_mark: false,
+                            view_forum_as_messages: false,
+                            spam: false,
+                            peer: enums::Peer::Channel(types::PeerChannel { channel_id: 802 }),
+                            top_message: 1,
+                            read_inbox_max_id: 1,
+                            read_outbox_max_id: 1,
+                            unread_count: 0,
+                            unread_mentions_count: 0,
+                            unread_reactions_count: 0,
+                            unread_poll_votes_count: 0,
+                            notify_settings: types::PeerNotifySettings {
+                                show_previews: None,
+                                silent: None,
+                                mute_until: None,
+                                ios_sound: None,
+                                android_sound: None,
+                                other_sound: None,
+                                stories_muted: None,
+                                stories_hide_sender: None,
+                                stories_ios_sound: None,
+                                stories_android_sound: None,
+                                stories_other_sound: None,
+                            },
+                            pts: Some(1),
+                            draft: None,
+                            folder_id: None,
+                            ttl_period: None,
+                        })),
+                    ],
+                    messages: vec![],
+                    topics: None,
+                    chats: vec![
+                        ro_chat_dc.clone(),
+                        sample_channel(802, 80_200, "Editable Group", false, true, None),
+                    ],
+                    users: vec![],
+                }))
+                .to_bytes(),
+            );
+        }
+        if let Ok(req) = GetFullChannel::from_bytes(data)
+            && let enums::InputChannel::InputChannel(ch) = req.channel
+        {
+            if ch.channel_id == 801 {
+                let mut reply_full =
+                    types::messages::ChatFull::from_bytes(&sample_channel_full_reply(
+                        801,
+                        80_100,
+                        "Readonly Group",
+                        "Readonly bio",
+                        false,
+                        true,
+                        false,
+                    ))
+                    .unwrap();
+                if let enums::ChatFull::ChannelFull(full) = &mut reply_full.full_chat {
+                    full.can_set_username = false;
+                }
+                reply_full.chats = vec![ro_chat_dc.clone()];
+                return Reply::Result(reply_full.to_bytes());
+            }
+            if ch.channel_id == 802 {
+                return Reply::Result(sample_channel_full_reply(
+                    802,
+                    80_200,
+                    "Editable Group",
+                    "Editable bio",
+                    false,
+                    true,
+                    false,
+                ));
+            }
+        }
+        if EditTitle::from_bytes(data).is_ok()
+            || EditChatAbout::from_bytes(data).is_ok()
+            || CheckUsername::from_bytes(data).is_ok()
+            || UpdateUsername::from_bytes(data).is_ok()
+            || TogglePreHistoryHidden::from_bytes(data).is_ok()
+            || ToggleNoForwards::from_bytes(data).is_ok()
+        {
+            *lock(&mut_dc) += 1;
+            // Intentionally leave unanswered to verify duplicate-write busy guard on editable chat.
+            return Reply::Silence;
+        }
+        Reply::Silence
+    });
+
+    assert!(app.tick_until(|c| c.snapshot_ref().dialogs.len() >= 2));
+
+    // Unknown record must NOT assume edit rights.
+    let unknown = ChatId::Group(999);
+    app.client
+        .dispatch(ClientCommand::OpenChatSettings(unknown));
+    app.client.tick();
+    assert!(!app.client.snapshot_ref().chat_settings.can_change_info);
+    assert!(!app.client.snapshot_ref().chat_settings.can_migrate);
+
+    // Read-only supergroup rejects every mutation locally with zero RPCs.
+    let ro = ChatId::Channel(801);
+    app.client.dispatch(ClientCommand::OpenChatSettings(ro));
+    app.client.tick();
+    assert!(app.tick_until(|c| {
+        let s = &c.snapshot_ref().chat_settings;
+        s.loaded && s.chat == Some(ro)
+    }));
+    assert!(!app.client.snapshot_ref().chat_settings.can_change_info);
+    assert!(!app.client.snapshot_ref().chat_settings.can_set_username);
+
+    app.client.dispatch(ClientCommand::UpdateChatIdentity {
+        chat: ro,
+        title: "Hack".into(),
+        about: "Bio".into(),
+    });
+    app.client.dispatch(ClientCommand::CheckChatUsername {
+        chat: ro,
+        username: "new_name".into(),
+    });
+    app.client.dispatch(ClientCommand::UpdateChatUsername {
+        chat: ro,
+        username: "new_name".into(),
+    });
+    app.client.dispatch(ClientCommand::SetPreHistoryHidden {
+        chat: ro,
+        hidden: true,
+    });
+    app.client.dispatch(ClientCommand::SetContentProtection {
+        chat: ro,
+        protected: true,
+    });
+    for _ in 0..4 {
+        app.client.tick();
+    }
+    assert_eq!(*lock(&mutation_count), 0);
+    assert!(app.client.snapshot_ref().chat_settings.error.is_some());
+
+    // Editable supergroup: duplicate writes while a mutation is in flight are rejected locally.
+    let editable = ChatId::Channel(802);
+    app.client
+        .dispatch(ClientCommand::OpenChatSettings(editable));
+    app.client.tick();
+    assert!(app.tick_until(|c| {
+        let s = &c.snapshot_ref().chat_settings;
+        s.loaded && s.chat == Some(editable) && s.can_change_info
+    }));
+
+    app.client.dispatch(ClientCommand::UpdateChatIdentity {
+        chat: editable,
+        title: "First Save".into(),
+        about: "Editable bio".into(),
+    });
+    app.client.tick();
+    assert!(app.client.snapshot_ref().chat_settings.busy);
+    assert_eq!(*lock(&mutation_count), 1);
+
+    app.client.dispatch(ClientCommand::UpdateChatIdentity {
+        chat: editable,
+        title: "Duplicate Save".into(),
+        about: "Editable bio".into(),
+    });
+    app.client.dispatch(ClientCommand::SetContentProtection {
+        chat: editable,
+        protected: true,
+    });
+    for _ in 0..3 {
+        app.client.tick();
+    }
+    assert_eq!(
+        *lock(&mutation_count),
+        1,
+        "busy guard must prevent duplicate writes while first mutation is in flight"
+    );
+    assert!(app.client.snapshot_ref().chat_settings.busy);
+    assert!(app.client.snapshot_ref().chat_settings.error.is_some());
+}
