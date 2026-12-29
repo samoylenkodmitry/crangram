@@ -1,6 +1,6 @@
 //! Calendar and wheel selection for both the composer and existing scheduled messages.
 
-use crangram_client::{schedule_now, scheduled_timestamp};
+use crangram_client::{HistoryDay, schedule_now, scheduled_timestamp};
 use cranpose::{
     liquid::{
         CalendarDate, LiquidDatePicker, LiquidTheme, LiquidTimePicker,
@@ -52,13 +52,100 @@ pub(crate) fn SchedulePicker(
     on_cancel: impl Fn() + Copy + 'static,
     on_pick: impl Fn(i32) + Copy + 'static,
 ) {
+    PickerDialog(palette, on_cancel, move || {
+        PickerBody(initial, palette, on_cancel, on_pick);
+    });
+}
+
+#[composable]
+pub(crate) fn HistoryCalendar(
+    initial: HistoryDay,
+    palette: CrangramPalette,
+    on_cancel: impl Fn() + Copy + 'static,
+    on_pick: impl Fn(HistoryDay) + Copy + 'static,
+) {
+    PickerDialog(palette, on_cancel, move || {
+        let today = remember(|| parts(schedule_now()).0).with(|d| *d);
+        let start = CalendarDate::from_unix_days(initial.unix_days());
+        let calendar = rememberLiquidDatePickerState(Some(start), today);
+        let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
+        Column(
+            crate::widgets::glass_modal_modifier(
+                Modifier::empty()
+                    .padding(10.0)
+                    .width_in(0.0, 400.0)
+                    .fill_max_width(),
+                22.0,
+                palette,
+            )
+            .vertical_scroll(scroll, false)
+            .padding(12.0)
+            .test_tag("history-calendar"),
+            ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
+            move || {
+                let chosen = calendar
+                    .selected()
+                    .map(|d| d.unix_days())
+                    .filter(|day| *day <= today.unix_days())
+                    .and_then(HistoryDay::from_unix_days);
+                Text(
+                    "Jump to date",
+                    Modifier::empty(),
+                    text_style(17.0, FontWeight::SEMI_BOLD, palette.text_primary),
+                );
+                LiquidDatePicker(calendar, today, Modifier::empty().fill_max_width());
+                let subtitle = chosen.map_or_else(
+                    || "Choose today or an earlier date".into(),
+                    |day| {
+                        let d = CalendarDate::from_unix_days(day.unix_days());
+                        format!("{:04}-{:02}-{:02} UTC", d.year, d.month, d.day)
+                    },
+                );
+                Text(
+                    subtitle,
+                    Modifier::empty(),
+                    text_style(13.0, FontWeight::MEDIUM, palette.text_secondary),
+                );
+                Row(
+                    Modifier::empty().fill_max_width(),
+                    RowSpec::new().horizontal_arrangement(LinearArrangement::SpaceBetween),
+                    move || {
+                        PillButton(
+                            "Cancel".into(),
+                            palette.surface,
+                            palette.text_secondary,
+                            Modifier::empty().test_tag("history-date-dismiss"),
+                            on_cancel,
+                        );
+                        if let Some(day) = chosen {
+                            PillButton(
+                                "Jump".into(),
+                                palette.accent,
+                                palette.text_on_accent,
+                                Modifier::empty().test_tag("history-date-apply"),
+                                move || on_pick(day),
+                            );
+                        }
+                    },
+                );
+            },
+        );
+    });
+}
+
+#[composable]
+fn PickerDialog(
+    palette: CrangramPalette,
+    on_cancel: impl Fn() + Copy + 'static,
+    content: impl Fn() + Copy + 'static,
+) {
     ViewModelStoreOwner(move || {
         crate::glass::GlassDialog(
             DialogSpec::default().with_alignment(Alignment::CENTER),
             move |_| on_cancel(),
             move || {
                 LiquidTheme(palette.liquid_theme(), move || {
-                    PickerBody(initial, palette, on_cancel, on_pick);
+                    content();
                 });
             },
         );

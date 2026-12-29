@@ -483,10 +483,10 @@ pub(crate) fn MessagePane(
     let revealed_spoilers = rememberMutableStateOf(BTreeSet::<i64>::new);
     let show_emojis = rememberMutableStateOf(|| false);
     let show_attach = rememberMutableStateOf(|| false);
-    let show_chat_search = rememberMutableStateOf(|| false);
+    let search_open = vm.get().search_open().collectAsStateWithLifecycle().get();
     CollectFlow(chat_id, messages.get().events(), move |event| {
         if event == crate::presentation::AppEvent::SearchInChat(chat_id) {
-            show_chat_search.set(true);
+            vm.get().on_open_search(chat_id);
         }
     });
     let unseen_below = rememberMutableStateOf(|| 0_u32);
@@ -570,11 +570,7 @@ pub(crate) fn MessagePane(
             && event.key() == Key::F
             && (event.modifiers().meta || event.modifiers().ctrl)
         {
-            let next = !show_chat_search.get_non_reactive();
-            show_chat_search.set(next);
-            if !next {
-                vm.get().on_search_chat_messages(chat_id, String::new());
-            }
+            vm.get().on_toggle_search(chat_id);
             return true;
         }
         if can_post_for_keys
@@ -592,9 +588,8 @@ pub(crate) fn MessagePane(
             selected_ids.set(BTreeSet::new());
             return true;
         }
-        if show_chat_search.get_non_reactive() {
-            show_chat_search.set(false);
-            vm.get().on_search_chat_messages(chat_id, String::new());
+        if search_open {
+            vm.get().on_close_search(chat_id);
             return true;
         }
         if lightbox_photo.get_non_reactive().is_some() {
@@ -643,6 +638,19 @@ pub(crate) fn MessagePane(
     let in_forum = is_active
         && (!forum_topics.is_empty() || forum_paging != crangram_client::ForumPaging::Complete);
     let topics_open = in_forum && forum_page == ForumPage::Topics;
+    let selected_day = vm
+        .get()
+        .history_calendar()
+        .collectAsStateWithLifecycle()
+        .get();
+    if let Some(day) = selected_day {
+        crate::schedule_picker::HistoryCalendar(
+            day,
+            palette,
+            move || vm.get().on_history_calendar(None),
+            move |chosen| vm.get().on_jump_to_day(chat_id, chosen),
+        );
+    }
     if topics_open && let crangram_client::ForumPaging::More { after_topic } = forum_paging {
         // Index zero is All messages. The last topic therefore has index forum_topics.len().
         let last = forum_topics.len();
@@ -663,7 +671,15 @@ pub(crate) fn MessagePane(
         );
     }
     let in_topic = in_forum && !topics_open;
-    BackHandler(in_topic, move || vm.get().on_show_topics(chat_id));
+    BackHandler(
+        in_topic && !search_open && selected_day.is_none(),
+        move || {
+            vm.get().on_show_topics(chat_id);
+        },
+    );
+    BackHandler(search_open && selected_day.is_none(), move || {
+        vm.get().on_close_search(chat_id);
+    });
     let unread_count = dialog.as_ref().map_or(0, |d| d.unread_count);
     let max_msg_id = messages_arc.last().map_or(0, |m| m.id);
     let tail_outgoing = messages_arc.last().is_some_and(|m| m.outgoing);
@@ -1026,15 +1042,22 @@ pub(crate) fn MessagePane(
             .map_or_else(|| "All messages".to_owned(), |topic| topic.title.clone())
     });
 
+    let pane_size = rememberMutableStateOf(|| Size::ZERO);
     let top_overlay_size = rememberMutableStateOf(|| Size::ZERO);
     let bottom_overlay_size = rememberMutableStateOf(|| Size::ZERO);
     let insets = window_insets();
     let safe_top = insets.safe_area.top;
     let safe_bottom = insets.safe_area.bottom.max(insets.ime.bottom);
-    let search_open = show_chat_search.get();
     let top_chrome_h = top_overlay_size.get().height.max(safe_top);
     let bottom_chrome_h = bottom_overlay_size.get().height.max(safe_bottom);
 
+    let pane_height = pane_size.get().height;
+    let header_place = if search_open && pane_height > 0.0 {
+        Modifier::empty().height_in(0.0, (pane_height - safe_bottom).max(0.0))
+    } else {
+        Modifier::empty()
+    };
+    let root_modifier = root_modifier.report_size_state(pane_size);
     Box(root_modifier, BoxSpec::new(), move || {
         let dialog_col = dialog.clone();
         let timeline_col = Rc::clone(&timeline);
@@ -1124,8 +1147,18 @@ pub(crate) fn MessagePane(
                                     TimelineItem::LoadOlder => {
                                         LoadOlderRow(history_loading, palette, vm);
                                     }
-                                    TimelineItem::DateDivider { label, .. } => {
-                                        CenteredPillDivider(
+                                    TimelineItem::DateDivider { label, day } => {
+                                        let pill = crangram_client::HistoryDay::from_unix_days(day)
+                                            .map_or_else(Modifier::empty, |date| {
+                                                Modifier::empty()
+                                                    .test_tag("history-day")
+                                                    .content_description("Jump to date")
+                                                    .clickable(move |_: Point| {
+                                                        vm.get().on_history_calendar(Some(date));
+                                                    })
+                                            });
+                                        PillDivider(
+                                            pill,
                                             label,
                                             palette.sidebar_bg,
                                             palette.text_secondary,
@@ -1246,6 +1279,9 @@ pub(crate) fn MessagePane(
                         );
                     },
                 );
+                if search_open {
+                    return;
+                }
                 CrangramVerticalScrollbar(
                     list_state,
                     palette,
@@ -1284,7 +1320,8 @@ pub(crate) fn MessagePane(
         crate::glass::ScrollEdgeOverlay(LiquidScrollEdge::Bottom, bottom_chrome_h + 12.0);
 
         Column(
-            Modifier::empty()
+            header_place
+                .clone()
                 .fill_max_width()
                 .align(Alignment::TOP_CENTER)
                 .report_size_state(top_overlay_size)
@@ -1299,16 +1336,10 @@ pub(crate) fn MessagePane(
                         secret_ttl,
                         show_back: layout.show_back || in_topic,
                         search_open,
-                        is_wide: layout.max_width_dp >= WIDE_HEADER_DP,
+                        width: layout.max_width_dp,
+                        topics_open,
                     },
                     topic_title.clone(),
-                    Callback::new(move || {
-                        let next = !show_chat_search.get_non_reactive();
-                        show_chat_search.set(next);
-                        if !next {
-                            vm.get().on_search_chat_messages(chat_id, String::new());
-                        }
-                    }),
                     palette,
                     vm,
                 );
@@ -1373,12 +1404,11 @@ pub(crate) fn MessagePane(
                         chat_id,
                         search_results.clone(),
                         search_jump.clone(),
-                        Callback::new(move || show_chat_search.set(false)),
                         palette,
                         vm,
                     );
                 });
-                let has_pins = !pinned_col.is_empty() && !topics_open;
+                let has_pins = !pinned_col.is_empty() && !topics_open && !search_open;
                 let pins = rememberLatest(has_pins.then(|| Arc::clone(&pinned_col)));
                 let pin_jump = jump_col.clone();
                 Unfolding(has_pins, move || {
@@ -1405,7 +1435,7 @@ pub(crate) fn MessagePane(
                 .report_size_state(bottom_overlay_size),
             ColumnSpec::new(),
             move || {
-                if topics_open {
+                if topics_open || search_open {
                     return;
                 }
                 let active_selection = selected_ids.get();
@@ -1575,13 +1605,18 @@ fn LoadOlderRow(loading: bool, palette: CrangramPalette, vm: Handle<ChatViewMode
 
 #[composable]
 pub(crate) fn CenteredPillDivider(label: String, bg: Color, fg: Color) {
+    PillDivider(Modifier::empty(), label, bg, fg);
+}
+
+#[composable]
+fn PillDivider(modifier: Modifier, label: String, bg: Color, fg: Color) {
     Box(
         Modifier::empty().fill_max_width().padding_vertical(5.0),
         BoxSpec::new().content_alignment(Alignment::CENTER),
         move || {
             let label_box = label.clone();
             Box(
-                crate::glass::panel(Modifier::empty(), 12.0, bg).padding_symmetric(12.0, 3.0),
+                crate::glass::panel(modifier.clone(), 12.0, bg).padding_symmetric(12.0, 3.0),
                 BoxSpec::new(),
                 move || {
                     Text(
@@ -1819,17 +1854,14 @@ pub(crate) fn EmptyChatPlaceholder(modifier: Modifier, palette: CrangramPalette)
     );
 }
 
-// A header this wide keeps the button of a video call. A narrower one has it in the menu.
-const WIDE_HEADER_DP: f32 = 480.0;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq)]
 struct ChatHeaderFlags {
     has_discussion: bool,
     secret_ttl: i32,
     show_back: bool,
     search_open: bool,
-    /// The header has room for every button.
-    is_wide: bool,
+    topics_open: bool,
+    width: f32,
 }
 
 #[composable]
@@ -1838,7 +1870,6 @@ fn ChatHeader(
     dialog: Option<DialogSummary>,
     flags: ChatHeaderFlags,
     topic_title: Option<String>,
-    on_toggle_search: Callback,
     palette: CrangramPalette,
     vm: Handle<ChatViewModel>,
 ) {
@@ -1846,7 +1877,6 @@ fn ChatHeader(
     let secret_ttl = flags.secret_ttl;
     let show_back = flags.show_back;
     let search_open = flags.search_open;
-    let is_wide = flags.is_wide;
     let is_secret = chat_id.is_secret();
     let name = dialog
         .as_ref()
@@ -1902,12 +1932,66 @@ fn ChatHeader(
             _ => None,
         });
 
+    // Reserve the actual text and touch targets before placing optional actions.
+    let measure = |label: &str, size, weight| {
+        cranpose::text::measure_text(
+            &cranpose::text::AnnotatedString::from(label),
+            &text_style(size, weight, palette.text_primary),
+        )
+        .width
+        .ceil()
+    };
+    let hit = IconButtonSpec::round(palette.surface, palette.text_primary, 42.0).hit_size;
+    let buttons = if show_back { 3.0 } else { 2.0 };
+    let mut title_width = measure(&title, 15.0, FontWeight::BOLD);
+    if verified {
+        title_width += 16.0 + 5.0;
+    }
+    if is_secret {
+        title_width += 12.0 + 5.0;
+        if secret_ttl > 0 {
+            title_width += measure(&format_ttl(secret_ttl), 10.5, FontWeight::SEMI_BOLD) + 30.0;
+        }
+    }
+    let text_width = title_width.max(measure(&subtitle, 12.0, FontWeight::MEDIUM));
+    let available = flags.width - 2.0 * 10.0 - buttons * (hit + 6.0);
+    let compact = available < (flags.width * 0.5).max(2.0 * 9.0 + 38.0 + 8.0 + text_width);
+    let (edge, gap, inset, avatar, spacing) = if compact {
+        (6.0, 4.0, 6.0, 32.0, 6.0)
+    } else {
+        (10.0, 6.0, 9.0, 38.0, 8.0)
+    };
+    let mut free = flags.width
+        - 2.0 * edge
+        - buttons * (hit + gap)
+        - 2.0 * inset
+        - avatar
+        - spacing
+        - text_width;
+    let mut reserve = |width| {
+        if free < width {
+            return false;
+        }
+        free -= width;
+        true
+    };
+    let security_inline = is_secret && reserve(hit + gap);
+    let discussion = match chat_id {
+        ChatId::Channel(id) if has_discussion => Some(id),
+        _ => None,
+    };
+    let discuss_inline = discussion.is_some()
+        && reserve(measure("Discuss", 12.5, FontWeight::SEMI_BOLD) + 22.0 + gap);
+    let voice_inline = callee.is_some() && reserve(hit + gap);
+    let video_inline = voice_inline && reserve(hit + gap);
+    let has_unmute = has_unmute && reserve(34.0 + spacing);
+
     Row(
         Modifier::empty()
             .fill_max_width()
-            .padding_symmetric(10.0, 8.0),
+            .padding_symmetric(edge, 8.0),
         RowSpec::new()
-            .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
+            .horizontal_arrangement(LinearArrangement::SpacedBy(gap))
             .vertical_alignment(VerticalAlignment::CenterVertically),
         move || {
             if show_back {
@@ -1940,16 +2024,16 @@ fn ChatHeader(
                 )
                 .test_tag("chat-header-info")
                 .clickable(move |_: Point| vm.get().on_open_chat_info(chat_id))
-                .padding_symmetric(9.0, 6.0),
+                .padding_symmetric(inset, 6.0),
                 RowSpec::new()
-                    .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
+                    .horizontal_arrangement(LinearArrangement::SpacedBy(spacing))
                     .vertical_alignment(VerticalAlignment::CenterVertically),
                 move || {
                     Avatar(
                         name_info.clone(),
                         AvatarSpec {
                             color_index: avatar_color,
-                            size: 38.0,
+                            size: avatar,
                             online,
                             is_secret,
                             ring_color: palette.sidebar_bg,
@@ -1961,7 +2045,7 @@ fn ChatHeader(
                     let title_col = title_info.clone();
                     let sub_col = sub_info.clone();
                     Column(
-                        Modifier::empty().weight(1.0).padding_horizontal(2.0),
+                        Modifier::empty().weight(1.0),
                         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(1.0)),
                         move || {
                             let title_inner = title_col.clone();
@@ -2068,7 +2152,7 @@ fn ChatHeader(
                     }
                 },
             );
-            if has_discussion && let ChatId::Channel(channel_id) = chat_id {
+            if let Some(channel_id) = discussion.filter(|_| discuss_inline) {
                 Box(
                     crate::glass::button(
                         Modifier::empty().height_in(36.0, f32::INFINITY),
@@ -2088,12 +2172,10 @@ fn ChatHeader(
                     },
                 );
             }
-            let toggle_search = on_toggle_search.clone();
             Box(
                 Modifier::empty().test_tag("chat-search-btn"),
                 BoxSpec::new(),
                 move || {
-                    let cb = toggle_search.clone();
                     VectorIconButton(
                         IconKind::Search,
                         IconButtonSpec::round(
@@ -2109,18 +2191,17 @@ fn ChatHeader(
                             },
                             42.0,
                         ),
-                        move || cb.call(),
+                        move || vm.get().on_toggle_search(chat_id),
                     );
                 },
             );
-            if let Some(callee) = callee.clone() {
+            if let Some(callee) = callee.as_ref().filter(|_| voice_inline).cloned() {
                 CallButton(callee, CallMedia::Audio, palette, vm);
             }
-            let video = callee.clone().filter(|_| !is_wide);
-            if let Some(callee) = callee.clone().filter(|_| is_wide) {
+            if let Some(callee) = callee.as_ref().filter(|_| video_inline).cloned() {
                 CallButton(callee, CallMedia::Video, palette, vm);
             }
-            if is_secret {
+            if security_inline {
                 VectorIconButton(
                     IconKind::Shield,
                     IconButtonSpec::round(palette.secret_soft, palette.secret_text, 36.0),
@@ -2131,7 +2212,11 @@ fn ChatHeader(
                 ChatMenu {
                     chat: chat_id,
                     is_muted,
-                    video,
+                    history: !flags.topics_open,
+                    discussion: discussion.filter(|_| !discuss_inline),
+                    security: is_secret && !security_inline,
+                    audio: callee.as_ref().filter(|_| !voice_inline).cloned(),
+                    video: callee.as_ref().filter(|_| !video_inline).cloned(),
                 },
                 palette,
                 vm,

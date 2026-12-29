@@ -302,6 +302,48 @@ fn a_failed_first_page_still_offers_retry_and_all_messages() {
 }
 
 #[test]
+fn search_from_the_topic_list_returns_to_all_messages_after_viewing_a_thread() {
+    let mut view = open(forum());
+    view.tap("forum-topic-42");
+    view.tap("chat-search-btn");
+    assert_eq!(view.server.value().active_forum_topic_id, Some(42));
+    view.tap("in-chat-search-close");
+    view.tap("chat-back");
+    assert!(view.shows_topics());
+    view.tap("chat-search-btn");
+    assert_eq!(view.server.value().active_forum_topic_id, None);
+    view.robot.find_by_text("All messages").assert_exists();
+    view.tap("search-calendar");
+    view.robot.find_by_tag("history-calendar").assert_exists();
+    view.tap("history-date-dismiss");
+    view.robot
+        .find_by_tag("in-chat-search-input")
+        .assert_exists();
+    view.tap("search-calendar");
+    view.tap("history-date-apply");
+    assert!(!view.robot.find_by_tag("in-chat-search-bar").exists());
+    assert!(
+        view.sent
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::JumpToDate { chat: FORUM, .. }))
+    );
+    view.tap("chat-back");
+    assert!(view.shows_topics());
+    let log = view.sent.borrow();
+    let last_navigation = log.iter().rev().find(|cmd| {
+        matches!(
+            cmd,
+            ClientCommand::JumpToDate { .. } | ClientCommand::CancelHistoryJump(_)
+        )
+    });
+    assert!(matches!(
+        last_navigation,
+        Some(ClientCommand::CancelHistoryJump(FORUM))
+    ));
+}
+
+#[test]
 fn general_and_all_messages_select_different_histories() {
     let mut view = open(forum());
     view.tap("forum-topic-1");

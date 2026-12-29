@@ -72,3 +72,122 @@ fn a_tap_beside_the_menu_closes_it() {
     robot.wait_for_motion();
     assert!(!robot.find_by_tag("chat-menu").exists());
 }
+
+#[test]
+fn a_narrow_header_keeps_search_and_moves_the_call_controls_into_the_menu() {
+    use crangram_voip::protocol::CallMedia;
+    for (label, media) in [
+        ("Voice call", CallMedia::Audio),
+        ("Video call", CallMedia::Video),
+    ] {
+        let mut snap = conversation();
+        let peer = &mut snap.dialogs[0];
+        peer.title = "Community".to_owned();
+        peer.supports_calls = true;
+        peer.muted = true;
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let captured = Rc::clone(&calls);
+        let mut robot = render(snap, move |cmd| {
+            if let ClientCommand::StartCall { user_id, media, .. } = cmd {
+                captured.borrow_mut().push((user_id, media));
+            }
+        });
+        robot.set_viewport(320, 640);
+        robot.wait_for_motion();
+        let info = robot
+            .find_by_tag("chat-header-info")
+            .bounds()
+            .expect("information");
+        let search = robot
+            .find_by_tag("chat-search-btn")
+            .bounds()
+            .expect("search");
+        let menu = robot.find_by_tag("chat-menu-btn").bounds().expect("menu");
+        assert!(
+            info.width > 0.5 * 320.0
+                && info.x + info.width <= search.x
+                && search.x + search.width <= menu.x,
+            "{info:?} {search:?} {menu:?}"
+        );
+        assert!(robot.find_by_tag("chat-menu-btn").click());
+        robot.wait_for_motion();
+        robot.find_by_text("Unmute").assert_exists();
+        assert!(robot.find_by_text(label).click(), "{label}");
+        robot.wait_for_motion();
+        assert_eq!(*calls.borrow(), [(support::CHAT.stable_key(), media)]);
+        assert!(!robot.find_by_tag("chat-menu").exists());
+    }
+}
+
+#[test]
+fn the_date_divider_opens_the_history_calendar() {
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&calls);
+    let mut snapshot = conversation();
+    snapshot.active_messages[0].date = 1_700_000_000;
+    let mut robot = render(snapshot, move |cmd| {
+        if let ClientCommand::JumpToDate { chat, day } = cmd {
+            sink.borrow_mut().push((chat, day.unix_days()));
+        }
+    });
+    robot.set_viewport(320, 640);
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("history-day").click());
+    robot.wait_for_motion();
+    robot.find_by_text("Jump to date").assert_exists();
+    robot.find_by_text("2023-11-14 UTC").assert_exists();
+    assert!(robot.find_by_text("15").click());
+    robot.wait_for_motion();
+    robot.find_by_text("2023-11-15 UTC").assert_exists();
+    assert!(robot.find_by_tag("history-date-apply").click());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("history-calendar").exists());
+    assert_eq!(*calls.borrow(), [(support::CHAT, 19676)]);
+}
+
+#[test]
+fn leaving_the_calendar_from_the_menu_does_not_navigate() {
+    let mut robot = render(conversation(), |cmd| {
+        assert!(!matches!(cmd, ClientCommand::JumpToDate { .. }));
+    });
+    assert!(robot.find_by_tag("chat-menu-btn").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_text("Jump to date").click());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("chat-menu").exists());
+    assert!(robot.find_by_tag("history-date-dismiss").click());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("history-calendar").exists());
+}
+
+#[test]
+fn the_linked_group_stays_available_in_a_narrow_channel() {
+    use crangram_client::{ChatId, DiscussionAction, DiscussionTarget};
+    let mut snap = conversation();
+    let channel_id = 45;
+    snap.active_chat = Some(ChatId::Channel(channel_id));
+    snap.dialogs[0].id = ChatId::Channel(channel_id);
+    snap.dialogs[0].is_channel = true;
+    snap.dialogs[0].title = "Local community".into();
+    snap.has_discussion = true;
+    let actions = Rc::new(RefCell::new(Vec::new()));
+    let captured = Rc::clone(&actions);
+    let mut robot = render(snap, move |cmd| {
+        if let ClientCommand::Discussion(target, DiscussionAction::Open) = cmd {
+            captured.borrow_mut().push(target);
+        }
+    });
+    robot.set_viewport(320, 640);
+    robot.wait_for_motion();
+    assert!(!robot.find_by_text("Discuss").exists());
+    assert!(robot.find_by_tag("chat-menu-btn").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_text("Discuss").click());
+    assert_eq!(
+        *actions.borrow(),
+        [DiscussionTarget {
+            channel_id,
+            post_id: None
+        }]
+    );
+}

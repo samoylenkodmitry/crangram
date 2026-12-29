@@ -5,8 +5,8 @@ use crangram_voip::protocol::CallMedia;
 use cranpose::{
     prelude::{
         Alignment, Box, BoxSpec, Color, Column, ColumnSpec, LinearArrangement, Modifier, Point,
-        Rect, Row, RowSpec, Text, VerticalAlignment, composable, rememberMutableStateOf,
-        window_insets,
+        Rect, Row, RowSpec, ScrollState, Text, VerticalAlignment, composable, remember,
+        rememberMutableStateOf, window_insets,
     },
     text::FontWeight,
     widgets::PopupDismissable,
@@ -38,7 +38,10 @@ pub(crate) struct Callee {
 pub(crate) struct ChatMenu {
     pub(crate) chat: ChatId,
     pub(crate) is_muted: bool,
-    /// A narrow header has no room for the button of a video call.
+    pub(crate) history: bool,
+    pub(crate) discussion: Option<i64>,
+    pub(crate) security: bool,
+    pub(crate) audio: Option<Callee>,
     pub(crate) video: Option<Callee>,
 }
 
@@ -75,6 +78,7 @@ fn ChatMenuCard(
     close: impl Fn() + Copy + 'static,
 ) {
     let chat = menu.chat;
+    let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
     Column(
         crate::glass::card(
             entering(Modifier::empty().width(WIDTH), Entrance::Piece(0)),
@@ -82,18 +86,48 @@ fn ChatMenuCard(
             palette,
         )
         .test_tag("chat-menu")
+        .vertical_scroll(scroll, false)
         .padding(6.0),
         ColumnSpec::new(),
         move || {
-            if let Some(callee) = menu.video.clone() {
-                ChatMenuRow(IconKind::Video, "Video call", palette, move || {
+            for (recipient, icon, label, media) in [
+                (&menu.audio, IconKind::Phone, "Voice call", CallMedia::Audio),
+                (&menu.video, IconKind::Video, "Video call", CallMedia::Video),
+            ] {
+                let Some(callee) = recipient.clone() else {
+                    continue;
+                };
+                ChatMenuRow(icon, label, palette, move || {
                     close();
                     vm.get().on_start_call(
                         callee.user_id,
                         callee.access_hash,
                         callee.name.clone(),
-                        CallMedia::Video,
+                        media,
                     );
+                });
+            }
+            if let Some(channel) = menu.discussion {
+                ChatMenuRow(IconKind::Reply, "Discuss", palette, move || {
+                    close();
+                    vm.get().on_open_discussion(channel, None);
+                });
+            }
+            if menu.security {
+                ChatMenuRow(
+                    IconKind::Shield,
+                    "Secret chat settings",
+                    palette,
+                    move || {
+                        close();
+                        vm.get().on_open_secret_sheet();
+                    },
+                );
+            }
+            if menu.history {
+                ChatMenuRow(IconKind::Calendar, "Jump to date", palette, move || {
+                    close();
+                    vm.get().on_open_history_calendar();
                 });
             }
             ChatMenuRow(IconKind::Eye, "Chat info", palette, move || {

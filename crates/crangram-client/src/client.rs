@@ -11,6 +11,7 @@ pub use draft_target::DraftTarget;
 mod expressions;
 mod file_reference;
 mod forwarding;
+mod jump_date;
 mod messaging;
 mod mutes;
 mod notifications;
@@ -149,6 +150,7 @@ pub(crate) enum PendingRpc {
         chat: ChatId,
         query: String,
     },
+    JumpToDate(jump_date::Lookup),
     JumpToMessage {
         chat: ChatId,
         target_id: i64,
@@ -732,6 +734,12 @@ impl TelegramClient {
             ClientCommand::SearchChatMessages { chat, query } => {
                 chat_tools::handle_search_chat_messages(self, chat, query);
             }
+            ClientCommand::CancelHistoryJump(chat) => {
+                if self.active_chat == Some(chat) {
+                    chat_tools::cancel_jump(self);
+                }
+            }
+            ClientCommand::JumpToDate { chat, day } => jump_date::start(self, chat, day),
             ClientCommand::JumpToMessage { chat, message_id } => {
                 chat_tools::handle_jump_to_message(self, chat, message_id);
             }
@@ -1131,6 +1139,7 @@ impl TelegramClient {
             PendingRpc::SearchChatMessages { chat, query } => {
                 chat_tools::on_chat_search_results(self, chat, &query, body);
             }
+            PendingRpc::JumpToDate(lookup) => lookup.on_result(self, body),
             PendingRpc::JumpToMessage { chat, target_id } => {
                 chat_tools::on_jump_history(self, chat, target_id, body);
             }
@@ -1362,7 +1371,7 @@ impl TelegramClient {
                 chat_tools::on_chat_search_error(self, chat, &query);
                 return;
             }
-            PendingRpc::JumpToMessage { .. } => {
+            PendingRpc::JumpToDate(_) | PendingRpc::JumpToMessage { .. } => {
                 self.status_banner = Some(format_rpc_error(&error));
                 self.mark_dirty();
                 return;
