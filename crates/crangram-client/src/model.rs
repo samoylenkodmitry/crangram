@@ -889,6 +889,7 @@ pub struct PinnedMessageSummary {
 
 pub use crate::{
     deep_link::{TelegramDeepLink, parse_telegram_link},
+    pinned::PinnedListState,
     search::{DirectorySearch, SearchPhase},
 };
 
@@ -1348,6 +1349,8 @@ pub struct AppSnapshot {
     pub voice_playback_speed: f32,
     /// Pinned messages in the active conversation ordered newest first.
     pub pinned_messages: Vec<PinnedMessageSummary>,
+    /// Paging, permissions, dismissal, and error state for the active pinned list.
+    pub pinned_list: PinnedListState,
     /// Active in-chat message search state for the open conversation.
     pub in_chat_search: Option<InChatSearchState>,
     /// Member results scoped to the open sender picker.
@@ -1703,6 +1706,31 @@ pub enum ClientCommand {
         message_id: i64,
         /// Whether to pin or unpin.
         action: MessagePinAction,
+    },
+    /// Refreshes the pinned messages list for the active chat or topic.
+    RefreshPinnedMessages {
+        /// Target chat.
+        chat: ChatId,
+    },
+    /// Loads the next older page of pinned messages for the active chat or topic.
+    LoadOlderPinnedMessages {
+        /// Target chat.
+        chat: ChatId,
+    },
+    /// Unpins every pinned message in the active chat or topic when permitted.
+    UnpinAllMessages {
+        /// Target chat.
+        chat: ChatId,
+    },
+    /// Locally hides the top pinned message banner until a newer message is pinned.
+    DismissPinnedBanner {
+        /// Target chat.
+        chat: ChatId,
+    },
+    /// Restores a locally dismissed pinned message banner for the active chat or topic.
+    RestorePinnedBanner {
+        /// Target chat.
+        chat: ChatId,
     },
     /// Requests the next page of matches for the visible query.
     LoadOlderSearchMatches {

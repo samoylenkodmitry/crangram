@@ -104,6 +104,10 @@ pub(crate) fn conversation() -> AppSnapshot {
         read_inbox_max_id: 0,
         voice_playback_speed: 1.0,
         pinned_messages: vec![],
+        pinned_list: crangram_client::PinnedListState {
+            can_pin: true,
+            ..crangram_client::PinnedListState::default()
+        },
         in_chat_search: None,
         member_directory: None,
         jump_target_message_id: None,

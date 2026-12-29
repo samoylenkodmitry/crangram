@@ -468,6 +468,7 @@ pub(super) fn show_topic(c: &mut TelegramClient, chat: ChatId, next: Option<Topi
         current.seek(target.anchor());
     }
     if c.active_topic.is_some() {
+        super::pinned::ensure_loaded(c, chat, c.topic_id());
         request_topic(c, chat);
     } else {
         sync::handle_open_chat(c, Some(chat));
