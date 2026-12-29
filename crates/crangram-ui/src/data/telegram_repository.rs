@@ -4,7 +4,8 @@ use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
 use coroflow::{MainScope, MutableSharedFlow, MutableStateFlow, SharedFlow, StateFlow};
 use crangram_client::{
-    BlockedPeers, DirectorySearch, Discussion, ScheduledOutbox, ScheduledSend, TelegramClient,
+    BlockedPeers, DirectorySearch, Discussion, NotifySettingsState, ScheduledOutbox, ScheduledSend,
+    TelegramClient,
     model::{
         AccountProfile, ActiveSessionSummary, AppSnapshot, AuthStage, ChatId, ChatInfoView,
         ChatMessage, ClientCommand, ConnectionStatus, ContactSummary, DialogSummary, DirtySlices,
@@ -178,6 +179,7 @@ struct TelegramRepositoryInner {
     chat_info: MutableStateFlow<Option<ChatInfoView>>,
     sessions: MutableStateFlow<SessionsSlice>,
     blocked: MutableStateFlow<Arc<BlockedPeers>>,
+    notify_settings: MutableStateFlow<NotifySettingsState>,
     expression_picker: MutableStateFlow<Arc<ExpressionPickerState>>,
     messages: MutableStateFlow<MessagesSlice>,
     call: MutableStateFlow<Option<VoipCallView>>,
@@ -212,6 +214,7 @@ impl TelegramRepository {
         let chat_info = client.snapshot_ref().chat_info.clone();
         let sessions = sessions_slice_from(client.snapshot_ref());
         let blocked = Arc::clone(&client.snapshot_ref().blocked);
+        let notify_settings = client.snapshot_ref().notify_settings.clone();
         let expression_picker = Arc::new(client.snapshot_ref().expression_picker.clone());
         let messages = messages_slice_from(client.snapshot_ref());
         let call = client.snapshot_ref().active_call.clone();
@@ -235,6 +238,7 @@ impl TelegramRepository {
                 chat_info: MutableStateFlow::new(chat_info),
                 sessions: MutableStateFlow::new(sessions),
                 blocked: MutableStateFlow::new(blocked),
+                notify_settings: MutableStateFlow::new(notify_settings),
                 expression_picker: MutableStateFlow::new(expression_picker),
                 messages: MutableStateFlow::new(messages),
                 call: MutableStateFlow::new(call),
@@ -269,6 +273,7 @@ impl TelegramRepository {
                 chat_info: MutableStateFlow::new(initial.chat_info.clone()),
                 sessions: MutableStateFlow::new(sessions_slice_from(&initial)),
                 blocked: MutableStateFlow::new(Arc::clone(&initial.blocked)),
+                notify_settings: MutableStateFlow::new(initial.notify_settings.clone()),
                 expression_picker: MutableStateFlow::new(Arc::new(
                     initial.expression_picker.clone(),
                 )),
@@ -402,6 +407,7 @@ impl TelegramRepository {
         if dirty.intersects(DirtySlices::ACCOUNT_SETTINGS) {
             self.inner.blocked.set(Arc::clone(&snap.blocked));
             self.inner.sessions.set(sessions_slice_from(snap));
+            self.inner.notify_settings.set(snap.notify_settings.clone());
         }
         if dirty.intersects(DirtySlices::EXPRESSION) {
             self.inner
@@ -480,6 +486,10 @@ impl TelegramRepository {
 
     pub(crate) fn blocked(&self) -> StateFlow<Arc<BlockedPeers>> {
         self.inner.blocked.as_state_flow()
+    }
+
+    pub(crate) fn notify_settings(&self) -> StateFlow<NotifySettingsState> {
+        self.inner.notify_settings.as_state_flow()
     }
 
     pub(crate) fn sessions(&self) -> StateFlow<SessionsSlice> {

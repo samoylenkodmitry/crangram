@@ -1,6 +1,7 @@
 // Settings dialog showing account profile, edit profile, connection info, theme, and API credentials.
 
 mod blocked;
+pub(crate) mod notifications;
 
 use std::{rc::Rc, sync::Arc};
 
@@ -177,6 +178,7 @@ pub(crate) fn SettingsDialog(
                                     .test_tag("settings-blocked"),
                                 move || vm.get().on_open_blocked(),
                             );
+                            notifications::NotificationDefaultsSection(services, palette);
                             if show_api_editor.get() {
                                 ApiReconfigCard(info.saved_api_id, palette, vm, move || {
                                     show_api_editor.set(false);

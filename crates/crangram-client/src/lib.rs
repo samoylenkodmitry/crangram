@@ -40,6 +40,7 @@ pub use message_quote::MessageQuote;
 pub mod model;
 mod notification_link;
 pub use notification_link::NotificationLink;
+pub mod notify_settings;
 mod pinned;
 pub use pinned::PinnedListState;
 pub mod polls;
@@ -61,6 +62,10 @@ pub use discussion::{
 };
 pub use error::ClientError;
 pub use model::*;
+pub use notify_settings::{
+    NotifyCategory, NotifyExceptionEntry, NotifyMutePreset, NotifySettingsPatch,
+    NotifySettingsSlot, NotifySettingsState, NotifySound, NotifyTarget, PeerNotifyConfig,
+};
 pub use polls::{
     MAX_POLL_OPTION_CHARS, MAX_POLL_OPTIONS, MAX_POLL_QUESTION_CHARS, MAX_POLL_SOLUTION_CHARS,
     MIN_POLL_OPTIONS, PollDraft, PollValidationError, PollVoterEntry, PollVotersState,

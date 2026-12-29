@@ -117,6 +117,7 @@ pub(crate) fn conversation() -> AppSnapshot {
         active_sessions: vec![],
         sessions_loading: false,
         blocked: Default::default(),
+        notify_settings: crangram_client::NotifySettingsState::default(),
         expression_picker: Default::default(),
         message_read_by: None,
         poll_voters: None,

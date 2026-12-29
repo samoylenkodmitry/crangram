@@ -45,6 +45,7 @@ impl Mutes {
 }
 
 pub(super) fn on_update(c: &mut TelegramClient, update: &types::UpdateNotifySettings, now: i32) {
+    super::notify_settings::on_live_notify_update(c, update);
     let until = update.notify_settings.mute_until;
     match &update.peer {
         enums::NotifyPeer::NotifyPeer(peer) => {

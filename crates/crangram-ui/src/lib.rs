@@ -41,6 +41,7 @@ mod message_content;
 mod message_view;
 mod motion;
 mod paste_handler;
+mod peer_notify_dialog;
 mod photo_request;
 mod pinned_sheet;
 mod poll_dialogs;

@@ -23,6 +23,7 @@ mod jump_date;
 mod messaging;
 mod mutes;
 mod notifications;
+mod notify_settings;
 mod pinned;
 mod polls;
 mod scheduled;
@@ -266,6 +267,13 @@ pub(crate) enum PendingRpc {
         request_id: u64,
         mode: polls::VoterLoadMode,
     },
+    GetNotifySettings(Box<notify_settings::NotifyLoadPending>),
+    UpdateNotifyConfig(Box<notify_settings::NotifyUpdatePending>),
+    GetNotifyExceptions {
+        category: crate::NotifyCategory,
+        seq: u64,
+    },
+    ResetNotifySettings,
     SendMedia {
         chat: ChatId,
         random_id: i64,
@@ -400,6 +408,10 @@ pub struct TelegramClient {
     pub(crate) active_sessions: Vec<ActiveSessionSummary>,
     pub(crate) sessions_loading: bool,
     pub(crate) blocked: Arc<crate::model::BlockedPeers>,
+    pub(crate) notify_settings: crate::NotifySettingsState,
+    pub(crate) raw_notify_settings: HashMap<crate::NotifyTarget, types::PeerNotifySettings>,
+    pub(crate) notify_peer_seq: u64,
+    pub(crate) notify_exceptions_seq: u64,
     pub(crate) expression_picker: ExpressionPickerState,
     pub(crate) message_read_by: Option<MessageReadByState>,
     pub(crate) forum_topics: HashMap<i64, crate::ForumList>,
@@ -588,6 +600,10 @@ impl TelegramClient {
             active_sessions: Vec::new(),
             sessions_loading: false,
             blocked: Default::default(),
+            notify_settings: crate::NotifySettingsState::default(),
+            raw_notify_settings: HashMap::new(),
+            notify_peer_seq: 0,
+            notify_exceptions_seq: 0,
             expression_picker: ExpressionPickerState::default(),
             message_read_by: None,
             forum_topics: HashMap::new(),
@@ -1086,6 +1102,27 @@ impl TelegramClient {
             } => polls::handle_open_poll_voters(self, chat, message_id, option),
             ClientCommand::LoadMorePollVoters => polls::handle_load_more_poll_voters(self),
             ClientCommand::ClosePollVoters => polls::handle_close_poll_voters(self),
+            ClientCommand::LoadAllNotifyCategories => {
+                notify_settings::handle_load_all_categories(self);
+            }
+            ClientCommand::LoadNotifyCategory(category) => {
+                notify_settings::handle_load_category(self, category);
+            }
+            ClientCommand::LoadPeerNotifySettings(chat) => {
+                notify_settings::handle_load_peer(self, chat);
+            }
+            ClientCommand::ClosePeerNotifySettings => {
+                notify_settings::handle_close_peer(self);
+            }
+            ClientCommand::UpdateNotifySettings { target, patch } => {
+                notify_settings::handle_update(self, target, patch);
+            }
+            ClientCommand::LoadNotifyExceptions(category) => {
+                notify_settings::handle_load_exceptions(self, category);
+            }
+            ClientCommand::ResetAllNotifySettings => {
+                notify_settings::handle_reset_all(self);
+            }
         }
     }
 
@@ -1230,6 +1267,7 @@ impl TelegramClient {
                 dialog_mark::disconnected(self);
                 blocked::disconnected(self);
                 polls::on_disconnect(self);
+                notify_settings::on_disconnect(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
                 self.dialogs_loading = false;
@@ -1396,6 +1434,18 @@ impl TelegramClient {
             }
             PendingRpc::GetPollVotes { request_id, mode } => {
                 polls::on_poll_votes(self, request_id, mode, body);
+            }
+            PendingRpc::GetNotifySettings(pending) => {
+                notify_settings::on_load_result(self, *pending, body);
+            }
+            PendingRpc::UpdateNotifyConfig(pending) => {
+                notify_settings::on_update_result(self, *pending, body);
+            }
+            PendingRpc::GetNotifyExceptions { category, seq } => {
+                notify_settings::on_exceptions_result(self, category, seq, body);
+            }
+            PendingRpc::ResetNotifySettings => {
+                notify_settings::on_reset_all_result(self, body);
             }
             PendingRpc::DownloadPart { job_id } => match enums::upload::File::from_bytes(body) {
                 Ok(file) => self.media.on_download_result(job_id, file),
@@ -1655,6 +1705,22 @@ impl TelegramClient {
             }
             PendingRpc::GetPollVotes { request_id, .. } => {
                 polls::on_poll_votes_rpc_error(self, request_id, &error);
+                return;
+            }
+            PendingRpc::GetNotifySettings(pending) => {
+                notify_settings::on_load_error(self, *pending, &error);
+                return;
+            }
+            PendingRpc::UpdateNotifyConfig(pending) => {
+                notify_settings::on_update_error(self, *pending, &error);
+                return;
+            }
+            PendingRpc::GetNotifyExceptions { category, seq } => {
+                notify_settings::on_exceptions_error(self, category, seq, &error);
+                return;
+            }
+            PendingRpc::ResetNotifySettings => {
+                notify_settings::on_reset_all_error(self, &error);
                 return;
             }
             PendingRpc::GetAllStickers
@@ -2162,6 +2228,9 @@ impl TelegramClient {
             self.cached_snapshot.blocked = Arc::clone(&self.blocked);
             self.cached_snapshot.active_sessions = self.active_sessions.clone();
             self.cached_snapshot.sessions_loading = self.sessions_loading;
+            self.cached_snapshot
+                .notify_settings
+                .clone_from(&self.notify_settings);
         }
 
         if mask.intersects(DirtySlices::EXPRESSION) {
@@ -2251,6 +2320,7 @@ fn empty_snapshot() -> AppSnapshot {
         active_sessions: Vec::new(),
         sessions_loading: false,
         blocked: Default::default(),
+        notify_settings: crate::NotifySettingsState::default(),
         expression_picker: ExpressionPickerState::default(),
         message_read_by: None,
         poll_voters: None,
