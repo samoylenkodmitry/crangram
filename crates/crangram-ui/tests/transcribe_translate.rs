@@ -47,6 +47,7 @@ fn voice_transcription_card_and_message_translation_dispatch_commands() {
             grouped_id: None,
             protected: false,
             comments: None,
+            fact_check: None,
         },
         ChatMessage {
             id: 2,
@@ -80,6 +81,7 @@ fn voice_transcription_card_and_message_translation_dispatch_commands() {
             grouped_id: None,
             protected: false,
             comments: None,
+            fact_check: None,
         },
         ChatMessage {
             id: 3,
@@ -113,6 +115,7 @@ fn voice_transcription_card_and_message_translation_dispatch_commands() {
             grouped_id: None,
             protected: false,
             comments: None,
+            fact_check: None,
         },
     ];
     snap.transcribe_translate.translations.insert(

@@ -26,9 +26,11 @@ const MAX_EXCLUDED_LANGS: usize = 32;
 #[derive(Default)]
 pub(crate) struct TranscribeTranslateStore {
     transcriptions: HashMap<(ChatId, i64), TranscriptionStatus>,
+    transcription_generations: HashMap<(ChatId, i64), u64>,
     transcription_order: VecDeque<(ChatId, i64)>,
     by_transcription_id: HashMap<i64, (ChatId, i64)>,
     translations: HashMap<(ChatId, i64), TranslationStatus>,
+    translation_generations: HashMap<(ChatId, i64), u64>,
     translation_order: VecDeque<(ChatId, i64)>,
     quota: TranscriptionQuota,
     preferences: TranslationPreferences,
@@ -86,6 +88,7 @@ impl TranscribeTranslateStore {
     }
 
     fn remove_transcription(&mut self, key: (ChatId, i64)) -> bool {
+        let had_gen = self.transcription_generations.remove(&key).is_some();
         if let Some(old) = self.transcriptions.remove(&key) {
             if let Some(old_id) = transcription_id_of(&old)
                 && self.by_transcription_id.get(&old_id) == Some(&key)
@@ -95,7 +98,7 @@ impl TranscribeTranslateStore {
             self.transcription_order.retain(|k| k != &key);
             true
         } else {
-            false
+            had_gen
         }
     }
 
@@ -104,6 +107,7 @@ impl TranscribeTranslateStore {
             while self.translation_order.len() >= MAX_TRANSLATIONS {
                 if let Some(evicted) = self.translation_order.pop_front() {
                     self.translations.remove(&evicted);
+                    self.translation_generations.remove(&evicted);
                 }
             }
             self.translation_order.push_back(key);
@@ -112,11 +116,12 @@ impl TranscribeTranslateStore {
     }
 
     fn remove_translation(&mut self, key: (ChatId, i64)) -> bool {
+        let had_gen = self.translation_generations.remove(&key).is_some();
         if self.translations.remove(&key).is_some() {
             self.translation_order.retain(|k| k != &key);
             true
         } else {
-            false
+            had_gen
         }
     }
 
@@ -158,9 +163,11 @@ impl TranscribeTranslateStore {
     pub(crate) fn clear_session(&mut self) {
         self.seq = self.seq.wrapping_add(1);
         self.transcriptions.clear();
+        self.transcription_generations.clear();
         self.transcription_order.clear();
         self.by_transcription_id.clear();
         self.translations.clear();
+        self.translation_generations.clear();
         self.translation_order.clear();
         self.quota = TranscriptionQuota::default();
         self.peer_disabled.clear();
@@ -232,6 +239,9 @@ pub(crate) fn handle_transcribe_audio(c: &mut TelegramClient, chat: ChatId, mess
     c.transcribe_translate.seq = c.transcribe_translate.seq.wrapping_add(1);
     let seq = c.transcribe_translate.seq;
     c.transcribe_translate
+        .transcription_generations
+        .insert(key, seq);
+    c.transcribe_translate
         .insert_transcription(key, TranscriptionStatus::Loading);
     let req = functions::messages::TranscribeAudio { peer, msg_id };
     if let Err(err) = tracked_rpc(
@@ -244,6 +254,9 @@ pub(crate) fn handle_transcribe_audio(c: &mut TelegramClient, chat: ChatId, mess
             message_id,
         },
     ) {
+        c.transcribe_translate
+            .transcription_generations
+            .remove(&key);
         c.transcribe_translate.insert_transcription(
             key,
             TranscriptionStatus::Failed {
@@ -263,11 +276,12 @@ pub(crate) fn on_transcribe_audio_result(
     body: &[u8],
 ) {
     let key = (chat, message_id);
-    if !c.transcribe_translate.transcriptions.contains_key(&key)
-        && seq != c.transcribe_translate.seq
-    {
+    if c.transcribe_translate.transcription_generations.get(&key) != Some(&seq) {
         return;
     }
+    c.transcribe_translate
+        .transcription_generations
+        .remove(&key);
     let Ok(resp) = types::messages::TranscribedAudio::from_bytes(body) else {
         c.transcribe_translate.insert_transcription(
             key,
@@ -303,10 +317,18 @@ pub(crate) fn on_transcribe_audio_result(
 
 pub(crate) fn on_transcribe_audio_error(
     c: &mut TelegramClient,
+    seq: u64,
     chat: ChatId,
     message_id: i64,
     err: &RpcErrorInfo,
 ) {
+    let key = (chat, message_id);
+    if c.transcribe_translate.transcription_generations.get(&key) != Some(&seq) {
+        return;
+    }
+    c.transcribe_translate
+        .transcription_generations
+        .remove(&key);
     let quota_exhausted = err.message.contains("PREMIUM_ACCOUNT_REQUIRED")
         || err.message.contains("TRANSCRIPTION_QUOTA")
         || err.message.contains("TRIAL_EXPIRED");
@@ -316,7 +338,7 @@ pub(crate) fn on_transcribe_audio_error(
         format_rpc_error(err)
     };
     c.transcribe_translate.insert_transcription(
-        (chat, message_id),
+        key,
         TranscriptionStatus::Failed {
             message,
             quota_exhausted,
@@ -485,6 +507,11 @@ pub(crate) fn handle_translate_message(
         return;
     };
 
+    c.transcribe_translate.seq = c.transcribe_translate.seq.wrapping_add(1);
+    let seq = c.transcribe_translate.seq;
+    c.transcribe_translate
+        .translation_generations
+        .insert(key, seq);
     c.transcribe_translate.insert_translation(
         key,
         TranslationStatus::Loading {
@@ -504,11 +531,13 @@ pub(crate) fn handle_translate_message(
         &mut c.pending_rpcs,
         &req,
         PendingRpc::TranslateMessage {
+            seq,
             chat,
             message_id,
             target_lang: target_lang.clone(),
         },
     ) {
+        c.transcribe_translate.translation_generations.remove(&key);
         c.transcribe_translate.insert_translation(
             key,
             TranslationStatus::Failed {
@@ -522,17 +551,22 @@ pub(crate) fn handle_translate_message(
 
 pub(crate) fn on_translate_message_result(
     c: &mut TelegramClient,
+    seq: u64,
     chat: ChatId,
     message_id: i64,
     target_lang: String,
     body: &[u8],
 ) {
     let key = (chat, message_id);
-    // Drop reply if user already dismissed or started translating to a different language.
+    // Drop reply if a newer request, edit, dismissal, or disconnect superseded this generation.
+    if c.transcribe_translate.translation_generations.get(&key) != Some(&seq) {
+        return;
+    }
     match c.transcribe_translate.translations.get(&key) {
         Some(TranslationStatus::Loading { target_lang: cur }) if cur == &target_lang => {}
         _ => return,
     }
+    c.transcribe_translate.translation_generations.remove(&key);
     let Ok(resp) = types::messages::TranslateResult::from_bytes(body) else {
         c.transcribe_translate.insert_translation(
             key,
@@ -567,18 +601,23 @@ pub(crate) fn on_translate_message_result(
 
 pub(crate) fn on_translate_message_error(
     c: &mut TelegramClient,
+    seq: u64,
     chat: ChatId,
     message_id: i64,
     target_lang: String,
     err: &RpcErrorInfo,
 ) {
     let key = (chat, message_id);
+    if c.transcribe_translate.translation_generations.get(&key) != Some(&seq) {
+        return;
+    }
     if !matches!(
         c.transcribe_translate.translations.get(&key),
         Some(TranslationStatus::Loading { target_lang: cur }) if cur == &target_lang
     ) {
         return;
     }
+    c.transcribe_translate.translation_generations.remove(&key);
     c.transcribe_translate.insert_translation(
         key,
         TranslationStatus::Failed {
@@ -702,6 +741,9 @@ pub(crate) fn on_toggle_peer_translations_result(
             .translations
             .retain(|(ch, _), _| *ch != chat);
         c.transcribe_translate
+            .translation_generations
+            .retain(|(ch, _), _| *ch != chat);
+        c.transcribe_translate
             .translation_order
             .retain(|(ch, _)| *ch != chat);
     }
@@ -710,6 +752,9 @@ pub(crate) fn on_toggle_peer_translations_result(
 
 pub(crate) fn on_disconnect(c: &mut TelegramClient) {
     let mut changed = false;
+    c.transcribe_translate.seq = c.transcribe_translate.seq.wrapping_add(1);
+    c.transcribe_translate.transcription_generations.clear();
+    c.transcribe_translate.translation_generations.clear();
     for status in c.transcribe_translate.transcriptions.values_mut() {
         if matches!(status, TranscriptionStatus::Loading) {
             *status = TranscriptionStatus::Failed {

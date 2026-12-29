@@ -599,3 +599,172 @@ fn translation_translates_messages_and_captions_respects_exclusions_peer_toggle_
                 .is_empty()
     }));
 }
+
+#[test]
+fn out_of_order_translation_reply_and_error_for_same_language_cannot_overwrite_newer_request() {
+    let bob_peer = enums::Peer::User(types::PeerUser { user_id: 603 });
+    let translate_count = Arc::new(Mutex::new(0usize));
+    let translate_srv = Arc::clone(&translate_count);
+    let trigger_step = Arc::new(Mutex::new(0usize));
+    let trigger_srv = Arc::clone(&trigger_step);
+
+    let mut app = SignedIn::new(move |query| {
+        if let Ok(req) = GetDialogs::from_bytes(query) {
+            if req.folder_id == Some(1) {
+                let empty = enums::messages::Dialogs::Dialogs(Box::new(types::messages::Dialogs {
+                    dialogs: vec![],
+                    messages: vec![],
+                    chats: vec![],
+                    users: vec![],
+                    topics: None,
+                }));
+                return Reply::Result(empty.to_bytes());
+            }
+            let dialogs = enums::messages::Dialogs::Dialogs(Box::new(types::messages::Dialogs {
+                dialogs: vec![sample_dialog(bob_peer.clone(), 30)],
+                messages: vec![],
+                chats: vec![],
+                users: vec![sample_user(603, 6003, "Carol")],
+                topics: None,
+            }));
+            return Reply::Result(dialogs.to_bytes());
+        }
+
+        if GetHistory::from_bytes(query).is_ok() {
+            let slice = enums::messages::Messages::Messages(Box::new(types::messages::Messages {
+                messages: vec![base_message(30, bob_peer.clone(), "Привет мир", None)],
+                topics: vec![],
+                chats: vec![],
+                users: vec![sample_user(603, 6003, "Carol")],
+            }));
+            return Reply::Result(slice.to_bytes());
+        }
+
+        if TranslateText::from_bytes(query).is_ok() {
+            *lock(&translate_srv) += 1;
+            return Reply::Hold;
+        }
+
+        if ToggleDialogPin::from_bytes(query).is_ok() {
+            let mut step = lock(&trigger_srv);
+            *step += 1;
+            return match *step {
+                // Step 1: flush stale request #1's result out of order while request #2 is Loading.
+                1 => {
+                    let resp = types::messages::TranslateResult {
+                        result: vec![types::TextWithEntities {
+                            text: "STALE_RESULT_1".into(),
+                            entities: vec![],
+                        }],
+                    };
+                    Reply::FlushOldestHeldResult(resp.to_bytes())
+                }
+                // Step 2: flush stale request #2's error out of order while request #3 is Loading.
+                2 => Reply::FlushOldestHeldError(400, "STALE_ERROR_2".into()),
+                // Step 3: flush fresh request #3's result.
+                _ => {
+                    let resp = types::messages::TranslateResult {
+                        result: vec![types::TextWithEntities {
+                            text: "FRESH_RESULT_3".into(),
+                            entities: vec![],
+                        }],
+                    };
+                    Reply::FlushOldestHeldResult(resp.to_bytes())
+                }
+            };
+        }
+
+        Reply::Silence
+    });
+
+    let carol = ChatId::User(603);
+    assert!(app.tick_until(|c| c.snapshot_ref().dialogs.iter().any(|d| d.id == carol)));
+    app.client.dispatch(ClientCommand::OpenChat(Some(carol)));
+    assert!(app.tick_until(|c| c.snapshot_ref().active_messages.len() == 1));
+
+    // Request #1 ("en") is held on server.
+    app.client.dispatch(ClientCommand::TranslateMessage {
+        chat: carol,
+        message_id: 30,
+        to_lang: Some("en".into()),
+    });
+    assert!(app.tick_until(|_| *lock(&translate_count) == 1));
+
+    // User dismisses and immediately re-requests the SAME language ("en") -> Request #2.
+    app.client
+        .dispatch(ClientCommand::DismissMessageTranslation {
+            chat: carol,
+            message_id: 30,
+        });
+    app.client.dispatch(ClientCommand::TranslateMessage {
+        chat: carol,
+        message_id: 30,
+        to_lang: Some("en".into()),
+    });
+    assert!(app.tick_until(|_| *lock(&translate_count) == 2));
+
+    // Flush stale Request #1 result -> MUST be ignored; Request #2 stays Loading!
+    app.client.dispatch(ClientCommand::PinDialog {
+        chat: carol,
+        pinned: true,
+    });
+    assert!(app.tick_until(|_| *lock(&trigger_step) == 1));
+    for _ in 0..8 {
+        app.client.tick();
+    }
+    assert!(matches!(
+        app.client
+            .snapshot_ref()
+            .transcribe_translate
+            .translations
+            .get(&(carol, 30)),
+        Some(TranslationStatus::Loading { target_lang }) if target_lang == "en"
+    ));
+
+    // Dismiss again and issue Request #3 ("en").
+    app.client
+        .dispatch(ClientCommand::DismissMessageTranslation {
+            chat: carol,
+            message_id: 30,
+        });
+    app.client.dispatch(ClientCommand::TranslateMessage {
+        chat: carol,
+        message_id: 30,
+        to_lang: Some("en".into()),
+    });
+    assert!(app.tick_until(|_| *lock(&translate_count) == 3));
+
+    // Flush stale Request #2 error -> MUST be ignored; Request #3 stays Loading!
+    app.client.dispatch(ClientCommand::PinDialog {
+        chat: carol,
+        pinned: false,
+    });
+    assert!(app.tick_until(|_| *lock(&trigger_step) == 2));
+    for _ in 0..8 {
+        app.client.tick();
+    }
+    assert!(matches!(
+        app.client
+            .snapshot_ref()
+            .transcribe_translate
+            .translations
+            .get(&(carol, 30)),
+        Some(TranslationStatus::Loading { target_lang }) if target_lang == "en"
+    ));
+
+    // Flush Request #3's fresh result -> accepted!
+    app.client.dispatch(ClientCommand::PinDialog {
+        chat: carol,
+        pinned: true,
+    });
+    assert!(app.tick_until(|c| {
+        matches!(
+            c.snapshot_ref()
+                .transcribe_translate
+                .translations
+                .get(&(carol, 30)),
+            Some(TranslationStatus::Ready { target_lang, text })
+                if target_lang == "en" && text == "FRESH_RESULT_3"
+        )
+    }));
+}

@@ -337,6 +337,7 @@ pub(crate) enum PendingRpc {
     },
     RateTranscribedAudio,
     TranslateMessage {
+        seq: u64,
         chat: ChatId,
         message_id: i64,
         target_lang: String,
@@ -1565,12 +1566,14 @@ impl TelegramClient {
             }
             PendingRpc::RateTranscribedAudio => {}
             PendingRpc::TranslateMessage {
+                seq,
                 chat,
                 message_id,
                 target_lang,
             } => {
                 transcribe_translate::on_translate_message_result(
                     self,
+                    seq,
                     chat,
                     message_id,
                     target_lang,
@@ -1818,22 +1821,28 @@ impl TelegramClient {
                 return;
             }
             PendingRpc::TranscribeAudio {
-                chat, message_id, ..
-            } => {
-                transcribe_translate::on_transcribe_audio_error(self, chat, message_id, &error);
+                seq,
+                chat,
+                message_id,
+            } if error.migrate_dc().is_none() => {
+                transcribe_translate::on_transcribe_audio_error(
+                    self, seq, chat, message_id, &error,
+                );
                 return;
             }
-            PendingRpc::RateTranscribedAudio => {
+            PendingRpc::RateTranscribedAudio if error.migrate_dc().is_none() => {
                 log::debug!("messages.rateTranscribedAudio failed: {error}");
                 return;
             }
             PendingRpc::TranslateMessage {
+                seq,
                 chat,
                 message_id,
                 target_lang,
-            } => {
+            } if error.migrate_dc().is_none() => {
                 transcribe_translate::on_translate_message_error(
                     self,
+                    seq,
                     chat,
                     message_id,
                     target_lang,
@@ -1841,7 +1850,7 @@ impl TelegramClient {
                 );
                 return;
             }
-            PendingRpc::TogglePeerTranslations { .. } => {
+            PendingRpc::TogglePeerTranslations { .. } if error.migrate_dc().is_none() => {
                 self.status_banner = Some(format_rpc_error(&error));
                 self.mark_dirty_slices(DirtySlices::BANNER);
                 return;
