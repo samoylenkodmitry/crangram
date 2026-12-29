@@ -120,7 +120,8 @@ pub(super) fn dispatch(c: &mut TelegramClient, target: DiscussionTarget, action:
         }
         DiscussionAction::Newer if session.view.has_newer => refresh(c, endpoint),
         DiscussionAction::Send(text) => {
-            if let Some(rpc) = endpoint.send_text(&text, random_i64()) {
+            if let Some(mut rpc) = endpoint.send_text(&text, random_i64()) {
+                rpc.send_as = super::send_as::input_peer_for(c, ChatId::Channel(endpoint.group_id));
                 request(c, &rpc, Request::Send);
             }
         }

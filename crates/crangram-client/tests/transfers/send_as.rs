@@ -363,6 +363,7 @@ fn send_as_loads_persists_applies_to_text_and_media_and_guards_premium() {
         entities: Vec::new(),
         reply_to_id: None,
         quote: None,
+        preview: crangram_client::LinkPreview::default(),
         delivery_mode: SendDeliveryMode::Normal,
     });
     assert!(app.tick_until(|_| !sent_text_identities.lock().expect("lock").is_empty()));
