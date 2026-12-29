@@ -4,7 +4,7 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc, time::Duration
 
 use coroflow::{FlowExt, MainScope, MutableStateFlow, SharingStarted, StateFlow, combine4};
 use crangram_client::{
-    GlobalCursor, GlobalFilters, GlobalHit, SearchPhase,
+    GlobalCursor, GlobalFilters, GlobalHit, PublicPostPrompt, SearchPeers, SearchPhase,
     model::{ChatId, ClientCommand, ConnectionStatus, DialogSummary, FolderPage, FolderTab},
 };
 
@@ -43,6 +43,7 @@ pub(crate) struct DialogListUiState {
     pub(crate) showing_search: bool,
     pub(crate) link: Option<SearchLink>,
     pub(crate) search_phase: SearchPhase,
+    pub(crate) public_prompt: Option<PublicPostPrompt>,
     pub(crate) filters: GlobalFilters,
     pub(crate) hits: Arc<Vec<GlobalHit>>,
     pub(crate) next: Option<GlobalCursor>,
@@ -107,6 +108,11 @@ fn build_dialog_list_state(
         },
         next: if showing_search && current && link.is_none() {
             dialogs.dialog_search.next
+        } else {
+            None
+        },
+        public_prompt: if showing_search && current && link.is_none() {
+            dialogs.dialog_search.public_prompt
         } else {
             None
         },
@@ -227,6 +233,16 @@ impl DialogListViewModel {
         }
     }
 
+    pub(crate) fn on_confirm_public_search(&self) {
+        let (text, filters) = self.query.value();
+        if filters.peers == SearchPeers::PublicPosts {
+            self.telegram
+                .dispatch(ClientCommand::ConfirmPublicPostSearch(
+                    text.trim().to_owned(),
+                ));
+        }
+    }
+
     pub(crate) fn on_more_results(&self, cursor: GlobalCursor) {
         let (query, filters) = self.query.value();
         let slice = self.telegram.dialogs().value();
@@ -259,6 +275,12 @@ impl DialogListViewModel {
         let (previous, filters) = self.query.value();
         if previous != query {
             self.places.borrow_mut().remove(&ChatList::Search);
+            // Public searches always require an explicit action for the new text.
+            let filters = if filters.peers == SearchPeers::PublicPosts {
+                GlobalFilters::default()
+            } else {
+                filters
+            };
             self.query.set((query, filters));
         }
     }

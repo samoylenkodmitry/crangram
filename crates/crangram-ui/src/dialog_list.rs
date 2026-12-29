@@ -174,6 +174,19 @@ pub(crate) fn DialogListPane(
                 BoxSpec::new(),
                 move || SearchLinkRow(link.clone(), palette, vm),
             );
+        } else if state.showing_search
+            && state.filters.peers == crangram_client::SearchPeers::PublicPosts
+            && state.hits.is_empty()
+        {
+            let prompt = state.public_prompt;
+            let phase = state.search_phase;
+            Box(
+                Modifier::empty()
+                    .fill_max_size()
+                    .padding_each(16.0, rows.top, 16.0, bottom),
+                BoxSpec::new().content_alignment(Alignment::CENTER),
+                move || crate::public_post_prompt::PublicPostPromptView(prompt, phase, palette, vm),
+            );
         } else if state.showing_search {
             DialogRows(found_chats(&state), rows);
         } else if recent {
