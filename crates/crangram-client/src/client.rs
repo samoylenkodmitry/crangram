@@ -117,6 +117,7 @@ pub(crate) enum PendingRpc {
         code: String,
     },
     SignUp,
+    Verification(auth::VerificationRpc),
     GetPasswordForLogin,
     CheckPassword,
     ExportLoginToken,
@@ -631,6 +632,9 @@ impl TelegramClient {
                 notify_contacts,
                 accepted_terms.as_deref(),
             ),
+            ClientCommand::ResendCode => auth::resend(self),
+            ClientCommand::SubmitLoginEmail { email } => auth::submit_email(self, email),
+            ClientCommand::ChangeLoginEmail => auth::change_email(self),
             ClientCommand::SubmitCode { code } => auth::handle_submit_code(self, code),
             ClientCommand::SubmitPassword { password } => {
                 auth::handle_submit_password(self, password);
@@ -1159,6 +1163,7 @@ impl TelegramClient {
                 scheduled_text::on_result(self, target, &text, body, now_ms);
             }
             PendingRpc::Discussion(request) => discussion::on_result(self, request, body, now_ms),
+            PendingRpc::Verification(request) => auth::on_verification(self, request, body),
             PendingRpc::SendCode { phone } => auth::on_send_code(self, phone, body),
             PendingRpc::SignIn { .. } | PendingRpc::CheckPassword | PendingRpc::SignUp => {
                 auth::on_sign_in(self, body);
@@ -1541,6 +1546,7 @@ impl TelegramClient {
         match pending {
             PendingRpc::SendCode { .. }
             | PendingRpc::SignIn { .. }
+            | PendingRpc::Verification(_)
             | PendingRpc::SignUp
             | PendingRpc::GetPasswordForLogin
             | PendingRpc::CheckPassword

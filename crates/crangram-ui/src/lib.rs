@@ -49,6 +49,7 @@ mod settings_view;
 mod tab_lens;
 mod theme;
 mod tide;
+mod verification_form;
 mod widgets;
 
 pub use app::CrangramApp;
