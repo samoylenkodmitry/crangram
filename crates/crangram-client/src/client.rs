@@ -1856,13 +1856,16 @@ impl TelegramClient {
             ClientCommand::DownloadDocument { chat, message_id } => {
                 messaging::handle_download_document(self, chat, message_id);
             }
+            ClientCommand::ManageDownloads { files, action } => {
+                downloads::manage_batch(self, &files, action);
+            }
             ClientCommand::ManageDownload {
                 chat,
                 message_id,
                 document_id,
                 action,
             } => {
-                downloads::manage(self, chat, message_id, document_id, action);
+                downloads::manage(self, chat, message_id, document_id, action, None);
             }
             ClientCommand::PauseDownload { chat, message_id } => {
                 downloads::pause(self, chat, message_id);

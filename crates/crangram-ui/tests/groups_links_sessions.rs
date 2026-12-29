@@ -650,6 +650,7 @@ fn download_queue_targets_the_displayed_document_across_chats() {
     tap_setting(&mut robot, "settings-downloads");
     robot.find_by_text("Field notes.pdf").assert_exists();
     robot.find_by_text("Downloading · 42%").assert_exists();
+    assert!(robot.find_by_text("Pause all").bounds().is_none());
     assert!(robot.find_by_text("Pause").click());
     robot.wait_for_motion();
     assert!(robot.find_by_text("Retry").click());
@@ -768,4 +769,78 @@ fn storage_reports_refresh_on_request_without_clearing_any_media() {
     time.run_current();
     robot.wait_for_motion();
     robot.find_by_tag("settings-storage").assert_exists();
+}
+
+#[test]
+fn download_batches_target_only_running_or_paused_files_in_the_displayed_queue() {
+    use std::sync::Arc;
+
+    use coroflow::MutableStateFlow;
+    use crangram_client::model::{ChatId, DownloadBatch, DownloadStatus, FileProgress};
+
+    let mut page = account_settings();
+    let item = |chat, document_id, status| FileProgress {
+        chat,
+        message_id: 7,
+        document_id,
+        status,
+        name: "Notes.pdf".into(),
+        percent: 23,
+    };
+    let first = item(ChatId::User(7), 10, DownloadStatus::Loading);
+    let second = item(ChatId::Channel(7), 11, DownloadStatus::Loading);
+    let paused = item(ChatId::Group(7), 12, DownloadStatus::Paused);
+    let failed = item(ChatId::User(8), 13, DownloadStatus::Failed);
+    page.downloads = Arc::from([first, second, paused.clone(), failed.clone()]);
+    let updates = MutableStateFlow::new(page.clone());
+    let actions = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&actions);
+    let commands = crangram_ui::PreviewCommands::new(move |cmd| {
+        if let ClientCommand::ManageDownloads { files, action } = cmd {
+            let targets = files
+                .iter()
+                .filter(|row| action.includes(row.status))
+                .map(|f| (f.chat, f.message_id, f.document_id))
+                .collect::<Vec<_>>();
+            sink.borrow_mut().push((action, targets));
+        }
+    })
+    .with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(page.clone(), commands, None);
+    robot.set_viewport(320, 568);
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("open-settings-btn").click());
+    robot.wait_for_motion();
+    tap_setting(&mut robot, "settings-downloads");
+    assert!(robot.find_by_text("Resume all").bounds().is_none());
+    assert!(robot.find_by_text("Pause all").click());
+    robot.wait_for_motion();
+    assert_eq!(
+        actions.take(),
+        [(
+            DownloadBatch::Pause,
+            vec![(ChatId::User(7), 7, 10), (ChatId::Channel(7), 7, 11),]
+        )]
+    );
+
+    // One transfer finished. A new document replaced another in the same message.
+    let replacement = item(ChatId::Channel(7), 14, DownloadStatus::Paused);
+    page.downloads = Arc::from([replacement, paused, failed.clone()]);
+    updates.set(page.clone());
+    robot.wait_for_motion();
+    assert!(robot.find_by_text("Pause all").bounds().is_none());
+    assert!(robot.find_by_text("Resume all").click());
+    robot.wait_for_motion();
+    assert_eq!(
+        actions.take(),
+        [(
+            DownloadBatch::Resume,
+            vec![(ChatId::Channel(7), 7, 14), (ChatId::Group(7), 7, 12),]
+        )]
+    );
+    page.downloads = Arc::from([failed]);
+    updates.set(page);
+    robot.wait_for_motion();
+    assert!(robot.find_by_text("Resume all").bounds().is_none());
+    robot.find_by_text("Retry").assert_exists();
 }

@@ -588,3 +588,79 @@ fn a_forward_in_another_conversation_moves_a_single_document_into_shared_files()
     assert_eq!(usage.shared_bytes, size as u64);
     assert!(usage.chats.is_empty());
 }
+
+#[test]
+fn batch_pause_and_resume_leave_later_transfers_and_cancelled_rows_alone() {
+    use std::sync::Arc;
+
+    use crangram_client::model::DownloadBatch;
+    let size = PART * 8;
+    let mut app = SignedIn::new(move |query| {
+        if calls::<functions::messages::GetHistory>(query) {
+            return Reply::Result(history(&[
+                (FILM, film_message(size)),
+                (COPY, film_message_of(COPY, size)),
+            ]));
+        }
+        let Some((_, offset, limit)) = file_part(query) else {
+            return Reply::unknown();
+        };
+        file(film(offset..size.min(offset + limit)))
+    });
+    wait_for_film(&mut app);
+    download(&mut app);
+    app.client.tick();
+    let first = Arc::clone(&app.client.snapshot_ref().downloads);
+    assert_eq!(first.len(), 1);
+    app.client.dispatch(ClientCommand::DownloadDocument {
+        chat: CHAT,
+        message_id: i64::from(COPY),
+    });
+    app.client.dispatch(ClientCommand::ManageDownloads {
+        files: first,
+        action: DownloadBatch::Pause,
+    });
+    app.client.tick();
+    let mixed = Arc::clone(&app.client.snapshot_ref().downloads);
+    assert_eq!(mixed.len(), 2);
+    assert_eq!(mixed[0].status, DownloadStatus::Paused);
+    assert_eq!(mixed[1].status, DownloadStatus::Loading);
+    app.client.dispatch(ClientCommand::ManageDownloads {
+        files: Arc::clone(&mixed),
+        action: DownloadBatch::Pause,
+    });
+    app.client.tick();
+    let paused = Arc::clone(&app.client.snapshot_ref().downloads);
+    assert_eq!(paused.len(), 2);
+    assert!(paused.iter().all(|f| f.status == DownloadStatus::Paused));
+    app.client
+        .dispatch(queue_action(paused[0].document_id, DownloadAction::Cancel));
+    app.client.dispatch(ClientCommand::ManageDownloads {
+        files: mixed,
+        action: DownloadBatch::Resume,
+    });
+    app.client.tick();
+    assert_eq!(app.client.snapshot_ref().downloads.as_ref(), &paused[1..]);
+    app.client.dispatch(ClientCommand::ManageDownloads {
+        files: paused,
+        action: DownloadBatch::Resume,
+    });
+    assert!(app.tick_until(|client| client.snapshot_ref().downloads.is_empty()));
+    let state = app.client.snapshot_ref();
+    assert!(state.pending_export.is_none());
+    let on_disk = |id| {
+        state.active_messages.iter().any(|m| {
+            m.id == i64::from(id)
+                && matches!(
+                    m.attachment,
+                    Some(MessageAttachment::Video {
+                        downloaded: true,
+                        ..
+                    })
+                )
+        })
+    };
+    assert!(on_disk(COPY));
+    assert!(!on_disk(FILM));
+    assert!(save(&mut app, COPY) == film(0..size));
+}
