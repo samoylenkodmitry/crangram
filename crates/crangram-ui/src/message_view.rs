@@ -3415,6 +3415,24 @@ pub(crate) fn ComposerArea(
             },
         );
     }
+    let show_poll_composer = rememberMutableStateOf(|| false);
+    let can_create_poll = schedule_enabled && !chat_id.is_secret();
+    let active_topic_id = vm
+        .get()
+        .ui_state()
+        .collectAsStateWithLifecycle()
+        .get()
+        .messages
+        .active_forum_topic_id;
+    if show_poll_composer.get() && can_create_poll {
+        crate::poll_dialogs::PollComposerDialog(
+            chat_id,
+            active_topic_id,
+            vm,
+            palette,
+            Callback::new(move || show_poll_composer.set(false)),
+        );
+    }
     let expression_picker = vm
         .get()
         .expression_picker()
@@ -3579,6 +3597,23 @@ pub(crate) fn ComposerArea(
                                         vm.get().on_pick_attachment(chat_id, AttachmentKind::File);
                                     },
                                 );
+                                if can_create_poll {
+                                    Box(
+                                        Modifier::empty().test_tag("composer-attach-poll"),
+                                        BoxSpec::new(),
+                                        move || {
+                                            ActionChip(
+                                                IconKind::Stats,
+                                                "Poll",
+                                                palette.text_primary,
+                                                move || {
+                                                    show_attach.set(false);
+                                                    show_poll_composer.set(true);
+                                                },
+                                            );
+                                        },
+                                    );
+                                }
                                 if rich_clipboard_supported() {
                                     let paste_click = paste_menu_ctx.clone();
                                     ActionChip(

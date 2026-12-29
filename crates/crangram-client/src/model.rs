@@ -469,6 +469,8 @@ pub struct MessageReaction {
 pub struct PollOptionView {
     /// Display option label.
     pub text: String,
+    /// Rich formatting spans decoded from `PollAnswer.text.entities`.
+    pub entities: Vec<TextSpan>,
     /// Opaque option bytes passed to `messages.sendVote`.
     pub option: Vec<u8>,
     /// Number of votes cast for this option, if results are visible.
@@ -591,18 +593,28 @@ pub enum MessageAttachment {
         poll_id: i64,
         /// Poll question prompt.
         question: String,
+        /// Rich formatting spans decoded from `Poll.question.entities`.
+        question_entities: Vec<TextSpan>,
         /// Available voting choices and tallies.
         options: Vec<PollOptionView>,
         /// Total voters across all options.
         total_voters: i32,
         /// Whether voting is closed.
         closed: bool,
+        /// Whether individual voters are publicly visible (`messages.getPollVotes`).
+        public_voters: bool,
         /// Whether this poll is a quiz with a single correct answer.
         quiz: bool,
         /// Whether multiple options may be chosen.
         multiple_choice: bool,
+        /// Whether the logged-in account created this poll.
+        creator: bool,
+        /// Server poll state hash passed to `messages.getPollResults`.
+        poll_hash: i64,
         /// Optional quiz explanation revealed after answering.
         solution: Option<String>,
+        /// Rich formatting spans decoded from `PollResults.solution_entities`.
+        solution_entities: Vec<TextSpan>,
     },
     /// Shared contact card.
     Contact {
@@ -1423,6 +1435,8 @@ pub struct AppSnapshot {
     pub expression_picker: ExpressionPickerState,
     /// Group read-by receipts for the currently inspected outgoing message.
     pub message_read_by: Option<MessageReadByState>,
+    /// Active public-poll voter list modal state, if open.
+    pub poll_voters: Option<crate::PollVotersState>,
     /// Forum topics loaded for the active forum supergroup, if any.
     pub forum_topics: Vec<ForumTopicSummary>,
     /// Availability of the next page for the active forum.
@@ -1994,4 +2008,33 @@ pub enum ClientCommand {
         /// Selected opaque option byte vectors (empty retracts vote).
         options: Vec<Vec<u8>>,
     },
+    /// Creates and sends a new poll or quiz message (`messages.sendMedia`).
+    CreatePoll(crate::PollDraft),
+    /// Closes an active poll (`messages.editMessage` with `Poll.closed = true`).
+    ClosePoll {
+        /// Owning chat.
+        chat: ChatId,
+        /// Message ID containing the poll.
+        message_id: i64,
+    },
+    /// Refreshes server-side poll tallies and quiz solution (`messages.getPollResults`).
+    RefreshPollResults {
+        /// Owning chat.
+        chat: ChatId,
+        /// Message ID containing the poll.
+        message_id: i64,
+    },
+    /// Opens or filters the public voter list modal for a non-anonymous poll (`messages.getPollVotes`).
+    OpenPollVoters {
+        /// Owning chat.
+        chat: ChatId,
+        /// Message ID containing the poll.
+        message_id: i64,
+        /// Optional option token filter (`None` lists all voters).
+        option: Option<Vec<u8>>,
+    },
+    /// Loads the next page of voters in the open voter list modal.
+    LoadMorePollVoters,
+    /// Closes the active voter list modal.
+    ClosePollVoters,
 }

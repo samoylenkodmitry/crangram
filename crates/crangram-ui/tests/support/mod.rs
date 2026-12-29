@@ -117,6 +117,7 @@ pub(crate) fn conversation() -> AppSnapshot {
         blocked: Default::default(),
         expression_picker: Default::default(),
         message_read_by: None,
+        poll_voters: None,
         forum_topics: vec![],
         forum_paging: crangram_client::ForumPaging::Complete,
         active_forum_topic_id: None,

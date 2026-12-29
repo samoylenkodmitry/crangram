@@ -1,0 +1,775 @@
+//! Exercises Telegram Layer 237 poll and quiz creation, rich text entities,
+//! closing polls, refreshing poll results, and paginated public voter lists.
+
+use std::sync::{Arc, Mutex};
+
+use crangram_client::{ChatId, ClientCommand, MessageAttachment, PollDraft, TextStyleKind};
+use crangram_tl::{
+    TlDeserialize, TlSerialize,
+    api::{enums, functions, types},
+};
+
+use super::support::{CHAT, Reply, SignedIn, history};
+
+fn user(id: i64, first_name: &str, username: Option<&str>) -> enums::User {
+    enums::User::User(Box::new(types::User {
+        self_: id == 5,
+        contact: false,
+        mutual_contact: false,
+        deleted: false,
+        bot: false,
+        bot_chat_history: false,
+        bot_nochats: false,
+        verified: false,
+        restricted: false,
+        min: false,
+        bot_inline_geo: false,
+        support: false,
+        scam: false,
+        apply_min_photo: false,
+        fake: false,
+        bot_attach_menu: false,
+        premium: false,
+        attach_menu_enabled: false,
+        bot_can_edit: false,
+        close_friend: false,
+        stories_hidden: false,
+        stories_unavailable: false,
+        contact_require_premium: false,
+        bot_business: false,
+        bot_has_main_app: false,
+        bot_forum_view: false,
+        bot_forum_can_manage_topics: false,
+        bot_can_manage_bots: false,
+        bot_guestchat: false,
+        bot_guard: false,
+        bot_forum_sidebar: false,
+        id,
+        access_hash: Some(id * 13),
+        first_name: Some(first_name.to_owned()),
+        last_name: None,
+        username: username.map(str::to_owned),
+        phone: None,
+        photo: None,
+        status: None,
+        bot_info_version: None,
+        restriction_reason: None,
+        bot_inline_placeholder: None,
+        lang_code: None,
+        emoji_status: None,
+        usernames: None,
+        stories_max_id: None,
+        color: None,
+        profile_color: None,
+        bot_active_users: None,
+        bot_verification_icon: None,
+        send_paid_messages_stars: None,
+        linked_community_id: None,
+    }))
+}
+
+fn bold_entity(offset: i32, length: i32) -> enums::MessageEntity {
+    enums::MessageEntity::Bold(types::MessageEntityBold { offset, length })
+}
+
+fn code_entity(offset: i32, length: i32) -> enums::MessageEntity {
+    enums::MessageEntity::Code(types::MessageEntityCode { offset, length })
+}
+
+fn sample_poll(
+    poll_id: i64,
+    closed: bool,
+    public_voters: bool,
+    quiz: bool,
+    creator: bool,
+    hash: i64,
+) -> types::Poll {
+    types::Poll {
+        id: poll_id,
+        closed,
+        public_voters,
+        multiple_choice: !quiz,
+        quiz,
+        open_answers: false,
+        revoting_disabled: false,
+        shuffle_answers: false,
+        hide_results_until_close: false,
+        creator,
+        subscribers_only: false,
+        question: types::TextWithEntities {
+            text: "Best crate?".to_owned(),
+            entities: vec![bold_entity(0, 4)],
+        },
+        answers: vec![
+            enums::PollAnswer::PollAnswer(Box::new(types::PollAnswer {
+                text: types::TextWithEntities {
+                    text: "Rust".to_owned(),
+                    entities: vec![code_entity(0, 4)],
+                },
+                option: b"0".to_vec(),
+                media: None,
+                added_by: None,
+                date: None,
+            })),
+            enums::PollAnswer::PollAnswer(Box::new(types::PollAnswer {
+                text: types::TextWithEntities {
+                    text: "WGSL".to_owned(),
+                    entities: Vec::new(),
+                },
+                option: b"1".to_vec(),
+                media: None,
+                added_by: None,
+                date: None,
+            })),
+        ],
+        close_period: None,
+        close_date: None,
+        countries_iso2: None,
+        hash,
+    }
+}
+
+fn sample_results(
+    total: i32,
+    v0: i32,
+    v1: i32,
+    solution: Option<(&str, Vec<enums::MessageEntity>)>,
+) -> types::PollResults {
+    types::PollResults {
+        min: false,
+        has_unread_votes: false,
+        can_view_stats: false,
+        results: Some(vec![
+            types::PollAnswerVoters {
+                chosen: true,
+                correct: true,
+                option: b"0".to_vec(),
+                voters: Some(v0),
+                recent_voters: Some(Vec::new()),
+            },
+            types::PollAnswerVoters {
+                chosen: false,
+                correct: false,
+                option: b"1".to_vec(),
+                voters: Some(v1),
+                recent_voters: Some(Vec::new()),
+            },
+        ]),
+        total_voters: Some(total),
+        recent_voters: None,
+        solution: solution.as_ref().map(|(s, _)| (*s).to_owned()),
+        solution_entities: solution.map(|(_, e)| e),
+        solution_media: None,
+    }
+}
+
+fn poll_message(
+    msg_id: i32,
+    out: bool,
+    poll: types::Poll,
+    results: types::PollResults,
+) -> enums::Message {
+    enums::Message::Message(Box::new(types::Message {
+        out,
+        mentioned: false,
+        media_unread: false,
+        silent: false,
+        post: false,
+        from_scheduled: false,
+        legacy: false,
+        edit_hide: false,
+        pinned: false,
+        noforwards: false,
+        invert_media: false,
+        offline: false,
+        video_processing_pending: false,
+        paid_suggested_post_stars: false,
+        paid_suggested_post_ton: false,
+        id: msg_id,
+        from_id: Some(enums::Peer::User(types::PeerUser {
+            user_id: if out { 5 } else { 77 },
+        })),
+        from_boosts_applied: None,
+        from_rank: None,
+        peer_id: enums::Peer::User(types::PeerUser { user_id: 77 }),
+        saved_peer_id: None,
+        fwd_from: None,
+        via_bot_id: None,
+        via_business_bot_id: None,
+        reply_to: None,
+        date: 1_700_000_100 + msg_id,
+        message: String::new(),
+        media: Some(enums::MessageMedia::Poll(Box::new(
+            types::MessageMediaPoll {
+                poll,
+                results: Box::new(results),
+                attached_media: None,
+            },
+        ))),
+        reply_markup: None,
+        entities: None,
+        views: None,
+        forwards: None,
+        replies: None,
+        edit_date: None,
+        post_author: None,
+        grouped_id: None,
+        reactions: None,
+        restriction_reason: None,
+        ttl_period: None,
+        quick_reply_shortcut_id: None,
+        effect: None,
+        factcheck: None,
+        report_delivery_until_date: None,
+        paid_message_stars: None,
+        suggested_post: None,
+        schedule_repeat_period: None,
+        summary_from_language: None,
+        guestchat_via_from: None,
+        rich_message: None,
+    }))
+}
+
+fn poll_update_bytes(
+    poll_id: i64,
+    poll: Option<types::Poll>,
+    results: types::PollResults,
+) -> Vec<u8> {
+    enums::Updates::Updates(Box::new(types::Updates {
+        updates: vec![enums::Update::MessagePoll(Box::new(
+            types::UpdateMessagePoll {
+                peer: None,
+                msg_id: None,
+                top_msg_id: None,
+                poll_id,
+                poll,
+                results,
+            },
+        ))],
+        users: Vec::new(),
+        chats: Vec::new(),
+        date: 1_700_000_200,
+        seq: 1,
+    }))
+    .to_bytes()
+}
+
+#[test]
+fn create_poll_and_quiz_encode_rich_entities_and_validate_guards() {
+    let sent_polls = Arc::new(Mutex::new(Vec::<types::InputMediaPoll>::new()));
+    let sent_polls_dc = Arc::clone(&sent_polls);
+    let next_msg_id = Arc::new(Mutex::new(100i32));
+    let next_msg_id_dc = Arc::clone(&next_msg_id);
+
+    let mut app = SignedIn::new(move |body| {
+        if functions::messages::GetHistory::from_bytes(body).is_ok() {
+            return Reply::Result(history(&[]));
+        }
+        if let Ok(req) = functions::messages::SendMedia::from_bytes(body)
+            && let enums::InputMedia::Poll(input_poll) = req.media
+        {
+            sent_polls_dc
+                .lock()
+                .expect("lock")
+                .push((*input_poll).clone());
+            let mut id_guard = next_msg_id_dc.lock().expect("lock");
+            *id_guard += 1;
+            let msg_id = *id_guard;
+            let answers = input_poll
+                .poll
+                .answers
+                .iter()
+                .enumerate()
+                .map(|(i, a)| {
+                    let text = match a {
+                        enums::PollAnswer::InputPollAnswer(inp) => inp.text.clone(),
+                        enums::PollAnswer::PollAnswer(ans) => ans.text.clone(),
+                    };
+                    enums::PollAnswer::PollAnswer(Box::new(types::PollAnswer {
+                        text,
+                        option: format!("{i}").into_bytes(),
+                        media: None,
+                        added_by: None,
+                        date: None,
+                    }))
+                })
+                .collect();
+            let poll = types::Poll {
+                id: i64::from(msg_id) * 10,
+                answers,
+                ..input_poll.poll
+            };
+            let results = types::PollResults {
+                min: false,
+                has_unread_votes: false,
+                can_view_stats: false,
+                results: None,
+                total_voters: Some(0),
+                recent_voters: None,
+                solution: input_poll.solution,
+                solution_entities: input_poll.solution_entities,
+                solution_media: None,
+            };
+            let msg = poll_message(msg_id, true, poll, results);
+            let updates = enums::Updates::Updates(Box::new(types::Updates {
+                updates: vec![enums::Update::NewMessage(types::UpdateNewMessage {
+                    message: msg,
+                    pts: msg_id,
+                    pts_count: 1,
+                })],
+                users: vec![user(5, "Me", Some("me")), user(77, "Peer", Some("peer"))],
+                chats: Vec::new(),
+                date: 1_700_000_200,
+                seq: 1,
+            }));
+            return Reply::Result(updates.to_bytes());
+        }
+        Reply::Silence
+    });
+
+    assert!(app.tick_until(|c| !c.snapshot().history_loading));
+
+    // Guard: secret chat and invalid quiz without correct option send zero RPCs.
+    app.client.dispatch(ClientCommand::CreatePoll(PollDraft {
+        chat: ChatId::Secret(9),
+        topic_id: None,
+        question: "Secret?".into(),
+        options: vec!["A".into(), "B".into()],
+        anonymous: true,
+        multiple_choice: false,
+        quiz: false,
+        correct_option: None,
+        solution: String::new(),
+    }));
+    app.client.tick();
+    assert!(app.client.snapshot().status_banner.is_some());
+    assert!(sent_polls.lock().expect("lock").is_empty());
+
+    app.client.dispatch(ClientCommand::CreatePoll(PollDraft {
+        chat: CHAT,
+        topic_id: None,
+        question: "Quiz missing answer".into(),
+        options: vec!["A".into(), "B".into()],
+        anonymous: true,
+        multiple_choice: true,
+        quiz: true,
+        correct_option: None,
+        solution: String::new(),
+    }));
+    app.client.tick();
+    assert!(sent_polls.lock().expect("lock").is_empty());
+
+    // Valid public multi-choice poll with rich Markdown in question & answers.
+    app.client.dispatch(ClientCommand::CreatePoll(PollDraft {
+        chat: CHAT,
+        topic_id: None,
+        question: "**Best** language?".into(),
+        options: vec!["`Rust`".into(), "__WGSL__".into()],
+        anonymous: false,
+        multiple_choice: true,
+        quiz: false,
+        correct_option: None,
+        solution: String::new(),
+    }));
+    assert!(app.tick_until(|c| c.snapshot().active_messages.iter().any(|m| m.id == 101)));
+
+    // Valid quiz with correct option & rich explanation (multiple_choice forced off).
+    app.client.dispatch(ClientCommand::CreatePoll(PollDraft {
+        chat: CHAT,
+        topic_id: None,
+        question: "2 + 2?".into(),
+        options: vec!["3".into(), "**4**".into()],
+        anonymous: true,
+        multiple_choice: true,
+        quiz: true,
+        correct_option: Some(1),
+        solution: "See `math`".into(),
+    }));
+    assert!(app.tick_until(|c| c.snapshot().active_messages.iter().any(|m| m.id == 102)));
+
+    let recorded = sent_polls.lock().expect("lock");
+    assert_eq!(recorded.len(), 2);
+    assert!(recorded[0].poll.public_voters);
+    assert!(recorded[0].poll.multiple_choice);
+    assert!(!recorded[0].poll.quiz);
+    assert_eq!(recorded[0].poll.question.text, "Best language?");
+    assert_eq!(recorded[0].poll.question.entities.len(), 1);
+    assert!(matches!(
+        recorded[0].poll.answers[0],
+        enums::PollAnswer::InputPollAnswer(ref a) if a.text.text == "Rust" && a.text.entities.len() == 1
+    ));
+
+    assert!(recorded[1].poll.quiz);
+    assert!(!recorded[1].poll.multiple_choice);
+    assert!(!recorded[1].poll.public_voters);
+    assert_eq!(recorded[1].correct_answers, Some(vec![1]));
+    assert_eq!(recorded[1].solution.as_deref(), Some("See math"));
+    assert_eq!(
+        recorded[1].solution_entities.as_ref().map(Vec::len),
+        Some(1)
+    );
+
+    let snap = app.client.snapshot();
+    let msg101 = snap
+        .active_messages
+        .iter()
+        .find(|m| m.id == 101)
+        .expect("poll 101");
+    let Some(MessageAttachment::Poll {
+        question_entities,
+        options,
+        public_voters,
+        ..
+    }) = &msg101.attachment
+    else {
+        panic!("expected poll attachment");
+    };
+    assert!(*public_voters);
+    assert!(
+        question_entities
+            .iter()
+            .any(|s| s.kind == TextStyleKind::Bold)
+    );
+    assert!(
+        options[0]
+            .entities
+            .iter()
+            .any(|s| s.kind == TextStyleKind::Code)
+    );
+    assert!(
+        options[1]
+            .entities
+            .iter()
+            .any(|s| s.kind == TextStyleKind::Italic)
+    );
+}
+
+#[test]
+fn close_poll_and_refresh_results_preserve_entities_and_handle_errors() {
+    let refresh_hashes = Arc::new(Mutex::new(Vec::<i64>::new()));
+    let refresh_hashes_dc = Arc::clone(&refresh_hashes);
+    let close_attempts = Arc::new(Mutex::new(0usize));
+    let close_attempts_dc = Arc::clone(&close_attempts);
+    let edited_polls = Arc::new(Mutex::new(Vec::<types::Poll>::new()));
+    let edited_polls_dc = Arc::clone(&edited_polls);
+
+    let mut app = SignedIn::new(move |body| {
+        if functions::messages::GetHistory::from_bytes(body).is_ok() {
+            let own_poll = sample_poll(501, false, true, true, true, 987_654);
+            let other_poll = sample_poll(502, false, true, false, false, 111);
+            let page = enums::messages::Messages::Messages(Box::new(types::messages::Messages {
+                messages: vec![
+                    poll_message(20, true, own_poll, sample_results(2, 1, 1, None)),
+                    poll_message(21, false, other_poll, sample_results(1, 1, 0, None)),
+                ],
+                topics: Vec::new(),
+                chats: Vec::new(),
+                users: vec![user(5, "Me", Some("me")), user(77, "Peer", Some("peer"))],
+            }));
+            return Reply::Result(page.to_bytes());
+        }
+        if let Ok(req) = functions::messages::GetPollResults::from_bytes(body) {
+            refresh_hashes_dc.lock().expect("lock").push(req.poll_hash);
+            let updated = sample_results(5, 4, 1, Some(("Use Rust!", vec![bold_entity(4, 4)])));
+            return Reply::Result(poll_update_bytes(501, None, updated));
+        }
+        if let Ok(req) = functions::messages::EditMessage::from_bytes(body) {
+            let mut count = close_attempts_dc.lock().expect("lock");
+            *count += 1;
+            if *count == 1 {
+                return Reply::Error(400, "CHAT_ADMIN_REQUIRED".to_owned());
+            }
+            if let Some(enums::InputMedia::Poll(input_poll)) = req.media {
+                let closed_poll = input_poll.poll.clone();
+                edited_polls_dc
+                    .lock()
+                    .expect("lock")
+                    .push(closed_poll.clone());
+                let updated = sample_results(5, 4, 1, None);
+                return Reply::Result(poll_update_bytes(501, Some(closed_poll), updated));
+            }
+        }
+        Reply::Silence
+    });
+
+    assert!(app.tick_until(|c| c.snapshot().active_messages.len() >= 2));
+
+    // Refresh poll results passes poll_hash and applies rich solution update.
+    app.client.dispatch(ClientCommand::RefreshPollResults {
+        chat: CHAT,
+        message_id: 20,
+    });
+    assert!(app.tick_until(|c| {
+        c.snapshot().active_messages.iter().any(|m| {
+            m.id == 20
+                && matches!(
+                    &m.attachment,
+                    Some(MessageAttachment::Poll {
+                        total_voters: 5,
+                        solution: Some(sol),
+                        solution_entities,
+                        ..
+                    }) if sol == "Use Rust!" && !solution_entities.is_empty()
+                )
+        })
+    }));
+    assert_eq!(*refresh_hashes.lock().expect("lock"), vec![987_654]);
+
+    // Guard: closing someone else's non-creator poll refuses locally with zero RPCs.
+    app.client.dispatch(ClientCommand::ClosePoll {
+        chat: CHAT,
+        message_id: 21,
+    });
+    app.client.tick();
+    assert_eq!(*close_attempts.lock().expect("lock"), 0);
+    assert!(
+        app.client
+            .snapshot()
+            .status_banner
+            .as_deref()
+            .is_some_and(|b| b.contains("permission"))
+    );
+
+    // First close attempt fails via RPC -> poll remains open and error surfaces.
+    app.client.dispatch(ClientCommand::ClosePoll {
+        chat: CHAT,
+        message_id: 20,
+    });
+    assert!(app.tick_until(|c| {
+        c.snapshot()
+            .status_banner
+            .as_deref()
+            .is_some_and(|b| b.contains("CHAT_ADMIN_REQUIRED"))
+    }));
+    let still_open = app
+        .client
+        .snapshot()
+        .active_messages
+        .iter()
+        .find(|m| m.id == 20)
+        .is_some_and(|m| {
+            matches!(
+                m.attachment,
+                Some(MessageAttachment::Poll { closed: false, .. })
+            )
+        });
+    assert!(still_open);
+
+    // Second close attempt succeeds and preserves poll id, option tokens, and rich entities.
+    app.client.dispatch(ClientCommand::ClosePoll {
+        chat: CHAT,
+        message_id: 20,
+    });
+    assert!(app.tick_until(|c| {
+        c.snapshot().active_messages.iter().any(|m| {
+            m.id == 20
+                && matches!(
+                    m.attachment,
+                    Some(MessageAttachment::Poll { closed: true, .. })
+                )
+        })
+    }));
+    let edits = edited_polls.lock().expect("lock");
+    assert_eq!(edits.len(), 1);
+    assert!(edits[0].closed);
+    assert_eq!(edits[0].id, 501);
+    assert_eq!(edits[0].question.entities.len(), 1);
+    assert!(matches!(
+        edits[0].answers[0],
+        enums::PollAnswer::PollAnswer(ref a) if a.option == b"0" && a.text.entities.len() == 1
+    ));
+}
+
+#[test]
+fn public_poll_voters_filter_paginate_and_refuse_anonymous_polls() {
+    let vote_reqs = Arc::new(Mutex::new(Vec::<(Option<Vec<u8>>, Option<String>)>::new()));
+    let vote_reqs_dc = Arc::clone(&vote_reqs);
+    let fail_page2_once = Arc::new(Mutex::new(true));
+    let fail_page2_dc = Arc::clone(&fail_page2_once);
+
+    let mut app = SignedIn::new(move |body| {
+        if functions::messages::GetHistory::from_bytes(body).is_ok() {
+            let public_poll = sample_poll(601, false, true, false, true, 10);
+            let anon_poll = sample_poll(602, false, false, false, true, 11);
+            let page = enums::messages::Messages::Messages(Box::new(types::messages::Messages {
+                messages: vec![
+                    poll_message(30, true, public_poll, sample_results(3, 2, 1, None)),
+                    poll_message(31, true, anon_poll, sample_results(2, 1, 1, None)),
+                ],
+                topics: Vec::new(),
+                chats: Vec::new(),
+                users: vec![user(5, "Me", Some("me")), user(77, "Peer", Some("peer"))],
+            }));
+            return Reply::Result(page.to_bytes());
+        }
+        if let Ok(req) = functions::messages::GetPollVotes::from_bytes(body) {
+            vote_reqs_dc
+                .lock()
+                .expect("lock")
+                .push((req.option.clone(), req.offset.clone()));
+            if req.option.as_deref() == Some(b"1".as_slice()) {
+                let list = types::messages::VotesList {
+                    count: 1,
+                    votes: vec![enums::MessagePeerVote::MessagePeerVote(
+                        types::MessagePeerVote {
+                            peer: enums::Peer::User(types::PeerUser { user_id: 202 }),
+                            option: b"1".to_vec(),
+                            date: 1_700_000_500,
+                        },
+                    )],
+                    chats: Vec::new(),
+                    users: vec![user(202, "Bob", Some("bob"))],
+                    next_offset: None,
+                };
+                return Reply::Result(list.to_bytes());
+            }
+            if req.offset.as_deref() == Some("page-2") {
+                let mut fail = fail_page2_dc.lock().expect("lock");
+                if *fail {
+                    *fail = false;
+                    return Reply::Error(500, "TEMP_UNAVAILABLE".to_owned());
+                }
+                let list = types::messages::VotesList {
+                    count: 3,
+                    votes: vec![
+                        enums::MessagePeerVote::MessagePeerVote(types::MessagePeerVote {
+                            peer: enums::Peer::User(types::PeerUser { user_id: 201 }),
+                            option: b"0".to_vec(),
+                            date: 1_700_000_400,
+                        }),
+                        enums::MessagePeerVote::MessagePeerVote(types::MessagePeerVote {
+                            peer: enums::Peer::User(types::PeerUser { user_id: 203 }),
+                            option: b"0".to_vec(),
+                            date: 1_700_000_600,
+                        }),
+                    ],
+                    chats: Vec::new(),
+                    users: vec![user(201, "Alice", Some("alice")), user(203, "Carol", None)],
+                    next_offset: None,
+                };
+                return Reply::Result(list.to_bytes());
+            }
+            let list = types::messages::VotesList {
+                count: 3,
+                votes: vec![
+                    enums::MessagePeerVote::MessagePeerVote(types::MessagePeerVote {
+                        peer: enums::Peer::User(types::PeerUser { user_id: 201 }),
+                        option: b"0".to_vec(),
+                        date: 1_700_000_400,
+                    }),
+                    enums::MessagePeerVote::Multiple(types::MessagePeerVoteMultiple {
+                        peer: enums::Peer::User(types::PeerUser { user_id: 202 }),
+                        options: vec![b"0".to_vec(), b"1".to_vec()],
+                        date: 1_700_000_500,
+                    }),
+                ],
+                chats: Vec::new(),
+                users: vec![
+                    user(201, "Alice", Some("alice")),
+                    user(202, "Bob", Some("bob")),
+                ],
+                next_offset: Some("page-2".to_owned()),
+            };
+            return Reply::Result(list.to_bytes());
+        }
+        Reply::Silence
+    });
+
+    assert!(app.tick_until(|c| c.snapshot().active_messages.len() >= 2));
+
+    // Guard: anonymous poll refuses voter inspection with zero RPCs.
+    app.client.dispatch(ClientCommand::OpenPollVoters {
+        chat: CHAT,
+        message_id: 31,
+        option: None,
+    });
+    app.client.tick();
+    assert!(app.client.snapshot().poll_voters.is_none());
+    assert!(vote_reqs.lock().expect("lock").is_empty());
+
+    // Public poll page 1 loads Alice + Bob (multi-option labels).
+    app.client.dispatch(ClientCommand::OpenPollVoters {
+        chat: CHAT,
+        message_id: 30,
+        option: None,
+    });
+    assert!(app.tick_until(|c| {
+        c.snapshot()
+            .poll_voters
+            .as_ref()
+            .is_some_and(|v| !v.loading && v.voters.len() == 2)
+    }));
+    {
+        let st = app.client.snapshot().poll_voters.expect("voters");
+        assert_eq!(st.total_count, 3);
+        assert_eq!(st.next_offset.as_deref(), Some("page-2"));
+        assert_eq!(st.voters[0].name, "Alice");
+        assert_eq!(st.voters[0].username.as_deref(), Some("alice"));
+        assert_eq!(st.voters[1].option_labels, vec!["Rust", "WGSL"]);
+    }
+
+    // Page 2 fails once -> keeps page 1 voters and exposes error.
+    app.client.dispatch(ClientCommand::LoadMorePollVoters);
+    assert!(app.tick_until(|c| {
+        c.snapshot()
+            .poll_voters
+            .as_ref()
+            .is_some_and(|v| !v.loading && v.error.is_some())
+    }));
+    assert_eq!(
+        app.client
+            .snapshot()
+            .poll_voters
+            .as_ref()
+            .expect("voters")
+            .voters
+            .len(),
+        2
+    );
+
+    // Retry page 2 appends Carol and deduplicates Alice.
+    app.client.dispatch(ClientCommand::LoadMorePollVoters);
+    assert!(app.tick_until(|c| {
+        c.snapshot()
+            .poll_voters
+            .as_ref()
+            .is_some_and(|v| !v.loading && v.voters.len() == 3)
+    }));
+    let snap = app.client.snapshot();
+    let names: Vec<_> = snap
+        .poll_voters
+        .as_ref()
+        .expect("voters")
+        .voters
+        .iter()
+        .map(|v| v.name.as_str())
+        .collect();
+    assert_eq!(names, vec!["Alice", "Bob", "Carol"]);
+
+    // Filter to option "1" replaces voter list cleanly.
+    app.client.dispatch(ClientCommand::OpenPollVoters {
+        chat: CHAT,
+        message_id: 30,
+        option: Some(b"1".to_vec()),
+    });
+    assert!(app.tick_until(|c| {
+        c.snapshot()
+            .poll_voters
+            .as_ref()
+            .is_some_and(|v| !v.loading && v.selected_option.as_deref() == Some(b"1".as_slice()))
+    }));
+    assert_eq!(
+        app.client
+            .snapshot()
+            .poll_voters
+            .as_ref()
+            .expect("voters")
+            .voters
+            .len(),
+        1
+    );
+
+    app.client.dispatch(ClientCommand::ClosePollVoters);
+    app.client.tick();
+    assert!(app.client.snapshot().poll_voters.is_none());
+}

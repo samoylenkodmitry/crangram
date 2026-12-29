@@ -1230,6 +1230,7 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
                         ref mut options,
                         ref mut total_voters,
                         ref mut solution,
+                        ref mut solution_entities,
                         ..
                     }) = msg.attachment
                     {
@@ -1240,6 +1241,13 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
                             && !sol.is_empty()
                         {
                             *solution = Some(sol.clone());
+                            *solution_entities = u
+                                .results
+                                .solution_entities
+                                .as_deref()
+                                .map_or_else(Vec::new, |ents| {
+                                    crate::updates::parse_entities(sol, ents)
+                                });
                         }
                         if let Some(ref res_list) = u.results.results {
                             for opt in options.iter_mut() {

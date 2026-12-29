@@ -20,6 +20,7 @@ mod messaging;
 mod mutes;
 mod notifications;
 mod pinned;
+mod polls;
 mod scheduled;
 mod scheduled_text;
 mod secret;
@@ -244,6 +245,12 @@ pub(crate) enum PendingRpc {
         emoji: String,
     },
     VotePoll,
+    ClosePoll,
+    GetPollResults,
+    GetPollVotes {
+        request_id: u64,
+        mode: polls::VoterLoadMode,
+    },
     SendMedia {
         chat: ChatId,
         random_id: i64,
@@ -429,6 +436,8 @@ pub struct TelegramClient {
     last_ttl_tick_ms: u64,
     mutes: mutes::Mutes,
     pending_notification: Option<crate::NotificationLink>,
+    poll_voters: Option<crate::PollVotersState>,
+    poll_voters_request_seq: u64,
     dirty_rebuild: DirtySlices,
     dirty_publish: DirtySlices,
     cached_snapshot: AppSnapshot,
@@ -614,6 +623,8 @@ impl TelegramClient {
             last_ttl_tick_ms: 0,
             mutes: mutes::Mutes::default(),
             pending_notification: None,
+            poll_voters: None,
+            poll_voters_request_seq: 0,
             dirty_rebuild: DirtySlices::ALL,
             dirty_publish: DirtySlices::ALL,
             cached_snapshot: empty_snapshot(),
@@ -1028,6 +1039,20 @@ impl TelegramClient {
                 message_id,
                 options,
             } => messaging::handle_vote_poll(self, chat, message_id, options),
+            ClientCommand::CreatePoll(draft) => polls::handle_create_poll(self, draft),
+            ClientCommand::ClosePoll { chat, message_id } => {
+                polls::handle_close_poll(self, chat, message_id);
+            }
+            ClientCommand::RefreshPollResults { chat, message_id } => {
+                polls::handle_refresh_poll_results(self, chat, message_id);
+            }
+            ClientCommand::OpenPollVoters {
+                chat,
+                message_id,
+                option,
+            } => polls::handle_open_poll_voters(self, chat, message_id, option),
+            ClientCommand::LoadMorePollVoters => polls::handle_load_more_poll_voters(self),
+            ClientCommand::ClosePollVoters => polls::handle_close_poll_voters(self),
         }
     }
 
@@ -1169,6 +1194,7 @@ impl TelegramClient {
                 expressions::disconnect_forums(self);
                 dialog_mark::disconnected(self);
                 blocked::disconnected(self);
+                polls::on_disconnect(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
                 self.dialogs_loading = false;
@@ -1319,6 +1345,12 @@ impl TelegramClient {
                 emoji,
             } => messaging::apply_local_reaction(self, chat, message_id, emoji),
             PendingRpc::VotePoll => sync::handle_updates_bytes(self, body, now_ms),
+            PendingRpc::ClosePoll | PendingRpc::GetPollResults => {
+                polls::on_poll_updates(self, body, now_ms);
+            }
+            PendingRpc::GetPollVotes { request_id, mode } => {
+                polls::on_poll_votes(self, request_id, mode, body);
+            }
             PendingRpc::DownloadPart { job_id } => match enums::upload::File::from_bytes(body) {
                 Ok(file) => self.media.on_download_result(job_id, file),
                 Err(err) => {
@@ -1550,6 +1582,18 @@ impl TelegramClient {
                 social::finish_sessions_loading(self);
                 self.status_banner = Some(format_rpc_error(&error));
                 self.mark_dirty_slices(DirtySlices::BANNER);
+                return;
+            }
+            PendingRpc::ClosePoll => {
+                polls::on_poll_action_error(self, "Close poll", &error);
+                return;
+            }
+            PendingRpc::GetPollResults => {
+                polls::on_poll_action_error(self, "Refresh poll results", &error);
+                return;
+            }
+            PendingRpc::GetPollVotes { request_id, .. } => {
+                polls::on_poll_votes_rpc_error(self, request_id, &error);
                 return;
             }
             PendingRpc::GetAllStickers
@@ -1886,6 +1930,7 @@ impl TelegramClient {
                 .clone_from(&self.member_directory);
             self.cached_snapshot.jump_target_message_id = self.jump_target_message_id;
             self.cached_snapshot.message_read_by = self.message_read_by.clone();
+            self.cached_snapshot.poll_voters = self.poll_voters.clone();
             let forum = self
                 .active_chat
                 .and_then(|chat| self.forum_topics.get(&chat.stable_key()));
@@ -2116,6 +2161,7 @@ fn empty_snapshot() -> AppSnapshot {
         blocked: Default::default(),
         expression_picker: ExpressionPickerState::default(),
         message_read_by: None,
+        poll_voters: None,
         forum_topics: Vec::new(),
         forum_paging: crate::ForumPaging::Complete,
         active_forum_topic_id: None,

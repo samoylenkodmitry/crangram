@@ -33,6 +33,7 @@ mod notification_link;
 pub use notification_link::NotificationLink;
 mod pinned;
 pub use pinned::PinnedListState;
+pub mod polls;
 pub mod qr;
 mod rich_message;
 pub mod rich_text;
@@ -52,6 +53,10 @@ pub use discussion::{
 };
 pub use error::ClientError;
 pub use model::*;
+pub use polls::{
+    MAX_POLL_OPTION_CHARS, MAX_POLL_OPTIONS, MAX_POLL_QUESTION_CHARS, MAX_POLL_SOLUTION_CHARS,
+    MIN_POLL_OPTIONS, PollDraft, PollValidationError, PollVoterEntry, PollVotersState,
+};
 pub use qr::QrMatrix;
 pub use rich_text::{
     RichText, encode_entities, parse_clipboard_html, parse_markdown, rebase_spans,
