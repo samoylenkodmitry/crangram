@@ -69,6 +69,7 @@ mod search_dates;
 mod search_filters;
 mod search_header;
 mod secret_sheet;
+mod send_as_picker;
 mod settings_view;
 mod tab_lens;
 mod theme;

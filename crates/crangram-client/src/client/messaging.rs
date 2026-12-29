@@ -133,7 +133,8 @@ pub(crate) fn handle_send_text(
     if let Some(quote) = quote {
         quote.apply(&mut reply_to);
     }
-    let req = text_request(peer, body, tl_entities, reply_to, random_id, delivery_mode);
+    let mut req = text_request(peer, body, tl_entities, reply_to, random_id, delivery_mode);
+    req.send_as = super::send_as::input_peer_for(c, chat);
     let pending = PendingRpc::SendText {
         chat,
         random_id,
