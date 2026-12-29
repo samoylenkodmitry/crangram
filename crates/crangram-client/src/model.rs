@@ -1148,6 +1148,8 @@ pub struct ChatInfoView {
     pub avatar_bytes: Option<SharedBytes>,
     /// Fallback avatar palette index.
     pub avatar_color: u8,
+    /// Extended profile details, groups in common, saved music, and contact-photo state (`D07`).
+    pub extended: crate::ExtendedProfileView,
 }
 
 /// A peer returned by Telegram's account block list.
@@ -1596,6 +1598,8 @@ pub struct AppSnapshot {
     pub websites: Arc<crate::WebsiteAccess>,
     /// Account block list, separate from story visibility.
     pub blocked: Arc<BlockedPeers>,
+    /// Logged-in user's extended profile editor state (`D07`).
+    pub self_extended_profile: crate::SelfExtendedProfileState,
     /// Installed sticker sets and saved GIFs for the composer picker.
     pub expression_picker: ExpressionPickerState,
     /// Group read-by receipts for the currently inspected outgoing message.
@@ -2387,4 +2391,60 @@ pub enum ClientCommand {
     },
     /// Closes the active deep-link preview modal (`D09`).
     CloseDeepLinkPreview,
+    /// Loads the first or next page of groups in common for the open user profile (`messages.getCommonChats`, `D07`).
+    LoadCommonChats {
+        /// Target user chat.
+        chat: ChatId,
+        /// Whether to load from the start or continue pagination.
+        page: crate::CommonChatsPage,
+    },
+    /// Loads a user's saved profile music list (`users.getSavedMusic`, `D07`).
+    LoadSavedMusic {
+        /// Target user chat.
+        chat: ChatId,
+    },
+    /// Saves or removes an audio document on your own profile (`account.saveMusic`, `D07`).
+    UpdateSavedMusic {
+        /// Audio document ID.
+        doc_id: i64,
+        /// Audio document access hash.
+        access_hash: i64,
+        /// Audio document file reference.
+        file_reference: Vec<u8>,
+        /// Whether to save or remove the track.
+        action: crate::ProfileMusicAction,
+    },
+    /// Sets, suggests, or resets a contact-specific profile photo (`photos.uploadContactProfilePhoto`, `D07`).
+    SetContactProfilePhoto {
+        /// Target contact user ID.
+        user_id: i64,
+        /// Save personal photo, suggest photo, or reset personal photo.
+        action: crate::ContactPhotoAction,
+        /// Optional image filename when uploading.
+        file_name: Option<String>,
+        /// Optional image bytes when uploading.
+        bytes: Option<Vec<u8>>,
+    },
+    /// Loads the logged-in user's extended profile settings (`D07`).
+    LoadSelfExtendedProfile,
+    /// Updates or clears the logged-in user's birthday (`account.updateBirthday`, `D07`).
+    UpdateBirthday(Option<crate::ProfileBirthday>),
+    /// Links or removes the logged-in user's personal channel (`account.updatePersonalChannel`, `D07`).
+    UpdatePersonalChannel(Option<i64>),
+    /// Updates the logged-in user's name or profile header color (`account.updateColor`, `D07`).
+    UpdateAccountColor {
+        /// Name accent vs. profile header target.
+        target: crate::PeerColorTarget,
+        /// Palette color index (`None` clears).
+        color_id: Option<i32>,
+        /// Optional background custom emoji document ID.
+        background_emoji_id: Option<i64>,
+    },
+    /// Updates or clears the logged-in user's custom emoji status (`account.updateEmojiStatus`, `D07`).
+    UpdateAccountEmojiStatus {
+        /// Custom emoji document ID (`None` clears).
+        document_id: Option<i64>,
+        /// Optional expiration timestamp in Unix seconds.
+        until: Option<i32>,
+    },
 }

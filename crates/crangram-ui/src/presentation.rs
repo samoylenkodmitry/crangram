@@ -8,6 +8,7 @@ mod chat_view_model;
 mod deep_link_view_model;
 mod dialog_list_view_model;
 mod discussion_view_model;
+mod extended_profile_view_model;
 mod forward_view_model;
 mod glass_view_model;
 mod link_editor;
@@ -34,6 +35,7 @@ pub(crate) use dialog_list_view_model::{
     ChatList, DialogListUiState, DialogListViewModel, ListPlace,
 };
 pub(crate) use discussion_view_model::DiscussionViewModel;
+pub(crate) use extended_profile_view_model::ExtendedProfileViewModel;
 pub(crate) use forward_view_model::ForwardViewModel;
 pub(crate) use glass_view_model::{GlassPanel, GlassPanelState, GlassShown, GlassViewModel};
 pub(crate) use media_player_view_model::{

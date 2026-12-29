@@ -211,6 +211,7 @@ fn tapping_sender_forwarded_and_member_rows_opens_their_profiles() {
             online: true,
             avatar_bytes: None,
         }],
+        extended: Default::default(),
     });
 
     let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));

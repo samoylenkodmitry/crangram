@@ -13,6 +13,7 @@ mod deep_link;
 pub mod deep_link_preview;
 pub mod discussion;
 pub mod error;
+pub mod extended_profile;
 mod fact_check;
 pub use fact_check::MessageFactCheck;
 pub mod forum;
@@ -83,6 +84,11 @@ pub use location_contact::{
     ContactShareDraft, LiveLocationAction, LocationShareDraft, LocationShareMode,
     MAX_LIVE_LOCATION_SECS, MIN_LIVE_LOCATION_SECS, is_live_location_active,
     live_location_deadline, validate_coordinates,
+};
+pub use extended_profile::{
+    CommonChatSummary, CommonChatsPage, ContactPhotoAction, EmojiStatusSummary,
+    ExtendedProfileView, PeerColorSummary, PeerColorTarget, PersonalChannelSummary,
+    ProfileBirthday, ProfileMusicAction, ProfileMusicTrack, SelfExtendedProfileState,
 };
 pub use model::*;
 pub use polls::{

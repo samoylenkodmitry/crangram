@@ -100,6 +100,12 @@ pub struct UserRecord {
     pub photo_dc_id: Option<i16>,
     /// Stripped inline JPEG thumbnail bytes from Telegram.
     pub stripped_thumb: Option<Vec<u8>>,
+    /// Message/name accent color (`User.color`).
+    pub name_color: Option<crate::PeerColorSummary>,
+    /// Profile header color (`User.profile_color`).
+    pub profile_color: Option<crate::PeerColorSummary>,
+    /// Custom emoji status (`User.emoji_status`).
+    pub emoji_status: Option<crate::EmojiStatusSummary>,
 }
 
 pub(crate) fn visible_offline(status: Option<&enums::UserStatus>) -> bool {
@@ -171,6 +177,12 @@ pub struct ChatRecord {
     pub photo_dc_id: Option<i16>,
     /// Stripped inline JPEG thumbnail bytes from Telegram.
     pub stripped_thumb: Option<Vec<u8>>,
+    /// Channel name/reply accent color (`Channel.color`).
+    pub name_color: Option<crate::PeerColorSummary>,
+    /// Channel profile header color (`Channel.profile_color`).
+    pub profile_color: Option<crate::PeerColorSummary>,
+    /// Channel custom emoji status (`Channel.emoji_status`).
+    pub emoji_status: Option<crate::EmojiStatusSummary>,
 }
 
 /// Parsed Telegram folder filter rule used to classify dialogs into custom tabs.
@@ -531,6 +543,9 @@ pub fn extract_user_record(user: &enums::User, now_secs: i32) -> Option<UserReco
         photo_id,
         photo_dc_id,
         stripped_thumb,
+        name_color: crate::extended_profile::extract_peer_color(u.color.as_ref()),
+        profile_color: crate::extended_profile::extract_peer_color(u.profile_color.as_ref()),
+        emoji_status: crate::extended_profile::extract_emoji_status(u.emoji_status.as_ref()),
     })
 }
 
@@ -566,6 +581,9 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 photo_id,
                 photo_dc_id,
                 stripped_thumb,
+                name_color: None,
+                profile_color: None,
+                emoji_status: None,
             })
         }
         enums::Chat::Channel(c) => {
@@ -611,6 +629,13 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 photo_id,
                 photo_dc_id,
                 stripped_thumb,
+                name_color: crate::extended_profile::extract_peer_color(c.color.as_ref()),
+                profile_color: crate::extended_profile::extract_peer_color(
+                    c.profile_color.as_ref(),
+                ),
+                emoji_status: crate::extended_profile::extract_emoji_status(
+                    c.emoji_status.as_ref(),
+                ),
             })
         }
         enums::Chat::Forbidden(c) => Some(ChatRecord {
@@ -631,6 +656,9 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             photo_id: None,
             photo_dc_id: None,
             stripped_thumb: None,
+            name_color: None,
+            profile_color: None,
+            emoji_status: None,
         }),
         enums::Chat::ChannelForbidden(c) => Some(ChatRecord {
             protected: true,
@@ -650,6 +678,9 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             photo_id: None,
             photo_dc_id: None,
             stripped_thumb: None,
+            name_color: None,
+            profile_color: None,
+            emoji_status: None,
         }),
         enums::Chat::Empty(_) | enums::Chat::CommunityForbidden(_) | enums::Chat::Community(_) => {
             None

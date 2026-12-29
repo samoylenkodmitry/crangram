@@ -17,6 +17,7 @@ mod draft_target;
 pub use draft_target::DraftTarget;
 mod calendar;
 mod expressions;
+mod extended_profile;
 mod fact_check;
 mod file_reference;
 mod forum_manage;
@@ -227,6 +228,39 @@ pub(crate) enum PendingRpc {
     },
     GetFullChannelInfo {
         chat: ChatId,
+    },
+    GetCommonChats {
+        chat: ChatId,
+        seq: u64,
+        page: crate::CommonChatsPage,
+    },
+    GetSavedMusic {
+        chat: ChatId,
+        seq: u64,
+    },
+    SaveProfileMusic {
+        doc_id: i64,
+        action: crate::ProfileMusicAction,
+    },
+    UploadContactProfilePhoto {
+        user_id: i64,
+        action: crate::ContactPhotoAction,
+    },
+    GetSelfExtendedProfile {
+        seq: u64,
+    },
+    UpdateBirthday {
+        birthday: Option<crate::ProfileBirthday>,
+    },
+    UpdatePersonalChannel {
+        summary: Box<Option<crate::PersonalChannelSummary>>,
+    },
+    UpdateAccountColor {
+        target: crate::PeerColorTarget,
+        next: Option<crate::PeerColorSummary>,
+    },
+    UpdateAccountEmojiStatus {
+        next: Option<crate::EmojiStatusSummary>,
     },
     GetChannelParticipants {
         chat: ChatId,
@@ -567,6 +601,11 @@ pub struct TelegramClient {
     poll_voters_request_seq: u64,
     deep_link_seq: u64,
     pub(crate) deep_link_preview: crate::DeepLinkPreviewState,
+    common_chats_seq: u64,
+    saved_music_seq: u64,
+    self_extended_seq: u64,
+    pub(crate) self_extended_profile: crate::SelfExtendedProfileState,
+    pub(crate) active_contact_photo_users: HashSet<i64>,
     dirty_rebuild: DirtySlices,
     dirty_publish: DirtySlices,
     cached_snapshot: AppSnapshot,
@@ -798,6 +837,11 @@ impl TelegramClient {
             poll_voters_request_seq: 0,
             deep_link_seq: 0,
             deep_link_preview: crate::DeepLinkPreviewState::default(),
+            common_chats_seq: 0,
+            saved_music_seq: 0,
+            self_extended_seq: 0,
+            self_extended_profile: crate::SelfExtendedProfileState::default(),
+            active_contact_photo_users: HashSet::new(),
             dirty_rebuild: DirtySlices::ALL,
             dirty_publish: DirtySlices::ALL,
             cached_snapshot: empty_snapshot(),
@@ -1331,6 +1375,53 @@ impl TelegramClient {
                 deep_link_preview::handle_apply_share_intent(self, chat);
             }
             ClientCommand::CloseDeepLinkPreview => deep_link_preview::handle_close(self),
+            ClientCommand::LoadCommonChats { chat, page } => {
+                extended_profile::handle_load_common_chats(self, chat, page);
+            }
+            ClientCommand::LoadSavedMusic { chat } => {
+                extended_profile::handle_load_saved_music(self, chat);
+            }
+            ClientCommand::UpdateSavedMusic {
+                doc_id,
+                access_hash,
+                file_reference,
+                action,
+            } => {
+                extended_profile::handle_update_saved_music(
+                    self,
+                    doc_id,
+                    access_hash,
+                    file_reference,
+                    action,
+                );
+            }
+            ClientCommand::SetContactProfilePhoto {
+                user_id,
+                action,
+                file_name,
+                bytes,
+            } => {
+                extended_profile::handle_set_contact_photo(self, user_id, action, file_name, bytes);
+            }
+            ClientCommand::LoadSelfExtendedProfile => {
+                extended_profile::handle_load_self_extended(self);
+            }
+            ClientCommand::UpdateBirthday(birthday) => {
+                extended_profile::handle_update_birthday(self, birthday);
+            }
+            ClientCommand::UpdatePersonalChannel(channel_id) => {
+                extended_profile::handle_update_personal_channel(self, channel_id);
+            }
+            ClientCommand::UpdateAccountColor {
+                target,
+                color_id,
+                background_emoji_id,
+            } => {
+                extended_profile::handle_update_color(self, target, color_id, background_emoji_id);
+            }
+            ClientCommand::UpdateAccountEmojiStatus { document_id, until } => {
+                extended_profile::handle_update_emoji_status(self, document_id, until);
+            }
         }
     }
 
@@ -1480,6 +1571,7 @@ impl TelegramClient {
                 fact_check::on_disconnect(self);
                 forum_manage::on_disconnect(self);
                 deep_link_preview::on_disconnect(self);
+                extended_profile::on_disconnect(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
                 self.dialogs_loading = false;
@@ -1834,6 +1926,33 @@ impl TelegramClient {
             PendingRpc::JoinFolderInvite { seq, slug } => {
                 deep_link_preview::on_folder_invite_joined(self, seq, &slug, body, now_ms);
             }
+            PendingRpc::GetCommonChats { chat, seq, page } => {
+                extended_profile::on_common_chats_result(self, chat, seq, page, body);
+            }
+            PendingRpc::GetSavedMusic { chat, seq } => {
+                extended_profile::on_saved_music_result(self, chat, seq, body);
+            }
+            PendingRpc::SaveProfileMusic { doc_id, action } => {
+                extended_profile::on_save_music_result(self, doc_id, action, body);
+            }
+            PendingRpc::UploadContactProfilePhoto { user_id, action } => {
+                extended_profile::on_contact_photo_result(self, user_id, action, body);
+            }
+            PendingRpc::GetSelfExtendedProfile { seq } => {
+                extended_profile::on_self_extended_result(self, seq, body);
+            }
+            PendingRpc::UpdateBirthday { birthday } => {
+                extended_profile::on_update_birthday_result(self, birthday, body);
+            }
+            PendingRpc::UpdatePersonalChannel { summary } => {
+                extended_profile::on_update_personal_channel_result(self, *summary, body);
+            }
+            PendingRpc::UpdateAccountColor { target, next } => {
+                extended_profile::on_update_color_result(self, target, next, body);
+            }
+            PendingRpc::UpdateAccountEmojiStatus { next } => {
+                extended_profile::on_update_emoji_status_result(self, next, body);
+            }
         }
     }
 
@@ -2013,6 +2132,46 @@ impl TelegramClient {
             | PendingRpc::GetFullChat { chat }
             | PendingRpc::GetFullChannelInfo { chat } => {
                 chat_info::finish_info_loading(self, chat);
+                return;
+            }
+            PendingRpc::GetCommonChats { .. }
+            | PendingRpc::GetSavedMusic { .. }
+            | PendingRpc::UploadContactProfilePhoto { .. }
+            | PendingRpc::GetSelfExtendedProfile { .. }
+            | PendingRpc::SaveProfileMusic { .. }
+            | PendingRpc::UpdateBirthday { .. }
+            | PendingRpc::UpdatePersonalChannel { .. }
+            | PendingRpc::UpdateAccountColor { .. }
+            | PendingRpc::UpdateAccountEmojiStatus { .. }
+                if error.migrate_dc().is_some() =>
+            {
+                if let Some(target_dc) = error.migrate_dc() {
+                    auth::handle_migration_error(self, &pending, target_dc);
+                }
+                return;
+            }
+            PendingRpc::GetCommonChats { chat, seq, .. } => {
+                extended_profile::on_common_chats_failed(self, chat, seq, format_rpc_error(&error));
+                return;
+            }
+            PendingRpc::GetSavedMusic { chat, seq } => {
+                extended_profile::on_saved_music_error(self, chat, seq);
+                return;
+            }
+            PendingRpc::UploadContactProfilePhoto { user_id, .. } => {
+                extended_profile::on_contact_photo_error(self, user_id, &error);
+                return;
+            }
+            PendingRpc::GetSelfExtendedProfile { seq } => {
+                extended_profile::on_self_extended_error(self, seq, &error);
+                return;
+            }
+            PendingRpc::SaveProfileMusic { .. }
+            | PendingRpc::UpdateBirthday { .. }
+            | PendingRpc::UpdatePersonalChannel { .. }
+            | PendingRpc::UpdateAccountColor { .. }
+            | PendingRpc::UpdateAccountEmojiStatus { .. } => {
+                extended_profile::on_self_mutation_error(self, &error);
                 return;
             }
             PendingRpc::LoadSharedMedia { chat, tab, before } => {
@@ -2618,6 +2777,7 @@ impl TelegramClient {
             self.cached_snapshot.active_sessions = self.active_sessions.clone();
             self.cached_snapshot.sessions_loading = self.sessions_loading;
             self.cached_snapshot.websites = Arc::clone(&self.websites);
+            self.cached_snapshot.self_extended_profile = self.self_extended_profile.clone();
         }
 
         if mask.intersects(DirtySlices::EXPRESSION) {
@@ -2712,6 +2872,7 @@ fn empty_snapshot() -> AppSnapshot {
         sessions_loading: false,
         websites: Arc::default(),
         blocked: Default::default(),
+        self_extended_profile: crate::SelfExtendedProfileState::default(),
         expression_picker: ExpressionPickerState::default(),
         message_read_by: None,
         poll_voters: None,

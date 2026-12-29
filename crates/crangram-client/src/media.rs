@@ -317,6 +317,15 @@ pub enum UploadPayload {
         /// Client random correlation ID.
         random_id: i64,
     },
+    /// Contact-specific profile photo upload (`photos.uploadContactProfilePhoto`, `D07`).
+    ContactProfilePhoto {
+        /// Target contact Telegram user ID.
+        user_id: i64,
+        /// Target contact access hash.
+        access_hash: i64,
+        /// Whether to save as personal photo or suggest to the contact.
+        action: crate::ContactPhotoAction,
+    },
     /// Secret Chat encrypted photo.
     SecretPhoto {
         /// Target secret chat ID.
@@ -1199,7 +1208,8 @@ impl MediaQueue {
             }
             UploadPayload::CloudPhoto { .. }
             | UploadPayload::CloudDocument { .. }
-            | UploadPayload::CloudVoice { .. } => {
+            | UploadPayload::CloudVoice { .. }
+            | UploadPayload::ContactProfilePhoto { .. } => {
                 let input_file = if finished.is_big {
                     enums::InputFile::Big(types::InputFileBig {
                         id: finished.file_id,
@@ -1248,6 +1258,25 @@ impl MediaQueue {
                 cdn.hashes_in_flight = false;
             }
         }
+    }
+
+    /// Whether a contact-profile-photo upload is currently queued or awaiting submission for `user_id`.
+    #[must_use]
+    pub fn has_pending_contact_photo_upload(&self, user_id: i64) -> bool {
+        self.uploads.iter().any(|job| {
+            matches!(
+                job.payload,
+                UploadPayload::ContactProfilePhoto { user_id: uid, .. } if uid == user_id
+            )
+        }) || self.ready_uploads.iter().any(|ready| {
+            matches!(
+                ready,
+                ReadyUpload::Cloud {
+                    payload: UploadPayload::ContactProfilePhoto { user_id: uid, .. },
+                    ..
+                } if *uid == user_id
+            )
+        })
     }
 
     /// Resets every in-flight upload after the main DC disconnects so dropped parts resend.
