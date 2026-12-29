@@ -3,6 +3,7 @@
 #![deny(unsafe_code)]
 #![deny(missing_docs)]
 
+pub mod archive_snooze;
 pub mod audio_bridge;
 mod calendar;
 pub use calendar::{CalendarPage, CalendarSource, CalendarStatus, CalendarWindow};
@@ -53,6 +54,10 @@ pub use media_time::{MediaTime, SpoilerVisibility};
 mod media_stream;
 pub mod member_actions;
 pub use media_stream::MediaStream;
+mod mentions;
+pub use mentions::{
+    MentionCandidate, format_mention_markdown, format_mentions_as_markdown, parse_user_mention_url,
+};
 mod message_filter;
 pub use message_filter::{ChatQuery, SearchFilters, SearchKind};
 mod message_quote;
@@ -68,6 +73,7 @@ pub mod notify_settings;
 mod pinned;
 pub use pinned::PinnedListState;
 pub mod polls;
+pub mod profile_media;
 pub mod qr;
 mod reporting;
 pub use reporting::{PeerReportReason, ReportFlow, ReportOption, ReportStep, ReportTarget};
@@ -109,6 +115,10 @@ pub use checklists::{
     ChecklistDraft, ChecklistEditDraft, ChecklistItemView, ChecklistValidationError,
     MAX_CHECKLIST_ITEM_CHARS, MAX_CHECKLIST_ITEMS, MAX_CHECKLIST_TITLE_CHARS,
     validate_append_items,
+};
+pub use archive_snooze::{
+    ArchiveBehaviorPatch, ArchiveSettingsState, ArchivedMentionSummary, DialogSnoozeDeadline,
+    SnoozeDuration, format_snooze_label, format_snooze_label_now,
 };
 pub use client::TelegramClient;
 pub use deep_link::{BotStartScope, ProxyKind, StickerPackKind};
@@ -154,6 +164,11 @@ pub use notify_settings::{
 pub use polls::{
     MAX_POLL_OPTION_CHARS, MAX_POLL_OPTIONS, MAX_POLL_QUESTION_CHARS, MAX_POLL_SOLUTION_CHARS,
     MIN_POLL_OPTIONS, PollDraft, PollValidationError, PollVoterEntry, PollVotersState,
+};
+pub use profile_media::{
+    MAX_PROFILE_MEDIA_BYTES, MAX_USERNAME_LEN, MIN_USERNAME_LEN, ProfileMediaKind,
+    ProfileMediaState, ProfilePhotoEntry, ProfilePhotoVisibility, PublicUsername,
+    UsernameCheckState, normalize_username_for_check, normalize_username_for_update,
 };
 pub use qr::QrMatrix;
 pub use rich_text::{

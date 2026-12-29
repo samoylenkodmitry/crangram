@@ -494,6 +494,8 @@ pub enum TextStyleKind {
     Link(String),
     /// `@username` mention.
     Mention,
+    /// Peer-backed mention referencing a user by Telegram ID (`messageEntityMentionName`).
+    MentionName(i64),
     /// `#hashtag`.
     Hashtag,
     /// A Telegram cashtag such as `$ACME`.
@@ -1612,6 +1614,8 @@ pub struct AppSnapshot {
     pub saved_browser: Option<crate::SavedBrowser>,
     /// Member results scoped to the open sender picker.
     pub member_directory: Option<MemberDirectory>,
+    /// Active chat participants available for `@` mention autocomplete (including users without usernames).
+    pub active_chat_participants: Vec<crate::MentionCandidate>,
     /// Target message ID requested via [`ClientCommand::JumpToMessage`] once loaded.
     pub jump_target_message_id: Option<i64>,
     /// Open chat/user/channel info sheet state, if any.
@@ -1642,6 +1646,14 @@ pub struct AppSnapshot {
     pub notify_settings: crate::NotifySettingsState,
     /// Two-step verification password and recovery email state (`A03`).
     pub two_step: crate::TwoStepState,
+    /// Account username and profile photo/video management state (`D06`).
+    pub profile_media: crate::ProfileMediaState,
+    /// Server-backed archive behavior settings (`GlobalPrivacySettings`, `D04`).
+    pub archive_settings: crate::ArchiveSettingsState,
+    /// Archived chats that currently have unread mentions (`D04`).
+    pub archived_mentions: Vec<crate::ArchivedMentionSummary>,
+    /// Active mute/snooze deadlines (`mute_until > now`) for dialogs (`D04`).
+    pub dialog_snooze_deadlines: Vec<crate::DialogSnoozeDeadline>,
     /// Installed sticker sets and saved GIFs for the composer picker.
     pub expression_picker: ExpressionPickerState,
     /// Group read-by receipts for the currently inspected outgoing message.
@@ -1993,6 +2005,13 @@ pub enum ClientCommand {
     },
     /// Searches users globally by `@username` or name for `NewChatDialog`.
     SearchContacts(String),
+    /// Fetches chat participants for `@` mention autocomplete in a group or supergroup.
+    LoadMentionCandidates {
+        /// Active group or supergroup chat.
+        chat: ChatId,
+        /// Partial query typed after `@`.
+        query: String,
+    },
     /// Brings the bytes of a video or an audio file while its player reads the stream.
     StreamMedia(MediaStream),
     /// Loads the missing parts of a file attachment.
@@ -2916,6 +2935,57 @@ pub enum ClientCommand {
         user_id: i64,
         /// Custom member tag (`0..=16` chars).
         rank: String,
+    },
+    /// Checks whether a candidate account username is available (`account.checkUsername`, `D06`).
+    CheckAccountUsername(String),
+    /// Updates or clears the signed-in account's primary username (`account.updateUsername`, `D06`).
+    UpdateAccountUsername(String),
+    /// Activates or deactivates a public/collectible account username (`account.toggleUsername`, `D06`).
+    TogglePublicUsername {
+        /// Public username without `@`.
+        username: String,
+        /// Target active visibility state.
+        active: bool,
+    },
+    /// Reorders the signed-in account's public usernames (`account.reorderUsernames`, `D06`).
+    ReorderPublicUsernames(Vec<String>),
+    /// Loads or paginates the signed-in account's profile photo/video history (`photos.getUserPhotos`, `D06`).
+    LoadProfilePhotos {
+        /// When true, fetches the next page after the currently loaded photos.
+        load_more: bool,
+    },
+    /// Uploads a new profile photo or profile video (`photos.uploadProfilePhoto`, `D06`).
+    UploadProfileMedia {
+        /// Source file name.
+        file_name: String,
+        /// Source MIME type (image/* or video/*).
+        mime_type: String,
+        /// Raw image or video bytes.
+        bytes: Vec<u8>,
+        /// Primary avatar or public fallback avatar slot.
+        visibility: crate::ProfilePhotoVisibility,
+        /// Optional preview frame timestamp in seconds for profile videos.
+        video_start_ts: Option<f64>,
+    },
+    /// Promotes an existing historical profile photo as main or public fallback (`photos.updateProfilePhoto`, `D06`).
+    SetActiveProfilePhoto {
+        /// Target photo ID from loaded profile photo history.
+        photo_id: i64,
+        /// Primary avatar or public fallback avatar slot.
+        visibility: crate::ProfilePhotoVisibility,
+    },
+    /// Permanently deletes one or more historical profile photos (`photos.deletePhotos`, `D06`).
+    DeleteProfilePhotos(Vec<i64>),
+    /// Fetches authoritative archive behavior flags via `account.getGlobalPrivacySettings`.
+    LoadArchiveSettings,
+    /// Updates archive behavior flags via `account.setGlobalPrivacySettings` preserving untouched privacy fields.
+    UpdateArchiveSettings(crate::ArchiveBehaviorPatch),
+    /// Applies a timed mute snooze duration (`1h`, `8h`, `2d`, `Forever`, or `Off`) to a dialog.
+    SnoozeDialog {
+        /// Target cloud chat.
+        chat: ChatId,
+        /// Timed snooze preset.
+        duration: crate::SnoozeDuration,
     },
     /// Opens or searches group/channel members and administrators with pagination (`G04`).
     SearchGroupMembers {

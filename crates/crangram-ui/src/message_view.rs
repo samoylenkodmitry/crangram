@@ -973,7 +973,10 @@ pub(crate) fn MessagePane(
         if let Some(target) = find_last_editable_outgoing(&messages_for_up, chat_id) {
             vm.get().on_set_composer_mode(ComposerMode::Edit {
                 message_id: target.id,
-                original: target.text,
+                original: crangram_client::format_mentions_as_markdown(
+                    &target.text,
+                    &target.entities,
+                ),
             });
         }
     });
@@ -3154,7 +3157,10 @@ pub(crate) fn MessageActionsDialog(
                                             GlassHairline(palette, 10.0, 10.0);
                                         }
                                         shown = true;
-                                        let orig = source.text.clone();
+                                        let orig = crangram_client::format_mentions_as_markdown(
+                                            &source.text,
+                                            &source.entities,
+                                        );
                                         ActionChip(
                                             IconKind::Edit,
                                             "Edit",

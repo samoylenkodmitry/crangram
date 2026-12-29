@@ -1,11 +1,13 @@
 // Settings dialog showing account profile, edit profile, connection info, theme, and API credentials.
 
+mod archive;
 mod blocked;
 mod websites;
 mod extended_profile;
 mod translation;
 pub(crate) mod notifications;
 mod two_step;
+mod profile_media;
 
 use std::{rc::Rc, sync::Arc};
 
@@ -27,7 +29,7 @@ use crate::{
     data::AppServices,
     icons::{BrandMark, IconButtonSpec, IconKind, VectorIconButton},
     look_picker::LookPicker,
-    presentation::{SettingsViewData, SettingsViewModel},
+    presentation::{AppMessages, SettingsViewData, SettingsViewModel},
     tab_lens::SegmentedChoice,
     theme::{CrangramPalette, text_style},
     widgets::{
@@ -40,6 +42,7 @@ use crate::{
 #[composable]
 pub(crate) fn SettingsDialog(
     services: Handle<AppServices>,
+    messages: Handle<AppMessages>,
     palette: CrangramPalette,
     on_dismiss: Callback,
     on_tune_glass: Callback,
@@ -53,6 +56,7 @@ pub(crate) fn SettingsDialog(
     let show_profile_editor = rememberMutableStateOf(|| false);
     let show_extended_profile = rememberMutableStateOf(|| false);
     let show_two_step = rememberMutableStateOf(|| false);
+    let show_profile_media = rememberMutableStateOf(|| false);
     let reveal_api_id = rememberMutableStateOf(|| false);
     let show_sessions = rememberMutableStateOf(|| false);
     let show_translation = rememberMutableStateOf(|| false);
@@ -89,6 +93,17 @@ pub(crate) fn SettingsDialog(
             services,
             palette,
             Callback::new(move || show_two_step.set(false)),
+        );
+        return;
+    }
+    if show_profile_media.get() {
+        let initial_username = data.profile.as_ref().and_then(|p| p.username.clone());
+        profile_media::ProfileMediaDialog(
+            services,
+            messages,
+            initial_username,
+            palette,
+            Callback::new(move || show_profile_media.set(false)),
         );
         return;
     }
@@ -173,6 +188,15 @@ pub(crate) fn SettingsDialog(
                                         show_profile_editor.set(false);
                                     });
                                 }
+                                PillButton(
+                                    "Usernames & Profile Photos".to_string(),
+                                    palette.surface,
+                                    palette.accent_text,
+                                    Modifier::empty()
+                                        .fill_max_width()
+                                        .test_tag("settings-profile-media"),
+                                    move || show_profile_media.set(true),
+                                );
                                 StatusRowsCard(
                                     profile,
                                     &info,
@@ -253,6 +277,7 @@ pub(crate) fn SettingsDialog(
                                 move || show_translation.set(true),
                             );
                             notifications::NotificationDefaultsSection(services, palette);
+                            archive::ArchiveBehaviorSection(services, palette);
                             if show_api_editor.get() {
                                 ApiReconfigCard(info.saved_api_id, palette, vm, move || {
                                     show_api_editor.set(false);

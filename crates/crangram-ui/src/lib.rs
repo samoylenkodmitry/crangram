@@ -24,6 +24,7 @@ mod deep_link_sheet;
 mod device_dialog;
 mod dialog_list;
 mod dialog_rows;
+mod dialog_snooze;
 mod drop_handler;
 mod dye;
 mod expression_picker;

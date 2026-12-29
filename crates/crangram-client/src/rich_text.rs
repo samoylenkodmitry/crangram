@@ -399,6 +399,17 @@ pub fn rebase_spans(spans: &[TextSpan], byte_offset: usize, max_len: usize) -> V
 /// Converts UTF-8 byte-offset [`TextSpan`]s into Telegram UTF-16 [`enums::MessageEntity`] values.
 #[must_use]
 pub fn encode_entities(text: &str, spans: &[TextSpan]) -> Vec<enums::MessageEntity> {
+    encode_entities_with_users(text, spans, |_| None)
+}
+
+/// Converts UTF-8 byte-offset [`TextSpan`]s into Telegram UTF-16 [`enums::MessageEntity`] values,
+/// resolving peer-backed [`TextStyleKind::MentionName`] user IDs via `resolve_user`.
+#[must_use]
+pub fn encode_entities_with_users(
+    text: &str,
+    spans: &[TextSpan],
+    resolve_user: impl Fn(i64) -> Option<enums::InputUser>,
+) -> Vec<enums::MessageEntity> {
     if spans.is_empty() || text.is_empty() {
         return Vec::new();
     }
@@ -466,6 +477,18 @@ pub fn encode_entities(text: &str, spans: &[TextSpan]) -> Vec<enums::MessageEnti
                     offset,
                     length,
                 })
+            }
+            TextStyleKind::MentionName(uid) => {
+                let Some(user_id) = resolve_user(*uid) else {
+                    continue;
+                };
+                enums::MessageEntity::InputMessageEntityMentionName(
+                    types::InputMessageEntityMentionName {
+                        offset,
+                        length,
+                        user_id,
+                    },
+                )
             }
             TextStyleKind::Mention | TextStyleKind::Hashtag | TextStyleKind::Cashtag => continue,
         };
@@ -549,18 +572,18 @@ pub fn parse_markdown(input: &str) -> RichText {
             }
         }
 
-        // 3. Inline link: [label](url)
+        // 3. Inline link or peer-backed mention: [label](url) / [Name](tg://user?id=123)
         if bytes[i] == b'['
             && let Some((label, url, consumed)) = parse_markdown_link(&input[i..])
         {
             let start = text.len();
             text.push_str(label);
             let end = text.len();
-            spans.push(TextSpan {
-                start,
-                end,
-                kind: TextStyleKind::Link(url.to_owned()),
-            });
+            let kind = crate::parse_user_mention_url(url).map_or_else(
+                || TextStyleKind::Link(url.to_owned()),
+                TextStyleKind::MentionName,
+            );
+            spans.push(TextSpan { start, end, kind });
             i += consumed;
             continue;
         }
@@ -715,6 +738,64 @@ impl RichText {
                     .entities
                     .iter()
                     .any(|s| matches_kind(s) && s.start < end && start < s.end)
+            {
+                self.entities.push(TextSpan {
+                    start,
+                    end,
+                    kind: span.kind.clone(),
+                });
+            }
+        }
+        self.entities
+            .sort_by_key(|span| (span.start, std::cmp::Reverse(span.end)));
+    }
+
+    /// Carry untouched peer-backed mention entities through a plain-text edit when the editor
+    /// does not re-emit Markdown `[Name](tg://user?id=...)` tokens.
+    pub fn preserve_mentions(&mut self, original: &str, entities: &[TextSpan]) {
+        let is_mention = |span: &TextSpan| matches!(span.kind, TextStyleKind::MentionName(_));
+        if !entities.iter().any(is_mention) {
+            return;
+        }
+        let prefix = original
+            .chars()
+            .zip(self.text.chars())
+            .take_while(|(a, b)| a == b)
+            .map(|(c, _)| c.len_utf8())
+            .sum::<usize>();
+        let suffix = original[prefix..]
+            .chars()
+            .rev()
+            .zip(self.text[prefix..].chars().rev())
+            .take_while(|(a, b)| a == b)
+            .map(|(c, _)| c.len_utf8())
+            .sum::<usize>();
+        let before = original.len() - suffix;
+        let after = self.text.len() - suffix;
+        for span in entities.iter().filter(|s| is_mention(s)) {
+            let Some(orig_slice) = original.get(span.start..span.end) else {
+                continue;
+            };
+            let shifted = if span.end <= prefix {
+                Some((span.start, span.end))
+            } else if span.start >= before {
+                Some((after + (span.start - before), after + (span.end - before)))
+            } else {
+                // If both surrounding sides changed, match a unique unchanged occurrence of the name.
+                let mut matches = self.text.match_indices(orig_slice);
+                match (matches.next(), matches.next()) {
+                    (Some((pos, _)), None) => Some((pos, pos + orig_slice.len())),
+                    _ => None,
+                }
+            };
+            let Some((start, end)) = shifted else {
+                continue;
+            };
+            if self.text.get(start..end) == Some(orig_slice)
+                && !self
+                    .entities
+                    .iter()
+                    .any(|s| is_mention(s) && s.start < end && start < s.end)
             {
                 self.entities.push(TextSpan {
                     start,

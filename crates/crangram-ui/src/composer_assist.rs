@@ -5,7 +5,7 @@ use cranpose::{
     prelude::{
         Alignment, Box, BoxSpec, Color, Key, KeyEvent, KeyEventType, LinearArrangement, Modifier,
         Point, Row, RowSpec, ScrollState, Text, TextFieldState, TextRange, VerticalAlignment,
-        composable, key, remember,
+        composable, key, remember, rememberMutableStateOf,
     },
     text::FontWeight,
     widgets::{FlowRow, FlowSpec},
@@ -262,6 +262,7 @@ pub(crate) fn ComposerAutocompleteBar(
         return;
     };
 
+    let last_loaded = rememberMutableStateOf(|| None::<(crangram_client::ChatId, String)>);
     let mut suggestions = Vec::new();
     let start = match trigger {
         CompletionTrigger::Emoji {
@@ -282,16 +283,24 @@ pub(crate) fn ComposerAutocompleteBar(
             replace_start,
             query,
         } => {
-            for (handle, label) in vm.get().mention_candidates(&query) {
-                if handle == text[replace_start..end] && end < text.len() {
+            if let Some(active_chat) = vm.get().active_chat()
+                && matches!(
+                    active_chat,
+                    crangram_client::ChatId::Group(_) | crangram_client::ChatId::Channel(_)
+                )
+            {
+                let req_key = (active_chat, query.clone());
+                if last_loaded.get_non_reactive().as_ref() != Some(&req_key) {
+                    last_loaded.set(Some(req_key));
+                    vm.get()
+                        .on_load_mention_candidates(active_chat, query.clone());
+                }
+            }
+            for (display, insertion) in vm.get().mention_candidates(&query) {
+                if insertion == text[replace_start..end] && end < text.len() {
                     return;
                 }
-                let display = if label.eq_ignore_ascii_case(handle.trim_start_matches('@')) {
-                    handle.clone()
-                } else {
-                    format!("{handle} · {label}")
-                };
-                suggestions.push((display, handle));
+                suggestions.push((display, insertion));
             }
             replace_start
         }
