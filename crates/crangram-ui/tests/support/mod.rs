@@ -157,12 +157,17 @@ pub(crate) fn conversation() -> AppSnapshot {
         calendar: None,
         downloads: Default::default(),
         dark_theme_override: None,
+        active_chat_reactions: Default::default(),
+        reaction_catalog: Default::default(),
+        message_reactions: None,
         has_more_dialogs: false,
         dialogs_loading: false,
         deep_link_preview: Default::default(),
         contacts_sync: crangram_client::ContactsSyncState::default(),
         top_peers: crangram_client::TopPeersState::default(),
         transcribe_translate: Default::default(),
+        bot_chat: crangram_client::BotChatState::default(),
+        bot_inline_keyboards: vec![],
     }
 }
 

@@ -22,7 +22,7 @@ use crate::{
     media::{MAX_FILE_BYTES, PartsFor, encode_ogg_voice},
     model::{
         ChatId, ChatMessage, DeliveryState, DialogSummary, DirtySlices, ExportContent, MediaExport,
-        MessageAttachment, MessageReaction, SendDeliveryMode, SharedBytes, TextSpan,
+        MessageAttachment, SendDeliveryMode, SharedBytes, TextSpan,
     },
     rich_text::parse_markdown,
     storage::{
@@ -366,52 +366,6 @@ pub(crate) fn handle_delete_messages(
         }
         ChatId::Secret(_) => {}
     }
-}
-
-pub(crate) fn handle_toggle_reaction(
-    c: &mut TelegramClient,
-    chat: ChatId,
-    message_id: i64,
-    emoji: String,
-) {
-    if chat.is_secret() {
-        return;
-    }
-    let Some(peer) = c.input_peer_for(chat) else {
-        return;
-    };
-    if matches!(chat,ChatId::User(uid) if Some(uid)==c.session.user_id) {
-        super::saved::toggle_tag(c, message_id, emoji);
-        return;
-    }
-    let already_chosen = c
-        .messages
-        .get(&chat.stable_key())
-        .and_then(|list| list.iter().find(|msg| msg.id == message_id))
-        .or_else(|| super::discussion::find_message(c, chat, message_id))
-        .is_some_and(|msg| msg.reactions.iter().any(|r| r.emoji == emoji && r.chosen));
-    let reaction = if already_chosen {
-        Some(Vec::new())
-    } else {
-        Some(vec![enums::Reaction::Emoji(types::ReactionEmoji {
-            emoticon: emoji.clone(),
-        })])
-    };
-    let req = functions::messages::SendReaction {
-        big: false,
-        add_to_recent: true,
-        peer,
-        msg_id: message_id as i32,
-        reaction,
-    };
-    c.send_rpc_tracked(
-        &req,
-        PendingRpc::SendReaction {
-            chat,
-            message_id,
-            emoji,
-        },
-    );
 }
 
 pub(crate) fn handle_vote_poll(
@@ -1249,38 +1203,6 @@ pub(crate) fn remove_cloud_messages(c: &mut TelegramClient, chat: ChatId, messag
     super::discussion::on_local_delete(c, chat, message_ids);
     if let Some(list) = c.messages.get_mut(&chat.stable_key()) {
         list.retain(|m| !message_ids.contains(&m.id));
-        c.mark_dirty();
-    }
-}
-
-pub(crate) fn apply_local_reaction(
-    c: &mut TelegramClient,
-    chat: ChatId,
-    message_id: i64,
-    emoji: String,
-) {
-    super::discussion::on_local_reaction(c, chat, message_id, &emoji);
-    if let Some(list) = c.messages.get_mut(&chat.stable_key())
-        && let Some(msg) = list.iter_mut().find(|m| m.id == message_id)
-    {
-        if let Some(pos) = msg.reactions.iter().position(|r| r.emoji == emoji) {
-            if msg.reactions[pos].chosen {
-                msg.reactions[pos].chosen = false;
-                msg.reactions[pos].count = msg.reactions[pos].count.saturating_sub(1);
-                if msg.reactions[pos].count == 0 {
-                    msg.reactions.remove(pos);
-                }
-            } else {
-                msg.reactions[pos].chosen = true;
-                msg.reactions[pos].count += 1;
-            }
-        } else {
-            msg.reactions.push(MessageReaction {
-                emoji,
-                count: 1,
-                chosen: true,
-            });
-        }
         c.mark_dirty();
     }
 }

@@ -191,6 +191,8 @@ impl DirtySlices {
     pub const DOWNLOADS: Self = Self(1 << 15);
     /// Voice/video transcription, message/caption translation, or translation preferences changed.
     pub const TRANSCRIBE_TRANSLATE: Self = Self(1 << 17);
+    /// Reaction catalog, chat reaction policy, or participant list changed.
+    pub const REACTIONS: Self = Self(1 << 17);
     /// Every snapshot domain changed.
     pub const ALL: Self = Self(u32::MAX);
 
@@ -528,12 +530,25 @@ pub struct TextSpan {
 /// Reaction pill shown below a message bubble.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MessageReaction {
-    /// Emoji glyph.
+    /// Visible emoji glyph (or resolved alt emoji for custom emoji reactions).
     pub emoji: String,
+    /// Custom emoji document identifier when this reaction is a Telegram custom emoji.
+    pub custom_emoji_id: Option<i64>,
     /// Total reaction count.
     pub count: u32,
-    /// Whether the current user reacted with this emoji.
+    /// Whether the current user reacted with this reaction.
     pub chosen: bool,
+}
+
+impl MessageReaction {
+    /// Returns the wire reaction identity corresponding to this reaction pill.
+    #[must_use]
+    pub fn reaction_kind(&self) -> crate::ReactionKind {
+        match self.custom_emoji_id {
+            Some(id) => crate::ReactionKind::CustomEmoji(id),
+            None => crate::ReactionKind::Emoji(self.emoji.clone()),
+        }
+    }
 }
 
 /// One selectable option inside a Telegram poll message.
@@ -1747,6 +1762,12 @@ pub struct AppSnapshot {
     pub calendar: Option<Arc<crate::CalendarPage>>,
     /// Whether dark theme preference is enabled (`None` = follow OS).
     pub dark_theme_override: Option<bool>,
+    /// Active chat's allowed reaction policy.
+    pub active_chat_reactions: crate::AllowedReactions,
+    /// Synchronized reaction catalog (default quick reaction, recent, and available emojis).
+    pub reaction_catalog: crate::ReactionCatalogView,
+    /// Loaded participant list for the inspected message's reactions, if open.
+    pub message_reactions: Option<crate::MessageReactionsListView>,
     /// Whether more dialogs are available on the server past the loaded slice.
     pub has_more_dialogs: bool,
     /// Whether an additional page of dialogs is currently loading.
@@ -1757,6 +1778,10 @@ pub struct AppSnapshot {
     pub top_peers: crate::TopPeersState,
     /// Voice/video transcription and message/caption translation state (`C06`).
     pub transcribe_translate: crate::TranscribeTranslateState,
+    /// Bot command discovery, menu button, reply keyboard, callback feedback, and inline query state (`B01`).
+    pub bot_chat: crate::BotChatState,
+    /// Inline button grids keyed by message ID for the active conversation (`B01`).
+    pub bot_inline_keyboards: Vec<(i64, crate::MessageInlineKeyboard)>,
 }
 
 /// User actions dispatched from `crangram-ui` into `TelegramClient`.
@@ -1948,15 +1973,32 @@ pub enum ClientCommand {
         /// Message ID carrying the fact check.
         message_id: i64,
     },
-    /// Toggles an emoji reaction on a cloud message.
+    /// Toggles a standard or custom emoji reaction on a cloud message.
     ToggleReaction {
         /// Target chat.
         chat: ChatId,
         /// Message ID.
         message_id: i64,
-        /// Emoji string.
-        emoji: String,
+        /// Reaction to toggle.
+        reaction: crate::ReactionKind,
     },
+    /// Loads Telegram's available reactions, recent choices, and active chat reaction policy.
+    LoadReactionCatalog,
+    /// Sets the account default quick reaction (`messages.setDefaultReaction`).
+    SetDefaultReaction(crate::ReactionKind),
+    /// Loads participants who reacted to a message (`messages.getMessageReactionsList`).
+    LoadMessageReactions {
+        /// Target chat.
+        chat: ChatId,
+        /// Target message ID.
+        message_id: i64,
+        /// Optional filter for a specific reaction.
+        filter: Option<crate::ReactionKind>,
+        /// Pagination offset returned by the previous page.
+        offset: Option<String>,
+    },
+    /// Dismisses the open message reaction participant list.
+    ClearMessageReactions,
     /// Sends a file or image attachment chosen via `cranpose_services` picker.
     SendAttachment {
         /// Destination captured when the user started the upload.
@@ -3182,4 +3224,57 @@ pub enum ClientCommand {
         /// Whether to revoke message history in basic groups.
         revoke_history: bool,
     },
+    /// Starts a bot with an optional deep-link `start_param` (`messages.startBot`).
+    StartBot {
+        /// Bot user ID.
+        bot_user_id: i64,
+        /// Optional bot access hash (`0` falls back to cached user record).
+        bot_access_hash: i64,
+        /// Target conversation (direct bot chat or group/channel).
+        chat: ChatId,
+        /// Optional `start_param` payload.
+        start_param: String,
+    },
+    /// Presses an inline callback or HTML5 game button underneath a message (`messages.getBotCallbackAnswer`).
+    InvokeInlineCallback {
+        /// Owning chat.
+        chat: ChatId,
+        /// Message ID holding the inline button.
+        message_id: i64,
+        /// Opaque callback payload bytes (empty for game buttons).
+        data: Vec<u8>,
+        /// Whether this button launches a Telegram HTML5 game.
+        is_game: bool,
+    },
+    /// Dismisses the active callback toast or modal alert.
+    DismissBotCallbackFeedback,
+    /// Dismisses the active custom reply keyboard for the given chat.
+    DismissReplyKeyboard {
+        /// Target chat.
+        chat: ChatId,
+    },
+    /// Queries an inline bot (`@bot query`) for the active chat, optionally loading the next page.
+    QueryInlineBot {
+        /// Active chat where results will be sent.
+        chat: ChatId,
+        /// Target bot username (with or without leading `@`).
+        bot_username: String,
+        /// Inline search query text.
+        query: String,
+        /// Pagination offset (`""` for first page).
+        offset: String,
+    },
+    /// Sends a chosen inline bot result into a chat (`messages.sendInlineBotResult`).
+    SendInlineBotResult {
+        /// Target chat.
+        chat: ChatId,
+        /// Query ID returned by `messages.getInlineBotResults`.
+        query_id: i64,
+        /// Chosen result ID.
+        result_id: String,
+        /// Optional message ID being replied to.
+        reply_to_id: Option<i64>,
+    },
+    /// Clears the active inline bot query panel and drops in-flight replies.
+    ClearInlineBotQuery,
 }

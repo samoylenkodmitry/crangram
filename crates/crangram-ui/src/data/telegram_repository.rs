@@ -4,9 +4,10 @@ use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
 use coroflow::{MainScope, MutableSharedFlow, MutableStateFlow, SharedFlow, StateFlow};
 use crangram_client::{
-    ArchiveSettingsState, ArchivedMentionSummary, BlockedPeers, DialogSnoozeDeadline,
-    DirectorySearch, Discussion, FolderEditorState, FolderRule, NotifySettingsState, ReportFlow,
-    ScheduledOutbox, ScheduledSend, TelegramClient,
+    AllowedReactions, ArchiveSettingsState, ArchivedMentionSummary, BlockedPeers,
+    DialogSnoozeDeadline, DirectorySearch, Discussion, FolderEditorState, FolderRule, MessageReactionsListView,
+    NotifySettingsState, ReactionCatalogView, ReportFlow, ScheduledOutbox, ScheduledSend,
+    TelegramClient,
     client::DispatchFeedback,
     model::{
         AccountProfile, ActiveSessionSummary, AppSnapshot, AuthStage, ChatId, ChatInfoView,
@@ -113,6 +114,13 @@ pub(crate) struct RecordingSlice {
     pub(crate) recording_level: f32,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct ReactionsSlice {
+    pub(crate) active_chat_reactions: AllowedReactions,
+    pub(crate) catalog: ReactionCatalogView,
+    pub(crate) message_reactions: Option<MessageReactionsListView>,
+}
+
 fn auth_slice_from(snap: &AppSnapshot) -> AuthSlice {
     AuthSlice {
         auth: snap.auth.clone(),
@@ -188,6 +196,14 @@ fn recording_slice_from(snap: &AppSnapshot) -> RecordingSlice {
     }
 }
 
+fn reactions_slice_from(snap: &AppSnapshot) -> ReactionsSlice {
+    ReactionsSlice {
+        active_chat_reactions: snap.active_chat_reactions.clone(),
+        catalog: snap.reaction_catalog.clone(),
+        message_reactions: snap.message_reactions.clone(),
+    }
+}
+
 struct TelegramRepositoryInner {
     client: RefCell<Option<TelegramClient>>,
     auth: MutableStateFlow<AuthSlice>,
@@ -222,7 +238,10 @@ struct TelegramRepositoryInner {
     profile_media: MutableStateFlow<crangram_client::ProfileMediaState>,
     archive_settings: MutableStateFlow<ArchiveSettingsState>,
     expression_picker: MutableStateFlow<Arc<ExpressionPickerState>>,
+    bot_chat: MutableStateFlow<Arc<crangram_client::BotChatState>>,
+    bot_inline_keyboards: MutableStateFlow<Arc<[(i64, crangram_client::MessageInlineKeyboard)]>>,
     messages: MutableStateFlow<MessagesSlice>,
+    reactions: MutableStateFlow<ReactionsSlice>,
     call: MutableStateFlow<Option<VoipCallView>>,
     recording: MutableStateFlow<RecordingSlice>,
     banner: MutableStateFlow<Option<String>>,
@@ -275,7 +294,11 @@ impl TelegramRepository {
         let profile_media = client.snapshot_ref().profile_media.clone();
         let archive_settings = client.snapshot_ref().archive_settings.clone();
         let expression_picker = Arc::new(client.snapshot_ref().expression_picker.clone());
+        let bot_chat = Arc::new(client.snapshot_ref().bot_chat.clone());
+        let bot_inline_keyboards: Arc<[(i64, crangram_client::MessageInlineKeyboard)]> =
+            Arc::from(client.snapshot_ref().bot_inline_keyboards.clone());
         let messages = messages_slice_from(client.snapshot_ref());
+        let reactions = reactions_slice_from(client.snapshot_ref());
         let call = client.snapshot_ref().active_call.clone();
         let recording = recording_slice_from(client.snapshot_ref());
         let banner = client.snapshot_ref().status_banner.clone();
@@ -318,7 +341,10 @@ impl TelegramRepository {
                 profile_media: MutableStateFlow::new(profile_media),
                 archive_settings: MutableStateFlow::new(archive_settings),
                 expression_picker: MutableStateFlow::new(expression_picker),
+                bot_chat: MutableStateFlow::new(bot_chat),
+                bot_inline_keyboards: MutableStateFlow::new(bot_inline_keyboards),
                 messages: MutableStateFlow::new(messages),
+                reactions: MutableStateFlow::new(reactions),
                 call: MutableStateFlow::new(call),
                 recording: MutableStateFlow::new(recording),
                 banner: MutableStateFlow::new(banner),
@@ -374,7 +400,12 @@ impl TelegramRepository {
                 expression_picker: MutableStateFlow::new(Arc::new(
                     initial.expression_picker.clone(),
                 )),
+                bot_chat: MutableStateFlow::new(Arc::new(initial.bot_chat.clone())),
+                bot_inline_keyboards: MutableStateFlow::new(Arc::from(
+                    initial.bot_inline_keyboards.clone(),
+                )),
                 messages: MutableStateFlow::new(messages_slice_from(&initial)),
+                reactions: MutableStateFlow::new(reactions_slice_from(&initial)),
                 call: MutableStateFlow::new(initial.active_call.clone()),
                 recording: MutableStateFlow::new(recording_slice_from(&initial)),
                 banner: MutableStateFlow::new(initial.status_banner.clone()),
@@ -499,6 +530,17 @@ impl TelegramRepository {
             self.inner.poll_voters.set(snap.poll_voters.clone());
             self.inner.report_flow.set(snap.report_flow.clone());
             self.inner.send_as.set(snap.send_as.clone());
+            self.inner.bot_chat.set(Arc::new(snap.bot_chat.clone()));
+            self.inner
+                .bot_inline_keyboards
+                .set(Arc::from(snap.bot_inline_keyboards.clone()));
+        }
+        if dirty.intersects(
+            DirtySlices::REACTIONS
+                .union(DirtySlices::ACTIVE_CHAT)
+                .union(DirtySlices::MESSAGES),
+        ) {
+            self.inner.reactions.set(reactions_slice_from(snap));
         }
         if dirty.intersects(DirtySlices::SCHEDULED) {
             self.inner.outbox.set(snap.outbox.clone());
@@ -727,8 +769,22 @@ impl TelegramRepository {
         self.inner.expression_picker.as_state_flow()
     }
 
+    pub(crate) fn bot_chat(&self) -> StateFlow<Arc<crangram_client::BotChatState>> {
+        self.inner.bot_chat.as_state_flow()
+    }
+
+    pub(crate) fn bot_inline_keyboards(
+        &self,
+    ) -> StateFlow<Arc<[(i64, crangram_client::MessageInlineKeyboard)]>> {
+        self.inner.bot_inline_keyboards.as_state_flow()
+    }
+
     pub(crate) fn messages(&self) -> StateFlow<MessagesSlice> {
         self.inner.messages.as_state_flow()
+    }
+
+    pub(crate) fn reactions(&self) -> StateFlow<ReactionsSlice> {
+        self.inner.reactions.as_state_flow()
     }
 
     pub(crate) fn call(&self) -> StateFlow<Option<VoipCallView>> {

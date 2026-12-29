@@ -348,6 +348,7 @@ pub(crate) fn SettingsDialog(
                             );
                             notifications::NotificationDefaultsSection(services, palette);
                             archive::ArchiveBehaviorSection(services, palette);
+                            crate::reaction_picker::DefaultQuickReactionCard(vm, palette);
                             if show_api_editor.get() {
                                 ApiReconfigCard(info.saved_api_id, palette, vm, move || {
                                     show_api_editor.set(false);

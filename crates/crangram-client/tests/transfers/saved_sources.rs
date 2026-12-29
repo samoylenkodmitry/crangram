@@ -436,7 +436,7 @@ fn toggling_a_saved_tag_retains_an_existing_custom_tag_and_uses_server_updates()
         app.client.dispatch(ClientCommand::ToggleReaction {
             chat: ME,
             message_id: 80,
-            emoji: "⭐".into(),
+            reaction: crangram_client::ReactionKind::Emoji("⭐".into()),
         });
         assert!(
             app.tick_until(|c| c

@@ -15,7 +15,8 @@ pub(crate) use glass_tuning::{
 };
 use saved_text::SavedText;
 pub(crate) use telegram_repository::{
-    AuthSlice, DialogsSlice, MessagesSlice, RecordingSlice, SessionsSlice, TelegramRepository,
+    AuthSlice, DialogsSlice, MessagesSlice, ReactionsSlice, RecordingSlice, SessionsSlice,
+    TelegramRepository,
 };
 
 pub(crate) struct AppServices {

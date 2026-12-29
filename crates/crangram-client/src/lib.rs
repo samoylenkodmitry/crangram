@@ -7,6 +7,13 @@ mod app_lock;
 pub use app_lock::{AppLock, LockAction, LockFailure, LockState};
 pub mod archive_snooze;
 pub mod audio_bridge;
+mod bot_interactions;
+pub use bot_interactions::{
+    BotCallbackFeedback, BotChatState, BotCommandItem, BotMenuAction, InlineBotResultItem,
+    InlineButtonAction, InlineKeyboardButton, InlineQueryState, InlineSwitchPmPrompt,
+    MAX_BOT_START_PARAM_BYTES, MessageInlineKeyboard, ReplyKeyboardButton, ReplyKeyboardButtonKind,
+    ReplyKeyboardState, parse_inline_bot_trigger, validate_start_param,
+};
 mod calendar;
 pub use calendar::{CalendarPage, CalendarSource, CalendarStatus, CalendarWindow};
 mod cdn;
@@ -95,6 +102,11 @@ pub mod profile_media;
 pub mod qr;
 mod reporting;
 pub use reporting::{PeerReportReason, ReportFlow, ReportOption, ReportStep, ReportTarget};
+mod reactions;
+pub use reactions::{
+    AllowedReactions, CUSTOM_EMOJI_FALLBACK, DEFAULT_QUICK_REACTIONS, MessageReactionsListView,
+    ReactionCatalogView, ReactionKind, ReactionOption, ReactionPeerView,
+};
 mod rich_message;
 pub mod rich_text;
 pub mod scheduled;
