@@ -883,7 +883,15 @@ pub fn parse_entities(text: &str, entities: &[enums::MessageEntity]) -> Vec<Text
             }
             enums::MessageEntity::Mention(e) => (e.offset, e.length, TextStyleKind::Mention),
             enums::MessageEntity::Hashtag(e) => (e.offset, e.length, TextStyleKind::Hashtag),
-            enums::MessageEntity::Blockquote(e) => (e.offset, e.length, TextStyleKind::Blockquote),
+            enums::MessageEntity::Blockquote(e) => (
+                e.offset,
+                e.length,
+                if e.collapsed {
+                    TextStyleKind::ExpandableBlockquote
+                } else {
+                    TextStyleKind::Blockquote
+                },
+            ),
             _ => continue,
         };
         let start = map_offset(offset);

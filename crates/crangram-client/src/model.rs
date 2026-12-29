@@ -434,6 +434,8 @@ pub enum TextStyleKind {
     Hashtag,
     /// Block quote.
     Blockquote,
+    /// An expandable block quotation folded by default.
+    ExpandableBlockquote,
 }
 
 /// Styled range within a message body (byte offsets in UTF-8 `text`).
