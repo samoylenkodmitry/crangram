@@ -6,6 +6,7 @@ mod chat_info;
 mod chat_tools;
 mod deep_link_preview;
 mod devices;
+mod dialog_batch;
 mod dialog_mark;
 mod discussion;
 mod discussion_peer;
@@ -422,6 +423,18 @@ pub(crate) enum PendingRpc {
         request_id: u64,
         mode: polls::VoterLoadMode,
     },
+    ToggleDialogPin(Box<dialog_batch::TogglePinPending>),
+    ReorderPinnedDialogs {
+        folder_id: i32,
+        previous_order: Vec<ChatId>,
+    },
+    BatchArchiveChunk(Box<dialog_batch::BatchArchivePending>),
+    BatchDialogItem {
+        batch_id: u64,
+        chat: ChatId,
+        action: crate::DialogBatchAction,
+    },
+    BatchClearChunk(Box<dialog_batch::BatchClearPending>),
     SendMedia {
         chat: ChatId,
         random_id: i64,
@@ -628,6 +641,11 @@ pub struct TelegramClient {
     pub(crate) active_contact_photo_users: HashSet<i64>,
     forward_batches: HashMap<u64, forwarding::ForwardBatchProgress>,
     forward_batch_seq: u64,
+    pub(crate) pinned_order: HashMap<i32, Vec<ChatId>>,
+    pub(crate) main_pin_limit: Option<usize>,
+    pub(crate) archived_pin_limit: Option<usize>,
+    pub(crate) dialog_batch: Option<dialog_batch::ActiveDialogBatch>,
+    pub(crate) dialog_batch_seq: u64,
     dirty_rebuild: DirtySlices,
     dirty_publish: DirtySlices,
     cached_snapshot: AppSnapshot,
@@ -879,6 +897,11 @@ impl TelegramClient {
             active_contact_photo_users: HashSet::new(),
             forward_batches: HashMap::new(),
             forward_batch_seq: 0,
+            pinned_order: HashMap::new(),
+            main_pin_limit: None,
+            archived_pin_limit: None,
+            dialog_batch: None,
+            dialog_batch_seq: 0,
             dirty_rebuild: DirtySlices::ALL,
             dirty_publish: DirtySlices::ALL,
             cached_snapshot: empty_snapshot(),
@@ -1316,7 +1339,7 @@ impl TelegramClient {
                 } else {
                     PinState::Unpinned
                 };
-                sync::handle_pin_dialog(self, chat, state);
+                dialog_batch::handle_pin_dialog(self, chat, state);
             }
             ClientCommand::MuteDialog { chat, muted } => {
                 let state = if muted {
@@ -1478,6 +1501,15 @@ impl TelegramClient {
             ClientCommand::UpdateAccountEmojiStatus { document_id, until } => {
                 extended_profile::handle_update_emoji_status(self, document_id, until);
             }
+            ClientCommand::ReorderPinnedDialogs { folder_id, order } => {
+                dialog_batch::handle_reorder_pinned_dialogs(self, folder_id, order);
+            }
+            ClientCommand::BatchDialogs { action, chats } => {
+                dialog_batch::handle_batch_dialogs(self, action, chats);
+            }
+            ClientCommand::DismissDialogBatchSummary => {
+                dialog_batch::handle_dismiss_summary(self);
+            }
         }
         DispatchFeedback::Handled
     }
@@ -1624,6 +1656,7 @@ impl TelegramClient {
                 chat_tools::disconnect_searches(self);
                 expressions::disconnect_forums(self);
                 dialog_mark::disconnected(self);
+                dialog_batch::on_disconnect(self);
                 blocked::disconnected(self);
                 reporting::disconnect(self);
                 polls::on_disconnect(self);
@@ -1874,6 +1907,35 @@ impl TelegramClient {
             }
             PendingRpc::GetPollVotes { request_id, mode } => {
                 polls::on_poll_votes(self, request_id, mode, body);
+            }
+            PendingRpc::ToggleDialogPin(pending) => {
+                dialog_batch::on_toggle_pin_result(self, *pending, body);
+            }
+            PendingRpc::ReorderPinnedDialogs {
+                folder_id,
+                previous_order,
+            } => {
+                dialog_batch::on_reorder_pinned_result(self, folder_id, previous_order, body);
+            }
+            PendingRpc::BatchArchiveChunk(pending) => {
+                dialog_batch::on_batch_archive_result(
+                    self,
+                    pending.batch_id,
+                    pending.folder_id,
+                    &pending.chats,
+                    body,
+                    now_ms,
+                );
+            }
+            PendingRpc::BatchDialogItem {
+                batch_id,
+                chat,
+                action,
+            } => {
+                dialog_batch::on_batch_item_result(self, batch_id, chat, action, body);
+            }
+            PendingRpc::BatchClearChunk(pending) => {
+                dialog_batch::on_batch_clear_result(self, *pending, body, now_ms);
             }
             PendingRpc::DownloadPart { job_id } => match enums::upload::File::from_bytes(body) {
                 Ok(file) => self.media.on_download_result(job_id, file),
@@ -2316,6 +2378,29 @@ impl TelegramClient {
                 log::warn!("forward comment send failed: {error}");
                 return;
             }
+            PendingRpc::ToggleDialogPin(pending) => {
+                dialog_batch::on_toggle_pin_error(self, *pending, &error);
+                return;
+            }
+            PendingRpc::ReorderPinnedDialogs {
+                folder_id,
+                previous_order,
+            } => {
+                dialog_batch::on_reorder_pinned_error(self, folder_id, previous_order, &error);
+                return;
+            }
+            PendingRpc::BatchArchiveChunk(pending) => {
+                dialog_batch::on_batch_archive_error(self, *pending, &error);
+                return;
+            }
+            PendingRpc::BatchDialogItem { batch_id, chat, .. } => {
+                dialog_batch::on_batch_item_error(self, batch_id, chat, &error);
+                return;
+            }
+            PendingRpc::BatchClearChunk(pending) => {
+                dialog_batch::on_batch_item_error(self, pending.batch_id, pending.chat, &error);
+                return;
+            }
             PendingRpc::GetAllStickers
             | PendingRpc::GetStickerSet { .. }
             | PendingRpc::GetSavedGifs => {
@@ -2547,32 +2632,52 @@ impl TelegramClient {
 
         if mask.intersects(DirtySlices::DIALOGS) {
             let client = &*self;
-            let mut sorted: Vec<&DialogSummary> = client.dialogs.values().collect();
-            sorted.sort_by(|a, b| {
-                b.pinned
-                    .cmp(&a.pinned)
-                    .then_with(|| b.last_date.cmp(&a.last_date))
-            });
-            let chats_of = |folder_id| {
-                sorted
-                    .iter()
-                    .filter(move |dialog| sync::dialog_in_folder(client, dialog, folder_id))
-                    .map(|dialog| (*dialog).clone())
+            let chats_of = |folder_id: i32| {
+                let mut list: Vec<DialogSummary> = client
+                    .dialogs
+                    .values()
+                    .filter(|dialog| sync::dialog_in_folder(client, dialog, folder_id))
+                    .cloned()
+                    .collect();
+                list.sort_by(|a, b| {
+                    let a_pinned = if folder_id >= 2 {
+                        dialog_batch::pin_rank(client, folder_id, a.id) != usize::MAX
+                    } else {
+                        a.pinned
+                    };
+                    let b_pinned = if folder_id >= 2 {
+                        dialog_batch::pin_rank(client, folder_id, b.id) != usize::MAX
+                    } else {
+                        b.pinned
+                    };
+                    b_pinned
+                        .cmp(&a_pinned)
+                        .then_with(|| {
+                            dialog_batch::pin_rank(client, folder_id, a.id)
+                                .cmp(&dialog_batch::pin_rank(client, folder_id, b.id))
+                        })
+                        .then_with(|| b.last_date.cmp(&a.last_date))
+                });
+                list
             };
-            let dialogs = chats_of(client.active_folder_id).collect();
+            let dialogs = chats_of(client.active_folder_id);
             let folder_pages = client
                 .folders
                 .iter()
                 .filter(|tab| tab.id != client.active_folder_id)
                 .map(|tab| FolderPage {
                     folder_id: tab.id,
-                    dialogs: chats_of(tab.id).collect(),
+                    dialogs: chats_of(tab.id).into(),
                 })
                 .collect();
             self.cached_snapshot.folder_pages = folder_pages;
             self.cached_snapshot.folders = self.folders.clone();
             self.cached_snapshot.active_folder_id = self.active_folder_id;
             self.cached_snapshot.dialogs = dialogs;
+            self.cached_snapshot.dialog_batch = self
+                .dialog_batch
+                .as_ref()
+                .map(dialog_batch::ActiveDialogBatch::summary);
             self.cached_snapshot.contacts = self.contacts.clone();
             self.cached_snapshot
                 .dialog_search
@@ -2905,6 +3010,7 @@ fn empty_snapshot() -> AppSnapshot {
         active_folder_id: 0,
         dialogs: Vec::new(),
         folder_pages: Vec::new(),
+        dialog_batch: None,
         discussion: None,
         outbox: None,
         scheduled_send: crate::ScheduledSend::Idle,

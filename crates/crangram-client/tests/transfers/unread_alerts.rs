@@ -487,99 +487,85 @@ fn single_mention_read_failure_rolls_back_count_and_queue() {
 
 #[test]
 fn cross_device_updates_sync_mentions_and_reactions_bidirectionally() {
-    let step = Arc::new(AtomicUsize::new(0));
-    let phase = Arc::clone(&step);
-
     let mut app = SignedIn::new(move |data| {
         if let Ok(req) = GetDialogs::from_bytes(data)
             && req.folder_id != Some(1)
         {
             return user_dialog_response(0, 0);
         }
-        if calls::<crangram_tl::api::functions::messages::ToggleDialogPin>(data) {
-            let n = phase.fetch_add(1, Ordering::SeqCst);
-            return match n {
-                0 => Reply::Update(boxed_updates(vec![enums::Update::NewMessage(
-                    types::UpdateNewMessage {
-                        message: text_message(user_peer(77), 91, "@you live", true, true),
-                        pts: 40,
-                        pts_count: 1,
-                    },
-                )])),
-                1 => Reply::Update(boxed_updates(vec![enums::Update::ReadMessagesContents(
-                    Box::new(types::UpdateReadMessagesContents {
-                        messages: vec![91],
-                        pts: 41,
-                        pts_count: 1,
-                        date: None,
-                    }),
-                )])),
-                2 => Reply::Update(boxed_updates(vec![enums::Update::MessageReactions(
-                    Box::new(types::UpdateMessageReactions {
-                        peer: user_peer(77),
-                        msg_id: 91,
-                        top_msg_id: None,
-                        saved_peer_id: None,
-                        reactions: types::MessageReactions {
-                            min: false,
-                            can_see_list: false,
-                            reactions_as_tags: false,
-                            results: vec![],
-                            recent_reactions: Some(vec![types::MessagePeerReaction {
-                                big: false,
-                                unread: true,
-                                my: false,
-                                peer_id: user_peer(77),
-                                date: 1_700_000_600,
-                                reaction: enums::Reaction::Emoji(types::ReactionEmoji {
-                                    emoticon: "❤️".to_owned(),
-                                }),
-                            }]),
-                            top_reactors: None,
-                        },
-                    }),
-                )])),
-                _ => Reply::Update(boxed_updates(vec![enums::Update::MessageReactions(
-                    Box::new(types::UpdateMessageReactions {
-                        peer: user_peer(77),
-                        msg_id: 91,
-                        top_msg_id: None,
-                        saved_peer_id: None,
-                        reactions: types::MessageReactions {
-                            min: false,
-                            can_see_list: false,
-                            reactions_as_tags: false,
-                            results: vec![],
-                            recent_reactions: Some(vec![types::MessagePeerReaction {
-                                big: false,
-                                unread: false,
-                                my: false,
-                                peer_id: user_peer(77),
-                                date: 1_700_000_600,
-                                reaction: enums::Reaction::Emoji(types::ReactionEmoji {
-                                    emoticon: "❤️".to_owned(),
-                                }),
-                            }]),
-                            top_reactors: None,
-                        },
-                    }),
-                )])),
-            };
-        }
         Reply::Silence
     });
 
     assert!(app.tick_until(|c| !c.snapshot_ref().dialogs.is_empty()));
 
-    let trigger = |app: &mut SignedIn| {
-        app.client.dispatch(ClientCommand::PinDialog {
-            chat: CHAT,
-            pinned: true,
-        });
-    };
+    let [mention, read, react, clear] = [
+        boxed_updates(vec![enums::Update::NewMessage(types::UpdateNewMessage {
+            message: text_message(user_peer(77), 91, "@you live", true, true),
+            pts: 40,
+            pts_count: 1,
+        })]),
+        boxed_updates(vec![enums::Update::ReadMessagesContents(Box::new(
+            types::UpdateReadMessagesContents {
+                messages: vec![91],
+                pts: 41,
+                pts_count: 1,
+                date: None,
+            },
+        ))]),
+        boxed_updates(vec![enums::Update::MessageReactions(Box::new(
+            types::UpdateMessageReactions {
+                peer: user_peer(77),
+                msg_id: 91,
+                top_msg_id: None,
+                saved_peer_id: None,
+                reactions: types::MessageReactions {
+                    min: false,
+                    can_see_list: false,
+                    reactions_as_tags: false,
+                    results: vec![],
+                    recent_reactions: Some(vec![types::MessagePeerReaction {
+                        big: false,
+                        unread: true,
+                        my: false,
+                        peer_id: user_peer(77),
+                        date: 1_700_000_600,
+                        reaction: enums::Reaction::Emoji(types::ReactionEmoji {
+                            emoticon: "❤️".to_owned(),
+                        }),
+                    }]),
+                    top_reactors: None,
+                },
+            },
+        ))]),
+        boxed_updates(vec![enums::Update::MessageReactions(Box::new(
+            types::UpdateMessageReactions {
+                peer: user_peer(77),
+                msg_id: 91,
+                top_msg_id: None,
+                saved_peer_id: None,
+                reactions: types::MessageReactions {
+                    min: false,
+                    can_see_list: false,
+                    reactions_as_tags: false,
+                    results: vec![],
+                    recent_reactions: Some(vec![types::MessagePeerReaction {
+                        big: false,
+                        unread: false,
+                        my: false,
+                        peer_id: user_peer(77),
+                        date: 1_700_000_600,
+                        reaction: enums::Reaction::Emoji(types::ReactionEmoji {
+                            emoticon: "❤️".to_owned(),
+                        }),
+                    }]),
+                    top_reactors: None,
+                },
+            },
+        ))]),
+    ];
 
     // 1. Live unread mention arrives -> count becomes 1.
-    trigger(&mut app);
+    app.deliver(mention);
     assert!(app.tick_until(|c| c.snapshot_ref().unread_alerts.unread_mentions == 1));
     assert_eq!(
         app.client.snapshot_ref().dialogs[0].unread_mentions_count,
@@ -587,7 +573,7 @@ fn cross_device_updates_sync_mentions_and_reactions_bidirectionally() {
     );
 
     // 2. Another device reads mention 91 -> UpdateReadMessagesContents clears count to 0.
-    trigger(&mut app);
+    app.deliver(read);
     assert!(app.tick_until(|c| c.snapshot_ref().unread_alerts.unread_mentions == 0));
     assert_eq!(
         app.client.snapshot_ref().dialogs[0].unread_mentions_count,
@@ -595,7 +581,7 @@ fn cross_device_updates_sync_mentions_and_reactions_bidirectionally() {
     );
 
     // 3. Live unread reaction arrives -> count becomes 1.
-    trigger(&mut app);
+    app.deliver(react);
     assert!(app.tick_until(|c| c.snapshot_ref().unread_alerts.unread_reactions == 1));
     assert_eq!(
         app.client.snapshot_ref().dialogs[0].unread_reactions_count,
@@ -603,7 +589,7 @@ fn cross_device_updates_sync_mentions_and_reactions_bidirectionally() {
     );
 
     // 4. Another device reads reactions -> UpdateMessageReactions(unread=false) clears count to 0.
-    trigger(&mut app);
+    app.deliver(clear);
     assert!(app.tick_until(|c| c.snapshot_ref().unread_alerts.unread_reactions == 0));
     assert_eq!(
         app.client.snapshot_ref().dialogs[0].unread_reactions_count,
@@ -700,18 +686,6 @@ fn channel_mentions_use_channel_read_contents_and_topic_scoping() {
             reads.lock().expect("channel reads").extend(req.id);
             return boxed_bool_true();
         }
-        if calls::<crangram_tl::api::functions::messages::ToggleDialogPin>(data) {
-            return Reply::Update(boxed_updates(vec![
-                enums::Update::ChannelReadMessagesContents(Box::new(
-                    types::UpdateChannelReadMessagesContents {
-                        channel_id: 601,
-                        top_msg_id: Some(42),
-                        saved_peer_id: None,
-                        messages: vec![410],
-                    },
-                )),
-            ]));
-        }
         Reply::Silence
     });
 
@@ -735,9 +709,15 @@ fn channel_mentions_use_channel_read_contents_and_topic_scoping() {
     assert_eq!(*channel_read_ids.lock().expect("channel reads"), [420]);
 
     // Cross-device channel read clears the remaining topic mention 410.
-    app.client.dispatch(ClientCommand::PinDialog {
-        chat: forum,
-        pinned: true,
-    });
+    app.deliver(boxed_updates(vec![
+        enums::Update::ChannelReadMessagesContents(Box::new(
+            types::UpdateChannelReadMessagesContents {
+                channel_id: 601,
+                top_msg_id: Some(42),
+                saved_peer_id: None,
+                messages: vec![410],
+            },
+        )),
+    ]));
     assert!(app.tick_until(|c| c.snapshot_ref().unread_alerts.unread_mentions == 0));
 }

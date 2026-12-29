@@ -13,6 +13,7 @@ pub mod client;
 pub mod dc_link;
 mod deep_link;
 pub mod deep_link_preview;
+pub mod dialog_batch;
 pub mod discussion;
 pub mod error;
 pub mod extended_profile;
@@ -81,6 +82,10 @@ mod website_access;
 pub use client::TelegramClient;
 pub use deep_link::{BotStartScope, ProxyKind, StickerPackKind};
 pub use deep_link_preview::{DeepLinkPreview, DeepLinkPreviewState, FolderInvitePeer};
+pub use dialog_batch::{
+    DEFAULT_ARCHIVED_PIN_LIMIT, DEFAULT_MAIN_PIN_LIMIT, DialogBatchAction, DialogBatchFailure,
+    DialogBatchSummary, MAX_ARCHIVE_BATCH_CHUNK,
+};
 pub use discussion::{
     Discussion, DiscussionAction, DiscussionStatus, DiscussionTarget, PageSpan, PostComments,
     Posting,

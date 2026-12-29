@@ -186,26 +186,21 @@ fn signing_out_drops_cached_peers_and_any_pending_page() {
 #[test]
 fn other_devices_change_the_profile_and_block_list_but_story_privacy_is_separate() {
     let mut updates = [(false, true), (true, false), (false, false)].into_iter();
-    let mut app = SignedIn::new(move |data| {
-        if crangram_tl::api::functions::messages::ToggleDialogPin::from_bytes(data).is_ok() {
-            let (blocked, blocked_my_stories_from) = updates.next().expect("device change");
-            return Reply::Update(
-                types::UpdateShort {
-                    update: enums::Update::PeerBlocked(types::UpdatePeerBlocked {
-                        blocked,
-                        blocked_my_stories_from,
-                        peer_id: enums::Peer::User(types::PeerUser { user_id: 77 }),
-                    }),
-                    date: 1,
-                }
-                .to_bytes(),
-            );
-        }
-        Reply::Silence
-    });
+    let mut app = SignedIn::new(|_| Reply::Silence);
     app.client.dispatch(ClientCommand::OpenChatInfo(CHAT));
     for expected in [false, true, false] {
-        super::dialogs::deliver(&mut app);
+        let (blocked, blocked_my_stories_from) = updates.next().expect("device change");
+        app.deliver(
+            types::UpdateShort {
+                update: enums::Update::PeerBlocked(types::UpdatePeerBlocked {
+                    blocked,
+                    blocked_my_stories_from,
+                    peer_id: enums::Peer::User(types::PeerUser { user_id: 77 }),
+                }),
+                date: 1,
+            }
+            .to_bytes(),
+        );
         let snap = app.client.snapshot_ref();
         assert_eq!(snap.chat_info.as_ref().expect("profile").blocked, expected);
         assert_eq!(ids(&app).contains(&CHAT), expected);

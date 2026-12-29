@@ -28,6 +28,7 @@ mod verification;
 mod blocked;
 mod calendar;
 mod deep_link_preview;
+mod dialog_batch;
 mod dialog_mark;
 mod dialogs;
 mod drafts;

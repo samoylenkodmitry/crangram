@@ -1573,6 +1573,8 @@ pub struct AppSnapshot {
     pub dialogs: Vec<DialogSummary>,
     /// The chats of the other folders. A swipe shows them before their folder is active.
     pub folder_pages: Vec<FolderPage>,
+    /// Progress and partial-failure summary for the latest batch dialog operation.
+    pub dialog_batch: Option<crate::DialogBatchSummary>,
     /// Currently open chat ID.
     pub active_chat: Option<ChatId>,
     /// Messages in the active chat (oldest to newest).
@@ -2507,4 +2509,20 @@ pub enum ClientCommand {
         /// Optional expiration timestamp in Unix seconds.
         until: Option<i32>,
     },
+    /// Reorders pinned cloud dialogs inside All Chats (`0`) or Archived Chats (`1`).
+    ReorderPinnedDialogs {
+        /// Target folder (`0` = main, `1` = archived).
+        folder_id: i32,
+        /// Desired top-to-bottom order of pinned chats in the folder.
+        order: Vec<ChatId>,
+    },
+    /// Runs a batch action across selected dialogs with per-chat failure reporting.
+    BatchDialogs {
+        /// Batch operation to perform.
+        action: crate::DialogBatchAction,
+        /// Selected dialog IDs.
+        chats: Vec<ChatId>,
+    },
+    /// Dismisses the latest batch dialog summary banner.
+    DismissDialogBatchSummary,
 }
