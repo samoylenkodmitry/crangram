@@ -17,7 +17,7 @@ use crate::support::{
     calls,
     cinema::{
         Asked, FILM, PART, cinema, film, film_message, film_message_of, play, read, settle, stream,
-        wait_for_film,
+        wait_for_film, wait_for_whole_film,
     },
     file, file_part, history,
 };
@@ -65,7 +65,7 @@ fn a_save_during_the_film_asks_only_for_the_missing_parts() {
     assert!(save(&mut app, FILM) == film(0..size));
 
     assert_each_part_once(&asked, size);
-    wait_for_film(&mut app, true);
+    wait_for_whole_film(&mut app);
     assert!(read(&mut app, &stream, 0, size).unwrap() == film(0..size));
     assert_each_part_once(&asked, size);
 }
@@ -90,9 +90,9 @@ fn a_file_of_a_download_plays_and_saves_without_a_request() {
     let size = (3 << 20) + 5;
     let (asked, answer) = cinema(size, |_| None);
     let mut app = SignedIn::new(answer);
-    wait_for_film(&mut app, false);
+    wait_for_film(&mut app);
     download(&mut app);
-    wait_for_film(&mut app, true);
+    wait_for_whole_film(&mut app);
     lock(&asked).clear();
 
     let stream = stream(&mut app, FILM, size);
@@ -108,7 +108,7 @@ fn a_file_over_64_mebibytes_goes_to_the_save_dialog() {
     let size = (64 << 20) + 7;
     let (asked, answer) = cinema(size, |_| None);
     let mut app = SignedIn::new(answer);
-    wait_for_film(&mut app, false);
+    wait_for_film(&mut app);
 
     assert!(save(&mut app, FILM) == film(0..size));
 
@@ -120,7 +120,7 @@ fn a_stopped_download_goes_on_from_its_last_part() {
     let size = (8 << 20) + 5;
     let (asked, answer) = cinema(size, |_| None);
     let mut app = SignedIn::new(answer);
-    wait_for_film(&mut app, false);
+    wait_for_film(&mut app);
     download(&mut app);
     assert!(app.tick_until(|client| {
         let downloads = &client.snapshot_ref().downloads;
@@ -138,11 +138,11 @@ fn a_stopped_download_goes_on_from_its_last_part() {
     settle(&mut app);
     assert_eq!(lock(&asked).len(), before);
     assert!(app.client.snapshot_ref().downloads.is_empty());
-    wait_for_film(&mut app, false);
+    wait_for_film(&mut app);
     drop(stream);
 
     download(&mut app);
-    wait_for_film(&mut app, true);
+    wait_for_whole_film(&mut app);
     assert_each_part_once(&asked, size);
 }
 
@@ -179,7 +179,7 @@ fn a_download_that_the_server_refuses_can_start_again() {
         refuse.then(|| Reply::Error(400, "LOCATION_INVALID".to_owned()))
     });
     let mut app = SignedIn::new(answer);
-    wait_for_film(&mut app, false);
+    wait_for_film(&mut app);
     download(&mut app);
     assert!(app.tick_until(|client| {
         let banner = &client.snapshot_ref().status_banner;
@@ -205,7 +205,7 @@ fn a_download_that_the_server_refuses_can_start_again() {
 
     download(&mut app);
 
-    wait_for_film(&mut app, true);
+    wait_for_whole_film(&mut app);
 }
 
 fn gif(size: usize) -> enums::MessageMedia {
@@ -239,7 +239,7 @@ fn a_gif_of_an_earlier_run_plays_from_the_blob_store() {
         }
         Reply::unknown()
     });
-    wait_for_film(&mut app, true);
+    wait_for_whole_film(&mut app);
 
     let stream = stream(&mut app, FILM, size);
 

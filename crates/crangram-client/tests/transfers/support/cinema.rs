@@ -8,7 +8,7 @@ use std::{
 };
 
 use crangram_client::{
-    MediaStream,
+    MediaStream, TelegramClient,
     model::{ClientCommand, MessageAttachment},
 };
 use crangram_tl::api::{enums, functions, types};
@@ -97,7 +97,7 @@ pub(crate) fn cinema(
 }
 
 pub(crate) fn play(app: &mut SignedIn, size: usize) -> MediaStream {
-    wait_for_film(app, false);
+    wait_for_film(app);
     stream(app, FILM, size)
 }
 
@@ -109,17 +109,24 @@ pub(crate) fn stream(app: &mut SignedIn, message_id: i32, size: usize) -> MediaS
     stream
 }
 
-/// Waits until the message shows whether its whole file is here.
-pub(crate) fn wait_for_film(app: &mut SignedIn, whole: bool) {
-    assert!(app.tick_until(|client| {
-        let messages = &client.snapshot_ref().active_messages;
-        messages.iter().any(|message| {
-            matches!(
-                message.attachment,
-                Some(MessageAttachment::Video { downloaded, .. }) if downloaded == whole
-            )
+/// Waits until the message is here and its file is not.
+pub(crate) fn wait_for_film(app: &mut SignedIn) {
+    assert!(app.tick_until(|client| film_is_whole(client) == Some(false)));
+}
+
+/// Waits until the message shows that its whole file is here.
+pub(crate) fn wait_for_whole_film(app: &mut SignedIn) {
+    assert!(app.tick_until(|client| film_is_whole(client) == Some(true)));
+}
+
+fn film_is_whole(client: &TelegramClient) -> Option<bool> {
+    let messages = &client.snapshot_ref().active_messages;
+    messages
+        .iter()
+        .find_map(|message| match message.attachment {
+            Some(MessageAttachment::Video { downloaded, .. }) => Some(downloaded),
+            _ => None,
         })
-    }));
 }
 
 /// Reads like a player does, on a thread of its own.
