@@ -2671,6 +2671,11 @@ pub(crate) fn MessageItemRow(
                             if !text_first && !msg_body.text.is_empty() {
                                 RichMessageBody(chat_id, &msg_body, revealed_spoilers, palette, vm);
                             }
+                            if let Some(fc) = msg_body.fact_check.clone() {
+                                crate::fact_check_card::FactCheckCard(
+                                    chat_id, msg_id, fc, palette, vm,
+                                );
+                            }
                             if msg_body.text.trim().is_empty() && msg_body.attachment.is_none() {
                                 Text(
                                     "Message unavailable",
