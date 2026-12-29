@@ -3445,8 +3445,10 @@ pub(crate) fn ComposerArea(
     if show_location_picker.get() && can_create_poll {
         crate::location_contact_dialog::LocationPickerDialog(
             chat_id,
-            reply_to_id,
-            active_topic_id,
+            crate::location_contact_dialog::LocationTarget::Send {
+                reply_to_id,
+                topic_id: active_topic_id,
+            },
             vm,
             palette,
             Callback::new(move || show_location_picker.set(false)),

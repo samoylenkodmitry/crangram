@@ -40,15 +40,25 @@ const LIVE_DURATION_PRESETS: [(&str, i32, &str); 3] = [
     ("8 hours", 28_800, "location-period-28800"),
 ];
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LocationTarget {
+    Send {
+        reply_to_id: Option<i64>,
+        topic_id: Option<i32>,
+    },
+    Update(i64),
+}
+
 #[composable]
 pub(crate) fn LocationPickerDialog(
     chat: ChatId,
-    reply_to_id: Option<i64>,
-    topic_id: Option<i32>,
+    target: LocationTarget,
     vm: Handle<ChatViewModel>,
     palette: CrangramPalette,
     on_close: Callback,
 ) {
+    let keyboard = cranpose::prelude::window_insets().ime.bottom > 0.0;
+    let updating = matches!(target, LocationTarget::Update(_));
     let lat_field = remember(|| TextFieldState::new("")).with(|s| *s);
     let lon_field = remember(|| TextFieldState::new("")).with(|s| *s);
     let mode_tab = rememberMutableStateOf(|| ShareModeTab::Static);
@@ -79,41 +89,50 @@ pub(crate) fn LocationPickerDialog(
                     palette,
                 )
                 .clickable(|_: Point| {})
-                .height_in(260.0, 560.0)
-                .padding(16.0)
+                .height_in(0.0, 560.0)
+                .padding(if keyboard { 10.0 } else { 16.0 })
                 .test_tag("location-picker-dialog"),
-                ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(12.0)),
+                ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(if keyboard {
+                    6.0
+                } else {
+                    12.0
+                })),
                 move || {
                     DialogHeader(
-                        "Share Location",
+                        if updating {
+                            "Update Live Location"
+                        } else {
+                            "Share Location"
+                        },
                         IconKind::Location,
                         palette,
                         close_outer.clone(),
                     );
 
-                    Row(
-                        Modifier::empty().fill_max_width(),
-                        RowSpec::new()
-                            .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
-                            .vertical_alignment(VerticalAlignment::CenterVertically),
-                        move || {
-                            ModeChip(
-                                "Static Pin",
-                                mode == ShareModeTab::Static,
-                                "location-mode-static",
-                                palette,
-                                Callback::new(move || mode_tab.set(ShareModeTab::Static)),
-                            );
-                            ModeChip(
-                                "Live Location",
-                                mode == ShareModeTab::Live,
-                                "location-mode-live",
-                                palette,
-                                Callback::new(move || mode_tab.set(ShareModeTab::Live)),
-                            );
-                        },
-                    );
-
+                    if !updating {
+                        Row(
+                            Modifier::empty().fill_max_width(),
+                            RowSpec::new()
+                                .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
+                                .vertical_alignment(VerticalAlignment::CenterVertically),
+                            move || {
+                                ModeChip(
+                                    "Static Pin",
+                                    mode == ShareModeTab::Static,
+                                    "location-mode-static",
+                                    palette,
+                                    Callback::new(move || mode_tab.set(ShareModeTab::Static)),
+                                );
+                                ModeChip(
+                                    "Live Location",
+                                    mode == ShareModeTab::Live,
+                                    "location-mode-live",
+                                    palette,
+                                    Callback::new(move || mode_tab.set(ShareModeTab::Live)),
+                                );
+                            },
+                        );
+                    }
                     let validation_err_col = validation_error.clone();
                     Column(
                         Modifier::empty()
@@ -122,43 +141,48 @@ pub(crate) fn LocationPickerDialog(
                             .vertical_scroll(scroll, false),
                         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
                         move || {
-                            Text(
-                                if mode == ShareModeTab::Live {
-                                    "Enter coordinates manually (live location updates are manual until a platform location service is connected)."
-                                } else {
-                                    "Enter geographic coordinates to send a static location pin."
-                                },
-                                Modifier::empty().test_tag("location-manual-hint"),
-                                text_style(12.0, FontWeight::NORMAL, palette.text_muted),
-                            );
-
-                            Text(
-                                "Latitude (-90 to 90)",
-                                Modifier::empty(),
-                                text_style(12.0, FontWeight::SEMI_BOLD, palette.text_secondary),
-                            );
-                            StyledTextField(
-                                lat_field,
-                                InputFieldSpec::single_line("Latitude (-90 to 90)"),
-                                Modifier::empty()
-                                    .fill_max_width()
-                                    .test_tag("location-lat-input"),
-                                palette,
-                            );
-
-                            Text(
-                                "Longitude (-180 to 180)",
-                                Modifier::empty(),
-                                text_style(12.0, FontWeight::SEMI_BOLD, palette.text_secondary),
-                            );
-                            StyledTextField(
-                                lon_field,
-                                InputFieldSpec::single_line("Longitude (-180 to 180)"),
-                                Modifier::empty()
-                                    .fill_max_width()
-                                    .test_tag("location-lon-input"),
-                                palette,
-                            );
+                            if !keyboard {
+                                Text(
+                                    if updating {
+                                        "Enter new coordinates. The sharing period stays the same."
+                                    } else if mode == ShareModeTab::Live {
+                                        "Use Update on the sent message to share new coordinates. Your device won’t track your movement."
+                                    } else {
+                                        "Enter geographic coordinates to send a static location pin."
+                                    },
+                                    Modifier::empty().test_tag("location-manual-hint"),
+                                    text_style(12.0, FontWeight::NORMAL, palette.text_muted),
+                                );
+                            }
+                            for (title, range, field, tag) in [
+                                ("Latitude", "-90 to 90", lat_field, "location-lat-input"),
+                                ("Longitude", "-180 to 180", lon_field, "location-lon-input"),
+                            ] {
+                                if !keyboard {
+                                    Text(
+                                        title,
+                                        Modifier::empty(),
+                                        text_style(
+                                            12.0,
+                                            FontWeight::SEMI_BOLD,
+                                            palette.text_secondary,
+                                        ),
+                                    );
+                                }
+                                StyledTextField(
+                                    field,
+                                    InputFieldSpec::single_line(if keyboard {
+                                        title
+                                    } else {
+                                        range
+                                    }),
+                                    Modifier::empty()
+                                        .fill_max_width()
+                                        .content_description(format!("{title} ({range})"))
+                                        .test_tag(tag),
+                                    palette,
+                                );
+                            }
 
                             if mode == ShareModeTab::Live {
                                 Text(
@@ -195,7 +219,9 @@ pub(crate) fn LocationPickerDialog(
                         },
                     );
 
-                    let submit_label = if mode == ShareModeTab::Live {
+                    let submit_label = if updating {
+                        "Update Location"
+                    } else if mode == ShareModeTab::Live {
                         "Share Live Location"
                     } else {
                         "Send Location"
@@ -220,22 +246,40 @@ pub(crate) fn LocationPickerDialog(
                                     let Ok((lat, lon)) = coords else {
                                         return;
                                     };
-                                    let share_mode = match mode {
-                                        ShareModeTab::Static => LocationShareMode::Static,
-                                        ShareModeTab::Live => LocationShareMode::Live {
-                                            period_secs: chosen_period,
-                                            heading: None,
-                                            proximity_radius: None,
-                                        },
-                                    };
-                                    vm.get().on_send_location(LocationShareDraft {
-                                        chat,
-                                        lat,
-                                        lon,
-                                        mode: share_mode,
-                                        reply_to_id,
-                                        topic_id,
-                                    });
+                                    match target {
+                                        LocationTarget::Update(message_id) => {
+                                            vm.get().on_update_live_location(
+                                                chat,
+                                                message_id,
+                                                crangram_client::LiveLocationAction::Update {
+                                                    lat,
+                                                    lon,
+                                                    heading: None,
+                                                },
+                                            );
+                                        }
+                                        LocationTarget::Send {
+                                            reply_to_id,
+                                            topic_id,
+                                        } => {
+                                            let share_mode = match mode {
+                                                ShareModeTab::Static => LocationShareMode::Static,
+                                                ShareModeTab::Live => LocationShareMode::Live {
+                                                    period_secs: chosen_period,
+                                                    heading: None,
+                                                    proximity_radius: None,
+                                                },
+                                            };
+                                            vm.get().on_send_location(LocationShareDraft {
+                                                chat,
+                                                lat,
+                                                lon,
+                                                mode: share_mode,
+                                                reply_to_id,
+                                                topic_id,
+                                            });
+                                        }
+                                    }
                                     close_click.call();
                                 },
                             );

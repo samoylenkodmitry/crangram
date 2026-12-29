@@ -89,12 +89,18 @@ pub fn validate_coordinates(lat: f64, lon: f64) -> Result<(), String> {
     Ok(())
 }
 
+/// Unix seconds when Telegram ends a share. A stopped share has no deadline.
+#[must_use]
+pub const fn live_location_deadline(sent_date: i64, period_secs: i32) -> Option<i64> {
+    if period_secs <= 0 {
+        return None;
+    }
+    Some(sent_date.saturating_add(period_secs as i64))
+}
+
 /// Returns `true` when a live location message sent at `sent_date` (Unix seconds) with
 /// `period_secs` is still active at `now_secs` (neither stopped nor expired).
 #[must_use]
 pub const fn is_live_location_active(sent_date: i64, period_secs: i32, now_secs: i64) -> bool {
-    if period_secs <= 0 {
-        return false;
-    }
-    sent_date.saturating_add(period_secs as i64) > now_secs
+    matches!(live_location_deadline(sent_date, period_secs), Some(deadline) if deadline > now_secs)
 }
