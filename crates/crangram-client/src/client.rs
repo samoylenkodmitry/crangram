@@ -247,7 +247,7 @@ pub(crate) enum PendingRpc {
     },
     GetFactCheck {
         chat: ChatId,
-        message_ids: Vec<i64>,
+        requests: Vec<(i64, i64)>,
     },
     VotePoll,
     ClosePoll,
@@ -1356,8 +1356,8 @@ impl TelegramClient {
                 message_id,
                 emoji,
             } => messaging::apply_local_reaction(self, chat, message_id, emoji),
-            PendingRpc::GetFactCheck { chat, message_ids } => {
-                fact_check::on_fact_check_result(self, chat, &message_ids, body);
+            PendingRpc::GetFactCheck { chat, requests } => {
+                fact_check::on_fact_check_result(self, chat, &requests, body);
             }
             PendingRpc::VotePoll => sync::handle_updates_bytes(self, body, now_ms),
             PendingRpc::ClosePoll | PendingRpc::GetPollResults => {
@@ -1652,8 +1652,8 @@ impl TelegramClient {
                 self.mark_dirty();
                 return;
             }
-            PendingRpc::GetFactCheck { chat, message_ids } => {
-                fact_check::on_fact_check_error(self, chat, &message_ids, &error);
+            PendingRpc::GetFactCheck { chat, requests } => {
+                fact_check::on_fact_check_error(self, chat, &requests, &error);
                 return;
             }
             PendingRpc::RequestCall | PendingRpc::AcceptCall | PendingRpc::ConfirmCall => {

@@ -784,6 +784,32 @@ pub(crate) fn on_remote_reactions(
     }
 }
 
+pub(crate) fn fact_check_hash(c: &TelegramClient, chat: ChatId, message_id: i64) -> Option<i64> {
+    let session = c.discussion.as_ref()?;
+    let matches_group = session.view.group_chat == Some(chat);
+    let root_chat = session
+        .view
+        .root_chat
+        .unwrap_or(ChatId::Channel(session.view.target.channel_id));
+    let matches_root = root_chat == chat || matches_group;
+    if !matches_group && !matches_root {
+        return None;
+    }
+    if matches_group && let Some(msg) = session.view.messages.iter().find(|m| m.id == message_id) {
+        return msg.fact_check.as_ref().map(|fc| fc.hash);
+    }
+    if matches_root
+        && let Some(msg) = session
+            .view
+            .root_messages
+            .iter()
+            .find(|m| m.id == message_id)
+    {
+        return msg.fact_check.as_ref().map(|fc| fc.hash);
+    }
+    None
+}
+
 pub(crate) fn mutate_fact_check(
     c: &mut TelegramClient,
     chat: ChatId,

@@ -29,6 +29,9 @@ pub(crate) fn handle_refresh_fact_check(c: &mut TelegramClient, chat: ChatId, me
     let Some(peer) = c.input_peer_for(chat) else {
         return;
     };
+    let Some(expected_hash) = current_fact_check_hash(c, chat, message_id) else {
+        return;
+    };
     let marked = mutate_fact_check(c, chat, message_id, |fc| {
         fc.loading = true;
         fc.error = None;
@@ -44,7 +47,7 @@ pub(crate) fn handle_refresh_fact_check(c: &mut TelegramClient, chat: ChatId, me
         &req,
         PendingRpc::GetFactCheck {
             chat,
-            message_ids: vec![message_id],
+            requests: vec![(message_id, expected_hash)],
         },
     );
 }
@@ -52,28 +55,31 @@ pub(crate) fn handle_refresh_fact_check(c: &mut TelegramClient, chat: ChatId, me
 pub(crate) fn on_fact_check_result(
     c: &mut TelegramClient,
     chat: ChatId,
-    message_ids: &[i64],
+    requests: &[(i64, i64)],
     body: &[u8],
 ) {
     let Ok(items) = decode_fact_check_vector(body) else {
-        for &message_id in message_ids {
-            mutate_fact_check(c, chat, message_id, |fc| {
+        for &(message_id, expected_hash) in requests {
+            mutate_fact_check_if_hash(c, chat, message_id, expected_hash, |fc| {
                 fc.loading = false;
                 fc.error = Some("Fact-check lookup returned an unexpected reply".into());
             });
         }
         return;
     };
-    if items.len() != message_ids.len() {
-        for &message_id in message_ids {
-            mutate_fact_check(c, chat, message_id, |fc| {
+    if items.len() != requests.len() {
+        for &(message_id, expected_hash) in requests {
+            mutate_fact_check_if_hash(c, chat, message_id, expected_hash, |fc| {
                 fc.loading = false;
                 fc.error = Some("Fact-check lookup was incomplete".into());
             });
         }
         return;
     }
-    for (&message_id, item) in message_ids.iter().zip(&items) {
+    for (&(message_id, expected_hash), item) in requests.iter().zip(&items) {
+        if current_fact_check_hash(c, chat, message_id) != Some(expected_hash) {
+            continue;
+        }
         let updated = extract_fact_check(item);
         replace_fact_check(c, chat, message_id, updated);
     }
@@ -82,12 +88,12 @@ pub(crate) fn on_fact_check_result(
 pub(crate) fn on_fact_check_error(
     c: &mut TelegramClient,
     chat: ChatId,
-    message_ids: &[i64],
+    requests: &[(i64, i64)],
     err: &RpcErrorInfo,
 ) {
     let reason = format_rpc_error(err);
-    for &message_id in message_ids {
-        mutate_fact_check(c, chat, message_id, |fc| {
+    for &(message_id, expected_hash) in requests {
+        mutate_fact_check_if_hash(c, chat, message_id, expected_hash, |fc| {
             fc.loading = false;
             fc.error = Some(reason.clone());
         });
@@ -113,6 +119,31 @@ pub(crate) fn on_disconnect(c: &mut TelegramClient) {
     if dirty {
         c.mark_dirty_slices(DirtySlices::MESSAGES.union(DirtySlices::DISCUSSION));
     }
+}
+
+fn current_fact_check_hash(c: &TelegramClient, chat: ChatId, message_id: i64) -> Option<i64> {
+    if let Some(hash) = c
+        .messages
+        .get(&chat.stable_key())
+        .and_then(|list| list.iter().find(|m| m.id == message_id))
+        .and_then(|m| m.fact_check.as_ref().map(|fc| fc.hash))
+    {
+        return Some(hash);
+    }
+    super::discussion::fact_check_hash(c, chat, message_id)
+}
+
+fn mutate_fact_check_if_hash(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    message_id: i64,
+    expected_hash: i64,
+    mut f: impl FnMut(&mut MessageFactCheck),
+) {
+    if current_fact_check_hash(c, chat, message_id) != Some(expected_hash) {
+        return;
+    }
+    mutate_fact_check(c, chat, message_id, &mut f);
 }
 
 fn mutate_fact_check(

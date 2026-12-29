@@ -278,3 +278,104 @@ fn fact_check_refreshes_on_demand_and_keeps_source_message_readable_on_failure()
         "Context: quote came from 2021."
     );
 }
+
+#[test]
+fn delayed_fact_check_reply_after_edit_leaves_newer_hash_intact() {
+    let stale_hash = 90_001_i64;
+    let newer_hash = 90_002_i64;
+    let peer = enums::Peer::User(types::PeerUser { user_id: 77 });
+
+    let mut app = SignedIn::new(move |body| {
+        if functions::messages::GetHistory::from_bytes(body).is_ok() {
+            let initial = message_with_factcheck(
+                peer.clone(),
+                40,
+                "Original post",
+                Some(types::FactCheck {
+                    need_check: true,
+                    country: None,
+                    text: None,
+                    hash: stale_hash,
+                }),
+            );
+            return Reply::Result(
+                types::messages::Messages {
+                    messages: vec![initial],
+                    topics: Vec::new(),
+                    chats: Vec::new(),
+                    users: Vec::new(),
+                }
+                .to_bytes(),
+            );
+        }
+        if functions::messages::GetFactCheck::from_bytes(body).is_ok() {
+            let edited = message_with_factcheck(
+                peer.clone(),
+                40,
+                "Edited post",
+                Some(types::FactCheck {
+                    need_check: false,
+                    country: Some("GB".to_owned()),
+                    text: Some(types::TextWithEntities {
+                        text: "Newer verified note".to_owned(),
+                        entities: Vec::new(),
+                    }),
+                    hash: newer_hash,
+                }),
+            );
+            let edit_update = enums::Updates::Updates(Box::new(types::Updates {
+                updates: vec![enums::Update::EditMessage(types::UpdateEditMessage {
+                    message: edited,
+                    pts: 55,
+                    pts_count: 1,
+                })],
+                users: Vec::new(),
+                chats: Vec::new(),
+                date: 1_700_000_999,
+                seq: 0,
+            }))
+            .to_bytes();
+            let stale_reply = serialize_factchecks(&[types::FactCheck {
+                need_check: false,
+                country: Some("US".to_owned()),
+                text: Some(types::TextWithEntities {
+                    text: "Stale note from previous version".to_owned(),
+                    entities: Vec::new(),
+                }),
+                hash: stale_hash,
+            }]);
+            return Reply::UpdateAndResult(edit_update, stale_reply);
+        }
+        Reply::Silence
+    });
+    assert!(app.tick_until(|c| c.snapshot().active_messages.iter().any(|m| m.id == 40)));
+
+    app.client.dispatch(ClientCommand::RefreshFactCheck {
+        chat: CHAT,
+        message_id: 40,
+    });
+    assert!(app.tick_until(|c| {
+        c.snapshot()
+            .active_messages
+            .iter()
+            .find(|m| m.id == 40)
+            .is_some_and(|m| m.text == "Edited post")
+    }));
+    // Pump extra ticks so any queued delayed GetFactCheck reply is fully processed.
+    for _ in 0..8 {
+        app.client.tick();
+    }
+    let msg = app
+        .client
+        .snapshot()
+        .active_messages
+        .into_iter()
+        .find(|m| m.id == 40)
+        .expect("msg 40");
+    let fc = msg.fact_check.expect("newer fact check preserved");
+    assert_eq!(fc.hash, newer_hash);
+    assert_eq!(fc.country.as_deref(), Some("GB"));
+    assert_eq!(fc.text, "Newer verified note");
+    assert!(!fc.loading);
+    assert!(fc.error.is_none());
+}
