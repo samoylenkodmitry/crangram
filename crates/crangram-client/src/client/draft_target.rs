@@ -10,8 +10,63 @@ use crangram_tl::{
 use super::{PendingRpc, TelegramClient, messaging};
 use crate::{
     AuthStage, ChatId, ClientCommand, DirtySlices,
-    storage::{save_drafts_for_session, save_topic_drafts_for_session},
+    storage::{
+        save_draft_preview_prefs_for_session, save_drafts_for_session,
+        save_topic_drafts_for_session,
+    },
 };
+
+/// Link-preview placement preference attached to a synced draft (`M04`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DraftPreviewPreference {
+    /// Let Telegram generate a default web preview below the message.
+    #[default]
+    Automatic,
+    /// Suppress webpage preview (`messages.saveDraft.no_webpage = true`).
+    Disabled,
+    /// Render media / link preview above the message text (`messages.saveDraft.invert_media = true`).
+    MediaAbove,
+}
+
+impl DraftPreviewPreference {
+    pub(crate) const fn from_draft(draft: &types::DraftMessage) -> Self {
+        if draft.no_webpage {
+            Self::Disabled
+        } else if draft.invert_media {
+            Self::MediaAbove
+        } else {
+            Self::Automatic
+        }
+    }
+
+    /// Returns `true` when webpage previews are suppressed on this draft.
+    #[must_use]
+    pub const fn no_webpage(self) -> bool {
+        matches!(self, Self::Disabled)
+    }
+
+    /// Returns `true` when media/preview should appear above text on this draft.
+    #[must_use]
+    pub const fn invert_media(self) -> bool {
+        matches!(self, Self::MediaAbove)
+    }
+
+    pub(crate) const fn to_byte(self) -> u8 {
+        match self {
+            Self::Automatic => 0,
+            Self::Disabled => 1,
+            Self::MediaAbove => 2,
+        }
+    }
+
+    pub(crate) const fn from_byte(byte: u8) -> Self {
+        match byte {
+            1 => Self::Disabled,
+            2 => Self::MediaAbove,
+            _ => Self::Automatic,
+        }
+    }
+}
 
 // The server date orders updates from different devices. The edit revision
 // orders this client's saves, including two writes in the same second.
@@ -124,12 +179,24 @@ impl DraftTarget {
         text: String,
         entities: Vec<enums::MessageEntity>,
     ) -> Option<functions::messages::SaveDraft> {
+        self.cloud_request_with_options(peer, text, entities, DraftPreviewPreference::Automatic)
+    }
+
+    /// Builds a Telegram draft update with UTF-16 entities and link-preview preferences (`M04`).
+    #[must_use]
+    pub fn cloud_request_with_options(
+        self,
+        peer: enums::InputPeer,
+        text: String,
+        entities: Vec<enums::MessageEntity>,
+        preview: DraftPreviewPreference,
+    ) -> Option<functions::messages::SaveDraft> {
         if self.chat.is_secret() || !self.valid() {
             return None;
         }
         Some(functions::messages::SaveDraft {
-            no_webpage: false,
-            invert_media: false,
+            no_webpage: preview.no_webpage(),
+            invert_media: preview.invert_media(),
             reply_to: messaging::reply_header(None, self.thread_root()),
             peer,
             message: text,
@@ -139,6 +206,75 @@ impl DraftTarget {
             suggested_post: None,
             rich_message: None,
         })
+    }
+
+    pub(crate) fn preview_preference(self, c: &TelegramClient) -> DraftPreviewPreference {
+        c.draft_preview_prefs
+            .get(&(self.chat.stable_key(), self.topic_id))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    pub(super) fn set_preview_preference(
+        self,
+        c: &mut TelegramClient,
+        preference: DraftPreviewPreference,
+    ) {
+        if !matches!(c.auth_stage, AuthStage::Authorized) || !self.valid() {
+            return;
+        }
+        let pref_key = (self.chat.stable_key(), self.topic_id);
+        let prev = c
+            .draft_preview_prefs
+            .get(&pref_key)
+            .copied()
+            .unwrap_or_default();
+        if prev == preference {
+            return;
+        }
+        if preference == DraftPreviewPreference::Automatic {
+            c.draft_preview_prefs.remove(&pref_key);
+        } else {
+            c.draft_preview_prefs.insert(pref_key, preference);
+        }
+        if let Err(err) = save_draft_preview_prefs_for_session(&c.session, &c.draft_preview_prefs) {
+            log::warn!("failed to persist draft preview preferences: {err}");
+        }
+        if let Some(existing_text) = self.text(c).map(str::to_owned)
+            && !existing_text.is_empty()
+            && !self.chat.is_secret()
+        {
+            self.send_cloud_draft(c, &existing_text, preference);
+        }
+        c.mark_dirty_slices(DirtySlices::MESSAGES);
+    }
+
+    fn send_cloud_draft(
+        self,
+        c: &mut TelegramClient,
+        text: &str,
+        preference: DraftPreviewPreference,
+    ) {
+        let version = c.draft_versions.entry(self).or_default();
+        version.revision += 1;
+        version.unsynced = true;
+        let write = Write {
+            target: self,
+            revision: version.revision,
+        };
+        if let Some(peer) = c.input_peer_for(self.chat) {
+            let parsed = crate::parse_markdown(text);
+            let entities = crate::rich_text::encode_entities_with_users(
+                &parsed.text,
+                &parsed.entities,
+                |uid| c.input_user_for(uid),
+            );
+            if let Some(req) =
+                self.cloud_request_with_options(peer, parsed.text, entities, preference)
+            {
+                c.send_rpc_tracked(&req, PendingRpc::SaveDraft(write));
+            }
+        }
     }
 
     pub(super) fn text(self, c: &TelegramClient) -> Option<&str> {
@@ -176,28 +312,18 @@ impl DraftTarget {
         if self.chat.is_secret() {
             return;
         }
-        let version = c.draft_versions.entry(self).or_default();
-        version.revision += 1;
-        version.unsynced = true;
-        let write = Write {
-            target: self,
-            revision: version.revision,
-        };
-        if let Some(peer) = c.input_peer_for(self.chat) {
-            let parsed = crate::parse_markdown(&text);
-            let entities = crate::rich_text::encode_entities_with_users(
-                &parsed.text,
-                &parsed.entities,
-                |uid| c.input_user_for(uid),
-            );
-            if let Some(req) = self.cloud_request_with_entities(peer, parsed.text, entities) {
-                c.send_rpc_tracked(&req, PendingRpc::SaveDraft(write));
-            }
-        }
+        let preference = self.preview_preference(c);
+        self.send_cloud_draft(c, &text, preference);
     }
 
     pub(super) fn clear(self, c: &mut TelegramClient) {
         self.store(c, "");
+        if c.draft_preview_prefs
+            .remove(&(self.chat.stable_key(), self.topic_id))
+            .is_some()
+        {
+            let _ = save_draft_preview_prefs_for_session(&c.session, &c.draft_preview_prefs);
+        }
         if let Some(version) = c.draft_versions.get_mut(&self) {
             version.revision += 1;
             version.unsynced = false;
@@ -215,9 +341,11 @@ impl DraftTarget {
         if !target.valid() {
             return;
         }
-        let date = match &update.draft {
-            enums::DraftMessage::DraftMessage(draft) => Some(draft.date),
-            enums::DraftMessage::Empty(empty) => empty.date,
+        let (date, incoming_pref) = match &update.draft {
+            enums::DraftMessage::DraftMessage(draft) => {
+                (Some(draft.date), DraftPreviewPreference::from_draft(draft))
+            }
+            enums::DraftMessage::Empty(empty) => (empty.date, DraftPreviewPreference::Automatic),
         };
         let decoded = crate::updates::draft_text(Some(&update.draft));
         let text = decoded.as_deref().unwrap_or_default();
@@ -228,7 +356,8 @@ impl DraftTarget {
             Some(id) => c.topic_drafts.contains_key(&(key, id)),
             None => c.drafts.contains_key(&key),
         };
-        let matching = target.text(c).unwrap_or_default() == text;
+        let matching = target.text(c).unwrap_or_default() == text
+            && target.preview_preference(c) == incoming_pref;
         let version = c.draft_versions.entry(target).or_insert_with(|| Version {
             unsynced: cached,
             ..Version::default()
@@ -246,6 +375,13 @@ impl DraftTarget {
             version.unsynced = false;
         } else if !version.unsynced {
             target.store(c, text);
+            let pref_key = (key, target.topic_id);
+            if text.is_empty() || incoming_pref == DraftPreviewPreference::Automatic {
+                c.draft_preview_prefs.remove(&pref_key);
+            } else {
+                c.draft_preview_prefs.insert(pref_key, incoming_pref);
+            }
+            let _ = save_draft_preview_prefs_for_session(&c.session, &c.draft_preview_prefs);
         }
     }
 

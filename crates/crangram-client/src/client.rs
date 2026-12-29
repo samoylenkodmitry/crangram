@@ -33,7 +33,7 @@ mod saved;
 pub mod storage_usage;
 pub use discussion_peer::DiscussionPeer;
 mod draft_target;
-pub use draft_target::DraftTarget;
+pub use draft_target::{DraftPreviewPreference, DraftTarget};
 mod album_composer;
 mod calendar;
 mod call_history;
@@ -139,10 +139,10 @@ use crate::{
     },
     pinned::{PinnedBucket, PinnedScope},
     storage::{
-        SessionRecord, list_media_keys, load_default_reaction_for_session, load_drafts_for_session,
-        load_secrets_for_session, load_send_as_defaults_for_session, load_session,
-        load_theme_override, load_topic_drafts_for_session, load_translation_prefs_for_session,
-        save_theme_override,
+        SessionRecord, list_media_keys, load_default_reaction_for_session,
+        load_draft_preview_prefs_for_session, load_drafts_for_session, load_secrets_for_session,
+        load_send_as_defaults_for_session, load_session, load_theme_override,
+        load_topic_drafts_for_session, load_translation_prefs_for_session, save_theme_override,
     },
     unread_alerts::{UnreadAlertBucket, UnreadAlertScope},
     updates::{
@@ -1422,6 +1422,7 @@ pub struct TelegramClient {
     pub(crate) avatar_cache: HashMap<i64, SharedBytes>,
     pub(crate) drafts: HashMap<i64, String>,
     pub(crate) topic_drafts: crate::storage::TopicDrafts,
+    pub(crate) draft_preview_prefs: crate::storage::DraftPreviewPrefs,
     draft_versions: HashMap<DraftTarget, draft_target::Version>,
     pub(crate) contacts: Vec<ContactSummary>,
     pub(crate) contact_search_results: Vec<ContactSummary>,
@@ -1529,6 +1530,12 @@ impl Default for TelegramClient {
 }
 
 impl TelegramClient {
+    /// Returns the persisted link-preview preference for `target`'s draft (`M04`).
+    #[must_use]
+    pub fn draft_preview_preference(&self, target: DraftTarget) -> DraftPreviewPreference {
+        target.preview_preference(self)
+    }
+
     /// Captures conversation ownership without opening files or reading media.
     #[must_use]
     pub fn storage_scan(&self) -> storage_usage::StorageScan {
@@ -1617,6 +1624,11 @@ impl TelegramClient {
             log::warn!("failed to load forum drafts: {err}");
             HashMap::new()
         });
+        let draft_preview_prefs =
+            load_draft_preview_prefs_for_session(&session).unwrap_or_else(|err| {
+                log::warn!("failed to load draft preview prefs: {err}");
+                HashMap::new()
+            });
         let dark_theme_override = load_theme_override().unwrap_or_else(|err| {
             log::warn!("failed to load theme override: {err}");
             None
@@ -1822,6 +1834,7 @@ impl TelegramClient {
             avatar_cache: HashMap::new(),
             drafts,
             topic_drafts,
+            draft_preview_prefs,
             draft_versions: HashMap::new(),
             contacts: Vec::new(),
             contact_search_results: Vec::new(),
@@ -1976,6 +1989,9 @@ impl TelegramClient {
             ClientCommand::StartAddAccount => accounts::handle_start_add_account(self),
             ClientCommand::CancelAddAccount => accounts::handle_cancel_add_account(self),
             ClientCommand::SignOutAccount(key) => accounts::handle_sign_out_account(self, key),
+            ClientCommand::SetDraftPreviewPreference { target, preference } => {
+                target.set_preview_preference(self, preference);
+            }
             ClientCommand::SelectFolder(folder_id) => {
                 self.active_folder_id = folder_id;
                 self.mark_dirty_slices(DirtySlices::DIALOGS);

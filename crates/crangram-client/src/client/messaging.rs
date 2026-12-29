@@ -323,9 +323,13 @@ pub(crate) fn handle_delete_messages(
     if let ChatId::Secret(secret_id) = chat {
         if let Some(list) = c.secret_messages.get_mut(&secret_id) {
             list.retain(|msg| !message_ids.contains(&msg.id));
+            if list.is_empty() {
+                c.secret_messages.remove(&secret_id);
+            }
         }
         for &id in &message_ids {
             c.secret_expiry_ms.remove(&(secret_id, id));
+            crate::storage::remove_media(&format!("sec_{secret_id}_{id}"));
         }
         if let Some(sc) = c.secret_chats.iter_mut().find(|s| s.id().0 == secret_id) {
             let mut entropy = [0u8; 64];

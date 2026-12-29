@@ -100,7 +100,7 @@ pub(crate) use media_editor_view_model::{
 };
 pub(crate) use media_player_view_model::{
     ActiveAudio, ActiveRoundVideo, ActiveVideo, AudioPlayRequest, MediaPlayerViewModel,
-    VideoPlayRequest,
+    VideoDisplayMode, VideoPlayRequest, VideoQualityPreset, VideoRotation,
 };
 pub(crate) use member_actions_view_model::MemberActionsViewModel;
 pub(crate) use mini_apps_view_model::MiniAppsViewModel;

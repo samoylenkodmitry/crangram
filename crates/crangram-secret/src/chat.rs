@@ -1,6 +1,7 @@
 //! Sans-I/O Telegram Secret Chat state machine, framing, and E2E encryption.
 
 use core::fmt;
+use std::collections::BTreeMap;
 
 use crangram_crypto::{
     AuthKey, CryptoError, Direction, aes256_ige_decrypt_in_place, aes256_ige_encrypt_in_place,
@@ -31,6 +32,20 @@ use crate::{
     error::SecretError,
     rekey::{RekeyOutcome, RekeyState},
 };
+
+// Maximum number of missing incoming messages buffered while awaiting gap fill.
+const MAX_OUT_OF_ORDER_GAP: i32 = 32;
+
+struct BufferedIncoming {
+    header: LayerHeader,
+    message: DecryptedMessage,
+}
+
+enum IncomingSeqOrder {
+    Duplicate,
+    Expected,
+    FutureGap { start_seq_no: i32, end_seq_no: i32 },
+}
 
 /// Default Secret Chat TL layer supported for outgoing messages.
 pub const DEFAULT_SECRET_LAYER: i32 = 144;
@@ -161,6 +176,13 @@ pub enum IncomingSecretEvent {
         /// Last requested sequence number.
         end_seq_no: i32,
     },
+    /// Local receiver detected an incoming sequence gap and buffered a later message.
+    GapDetected {
+        /// First missing incoming sequence number (inclusive).
+        start_seq_no: i32,
+        /// Last missing incoming sequence number (inclusive).
+        end_seq_no: i32,
+    },
     /// Peer advertised support for the given Secret Chat TL layer.
     PeerLayerUpdated(i32),
     /// PFS rekeying state machine produced an outcome or outgoing service action.
@@ -228,6 +250,7 @@ pub struct SecretChat {
     previous_key: Option<AuthKey>,
     previous_fingerprint: Option<i64>,
     rekey: RekeyState,
+    pending_in: BTreeMap<i32, BufferedIncoming>,
 }
 
 impl fmt::Debug for SecretChat {
@@ -287,6 +310,7 @@ impl SecretChat {
             previous_key: None,
             previous_fingerprint: None,
             rekey: RekeyState::Idle,
+            pending_in: BTreeMap::new(),
         };
         Ok((chat, g_a))
     }
@@ -332,6 +356,7 @@ impl SecretChat {
             previous_key: None,
             previous_fingerprint: None,
             rekey: RekeyState::Idle,
+            pending_in: BTreeMap::new(),
         };
         Ok((chat, g_b, fingerprint))
     }
@@ -577,20 +602,66 @@ impl SecretChat {
         plaintext.zeroize();
         let (layer_opt, message) = decoded?;
 
-        if let Some(ref msg_layer) = layer_opt {
-            self.validate_incoming_seqno(msg_layer.in_seq_no, msg_layer.out_seq_no)?;
+        let mut events = Vec::with_capacity(2);
+        if let Some(header) = layer_opt {
+            match self.classify_incoming_seqno(header.in_seq_no, header.out_seq_no)? {
+                IncomingSeqOrder::Duplicate => return Ok(Vec::new()),
+                IncomingSeqOrder::FutureGap {
+                    start_seq_no,
+                    end_seq_no,
+                } => {
+                    if self.pending_in.len() < MAX_OUT_OF_ORDER_GAP as usize {
+                        self.pending_in
+                            .entry(header.out_seq_no)
+                            .or_insert(BufferedIncoming { header, message });
+                    }
+                    events.push(IncomingSecretEvent::GapDetected {
+                        start_seq_no,
+                        end_seq_no,
+                    });
+                    return Ok(events);
+                }
+                IncomingSeqOrder::Expected => {
+                    self.accept_decrypted_message(
+                        Some(header),
+                        message,
+                        use_current,
+                        now_unix_secs,
+                        &mut events,
+                    );
+                    while let Some(buffered) = self.pending_in.remove(&self.in_seq_no()) {
+                        self.accept_decrypted_message(
+                            Some(buffered.header),
+                            buffered.message,
+                            use_current,
+                            now_unix_secs,
+                            &mut events,
+                        );
+                    }
+                }
+            }
+        } else {
+            self.accept_decrypted_message(None, message, use_current, now_unix_secs, &mut events);
         }
+        Ok(events)
+    }
 
+    fn accept_decrypted_message(
+        &mut self,
+        layer_opt: Option<LayerHeader>,
+        message: DecryptedMessage,
+        use_current: bool,
+        now_unix_secs: i32,
+        events: &mut Vec<IncomingSecretEvent>,
+    ) {
         self.in_count = self.in_count.saturating_add(1);
         self.messages_since_rekey = self.messages_since_rekey.saturating_add(1);
         if use_current && self.previous_key.is_some() {
             self.previous_key = None;
             self.previous_fingerprint = None;
         }
-
-        let mut events = Vec::with_capacity(2);
         if let Some(header) = layer_opt {
-            self.record_peer_layer(header.layer, &message, &mut events);
+            self.record_peer_layer(header.layer, &message, events);
         } else if matches!(
             message,
             DecryptedMessage::V8(_) | DecryptedMessage::ServiceV8(_)
@@ -599,8 +670,7 @@ impl SecretChat {
             self.peer_layer = MIN_SECRET_LAYER;
             events.push(IncomingSecretEvent::PeerLayerUpdated(MIN_SECRET_LAYER));
         }
-        self.dispatch_message(message, now_unix_secs, &mut events);
-        Ok(events)
+        self.dispatch_message(message, now_unix_secs, events);
     }
 
     /// Initiates a PFS key rotation and returns the `requestKey` action to encrypt and send.
@@ -668,6 +738,7 @@ impl SecretChat {
         self.previous_key = None;
         self.previous_fingerprint = None;
         self.private_a = None;
+        self.pending_in.clear();
         self.clear_pending_rekey();
         if let Some(mut g_a) = self.g_a.take() {
             g_a.zeroize();
@@ -822,6 +893,7 @@ impl SecretChat {
             previous_key: record.previous_key,
             previous_fingerprint,
             rekey: record.rekey,
+            pending_in: BTreeMap::new(),
         }
     }
 
@@ -987,13 +1059,13 @@ impl SecretChat {
         }
     }
 
-    fn validate_incoming_seqno(
+    fn classify_incoming_seqno(
         &self,
         msg_in_seq: i32,
         msg_out_seq: i32,
-    ) -> Result<(), SecretError> {
+    ) -> Result<IncomingSeqOrder, SecretError> {
         let expected_out = self.in_seq_no();
-        if (msg_out_seq & 1) != self.role.in_parity() || msg_out_seq != expected_out {
+        if (msg_out_seq & 1) != self.role.in_parity() || msg_out_seq < 0 {
             return Err(SecretError::SeqNoViolation {
                 expected: expected_out,
                 got: msg_out_seq,
@@ -1006,7 +1078,23 @@ impl SecretChat {
                 got: msg_in_seq,
             });
         }
-        Ok(())
+        if msg_out_seq < expected_out {
+            return Ok(IncomingSeqOrder::Duplicate);
+        }
+        if msg_out_seq > expected_out {
+            let gap_steps = (msg_out_seq - expected_out) / 2;
+            if gap_steps > MAX_OUT_OF_ORDER_GAP {
+                return Err(SecretError::SeqNoViolation {
+                    expected: expected_out,
+                    got: msg_out_seq,
+                });
+            }
+            return Ok(IncomingSeqOrder::FutureGap {
+                start_seq_no: expected_out,
+                end_seq_no: msg_out_seq - 2,
+            });
+        }
+        Ok(IncomingSeqOrder::Expected)
     }
 
     fn record_peer_layer(

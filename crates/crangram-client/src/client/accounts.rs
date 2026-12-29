@@ -17,10 +17,10 @@ use crate::{
     load_accounts_registry, save_accounts_registry,
     storage::{
         AudioQueueCleanup, SessionRecord, clear_account_blobs, load_account_session,
-        load_default_reaction_for_session, load_drafts_for_session, load_secrets_for_session,
-        load_send_as_defaults_for_session, load_topic_drafts_for_session,
-        load_translation_prefs_for_session, migrate_legacy_account_blobs, save_account_session,
-        save_session,
+        load_default_reaction_for_session, load_draft_preview_prefs_for_session,
+        load_drafts_for_session, load_secrets_for_session, load_send_as_defaults_for_session,
+        load_topic_drafts_for_session, load_translation_prefs_for_session,
+        migrate_legacy_account_blobs, save_account_session, save_session,
     },
     updates::{SyncState, UserRecord},
 };
@@ -376,6 +376,11 @@ pub(crate) fn reload_account_stores(c: &mut TelegramClient) {
         log::warn!("failed to load forum drafts for account: {err}");
         HashMap::new()
     });
+    c.draft_preview_prefs =
+        load_draft_preview_prefs_for_session(&c.session).unwrap_or_else(|err| {
+            log::warn!("failed to load draft preview prefs for account: {err}");
+            HashMap::new()
+        });
     c.send_as_defaults = load_send_as_defaults_for_session(&c.session).unwrap_or_else(|err| {
         log::warn!("failed to load send_as defaults for account: {err}");
         HashMap::new()
