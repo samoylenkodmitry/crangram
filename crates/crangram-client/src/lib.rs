@@ -159,6 +159,9 @@ pub use mentions::{
 };
 mod message_filter;
 pub use message_filter::{ChatQuery, SearchFilters, SearchKind};
+mod reply_excerpt;
+pub use reply_excerpt::{QuoteSource, ReplyExcerpt};
+
 mod message_quote;
 pub use message_quote::MessageQuote;
 pub mod admin_log;

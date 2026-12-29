@@ -163,3 +163,76 @@ fn editing_and_sending_a_quote_keep_the_flag_on_the_outgoing_rpc() {
     });
     assert!(app.tick_until(|_| sent.load(Ordering::SeqCst)));
 }
+
+fn quoted_post(source: i64) -> Vec<u8> {
+    let mut result = page();
+    let enums::Message::Message(post) = &mut result.messages[0] else {
+        panic!("post")
+    };
+    let mut header = crangram_tl::TlWriter::new();
+    header.write_u32(types::MessageReplyHeader::CONSTRUCTOR_ID);
+    header.write_u32(1 | (1 << 4) | (1 << 6) | (1 << 9));
+    header.write_i32(7);
+    types::PeerUser { user_id: source }.serialize_boxed(&mut header);
+    header.write_str("Original excerpt");
+    post.reply_to = Some(enums::MessageReplyHeader::from_bytes(header.as_slice()).expect("quote"));
+    post.message = "A response".into();
+    result.to_bytes()
+}
+
+#[test]
+fn opening_a_cross_chat_quote_checks_the_peer_and_fetches_the_original_window() {
+    use crangram_client::{ChatId, ClientCommand};
+    use functions::messages::GetHistory;
+
+    for source in [93, 5] {
+        let mut app = SignedIn::new(move |query| {
+            let Ok(request) = GetHistory::from_bytes(query) else {
+                return Reply::Silence;
+            };
+            match request.peer {
+                enums::InputPeer::User(user) if user.user_id == 77 => {
+                    Reply::Result(quoted_post(source))
+                }
+                enums::InputPeer::Self_(_) => {
+                    let mut original = page();
+                    let enums::Message::Message(post) = &mut original.messages[0] else {
+                        panic!("original")
+                    };
+                    post.peer_id = enums::Peer::User(types::PeerUser { user_id: source });
+                    post.message = "Original post".into();
+                    Reply::Result(original.to_bytes())
+                }
+                _ => panic!("unavailable peer must not receive a history request"),
+            }
+        });
+        assert!(app.tick_until(|c| !c.snapshot_ref().active_messages.is_empty()));
+        let row = &app.client.snapshot_ref().active_messages[0];
+        assert_eq!(row.reply_to_id, None);
+        assert_eq!(row.reply_preview.as_deref(), Some("Original excerpt"));
+        app.client.dispatch(ClientCommand::OpenQuotedMessage {
+            chat: CHAT,
+            message_id: row.id,
+        });
+        if source == 93 {
+            app.client.tick();
+            let state = app.client.snapshot_ref();
+            assert_eq!(state.active_chat, Some(CHAT));
+            assert_eq!(
+                state.status_banner.as_deref(),
+                Some("The original conversation is unavailable")
+            );
+            assert!(state.jump_target_message_id.is_none());
+        } else {
+            assert!(app.tick_until(|c| {
+                let state = c.snapshot_ref();
+                state.active_chat == Some(ChatId::User(source))
+                    && state.jump_target_message_id == Some(7)
+                    && state
+                        .active_messages
+                        .iter()
+                        .any(|row| row.text == "Original post")
+            }));
+        }
+    }
+}

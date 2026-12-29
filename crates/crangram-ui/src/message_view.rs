@@ -2619,7 +2619,7 @@ pub(crate) fn MessageItemRow(
                                     ),
                                 );
                             }
-                            if let Some(reply) = msg_body.reply_preview.clone() {
+                            if let Some(reply) = &msg_body.reply_preview {
                                 let reply_id = msg_body.reply_to_id;
                                 let j = jump_reply.clone();
                                 let reply_bg = if outgoing {
@@ -2639,10 +2639,19 @@ pub(crate) fn MessageItemRow(
                                 };
                                 let mut reply_mod =
                                     Modifier::empty().background(reply_bg).rounded_corners(8.0);
-                                if let Some(target_id) = reply_id {
+                                if let Some(source) = &reply.source {
+                                    if source.message_id.is_some() {
+                                        reply_mod = reply_mod
+                                            .test_tag(format!("quoted-source-{msg_id}"))
+                                            .clickable(move |_: Point| {
+                                                vm.get().on_open_quote(chat_id, msg_id);
+                                            });
+                                    }
+                                } else if let Some(target_id) = reply_id {
                                     reply_mod =
                                         reply_mod.clickable(move |_: Point| j.call(target_id));
                                 }
+                                let reply = reply.clone();
                                 Row(
                                     reply_mod.padding_symmetric(8.0, 5.0),
                                     RowSpec::new()
@@ -2657,11 +2666,30 @@ pub(crate) fn MessageItemRow(
                                             BoxSpec::new(),
                                             || {},
                                         );
-                                        TextWithOptions(
-                                            reply.clone(),
-                                            Modifier::empty(),
-                                            text_style(12.5, FontWeight::NORMAL, reply_fg),
-                                            single_line_options(),
+                                        let excerpt = reply.clone();
+                                        Column(
+                                            Modifier::empty().weight(1.0),
+                                            ColumnSpec::new(),
+                                            move || {
+                                                if let Some(source) = &excerpt.source {
+                                                    TextWithOptions(
+                                                        source.author.clone(),
+                                                        Modifier::empty(),
+                                                        text_style(
+                                                            12.5,
+                                                            FontWeight::SEMI_BOLD,
+                                                            reply_bar,
+                                                        ),
+                                                        single_line_options(),
+                                                    );
+                                                }
+                                                TextWithOptions(
+                                                    excerpt.text.to_string(),
+                                                    Modifier::empty(),
+                                                    text_style(12.5, FontWeight::NORMAL, reply_fg),
+                                                    single_line_options(),
+                                                );
+                                            },
                                         );
                                     },
                                 );

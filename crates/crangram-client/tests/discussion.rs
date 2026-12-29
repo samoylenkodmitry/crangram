@@ -576,3 +576,70 @@ fn general_receives_unthreaded_updates_and_ordinary_replies_only_in_its_group() 
     general.observe(&reply(GROUP, 52, None));
     assert!(general.contains(80));
 }
+
+#[test]
+fn a_foreign_quote_never_targets_a_local_message_with_the_same_number() {
+    let decode = |channel| {
+        let mut item = reply(GROUP, 32, None);
+        let enums::Message::Message(msg) = &mut item else {
+            panic!("message")
+        };
+        let Some(enums::MessageReplyHeader::MessageReplyHeader(h)) = &mut msg.reply_to else {
+            panic!("reply")
+        };
+        h.reply_to_peer_id = Some(enums::Peer::Channel(types::PeerChannel {
+            channel_id: channel,
+        }));
+        h.quote_text = Some("Original excerpt".to_owned());
+        extract_chat_message(&item, &Default::default(), &Default::default(), 1)
+            .expect("quoted post")
+            .message
+    };
+    let local = decode(GROUP);
+    assert_eq!(local.reply_to_id, Some(32));
+    assert_eq!(local.reply_preview.as_deref(), Some("Original excerpt"));
+    let foreign = decode(CHANNEL);
+    assert_eq!(
+        foreign.reply_to_id, None,
+        "a foreign ID cannot address local history or playback"
+    );
+    assert_eq!(foreign.reply_preview.as_deref(), Some("Original excerpt"));
+    let source = foreign
+        .reply_preview
+        .and_then(|quote| quote.source)
+        .expect("source");
+    assert_eq!(source.chat, ChatId::Channel(CHANNEL));
+    assert_eq!(source.message_id, Some(32));
+}
+
+#[test]
+fn a_quote_keeps_attribution_when_the_original_has_no_link() {
+    let mut item = reply(GROUP, 32, None);
+    let enums::Message::Message(msg) = &mut item else {
+        panic!("message")
+    };
+    let Some(enums::MessageReplyHeader::MessageReplyHeader(header)) = &mut msg.reply_to else {
+        panic!("reply")
+    };
+    let mut author = TlWriter::new();
+    author.write_u32(types::MessageFwdHeader::CONSTRUCTOR_ID);
+    author.write_u32(1 << 5);
+    author.write_str("Travel journal");
+    author.write_i32(1);
+    header.reply_from =
+        Some(types::MessageFwdHeader::from_bytes(author.as_slice()).expect("author"));
+    header.reply_to_peer_id = Some(enums::Peer::Channel(types::PeerChannel {
+        channel_id: CHANNEL,
+    }));
+    header.reply_to_msg_id = None;
+    header.quote_text = Some("Original excerpt".into());
+    let row = extract_chat_message(&item, &Default::default(), &Default::default(), 1)
+        .expect("quoted post")
+        .message;
+    assert!(row.reply_to_id.is_none());
+    let preview = row.reply_preview.expect("quote");
+    assert_eq!(preview.text.as_ref(), "Original excerpt");
+    let source = preview.source.expect("source");
+    assert_eq!(source.author, "Travel journal");
+    assert!(source.message_id.is_none());
+}

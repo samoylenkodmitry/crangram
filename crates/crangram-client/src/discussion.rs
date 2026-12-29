@@ -275,7 +275,7 @@ impl Discussion {
                 && let Some(parent_id) = msg.reply_to_id
                 && let Ok(pos) = previews.binary_search_by_key(&parent_id, |(id, _)| *id)
             {
-                msg.reply_preview = Some(previews[pos].1.clone());
+                msg.reply_preview = Some(previews[pos].1.as_str().into());
             }
         }
     }

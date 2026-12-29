@@ -1159,7 +1159,7 @@ fn decode_stored_secret_msg(r: &mut SliceReader<'_>) -> Result<StoredSecretMessa
             forwarded_from,
             forwarded_from_chat: None,
             reply_to_id,
-            reply_preview,
+            reply_preview: reply_preview.map(Into::into),
             delivery,
             reactions,
             attachment,

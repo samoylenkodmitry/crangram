@@ -409,7 +409,7 @@ fn push_optimistic_media(
         forwarded_from: None,
         forwarded_from_chat: None,
         reply_to_id: reply.parent,
-        reply_preview: reply.preview(),
+        reply_preview: reply.preview().map(Into::into),
         delivery: DeliveryState::Pending,
         reactions: Vec::new(),
         attachment: Some(attachment),

@@ -1968,6 +1968,9 @@ impl TelegramClient {
             ClientCommand::MoreCalendar(window) => calendar::more(self, window),
             ClientCommand::CloseCalendar(source) => calendar::close(self, source),
             ClientCommand::JumpToDate { chat, day } => jump_date::start(self, chat, day),
+            ClientCommand::OpenQuotedMessage { chat, message_id } => {
+                social::open_quote(self, chat, message_id);
+            }
             ClientCommand::JumpToMessage { chat, message_id } => {
                 chat_tools::handle_jump_to_message(self, chat, message_id);
             }

@@ -30,8 +30,8 @@ use crate::{
         save_secrets,
     },
     updates::{
-        UserRecord, extract_forwarded_from, extract_media, extract_reply_to_id, format_time_label,
-        message_preview, parse_entities, pending_webpage_id,
+        UserRecord, extract_forwarded_from, extract_media, format_time_label, message_preview,
+        parse_entities, pending_webpage_id,
     },
 };
 
@@ -164,7 +164,7 @@ pub(crate) fn handle_send_text(
         forwarded_from: None,
         forwarded_from_chat: None,
         reply_to_id,
-        reply_preview,
+        reply_preview: reply_preview.map(Into::into),
         delivery: DeliveryState::Pending,
         reactions: Vec::new(),
         attachment: None,
@@ -978,8 +978,8 @@ pub(crate) fn ingest_short_user_message(
         .as_ref()
         .and_then(|fwd| fwd.from_id.as_ref())
         .map(crate::updates::peer_to_chat_id);
-    let reply_to_id = extract_reply_to_id(m.reply_to.as_ref());
-    let excerpt = crate::updates::reply_quote(m.reply_to.as_ref());
+    let (reply_to_id, excerpt) =
+        crate::updates::reply_fields(chat, m.reply_to.as_ref(), &c.users, &c.chats);
     let chat_msg = ChatMessage {
         protected: crate::updates::chat_protected(chat, &c.chats),
         comments: None,
@@ -1044,8 +1044,8 @@ pub(crate) fn ingest_short_chat_message(
         .as_ref()
         .and_then(|fwd| fwd.from_id.as_ref())
         .map(crate::updates::peer_to_chat_id);
-    let reply_to_id = extract_reply_to_id(m.reply_to.as_ref());
-    let excerpt = crate::updates::reply_quote(m.reply_to.as_ref());
+    let (reply_to_id, excerpt) =
+        crate::updates::reply_fields(chat, m.reply_to.as_ref(), &c.users, &c.chats);
     let chat_msg = ChatMessage {
         protected: crate::updates::chat_protected(chat, &c.chats),
         comments: None,
@@ -1093,7 +1093,7 @@ pub(crate) fn append_message(
     if let Some(reply_id) = msg.reply_to_id
         && msg.reply_preview.is_none()
     {
-        msg.reply_preview = resolve_reply_preview(c, chat, reply_id);
+        msg.reply_preview = resolve_reply_preview(c, chat, reply_id).map(Into::into);
     }
     if msg.outgoing
         && msg.delivery == DeliveryState::Pending

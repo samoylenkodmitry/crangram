@@ -1511,13 +1511,39 @@ pub fn extract_reply_to_id(reply_to: Option<&enums::MessageReplyHeader>) -> Opti
     })
 }
 
-pub(crate) fn reply_quote(reply: Option<&enums::MessageReplyHeader>) -> Option<String> {
-    match reply? {
-        enums::MessageReplyHeader::MessageReplyHeader(h) => {
-            h.quote_text.as_ref().filter(|s| !s.is_empty()).cloned()
-        }
-        enums::MessageReplyHeader::MessageReplyStoryHeader(_) => None,
-    }
+pub(crate) fn reply_fields(
+    chat: ChatId,
+    reply: Option<&enums::MessageReplyHeader>,
+    users: &HashMap<i64, UserRecord>,
+    chats: &HashMap<i64, ChatRecord>,
+) -> (Option<i64>, Option<crate::ReplyExcerpt>) {
+    let Some(enums::MessageReplyHeader::MessageReplyHeader(header)) = reply else {
+        return (None, None);
+    };
+    let text = header.quote_text.as_deref().filter(|s| !s.is_empty());
+    let Some(peer) = header
+        .reply_to_peer_id
+        .as_ref()
+        .filter(|peer| peer_to_chat_id(peer) != chat)
+    else {
+        return (extract_reply_to_id(reply), text.map(Into::into));
+    };
+    // Local history, comment threading and timestamp playback all use chat-local IDs.
+    let author = extract_forwarded_from(header.reply_from.as_ref(), users, chats)
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| peer_display_name(users, chats, peer));
+    let source = crate::QuoteSource {
+        chat: peer_to_chat_id(peer),
+        message_id: header.reply_to_msg_id.filter(|id| *id > 0),
+        author,
+    };
+    (
+        None,
+        Some(crate::ReplyExcerpt {
+            text: text.unwrap_or("Quoted message").into(),
+            source: Some(source.into()),
+        }),
+    )
 }
 
 /// Extracts an optional sender display label from a TL `MessageFwdHeader`.
@@ -1674,8 +1700,7 @@ pub fn extract_chat_message(
                 .as_ref()
                 .and_then(|fwd| fwd.from_id.as_ref())
                 .map(peer_to_chat_id);
-            let reply_to_id = extract_reply_to_id(m.reply_to.as_ref());
-            let excerpt = reply_quote(m.reply_to.as_ref());
+            let (reply_to_id, excerpt) = reply_fields(chat, m.reply_to.as_ref(), users, chats);
             let delivery = if m.out {
                 DeliveryState::Sent
             } else {
