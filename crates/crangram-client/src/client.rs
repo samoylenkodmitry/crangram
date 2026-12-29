@@ -10,9 +10,11 @@ mod discussion;
 mod discussion_peer;
 mod downloads;
 mod member_directory;
+mod saved;
 pub use discussion_peer::DiscussionPeer;
 mod draft_target;
 pub use draft_target::DraftTarget;
+mod calendar;
 mod expressions;
 mod file_reference;
 mod forwarding;
@@ -147,6 +149,12 @@ pub(crate) enum PendingRpc {
     DialogMark(dialog_mark::Request),
     GetDialogFilters,
     GetContacts,
+    Saved(saved::Request),
+    ReadSavedTags {
+        id: i32,
+        emoji: String,
+    },
+    WriteSavedTags(i32),
     SearchContacts,
     SearchMembers {
         chat: ChatId,
@@ -173,6 +181,10 @@ pub(crate) enum PendingRpc {
     SearchChatMessages {
         chat: ChatId,
         query: crate::ChatQuery,
+    },
+    Calendar {
+        window: crate::CalendarWindow,
+        through: crate::HistoryDay,
     },
     JumpToDate(jump_date::Lookup),
     JumpToMessage {
@@ -386,8 +398,10 @@ pub struct TelegramClient {
     pub(crate) pinned_messages: HashMap<PinnedScope, PinnedBucket>,
     pub(crate) pinned_loaded: HashSet<PinnedScope>,
     pub(crate) in_chat_search: Option<InChatSearchState>,
+    pub(crate) saved_browser: Option<crate::SavedBrowser>,
     pub(crate) member_directory: Option<crate::MemberDirectory>,
     pub(crate) jump_target_message_id: Option<i64>,
+    calendar: Option<Arc<crate::CalendarPage>>,
     pub(crate) chat_info: Option<ChatInfoView>,
     pub(crate) report_flow: Option<crate::ReportFlow>,
     pub(crate) report_history: Vec<crate::ReportStep>,
@@ -572,8 +586,10 @@ impl TelegramClient {
             pinned_messages: HashMap::new(),
             pinned_loaded: HashSet::new(),
             in_chat_search: None,
+            saved_browser: None,
             member_directory: None,
             jump_target_message_id: None,
+            calendar: None,
             chat_info: None,
             report_flow: None,
             report_history: Vec::new(),
@@ -808,6 +824,7 @@ impl TelegramClient {
             ClientCommand::UnpinAllMessages { chat } => pinned::unpin_all(self, chat),
             ClientCommand::DismissPinnedBanner { chat } => pinned::dismiss_banner(self, chat),
             ClientCommand::RestorePinnedBanner { chat } => pinned::restore_banner(self, chat),
+            ClientCommand::Saved(action) => saved::perform(self, action),
             ClientCommand::SearchMembers { chat, query } => {
                 member_directory::search(self, chat, &query, member_directory::Page::First);
             }
@@ -830,6 +847,9 @@ impl TelegramClient {
                     chat_tools::cancel_jump(self);
                 }
             }
+            ClientCommand::LoadCalendar(window) => calendar::open(self, window),
+            ClientCommand::MoreCalendar(window) => calendar::more(self, window),
+            ClientCommand::CloseCalendar(source) => calendar::close(self, source),
             ClientCommand::JumpToDate { chat, day } => jump_date::start(self, chat, day),
             ClientCommand::JumpToMessage { chat, message_id } => {
                 chat_tools::handle_jump_to_message(self, chat, message_id);
@@ -1289,6 +1309,9 @@ impl TelegramClient {
             PendingRpc::GetPeerDialogs => sync::on_peer_dialogs(self, body),
             PendingRpc::GetDialogFilters => sync::on_dialog_filters(self, body),
             PendingRpc::GetContacts => sync::on_contacts(self, body),
+            PendingRpc::Saved(job) => saved::receive(self, job, body),
+            PendingRpc::ReadSavedTags { id, emoji } => saved::update_tag(self, id, emoji, body),
+            PendingRpc::WriteSavedTags(_) => sync::handle_updates_bytes(self, body, now_ms),
             PendingRpc::SearchMembers { chat } => member_directory::receive(self, chat, body),
             PendingRpc::SearchContacts => sync::on_contact_search(self, body),
             PendingRpc::UpdateProfile {
@@ -1315,6 +1338,9 @@ impl TelegramClient {
             }
             PendingRpc::SearchChatMessages { chat, query } => {
                 chat_tools::on_chat_search_results(self, chat, &query, body);
+            }
+            PendingRpc::Calendar { window, through } => {
+                calendar::receive(self, window, through, body);
             }
             PendingRpc::JumpToDate(lookup) => lookup.on_result(self, body),
             PendingRpc::JumpToMessage { chat, target_id } => {
@@ -1568,6 +1594,21 @@ impl TelegramClient {
                 pinned::on_unpin_all_error(self, chat, topic_id, step, &error);
                 return;
             }
+            PendingRpc::Saved(job) => saved::failed(self, job),
+            PendingRpc::ReadSavedTags { .. } | PendingRpc::WriteSavedTags(_) => {
+                self.status_banner = Some(
+                    match error.message.as_str() {
+                        "PREMIUM_ACCOUNT_REQUIRED" => {
+                            "Telegram Premium is required to add saved tags."
+                        }
+                        "REACTIONS_TOO_MANY" => "Remove another tag before adding this one.",
+                        _ => "Telegram could not change the saved tags.",
+                    }
+                    .to_owned(),
+                );
+                self.mark_dirty_slices(DirtySlices::BANNER);
+                return;
+            }
             PendingRpc::SearchMembers { chat } => {
                 if matches!(
                     error.message.as_str(),
@@ -1585,6 +1626,10 @@ impl TelegramClient {
             }
             PendingRpc::SearchChatMessages { chat, query } => {
                 chat_tools::on_chat_search_error(self, chat, &query);
+                return;
+            }
+            PendingRpc::Calendar { .. } => {
+                calendar::failed(self);
                 return;
             }
             PendingRpc::JumpToDate(_) | PendingRpc::JumpToMessage { .. } => {
@@ -1746,6 +1791,9 @@ impl TelegramClient {
 
     pub(crate) fn input_peer_for(&self, chat: ChatId) -> Option<enums::InputPeer> {
         match chat {
+            ChatId::User(id) if self.session.user_id == Some(id) => {
+                Some(enums::InputPeer::Self_(types::InputPeerSelf))
+            }
             ChatId::User(id) => Some(enums::InputPeer::User(types::InputPeerUser {
                 user_id: id,
                 access_hash: self.access_hash_for(chat),
@@ -1977,6 +2025,9 @@ impl TelegramClient {
             self.cached_snapshot.pinned_messages = pinned_messages;
             self.cached_snapshot.pinned_list = pinned_list;
             self.cached_snapshot.report_flow = self.report_flow.clone();
+            self.cached_snapshot
+                .saved_browser
+                .clone_from(&self.saved_browser);
             self.cached_snapshot.in_chat_search = self.in_chat_search.clone();
             self.cached_snapshot
                 .member_directory
@@ -2150,6 +2201,9 @@ impl TelegramClient {
             self.cached_snapshot.pending_export = self.pending_export.clone();
         }
 
+        if mask.intersects(DirtySlices::CALENDAR) {
+            self.cached_snapshot.calendar = self.calendar.clone();
+        }
         if mask.intersects(DirtySlices::DOWNLOADS) {
             self.cached_snapshot.downloads = self
                 .file_downloads
@@ -2214,6 +2268,7 @@ fn empty_snapshot() -> AppSnapshot {
         pinned_messages: Vec::new(),
         pinned_list: PinnedListState::default(),
         in_chat_search: None,
+        saved_browser: None,
         member_directory: None,
         jump_target_message_id: None,
         chat_info: None,
@@ -2229,6 +2284,7 @@ fn empty_snapshot() -> AppSnapshot {
         active_forum_topic_id: None,
         contact_search_results: Vec::new(),
         pending_export: None,
+        calendar: None,
         downloads: Arc::default(),
         dark_theme_override: None,
         has_more_dialogs: false,

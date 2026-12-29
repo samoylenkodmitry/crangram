@@ -7,7 +7,10 @@ use std::{cell::RefCell, rc::Rc};
 mod support;
 
 use coroflow::MutableStateFlow;
-use crangram_client::{AppSnapshot, ClientCommand};
+use crangram_client::{
+    AppSnapshot, CalendarPage, CalendarSource, CalendarStatus, ClientCommand, HistoryDay,
+    SharedBytes,
+};
 use crangram_ui::PreviewCommands;
 use support::{Robot, conversation, render, render_commands};
 
@@ -143,6 +146,61 @@ fn the_date_divider_opens_the_history_calendar() {
     robot.wait_for_motion();
     assert!(!robot.find_by_tag("history-calendar").exists());
     assert_eq!(*calls.borrow(), [(support::CHAT, 19676)]);
+}
+
+#[test]
+fn calendar_marks_days_retries_and_releases_its_window_on_dismissal() {
+    let mut snapshot = conversation();
+    snapshot.active_messages[0].date = 1_700_000_000;
+    let updates = MutableStateFlow::new(snapshot.clone());
+    let counts = Rc::new(RefCell::new((0, 0)));
+    let (calls, client) = (Rc::clone(&counts), updates.clone());
+    let source = CalendarSource::History(support::CHAT, None);
+    let commands = PreviewCommands::new(move |command| match command {
+        ClientCommand::LoadCalendar(window) => {
+            assert_eq!(window.source, source);
+            assert_eq!(
+                (window.first.unix_days(), window.last.unix_days()),
+                (19662, 19691)
+            );
+            calls.borrow_mut().0 += 1;
+            let mut value = client.value();
+            let day = HistoryDay::from_unix_days(19676).expect("date");
+            value.calendar = Some(std::sync::Arc::new(CalendarPage {
+                window,
+                days: [(day, Some(SharedBytes::new(vec![1, 2, 3])))].into(),
+                status: if calls.borrow().0 == 1 {
+                    CalendarStatus::Failed
+                } else {
+                    CalendarStatus::Complete
+                },
+            }));
+            client.set(value);
+        }
+        ClientCommand::CloseCalendar(owner) => {
+            assert_eq!(owner, source);
+            calls.borrow_mut().1 += 1;
+        }
+        ClientCommand::JumpToDate { .. } => panic!("dismissal must not move the timeline"),
+        _ => {}
+    })
+    .with_snapshots(updates.as_state_flow());
+    let mut robot = render_commands(snapshot, commands, None);
+    robot.set_viewport(320, 640);
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("history-day").click());
+    robot.wait_for_motion();
+    robot.find_by_tag("calendar-day-19676").assert_exists();
+    robot.find_by_tag("calendar-preview-19676").assert_exists();
+    assert!(robot.find_by_tag("calendar-continue").click());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("calendar-continue").exists());
+    assert!(robot.find_by_text("15").click());
+    robot.wait_for_motion();
+    robot.find_by_text("2023-11-15 UTC").assert_exists();
+    assert!(robot.find_by_tag("history-date-dismiss").click());
+    robot.wait_for_motion();
+    assert_eq!(*counts.borrow(), (2, 1));
 }
 
 #[test]

@@ -3,7 +3,7 @@
 const DAY: i64 = 24 * 60 * 60;
 
 /// A UTC day that Telegram can address with an exclusive upper timestamp.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct HistoryDay(i32);
 
 impl HistoryDay {
