@@ -854,3 +854,140 @@ pub(crate) fn edited_spans<'a>(
         })
     })
 }
+
+/// Reconstructs CranGram Markdown source from plain text and decoded [`TextSpan`] entities (`M04`).
+///
+/// Preserves inline bold, italic, strike, spoiler, code, fenced code blocks, labeled links,
+/// peer-backed user mentions, and formatted dates so synced cloud drafts round-trip faithfully.
+#[must_use]
+pub fn format_entities_as_markdown(text: &str, entities: &[TextSpan]) -> String {
+    let mut valid: Vec<&TextSpan> = entities
+        .iter()
+        .filter(|span| {
+            span.start < span.end
+                && span.end <= text.len()
+                && text.is_char_boundary(span.start)
+                && text.is_char_boundary(span.end)
+                && is_markdown_reconstructable(&span.kind, &text[span.start..span.end])
+        })
+        .collect();
+    if valid.is_empty() {
+        return text.to_owned();
+    }
+    valid.sort_by_key(|span| (span.start, std::cmp::Reverse(span.end)));
+    let mut out = String::with_capacity(text.len() + valid.len() * 8);
+    let mut cursor = 0usize;
+    for span in valid {
+        if span.start < cursor {
+            continue;
+        }
+        out.push_str(&text[cursor..span.start]);
+        let inner = &text[span.start..span.end];
+        push_markdown_span(&mut out, inner, &span.kind);
+        cursor = span.end;
+    }
+    out.push_str(&text[cursor..]);
+    out
+}
+
+fn is_markdown_reconstructable(kind: &TextStyleKind, inner: &str) -> bool {
+    match kind {
+        TextStyleKind::Bold
+        | TextStyleKind::Italic
+        | TextStyleKind::Strike
+        | TextStyleKind::Spoiler => {
+            !inner.is_empty()
+                && !inner.starts_with(char::is_whitespace)
+                && !inner.ends_with(char::is_whitespace)
+        }
+        TextStyleKind::Code => !inner.is_empty() && !inner.contains('\n') && !inner.contains('`'),
+        TextStyleKind::Pre { .. } => !inner.is_empty() && !inner.contains("```"),
+        TextStyleKind::Link(url) => !url.is_empty() && url != inner,
+        TextStyleKind::MentionName(uid) => *uid > 0,
+        TextStyleKind::FormattedDate { date, .. } => *date > 0,
+        TextStyleKind::Underline
+        | TextStyleKind::Mention
+        | TextStyleKind::Hashtag
+        | TextStyleKind::Cashtag
+        | TextStyleKind::Blockquote
+        | TextStyleKind::ExpandableBlockquote => false,
+    }
+}
+
+fn push_markdown_span(out: &mut String, inner: &str, kind: &TextStyleKind) {
+    match kind {
+        TextStyleKind::Bold => {
+            out.push_str("**");
+            out.push_str(inner);
+            out.push_str("**");
+        }
+        TextStyleKind::Italic => {
+            out.push_str("__");
+            out.push_str(inner);
+            out.push_str("__");
+        }
+        TextStyleKind::Strike => {
+            out.push_str("~~");
+            out.push_str(inner);
+            out.push_str("~~");
+        }
+        TextStyleKind::Spoiler => {
+            out.push_str("||");
+            out.push_str(inner);
+            out.push_str("||");
+        }
+        TextStyleKind::Code => {
+            out.push('`');
+            out.push_str(inner);
+            out.push('`');
+        }
+        TextStyleKind::Pre { language } => {
+            out.push_str("```");
+            out.push_str(language);
+            out.push('\n');
+            out.push_str(inner);
+            out.push_str("\n```");
+        }
+        TextStyleKind::Link(url) => {
+            out.push('[');
+            out.push_str(inner);
+            out.push_str("](");
+            out.push_str(url);
+            out.push(')');
+        }
+        TextStyleKind::MentionName(uid) => {
+            out.push_str(&crate::format_mention_markdown(inner, *uid));
+        }
+        TextStyleKind::FormattedDate { date, format } => {
+            let mut flags = Vec::new();
+            if format.relative {
+                flags.push("relative");
+            }
+            if format.short_time {
+                flags.push("short_time");
+            }
+            if format.long_time {
+                flags.push("long_time");
+            }
+            if format.short_date {
+                flags.push("short_date");
+            }
+            if format.long_date {
+                flags.push("long_date");
+            }
+            if format.day_of_week {
+                flags.push("day_of_week");
+            }
+            out.push('[');
+            out.push_str(inner);
+            out.push_str("](tg://date?unix=");
+            out.push_str(&date.to_string());
+            if !flags.is_empty() {
+                out.push_str("&flags=");
+                out.push_str(&flags.join(","));
+            }
+            out.push(')');
+        }
+        _ => out.push_str(inner),
+    }
+}

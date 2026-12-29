@@ -65,18 +65,132 @@ pub(crate) struct ActiveRoundVideo {
     pub(crate) mime_type: String,
 }
 
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum VideoRotation {
+    #[default]
+    Deg0,
+    Deg90,
+    Deg180,
+    Deg270,
+}
+
+impl VideoRotation {
+    pub(crate) const fn rotate_cw(self) -> Self {
+        match self {
+            Self::Deg0 => Self::Deg90,
+            Self::Deg90 => Self::Deg180,
+            Self::Deg180 => Self::Deg270,
+            Self::Deg270 => Self::Deg0,
+        }
+    }
+
+    pub(crate) const fn degrees(self) -> f32 {
+        match self {
+            Self::Deg0 => 0.0,
+            Self::Deg90 => 90.0,
+            Self::Deg180 => 180.0,
+            Self::Deg270 => 270.0,
+        }
+    }
+
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Deg0 => "0°",
+            Self::Deg90 => "90°",
+            Self::Deg180 => "180°",
+            Self::Deg270 => "270°",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum VideoQualityPreset {
+    #[default]
+    Auto,
+    High1080p,
+    Standard720p,
+    Compact480p,
+    DataSaver360p,
+}
+
+impl VideoQualityPreset {
+    pub(crate) const fn next(self) -> Self {
+        match self {
+            Self::Auto => Self::High1080p,
+            Self::High1080p => Self::Standard720p,
+            Self::Standard720p => Self::Compact480p,
+            Self::Compact480p => Self::DataSaver360p,
+            Self::DataSaver360p => Self::Auto,
+        }
+    }
+
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::High1080p => "1080p",
+            Self::Standard720p => "720p",
+            Self::Compact480p => "480p",
+            Self::DataSaver360p => "360p",
+        }
+    }
+
+    #[cfg(feature = "video")]
+    pub(crate) const fn cap(self) -> Option<(u32, u32, u32)> {
+        match self {
+            Self::Auto => None,
+            Self::High1080p => Some((1920, 1080, 6_000_000)),
+            Self::Standard720p => Some((1280, 720, 2_500_000)),
+            Self::Compact480p => Some((854, 480, 1_200_000)),
+            Self::DataSaver360p => Some((640, 360, 600_000)),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum VideoDisplayMode {
+    #[default]
+    FullScreen,
+    PictureInPicture,
+}
+
+#[derive(Clone, PartialEq)]
 pub(crate) struct MediaPlaybackState {
     pub(crate) active_video: Option<ActiveVideo>,
     pub(crate) active_audio: Option<ActiveAudio>,
     pub(crate) active_round: Option<ActiveRoundVideo>,
-    /// The Ogg file that plays as a voice note as soon as all of it is here.
+    // The Ogg file that plays as a voice note as soon as all of it is here.
     pending: Option<PendingClip>,
     pub(crate) audio_toggle_nonce: u64,
-    /// Persistent audio playlist queue, shuffle, and repeat settings (`C04`).
+    // Persistent audio playlist queue, shuffle, and repeat settings (`C04`).
     pub(crate) audio_queue: AudioQueueState,
-    /// Whether the expandable queue track list drawer is currently open.
+    // Whether the expandable queue track list drawer is currently open.
     pub(crate) audio_queue_open: bool,
+    // Active video rotation angle (`C05`).
+    pub(crate) video_rotation: VideoRotation,
+    // Whether subtitle/caption tracks are enabled for video playback (`C05`).
+    pub(crate) video_captions_enabled: bool,
+    // Preferred maximum video quality preset (`C05`).
+    pub(crate) video_quality: VideoQualityPreset,
+    // Full-screen modal vs floating Picture-in-Picture mini-player (`C05`).
+    pub(crate) video_display_mode: VideoDisplayMode,
+}
+
+impl Default for MediaPlaybackState {
+    fn default() -> Self {
+        Self {
+            active_video: None,
+            active_audio: None,
+            active_round: None,
+            pending: None,
+            audio_toggle_nonce: 0,
+            audio_queue: AudioQueueState::default(),
+            audio_queue_open: false,
+            video_rotation: VideoRotation::Deg0,
+            video_captions_enabled: true,
+            video_quality: VideoQualityPreset::Auto,
+            video_display_mode: VideoDisplayMode::FullScreen,
+        }
+    }
 }
 
 impl MediaPlaybackState {
@@ -298,10 +412,53 @@ impl MediaPlayerViewModel {
             is_gif: req.is_gif,
             duration_secs: req.duration_secs,
         };
+        let prev = self.state.value();
         self.state.set(MediaPlaybackState {
             active_video: Some(video),
+            audio_queue: prev.audio_queue,
+            video_captions_enabled: prev.video_captions_enabled,
+            video_quality: prev.video_quality,
             ..Default::default()
         });
+    }
+
+    pub(crate) fn on_rotate_video(&self) {
+        let mut next = self.state.value();
+        if next.active_video.is_some() {
+            next.video_rotation = next.video_rotation.rotate_cw();
+            self.state.set(next);
+        }
+    }
+
+    pub(crate) fn on_toggle_video_captions(&self) {
+        let mut next = self.state.value();
+        next.video_captions_enabled = !next.video_captions_enabled;
+        self.state.set(next);
+    }
+
+    pub(crate) fn on_cycle_video_quality(&self) {
+        let mut next = self.state.value();
+        next.video_quality = next.video_quality.next();
+        self.state.set(next);
+    }
+
+    pub(crate) fn on_toggle_video_pip(&self) {
+        let mut next = self.state.value();
+        if next.active_video.is_some() {
+            next.video_display_mode = match next.video_display_mode {
+                VideoDisplayMode::FullScreen => VideoDisplayMode::PictureInPicture,
+                VideoDisplayMode::PictureInPicture => VideoDisplayMode::FullScreen,
+            };
+            self.state.set(next);
+        }
+    }
+
+    pub(crate) fn on_expand_video_from_pip(&self) {
+        let mut next = self.state.value();
+        if next.active_video.is_some() {
+            next.video_display_mode = VideoDisplayMode::FullScreen;
+            self.state.set(next);
+        }
     }
 
     pub(crate) fn on_play_shared_voice(&self, chat: ChatId, message_id: i64) -> bool {

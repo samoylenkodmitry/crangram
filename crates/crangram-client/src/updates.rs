@@ -1410,7 +1410,7 @@ pub(crate) fn draft_text(draft: Option<&enums::DraftMessage>) -> Option<String> 
                 && !raw_entities.is_empty()
             {
                 let spans = parse_entities(&dm.message, raw_entities);
-                return Some(crate::format_mentions_as_markdown(&dm.message, &spans));
+                return Some(crate::format_entities_as_markdown(&dm.message, &spans));
             }
             Some(dm.message.clone())
         }

@@ -394,6 +394,7 @@ pub(crate) fn reset_in_memory_session_state(c: &mut TelegramClient) {
     c.avatar_cache.clear();
     c.drafts.clear();
     c.topic_drafts.clear();
+    c.draft_preview_prefs.clear();
     c.draft_versions.clear();
     c.contacts.clear();
     c.contact_search_results.clear();

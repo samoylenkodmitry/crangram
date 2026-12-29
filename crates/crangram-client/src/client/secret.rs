@@ -13,7 +13,7 @@ use crangram_tl::{
             DecryptedMessageAction, DecryptedMessageMedia as SecretDecryptedMedia,
             DocumentAttribute as SecretDocAttr,
         },
-        types::DocumentAttributeFilename as SecretFilenameAttr,
+        types::{DecryptedMessageActionResend, DocumentAttributeFilename as SecretFilenameAttr},
     },
 };
 use crangram_voip::audio::extract_waveform_bars;
@@ -26,7 +26,7 @@ use crate::{
     model::{ChatId, ChatMessage, DeliveryState, DialogSummary, MessageAttachment, SecretChatInfo},
     storage::{
         StoredSecretMessage, clear_secret_messages_for_session, load_secret_messages_for_session,
-        save_secret_messages_for_session, save_secrets,
+        remove_media, save_secret_messages_for_session, save_secrets,
     },
     updates::{UserRecord, format_time_label, message_preview},
 };
@@ -48,6 +48,7 @@ pub(crate) fn restore_secret_messages(c: &mut TelegramClient) {
             if let Some(deadline) = item.expires_at_ms {
                 let rem = deadline.saturating_sub(now_ms).div_ceil(1_000) as u32;
                 if rem == 0 {
+                    remove_media(&format!("sec_{chat_id}_{}", item.message.id));
                     purged = true;
                     continue;
                 }
@@ -368,6 +369,15 @@ pub(crate) fn handle_update_encryption(c: &mut TelegramClient, chat_enum: &enums
             if let Some(chat) = c.secret_chats.iter_mut().find(|s| s.id().0 == d.id) {
                 chat.discard();
             }
+            if d.history_deleted {
+                if let Some(removed) = c.secret_messages.remove(&d.id) {
+                    for msg in removed {
+                        remove_media(&format!("sec_{}_{}", d.id, msg.id));
+                    }
+                }
+                c.secret_expiry_ms.retain(|&(cid, _), _| cid != d.id);
+                persist_secret_messages(c, d.id);
+            }
             save_chats_logged(&c.secret_chats);
             seed_secret_dialogs(c);
             super::history_cleanup::refresh_chat_info_capabilities(c, ChatId::Secret(d.id));
@@ -414,7 +424,20 @@ pub(crate) fn handle_incoming_encrypted_message(
     for event in events {
         match event {
             IncomingSecretEvent::Message(msg) => {
-                ingest_decrypted_secret_message(c, chat_id, random_id, date, msg, enc_file, now_ms);
+                let effective_id = if msg.random_id != 0 {
+                    msg.random_id
+                } else {
+                    random_id
+                };
+                ingest_decrypted_secret_message(
+                    c,
+                    chat_id,
+                    effective_id,
+                    date,
+                    msg,
+                    enc_file,
+                    now_ms,
+                );
                 msgs_dirty = true;
             }
             IncomingSecretEvent::TtlChanged(ttl) => {
@@ -446,6 +469,16 @@ pub(crate) fn handle_incoming_encrypted_message(
                     "secret chat {chat_id} requested resend seq {start_seq_no}..={end_seq_no} (ciphertext log not retained)"
                 );
             }
+            IncomingSecretEvent::GapDetected {
+                start_seq_no,
+                end_seq_no,
+            } => {
+                let action = DecryptedMessageAction::Resend(DecryptedMessageActionResend {
+                    start_seq_no,
+                    end_seq_no,
+                });
+                send_rekey_action(c, pos, chat_id, access_hash, action, now_secs);
+            }
             IncomingSecretEvent::RekeyEvent(RekeyOutcome::SendAction(action)) => {
                 send_rekey_action(c, pos, chat_id, access_hash, action, now_secs);
                 need_rekey = false;
@@ -464,14 +497,22 @@ pub(crate) fn handle_incoming_encrypted_message(
             IncomingSecretEvent::DeleteMessages(ids) => {
                 if let Some(list) = c.secret_messages.get_mut(&chat_id) {
                     list.retain(|m| !ids.contains(&m.id));
+                    if list.is_empty() {
+                        c.secret_messages.remove(&chat_id);
+                    }
                 }
                 for id in ids {
                     c.secret_expiry_ms.remove(&(chat_id, id));
+                    remove_media(&format!("sec_{chat_id}_{id}"));
                 }
                 msgs_dirty = true;
             }
             IncomingSecretEvent::FlushHistory => {
-                c.secret_messages.remove(&chat_id);
+                if let Some(removed) = c.secret_messages.remove(&chat_id) {
+                    for msg in removed {
+                        remove_media(&format!("sec_{chat_id}_{}", msg.id));
+                    }
+                }
                 c.secret_expiry_ms.retain(|&(cid, _), _| cid != chat_id);
                 msgs_dirty = true;
             }
@@ -996,8 +1037,12 @@ pub(crate) fn tick_secret_ttl(c: &mut TelegramClient, now_ms: u64) {
     let mut touched_chats = Vec::new();
     for (chat_id, msg_id) in expired {
         c.secret_expiry_ms.remove(&(chat_id, msg_id));
+        remove_media(&format!("sec_{chat_id}_{msg_id}"));
         if let Some(list) = c.secret_messages.get_mut(&chat_id) {
             list.retain(|m| m.id != msg_id);
+            if list.is_empty() {
+                c.secret_messages.remove(&chat_id);
+            }
         }
         if !touched_chats.contains(&chat_id) {
             touched_chats.push(chat_id);

@@ -82,6 +82,9 @@ pub const SECRET_MSGS_KEY_PREFIX: &str = "secret_msgs_";
 pub const DRAFTS_KEY: &str = "drafts";
 const TOPIC_DRAFTS_KEY: &str = "topic_drafts";
 const TOPIC_DRAFTS_MAGIC: [u8; 4] = *b"CGTD";
+const DRAFT_PREVIEW_PREFS_KEY: &str = "draft_preview_prefs";
+const DRAFT_PREVIEW_PREFS_MAGIC: [u8; 4] = *b"CGDP";
+const DRAFT_PREVIEW_PREFS_VERSION: u8 = 1;
 const SEND_AS_KEY: &str = "send_as_defaults";
 const SEND_AS_MAGIC: [u8; 4] = *b"CGSA";
 const SEND_AS_VERSION: u8 = 1;
@@ -426,6 +429,7 @@ pub fn migrate_legacy_account_blobs(key: AccountKey) -> Result<(), ClientError> 
     const LEGACY_KEYS: &[&str] = &[
         DRAFTS_KEY,
         TOPIC_DRAFTS_KEY,
+        DRAFT_PREVIEW_PREFS_KEY,
         SECRETS_KEY,
         SEND_AS_KEY,
         TRANSLATION_PREFS_KEY,
@@ -488,6 +492,7 @@ pub fn clear_account_blobs(
         SESSION_KEY,
         DRAFTS_KEY,
         TOPIC_DRAFTS_KEY,
+        DRAFT_PREVIEW_PREFS_KEY,
         SECRETS_KEY,
         SEND_AS_KEY,
         TRANSLATION_PREFS_KEY,
@@ -800,7 +805,76 @@ fn save_topic_drafts_at_key(key: &str, drafts: &TopicDrafts) -> Result<(), Clien
 pub fn clear_drafts() -> Result<(), ClientError> {
     let chats = remove_and_flush(&scoped_key_for_active(DRAFTS_KEY));
     let topics = remove_and_flush(&scoped_key_for_active(TOPIC_DRAFTS_KEY));
-    chats.and(topics)
+    let prefs = remove_and_flush(&scoped_key_for_active(DRAFT_PREVIEW_PREFS_KEY));
+    chats.and(topics).and(prefs)
+}
+
+/// Persisted link-preview preferences keyed by `(stable_chat_key, optional_topic_id)` (`M04`).
+pub type DraftPreviewPrefs = HashMap<(i64, Option<i32>), crate::DraftPreviewPreference>;
+
+pub(crate) fn load_draft_preview_prefs_for_session(
+    session: &SessionRecord,
+) -> Result<DraftPreviewPrefs, ClientError> {
+    let key = scoped_key_for_session(session, DRAFT_PREVIEW_PREFS_KEY);
+    let Some(bytes) = blob_store().read(STORE_NAMESPACE, &key)? else {
+        return Ok(HashMap::new());
+    };
+    let mut r = SliceReader::new(&bytes);
+    if r.fixed::<4>()? != DRAFT_PREVIEW_PREFS_MAGIC || r.u8()? != DRAFT_PREVIEW_PREFS_VERSION {
+        return Err(ClientError::InvalidState(
+            "invalid draft preview prefs record",
+        ));
+    }
+    let count = usize::try_from(r.u32()?)
+        .map_err(|_| ClientError::InvalidState("draft preview prefs count overflow"))?;
+    if count > MAX_STORED_ITEMS {
+        return Err(ClientError::InvalidState("too many draft preview prefs"));
+    }
+    let mut out = HashMap::with_capacity(count);
+    for _ in 0..count {
+        let chat_key = r.i64()?;
+        let topic_id = if r.bool_u8()? { Some(r.i32()?) } else { None };
+        let pref = crate::DraftPreviewPreference::from_byte(r.u8()?);
+        if pref != crate::DraftPreviewPreference::Automatic {
+            out.insert((chat_key, topic_id), pref);
+        }
+    }
+    Ok(out)
+}
+
+pub(crate) fn save_draft_preview_prefs_for_session(
+    session: &SessionRecord,
+    prefs: &DraftPreviewPrefs,
+) -> Result<(), ClientError> {
+    let key = scoped_key_for_session(session, DRAFT_PREVIEW_PREFS_KEY);
+    let non_default: Vec<(&(i64, Option<i32>), &crate::DraftPreviewPreference)> = prefs
+        .iter()
+        .filter(|(_, pref)| **pref != crate::DraftPreviewPreference::Automatic)
+        .collect();
+    if non_default.is_empty() {
+        return remove_and_flush(&key);
+    }
+    if non_default.len() > MAX_STORED_ITEMS {
+        return Err(ClientError::InvalidState("too many draft preview prefs"));
+    }
+    let count = u32::try_from(non_default.len())
+        .map_err(|_| ClientError::InvalidState("draft preview prefs count overflow"))?;
+    let mut out = Vec::with_capacity(9 + non_default.len() * 14);
+    out.extend_from_slice(&DRAFT_PREVIEW_PREFS_MAGIC);
+    out.push(DRAFT_PREVIEW_PREFS_VERSION);
+    out.extend_from_slice(&count.to_le_bytes());
+    for (&(chat_key, topic_id), &pref) in non_default {
+        out.extend_from_slice(&chat_key.to_le_bytes());
+        match topic_id {
+            Some(tid) => {
+                out.push(1);
+                out.extend_from_slice(&tid.to_le_bytes());
+            }
+            None => out.push(0),
+        }
+        out.push(pref.to_byte());
+    }
+    write_and_flush(&key, &out)
 }
 
 /// Loads the persisted dark theme override (`CGPR` v1).
@@ -1214,6 +1288,14 @@ pub fn save_media(key: &str, bytes: &[u8]) -> Result<(), ClientError> {
     let blob_key = media_blob_key(key);
     blob_store().write_cached(STORE_NAMESPACE, &blob_key, bytes)?;
     Ok(())
+}
+
+/// Removes one cached media blob stored under `media_<key>`, if present.
+pub fn remove_media(key: &str) {
+    let blob_key = media_blob_key(key);
+    if let Err(error) = blob_store().remove(STORE_NAMESPACE, &blob_key) {
+        log::warn!("failed to remove cached media blob {blob_key}: {error}");
+    }
 }
 
 // A sent file must stay available through the server ID used by playback and export.

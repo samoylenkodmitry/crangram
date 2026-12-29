@@ -20,8 +20,8 @@ use cranpose::{
     AsyncImage, DisposableEffect,
     prelude::{
         Alignment, Box, BoxSpec, CollectEvents, Color, Column, ColumnSpec, ContentScale,
-        ImageRequest, LinearArrangement, Modifier, Row, RowSpec, Text, TextWithOptions,
-        VerticalAlignment, composable, window_insets,
+        GraphicsLayer, ImageRequest, LinearArrangement, Modifier, Row, RowSpec, Text,
+        TextWithOptions, VerticalAlignment, composable, window_insets,
     },
     text::FontWeight,
     widgets::{DialogSpec, FlowRow, FlowSpec},
@@ -42,14 +42,19 @@ use cranpose_services::{
     MediaCommand, MediaMetadata, acquire_background_work, rememberMediaCommands, set_media_metadata,
 };
 #[cfg(feature = "video")]
-use cranpose_services::{MediaItem, PlayerState, rememberPlayerState};
+use cranpose_services::{
+    MediaItem, PlayerState, TrackSelectionParameters, TrackType, rememberPlayerState,
+};
 
 #[cfg(not(feature = "video"))]
 use crate::{icons::VectorIcon, widgets::format_duration};
 use crate::{
     icons::{IconButtonSpec, IconKind, VectorIconButton},
     motion::{Entrance, entering},
-    presentation::{ActiveAudio, ActiveRoundVideo, ActiveVideo, MediaPlayerViewModel},
+    presentation::{
+        ActiveAudio, ActiveRoundVideo, ActiveVideo, MediaPlayerViewModel, VideoDisplayMode,
+        VideoQualityPreset, VideoRotation,
+    },
     theme::{CrangramPalette, text_style},
     widgets::{Callback, GlassHairline, PillButton, content_image_key, single_line_options},
 };
@@ -415,19 +420,62 @@ pub(crate) fn VideoPlayerSlot(media_vm: Handle<MediaPlayerViewModel>, palette: C
     let Some(video) = state.active_video else {
         return;
     };
+    let rotation = state.video_rotation;
+    let captions_enabled = state.video_captions_enabled;
+    let quality = state.video_quality;
+    if state.video_display_mode == VideoDisplayMode::PictureInPicture {
+        VideoPipMiniPlayer(
+            video,
+            rotation,
+            captions_enabled,
+            quality,
+            media_vm,
+            palette,
+        );
+        return;
+    }
     crate::glass::GlassDialog(
         DialogSpec::default().with_window_insets(false),
         move |_| media_vm.get().on_close_video(),
         move || {
-            VideoPlayerModalBody(video.clone(), media_vm, palette);
+            VideoPlayerModalBody(
+                video.clone(),
+                rotation,
+                captions_enabled,
+                quality,
+                media_vm,
+                palette,
+            );
         },
     );
+}
+
+#[cfg(feature = "video")]
+fn apply_video_track_preferences(
+    player: &cranpose_services::Player,
+    captions_enabled: bool,
+    quality: VideoQualityPreset,
+) {
+    let mut params = TrackSelectionParameters::default();
+    params = if captions_enabled {
+        params.with_enabled_type(TrackType::Text)
+    } else {
+        params.with_disabled_type(TrackType::Text)
+    };
+    if let Some((width, height, bitrate)) = quality.cap() {
+        params = params.with_max_video_size(width, height);
+        params.max_video_bitrate = Some(bitrate);
+    }
+    player.set_track_selection_parameters(params);
 }
 
 #[cfg(feature = "video")]
 #[composable]
 fn VideoPlayerModalBody(
     video: ActiveVideo,
+    rotation: VideoRotation,
+    captions_enabled: bool,
+    quality: VideoQualityPreset,
     media_vm: Handle<MediaPlayerViewModel>,
     palette: CrangramPalette,
 ) {
@@ -456,6 +504,10 @@ fn VideoPlayerModalBody(
             })
         });
     }
+    let track_player = player.clone();
+    LaunchedEffect((player.id(), captions_enabled, quality), async move |_| {
+        apply_video_track_preferences(&track_player, captions_enabled, quality);
+    });
     UnhandledKeyEvents(move |event| {
         let closes = event.type_() == KeyEventType::KeyDown && event.key() == Key::Escape;
         if closes {
@@ -468,20 +520,272 @@ fn VideoPlayerModalBody(
         stated_duration: seconds(video.duration_secs),
         ..VideoPlayerSpec::new(video.title.clone())
     };
-    VideoPlayer(
-        player,
-        player_background(),
-        spec,
+    let angle = rotation.degrees();
+    Box(player_background(), BoxSpec::new(), move || {
+        let player_inner = player.clone();
+        let thumb = video.thumb_bytes.clone();
+        let title = video.title.clone();
+        let spec_inner = spec.clone();
+        Column(
+            Modifier::empty().fill_max_size(),
+            ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
+            move || {
+                let player_view = player_inner.clone();
+                let thumb_view = thumb.clone();
+                let title_view = title.clone();
+                let spec_view = spec_inner.clone();
+                Box(
+                    Modifier::empty()
+                        .fill_max_width()
+                        .weight(1.0)
+                        .graphics_layer(move || GraphicsLayer {
+                            rotation_z: angle,
+                            ..Default::default()
+                        }),
+                    BoxSpec::new(),
+                    move || {
+                        let thumb_shutter = thumb_view.clone();
+                        let title_shutter = title_view.clone();
+                        VideoPlayer(
+                            player_view.clone(),
+                            Modifier::empty().fill_max_size(),
+                            spec_view.clone(),
+                            move || {
+                                ThumbShutter(
+                                    chat,
+                                    message_id,
+                                    thumb_shutter.clone(),
+                                    title_shutter.clone(),
+                                    ContentScale::Fit,
+                                );
+                            },
+                            move || VideoActions(chat, message_id, media_vm, palette),
+                        );
+                    },
+                );
+                VideoControlsBar(rotation, captions_enabled, quality, media_vm, palette);
+            },
+        );
+    });
+}
+
+#[composable]
+fn VideoControlsBar(
+    rotation: VideoRotation,
+    captions_enabled: bool,
+    quality: VideoQualityPreset,
+    media_vm: Handle<MediaPlayerViewModel>,
+    palette: CrangramPalette,
+) {
+    let dark_pill = Color::from_rgba_u8(255, 255, 255, 28);
+    let active_pill = palette.accent;
+    let light_fg = Color::from_rgb_u8(245, 248, 252);
+    FlowRow(
+        Modifier::empty()
+            .fill_max_width()
+            .test_tag("video-controls-bar"),
+        FlowSpec::new()
+            .main_axis_spacing(8.0)
+            .cross_axis_spacing(6.0),
         move || {
-            ThumbShutter(
-                chat,
-                message_id,
-                video.thumb_bytes.clone(),
-                video.title.clone(),
-                ContentScale::Fit,
+            PillButton(
+                format!("Rotate {}", rotation.label()),
+                if rotation == VideoRotation::Deg0 {
+                    dark_pill
+                } else {
+                    active_pill
+                },
+                light_fg,
+                Modifier::empty().test_tag("video-rotate-btn"),
+                move || media_vm.get().on_rotate_video(),
+            );
+            PillButton(
+                if captions_enabled {
+                    "CC: On".to_owned()
+                } else {
+                    "CC: Off".to_owned()
+                },
+                if captions_enabled {
+                    active_pill
+                } else {
+                    dark_pill
+                },
+                light_fg,
+                Modifier::empty().test_tag("video-captions-btn"),
+                move || media_vm.get().on_toggle_video_captions(),
+            );
+            PillButton(
+                format!("Quality: {}", quality.label()),
+                if quality == VideoQualityPreset::Auto {
+                    dark_pill
+                } else {
+                    active_pill
+                },
+                light_fg,
+                Modifier::empty().test_tag("video-quality-btn"),
+                move || media_vm.get().on_cycle_video_quality(),
+            );
+            PillButton(
+                "PiP".to_owned(),
+                dark_pill,
+                light_fg,
+                Modifier::empty().test_tag("video-pip-btn"),
+                move || media_vm.get().on_toggle_video_pip(),
             );
         },
-        move || VideoActions(chat, message_id, media_vm, palette),
+    );
+}
+
+#[composable]
+fn VideoPipMiniPlayer(
+    video: ActiveVideo,
+    rotation: VideoRotation,
+    captions_enabled: bool,
+    quality: VideoQualityPreset,
+    media_vm: Handle<MediaPlayerViewModel>,
+    palette: CrangramPalette,
+) {
+    let insets = window_insets().safe_area;
+    let chat = video.stream.chat();
+    let message_id = video.stream.message_id();
+    let title = video.title.clone();
+    let thumb = video.thumb_bytes.clone();
+    let angle = rotation.degrees();
+
+    #[cfg(feature = "video")]
+    let pip_player = {
+        let player = rememberPlayer();
+        let item = MediaItem::from_source(video.stream.clone(), &*video.mime_type);
+        let handle = player.clone();
+        let stream = video.stream.clone();
+        let duration = video.duration_secs;
+        let start = video.start;
+        DisposableEffect((player.id(), stream.clone()), move |scope| {
+            handle.set_media_items(vec![item], 0, start);
+            handle.prepare();
+            handle.play();
+            scope.on_dispose(move || {
+                let position = if handle.playback_state() == PlayerState::Ended {
+                    Duration::ZERO
+                } else {
+                    handle.current_position()
+                };
+                media_vm
+                    .get()
+                    .on_video_position(&stream, duration, position);
+            })
+        });
+        let track_player = player.clone();
+        LaunchedEffect((player.id(), captions_enabled, quality), async move |_| {
+            apply_video_track_preferences(&track_player, captions_enabled, quality);
+        });
+        player
+    };
+    #[cfg(not(feature = "video"))]
+    let _ = (captions_enabled, quality);
+
+    Box(
+        Modifier::empty().fill_max_size().padding_each(
+            insets.left + 12.0,
+            insets.top + 12.0,
+            insets.right + 12.0,
+            insets.bottom + 72.0,
+        ),
+        BoxSpec::new().content_alignment(Alignment::BOTTOM_END),
+        move || {
+            let title_card = title.clone();
+            let thumb_card = thumb.clone();
+            #[cfg(feature = "video")]
+            let player_card = pip_player.clone();
+            Column(
+                crate::glass::panel(
+                    Modifier::empty().width(248.0).test_tag("video-pip-overlay"),
+                    16.0,
+                    Color::from_rgba_u8(12, 18, 28, 232),
+                )
+                .padding(8.0),
+                ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(6.0)),
+                move || {
+                    let thumb_frame = thumb_card.clone();
+                    let title_frame = title_card.clone();
+                    #[cfg(feature = "video")]
+                    let player_frame = player_card.clone();
+                    Box(
+                        Modifier::empty()
+                            .fill_max_width()
+                            .height(132.0)
+                            .clip_to_bounds()
+                            .graphics_layer(move || GraphicsLayer {
+                                rotation_z: angle,
+                                ..Default::default()
+                            }),
+                        BoxSpec::new().content_alignment(Alignment::CENTER),
+                        move || {
+                            #[cfg(feature = "video")]
+                            {
+                                let thumb_shutter = thumb_frame.clone();
+                                let title_shutter = title_frame.clone();
+                                ContentFrame(
+                                    player_frame.clone(),
+                                    Modifier::empty().fill_max_size(),
+                                    ContentScale::Fit,
+                                    move || {
+                                        ThumbShutter(
+                                            chat,
+                                            message_id,
+                                            thumb_shutter.clone(),
+                                            title_shutter.clone(),
+                                            ContentScale::Fit,
+                                        );
+                                    },
+                                );
+                            }
+                            #[cfg(not(feature = "video"))]
+                            ThumbShutter(
+                                chat,
+                                message_id,
+                                thumb_frame.clone(),
+                                title_frame.clone(),
+                                ContentScale::Fit,
+                            );
+                        },
+                    );
+                    let title_bar = title_card.clone();
+                    Row(
+                        Modifier::empty().fill_max_width(),
+                        RowSpec::new()
+                            .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
+                            .vertical_alignment(VerticalAlignment::CenterVertically),
+                        move || {
+                            TextWithOptions(
+                                title_bar.clone(),
+                                Modifier::empty().weight(1.0),
+                                text_style(
+                                    12.0,
+                                    FontWeight::SEMI_BOLD,
+                                    Color::from_rgb_u8(240, 244, 248),
+                                ),
+                                single_line_options(),
+                            );
+                            PillButton(
+                                "Expand".to_owned(),
+                                palette.accent,
+                                palette.text_on_accent,
+                                Modifier::empty().test_tag("video-pip-expand-btn"),
+                                move || media_vm.get().on_expand_video_from_pip(),
+                            );
+                            PillButton(
+                                "Close".to_owned(),
+                                Color::from_rgba_u8(255, 255, 255, 28),
+                                Color::from_rgb_u8(245, 248, 252),
+                                Modifier::empty().test_tag("video-pip-close-btn"),
+                                move || media_vm.get().on_close_video(),
+                            );
+                        },
+                    );
+                },
+            );
+        },
     );
 }
 
@@ -514,6 +818,9 @@ fn VideoActions(
 #[composable]
 fn VideoPlayerModalBody(
     video: ActiveVideo,
+    rotation: VideoRotation,
+    captions_enabled: bool,
+    quality: VideoQualityPreset,
     media_vm: Handle<MediaPlayerViewModel>,
     palette: CrangramPalette,
 ) {
@@ -521,6 +828,7 @@ fn VideoPlayerModalBody(
     let message_id = video.stream.message_id();
     let title = video.title;
     let thumb = video.thumb_bytes;
+    let angle = rotation.degrees();
     Column(
         player_background(),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(12.0)),
@@ -548,7 +856,13 @@ fn VideoPlayerModalBody(
             let thumb_box = thumb.clone();
             let title_box = title.clone();
             Box(
-                Modifier::empty().fill_max_width().weight(1.0),
+                Modifier::empty()
+                    .fill_max_width()
+                    .weight(1.0)
+                    .graphics_layer(move || GraphicsLayer {
+                        rotation_z: angle,
+                        ..Default::default()
+                    }),
                 BoxSpec::new().content_alignment(Alignment::CENTER),
                 move || {
                     ThumbShutter(
@@ -560,6 +874,7 @@ fn VideoPlayerModalBody(
                     );
                 },
             );
+            VideoControlsBar(rotation, captions_enabled, quality, media_vm, palette);
             Text(
                 "Video playback is unavailable on this build — tap Save to export.",
                 Modifier::empty(),

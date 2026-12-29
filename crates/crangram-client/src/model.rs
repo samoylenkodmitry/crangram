@@ -4367,4 +4367,11 @@ pub enum ClientCommand {
     CancelAddAccount,
     /// Signs out one specific account independently and clears only its local stores (`A05`).
     SignOutAccount(crate::AccountKey),
+    /// Updates and syncs the link-preview preference (`no_webpage` / `invert_media`) for a draft (`M04`).
+    SetDraftPreviewPreference {
+        /// Target chat or forum topic draft.
+        target: crate::client::DraftTarget,
+        /// Desired link-preview preference.
+        preference: crate::DraftPreviewPreference,
+    },
 }

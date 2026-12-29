@@ -99,6 +99,7 @@ pub use chat_stats::{
 };
 pub mod checklists;
 pub mod client;
+pub use client::DraftPreviewPreference;
 mod community_discovery;
 pub use community_discovery::{
     CommunityCollapseState, CommunityDetailView, CommunityDiscoveryState, CommunityDiscoveryTab,
@@ -380,7 +381,8 @@ pub use profile_media::{
 };
 pub use qr::QrMatrix;
 pub use rich_text::{
-    RichText, encode_entities, parse_clipboard_html, parse_markdown, rebase_spans,
+    RichText, encode_entities, format_entities_as_markdown, parse_clipboard_html, parse_markdown,
+    rebase_spans,
 };
 pub use scheduled::*;
 pub use send_as::{SendAsOption, SendAsState};
