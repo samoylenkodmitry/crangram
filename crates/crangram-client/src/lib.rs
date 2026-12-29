@@ -272,11 +272,12 @@ pub use stickers_gifs::{
 pub mod storage;
 mod stories;
 pub use stories::{
-    ActiveStoryViewer, DEFAULT_STORY_PERIOD_SECS, MAX_STORY_MEDIA_BYTES, PeerStoriesTrayItem,
-    STORY_COLLECTION_PAGE_LIMIT, STORY_EXPIRATION_PRESETS, STORY_VIEWS_PAGE_LIMIT, StoriesState,
-    StoryAudience, StoryCollectionKind, StoryDraft, StoryEditDraft, StoryEntry, StoryMediaKind,
-    StoryMuteAction, StoryPinAction, StoryPublishUpload, StoryStepDirection, StoryViewerRow,
-    StoryViewersPage, StoryViewersState, validate_story_draft,
+    ActiveStoryViewer, ChannelStoryQuota, DEFAULT_STORY_PERIOD_SECS, MAX_STORY_MEDIA_BYTES,
+    PeerStoriesTrayItem, STORY_COLLECTION_PAGE_LIMIT, STORY_EXPIRATION_PRESETS,
+    STORY_VIEWS_PAGE_LIMIT, StoriesState, StoryAudience, StoryCollectionKind, StoryDraft,
+    StoryEditDraft, StoryEntry, StoryMediaKind, StoryMuteAction, StoryPinAction,
+    StoryPublishUpload, StoryStepDirection, StoryViewerRow, StoryViewersPage, StoryViewersState,
+    validate_story_draft,
 };
 mod stream_queue;
 mod topic_history;

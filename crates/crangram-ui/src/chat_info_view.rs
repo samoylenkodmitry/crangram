@@ -513,6 +513,20 @@ fn ChatInfoContents(
                                             );
                                             GlassVerticalDivider(palette, 26.0);
                                             ProfileAction(
+                                                IconKind::Photo,
+                                                "Story",
+                                                "chat-info-channel-story-btn",
+                                                palette,
+                                                move || {
+                                                    services.get().telegram.dispatch(
+                                                        ClientCommand::OpenChannelStoryComposer {
+                                                            channel: chat,
+                                                        },
+                                                    );
+                                                },
+                                            );
+                                            GlassVerticalDivider(palette, 26.0);
+                                            ProfileAction(
                                                 IconKind::Search,
                                                 "Similar",
                                                 "chat-info-similar-btn",

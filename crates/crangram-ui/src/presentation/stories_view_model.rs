@@ -79,6 +79,11 @@ impl StoriesViewModel {
         self.telegram.dispatch(ClientCommand::PublishStory(draft));
     }
 
+    pub(crate) fn on_publish_channel(&self, channel: ChatId, draft: StoryDraft) {
+        self.telegram
+            .dispatch(ClientCommand::PublishChannelStory { channel, draft });
+    }
+
     pub(crate) fn on_edit(&self, draft: StoryEditDraft) {
         self.telegram.dispatch(ClientCommand::EditStory(draft));
     }

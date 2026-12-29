@@ -915,6 +915,14 @@ pub(crate) enum PendingRpc {
     SendStory {
         seq: u64,
     },
+    CanSendStory {
+        channel: ChatId,
+        seq: u64,
+    },
+    GetBoostsStatus {
+        channel: ChatId,
+        seq: u64,
+    },
     EditStory(Box<stories::PendingStoryEdit>),
     DeleteStory {
         peer: ChatId,
@@ -3098,8 +3106,14 @@ impl TelegramClient {
                 message,
             } => stories::handle_report_story(self, peer, story_id, message),
             ClientCommand::OpenStoryComposer => stories::handle_open_composer(self),
+            ClientCommand::OpenChannelStoryComposer { channel } => {
+                stories::handle_open_channel_composer(self, channel);
+            }
             ClientCommand::CloseStoryComposer => stories::handle_close_composer(self),
             ClientCommand::PublishStory(draft) => stories::handle_publish_story(self, draft),
+            ClientCommand::PublishChannelStory { channel, draft } => {
+                stories::handle_publish_channel_story(self, channel, draft);
+            }
             ClientCommand::EditStory(draft) => stories::handle_edit_story(self, draft),
             ClientCommand::DeleteStory { peer, story_id } => {
                 stories::handle_delete_story(self, peer, story_id);
@@ -4692,6 +4706,12 @@ impl TelegramClient {
             }
             PendingRpc::ReportStory { seq } => stories::on_story_reported(self, seq),
             PendingRpc::SendStory { seq } => stories::on_story_published(self, seq, body, now_ms),
+            PendingRpc::CanSendStory { channel, seq } => {
+                stories::on_can_send_story(self, channel, seq, body);
+            }
+            PendingRpc::GetBoostsStatus { channel, seq } => {
+                stories::on_boosts_status(self, channel, seq, body);
+            }
             PendingRpc::EditStory(pending) => {
                 stories::on_story_edited(self, *pending, body, now_ms);
             }
@@ -5773,6 +5793,14 @@ impl TelegramClient {
             PendingRpc::ReadStories | PendingRpc::IncrementStoryViews => return,
             PendingRpc::SendStory { seq } => {
                 stories::on_publish_error(self, seq, &error);
+                return;
+            }
+            PendingRpc::CanSendStory { channel, seq } => {
+                stories::on_can_send_story_error(self, channel, seq, &error);
+                return;
+            }
+            PendingRpc::GetBoostsStatus { channel, seq } => {
+                stories::on_boosts_status_error(self, channel, seq);
                 return;
             }
             PendingRpc::GetStoriesCollection { seq, .. } => {
