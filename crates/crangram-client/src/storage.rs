@@ -958,6 +958,7 @@ fn decode_stored_secret_msg(r: &mut SliceReader<'_>) -> Result<StoredSecretMessa
             views: None,
             post_author: None,
             grouped_id: None,
+            fact_check: None,
         },
         expires_at_ms,
     })

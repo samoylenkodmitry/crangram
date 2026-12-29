@@ -784,6 +784,68 @@ pub(crate) fn on_remote_reactions(
     }
 }
 
+pub(crate) fn mutate_fact_check(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    message_id: i64,
+    f: &mut impl FnMut(&mut crate::MessageFactCheck),
+) -> bool {
+    let mut found = false;
+    if for_message_mut(c, chat, message_id, |msg| {
+        if let Some(fc) = msg.fact_check.as_mut() {
+            f(fc);
+            found = true;
+        }
+    }) && found
+    {
+        c.mark_dirty_slices(DirtySlices::DISCUSSION);
+        return true;
+    }
+    false
+}
+
+pub(crate) fn replace_fact_check(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    message_id: i64,
+    updated: Option<crate::MessageFactCheck>,
+) {
+    if for_message_mut(c, chat, message_id, |msg| {
+        msg.fact_check.clone_from(&updated);
+    }) {
+        c.mark_dirty_slices(DirtySlices::DISCUSSION);
+    }
+}
+
+pub(crate) fn on_fact_check_disconnected(c: &mut TelegramClient) -> bool {
+    let Some(session) = &mut c.discussion else {
+        return false;
+    };
+    let has_loading = session
+        .view
+        .messages
+        .iter()
+        .chain(session.view.root_messages.iter())
+        .any(|m| m.fact_check.as_ref().is_some_and(|fc| fc.loading));
+    if !has_loading {
+        return false;
+    }
+    let view = Arc::make_mut(&mut session.view);
+    for msg in view
+        .messages
+        .iter_mut()
+        .chain(view.root_messages.iter_mut())
+    {
+        if let Some(fc) = msg.fact_check.as_mut()
+            && fc.loading
+        {
+            fc.loading = false;
+            fc.error = Some("Disconnected from Telegram".into());
+        }
+    }
+    true
+}
+
 pub(crate) fn on_poll_update(c: &mut TelegramClient, update: &types::UpdateMessagePoll) -> bool {
     let Some(session) = &mut c.discussion else {
         return false;

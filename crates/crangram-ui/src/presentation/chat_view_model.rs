@@ -639,6 +639,11 @@ impl ChatViewModel {
         }
     }
 
+    pub(crate) fn on_refresh_fact_check(&self, chat: ChatId, message_id: i64) {
+        self.telegram
+            .dispatch(ClientCommand::RefreshFactCheck { chat, message_id });
+    }
+
     pub(crate) fn on_toggle_reaction(&self, chat: ChatId, message_id: i64, emoji: String) {
         self.telegram.dispatch(ClientCommand::ToggleReaction {
             chat,
