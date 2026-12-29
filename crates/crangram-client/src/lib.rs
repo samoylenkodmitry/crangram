@@ -42,6 +42,7 @@ pub use history_day::{HistoryDay, SearchDates};
 mod history_page;
 pub use history_page::HistoryExtent;
 pub mod invite_links;
+pub mod instant_view;
 mod link_preview;
 pub mod location_contact;
 pub use link_preview::{LinkPreview, PreviewLayout, PreviewSize, preview_links};
@@ -61,6 +62,7 @@ pub use admin_log::{
 pub mod model;
 mod notification_link;
 pub use notification_link::NotificationLink;
+pub mod notify_settings;
 mod pinned;
 pub use pinned::PinnedListState;
 pub mod polls;
@@ -93,6 +95,7 @@ pub use transcribe_translate::{
     TranslationStatus, attachment_supports_transcription, detect_language_hint,
     language_display_name, normalize_language_code,
 };
+pub mod two_step;
 pub mod updates;
 mod website_access;
 
@@ -127,7 +130,16 @@ pub use invite_links::{
     ChatInviteLinkView, ChatInvitesState, CreateInviteLinkSpec, EditInviteLinkSpec,
     JoinRequestDecision, PendingJoinRequestView,
 };
+pub use instant_view::{
+    InstantViewBlock, InstantViewButton, InstantViewCaption, InstantViewLink,
+    InstantViewLinkTarget, InstantViewListItem, InstantViewNavEntry, InstantViewPage,
+    InstantViewRelatedArticle, InstantViewState, InstantViewTableCell, InstantViewText,
+};
 pub use model::*;
+pub use notify_settings::{
+    NotifyCategory, NotifyExceptionEntry, NotifyMutePreset, NotifySettingsPatch,
+    NotifySettingsSlot, NotifySettingsState, NotifySound, NotifyTarget, PeerNotifyConfig,
+};
 pub use polls::{
     MAX_POLL_OPTION_CHARS, MAX_POLL_OPTIONS, MAX_POLL_QUESTION_CHARS, MAX_POLL_SOLUTION_CHARS,
     MIN_POLL_OPTIONS, PollDraft, PollValidationError, PollVoterEntry, PollVotersState,
@@ -138,5 +150,9 @@ pub use rich_text::{
 };
 pub use scheduled::*;
 pub use send_as::{SendAsOption, SendAsState};
+pub use two_step::{
+    MAX_TWO_STEP_HINT_CHARS, MIN_TWO_STEP_PASSWORD_CHARS, SensitiveText, TwoStepPasswordDraft,
+    TwoStepState, validate_new_password, validate_recovery_email,
+};
 pub use updates::base64url_encode;
 pub use website_access::{Website, WebsiteAccess, WebsiteId, WebsiteRevocation, WebsiteStatus};

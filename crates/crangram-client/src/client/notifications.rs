@@ -31,10 +31,18 @@ pub(super) fn incoming_call(c: &TelegramClient, id: i64, peer: &str) {
 pub(super) fn secret(c: &TelegramClient, id: i32, peer: &str, body: &str) {
     let chat = ChatId::Secret(id);
     if c.active_chat != Some(chat)
-        && !c
-            .mutes
-            .muted(chat, None, cranpose_services::unix_time_secs() as i32)
+        && !super::notify_settings::effective_muted(
+            c,
+            chat,
+            None,
+            cranpose_services::unix_time_secs() as i32,
+        )
     {
+        let body = if super::notify_settings::effective_show_previews(c, chat) {
+            body
+        } else {
+            ""
+        };
         post(c, Target::Secret(id), peer, body);
     }
 }
@@ -50,6 +58,11 @@ pub(super) fn message(
     if let Ok(id) = i32::try_from(id)
         && id > 0
     {
+        let body = if super::notify_settings::effective_show_previews(c, chat) {
+            body
+        } else {
+            ""
+        };
         post(c, Target::Message { chat, id, topic }, title, body);
     }
 }

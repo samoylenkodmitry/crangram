@@ -128,9 +128,19 @@ pub(crate) fn AuthView(services: Handle<AppServices>, palette: CrangramPalette) 
                                 );
                             });
                         }
-                        AuthStage::EnterPassword { hint } => {
+                        AuthStage::EnterPassword { hint, has_recovery } => {
                             PasswordForm(
                                 hint,
+                                has_recovery,
+                                s.auth_busy,
+                                s.connection == ConnectionStatus::Connected,
+                                palette,
+                                vm,
+                            );
+                        }
+                        AuthStage::RecoverPassword { email_pattern, .. } => {
+                            RecoverPasswordForm(
+                                email_pattern,
                                 s.auth_busy,
                                 s.connection == ConnectionStatus::Connected,
                                 palette,
@@ -557,6 +567,7 @@ fn PhoneForm(
 #[composable]
 fn PasswordForm(
     hint: String,
+    has_recovery: bool,
     busy: bool,
     connected: bool,
     palette: CrangramPalette,
@@ -632,6 +643,18 @@ fn PasswordForm(
                 Modifier::empty().fill_max_width(),
                 move || submit_btn.call(),
             );
+            if has_recovery {
+                PillButtonEnabled(
+                    "Forgot password?".to_string(),
+                    palette.surface,
+                    palette.accent_text,
+                    !busy && connected,
+                    Modifier::empty()
+                        .fill_max_width()
+                        .test_tag("auth-forgot-password"),
+                    move || vm.get().on_request_password_recovery(),
+                );
+            }
             PillButtonEnabled(
                 "Log Out".to_string(),
                 palette.surface,
@@ -639,6 +662,87 @@ fn PasswordForm(
                 !busy,
                 Modifier::empty().fill_max_width(),
                 move || vm.get().on_log_out(),
+            );
+        },
+    );
+}
+
+#[composable]
+fn RecoverPasswordForm(
+    email_pattern: String,
+    busy: bool,
+    connected: bool,
+    palette: CrangramPalette,
+    vm: Handle<AuthViewModel>,
+) {
+    let code_state = remember(|| TextFieldState::new("")).with(|s| *s);
+    let error_msg = rememberMutableStateOf(|| None::<String>);
+
+    let submit = Callback::new(move || {
+        if busy || !connected {
+            return;
+        }
+        let code = code_state.text().trim().to_owned();
+        if code.is_empty() {
+            error_msg.set(Some(
+                "Enter the recovery code sent to your email.".to_string(),
+            ));
+            return;
+        }
+        error_msg.set(None);
+        vm.get().on_submit_recovery_code(code);
+    });
+
+    Column(
+        Modifier::empty()
+            .fill_max_width()
+            .test_tag("auth-recover-password-form"),
+        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
+        move || {
+            Text(
+                format!("Enter the recovery code sent to {email_pattern}."),
+                Modifier::empty(),
+                text_style(13.0, FontWeight::NORMAL, palette.text_secondary),
+            );
+            StyledTextField(
+                code_state,
+                InputFieldSpec::single_line("Recovery code").with_submit(submit.clone()),
+                Modifier::empty()
+                    .fill_max_width()
+                    .test_tag("auth-recovery-code-input"),
+                palette,
+            );
+            if let Some(err) = error_msg.get() {
+                Text(
+                    err,
+                    Modifier::empty(),
+                    text_style(12.0, FontWeight::MEDIUM, palette.danger_red),
+                );
+            }
+            let submit_btn = submit.clone();
+            PillButtonEnabled(
+                if busy {
+                    "Recovering…".to_string()
+                } else {
+                    "Recover Account".to_string()
+                },
+                palette.accent,
+                palette.text_on_accent,
+                !busy && connected,
+                Modifier::empty()
+                    .fill_max_width()
+                    .test_tag("auth-recovery-submit"),
+                move || submit_btn.call(),
+            );
+            PillButtonEnabled(
+                "Back to Password".to_string(),
+                palette.surface,
+                palette.text_primary,
+                !busy,
+                Modifier::empty()
+                    .fill_max_width()
+                    .test_tag("auth-recovery-back"),
+                move || vm.get().on_cancel_password_recovery(),
             );
         },
     );
