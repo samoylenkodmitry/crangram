@@ -1,7 +1,9 @@
 //! Confirm against the exact queued message the user selected.
 
 use coroflow::{MainScope, MutableStateFlow, StateFlow};
-use crangram_client::{ChatId, ClientCommand, OutboxStatus, ScheduledAction, ScheduledMessage};
+use crangram_client::{
+    ClientCommand, OutboxStatus, ScheduledAction, ScheduledMessage, client::DraftTarget,
+};
 
 use crate::data::TelegramRepository;
 
@@ -22,16 +24,16 @@ impl Selection {
 
 pub(crate) struct OutboxViewModel {
     _scope: MainScope,
-    chat: ChatId,
+    target: DraftTarget,
     telegram: TelegramRepository,
     selection: MutableStateFlow<Option<Selection>>,
 }
 
 impl OutboxViewModel {
-    pub(crate) fn new(scope: MainScope, chat: ChatId, telegram: TelegramRepository) -> Self {
+    pub(crate) fn new(scope: MainScope, target: DraftTarget, telegram: TelegramRepository) -> Self {
         Self {
             _scope: scope,
-            chat,
+            target,
             telegram,
             selection: MutableStateFlow::new(None),
         }
@@ -60,7 +62,8 @@ impl OutboxViewModel {
         };
         self.selection.set(None);
         if !self.telegram.outbox().value().is_some_and(|view| {
-            view.chat == self.chat
+            view.chat == self.target.chat
+                && view.topic_id == self.target.topic_id
                 && view.status == OutboxStatus::Ready
                 && view.messages.contains(choice.message())
         }) {
@@ -78,7 +81,11 @@ impl OutboxViewModel {
     }
 
     fn dispatch(&self, action: ScheduledAction) {
-        self.telegram
-            .dispatch(ClientCommand::Scheduled(self.chat, action));
+        if self.telegram.outbox().value().is_some_and(|view| {
+            view.chat == self.target.chat && view.topic_id == self.target.topic_id
+        }) {
+            self.telegram
+                .dispatch(ClientCommand::Scheduled(self.target.chat, action));
+        }
     }
 }

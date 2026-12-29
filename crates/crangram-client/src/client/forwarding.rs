@@ -50,6 +50,31 @@ pub(super) fn send_many(
     );
 }
 
+// A linked group and its channel use independent message IDs. Use the
+// current discussion rows for both album expansion and permission checks.
+fn source_rows<'a>(c: &'a TelegramClient, batch: &ForwardBatch) -> &'a [crate::ChatMessage] {
+    if let Some(session) = &c.discussion {
+        let view = &session.view;
+        let root_chat = view
+            .root_chat
+            .unwrap_or(ChatId::Channel(view.target.channel_id));
+        if root_chat == batch.source
+            && view
+                .root_messages
+                .iter()
+                .any(|m| batch.message_ids.iter().any(|id| i64::from(*id) == m.id))
+        {
+            return &view.root_messages;
+        }
+        if view.group_chat == Some(batch.source) {
+            return &view.messages;
+        }
+    }
+    c.messages
+        .get(&batch.source.stable_key())
+        .map_or(&[], Vec::as_slice)
+}
+
 pub(super) fn send_batch(c: &mut TelegramClient, batch: ForwardBatch) {
     if !c.link.is_ready() {
         c.status_banner = Some("Reconnect before forwarding".into());
@@ -66,10 +91,7 @@ pub(super) fn send_batch(c: &mut TelegramClient, batch: ForwardBatch) {
         c.mark_dirty();
         return;
     };
-    let list = c
-        .messages
-        .get(&batch.source.stable_key())
-        .map_or(&[][..], Vec::as_slice);
+    let list = source_rows(c, &batch);
     let profile = c
         .chat_info
         .as_ref()
