@@ -207,3 +207,53 @@ fn tapped_rich_links_keep_the_full_post_address_and_review_invites() {
         }
     }
 }
+
+#[test]
+fn tag_taps_keep_the_conversation_open_and_search_for_the_full_tag() {
+    for (tag, kind) in [
+        ("#тег", TextStyleKind::Hashtag),
+        ("$TEST", TextStyleKind::Cashtag),
+    ] {
+        let mut snap = conversation();
+        let target = snap.active_chat.expect("active chat");
+        snap.active_messages[0].text = tag.into();
+        snap.active_messages[0].entities = vec![TextSpan {
+            start: 0,
+            end: tag.len(),
+            kind,
+        }];
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&commands);
+        let time = Rc::new(coroflow::TestScheduler::new());
+        let mut robot = support::render_with_scheduler(
+            snap,
+            move |cmd| sink.borrow_mut().push(cmd),
+            Some(Rc::clone(&time)),
+        );
+        robot.set_viewport(320, 568);
+        robot.wait_for_motion();
+        assert!(robot.find_by_text(tag).click());
+        robot.wait_for_motion();
+        time.advance_until_idle();
+        robot.wait_for_motion();
+        assert!(robot.find_by_tag("in-chat-search-input").click());
+        time.run_current();
+        robot.wait_for_motion();
+        assert!(robot.shell_mut().on_paste(" later"));
+        time.run_current();
+        robot.wait_for_motion();
+        time.advance_until_idle();
+        robot.wait_for_motion();
+        let commands = commands.borrow();
+        let extended = format!("{tag} later");
+        assert!(commands.iter().any(|cmd| matches!(cmd,
+            ClientCommand::SearchChatMessages{chat,query} if *chat==target && query.text==extended
+        )));
+
+        assert!(!commands.iter().any(|cmd| matches!(
+            cmd,
+            ClientCommand::OpenChat(None) | ClientCommand::Search(_)
+        )));
+        assert_eq!(commands.iter().filter(|cmd|matches!(cmd,ClientCommand::SearchChatMessages{chat,query} if *chat==target&&query.text==tag)).count(),1);
+    }
+}

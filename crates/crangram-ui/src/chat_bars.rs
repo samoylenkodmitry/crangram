@@ -164,6 +164,18 @@ pub(crate) fn InChatSearchBar(
     let field = remember(|| TextFieldState::new("")).with(|s| *s);
     let selected_idx = rememberMutableStateOf(|| 0_usize);
     let requested_index = rememberMutableStateOf(|| None::<usize>);
+    CollectFlow(chat_id, vm.get().pending_tag(), move |tag| {
+        if let Some(tag) = tag {
+            field.edit(|buffer| {
+                buffer.clear();
+                buffer.insert(&tag);
+                buffer.place_cursor_at_end();
+            });
+            requested_index.set(None);
+            selected_idx.set(0);
+            vm.get().on_tag_shown(&tag);
+        }
+    });
     CollectFlow(
         chat_id,
         search_queries(snapshotFlow(move || field.text())),
