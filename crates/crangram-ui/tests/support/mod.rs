@@ -181,6 +181,7 @@ pub(crate) fn conversation() -> AppSnapshot {
         proxy_diagnostics: crangram_client::ProxyDiagnosticsState::default(),
         data_portability: crangram_client::DataPortabilityState::default(),
         appearance_prefs: crangram_client::AppearancePrefsState::default(),
+        localization: crangram_client::LocalizationState::default(),
     }
 }
 

@@ -1051,6 +1051,8 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
         }
         enums::Update::PeerBlocked(u) => super::blocked::on_update(c, u),
         enums::Update::PeerWallpaper(u) => super::appearance_prefs::on_peer_wallpaper_update(c, u),
+        enums::Update::LangPack(u) => super::localization::on_lang_pack_update(c, u),
+        enums::Update::LangPackTooLong(u) => super::localization::on_lang_pack_too_long(c, u),
         enums::Update::DraftMessage(update) => super::DraftTarget::receive(c, update),
         enums::Update::DialogUnreadMark(u) => super::dialog_mark::on_update(c, u),
         enums::Update::NotifySettings(u) => super::mutes::on_update(c, u, now_secs),

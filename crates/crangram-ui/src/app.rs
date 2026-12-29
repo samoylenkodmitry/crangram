@@ -163,41 +163,55 @@ fn CrangramRoot(services: Handle<AppServices>, initial_overlays: InitialOverlays
         .appearance_prefs()
         .collectAsStateWithLifecycle()
         .get();
+    let localization = services
+        .get()
+        .telegram
+        .localization()
+        .collectAsStateWithLifecycle()
+        .get();
     let text_scale = appearance_prefs.text_scale_factor();
     crate::theme::set_active_text_scale(text_scale);
     crate::motion::set_user_reduce_motion(appearance_prefs.reduce_motion);
+    let layout_direction = if localization.rtl {
+        cranpose::LayoutDirection::Rtl
+    } else {
+        cranpose::LayoutDirection::Ltr
+    };
+    crate::widgets::set_active_localization(localization);
     let colors = palette(auth_slice.dark_theme_override, look)
         .with_accent_and_scale(appearance_prefs.accent_theme, text_scale);
     ApplySystemBars(colors.is_dark);
 
-    LiquidTheme(colors.liquid_theme(), move || {
-        let signed_in = matches!(auth_slice.auth, AuthStage::Authorized);
-        let live = LiveGlass {
-            tuning: glass_vm.get().glass().collectAsState(),
-            is_dark: colors.is_dark,
-            reduce_transparency: appearance_prefs.reduce_transparency,
-        };
-        TideSurface(move || {
-            provide_live_glass(live, || {
-                CompositionLocalProvider(
-                    [
-                        local_indication().provides(soft_indication(colors)),
-                        local_appearance().provides(look),
-                        crate::device_lock::local_lock().provides(gate),
-                    ],
-                    move || {
-                        Wallpaper(colors);
-                        if let (Some(vm), Some(state)) = (gate, lock_state)
-                            && !state.admits_content()
-                        {
-                            crate::device_lock::LockScreen(vm, state, colors);
-                        } else if signed_in {
-                            AuthorizedShell(services, glass_vm, initial_overlays, colors);
-                        } else {
-                            ViewModelStoreOwner(move || AuthView(services, colors));
-                        }
-                    },
-                );
+    cranpose::ProvideLayoutDirection(layout_direction, move || {
+        LiquidTheme(colors.liquid_theme(), move || {
+            let signed_in = matches!(auth_slice.auth, AuthStage::Authorized);
+            let live = LiveGlass {
+                tuning: glass_vm.get().glass().collectAsState(),
+                is_dark: colors.is_dark,
+                reduce_transparency: appearance_prefs.reduce_transparency,
+            };
+            TideSurface(move || {
+                provide_live_glass(live, || {
+                    CompositionLocalProvider(
+                        [
+                            local_indication().provides(soft_indication(colors)),
+                            local_appearance().provides(look),
+                            crate::device_lock::local_lock().provides(gate),
+                        ],
+                        move || {
+                            Wallpaper(colors);
+                            if let (Some(vm), Some(state)) = (gate, lock_state)
+                                && !state.admits_content()
+                            {
+                                crate::device_lock::LockScreen(vm, state, colors);
+                            } else if signed_in {
+                                AuthorizedShell(services, glass_vm, initial_overlays, colors);
+                            } else {
+                                ViewModelStoreOwner(move || AuthView(services, colors));
+                            }
+                        },
+                    );
+                });
             });
         });
     });

@@ -16,6 +16,13 @@ pub use appearance_prefs::{
     ChatWallpaperOverride, ChatWallpaperScope, TEXT_SCALE_DEFAULT_PERCENT, TEXT_SCALE_MAX_PERCENT,
     TEXT_SCALE_MIN_PERCENT, TEXT_SCALE_PRESETS, TelegramWallpaperEntry,
 };
+mod localization;
+pub use localization::{
+    ClockFormat, DEFAULT_LANG_PACK, LangPackEntry, LangPackLanguageEntry, LocalizationState,
+    PluralCategory, PluralizedString, TextDirection, builtin_languages, cldr_plural_category,
+    detect_text_direction, format_localized_date_divider, format_localized_time, is_rtl_language,
+    isolate_bidi_span, sanitize_display_text,
+};
 pub mod archive_snooze;
 pub mod audio_bridge;
 mod bot_extensions;

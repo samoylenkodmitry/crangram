@@ -48,6 +48,7 @@ mod inactivity;
 mod instant_view;
 mod invite_links;
 mod jump_date;
+mod localization;
 mod location_contact;
 mod member_actions;
 mod mentions;
@@ -550,6 +551,13 @@ pub(crate) enum PendingRpc {
     SetChatTheme {
         chat: ChatId,
         emoticon: Option<String>,
+    },
+    GetLangPackLanguages,
+    GetLangPack {
+        lang_code: String,
+    },
+    GetLangPackDifference {
+        lang_code: String,
     },
     GetMessageReadBy {
         chat: ChatId,
@@ -1274,6 +1282,7 @@ pub struct TelegramClient {
     pub(crate) status_banner: Option<String>,
     pub(crate) dark_theme_override: Option<bool>,
     pub(crate) appearance_prefs: crate::AppearancePrefsState,
+    pub(crate) localization: crate::LocalizationState,
     last_ttl_tick_ms: u64,
     mutes: mutes::Mutes,
     pending_notification: Option<crate::NotificationLink>,
@@ -1417,6 +1426,12 @@ impl TelegramClient {
         let appearance_prefs = crate::appearance_prefs::load_appearance_prefs()
             .unwrap_or_else(|err| {
                 log::warn!("failed to load appearance prefs: {err}");
+                None
+            })
+            .unwrap_or_default();
+        let localization = crate::localization::load_localization_prefs()
+            .unwrap_or_else(|err| {
+                log::warn!("failed to load localization prefs: {err}");
                 None
             })
             .unwrap_or_default();
@@ -1652,6 +1667,7 @@ impl TelegramClient {
             status_banner: None,
             dark_theme_override,
             appearance_prefs,
+            localization,
             last_ttl_tick_ms: 0,
             mutes: mutes::Mutes::default(),
             pending_notification: None,
@@ -3241,6 +3257,18 @@ impl TelegramClient {
             ClientCommand::SetChatThemeEmoticon { chat, emoticon } => {
                 appearance_prefs::set_chat_theme(self, chat, emoticon);
             }
+            ClientCommand::LoadLanguages => {
+                localization::load_languages(self);
+            }
+            ClientCommand::SelectLanguage { lang_code } => {
+                localization::select_language(self, lang_code);
+            }
+            ClientCommand::RefreshLangPack => {
+                localization::refresh_lang_pack(self);
+            }
+            ClientCommand::SetClockFormat(format) => {
+                localization::set_clock_format(self, format);
+            }
         }
         DispatchFeedback::Handled
     }
@@ -3435,6 +3463,7 @@ impl TelegramClient {
                 account_lifecycle::on_disconnect(self);
                 stories::on_disconnect(self);
                 appearance_prefs::clear_on_disconnect(self);
+                localization::clear_on_disconnect(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
                 self.dialogs_loading = false;
@@ -3756,6 +3785,11 @@ impl TelegramClient {
             }
             PendingRpc::SetChatTheme { chat, emoticon } => {
                 appearance_prefs::on_chat_theme_updated(self, chat, emoticon, body, now_ms);
+            }
+            PendingRpc::GetLangPackLanguages => localization::on_languages_loaded(self, body),
+            PendingRpc::GetLangPack { lang_code }
+            | PendingRpc::GetLangPackDifference { lang_code } => {
+                localization::on_lang_pack_loaded(self, &lang_code, body);
             }
             PendingRpc::GetMessageReadBy { chat, message_id } => {
                 expressions::on_message_read_by(self, chat, message_id, body);
@@ -5163,6 +5197,16 @@ impl TelegramClient {
                 }
                 return;
             }
+            PendingRpc::GetLangPackLanguages
+            | PendingRpc::GetLangPack { .. }
+            | PendingRpc::GetLangPackDifference { .. } => {
+                if let Some(target_dc) = error.migrate_dc() {
+                    auth::handle_migration_error(self, &pending, target_dc);
+                } else {
+                    localization::on_rpc_error(self, &error.message);
+                }
+                return;
+            }
             PendingRpc::GetMessageReadBy { chat, message_id } => {
                 expressions::finish_message_read_by_loading(self, chat, message_id);
                 return;
@@ -5937,6 +5981,9 @@ impl TelegramClient {
             self.cached_snapshot
                 .appearance_prefs
                 .clone_from(&self.appearance_prefs);
+            self.cached_snapshot
+                .localization
+                .clone_from(&self.localization);
         }
 
         if mask.intersects(DirtySlices::EXPRESSION) {
@@ -6148,6 +6195,7 @@ fn empty_snapshot() -> AppSnapshot {
         proxy_diagnostics: crate::ProxyDiagnosticsState::default(),
         data_portability: crate::DataPortabilityState::default(),
         appearance_prefs: crate::AppearancePrefsState::default(),
+        localization: crate::LocalizationState::default(),
     }
 }
 

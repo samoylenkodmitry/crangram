@@ -243,6 +243,7 @@ struct TelegramRepositoryInner {
     profile_media: MutableStateFlow<crangram_client::ProfileMediaState>,
     archive_settings: MutableStateFlow<ArchiveSettingsState>,
     appearance_prefs: MutableStateFlow<crangram_client::AppearancePrefsState>,
+    localization: MutableStateFlow<crangram_client::LocalizationState>,
     expression_picker: MutableStateFlow<Arc<ExpressionPickerState>>,
     bot_chat: MutableStateFlow<Arc<crangram_client::BotChatState>>,
     bot_inline_keyboards: MutableStateFlow<Arc<[(i64, crangram_client::MessageInlineKeyboard)]>>,
@@ -311,6 +312,7 @@ impl TelegramRepository {
         let profile_media = client.snapshot_ref().profile_media.clone();
         let archive_settings = client.snapshot_ref().archive_settings.clone();
         let appearance_prefs = client.snapshot_ref().appearance_prefs.clone();
+        let localization = client.snapshot_ref().localization.clone();
         let expression_picker = Arc::new(client.snapshot_ref().expression_picker.clone());
         let bot_chat = Arc::new(client.snapshot_ref().bot_chat.clone());
         let bot_inline_keyboards: Arc<[(i64, crangram_client::MessageInlineKeyboard)]> =
@@ -369,6 +371,7 @@ impl TelegramRepository {
                 profile_media: MutableStateFlow::new(profile_media),
                 archive_settings: MutableStateFlow::new(archive_settings),
                 appearance_prefs: MutableStateFlow::new(appearance_prefs),
+                localization: MutableStateFlow::new(localization),
                 expression_picker: MutableStateFlow::new(expression_picker),
                 bot_chat: MutableStateFlow::new(bot_chat),
                 bot_inline_keyboards: MutableStateFlow::new(bot_inline_keyboards),
@@ -443,6 +446,7 @@ impl TelegramRepository {
                 profile_media: MutableStateFlow::new(initial.profile_media.clone()),
                 archive_settings: MutableStateFlow::new(initial.archive_settings.clone()),
                 appearance_prefs: MutableStateFlow::new(initial.appearance_prefs.clone()),
+                localization: MutableStateFlow::new(initial.localization.clone()),
                 expression_picker: MutableStateFlow::new(Arc::new(
                     initial.expression_picker.clone(),
                 )),
@@ -649,6 +653,7 @@ impl TelegramRepository {
             self.inner
                 .appearance_prefs
                 .set(snap.appearance_prefs.clone());
+            self.inner.localization.set(snap.localization.clone());
         }
         if dirty.intersects(DirtySlices::EXPRESSION) {
             self.inner
@@ -886,6 +891,10 @@ impl TelegramRepository {
 
     pub(crate) fn appearance_prefs(&self) -> StateFlow<crangram_client::AppearancePrefsState> {
         self.inner.appearance_prefs.as_state_flow()
+    }
+
+    pub(crate) fn localization(&self) -> StateFlow<crangram_client::LocalizationState> {
+        self.inner.localization.as_state_flow()
     }
 
     pub(crate) fn sessions(&self) -> StateFlow<SessionsSlice> {

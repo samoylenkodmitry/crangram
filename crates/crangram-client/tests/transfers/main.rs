@@ -61,6 +61,7 @@ mod group_moderation;
 mod history_cleanup;
 mod instant_view;
 mod invite_links;
+mod localization;
 mod location_contact;
 mod member_actions;
 mod peer_mentions;

@@ -1885,6 +1885,8 @@ pub struct AppSnapshot {
     pub data_portability: crate::DataPortabilityState,
     /// Extended appearance preferences, per-chat wallpapers, text scale, and reduced motion/transparency (`X02`).
     pub appearance_prefs: crate::AppearancePrefsState,
+    /// Application localization, Telegram language packs, pluralization, and RTL state (`X01`).
+    pub localization: crate::LocalizationState,
 }
 
 /// User actions dispatched from `crangram-ui` into `TelegramClient`.
@@ -3853,4 +3855,15 @@ pub enum ClientCommand {
         /// Theme emoticon (`None` clears the chat theme).
         emoticon: Option<String>,
     },
+    /// Loads Telegram's available UI language list (`langpack.getLanguages`).
+    LoadLanguages,
+    /// Switches the active interface language and downloads its langpack (`langpack.getLangPack`).
+    SelectLanguage {
+        /// Telegram / BCP-47 language code (e.g. `"en"`, `"ru"`, `"ar"`).
+        lang_code: String,
+    },
+    /// Refreshes the active language pack incrementally (`langpack.getDifference`).
+    RefreshLangPack,
+    /// Sets the preferred 24-hour or 12-hour clock format.
+    SetClockFormat(crate::ClockFormat),
 }
