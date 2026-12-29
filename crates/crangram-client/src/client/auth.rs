@@ -49,6 +49,7 @@ pub(crate) fn handle_set_api_credentials(
         c.mark_dirty();
         return;
     }
+    super::search_history::clear(c);
     c.phone_challenge = None;
     c.session.api_id = api_id;
     api_hash.trim().clone_into(&mut c.session.api_hash);
@@ -294,6 +295,7 @@ pub(crate) fn handle_log_out(c: &mut TelegramClient) {
 }
 
 pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
+    super::search_history::clear(c);
     c.phone_challenge = None;
     super::voip::handle_hangup_call(c);
     c.active_call = None;
@@ -361,6 +363,7 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     c.avatar_cache.clear();
     c.drafts.clear();
     c.topic_drafts.clear();
+    c.draft_versions.clear();
     c.contacts.clear();
     c.contact_search_results.clear();
     c.dialog_filters.clear();
@@ -737,6 +740,7 @@ fn finish_authorization(c: &mut TelegramClient, auth: enums::auth::Authorization
         return;
     };
     c.session.user_id = Some(rec.id);
+    c.recent_searches = super::search_history::RecentSearches::restore(&c.session);
     c.users.insert(rec.id, rec);
     c.phone_challenge = None;
     c.pending_password.zeroize();

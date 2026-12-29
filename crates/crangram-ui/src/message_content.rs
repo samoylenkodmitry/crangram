@@ -12,7 +12,7 @@ use cranpose::{
         Alignment, Box, BoxSpec, Brush, Canvas, Color, Column, ColumnSpec, ContentScale,
         CornerRadii, LinearArrangement, LinkAnnotation, LinkedText, Modifier, Point, Rect, Row,
         RowSpec, Size, SpanStyle, Text, TextOptions, TextOverflow, TextWithOptions,
-        VerticalAlignment, composable, key, local_uri_handler, remember,
+        VerticalAlignment, composable, key, local_uri_handler, remember, rememberMutableStateOf,
     },
     text::{AnnotatedString, FontFamily, FontStyle, FontWeight, TextDecoration},
     widgets::{
@@ -315,6 +315,24 @@ fn entity_style(
 }
 
 #[composable]
+pub(crate) fn RichEntityText(
+    text: &str,
+    spans: &[TextSpan],
+    palette: CrangramPalette,
+    vm: Handle<ChatViewModel>,
+) {
+    let empty_spoilers = rememberMutableStateOf(BTreeSet::<i64>::new);
+    let annotated = build_rich_text(text, spans, 0, true, false, empty_spoilers, palette, vm);
+    let style = text_style(12.5, FontWeight::NORMAL, palette.text_primary);
+    let uri = local_uri_handler().current();
+    LinkedText(annotated, Modifier::empty(), style, move |url| {
+        if let Err(err) = uri.open_uri(url) {
+            log::warn!("failed to open fact-check link {url}: {err}");
+        }
+    });
+}
+
+#[composable]
 pub(crate) fn RichMessageBody(
     chat: ChatId,
     message: &crangram_client::ChatMessage,
@@ -362,7 +380,7 @@ pub(crate) fn RichMessageBody(
             );
         }
         key((chat, message.id, block.start, block.end), || {
-            let expanded = cranpose::prelude::rememberMutableStateOf(|| false);
+            let expanded = rememberMutableStateOf(|| false);
             let shown = expanded.get();
             let mode = if shown {
                 PartMode::Expanded
@@ -673,13 +691,16 @@ pub(crate) fn AttachmentView(
             StickerAttachment(ctx.chat, ctx.message_id, alt, animated, bytes, palette);
         }
         MessageAttachment::WebPage {
+            layout,
             url,
             site_name,
             title,
             description,
             photo_bytes,
+            ..
         } => WebPageAttachment(
             WebPageViewData {
+                size: layout.size,
                 chat: ctx.chat,
                 message_id: ctx.message_id,
                 url,

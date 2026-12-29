@@ -368,21 +368,24 @@ fn DraftEffects(target: DraftTarget, draft: TextFieldState, vm: Handle<ChatViewM
         }
     };
     let field = draft.id();
-    // Topic summaries can arrive after the field. Never replace even a deleted edit.
+    // A remote edit may arrive while the local save is still debouncing.
+    // Only a clean editor follows the server. Local deletions count as edits.
     CollectFlow(
         field,
         vm.get()
             .ui_state()
-            .filter(move |state| {
-                state.active_chat == Some(target.chat)
-                    && state.draft_target(target.chat) == target
-                    && state.draft_text(target).is_some()
+            .filter_map(move |state| {
+                if state.active_chat != Some(target.chat)
+                    || state.draft_target(target.chat) != target
+                {
+                    return None;
+                }
+                state.draft_text(target).map(str::to_owned)
             })
-            .take(1),
-        move |state| {
-            if draft.text_revision() == initial
-                && draft.with_text(str::is_empty)
-                && let Some(text) = state.draft_text(target)
+            .distinct_until_changed(),
+        move |text| {
+            if draft.text_revision() == saved.get_non_reactive()
+                && draft.with_text(|current| current != text)
             {
                 draft.set_text(text);
                 saved.set(draft.text_revision());
@@ -542,8 +545,16 @@ pub(crate) fn MessagePane(
         .collectAsStateWithLifecycle()
         .get()
         .is_some();
+    let profile_open = services
+        .get()
+        .telegram
+        .chat_info()
+        .collectAsStateWithLifecycle()
+        .get()
+        .is_some();
+    let conversation_visible = !discussion_open && !profile_open;
     let auto_focus = layout.auto_focus_composer
-        && !discussion_open
+        && conversation_visible
         && dialog.as_ref().is_none_or(|d| d.can_post);
     let cf_launch = composer_focus.clone();
     CollectFlow(
@@ -852,7 +863,7 @@ pub(crate) fn MessagePane(
     // Viewport-based debounced read receipts: only advance read_inbox_max_id for messages
     // actually visible in the viewport after a brief dwell.
     let timeline_read = Rc::clone(&timeline);
-    let is_reading = is_active && !topics_open && !discussion_open;
+    let is_reading = is_active && !topics_open && conversation_visible;
     CollectFlow(
         (
             target,
@@ -1124,7 +1135,7 @@ pub(crate) fn MessagePane(
 
         Box(
             timeline_surface(
-                (!discussion_open).then_some(chat_id),
+                conversation_visible.then_some(chat_id),
                 top_chrome_h,
                 bottom_chrome_h,
             ),
@@ -2627,6 +2638,10 @@ pub(crate) fn MessageItemRow(
                                     },
                                 );
                             }
+                            let text_first = matches!(&msg_body.attachment,Some(MessageAttachment::WebPage{layout,..}) if !layout.above);
+                            if text_first && !msg_body.text.is_empty() {
+                                RichMessageBody(chat_id, &msg_body, revealed_spoilers, palette, vm);
+                            }
                             if let Some(attachment) = msg_body.attachment.clone() {
                                 AttachmentView(
                                     AttachmentContext {
@@ -2645,8 +2660,13 @@ pub(crate) fn MessageItemRow(
                                     vm,
                                 );
                             }
-                            if !msg_body.text.is_empty() {
+                            if !text_first && !msg_body.text.is_empty() {
                                 RichMessageBody(chat_id, &msg_body, revealed_spoilers, palette, vm);
+                            }
+                            if let Some(fc) = msg_body.fact_check.clone() {
+                                crate::fact_check_card::FactCheckCard(
+                                    chat_id, msg_id, fc, palette, vm,
+                                );
                             }
                             if msg_body.text.trim().is_empty() && msg_body.attachment.is_none() {
                                 Text(
@@ -3494,6 +3514,15 @@ pub(crate) fn ComposerArea(
         ColumnSpec::new(),
         move || {
             ComposerAutocompleteBar(composer_state, vm, palette);
+            if !chat_id.is_secret() {
+                crate::composer_preview::PreviewBar(
+                    chat_id,
+                    composer_state,
+                    has_pasted_rich,
+                    palette,
+                    vm,
+                );
+            }
             let editing = matches!(composer_mode, ComposerMode::Edit { .. });
             let delivery =
                 (delivery_mode != SendDeliveryMode::Normal && !editing).then_some(delivery_mode);
