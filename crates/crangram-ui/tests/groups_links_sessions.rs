@@ -824,10 +824,11 @@ fn download_batches_target_only_running_or_paused_files_in_the_displayed_queue()
     );
 
     // One transfer finished. A new document replaced another in the same message.
-    let replacement = item(ChatId::Channel(7), 14, DownloadStatus::Paused);
-    page.downloads = Arc::from([replacement, paused, failed.clone()]);
+    let replacement = item(ChatId::Channel(7), 14, DownloadStatus::Interrupted);
+    page.downloads = Arc::from([replacement, paused.clone(), failed.clone()]);
     updates.set(page.clone());
     robot.wait_for_motion();
+    robot.find_by_text("Interrupted · 23%").assert_exists();
     assert!(robot.find_by_text("Pause all").bounds().is_none());
     assert!(robot.find_by_text("Resume all").click());
     robot.wait_for_motion();
@@ -838,6 +839,14 @@ fn download_batches_target_only_running_or_paused_files_in_the_displayed_queue()
             vec![(ChatId::Channel(7), 7, 14), (ChatId::Group(7), 7, 12),]
         )]
     );
+    page.downloads = Arc::from([
+        item(ChatId::Channel(7), 14, DownloadStatus::Checking),
+        paused,
+    ]);
+    updates.set(page.clone());
+    robot.wait_for_motion();
+    robot.find_by_text("Checking message · 23%").assert_exists();
+    assert!(robot.find_by_text("Resume all").bounds().is_none());
     page.downloads = Arc::from([failed]);
     updates.set(page);
     robot.wait_for_motion();

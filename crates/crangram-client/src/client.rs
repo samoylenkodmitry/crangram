@@ -925,6 +925,7 @@ pub(crate) enum PendingRpc {
     DownloadPart {
         job_id: u64,
     },
+    ResumeDownload,
     RenewFileReference {
         job_id: u64,
         message_id: i64,
@@ -1718,6 +1719,7 @@ impl TelegramClient {
             dirty_publish: DirtySlices::ALL,
             cached_snapshot: empty_snapshot(),
         };
+        downloads::restore::load(&mut client);
         secret::restore_secret_messages(&mut client);
         secret::seed_secret_dialogs(&mut client);
         client.rebuild_dirty_slices(DirtySlices::ALL);
@@ -3508,6 +3510,7 @@ impl TelegramClient {
                 appearance_prefs::clear_on_disconnect(self);
                 localization::clear_on_disconnect(self);
                 mini_apps::clear_on_disconnect(self);
+                downloads::restore::disconnected(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
                 self.dialogs_loading = false;
@@ -4268,6 +4271,7 @@ impl TelegramClient {
                     self.media.fail_download(job_id);
                 }
             },
+            PendingRpc::ResumeDownload => downloads::restore::received(self, req_msg_id, body),
             PendingRpc::RenewFileReference { job_id, message_id } => {
                 file_reference::on_message(self, job_id, message_id, body);
             }
@@ -4577,6 +4581,10 @@ impl TelegramClient {
                 if let Some(target_dc) = self.media.on_download_error(job_id, &error) {
                     transfers::ensure_media_link(self, target_dc);
                 }
+                return;
+            }
+            PendingRpc::ResumeDownload => {
+                downloads::restore::failed(self, req_msg_id);
                 return;
             }
             PendingRpc::RenewFileReference { job_id, .. } => {

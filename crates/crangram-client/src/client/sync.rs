@@ -1105,9 +1105,15 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
         }
         enums::Update::DeleteMessages(u) => {
             let mut evicted = false;
+            downloads::restore::forget(c, |chat, id| {
+                matches!(chat, ChatId::User(_) | ChatId::Group(_))
+                    && u.messages.contains(&(id as i32))
+            });
             for (&chat_key, list) in &mut c.messages {
-                list.retain(|msg| !u.messages.contains(&(msg.id as i32)));
-                let _ = chat_key;
+                // A channel has its own message IDs and its own deletion update.
+                if chat_key > -ChatId::CHANNEL_OFFSET {
+                    list.retain(|msg| !u.messages.contains(&(msg.id as i32)));
+                }
             }
             for &mid in &u.messages {
                 if let Some(active) = c.active_chat
@@ -1123,6 +1129,9 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
             c.mark_dirty();
         }
         enums::Update::DeleteChannelMessages(u) => {
+            downloads::restore::forget(c, |chat, id| {
+                chat == ChatId::Channel(u.channel_id) && u.messages.contains(&(id as i32))
+            });
             super::discussion::on_delete(c, u.channel_id, &u.messages);
             record_channel_pts(c, u.channel_id, u.pts);
             let chat = ChatId::Channel(u.channel_id);
@@ -1629,6 +1638,11 @@ pub(crate) fn register_extracted_media(
             crate::media::CacheLookup::SkipDisk
         };
         c.media.enqueue_download_with_cache(dl_key, target, lookup);
+    }
+    if extracted.message.protected || extracted.message.ttl_seconds > 0 {
+        downloads::restore::forget(c, |chat, id| {
+            chat == extracted.chat && id == extracted.message.id
+        });
     }
     if let Some(target) = extracted.ephemeral_download.take() {
         super::ephemeral_media::register_download(c, extracted.chat, extracted.message.id, target);

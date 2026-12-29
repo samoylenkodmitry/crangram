@@ -1616,6 +1616,10 @@ pub enum DownloadStatus {
     Loading,
     /// The user stopped the transfer and can resume it.
     Paused,
+    /// A previous run left this file unfinished. Resume checks the original message.
+    Interrupted,
+    /// The client is checking the source before requesting any file parts.
+    Checking,
     /// The server or the storage provider could not finish the file.
     Failed,
 }
@@ -1635,7 +1639,11 @@ impl DownloadBatch {
     pub const fn includes(self, status: DownloadStatus) -> bool {
         matches!(
             (self, status),
-            (Self::Pause, DownloadStatus::Loading) | (Self::Resume, DownloadStatus::Paused)
+            (Self::Pause, DownloadStatus::Loading)
+                | (
+                    Self::Resume,
+                    DownloadStatus::Paused | DownloadStatus::Interrupted
+                )
         )
     }
 }
@@ -1651,7 +1659,7 @@ pub enum DownloadAction {
     Cancel,
 }
 
-/// A download in the current session, including paused or failed transfers.
+/// A download in this account, including paused or failed transfers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileProgress {
     /// The Telegram document ID changes when an edit replaces a file.

@@ -49,6 +49,7 @@ pub(crate) fn handle_set_api_credentials(
         c.mark_dirty();
         return;
     }
+    super::downloads::restore::clear(c);
     super::search_history::clear(c);
     c.phone_challenge = None;
     c.session.api_id = api_id;
@@ -295,6 +296,7 @@ pub(crate) fn handle_log_out(c: &mut TelegramClient) {
 }
 
 pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
+    super::downloads::restore::clear(c);
     super::search_history::clear(c);
     c.phone_challenge = None;
     super::voip::handle_hangup_call(c);
@@ -394,7 +396,6 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     c.contact_search = crate::DirectorySearch::default();
     c.pending_export = None;
     c.transcribe_translate.clear_session();
-    c.file_downloads.clear();
     for chat in &mut c.secret_chats {
         chat.discard();
     }

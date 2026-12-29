@@ -110,6 +110,8 @@ fn DownloadRow(file: FileProgress, vm: Handle<SettingsViewModel>, palette: Crang
     let (status, label, action) = match file.status {
         DownloadStatus::Loading => ("Downloading", "Pause", DownloadAction::Pause),
         DownloadStatus::Paused => ("Paused", "Resume", DownloadAction::Resume),
+        DownloadStatus::Interrupted => ("Interrupted", "Resume", DownloadAction::Resume),
+        DownloadStatus::Checking => ("Checking message", "Pause", DownloadAction::Pause),
         DownloadStatus::Failed => ("Failed", "Retry", DownloadAction::Resume),
     };
     let (chat, message_id, document_id) = (file.chat, file.message_id, file.document_id);

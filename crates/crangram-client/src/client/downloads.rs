@@ -1,12 +1,14 @@
 //! Files of messages that arrive by parts, for a player or for the disk.
 
+pub(super) mod restore;
+
 use std::{collections::HashSet, sync::Arc};
 
 use cranpose_services::{MediaCache, MediaDownload, ProgressiveMedia};
 
 use super::{TelegramClient, discussion};
 use crate::{
-    media::{DOWNLOAD_PART_BYTES, DownloadTarget},
+    media::{DOWNLOAD_PART_BYTES, DownloadTarget, MediaQueue},
     model::{
         ChatId, ChatMessage, DeliveryState, DirtySlices, DownloadAction, DownloadBatch,
         DownloadStatus, ExportContent, FileProgress, MediaExport, MessageAttachment,
@@ -18,6 +20,8 @@ use crate::{
 
 enum Transfer {
     Loading(MediaDownload),
+    Interrupted,
+    Checking(i64),
     Paused,
     Failed,
 }
@@ -28,6 +32,7 @@ pub(crate) struct FileDownload {
     message_id: i64,
     document: DocumentId,
     name: Arc<str>,
+    restorable: bool,
     size: u64,
     transfer: Transfer,
     percent: u8,
@@ -48,6 +53,8 @@ impl FileDownload {
         match self.transfer {
             Transfer::Loading(_) => DownloadStatus::Loading,
             Transfer::Paused => DownloadStatus::Paused,
+            Transfer::Interrupted => DownloadStatus::Interrupted,
+            Transfer::Checking(_) => DownloadStatus::Checking,
             Transfer::Failed => DownloadStatus::Failed,
         }
     }
@@ -84,10 +91,14 @@ impl FileDownload {
             return false;
         };
         let media = download.media();
-        let loaded = u128::from(media.loaded_bytes()) * 100;
-        let percent = u8::try_from(loaded / u128::from(media.size().max(1))).unwrap_or(100);
+        let percent = percent(media.loaded_bytes(), media.size());
         std::mem::replace(&mut self.percent, percent) != percent
     }
+}
+
+fn percent(loaded: u64, size: u64) -> u8 {
+    let ratio = u128::from(loaded.min(size)) * 100 / u128::from(size.max(1));
+    u8::try_from(ratio).unwrap_or(100)
 }
 
 /// Whether the file of a message can stay on the disk from its first byte to its last one.
@@ -126,14 +137,21 @@ pub(super) fn open(
         .pending_doc_downloads
         .get(&(chat.stable_key(), message_id))
         .ok_or("the message has no file")?;
+    open_target(c.media_cache.as_ref(), &mut c.media, target, size, reader)
+}
+
+fn open_target(
+    cache: Option<&MediaCache>,
+    queue: &mut MediaQueue,
+    target: &DownloadTarget,
+    size: u64,
+    reader: PartsFor,
+) -> Result<(ProgressiveMedia, DocumentId), &'static str> {
     let document = DocumentId::of(target).ok_or("the file has to load whole")?;
-    let cache = c
-        .media_cache
-        .as_ref()
-        .ok_or("this device has no folder for media files")?;
+    let cache = cache.ok_or("this device has no folder for media files")?;
     let media = cache.open_media(&document.uri(), size, DOWNLOAD_PART_BYTES as u64);
     if !media.is_whole() {
-        c.media.bring_parts(&media, target.clone(), reader);
+        queue.bring_parts(&media, target.clone(), reader);
     }
     Ok((media, document))
 }
@@ -179,10 +197,14 @@ pub(super) fn start(
             document,
             size,
             name,
+            restorable: restore::eligible(c, chat, message_id),
             transfer: Transfer::Loading(media.download()),
             percent: 0,
             export_as,
         });
+        if !media.is_whole() {
+            restore::save(c);
+        }
     }
     if !media.is_whole() {
         mark(c, chat, message_id, FileState::Loading);
@@ -194,13 +216,18 @@ pub(super) fn start(
 
 /// Stops the download of a file. The parts that are here stay for the next one.
 pub(super) fn pause(c: &mut TelegramClient, chat: ChatId, message_id: i64) {
+    let attached = cloud_message(c, chat, message_id).is_some();
     if let Some(file) = c
         .file_downloads
         .iter_mut()
         .find(|file| file.is_of(chat, message_id))
-        && matches!(file.transfer, Transfer::Loading(_))
+        && matches!(file.transfer, Transfer::Loading(_) | Transfer::Checking(_))
     {
-        file.transfer = Transfer::Paused;
+        file.transfer = if attached {
+            Transfer::Paused
+        } else {
+            Transfer::Interrupted
+        };
         c.mark_dirty_slices(DirtySlices::DOWNLOADS);
         mark(c, chat, message_id, FileState::Remote);
     }
@@ -242,18 +269,24 @@ pub(super) fn manage(
     if expected.is_some_and(|status| status != file.status()) {
         return;
     }
+    if action != DownloadAction::Cancel {
+        match (&file.transfer, action) {
+            (Transfer::Interrupted, DownloadAction::Resume) => return restore::request(c, at),
+            (Transfer::Checking(_), DownloadAction::Resume) => return,
+            (_, DownloadAction::Pause) => return pause(c, chat, message_id),
+            (Transfer::Loading(_), DownloadAction::Resume) => return,
+            _ => {}
+        }
+    }
     let current = file.still_attached(c);
     if !current || action == DownloadAction::Cancel {
         c.file_downloads.remove(at);
+        restore::save(c);
         if current {
             mark(c, chat, message_id, FileState::Remote);
         }
         c.mark_dirty_slices(DirtySlices::DOWNLOADS);
-    } else if action == DownloadAction::Pause {
-        pause(c, chat, message_id);
-    } else if !matches!(file.transfer, Transfer::Loading(_))
-        && let Err(reason) = start(c, (chat, message_id), None)
-    {
+    } else if let Err(reason) = start(c, (chat, message_id), None) {
         c.status_banner = Some(format!("The file did not load: {reason}"));
         c.mark_dirty_slices(DirtySlices::BANNER);
     }
@@ -264,6 +297,7 @@ pub(super) fn tick(c: &mut TelegramClient) {
     let messages_changed = c
         .dirty_rebuild
         .intersects(DirtySlices::MESSAGES.union(DirtySlices::DISCUSSION));
+    let before = c.file_downloads.len();
     let mut at = 0;
     while let Some(file) = c.file_downloads.get_mut(at) {
         if file.count() {
@@ -271,7 +305,12 @@ pub(super) fn tick(c: &mut TelegramClient) {
             continue;
         }
         let Transfer::Loading(download) = &file.transfer else {
-            if messages_changed && !c.file_downloads[at].still_attached(c) {
+            let detached = matches!(file.transfer, Transfer::Interrupted | Transfer::Checking(_));
+            let (chat, message_id) = (file.chat, file.message_id);
+            if messages_changed
+                && (!detached || cloud_message(c, chat, message_id).is_some())
+                && !c.file_downloads[at].still_attached(c)
+            {
                 c.file_downloads.remove(at);
                 c.mark_dirty_slices(DirtySlices::DOWNLOADS);
             } else {
@@ -293,11 +332,16 @@ pub(super) fn tick(c: &mut TelegramClient) {
             let chat = file.chat;
             let message_id = file.message_id;
             c.mark_dirty_slices(DirtySlices::DOWNLOADS);
-            if !c.file_downloads[at].still_attached(c) {
+            if c.file_downloads[at].still_attached(c) {
+                c.file_downloads[at].transfer = Transfer::Failed;
+            } else if cloud_message(c, chat, message_id).is_none()
+                && c.file_downloads[at].export_as.is_none()
+            {
+                c.file_downloads[at].transfer = Transfer::Interrupted;
+            } else {
                 c.file_downloads.remove(at);
                 continue;
             }
-            c.file_downloads[at].transfer = Transfer::Failed;
             at += 1;
             c.status_banner = Some(banner);
             c.mark_dirty_slices(DirtySlices::BANNER);
@@ -305,6 +349,9 @@ pub(super) fn tick(c: &mut TelegramClient) {
         } else {
             at += 1;
         }
+    }
+    if c.file_downloads.len() != before {
+        restore::save(c);
     }
 }
 
@@ -416,6 +463,7 @@ pub(super) fn clear(c: &mut TelegramClient) -> Result<(), crate::error::ClientEr
     c.cached_media_keys.retain(|key| keep.contains(key));
     c.file_downloads
         .retain(|file| matches!(file.transfer, Transfer::Loading(_)));
+    restore::save(c);
     c.mark_dirty_slices(DirtySlices::DOWNLOADS);
     if let Some(cache) = &c.media_cache {
         cache.clear();
@@ -476,12 +524,14 @@ fn set_state(message: &mut ChatMessage, state: FileState) {
 }
 
 pub(super) fn file_size(c: &TelegramClient, chat: ChatId, message_id: i64) -> Option<u64> {
-    match &cloud_message(c, chat, message_id)?.attachment {
-        Some(
-            MessageAttachment::Document { size_bytes, .. }
-            | MessageAttachment::Video { size_bytes, .. }
-            | MessageAttachment::Audio { size_bytes, .. },
-        ) => u64::try_from(*size_bytes).ok(),
+    attachment_size(cloud_message(c, chat, message_id)?.attachment.as_ref()?)
+}
+
+fn attachment_size(attachment: &MessageAttachment) -> Option<u64> {
+    match attachment {
+        MessageAttachment::Document { size_bytes, .. }
+        | MessageAttachment::Video { size_bytes, .. }
+        | MessageAttachment::Audio { size_bytes, .. } => u64::try_from(*size_bytes).ok(),
         _ => None,
     }
 }
