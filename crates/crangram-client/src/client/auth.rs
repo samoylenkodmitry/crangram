@@ -336,6 +336,7 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     c.archived_offset_id = 0;
     c.archived_offset_peer = enums::InputPeer::Empty(types::InputPeerEmpty);
     c.messages.clear();
+    c.individually_protected_messages.clear();
     c.history_pages.clear();
     c.history_loading = None;
     c.history_error = None;
@@ -350,6 +351,7 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     c.chat_info = None;
     c.report_flow = None;
     c.report_history.clear();
+    super::invite_links::clear_state(c);
     c.active_sessions.clear();
     c.websites = Default::default();
     c.blocked = Default::default();
@@ -371,6 +373,7 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     c.contacts.clear();
     c.contact_search_results.clear();
     c.dialog_filters.clear();
+    super::top_peers::clear_state(c);
     c.search_results.clear();
     c.dialog_search = crate::GlobalSearch::default();
     c.contact_search = crate::DirectorySearch::default();
@@ -391,6 +394,8 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     super::scheduled::switch_chat(c, None);
     super::polls::clear_state(c);
     super::forum_manage::clear_state(c);
+    super::chat_settings::clear_state(c);
+    super::send_as::clear_state(c);
     c.active_chat = None;
     if let Err(err) = clear_secrets() {
         log::warn!("failed to clear secret chats: {err}");
@@ -439,6 +444,7 @@ pub(crate) fn migrate_home_dc(c: &mut TelegramClient, target_dc: DcId) {
     super::deep_link_preview::on_disconnect(c);
     super::extended_profile::on_disconnect(c);
     c.media.reset_uploads();
+    super::send_as::on_disconnect(c);
     super::transcribe_translate::on_disconnect(c);
     c.pending_rpcs.clear();
     c.connection = ConnectionStatus::Connecting;

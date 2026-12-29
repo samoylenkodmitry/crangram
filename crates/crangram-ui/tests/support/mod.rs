@@ -118,6 +118,8 @@ pub(crate) fn conversation() -> AppSnapshot {
         jump_target_message_id: None,
         chat_info: None,
         report_flow: None,
+        chat_settings: crangram_client::ChatSettingsState::default(),
+        chat_invites: None,
         active_sessions: vec![],
         sessions_loading: false,
         websites: Default::default(),
@@ -127,6 +129,7 @@ pub(crate) fn conversation() -> AppSnapshot {
         message_read_by: None,
         poll_voters: None,
         unread_alerts: crangram_client::UnreadAlertsState::default(),
+        send_as: None,
         forum_topics: vec![],
         forum_paging: crangram_client::ForumPaging::Complete,
         forum_manage: Default::default(),
@@ -139,6 +142,7 @@ pub(crate) fn conversation() -> AppSnapshot {
         has_more_dialogs: false,
         dialogs_loading: false,
         deep_link_preview: Default::default(),
+        top_peers: crangram_client::TopPeersState::default(),
         transcribe_translate: Default::default(),
     }
 }

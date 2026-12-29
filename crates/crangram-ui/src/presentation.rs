@@ -4,6 +4,8 @@ mod app_messages;
 mod auth_view_model;
 mod calendar_view_model;
 mod call_view_model;
+mod chat_settings_view_model;
+mod chat_invites_view_model;
 mod chat_view_model;
 mod deep_link_view_model;
 mod dialog_list_view_model;
@@ -30,6 +32,10 @@ pub(crate) use app_messages::{AppEvent, AppMessages, AttachmentKind, NewChatStar
 pub(crate) use auth_view_model::{AuthViewModel, AuthViewState};
 pub(crate) use calendar_view_model::CalendarViewModel;
 pub(crate) use call_view_model::{CallPresentation, CallViewModel};
+pub(crate) use chat_settings_view_model::{
+    ChannelSignatureSetting, ChatSettingsViewModel, ContentProtectionSetting, PreHistorySetting,
+};
+pub(crate) use chat_invites_view_model::ChatInvitesViewModel;
 pub(crate) use chat_view_model::{ChatViewModel, ComposerMode, ForumPage, ReplyPreview};
 pub(crate) use deep_link_view_model::DeepLinkViewModel;
 pub(crate) use dialog_list_view_model::{

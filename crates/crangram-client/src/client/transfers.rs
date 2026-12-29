@@ -1261,7 +1261,7 @@ fn send_uploaded_cloud_media(
         entities: None,
         schedule_date: None,
         schedule_repeat_period: None,
-        send_as: None,
+        send_as: super::send_as::input_peer_for(c, chat),
         quick_reply_shortcut: None,
         effect: None,
         allow_paid_stars: None,

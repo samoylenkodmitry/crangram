@@ -3564,6 +3564,20 @@ pub(crate) fn ComposerArea(
         .collectAsStateWithLifecycle()
         .get();
     let pick_schedule = rememberMutableStateOf(|| false);
+    let pick_send_as = rememberMutableStateOf(|| false);
+    let send_as_state = vm.get().send_as().collectAsStateWithLifecycle().get();
+    if pick_send_as.get()
+        && let Some(state) = send_as_state
+            .clone()
+            .filter(|s| s.chat == chat_id && s.has_choices())
+    {
+        crate::send_as_picker::SendAsPickerDialog(
+            state,
+            vm,
+            palette,
+            Callback::new(move || pick_send_as.set(false)),
+        );
+    }
     if pick_schedule.get() && can_schedule {
         let initial = match delivery_mode {
             SendDeliveryMode::Scheduled(ts) => Some(ts),
@@ -3583,6 +3597,7 @@ pub(crate) fn ComposerArea(
     let show_poll_composer = rememberMutableStateOf(|| false);
     let show_location_picker = rememberMutableStateOf(|| false);
     let show_contact_picker = rememberMutableStateOf(|| false);
+    let show_checklist_composer = rememberMutableStateOf(|| false);
     let can_create_poll = schedule_enabled && !chat_id.is_secret();
     let active_topic_id = vm
         .get()
@@ -3624,6 +3639,15 @@ pub(crate) fn ComposerArea(
             vm,
             palette,
             Callback::new(move || show_contact_picker.set(false)),
+        );
+    }
+    if show_checklist_composer.get() && can_create_poll {
+        crate::checklist_dialogs::ChecklistComposerDialog(
+            chat_id,
+            None,
+            vm,
+            palette,
+            Callback::new(move || show_checklist_composer.set(false)),
         );
     }
     let expression_picker = vm
@@ -3845,6 +3869,21 @@ pub(crate) fn ComposerArea(
                                             );
                                         },
                                     );
+                                    Box(
+                                        Modifier::empty().test_tag("composer-attach-checklist"),
+                                        BoxSpec::new(),
+                                        move || {
+                                            ActionChip(
+                                                IconKind::Check,
+                                                "Checklist",
+                                                palette.text_primary,
+                                                move || {
+                                                    show_attach.set(false);
+                                                    show_checklist_composer.set(true);
+                                                },
+                                            );
+                                        },
+                                    );
                                 }
                                 if rich_clipboard_supported() {
                                     let paste_click = paste_menu_ctx.clone();
@@ -3873,6 +3912,9 @@ pub(crate) fn ComposerArea(
                     vm,
                 );
             });
+            let send_as_for_slot = send_as_state
+                .clone()
+                .filter(|s| s.chat == chat_id && s.has_choices());
             ComposerInputOrRecordingSlot(
                 ComposerInputSlot {
                     chat_id,
@@ -3882,6 +3924,8 @@ pub(crate) fn ComposerArea(
                     send_cb: send_cb.clone(),
                     show_emojis,
                     show_attach,
+                    send_as: send_as_for_slot,
+                    on_open_send_as: Callback::new(move || pick_send_as.set(true)),
                     recording,
                     input_placeholder,
                     input_test_tag,
@@ -3983,6 +4027,8 @@ struct ComposerInputSlot {
     send_cb: Callback,
     show_emojis: MutableState<bool>,
     show_attach: MutableState<bool>,
+    send_as: Option<crangram_client::SendAsState>,
+    on_open_send_as: Callback,
     recording: RecordingSlice,
     input_placeholder: &'static str,
     input_test_tag: &'static str,
@@ -4014,6 +4060,8 @@ fn ComposerInputOrRecordingSlot(
     let send_cb = slot.send_cb;
     let show_emojis = slot.show_emojis;
     let show_attach = slot.show_attach;
+    let send_as = slot.send_as;
+    let on_open_send_as = slot.on_open_send_as;
     let input_placeholder = slot.input_placeholder;
     let input_test_tag = slot.input_test_tag;
     let ime_visible = window_insets().ime.bottom > 0.0;
@@ -4044,6 +4092,13 @@ fn ComposerInputOrRecordingSlot(
                             },
                         );
                     },
+                );
+            }
+            if let Some(state) = send_as.clone() {
+                crate::send_as_picker::SendAsComposerButton(
+                    state,
+                    palette,
+                    on_open_send_as.clone(),
                 );
             }
             Box(

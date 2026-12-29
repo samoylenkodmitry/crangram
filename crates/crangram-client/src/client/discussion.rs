@@ -131,7 +131,8 @@ pub(super) fn dispatch(c: &mut TelegramClient, target: DiscussionTarget, action:
         }
         DiscussionAction::Newer if session.view.has_newer => refresh(c, endpoint),
         DiscussionAction::Send(text) => {
-            if let Some(rpc) = endpoint.send_text(&text, random_i64()) {
+            if let Some(mut rpc) = endpoint.send_text(&text, random_i64()) {
+                rpc.send_as = super::send_as::input_peer_for(c, ChatId::Channel(endpoint.group_id));
                 request(c, &rpc, Request::Send);
             }
         }
@@ -144,7 +145,7 @@ pub(super) fn dispatch(c: &mut TelegramClient, target: DiscussionTarget, action:
             delivery_mode,
         } => {
             let preview = preview.checked(&text, &entities);
-            if let Some(rpc) = endpoint.send_reply(
+            if let Some(mut rpc) = endpoint.send_reply(
                 &text,
                 entities,
                 reply_to_id,
@@ -152,6 +153,7 @@ pub(super) fn dispatch(c: &mut TelegramClient, target: DiscussionTarget, action:
                 delivery_mode,
                 random_i64(),
             ) {
+                rpc.send_as = super::send_as::input_peer_for(c, ChatId::Channel(endpoint.group_id));
                 use super::text_request::TextRequest;
                 match TextRequest::new(rpc, preview) {
                     TextRequest::Plain(rpc) => request(c, &rpc, Request::Send),
@@ -463,6 +465,7 @@ fn resolve(
         && let Some(raw) = forwarded_root
         && let Some(mut extracted) = extract_chat_message(raw, &c.users, &c.chats, now)
     {
+        super::chat_settings::record_own_protection(c, &extracted);
         sync::register_extracted_media(c, &mut extracted);
         extracted.message.comments = None;
         Some(extracted.message)
@@ -512,6 +515,7 @@ fn apply_page(c: &mut TelegramClient, body: &[u8], span: PageSpan) -> Option<()>
         let Some(mut extracted) = extract_chat_message(msg, &c.users, &c.chats, now) else {
             continue;
         };
+        super::chat_settings::record_own_protection(c, &extracted);
         let Ok(id) = i32::try_from(extracted.message.id) else {
             continue;
         };
@@ -748,6 +752,54 @@ pub(crate) fn for_message_mut(
         touched = true;
     }
     touched
+}
+
+pub(crate) fn sync_chat_protection(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    protection: super::chat_settings::ContentProtection,
+) {
+    let Some(session) = &mut c.discussion else {
+        return;
+    };
+    let chat_protected = protection == super::chat_settings::ContentProtection::Protected;
+    let key = chat.stable_key();
+    let matches_group = session.view.group_chat == Some(chat);
+    let root_chat = session
+        .view
+        .root_chat
+        .unwrap_or(ChatId::Channel(session.view.target.channel_id));
+    let matches_root = root_chat == chat;
+    if !matches_group && !matches_root {
+        return;
+    }
+    let view = Arc::make_mut(&mut session.view);
+    let mut changed = false;
+    if matches_group {
+        for msg in &mut view.messages {
+            let effective = chat_protected
+                || msg.is_service
+                || c.individually_protected_messages.contains(&(key, msg.id));
+            if msg.protected != effective {
+                msg.protected = effective;
+                changed = true;
+            }
+        }
+    }
+    if matches_root {
+        for msg in &mut view.root_messages {
+            let effective = chat_protected
+                || msg.is_service
+                || c.individually_protected_messages.contains(&(key, msg.id));
+            if msg.protected != effective {
+                msg.protected = effective;
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        c.mark_dirty_slices(DirtySlices::DISCUSSION);
+    }
 }
 
 pub(crate) fn on_message_edited(

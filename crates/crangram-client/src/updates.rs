@@ -167,6 +167,12 @@ pub struct ChatRecord {
     pub can_post: bool,
     /// Whether the logged-in user has permission to pin or unpin messages here.
     pub can_pin: bool,
+    /// Whether the logged-in user has permission to change group/channel title & settings.
+    pub can_change_info: bool,
+    /// Whether broadcast channel posts show author signatures.
+    pub signatures: bool,
+    /// Whether broadcast channel post signatures link to author profiles.
+    pub signature_profiles: bool,
     /// Whether Telegram marked this channel/group as verified.
     pub verified: bool,
     /// Member or subscriber count, if advertised by Telegram.
@@ -353,6 +359,9 @@ pub struct ExtractedMessage {
     pub chat: ChatId,
     /// UI message model.
     pub message: ChatMessage,
+    /// Whether this message itself is individually protected (`m.noforwards` or service message),
+    /// independent of the chat-level `noforwards` setting.
+    pub own_protected: bool,
     /// Small/inline media that downloads automatically (photos, voice notes).
     pub auto_download: Option<DownloadTarget>,
     /// Larger generic documents deferred until `ClientCommand::DownloadDocument`.
@@ -563,6 +572,14 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                         .default_banned_rights
                         .as_ref()
                         .is_some_and(|r| r.pin_messages));
+            let can_change_info = !c.left
+                && !c.deactivated
+                && (c.creator
+                    || c.admin_rights.as_ref().is_some_and(|r| r.change_info)
+                    || !c
+                        .default_banned_rights
+                        .as_ref()
+                        .is_some_and(|r| r.change_info));
             Some(ChatRecord {
                 protected: c.noforwards,
                 has_discussion: false,
@@ -576,6 +593,9 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 is_forum: false,
                 can_post: !c.left && !c.deactivated,
                 can_pin,
+                can_change_info,
+                signatures: false,
+                signature_profiles: false,
                 verified: false,
                 participants_count: Some(c.participants_count),
                 photo_id,
@@ -610,6 +630,11 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                                 .as_ref()
                                 .is_some_and(|r| r.pin_messages)))
             };
+            let can_change_info = if c.min {
+                false
+            } else {
+                !c.left && (c.creator || c.admin_rights.as_ref().is_some_and(|r| r.change_info))
+            };
             Some(ChatRecord {
                 protected: c.noforwards,
                 has_discussion: c.broadcast && c.has_link,
@@ -624,6 +649,9 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 is_forum: c.forum,
                 can_post,
                 can_pin,
+                can_change_info,
+                signatures: c.signatures,
+                signature_profiles: c.signature_profiles,
                 verified: c.verified,
                 participants_count: c.participants_count,
                 photo_id,
@@ -651,6 +679,9 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             is_forum: false,
             can_post: false,
             can_pin: false,
+            can_change_info: false,
+            signatures: false,
+            signature_profiles: false,
             verified: false,
             participants_count: None,
             photo_id: None,
@@ -673,6 +704,9 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             is_forum: false,
             can_post: false,
             can_pin: false,
+            can_change_info: false,
+            signatures: false,
+            signature_profiles: false,
             verified: false,
             participants_count: None,
             photo_id: None,
@@ -1245,7 +1279,7 @@ pub fn extract_chat_message(
                 .map_or_else(Vec::new, |list| parse_entities(&text, list));
             let (mut attachment, mut auto_download, mut deferred_download) =
                 m.media.as_ref().map_or((None, None, None), |media| {
-                    extract_media(chat, i64::from(m.id), media)
+                    extract_media(chat, i64::from(m.id), media, users, chats)
                 });
             if let Some(rich) = m.rich_message.as_ref() {
                 if text.trim().is_empty() {
@@ -1374,6 +1408,7 @@ pub fn extract_chat_message(
             Some(ExtractedMessage {
                 chat,
                 message: chat_msg,
+                own_protected: m.noforwards,
                 auto_download,
                 deferred_download,
             })
@@ -1417,6 +1452,7 @@ pub fn extract_chat_message(
             Some(ExtractedMessage {
                 chat,
                 message: chat_msg,
+                own_protected: true,
                 auto_download: None,
                 deferred_download: None,
             })
@@ -1611,6 +1647,7 @@ pub(crate) fn attachment_preview(attachment: &Option<MessageAttachment>) -> Stri
             .filter(|t| !t.is_empty())
             .unwrap_or_else(|| url.clone()),
         Some(MessageAttachment::Poll { question, .. }) => format!("Poll: {question}"),
+        Some(MessageAttachment::Checklist { title, .. }) => format!("Checklist: {title}"),
         Some(MessageAttachment::Contact { name, .. }) => format!("Contact: {name}"),
         Some(MessageAttachment::GeoPoint { .. }) => "Location".to_owned(),
         Some(MessageAttachment::Venue { title, .. }) => {
@@ -1774,6 +1811,28 @@ fn format_message_action(
         }
         enums::MessageAction::CustomAction(a) => a.message.clone(),
         enums::MessageAction::ContactSignUp(_) => "Joined Telegram".to_owned(),
+        enums::MessageAction::TodoCompletions(c) => {
+            let done = c.completed.len();
+            let undone = c.incompleted.len();
+            match (done, undone) {
+                (d, 0) if d > 0 => format!(
+                    "Completed {d} checklist {}",
+                    if d == 1 { "task" } else { "tasks" }
+                ),
+                (0, u) if u > 0 => format!(
+                    "Reopened {u} checklist {}",
+                    if u == 1 { "task" } else { "tasks" }
+                ),
+                _ => "Updated checklist tasks".to_owned(),
+            }
+        }
+        enums::MessageAction::TodoAppendTasks(a) => {
+            let added = a.list.len();
+            format!(
+                "Added {added} checklist {}",
+                if added == 1 { "task" } else { "tasks" }
+            )
+        }
         _ => "Service message".to_owned(),
     }
 }
@@ -1782,6 +1841,8 @@ pub(crate) fn extract_media(
     chat: ChatId,
     message_id: i64,
     media: &enums::MessageMedia,
+    users: &HashMap<i64, UserRecord>,
+    chats: &HashMap<i64, ChatRecord>,
 ) -> (
     Option<MessageAttachment>,
     Option<DownloadTarget>,
@@ -1818,6 +1879,11 @@ pub(crate) fn extract_media(
         enums::MessageMedia::Document(d) => extract_document_media(chat, message_id, d),
         enums::MessageMedia::WebPage(wp) => extract_webpage_media(chat, message_id, wp),
         enums::MessageMedia::Poll(poll) => (Some(extract_poll_attachment(poll)), None, None),
+        enums::MessageMedia::ToDo(todo) => (
+            Some(extract_checklist_attachment(todo, users, chats)),
+            None,
+            None,
+        ),
         enums::MessageMedia::Contact(ct) => {
             let name = format!("{} {}", ct.first_name, ct.last_name)
                 .trim()
@@ -1888,19 +1954,6 @@ pub(crate) fn extract_media(
             ),
             enums::GeoPoint::Empty(_) => (None, None, None),
         },
-        enums::MessageMedia::ToDo(t) => {
-            let total = t.todo.list.len();
-            let done = t.completions.as_ref().map_or(0, Vec::len);
-            (
-                Some(MessageAttachment::InfoCard {
-                    badge: "CHECKLIST".to_owned(),
-                    title: t.todo.title.text.clone(),
-                    subtitle: format!("{done} of {total} completed"),
-                }),
-                None,
-                None,
-            )
-        }
         enums::MessageMedia::Story(s) => (
             Some(MessageAttachment::InfoCard {
                 badge: "STORY".to_owned(),
@@ -2148,6 +2201,38 @@ pub fn build_poll_attachment(
 
 fn extract_poll_attachment(media: &types::MessageMediaPoll) -> MessageAttachment {
     build_poll_attachment(&media.poll, &media.results)
+}
+
+fn extract_checklist_attachment(
+    media: &types::MessageMediaToDo,
+    users: &HashMap<i64, UserRecord>,
+    chats: &HashMap<i64, ChatRecord>,
+) -> MessageAttachment {
+    let completions = media.completions.as_deref().unwrap_or(&[]);
+    let items = media
+        .todo
+        .list
+        .iter()
+        .map(|item| {
+            let completion = completions.iter().find(|c| c.id == item.id);
+            crate::ChecklistItemView {
+                id: item.id,
+                title: item.title.text.clone(),
+                completed: completion.is_some(),
+                completed_by: completion.map(|c| peer_to_chat_id(&c.completed_by)),
+                completed_by_name: completion
+                    .map(|c| peer_display_name(users, chats, &c.completed_by))
+                    .filter(|name| !name.is_empty()),
+                completed_date: completion.map(|c| c.date),
+            }
+        })
+        .collect();
+    MessageAttachment::Checklist {
+        title: media.todo.title.text.clone(),
+        items,
+        others_can_append: media.todo.others_can_append,
+        others_can_complete: media.todo.others_can_complete,
+    }
 }
 
 fn extract_document_media(

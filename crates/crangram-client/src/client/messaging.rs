@@ -133,7 +133,8 @@ pub(crate) fn handle_send_text(
     if let Some(quote) = quote {
         quote.apply(&mut reply_to);
     }
-    let req = text_request(peer, body, tl_entities, reply_to, random_id, delivery_mode);
+    let mut req = text_request(peer, body, tl_entities, reply_to, random_id, delivery_mode);
+    req.send_as = super::send_as::input_peer_for(c, chat);
     let pending = PendingRpc::SendText {
         chat,
         random_id,
@@ -833,7 +834,7 @@ pub(crate) fn on_sent_message(
                 let media_extracted = short
                     .media
                     .as_ref()
-                    .map(|media| extract_media(chat, real_id, media));
+                    .map(|media| extract_media(chat, real_id, media, &c.users, &c.chats));
                 if let Some(list) = c.messages.get_mut(&chat.stable_key())
                     && let Some(msg) = list.iter_mut().find(|m| m.id == real_id)
                 {
@@ -1468,6 +1469,7 @@ fn export_name_for(msg_id: i64, attachment: Option<&MessageAttachment>) -> Optio
         MessageAttachment::Sticker { .. }
         | MessageAttachment::WebPage { .. }
         | MessageAttachment::Poll { .. }
+        | MessageAttachment::Checklist { .. }
         | MessageAttachment::Contact { .. }
         | MessageAttachment::GeoPoint { .. }
         | MessageAttachment::Venue { .. }

@@ -93,7 +93,7 @@ fn request(
             reply_to: None,
             schedule_date: None,
             schedule_repeat_period: None,
-            send_as: None,
+            send_as: super::send_as::input_peer_for(c, destination),
             quick_reply_shortcut: None,
             effect: None,
             video_timestamp: None,

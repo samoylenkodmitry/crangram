@@ -671,6 +671,17 @@ pub enum MessageAttachment {
         /// Rich formatting spans decoded from `PollResults.solution_entities`.
         solution_entities: Vec<TextSpan>,
     },
+    /// Collaborative checklist (`messageMediaToDo`, `B06`).
+    Checklist {
+        /// Checklist title.
+        title: String,
+        /// Ordered checklist tasks with completion and assignee/completer attribution.
+        items: Vec<crate::ChecklistItemView>,
+        /// Whether other participants may append new tasks.
+        others_can_append: bool,
+        /// Whether other participants may toggle task completion.
+        others_can_complete: bool,
+    },
     /// Shared contact card.
     Contact {
         /// Contact full display name.
@@ -1592,6 +1603,10 @@ pub struct AppSnapshot {
     pub chat_info: Option<ChatInfoView>,
     /// Active interactive spam, message, or peer report flow, if open.
     pub report_flow: Option<ReportFlow>,
+    /// Open group/channel editable settings dialog state.
+    pub chat_settings: crate::ChatSettingsState,
+    /// Open group/channel invite links and pending join requests state (`G06`).
+    pub chat_invites: Option<crate::ChatInvitesState>,
     /// Active Telegram sessions loaded for Settings -> Devices.
     pub active_sessions: Vec<ActiveSessionSummary>,
     /// Whether active sessions are currently being fetched from Telegram.
@@ -1612,6 +1627,8 @@ pub struct AppSnapshot {
     pub unread_alerts: UnreadAlertsState,
     /// Active extended deep-link or private-invite preview modal state (`D09`).
     pub deep_link_preview: crate::DeepLinkPreviewState,
+    /// Active chat's posting identity options and selected default (`channels.getSendAs`).
+    pub send_as: Option<crate::SendAsState>,
     /// Forum topics loaded for the active forum supergroup, if any.
     pub forum_topics: Vec<ForumTopicSummary>,
     /// Availability of the next page for the active forum.
@@ -1634,6 +1651,8 @@ pub struct AppSnapshot {
     pub has_more_dialogs: bool,
     /// Whether an additional page of dialogs is currently loading.
     pub dialogs_loading: bool,
+    /// Synchronized frequent peers and opt-out state (`contacts.getTopPeers`).
+    pub top_peers: crate::TopPeersState,
     /// Voice/video transcription and message/caption translation state (`C06`).
     pub transcribe_translate: crate::TranscribeTranslateState,
 }
@@ -2451,6 +2470,152 @@ pub enum ClientCommand {
         /// Optional expiration timestamp in Unix seconds.
         until: Option<i32>,
     },
+    /// Opens editable group/channel settings and fetches authoritative `ChatFull` metadata.
+    OpenChatSettings(ChatId),
+    /// Closes the group/channel settings modal.
+    CloseChatSettings,
+    /// Updates a group or channel's title and/or description (`editTitle`/`editChatTitle`/`editChatAbout`).
+    UpdateChatIdentity {
+        /// Target group or channel.
+        chat: ChatId,
+        /// New title (trimmed, non-empty).
+        title: String,
+        /// New description (`about`).
+        about: String,
+    },
+    /// Checks public `@username` availability for a supergroup or channel (`channels.checkUsername`).
+    CheckChatUsername {
+        /// Target supergroup or channel.
+        chat: ChatId,
+        /// Candidate username (with or without leading `@`).
+        username: String,
+    },
+    /// Sets or clears a supergroup/channel public `@username` (`channels.updateUsername`).
+    UpdateChatUsername {
+        /// Target supergroup or channel.
+        chat: ChatId,
+        /// New username, or empty string to make the chat private.
+        username: String,
+    },
+    /// Toggles whether new supergroup members see pre-join history (`channels.togglePreHistoryHidden`).
+    SetPreHistoryHidden {
+        /// Target supergroup.
+        chat: ChatId,
+        /// `true` hides pre-join history for new members.
+        hidden: bool,
+    },
+    /// Toggles author signatures and profile links on broadcast channel posts (`channels.toggleSignatures`).
+    SetChannelSignatures {
+        /// Target broadcast channel.
+        chat: ChatId,
+        /// Whether posts show author names.
+        signatures_enabled: bool,
+        /// Whether author signatures link to author profiles.
+        profiles_enabled: bool,
+    },
+    /// Toggles content protection restricting forwarding and saving (`messages.toggleNoForwards`).
+    SetContentProtection {
+        /// Target group, supergroup, or channel.
+        chat: ChatId,
+        /// `true` restricts forwarding/saving content.
+        protected: bool,
+    },
+    /// Migrates a legacy basic group into a supergroup (`messages.migrateChat`).
+    MigrateGroupToSupergroup {
+        /// Target basic group (`ChatId::Group`).
+        chat: ChatId,
+    },
+    /// Creates and sends a collaborative checklist (`inputMediaTodo`, `B06`).
+    CreateChecklist(crate::ChecklistDraft),
+    /// Marks one checklist item complete or incomplete (`messages.toggleTodoCompleted`, `B06`).
+    ToggleChecklistItem {
+        /// Owning chat.
+        chat: ChatId,
+        /// Server message ID containing the checklist.
+        message_id: i64,
+        /// Target checklist task ID.
+        item_id: i32,
+        /// Target completion state (`true` = complete, `false` = incomplete).
+        completed: bool,
+    },
+    /// Appends one or more tasks to a collaborative checklist (`messages.appendTodoList`, `B06`).
+    AppendChecklistItems {
+        /// Owning chat.
+        chat: ChatId,
+        /// Server message ID containing the checklist.
+        message_id: i64,
+        /// New task titles to append.
+        items: Vec<String>,
+    },
+    /// Edits the title, tasks, or collaboration permissions of an outgoing checklist (`B06`).
+    EditChecklist(crate::ChecklistEditDraft),
+    /// Loads active/revoked invite links and pending join requests for a group or channel (`G06`).
+    LoadChatInvites(ChatId),
+    /// Loads the next cursor page of active or revoked invite links (`messages.getExportedChatInvites`).
+    LoadMoreInviteLinks {
+        /// Target group or channel.
+        chat: ChatId,
+        /// Whether to load the next page of revoked (`true`) or active (`false`) links.
+        revoked: bool,
+    },
+    /// Loads the next cursor page of pending join requests (`messages.getChatInviteImporters`).
+    LoadMoreJoinRequests {
+        /// Target group or channel.
+        chat: ChatId,
+    },
+    /// Closes the active invite links and join requests modal.
+    CloseChatInvites,
+    /// Creates a new invite link with optional title, expiration, usage limit, or approval (`messages.exportChatInvite`).
+    CreateInviteLink(crate::CreateInviteLinkSpec),
+    /// Edits or revokes an existing invite link (`messages.editExportedChatInvite`).
+    EditInviteLink(crate::EditInviteLinkSpec),
+    /// Permanently deletes a revoked invite link (`messages.deleteExportedChatInvite`).
+    DeleteRevokedInviteLink {
+        /// Target group or channel.
+        chat: ChatId,
+        /// Exact revoked invite URL.
+        link: String,
+    },
+    /// Approves or declines a single pending join request (`messages.hideChatJoinRequest`).
+    DecideJoinRequest {
+        /// Target group or channel.
+        chat: ChatId,
+        /// Requesting Telegram user ID.
+        user_id: i64,
+        /// Approve or decline decision.
+        decision: crate::JoinRequestDecision,
+    },
+    /// Approves or declines all pending join requests, optionally scoped to one link (`messages.hideAllChatJoinRequests`).
+    DecideAllJoinRequests {
+        /// Target group or channel.
+        chat: ChatId,
+        /// Optional invite link filter (`None` applies to all pending requests).
+        link: Option<String>,
+        /// Approve or decline decision.
+        decision: crate::JoinRequestDecision,
+    },
+    /// Refreshes synchronized frequent peers (`contacts.getTopPeers`).
+    RefreshTopPeers,
+    /// Removes a single frequent peer from the server-backed ranking (`contacts.resetTopPeerRating`).
+    RemoveTopPeer {
+        /// Peer to remove.
+        chat: ChatId,
+        /// Top-peer category returned by Telegram for this entry.
+        category: crate::TopPeerCategoryKind,
+    },
+    /// Resets every loaded frequent peer rating on the server.
+    ClearAllTopPeers,
+    /// Enables or disables Telegram frequent-peer suggestions (`contacts.toggleTopPeers`).
+    SetTopPeersEnabled(bool),
+    /// Selects and persists the default posting identity for an eligible group or channel.
+    SelectSendAs {
+        /// Target supergroup or channel.
+        chat: ChatId,
+        /// Peer identity to post as (personal account or channel).
+        peer: ChatId,
+    },
+    /// Reloads eligible posting identities from Telegram (`channels.getSendAs`).
+    RefreshSendAs(ChatId),
     /// Requests speech transcription for a voice message or round video note (`messages.transcribeAudio`).
     TranscribeAudio {
         /// Owning cloud chat.
