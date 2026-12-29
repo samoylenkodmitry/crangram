@@ -40,6 +40,7 @@ mod chat_stats;
 mod checklists;
 mod community_discovery;
 mod contacts_manage;
+mod data_usage;
 mod deep_link_preview;
 mod dialog_batch;
 mod dialog_mark;

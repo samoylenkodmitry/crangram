@@ -177,6 +177,7 @@ pub(crate) fn conversation() -> AppSnapshot {
         bot_inline_keyboards: vec![],
         bot_extensions: crangram_client::BotExtensionsState::default(),
         emoji_suggestions: crangram_client::EmojiSuggestionsState::default(),
+        data_usage: crangram_client::DataUsageSettingsState::default(),
     }
 }
 

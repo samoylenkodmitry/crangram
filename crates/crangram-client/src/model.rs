@@ -209,6 +209,8 @@ impl DirtySlices {
     pub const BOT_EXTENSIONS: Self = Self(1 << 28);
     /// Extended emoji/sticker suggestions, keyword dictionaries, or categories changed (`B08`).
     pub const EMOJI_SUGGESTIONS: Self = Self(1 << 29);
+    /// Auto-download rules per network or local data usage totals changed (`M13`).
+    pub const DATA_USAGE: Self = Self(1 << 30);
     /// Every snapshot domain changed.
     pub const ALL: Self = Self(u32::MAX);
 
@@ -1873,6 +1875,8 @@ pub struct AppSnapshot {
     pub bot_extensions: crate::BotExtensionsState,
     /// Extended emoji and sticker suggestions by keyword, language, and category (`B08`).
     pub emoji_suggestions: crate::EmojiSuggestionsState,
+    /// Automatic download rules per network and local data usage totals (`M13`).
+    pub data_usage: crate::DataUsageSettingsState,
 }
 
 /// User actions dispatched from `crangram-ui` into `TelegramClient`.
@@ -3784,4 +3788,17 @@ pub enum ClientCommand {
     },
     /// Clears active emoji/sticker suggestion filters.
     ClearEmojiSuggestionsFilter,
+    /// Loads per-network automatic media download rules from Telegram (`account.getAutoDownloadSettings`).
+    LoadAutoDownloadSettings,
+    /// Selects the active network profile (`Wi-Fi`, `Cellular`, or `Roaming`) for auto-download gating.
+    SetActiveNetwork(crate::NetworkKind),
+    /// Saves automatic download rules for one network profile (`account.saveAutoDownloadSettings`).
+    SaveAutoDownloadRules {
+        /// Target network profile.
+        network: crate::NetworkKind,
+        /// Updated size limits and preload toggles.
+        rules: crate::AutoDownloadRuleSet,
+    },
+    /// Resets all persisted local data usage totals to zero.
+    ResetDataUsage,
 }

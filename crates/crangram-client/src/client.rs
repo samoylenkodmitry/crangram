@@ -14,6 +14,7 @@ mod chat_tools;
 mod checklists;
 mod community_discovery;
 mod contacts_manage;
+mod data_usage;
 mod deep_link_preview;
 mod devices;
 mod dialog_batch;
@@ -1046,6 +1047,13 @@ pub(crate) enum PendingRpc {
         seq: u64,
         emoticon: String,
     },
+    GetAutoDownloadSettings {
+        seq: u64,
+    },
+    SaveAutoDownloadSettings {
+        seq: u64,
+        network: crate::NetworkKind,
+    },
 }
 
 pub(crate) struct ActiveCall {
@@ -1272,6 +1280,7 @@ pub struct TelegramClient {
     pub(crate) effects_dice_emoji: effects_dice_emoji::EffectsDiceEmojiStore,
     pub(crate) bot_ext: bot_extensions::BotExtensionsRuntime,
     pub(crate) emoji_suggestions: emoji_suggestions::EmojiSuggestionsRuntime,
+    pub(crate) data_usage: data_usage::DataUsageRuntime,
     dirty_rebuild: DirtySlices,
     dirty_publish: DirtySlices,
     cached_snapshot: AppSnapshot,
@@ -1639,6 +1648,7 @@ impl TelegramClient {
             effects_dice_emoji: effects_dice_emoji::EffectsDiceEmojiStore::default(),
             bot_ext: bot_extensions::BotExtensionsRuntime::default(),
             emoji_suggestions: emoji_suggestions::EmojiSuggestionsRuntime::default(),
+            data_usage: data_usage::DataUsageRuntime::default(),
             dirty_rebuild: DirtySlices::ALL,
             dirty_publish: DirtySlices::ALL,
             cached_snapshot: empty_snapshot(),
@@ -2986,6 +2996,18 @@ impl TelegramClient {
             ClientCommand::ClearEmojiSuggestionsFilter => {
                 emoji_suggestions::handle_clear_filter(self);
             }
+            ClientCommand::LoadAutoDownloadSettings => {
+                data_usage::handle_load_settings(self);
+            }
+            ClientCommand::SetActiveNetwork(network) => {
+                data_usage::handle_set_active_network(self, network);
+            }
+            ClientCommand::SaveAutoDownloadRules { network, rules } => {
+                data_usage::handle_save_rules(self, network, rules);
+            }
+            ClientCommand::ResetDataUsage => {
+                data_usage::handle_reset_usage(self);
+            }
             ClientCommand::LoadFavedAndRecentStickers => {
                 stickers_gifs::handle_load_faved_and_recent_stickers(self);
             }
@@ -3309,6 +3331,7 @@ impl TelegramClient {
                 bot_interactions::on_disconnect(self);
                 bot_extensions::on_disconnect(self);
                 emoji_suggestions::on_disconnect(self);
+                data_usage::on_disconnect(self);
                 stickers_gifs::on_disconnect(self);
                 chat_stats::on_disconnect(self);
                 community_discovery::on_disconnect(self);
@@ -4302,6 +4325,12 @@ impl TelegramClient {
             PendingRpc::GetStickersByEmoticon { seq, emoticon } => {
                 emoji_suggestions::on_stickers_by_emoticon(self, seq, &emoticon, body);
             }
+            PendingRpc::GetAutoDownloadSettings { seq } => {
+                data_usage::on_settings_loaded(self, seq, body);
+            }
+            PendingRpc::SaveAutoDownloadSettings { seq, network } => {
+                data_usage::on_rules_saved(self, seq, network);
+            }
         }
     }
 
@@ -5189,6 +5218,13 @@ impl TelegramClient {
                 emoji_suggestions::on_rpc_error(self, &error);
                 return;
             }
+            PendingRpc::GetAutoDownloadSettings { .. }
+            | PendingRpc::SaveAutoDownloadSettings { .. }
+                if error.migrate_dc().is_none() =>
+            {
+                data_usage::on_rpc_error(self, &error);
+                return;
+            }
             _ => {}
         }
         if error.is_password_needed() {
@@ -5828,6 +5864,9 @@ impl TelegramClient {
         if mask.intersects(DirtySlices::EMOJI_SUGGESTIONS) {
             self.cached_snapshot.emoji_suggestions = self.emoji_suggestions.state.clone();
         }
+        if mask.intersects(DirtySlices::DATA_USAGE) {
+            self.cached_snapshot.data_usage = self.data_usage.state.clone();
+        }
     }
 }
 
@@ -5950,6 +5989,7 @@ fn empty_snapshot() -> AppSnapshot {
         bot_inline_keyboards: Vec::new(),
         bot_extensions: crate::BotExtensionsState::default(),
         emoji_suggestions: crate::EmojiSuggestionsState::default(),
+        data_usage: crate::DataUsageSettingsState::default(),
     }
 }
 

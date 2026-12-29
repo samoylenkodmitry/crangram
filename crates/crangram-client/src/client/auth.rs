@@ -422,6 +422,7 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     super::bot_interactions::clear_state(c);
     super::bot_extensions::clear_state(c);
     super::emoji_suggestions::clear_state(c);
+    super::data_usage::clear_state(c);
     super::stickers_gifs::clear_state(c);
     c.active_chat = None;
     if let Err(err) = clear_secrets() {
@@ -482,6 +483,7 @@ pub(crate) fn migrate_home_dc(c: &mut TelegramClient, target_dc: DcId) {
     super::bot_interactions::on_disconnect(c);
     super::bot_extensions::on_disconnect(c);
     super::emoji_suggestions::on_disconnect(c);
+    super::data_usage::on_disconnect(c);
     super::stickers_gifs::on_disconnect(c);
     super::chat_stats::on_disconnect(c);
     super::community_discovery::on_disconnect(c);

@@ -4,6 +4,7 @@ mod account_lifecycle;
 mod archive;
 mod blocked;
 mod downloads;
+mod data_usage;
 mod extended_profile;
 mod inactivity;
 pub(crate) mod notifications;
@@ -67,6 +68,7 @@ pub(crate) fn SettingsDialog(
     let reveal_api_id = rememberMutableStateOf(|| false);
     let show_sessions = rememberMutableStateOf(|| false);
     let show_translation = rememberMutableStateOf(|| false);
+    let show_data_usage = rememberMutableStateOf(|| false);
     let confirm_terminate_others = rememberMutableStateOf(|| false);
     let confirm_clear_cache = rememberMutableStateOf(|| false);
     let confirm_logout = rememberMutableStateOf(|| false);
@@ -125,6 +127,14 @@ pub(crate) fn SettingsDialog(
             services,
             palette,
             Callback::new(move || show_translation.set(false)),
+        );
+        return;
+    }
+    if show_data_usage.get() {
+        data_usage::DataUsageDialog(
+            services,
+            palette,
+            Callback::new(move || show_data_usage.set(false)),
         );
         return;
     }
@@ -401,6 +411,15 @@ pub(crate) fn SettingsDialog(
                                     .fill_max_width()
                                     .test_tag("settings-translation"),
                                 move || show_translation.set(true),
+                            );
+                            PillButton(
+                                "Data & Auto-Download".into(),
+                                palette.surface,
+                                palette.accent_text,
+                                Modifier::empty()
+                                    .fill_max_width()
+                                    .test_tag("settings-data-usage"),
+                                move || show_data_usage.set(true),
                             );
                             notifications::NotificationDefaultsSection(services, palette);
                             archive::ArchiveBehaviorSection(services, palette);
