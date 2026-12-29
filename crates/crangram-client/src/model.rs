@@ -185,6 +185,8 @@ impl DirtySlices {
     pub const CALENDAR: Self = Self(1 << 16);
     /// Deep-link or private-invitation preview modal state changed.
     pub const DEEP_LINK: Self = Self(1 << 17);
+    /// Instant View reader state changed.
+    pub const INSTANT_VIEW: Self = Self(1 << 17);
     /// A file loaded more of its parts, began or ended.
     pub const DOWNLOADS: Self = Self(1 << 15);
     /// Voice/video transcription, message/caption translation, or translation preferences changed.
@@ -650,6 +652,8 @@ pub enum MessageAttachment {
         description: Option<String>,
         /// Optional preview thumbnail bytes.
         photo_bytes: Option<SharedBytes>,
+        /// Whether Telegram attached an Instant View `cached_page` to this preview.
+        has_instant_view: bool,
     },
     /// Interactive Telegram poll or quiz.
     Poll {
@@ -1628,6 +1632,8 @@ pub struct AppSnapshot {
     pub blocked: Arc<BlockedPeers>,
     /// Logged-in user's extended profile editor state (`D07`).
     pub self_extended_profile: crate::SelfExtendedProfileState,
+    /// Notification category defaults, per-chat override, and custom exceptions (`C09`).
+    pub notify_settings: crate::NotifySettingsState,
     /// Two-step verification password and recovery email state (`A03`).
     pub two_step: crate::TwoStepState,
     /// Installed sticker sets and saved GIFs for the composer picker.
@@ -1642,6 +1648,8 @@ pub struct AppSnapshot {
     pub deep_link_preview: crate::DeepLinkPreviewState,
     /// Active chat's posting identity options and selected default (`channels.getSendAs`).
     pub send_as: Option<crate::SendAsState>,
+    /// Active Instant View article reader state (`B09`).
+    pub instant_view: crate::InstantViewState,
     /// Forum topics loaded for the active forum supergroup, if any.
     pub forum_topics: Vec<ForumTopicSummary>,
     /// Availability of the next page for the active forum.
@@ -2746,6 +2754,43 @@ pub enum ClientCommand {
         /// Selected chats to also leave.
         peers: Vec<ChatId>,
     },
+    /// Loads all three account-wide notification category defaults (`Users`, `Chats`, `Broadcasts`).
+    LoadAllNotifyCategories,
+    /// Loads one account-wide notification category default (`account.getNotifySettings`).
+    LoadNotifyCategory(crate::NotifyCategory),
+    /// Opens and loads per-chat notification settings (`account.getNotifySettings`).
+    LoadPeerNotifySettings(ChatId),
+    /// Closes the per-chat notification settings modal.
+    ClosePeerNotifySettings,
+    /// Updates a loaded category default or per-chat notification override (`account.updateNotifySettings`).
+    UpdateNotifySettings {
+        /// Category default or specific chat.
+        target: crate::NotifyTarget,
+        /// Partial patch preserving untouched server fields.
+        patch: crate::NotifySettingsPatch,
+    },
+    /// Loads custom per-chat notification exceptions for `category` (`account.getNotifyExceptions`).
+    LoadNotifyExceptions(crate::NotifyCategory),
+    /// Resets all notification settings and custom exceptions back to Telegram defaults (`account.resetNotifySettings`).
+    ResetAllNotifySettings,
+    /// Opens an Instant View article from cache or via `messages.getWebPage` (`B09`).
+    OpenInstantView {
+        /// Target article URL (may contain a `#anchor` fragment).
+        url: String,
+        /// Optional Telegram `WebPage.id` hint for instant cache lookup.
+        page_id: Option<i64>,
+        /// Optional explicit in-page anchor target to jump to.
+        anchor: Option<String>,
+    },
+    /// Navigates back to the previous article in the Instant View reader stack.
+    InstantViewBack,
+    /// Jumps to an in-page anchor target inside the open Instant View article.
+    InstantViewJumpAnchor {
+        /// Anchor name without leading `#`.
+        anchor: String,
+    },
+    /// Closes the Instant View reader modal and clears navigation history.
+    CloseInstantView,
     /// Requests a forgotten two-step password recovery email (`auth.requestPasswordRecovery`, `A03`).
     RequestPasswordRecovery,
     /// Submits a forgotten two-step password recovery code (`auth.recoverPassword`, `A03`).

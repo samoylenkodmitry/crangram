@@ -323,6 +323,7 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     c.mutes = super::mutes::Mutes::default();
     super::deep_link_preview::clear_state(c);
     super::extended_profile::clear_state(c);
+    c.instant_view.reset();
     c.dialog_read_inbox_max_id.clear();
     c.has_more_dialogs = false;
     c.dialogs_loading = false;
@@ -397,6 +398,7 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     super::chat_settings::clear_state(c);
     super::send_as::clear_state(c);
     super::shared_folders::clear_state(c);
+    super::notify_settings::clear_state(c);
     super::two_step::clear_state(c);
     c.active_chat = None;
     if let Err(err) = clear_secrets() {

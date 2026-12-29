@@ -26,11 +26,13 @@ mod forum_manage;
 mod forwarding;
 mod global_search;
 mod invite_links;
+mod instant_view;
 mod jump_date;
 mod location_contact;
 mod messaging;
 mod mutes;
 mod notifications;
+mod notify_settings;
 mod pinned;
 mod polls;
 mod reporting;
@@ -289,6 +291,10 @@ pub(crate) enum PendingRpc {
         kind: UnreadAlertKind,
         step: u16,
     },
+    GetWebPage {
+        seq: u64,
+        requested_url: String,
+    },
     GetFullUser {
         chat: ChatId,
     },
@@ -519,6 +525,13 @@ pub(crate) enum PendingRpc {
         send_as: ChatId,
         previous: Option<ChatId>,
     },
+    GetNotifySettings(Box<notify_settings::NotifyLoadPending>),
+    UpdateNotifyConfig(Box<notify_settings::NotifyUpdatePending>),
+    GetNotifyExceptions {
+        category: crate::NotifyCategory,
+        seq: u64,
+    },
+    ResetNotifySettings,
     RequestPasswordRecovery {
         hint: String,
     },
@@ -689,6 +702,10 @@ pub struct TelegramClient {
     pub(crate) sessions_loading: bool,
     websites: Arc<crate::WebsiteAccess>,
     pub(crate) blocked: Arc<crate::model::BlockedPeers>,
+    pub(crate) notify_settings: crate::NotifySettingsState,
+    pub(crate) raw_notify_settings: HashMap<crate::NotifyTarget, types::PeerNotifySettings>,
+    pub(crate) notify_peer_seq: u64,
+    pub(crate) notify_exceptions_seq: u64,
     pub(crate) expression_picker: ExpressionPickerState,
     pub(crate) message_read_by: Option<MessageReadByState>,
     pub(crate) unread_alerts: HashMap<UnreadAlertScope, UnreadAlertBucket>,
@@ -764,6 +781,7 @@ pub struct TelegramClient {
     send_as_peers: HashMap<i64, send_as::SendAsChatState>,
     send_as_defaults: HashMap<i64, ChatId>,
     pub(crate) transcribe_translate: transcribe_translate::TranscribeTranslateStore,
+    instant_view: instant_view::InstantViewStore,
     pub(crate) two_step: crate::TwoStepState,
     pub(crate) two_step_seq: u64,
     dirty_rebuild: DirtySlices,
@@ -947,6 +965,10 @@ impl TelegramClient {
             sessions_loading: false,
             websites: Arc::default(),
             blocked: Default::default(),
+            notify_settings: crate::NotifySettingsState::default(),
+            raw_notify_settings: HashMap::new(),
+            notify_peer_seq: 0,
+            notify_exceptions_seq: 0,
             expression_picker: ExpressionPickerState::default(),
             message_read_by: None,
             unread_alerts: HashMap::new(),
@@ -1024,6 +1046,7 @@ impl TelegramClient {
             send_as_peers: HashMap::new(),
             send_as_defaults,
             transcribe_translate,
+            instant_view: instant_view::InstantViewStore::default(),
             two_step: crate::TwoStepState::default(),
             two_step_seq: 0,
             dirty_rebuild: DirtySlices::ALL,
@@ -1816,6 +1839,37 @@ impl TelegramClient {
             ClientCommand::LeaveSharedFolder { filter_id, peers } => {
                 shared_folders::handle_leave_shared_folder(self, filter_id, peers);
             }
+            ClientCommand::LoadAllNotifyCategories => {
+                notify_settings::handle_load_all_categories(self);
+            }
+            ClientCommand::LoadNotifyCategory(category) => {
+                notify_settings::handle_load_category(self, category);
+            }
+            ClientCommand::LoadPeerNotifySettings(chat) => {
+                notify_settings::handle_load_peer(self, chat);
+            }
+            ClientCommand::ClosePeerNotifySettings => {
+                notify_settings::handle_close_peer(self);
+            }
+            ClientCommand::UpdateNotifySettings { target, patch } => {
+                notify_settings::handle_update(self, target, patch);
+            }
+            ClientCommand::LoadNotifyExceptions(category) => {
+                notify_settings::handle_load_exceptions(self, category);
+            }
+            ClientCommand::ResetAllNotifySettings => {
+                notify_settings::handle_reset_all(self);
+            }
+            ClientCommand::OpenInstantView {
+                url,
+                page_id,
+                anchor,
+            } => instant_view::handle_open(self, url, page_id, anchor),
+            ClientCommand::InstantViewBack => instant_view::handle_back(self),
+            ClientCommand::InstantViewJumpAnchor { anchor } => {
+                instant_view::handle_jump_anchor(self, anchor);
+            }
+            ClientCommand::CloseInstantView => instant_view::handle_close(self),
             ClientCommand::RequestPasswordRecovery => {
                 two_step::handle_request_login_recovery(self);
             }
@@ -2005,6 +2059,8 @@ impl TelegramClient {
                 top_peers::on_disconnect(self);
                 send_as::on_disconnect(self);
                 transcribe_translate::on_disconnect(self);
+                notify_settings::on_disconnect(self);
+                instant_view::on_disconnect(self);
                 two_step::on_disconnect(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
@@ -2343,6 +2399,18 @@ impl TelegramClient {
                 send_as: identity,
                 previous,
             } => send_as::on_save_default_result(self, chat, identity, previous, body),
+            PendingRpc::GetNotifySettings(pending) => {
+                notify_settings::on_load_result(self, *pending, body);
+            }
+            PendingRpc::UpdateNotifyConfig(pending) => {
+                notify_settings::on_update_result(self, *pending, body);
+            }
+            PendingRpc::GetNotifyExceptions { category, seq } => {
+                notify_settings::on_exceptions_result(self, category, seq, body);
+            }
+            PendingRpc::ResetNotifySettings => {
+                notify_settings::on_reset_all_result(self, body);
+            }
             PendingRpc::RequestPasswordRecovery { hint } => {
                 two_step::on_request_login_recovery_result(self, hint, body);
             }
@@ -2535,6 +2603,8 @@ impl TelegramClient {
             PendingRpc::TogglePeerTranslations { chat, action } => {
                 transcribe_translate::on_toggle_peer_translations_result(self, chat, action, body);
             }
+            PendingRpc::GetWebPage { seq, requested_url } => {
+                instant_view::on_webpage_response(self, seq, &requested_url, Ok(body));
         }
     }
 
@@ -2883,6 +2953,31 @@ impl TelegramClient {
             }
             PendingRpc::SaveDefaultSendAs { chat, previous, .. } => {
                 send_as::on_save_default_error(self, chat, previous, &error);
+                return;
+            }
+            PendingRpc::GetNotifySettings(pending) => {
+                notify_settings::on_load_error(self, *pending, &error);
+                return;
+            }
+            PendingRpc::UpdateNotifyConfig(pending) => {
+                notify_settings::on_update_error(self, *pending, &error);
+                return;
+            }
+            PendingRpc::GetNotifyExceptions { category, seq } => {
+                notify_settings::on_exceptions_error(self, category, seq, &error);
+                return;
+            }
+            PendingRpc::ResetNotifySettings => {
+                notify_settings::on_reset_all_error(self, &error);
+                return;
+            }
+            PendingRpc::GetWebPage { seq, requested_url } => {
+                instant_view::on_webpage_response(
+                    self,
+                    seq,
+                    &requested_url,
+                    Err(format_rpc_error(&error)),
+                );
                 return;
             }
             PendingRpc::RequestPasswordRecovery { .. } => {
@@ -3510,6 +3605,9 @@ impl TelegramClient {
             self.cached_snapshot.sessions_loading = self.sessions_loading;
             self.cached_snapshot.websites = Arc::clone(&self.websites);
             self.cached_snapshot.self_extended_profile = self.self_extended_profile.clone();
+            self.cached_snapshot
+                .notify_settings
+                .clone_from(&self.notify_settings);
         }
 
         if mask.intersects(DirtySlices::EXPRESSION) {
@@ -3530,6 +3628,8 @@ impl TelegramClient {
         if mask.intersects(DirtySlices::DEEP_LINK) {
             self.cached_snapshot.deep_link_preview = self.deep_link_preview.clone();
         }
+        if mask.intersects(DirtySlices::INSTANT_VIEW) {
+            self.cached_snapshot.instant_view = self.instant_view.snapshot();
         if mask.intersects(DirtySlices::DOWNLOADS) {
             self.cached_snapshot.downloads = self
                 .file_downloads
@@ -3612,6 +3712,7 @@ fn empty_snapshot() -> AppSnapshot {
         websites: Arc::default(),
         blocked: Default::default(),
         self_extended_profile: crate::SelfExtendedProfileState::default(),
+        notify_settings: crate::NotifySettingsState::default(),
         two_step: crate::TwoStepState::default(),
         expression_picker: ExpressionPickerState::default(),
         message_read_by: None,
@@ -3619,6 +3720,7 @@ fn empty_snapshot() -> AppSnapshot {
         unread_alerts: UnreadAlertsState::default(),
         deep_link_preview: crate::DeepLinkPreviewState::default(),
         send_as: None,
+        instant_view: crate::InstantViewState::default(),
         forum_topics: Vec::new(),
         forum_paging: crate::ForumPaging::Complete,
         forum_manage: crate::ForumManageState::default(),
