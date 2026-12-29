@@ -29,6 +29,7 @@ mod unread_alerts;
 mod verification;
 
 mod admin_log;
+mod appearance_prefs;
 mod archive_snooze;
 mod blocked;
 mod bot_interactions;

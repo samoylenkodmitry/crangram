@@ -1,5 +1,8 @@
 // Telegram-inspired dark and light palettes driven by Cranpose's system theme service.
 
+use std::cell::Cell;
+
+use crangram_client::AppearanceAccent;
 use cranpose::{
     liquid::{LiquidColors, LiquidPalette, LiquidThemeSpec},
     prelude::{
@@ -56,6 +59,8 @@ pub(crate) struct CrangramPalette {
     pub(crate) reaction_bg: Color,
     /// The cloth of the silk wallpaper.
     pub(crate) silk: Color,
+    /// Active UI text scale multiplier (`0.85..=1.50`).
+    pub(crate) text_scale: f32,
 }
 
 impl CrangramPalette {
@@ -116,6 +121,7 @@ impl CrangramPalette {
             scrim: Color::from_rgba_u8(0x00, 0x00, 0x00, 0xA8),
             reaction_bg: Color::from_rgba_u8(0x8C, 0xD0, 0xFF, 0x20),
             silk: Color::from_rgb_u8(0x27, 0x55, 0x95),
+            text_scale: 1.0,
         }
     }
 
@@ -160,6 +166,7 @@ impl CrangramPalette {
             scrim: Color::from_rgba_u8(0x00, 0x00, 0x00, 0x7A),
             reaction_bg: Color::from_rgba_u8(0xFF, 0xFF, 0xFF, 0xA0),
             silk: Color::from_rgb_u8(0x7C, 0xB3, 0xDD),
+            text_scale: 1.0,
         }
     }
 
@@ -217,6 +224,37 @@ impl CrangramPalette {
             window_bg,
             ..self.tinted(look.tint)
         }
+    }
+
+    pub(crate) fn with_accent_and_scale(
+        mut self,
+        preset: AppearanceAccent,
+        text_scale: f32,
+    ) -> Self {
+        self.text_scale = text_scale;
+        if preset == AppearanceAccent::Default {
+            return self;
+        }
+        for accent in [
+            &mut self.accent,
+            &mut self.accent_text,
+            &mut self.accent_soft,
+            &mut self.bubble_out,
+            &mut self.bubble_out_meta,
+            &mut self.bubble_out_link,
+            &mut self.bubble_out_forwarded,
+            &mut self.bubble_out_code_bg,
+            &mut self.bubble_out_reply_bg,
+            &mut self.bubble_out_reply_bar,
+            &mut self.bubble_out_doc_bg,
+            &mut self.bubble_out_doc_icon_bg,
+            &mut self.bubble_out_spoiler_cover,
+            &mut self.bubble_out_spoiler_dot,
+            &mut self.selected_chat,
+        ] {
+            *accent = dye::accent_theme(*accent, preset);
+        }
+        self
     }
 
     // The colour of a wallpaper by night and by day: its mean, darker by night and lighter by day,
@@ -345,10 +383,23 @@ pub(crate) fn identicon_shade(level: u8) -> Color {
     }
 }
 
+thread_local! {
+    static ACTIVE_TEXT_SCALE: Cell<f32> = const { Cell::new(1.0) };
+}
+
+pub(crate) fn set_active_text_scale(scale: f32) {
+    let clamped = scale.clamp(0.85, 1.50);
+    ACTIVE_TEXT_SCALE.with(|slot| slot.set(clamped));
+}
+
+pub(crate) fn active_text_scale() -> f32 {
+    ACTIVE_TEXT_SCALE.with(Cell::get)
+}
+
 pub(crate) fn text_style(size: f32, weight: FontWeight, color: Color) -> TextStyle {
     TextStyle::from_span_style(SpanStyle {
         color: Some(color),
-        font_size: TextUnit::Sp(size),
+        font_size: TextUnit::Sp(size * active_text_scale()),
         font_weight: Some(weight),
         ..SpanStyle::default()
     })
@@ -358,7 +409,7 @@ pub(crate) fn centered_text_style(size: f32, weight: FontWeight, color: Color) -
     TextStyle::new(
         SpanStyle {
             color: Some(color),
-            font_size: TextUnit::Sp(size),
+            font_size: TextUnit::Sp(size * active_text_scale()),
             font_weight: Some(weight),
             ..SpanStyle::default()
         },
@@ -372,7 +423,7 @@ pub(crate) fn centered_text_style(size: f32, weight: FontWeight, color: Color) -
 pub(crate) fn mono_style(size: f32, color: Color) -> TextStyle {
     TextStyle::from_span_style(SpanStyle {
         color: Some(color),
-        font_size: TextUnit::Sp(size),
+        font_size: TextUnit::Sp(size * active_text_scale()),
         font_family: Some(FontFamily::Monospace),
         ..SpanStyle::default()
     })
@@ -381,7 +432,7 @@ pub(crate) fn mono_style(size: f32, color: Color) -> TextStyle {
 pub(crate) fn link_style(size: f32, color: Color) -> TextStyle {
     TextStyle::from_span_style(SpanStyle {
         color: Some(color),
-        font_size: TextUnit::Sp(size),
+        font_size: TextUnit::Sp(size * active_text_scale()),
         text_decoration: Some(TextDecoration::UNDERLINE),
         ..SpanStyle::default()
     })

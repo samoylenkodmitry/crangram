@@ -125,7 +125,13 @@ fn rim(modifier: Modifier, width: f32, color: Color, radius: f32) -> Modifier {
 
 /// A veil over the wallpaper, from edge to edge, that keeps the rows of a list readable.
 pub(crate) fn list_veil(modifier: Modifier, palette: CrangramPalette) -> Modifier {
-    let strength = if palette.is_dark { 0.42 } else { 0.26 };
+    let strength = if crate::live_glass::is_transparency_reduced() {
+        if palette.is_dark { 0.92 } else { 0.90 }
+    } else if palette.is_dark {
+        0.42
+    } else {
+        0.26
+    };
     modifier.background(palette.sidebar_bg.with_alpha(strength))
 }
 

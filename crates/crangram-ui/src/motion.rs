@@ -17,6 +17,18 @@ use crate::{theme::text_style, widgets::format_compact_u32};
 
 const OVERSHOOT: Easing = Easing::CubicBezier(0.34, 1.45, 0.64, 1.0);
 
+thread_local! {
+    static USER_REDUCE_MOTION: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(crate) fn set_user_reduce_motion(reduced: bool) {
+    USER_REDUCE_MOTION.with(|slot| slot.set(reduced));
+}
+
+pub(crate) fn is_motion_reduced() -> bool {
+    platform_accessibility_options().reduce_motion || USER_REDUCE_MOTION.with(Cell::get)
+}
+
 /// The spring answer of one control to a finger or to a pointer that rests on it.
 #[derive(Clone, Copy)]
 pub(crate) struct Touch {
@@ -169,6 +181,9 @@ pub(crate) enum RowOrder {
 /// Plays `entrance` once, when this part first enters the composition.
 #[composable]
 pub(crate) fn entering(modifier: Modifier, entrance: Entrance) -> Modifier {
+    if is_motion_reduced() {
+        return modifier;
+    }
     let progress = animate_float_as_state_with_initial(0.0, 1.0, entrance.animation(), "entrance");
     modifier.graphics_layer(move || entrance.layer(progress.get()))
 }
@@ -180,6 +195,9 @@ pub(crate) fn arriving(modifier: Modifier, entrance: Option<Entrance>) -> Modifi
     let Some(entrance) = entrance else {
         return modifier;
     };
+    if is_motion_reduced() {
+        return modifier;
+    }
     let room = animate_float_as_state_with_initial(0.0, 1.0, LiquidMotion::smooth(), "room");
     let modifier = modifier.layout(move |_, content, constraints| {
         let placed = content.measure(constraints);
@@ -193,6 +211,9 @@ pub(crate) fn arriving(modifier: Modifier, entrance: Option<Entrance>) -> Modifi
 /// scroll position keeps the rows where they are: it is `Held`.
 #[composable]
 pub(crate) fn gliding(modifier: Modifier, index: usize, order: RowOrder) -> Modifier {
+    if is_motion_reduced() {
+        return modifier;
+    }
     // A row that comes from further away starts this many rows from its new place.
     const FURTHEST: f32 = 6.0;
     let last = remember(|| Rc::new(Cell::new(index))).with(Rc::clone);
@@ -220,6 +241,9 @@ pub(crate) fn gliding(modifier: Modifier, index: usize, order: RowOrder) -> Modi
 /// Pops a value that changes in place, such as a counter.
 #[composable]
 pub(crate) fn popping<K: PartialEq + Clone + 'static>(modifier: Modifier, value: K) -> Modifier {
+    if is_motion_reduced() {
+        return modifier;
+    }
     let seen = rememberMutableStateOf(|| value.clone());
     let kick = rememberMutableStateOf(|| 0.0_f32);
     let scale = animateFloatAsState(kick.get(), LiquidMotion::bouncy(), "pop");
@@ -248,8 +272,8 @@ pub(crate) fn popping<K: PartialEq + Clone + 'static>(modifier: Modifier, value:
 pub(crate) fn rememberBeat(period: Duration) -> State<f32> {
     const TICK: Duration = Duration::from_millis(33);
     let beat = rememberMutableStateOf(|| 0.0_f32);
-    let running = local_lifecycle_state().current() == LifecycleState::Resumed
-        && !platform_accessibility_options().reduce_motion;
+    let running =
+        local_lifecycle_state().current() == LifecycleState::Resumed && !is_motion_reduced();
     LaunchedEffect((period, running), async move |_| {
         while running {
             delay(TICK).await;
@@ -262,12 +286,20 @@ pub(crate) fn rememberBeat(period: Duration) -> State<f32> {
 
 /// The time a colour takes to change with the theme or a selection.
 pub(crate) fn colour_shift() -> AnimationType {
-    tween(220, Easing::FastOutSlowInEasing)
+    if is_motion_reduced() {
+        tween(0, Easing::FastOutSlowInEasing)
+    } else {
+        tween(220, Easing::FastOutSlowInEasing)
+    }
 }
 
 /// How long one screen takes to turn into the next.
 pub(crate) fn screen_fade() -> AnimationType {
-    tween(260, Easing::FastOutSlowInEasing)
+    if is_motion_reduced() {
+        tween(0, Easing::FastOutSlowInEasing)
+    } else {
+        tween(260, Easing::FastOutSlowInEasing)
+    }
 }
 
 /// Opens and closes the room for `content` with it.

@@ -1,6 +1,7 @@
 //! Gives the colours of a palette another hue and keeps their lightness, so text stays as readable
 //! as it was.
 
+use crangram_client::AppearanceAccent;
 use cranpose::prelude::Color;
 
 use crate::data::GlassTint;
@@ -43,6 +44,34 @@ pub(crate) fn accent(color: Color, tint: GlassTint) -> Color {
     dye(tint)
         .filter(|dye| dye.hue.is_some())
         .map_or(color, |dye| dye.apply(color))
+}
+
+fn accent_dye(preset: AppearanceAccent) -> Option<Dye> {
+    let (hue, strength) = match preset {
+        AppearanceAccent::Default => return None,
+        AppearanceAccent::Ocean => (Some(245.0), 1.18),
+        AppearanceAccent::Emerald => (Some(156.0), 1.2),
+        AppearanceAccent::Amber => (Some(74.0), 1.18),
+        AppearanceAccent::Crimson => (Some(18.0), 1.25),
+        AppearanceAccent::Orchid => (Some(312.0), 1.25),
+        AppearanceAccent::Slate => (None, 0.20),
+        AppearanceAccent::Mint => (Some(178.0), 1.15),
+    };
+    Some(Dye { hue, strength })
+}
+
+/// Applies an explicit accent theme preset while keeping OKLCH lightness readable.
+pub(crate) fn accent_theme(color: Color, preset: AppearanceAccent) -> Color {
+    accent_dye(preset).map_or(color, |dye| dye.apply(color))
+}
+
+/// Swatch gradient endpoints for an `AppearanceAccent` chip.
+pub(crate) fn accent_swatch(preset: AppearanceAccent) -> [Color; 2] {
+    let base = [
+        Color::from_rgb_u8(0x7C, 0xCB, 0xFF),
+        Color::from_rgb_u8(0x00, 0x91, 0xEA),
+    ];
+    base.map(|color| accent_theme(color, preset))
 }
 
 /// `color` as linear light, as shaders count it.

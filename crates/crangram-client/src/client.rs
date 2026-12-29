@@ -1,6 +1,7 @@
 //! Cooperative pure-Rust Telegram client wired exclusively to Cranpose unified services.
 
 mod admin_log;
+mod appearance_prefs;
 mod archive_snooze;
 mod auth;
 mod blocked;
@@ -532,6 +533,12 @@ pub(crate) enum PendingRpc {
         page: stickers_gifs::GifSearchPage,
     },
     SendInlineGif,
+    GetWallPapers,
+    SetChatWallPaper(appearance_prefs::PendingChatWallpaper),
+    SetChatTheme {
+        chat: ChatId,
+        emoticon: Option<String>,
+    },
     GetMessageReadBy {
         chat: ChatId,
         message_id: i64,
@@ -1052,6 +1059,7 @@ pub struct TelegramClient {
     _push_observer: InboxObserver,
     pub(crate) status_banner: Option<String>,
     pub(crate) dark_theme_override: Option<bool>,
+    pub(crate) appearance_prefs: crate::AppearancePrefsState,
     last_ttl_tick_ms: u64,
     mutes: mutes::Mutes,
     pending_notification: Option<crate::NotificationLink>,
@@ -1163,6 +1171,12 @@ impl TelegramClient {
             log::warn!("failed to load theme override: {err}");
             None
         });
+        let appearance_prefs = crate::appearance_prefs::load_appearance_prefs()
+            .unwrap_or_else(|err| {
+                log::warn!("failed to load appearance prefs: {err}");
+                None
+            })
+            .unwrap_or_default();
         let send_as_defaults = load_send_as_defaults().unwrap_or_else(|err| {
             log::warn!("failed to load send_as defaults: {err}");
             HashMap::new()
@@ -1390,6 +1404,7 @@ impl TelegramClient {
             _push_observer: push_observer,
             status_banner: None,
             dark_theme_override,
+            appearance_prefs,
             last_ttl_tick_ms: 0,
             mutes: mutes::Mutes::default(),
             pending_notification: None,
@@ -2652,6 +2667,18 @@ impl TelegramClient {
             } => {
                 stickers_gifs::handle_send_inline_gif(self, chat, query_id, result_id, reply_to_id);
             }
+            ClientCommand::UpdateAppearancePrefs(update) => {
+                appearance_prefs::update_prefs(self, update);
+            }
+            ClientCommand::LoadWallpapersCatalog => {
+                appearance_prefs::load_wallpapers_catalog(self);
+            }
+            ClientCommand::SetChatWallpaper { chat, action } => {
+                appearance_prefs::set_chat_wallpaper(self, chat, action);
+            }
+            ClientCommand::SetChatThemeEmoticon { chat, emoticon } => {
+                appearance_prefs::set_chat_theme(self, chat, emoticon);
+            }
         }
         DispatchFeedback::Handled
     }
@@ -2829,6 +2856,7 @@ impl TelegramClient {
                 reactions::on_disconnect(self);
                 bot_interactions::on_disconnect(self);
                 stickers_gifs::on_disconnect(self);
+                appearance_prefs::clear_on_disconnect(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
                 self.dialogs_loading = false;
@@ -3140,6 +3168,13 @@ impl TelegramClient {
             }
             PendingRpc::SendInlineGif => {
                 stickers_gifs::on_inline_gif_sent(self, body, now_ms);
+            }
+            PendingRpc::GetWallPapers => appearance_prefs::on_wallpapers_loaded(self, body),
+            PendingRpc::SetChatWallPaper(pending) => {
+                appearance_prefs::on_chat_wallpaper_updated(self, pending, body, now_ms);
+            }
+            PendingRpc::SetChatTheme { chat, emoticon } => {
+                appearance_prefs::on_chat_theme_updated(self, chat, emoticon, body, now_ms);
             }
             PendingRpc::GetMessageReadBy { chat, message_id } => {
                 expressions::on_message_read_by(self, chat, message_id, body);
@@ -4234,6 +4269,16 @@ impl TelegramClient {
                 }
                 return;
             }
+            PendingRpc::GetWallPapers
+            | PendingRpc::SetChatWallPaper(_)
+            | PendingRpc::SetChatTheme { .. } => {
+                if let Some(target_dc) = error.migrate_dc() {
+                    auth::handle_migration_error(self, &pending, target_dc);
+                } else {
+                    appearance_prefs::on_rpc_error(self, &error.message);
+                }
+                return;
+            }
             PendingRpc::GetMessageReadBy { chat, message_id } => {
                 expressions::finish_message_read_by_loading(self, chat, message_id);
                 return;
@@ -4932,6 +4977,9 @@ impl TelegramClient {
             self.cached_snapshot
                 .archive_settings
                 .clone_from(&self.archive_settings);
+            self.cached_snapshot
+                .appearance_prefs
+                .clone_from(&self.appearance_prefs);
         }
 
         if mask.intersects(DirtySlices::EXPRESSION) {
@@ -5099,6 +5147,7 @@ fn empty_snapshot() -> AppSnapshot {
         transcribe_translate: crate::TranscribeTranslateState::default(),
         bot_chat: crate::BotChatState::default(),
         bot_inline_keyboards: Vec::new(),
+        appearance_prefs: crate::AppearancePrefsState::default(),
     }
 }
 

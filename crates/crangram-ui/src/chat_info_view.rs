@@ -164,6 +164,7 @@ fn ChatInfoContents(
     let show_history_cleanup = rememberMutableStateOf(|| false);
     let show_auto_delete = rememberMutableStateOf(|| false);
     let show_avatar_gallery = rememberMutableStateOf(|| false);
+    let show_chat_appearance = rememberMutableStateOf(|| false);
     let profile = viewModel(info.chat, move |scope| {
         SharedMediaViewModel::new(scope, info.chat, services.get().telegram.clone())
     });
@@ -202,6 +203,16 @@ fn ChatInfoContents(
     } else {
         InfoTabMode::Shared
     };
+    if show_chat_appearance.get() {
+        crate::settings_view::appearance_prefs::ChatAppearanceDialog(
+            chat,
+            info.title,
+            services,
+            palette,
+            Callback::new(move || show_chat_appearance.set(false)),
+        );
+        return;
+    }
     let chat_invites = invites_vm.get().state().collectAsStateWithLifecycle().get();
     if let Some(invites_state) = chat_invites
         && invites_state.chat == chat
@@ -562,6 +573,14 @@ fn ChatInfoContents(
                                                     move || notify_vm.get().on_open_peer(chat),
                                                 );
                                             }
+                                            PillButton(
+                                                "Chat Wallpaper".to_string(),
+                                                palette.surface,
+                                                palette.accent_text,
+                                                Modifier::empty()
+                                                    .test_tag("info-chat-wallpaper-btn"),
+                                                move || show_chat_appearance.set(true),
+                                            );
                                             if is_channel {
                                                 let action = if is_member {
                                                     ChannelMembershipAction::Leave

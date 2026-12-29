@@ -9,7 +9,6 @@ use std::{
 };
 
 use cranpose::{FrameEffect, prelude::*};
-use cranpose_ui_graphics::accessibility::platform_accessibility_options;
 
 const RINGS: usize = 3;
 // The drift angle turns once in this time while nobody touches the app.
@@ -404,7 +403,7 @@ impl Tide {
 }
 
 fn motion_is_reduced() -> bool {
-    platform_accessibility_options().reduce_motion
+    crate::motion::is_motion_reduced()
 }
 
 fn local_tide_slot() -> CompositionLocal<Option<Tide>> {

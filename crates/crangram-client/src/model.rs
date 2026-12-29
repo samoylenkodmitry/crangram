@@ -1784,6 +1784,8 @@ pub struct AppSnapshot {
     pub bot_chat: crate::BotChatState,
     /// Inline button grids keyed by message ID for the active conversation (`B01`).
     pub bot_inline_keyboards: Vec<(i64, crate::MessageInlineKeyboard)>,
+    /// Extended appearance preferences, per-chat wallpapers, text scale, and reduced motion/transparency (`X02`).
+    pub appearance_prefs: crate::AppearancePrefsState,
 }
 
 /// User actions dispatched from `crangram-ui` into `TelegramClient`.
@@ -3353,5 +3355,23 @@ pub enum ClientCommand {
         result_id: String,
         /// Optional replied message ID.
         reply_to_id: Option<i64>,
+    },
+    /// Updates global accent theme, text scale, reduced motion, or reduced transparency (`X02`).
+    UpdateAppearancePrefs(crate::AppearancePrefsUpdate),
+    /// Loads Telegram's available cloud/gradient wallpaper catalog (`account.getWallPapers`).
+    LoadWallpapersCatalog,
+    /// Applies or reverts a per-chat local or Telegram server wallpaper (`messages.setChatWallPaper`).
+    SetChatWallpaper {
+        /// Target conversation.
+        chat: ChatId,
+        /// Local or cloud wallpaper update or revert action.
+        action: crate::ChatWallpaperAction,
+    },
+    /// Sets or clears a chat's Telegram chat theme emoticon (`messages.setChatTheme`).
+    SetChatThemeEmoticon {
+        /// Target conversation.
+        chat: ChatId,
+        /// Theme emoticon (`None` clears the chat theme).
+        emoticon: Option<String>,
     },
 }

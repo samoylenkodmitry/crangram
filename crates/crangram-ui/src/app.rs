@@ -157,7 +157,17 @@ fn CrangramRoot(services: Handle<AppServices>, initial_overlays: InitialOverlays
         .look()
         .collectAsStateWithLifecycle()
         .get();
-    let colors = palette(auth_slice.dark_theme_override, look);
+    let appearance_prefs = services
+        .get()
+        .telegram
+        .appearance_prefs()
+        .collectAsStateWithLifecycle()
+        .get();
+    let text_scale = appearance_prefs.text_scale_factor();
+    crate::theme::set_active_text_scale(text_scale);
+    crate::motion::set_user_reduce_motion(appearance_prefs.reduce_motion);
+    let colors = palette(auth_slice.dark_theme_override, look)
+        .with_accent_and_scale(appearance_prefs.accent_theme, text_scale);
     ApplySystemBars(colors.is_dark);
 
     LiquidTheme(colors.liquid_theme(), move || {
@@ -165,6 +175,7 @@ fn CrangramRoot(services: Handle<AppServices>, initial_overlays: InitialOverlays
         let live = LiveGlass {
             tuning: glass_vm.get().glass().collectAsState(),
             is_dark: colors.is_dark,
+            reduce_transparency: appearance_prefs.reduce_transparency,
         };
         TideSurface(move || {
             provide_live_glass(live, || {
@@ -746,6 +757,25 @@ fn SplitShell(ctx: ShellContext) {
                             EmptyChatPlaceholder(Modifier::empty().fill_max_size(), ctx.colors);
                         }
                         Route::Chat(chat_id) => {
+                            let chat_override = ctx
+                                .services
+                                .get()
+                                .telegram
+                                .appearance_prefs()
+                                .collectAsStateWithLifecycle()
+                                .get()
+                                .chat_override(chat_id)
+                                .cloned();
+                            let chat_colors =
+                                match chat_override.as_ref().and_then(|ov| ov.accent_override) {
+                                    Some(accent) => ctx
+                                        .colors
+                                        .with_accent_and_scale(accent, ctx.colors.text_scale),
+                                    None => ctx.colors,
+                                };
+                            if let Some(ov) = chat_override.as_ref() {
+                                crate::wallpaper::ChatWallpaperBackdrop(ov, chat_colors);
+                            }
                             key(chat_id, move || {
                                 ViewModelStoreOwner(move || {
                                     MessagePane(
@@ -764,7 +794,7 @@ fn SplitShell(ctx: ShellContext) {
                                             auto_focus_composer: true,
                                             max_width_dp: msg_width,
                                         },
-                                        ctx.colors,
+                                        chat_colors,
                                         Modifier::empty().fill_max_size(),
                                     );
                                 });
@@ -811,10 +841,28 @@ fn StackedShell(ctx: ShellContext) {
             ctx.colors,
         ),
         Route::Chat(chat_id) => {
+            let chat_override = ctx
+                .services
+                .get()
+                .telegram
+                .appearance_prefs()
+                .collectAsStateWithLifecycle()
+                .get()
+                .chat_override(chat_id)
+                .cloned();
+            let chat_colors = match chat_override.as_ref().and_then(|ov| ov.accent_override) {
+                Some(accent) => ctx
+                    .colors
+                    .with_accent_and_scale(accent, ctx.colors.text_scale),
+                None => ctx.colors,
+            };
             Box(
                 entering(Modifier::empty(), Entrance::Forward).fill_max_size(),
                 BoxSpec::new(),
                 move || {
+                    if let Some(ov) = chat_override.as_ref() {
+                        crate::wallpaper::ChatWallpaperBackdrop(ov, chat_colors);
+                    }
                     let disc_open = ctx
                         .services
                         .get()
@@ -850,7 +898,7 @@ fn StackedShell(ctx: ShellContext) {
                             auto_focus_composer: false,
                             max_width_dp: msg_width,
                         },
-                        ctx.colors,
+                        chat_colors,
                         Modifier::empty().fill_max_size(),
                     );
                     DiscussionSlot(
@@ -864,7 +912,7 @@ fn StackedShell(ctx: ShellContext) {
                             pending_text: ctx.pending_dropped_text,
                         },
                         msg_width,
-                        ctx.colors,
+                        chat_colors,
                     );
                 },
             );
