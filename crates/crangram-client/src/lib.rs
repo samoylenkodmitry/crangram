@@ -53,6 +53,8 @@ mod history_day;
 pub use history_day::{HistoryDay, SearchDates};
 mod history_page;
 pub use history_page::HistoryExtent;
+mod inactivity;
+pub use inactivity::{AccountInactivity, InactivityDays};
 mod link_preview;
 pub mod location_contact;
 pub use link_preview::{LinkPreview, PreviewLayout, PreviewSize, preview_links};

@@ -351,6 +351,97 @@ fn tap_setting(robot: &mut support::Robot, tag: &str) {
     robot.wait_for_motion();
 }
 
+fn account_settings() -> crangram_client::AppSnapshot {
+    let mut snap = conversation();
+    snap.active_chat = None;
+    snap.profile = Some(AccountProfile {
+        user_id: 7,
+        first_name: "Demo".into(),
+        ..AccountProfile::default()
+    });
+    snap
+}
+
+#[test]
+fn account_inactivity_requires_confirmation_and_reports_the_server_value() {
+    use coroflow::MutableStateFlow;
+    use crangram_client::{AccountInactivity as State, InactivityDays};
+    let initial = account_settings();
+    let updates = MutableStateFlow::new(initial.clone());
+    let remote = updates.clone();
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let sent = Rc::clone(&log);
+    let commands = crangram_ui::PreviewCommands::new(move |cmd| {
+        let mut snapshot = remote.value();
+        match cmd {
+            ClientCommand::LoadInactivity => {
+                sent.borrow_mut().push("load");
+                snapshot.inactivity = State::Current(InactivityDays::new(212).expect("current"));
+            }
+            ClientCommand::SetInactivity { current, requested } => {
+                assert_eq!((current.days(), requested.days()), (212, 90));
+                sent.borrow_mut().push("save");
+                snapshot.inactivity = State::Updated(requested);
+            }
+            ClientCommand::LogOut => panic!("the timer must not sign out a device"),
+            _ => return,
+        }
+        remote.set(snapshot);
+    })
+    .with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(initial, commands, None);
+    robot.set_viewport(320, 640);
+    assert!(robot.find_by_tag("open-settings-btn").click());
+    robot.wait_for_motion();
+    tap_setting(&mut robot, "settings-inactivity");
+    robot
+        .find_by_text("Current limit · 212 days")
+        .assert_exists();
+    assert!(robot.find_by_tag("inactivity-days").click());
+    assert!(robot.shell_mut().on_paste("90"));
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("inactivity-review").click());
+    robot.wait_for_motion();
+    robot
+        .find_by_text("Change the limit from 212 days to 90 days?")
+        .assert_exists();
+    assert!(robot.find_by_tag("inactivity-back").click());
+    robot.wait_for_motion();
+    assert_eq!(*log.borrow(), ["load"]);
+    assert!(robot.find_by_tag("inactivity-review").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("inactivity-confirm").click());
+    robot.wait_for_motion();
+    robot
+        .find_by_text("Current limit · 90 days")
+        .assert_exists();
+    assert!(!robot.find_by_tag("inactivity-confirm").exists());
+    assert_eq!(*log.borrow(), ["load", "save"]);
+}
+
+#[test]
+fn inactivity_retry_recovers_from_an_unavailable_setting_without_saving() {
+    let mut snapshot = account_settings();
+    snapshot.inactivity = crangram_client::AccountInactivity::Unconfirmed;
+    let reads = Rc::new(std::cell::Cell::new(0));
+    let sink = Rc::clone(&reads);
+    let mut robot = render(snapshot, move |cmd| match cmd {
+        ClientCommand::LoadInactivity => sink.set(sink.get() + 1),
+        ClientCommand::SetInactivity { .. } | ClientCommand::LogOut => panic!("unexpected change"),
+        _ => {}
+    });
+    assert!(robot.find_by_tag("open-settings-btn").click());
+    robot.wait_for_motion();
+    tap_setting(&mut robot, "settings-inactivity");
+    assert!(!robot.find_by_tag("inactivity-days").exists());
+    assert!(robot.find_by_tag("inactivity-reload").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("inactivity-back").click());
+    robot.wait_for_motion();
+    robot.find_by_tag("settings-sheet").assert_exists();
+    assert_eq!(reads.get(), 2);
+}
+
 fn open_blocked(robot: &mut support::Robot) {
     assert!(robot.find_by_tag("open-settings-btn").click());
     robot.wait_for_motion();

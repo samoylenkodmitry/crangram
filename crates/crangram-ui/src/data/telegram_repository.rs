@@ -194,6 +194,7 @@ struct TelegramRepositoryInner {
     chat_info: MutableStateFlow<Option<ChatInfoView>>,
     report_flow: MutableStateFlow<Option<ReportFlow>>,
     sessions: MutableStateFlow<SessionsSlice>,
+    inactivity: MutableStateFlow<crangram_client::AccountInactivity>,
     blocked: MutableStateFlow<Arc<BlockedPeers>>,
     self_extended_profile: MutableStateFlow<crangram_client::SelfExtendedProfileState>,
     default_history_ttl: MutableStateFlow<crangram_client::DefaultHistoryTtlState>,
@@ -259,6 +260,7 @@ impl TelegramRepository {
                 chat_info: MutableStateFlow::new(chat_info),
                 report_flow: MutableStateFlow::new(report_flow),
                 sessions: MutableStateFlow::new(sessions),
+                inactivity: MutableStateFlow::new(Default::default()),
                 blocked: MutableStateFlow::new(blocked),
                 self_extended_profile: MutableStateFlow::new(self_extended_profile),
                 default_history_ttl: MutableStateFlow::new(default_history_ttl),
@@ -297,6 +299,7 @@ impl TelegramRepository {
                 chat_info: MutableStateFlow::new(initial.chat_info.clone()),
                 report_flow: MutableStateFlow::new(initial.report_flow.clone()),
                 sessions: MutableStateFlow::new(sessions_slice_from(&initial)),
+                inactivity: MutableStateFlow::new(initial.inactivity),
                 blocked: MutableStateFlow::new(Arc::clone(&initial.blocked)),
                 self_extended_profile: MutableStateFlow::new(initial.self_extended_profile.clone()),
                 default_history_ttl: MutableStateFlow::new(initial.default_history_ttl.clone()),
@@ -439,6 +442,7 @@ impl TelegramRepository {
             self.inner.chat_info.set(snap.chat_info.clone());
         }
         if dirty.intersects(DirtySlices::ACCOUNT_SETTINGS) {
+            self.inner.inactivity.set(snap.inactivity);
             self.inner.blocked.set(Arc::clone(&snap.blocked));
             self.inner.sessions.set(sessions_slice_from(snap));
             self.inner
@@ -540,6 +544,10 @@ impl TelegramRepository {
 
     pub(crate) fn chat_info(&self) -> StateFlow<Option<ChatInfoView>> {
         self.inner.chat_info.as_state_flow()
+    }
+
+    pub(crate) fn inactivity(&self) -> StateFlow<crangram_client::AccountInactivity> {
+        self.inner.inactivity.as_state_flow()
     }
 
     pub(crate) fn blocked(&self) -> StateFlow<Arc<BlockedPeers>> {

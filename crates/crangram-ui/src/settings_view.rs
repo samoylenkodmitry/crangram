@@ -1,6 +1,7 @@
 // Settings dialog showing account profile, edit profile, connection info, theme, and API credentials.
 
 mod blocked;
+mod inactivity;
 mod websites;
 mod extended_profile;
 
@@ -77,6 +78,15 @@ pub(crate) fn SettingsDialog(
         .get()
     {
         crate::folder_editor_dialog::FolderEditorDialog(vm, palette);
+        return;
+    }
+    let editor = vm
+        .get()
+        .inactivity_editor()
+        .collectAsStateWithLifecycle()
+        .get();
+    if editor != crate::presentation::InactivityEditor::Closed {
+        inactivity::InactivityDialog(vm, editor, palette);
         return;
     }
     let dismiss_bg = on_dismiss.clone();
@@ -169,6 +179,17 @@ pub(crate) fn SettingsDialog(
                                 );
                             }
                             crate::device_lock::LockSettings(palette);
+                            if info.profile.is_some() {
+                                PillButton(
+                                    "Account inactivity".into(),
+                                    palette.surface,
+                                    palette.accent_text,
+                                    Modifier::empty()
+                                        .fill_max_width()
+                                        .test_tag("settings-inactivity"),
+                                    move || vm.get().on_open_inactivity(),
+                                );
+                            }
                             ThemeSelector(info.dark_theme_override, palette, vm);
                             LookPicker(vm, palette);
                             let tune = tune_glass.clone();

@@ -11,6 +11,7 @@ mod discussion_view_model;
 mod extended_profile_view_model;
 mod forward_view_model;
 mod glass_view_model;
+mod inactivity_editor;
 mod link_editor;
 mod lock_view_model;
 pub(crate) use lock_view_model::{LockPrompt, LockViewModel};
@@ -42,6 +43,7 @@ pub(crate) use discussion_view_model::DiscussionViewModel;
 pub(crate) use extended_profile_view_model::ExtendedProfileViewModel;
 pub(crate) use forward_view_model::ForwardViewModel;
 pub(crate) use glass_view_model::{GlassPanel, GlassPanelState, GlassShown, GlassViewModel};
+pub(crate) use inactivity_editor::InactivityEditor;
 pub(crate) use media_player_view_model::{
     ActiveAudio, ActiveRoundVideo, ActiveVideo, AudioPlayRequest, MediaPlayerViewModel,
     VideoPlayRequest,

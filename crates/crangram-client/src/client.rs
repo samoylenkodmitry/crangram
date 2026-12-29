@@ -26,6 +26,7 @@ mod folders;
 mod forwarding;
 mod global_search;
 mod history_cleanup;
+mod inactivity;
 mod jump_date;
 mod location_contact;
 mod messaging;
@@ -170,6 +171,7 @@ pub(crate) enum PendingRpc {
     },
     GetConfig,
     LogOut,
+    Inactivity(inactivity::Request),
     GetState,
     GetDifference,
     GetChannelDifference {
@@ -604,6 +606,7 @@ pub struct TelegramClient {
     pub(crate) report_history: Vec<crate::ReportStep>,
     pub(crate) peer_history_ttl: HashMap<i64, i32>,
     pub(crate) default_history_ttl: crate::DefaultHistoryTtlState,
+    inactivity: crate::AccountInactivity,
     pub(crate) active_sessions: Vec<ActiveSessionSummary>,
     pub(crate) sessions_loading: bool,
     websites: Arc<crate::WebsiteAccess>,
@@ -861,6 +864,7 @@ impl TelegramClient {
             report_history: Vec::new(),
             peer_history_ttl: HashMap::new(),
             default_history_ttl: crate::DefaultHistoryTtlState::default(),
+            inactivity: Default::default(),
             active_sessions: Vec::new(),
             sessions_loading: false,
             websites: Arc::default(),
@@ -989,6 +993,10 @@ impl TelegramClient {
             }
             ClientCommand::StartQrLogin => auth::request_qr_token(self),
             ClientCommand::CancelSignIn | ClientCommand::CancelQrLogin => auth::back_to_phone(self),
+            ClientCommand::LoadInactivity => inactivity::Request::Read.send(self),
+            ClientCommand::SetInactivity { current, requested } => {
+                inactivity::Request::Write { current, requested }.send(self);
+            }
             ClientCommand::LogOut => auth::handle_log_out(self),
             ClientCommand::SelectFolder(folder_id) => {
                 self.active_folder_id = folder_id;
@@ -1701,6 +1709,7 @@ impl TelegramClient {
             }
             DcEvent::Disconnected { reason, .. } => {
                 self.connection = ConnectionStatus::Error(reason);
+                inactivity::disconnected(self);
                 auth::disconnected(self);
                 devices::disconnected(self);
                 websites::failed(self);
@@ -1772,6 +1781,7 @@ impl TelegramClient {
                 transfers::on_exported_authorization(self, dc_id, body);
             }
             PendingRpc::GetConfig => transfers::on_config(self, body),
+            PendingRpc::Inactivity(request) => request.receive(self, body),
             PendingRpc::LogOut => auth::clear_local_auth_state(self),
             PendingRpc::GetState => sync::on_updates_state(self, body),
             PendingRpc::GetDifference => sync::on_updates_difference(self, body, now_ms),
@@ -2187,6 +2197,10 @@ impl TelegramClient {
             return;
         }
         match pending {
+            PendingRpc::Inactivity(request) => {
+                request.fail(self, &error.message);
+                return;
+            }
             PendingRpc::ScheduledHistory | PendingRpc::ScheduledChange => {
                 scheduled::fail(self, req_msg_id, format_rpc_error(&error));
                 return;
@@ -3066,6 +3080,7 @@ impl TelegramClient {
         }
 
         if mask.intersects(DirtySlices::ACCOUNT_SETTINGS) {
+            self.cached_snapshot.inactivity = self.inactivity;
             self.cached_snapshot.blocked = Arc::clone(&self.blocked);
             self.cached_snapshot.active_sessions = self.active_sessions.clone();
             self.cached_snapshot.sessions_loading = self.sessions_loading;
@@ -3165,6 +3180,7 @@ fn empty_snapshot() -> AppSnapshot {
         jump_target_message_id: None,
         chat_info: None,
         report_flow: None,
+        inactivity: Default::default(),
         active_sessions: Vec::new(),
         sessions_loading: false,
         websites: Arc::default(),
