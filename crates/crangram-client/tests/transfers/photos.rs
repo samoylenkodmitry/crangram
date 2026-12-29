@@ -55,6 +55,12 @@ fn the_photos_of_a_chat_arrive_whole_and_are_kept_without_a_flush() {
 
     assert!(app.tick_until(|client| shown_photos(client) == PHOTOS as usize));
 
+    let report = app.client.storage_scan().measure();
+    assert_eq!(report.chats[0].chat, CHAT);
+    assert_eq!(
+        report.chats[0].bytes,
+        (PHOTOS as usize * PHOTO_BYTES) as u64
+    );
     for id in 1..=i64::from(PHOTOS) {
         let key = format!("photo_{}_{id}_{id}_x", CHAT.stable_key());
         assert_eq!(load_media(&key).ok().flatten(), Some(photo_bytes(id)));

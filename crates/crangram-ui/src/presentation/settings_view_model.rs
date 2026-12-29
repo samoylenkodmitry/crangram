@@ -50,7 +50,15 @@ fn build_settings_state(
 
 use super::InactivityEditor;
 
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum StorageState {
+    Loading,
+    Ready(Arc<crangram_client::client::storage_usage::StorageUsage>),
+    Unavailable,
+}
+
 pub(crate) struct SettingsViewModel {
+    storage: MutableStateFlow<StorageState>,
     inactivity_editor: MutableStateFlow<InactivityEditor>,
     telegram: TelegramRepository,
     appearance: AppearanceRepository,
@@ -59,7 +67,7 @@ pub(crate) struct SettingsViewModel {
     showing_folders: MutableStateFlow<bool>,
     contacts_import_error: MutableStateFlow<Option<String>>,
     showing_privacy: MutableStateFlow<bool>,
-    _scope: MainScope,
+    scope: MainScope,
 }
 
 impl SettingsViewModel {
@@ -93,7 +101,8 @@ impl SettingsViewModel {
             appearance: services.appearance.clone(),
             inactivity_editor: MutableStateFlow::new(InactivityEditor::Closed),
             ui_state,
-            _scope: scope,
+            storage: MutableStateFlow::new(StorageState::Unavailable),
+            scope,
         }
     }
 
@@ -143,6 +152,28 @@ impl SettingsViewModel {
 
     pub(crate) fn page(&self) -> StateFlow<super::SettingsPage> {
         self.page.as_state_flow()
+    }
+
+    pub(crate) fn storage(&self) -> StateFlow<StorageState> {
+        self.storage.as_state_flow()
+    }
+
+    pub(crate) fn on_open_storage(&self) {
+        self.page.set(super::SettingsPage::Storage);
+        self.on_refresh_storage();
+    }
+
+    pub(crate) fn on_refresh_storage(&self) {
+        if self.storage.value() == StorageState::Loading {
+            return;
+        }
+        self.storage.set(StorageState::Loading);
+        let target = self.storage.clone();
+        let repo = self.telegram.clone();
+        self.scope.launch(async move {
+            let usage = repo.storage_usage().await;
+            target.set(usage.map_or(StorageState::Unavailable, StorageState::Ready));
+        });
     }
 
     pub(crate) fn on_open_downloads(&self) {
@@ -425,7 +456,7 @@ impl SettingsViewModel {
         let repo = self.telegram.clone();
         let error_flow = self.contacts_import_error.clone();
         error_flow.set(None);
-        self._scope.launch(async move {
+        self.scope.launch(async move {
             let meta = handle.metadata();
             let file_name = if meta.name.is_empty() {
                 "contacts.vcf".to_owned()

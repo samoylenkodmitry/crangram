@@ -358,7 +358,7 @@ fn unsent(message: &ChatMessage) -> bool {
 }
 
 // The local copy is the only source until Telegram confirms delivery.
-fn unsent_files(c: &TelegramClient) -> HashSet<String> {
+pub(super) fn unsent_files(c: &TelegramClient) -> HashSet<String> {
     let mut keep = HashSet::new();
     for (&id, pending) in &c.pending_random_ids {
         keep.insert(media_blob_key(&storage::message_media_cache_key(
@@ -501,18 +501,18 @@ pub(super) fn cache() -> Option<MediaCache> {
 }
 
 // A post and its copy in the comments are two messages with one document.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct DocumentId(i64);
 
 impl DocumentId {
-    fn of(target: &DownloadTarget) -> Option<Self> {
+    pub(super) fn of(target: &DownloadTarget) -> Option<Self> {
         match target {
             DownloadTarget::CloudDocument { doc_id, .. } => Some(Self(*doc_id)),
             _ => None,
         }
     }
 
-    fn uri(self) -> String {
+    pub(super) fn uri(self) -> String {
         format!("tg-document:{}", self.0)
     }
 }

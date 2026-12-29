@@ -19,6 +19,7 @@ mod discussion_peer;
 mod downloads;
 mod member_directory;
 mod saved;
+pub mod storage_usage;
 pub use discussion_peer::DiscussionPeer;
 mod draft_target;
 pub use draft_target::DraftTarget;
@@ -1097,6 +1098,12 @@ impl Default for TelegramClient {
 }
 
 impl TelegramClient {
+    /// Captures conversation ownership without opening files or reading media.
+    #[must_use]
+    pub fn storage_scan(&self) -> storage_usage::StorageScan {
+        storage_usage::StorageScan::new(self)
+    }
+
     /// Checks the current origin, permissions and original bytes at the point of export.
     #[must_use]
     pub fn can_export_photo(&self, photo: &crate::model::GalleryPhoto) -> bool {

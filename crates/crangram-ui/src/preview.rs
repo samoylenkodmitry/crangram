@@ -1,9 +1,12 @@
 //! Off-by-default preview entry point for headless UI screenshot rendering.
 
-use std::rc::Rc;
+use std::{rc::Rc, sync::Arc};
 
 use coroflow::{MutableStateFlow, StateFlow};
-use crangram_client::model::{AppSnapshot, ClientCommand};
+use crangram_client::{
+    client::storage_usage::StorageUsage,
+    model::{AppSnapshot, ClientCommand},
+};
 use cranpose::prelude::composable;
 
 /// Initial modal/overlay presentation flags for [`CrangramPreview`].
@@ -30,6 +33,7 @@ pub struct PreviewCommands {
     observer: Option<Rc<dyn Fn(ClientCommand)>>,
     pub(crate) app_lock: Option<crangram_client::AppLock>,
     pub(crate) snapshots: Option<StateFlow<AppSnapshot>>,
+    pub(crate) storage: Option<StateFlow<Arc<StorageUsage>>>,
     pub(crate) glass: MutableStateFlow<String>,
     pub(crate) appearance: MutableStateFlow<String>,
 }
@@ -40,6 +44,7 @@ impl Default for PreviewCommands {
             observer: None,
             app_lock: None,
             snapshots: None,
+            storage: None,
             glass: MutableStateFlow::new(String::new()),
             appearance: MutableStateFlow::new(String::new()),
         }
@@ -59,6 +64,13 @@ impl PreviewCommands {
     #[must_use]
     pub fn with_app_lock(mut self, gate: crangram_client::AppLock) -> Self {
         self.app_lock = Some(gate);
+        self
+    }
+
+    /// Supplies local measurements on each request without opening the host cache.
+    #[must_use]
+    pub fn with_storage_usage(mut self, usage: StateFlow<Arc<StorageUsage>>) -> Self {
+        self.storage = Some(usage);
         self
     }
 

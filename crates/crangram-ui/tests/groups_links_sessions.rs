@@ -703,3 +703,69 @@ fn clearing_media_in_settings_requires_confirmation_and_can_be_cancelled() {
     robot.wait_for_motion();
     assert_eq!(clears(), 1);
 }
+
+#[test]
+fn storage_reports_refresh_on_request_without_clearing_any_media() {
+    use std::sync::Arc;
+
+    use coroflow::{MutableStateFlow, TestScheduler};
+    use crangram_client::{
+        ChatId,
+        client::storage_usage::{ChatStorage, StorageUsage},
+    };
+
+    let usage = MutableStateFlow::new(Arc::new(StorageUsage {
+        chats: vec![ChatStorage {
+            chat: ChatId::Group(7),
+            title: "Field notes".into(),
+            bytes: 3 * 1024,
+        }],
+        shared_bytes: 1024,
+        other_bytes: 512,
+        unsent_bytes: 512,
+        incomplete: false,
+    }));
+    let time = Rc::new(TestScheduler::new());
+    let commands = crangram_ui::PreviewCommands::new(|cmd| {
+        assert!(!matches!(cmd, ClientCommand::ClearCache));
+    })
+    .with_storage_usage(usage.as_state_flow());
+    let mut robot = support::render_commands(account_settings(), commands, Some(Rc::clone(&time)));
+    robot.set_viewport(320, 568);
+    time.advance_until_idle();
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("open-settings-btn").click());
+    time.advance_until_idle();
+    robot.wait_for_motion();
+    tap_setting(&mut robot, "settings-storage");
+    time.run_current();
+    robot.wait_for_motion();
+    for label in [
+        "5.0 KB",
+        "Field notes",
+        "3.0 KB",
+        "Shared files",
+        "Unsent attachments",
+    ] {
+        robot.find_by_text(label).assert_exists();
+    }
+    usage.set(Arc::new(StorageUsage {
+        incomplete: true,
+        ..StorageUsage::default()
+    }));
+    assert!(robot.find_by_tag("storage-refresh").click());
+    time.run_current();
+    robot.wait_for_motion();
+    robot.find_by_tag("storage-incomplete").assert_exists();
+    robot.find_by_text("Unavailable").assert_exists();
+    assert!(robot.find_by_text("Field notes").bounds().is_none());
+    usage.set(Arc::new(StorageUsage::default()));
+    assert!(robot.find_by_tag("storage-refresh").click());
+    time.run_current();
+    robot.wait_for_motion();
+    robot.find_by_tag("storage-empty").assert_exists();
+    assert!(robot.find_by_tag("storage-back").click());
+    time.run_current();
+    robot.wait_for_motion();
+    robot.find_by_tag("settings-storage").assert_exists();
+}

@@ -8,7 +8,7 @@ use crangram_client::{
     DialogSnoozeDeadline, DirectorySearch, Discussion, FolderEditorState, FolderRule,
     MessageReactionsListView, NotifySettingsState, ReactionCatalogView, ReportFlow,
     ScheduledOutbox, ScheduledSend, TelegramClient,
-    client::DispatchFeedback,
+    client::{DispatchFeedback, storage_usage::StorageUsage},
     model::{
         AccountProfile, ActiveSessionSummary, AppSnapshot, AuthStage, ChatId, ChatInfoView,
         ChatMessage, ClientCommand, ConnectionStatus, ContactSummary, DialogSummary, DirtySlices,
@@ -816,6 +816,25 @@ impl TelegramRepository {
 
     pub(crate) fn calendar(&self) -> StateFlow<Option<Arc<crangram_client::CalendarPage>>> {
         self.inner.calendar.as_state_flow()
+    }
+
+    pub(crate) async fn storage_usage(&self) -> Option<Arc<StorageUsage>> {
+        let scan = self
+            .inner
+            .client
+            .borrow()
+            .as_ref()
+            .map(TelegramClient::storage_scan);
+        #[cfg(feature = "preview")]
+        if scan.is_none() {
+            return self.observer.storage.as_ref().map(StateFlow::value);
+        }
+        let scan = scan?;
+        coroflow::with_context(&coroflow::Dispatchers::io(), async move {
+            Arc::new(scan.measure())
+        })
+        .await
+        .ok()
     }
 
     pub(crate) fn downloads(&self) -> StateFlow<Arc<[FileProgress]>> {
