@@ -484,6 +484,8 @@ pub(super) fn request_topic(c: &mut TelegramClient, chat: ChatId) {
         return;
     };
     let Some(peer) = c.input_peer_for(chat) else {
+        // Topic retries use the active TopicHistory cursor.
+        sync::missing_history_peer(c, chat, 0);
         return;
     };
     let topic_id = topic.topic_id;

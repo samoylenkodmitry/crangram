@@ -224,8 +224,19 @@ pub(crate) fn handle_load_older_history(c: &mut TelegramClient) {
     }
 }
 
+pub(super) fn missing_history_peer(c: &mut TelegramClient, chat: ChatId, offset: i32) {
+    if c.active_chat == Some(chat) && matches!(chat, ChatId::Channel(_)) {
+        c.history_loading = None;
+        c.history_error = Some((offset, crate::updates::CHANNEL_UNAVAILABLE.to_owned()));
+        c.mark_dirty_slices(DirtySlices::MESSAGES);
+    }
+}
+
 pub(super) fn fetch_history(c: &mut TelegramClient, chat: ChatId, offset_id: i32) {
     let Some(peer) = c.input_peer_for(chat) else {
+        if c.topic_id().is_none() {
+            missing_history_peer(c, chat, offset_id);
+        }
         return;
     };
     if c.active_chat == Some(chat) && c.topic_id().is_none() {

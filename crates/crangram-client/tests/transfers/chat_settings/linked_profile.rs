@@ -301,10 +301,24 @@ fn a_missing_discussion_channel_fails_locally_without_a_raw_rpc_error() {
         channel_id: 703,
         post_id: None,
     };
-    app.client
-        .dispatch(ClientCommand::OpenChat(Some(ChatId::Channel(
-            target.channel_id,
-        ))));
+    let chat = ChatId::Channel(target.channel_id);
+    app.client.dispatch(ClientCommand::OpenChat(Some(chat)));
+    for topic_id in [None, Some(1), Some(34), None] {
+        app.client
+            .dispatch(ClientCommand::SelectForumTopic { chat, topic_id });
+        app.client.dispatch(ClientCommand::RetryHistory);
+        app.client.tick();
+        let snapshot = app.client.snapshot_ref();
+        assert_eq!(snapshot.active_forum_topic_id, topic_id);
+        assert!(!snapshot.history_loading);
+        assert_eq!(
+            snapshot.history_error.as_deref(),
+            Some("Channel unavailable")
+        );
+        app.client.dispatch(ClientCommand::DismissHistoryError);
+        app.client.tick();
+        assert!(app.client.snapshot_ref().history_error.is_none());
+    }
     app.client
         .dispatch(ClientCommand::Discussion(target, DiscussionAction::Open));
     app.client.tick();
