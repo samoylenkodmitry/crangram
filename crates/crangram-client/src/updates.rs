@@ -165,6 +165,12 @@ pub struct ChatRecord {
     pub verified: bool,
     /// Default member restrictions advertised on the chat/channel record, if any.
     pub default_banned_rights: Option<crate::MemberRestrictions>,
+    /// Whether the logged-in user can restrict/ban members and edit default permissions.
+    pub can_ban_users: bool,
+    /// Whether the logged-in user can promote/edit/demote administrators.
+    pub can_add_admins: bool,
+    /// Whether the logged-in user can edit member tags/ranks.
+    pub can_manage_ranks: bool,
     /// Member or subscriber count, if advertised by Telegram.
     pub participants_count: Option<i32>,
     /// Group/channel photo ID if set.
@@ -568,6 +574,15 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                     .default_banned_rights
                     .as_ref()
                     .map(crate::MemberRestrictions::from_tl),
+                can_ban_users: !c.left
+                    && !c.deactivated
+                    && (c.creator || c.admin_rights.as_ref().is_some_and(|r| r.ban_users)),
+                can_add_admins: !c.left
+                    && !c.deactivated
+                    && (c.creator || c.admin_rights.as_ref().is_some_and(|r| r.add_admins)),
+                can_manage_ranks: !c.left
+                    && !c.deactivated
+                    && (c.creator || c.admin_rights.as_ref().is_some_and(|r| r.manage_ranks)),
                 participants_count: Some(c.participants_count),
                 photo_id,
                 photo_dc_id,
@@ -617,6 +632,15 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                     .default_banned_rights
                     .as_ref()
                     .map(crate::MemberRestrictions::from_tl),
+                can_ban_users: !c.min
+                    && !c.left
+                    && (c.creator || c.admin_rights.as_ref().is_some_and(|r| r.ban_users)),
+                can_add_admins: !c.min
+                    && !c.left
+                    && (c.creator || c.admin_rights.as_ref().is_some_and(|r| r.add_admins)),
+                can_manage_ranks: !c.min
+                    && !c.left
+                    && (c.creator || c.admin_rights.as_ref().is_some_and(|r| r.manage_ranks)),
                 participants_count: c.participants_count,
                 photo_id,
                 photo_dc_id,
@@ -638,6 +662,9 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             can_pin: false,
             verified: false,
             default_banned_rights: None,
+            can_ban_users: false,
+            can_add_admins: false,
+            can_manage_ranks: false,
             participants_count: None,
             photo_id: None,
             photo_dc_id: None,
@@ -658,6 +685,9 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             can_pin: false,
             verified: false,
             default_banned_rights: None,
+            can_ban_users: false,
+            can_add_admins: false,
+            can_manage_ranks: false,
             participants_count: None,
             photo_id: None,
             photo_dc_id: None,

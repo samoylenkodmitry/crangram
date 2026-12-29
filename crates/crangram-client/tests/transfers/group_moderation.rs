@@ -632,3 +632,469 @@ fn moderation_loads_paginates_edits_defaults_slowmode_admins_restrictions_bans_a
         vec![(401, true, false), (501, false, false)]
     );
 }
+
+#[test]
+fn moderation_refuses_readonly_noneditable_admin_creator_and_ignores_late_replies_after_group_switch()
+ {
+    let readonly_supergroup = |id: i64, access_hash: i64| {
+        enums::Chat::Channel(Box::new(types::Channel {
+            creator: false,
+            left: false,
+            broadcast: false,
+            verified: false,
+            megagroup: true,
+            restricted: false,
+            signatures: false,
+            min: false,
+            scam: false,
+            has_link: false,
+            has_geo: false,
+            slowmode_enabled: false,
+            call_active: false,
+            call_not_empty: false,
+            fake: false,
+            gigagroup: false,
+            noforwards: false,
+            join_to_send: false,
+            join_request: false,
+            forum: false,
+            stories_hidden: false,
+            stories_hidden_min: false,
+            stories_unavailable: false,
+            signature_profiles: false,
+            autotranslation: false,
+            broadcast_messages_allowed: false,
+            monoforum: false,
+            forum_tabs: false,
+            in_news: false,
+            forum_sidebar: false,
+            id,
+            access_hash: Some(access_hash),
+            title: "Readonly Group".into(),
+            username: None,
+            photo: enums::ChatPhoto::Empty(types::ChatPhotoEmpty),
+            date: 1_700_000_000,
+            restriction_reason: None,
+            admin_rights: None,
+            banned_rights: None,
+            default_banned_rights: Some(MemberRestrictions::default().to_tl()),
+            participants_count: Some(20),
+            usernames: None,
+            stories_max_id: None,
+            color: None,
+            profile_color: None,
+            emoji_status: None,
+            level: None,
+            subscription_until_date: None,
+            bot_verification_icon: None,
+            send_paid_messages_stars: None,
+            linked_monoforum_id: None,
+            linked_community_id: None,
+            pinned_msg_id: None,
+        }))
+    };
+
+    let edit_admin_calls = Arc::new(Mutex::new(0usize));
+    let other_mutation_calls = Arc::new(Mutex::new(0usize));
+    let held_slowmode_req = Arc::new(Mutex::new(Option::<i64>::None));
+
+    let ea_dc = Arc::clone(&edit_admin_calls);
+    let om_dc = Arc::clone(&other_mutation_calls);
+    let ro_chat = readonly_supergroup(820, 82_000);
+    let ro_chat_full = ro_chat.clone();
+
+    let mut app = SignedIn::new(move |data| {
+        if let Ok(req) = GetDialogs::from_bytes(data)
+            && req.folder_id != Some(1)
+        {
+            return Reply::Result(
+                enums::messages::Dialogs::Dialogs(Box::new(types::messages::Dialogs {
+                    dialogs: vec![
+                        enums::Dialog::Dialog(Box::new(types::Dialog {
+                            pinned: false,
+                            unread_mark: false,
+                            view_forum_as_messages: false,
+                            spam: false,
+                            peer: enums::Peer::Channel(types::PeerChannel { channel_id: 820 }),
+                            top_message: 1,
+                            read_inbox_max_id: 1,
+                            read_outbox_max_id: 1,
+                            unread_count: 0,
+                            unread_mentions_count: 0,
+                            unread_reactions_count: 0,
+                            unread_poll_votes_count: 0,
+                            notify_settings: types::PeerNotifySettings {
+                                show_previews: None,
+                                silent: None,
+                                mute_until: None,
+                                ios_sound: None,
+                                android_sound: None,
+                                other_sound: None,
+                                stories_muted: None,
+                                stories_hide_sender: None,
+                                stories_ios_sound: None,
+                                stories_android_sound: None,
+                                stories_other_sound: None,
+                            },
+                            pts: Some(1),
+                            draft: None,
+                            folder_id: None,
+                            ttl_period: None,
+                        })),
+                        enums::Dialog::Dialog(Box::new(types::Dialog {
+                            pinned: false,
+                            unread_mark: false,
+                            view_forum_as_messages: false,
+                            spam: false,
+                            peer: enums::Peer::Channel(types::PeerChannel { channel_id: 821 }),
+                            top_message: 1,
+                            read_inbox_max_id: 1,
+                            read_outbox_max_id: 1,
+                            unread_count: 0,
+                            unread_mentions_count: 0,
+                            unread_reactions_count: 0,
+                            unread_poll_votes_count: 0,
+                            notify_settings: types::PeerNotifySettings {
+                                show_previews: None,
+                                silent: None,
+                                mute_until: None,
+                                ios_sound: None,
+                                android_sound: None,
+                                other_sound: None,
+                                stories_muted: None,
+                                stories_hide_sender: None,
+                                stories_ios_sound: None,
+                                stories_android_sound: None,
+                                stories_other_sound: None,
+                            },
+                            pts: Some(1),
+                            draft: None,
+                            folder_id: None,
+                            ttl_period: None,
+                        })),
+                        enums::Dialog::Dialog(Box::new(types::Dialog {
+                            pinned: false,
+                            unread_mark: false,
+                            view_forum_as_messages: false,
+                            spam: false,
+                            peer: enums::Peer::Channel(types::PeerChannel { channel_id: 822 }),
+                            top_message: 1,
+                            read_inbox_max_id: 1,
+                            read_outbox_max_id: 1,
+                            unread_count: 0,
+                            unread_mentions_count: 0,
+                            unread_reactions_count: 0,
+                            unread_poll_votes_count: 0,
+                            notify_settings: types::PeerNotifySettings {
+                                show_previews: None,
+                                silent: None,
+                                mute_until: None,
+                                ios_sound: None,
+                                android_sound: None,
+                                other_sound: None,
+                                stories_muted: None,
+                                stories_hide_sender: None,
+                                stories_ios_sound: None,
+                                stories_android_sound: None,
+                                stories_other_sound: None,
+                            },
+                            pts: Some(1),
+                            draft: None,
+                            folder_id: None,
+                            ttl_period: None,
+                        })),
+                    ],
+                    messages: vec![],
+                    topics: None,
+                    chats: vec![
+                        ro_chat.clone(),
+                        sample_supergroup(821, 82_100),
+                        sample_supergroup(822, 82_200),
+                    ],
+                    users: vec![
+                        sample_user(100, "Owner", 100_111),
+                        sample_user(303, "LockedAdmin", 303_333),
+                    ],
+                }))
+                .to_bytes(),
+            );
+        }
+
+        if let Ok(req) = GetFullChannel::from_bytes(data)
+            && let enums::InputChannel::InputChannel(ch) = req.channel
+        {
+            let chat_obj = if ch.channel_id == 820 {
+                ro_chat_full.clone()
+            } else {
+                sample_supergroup(ch.channel_id, ch.access_hash)
+            };
+            return Reply::Result(
+                types::messages::ChatFull {
+                    full_chat: enums::ChatFull::ChannelFull(Box::new(types::ChannelFull {
+                        can_view_participants: true,
+                        can_set_username: ch.channel_id != 820,
+                        can_set_stickers: false,
+                        hidden_prehistory: false,
+                        can_set_location: false,
+                        has_scheduled: false,
+                        can_view_stats: false,
+                        blocked: false,
+                        can_delete_channel: ch.channel_id != 820,
+                        antispam: false,
+                        participants_hidden: false,
+                        translations_disabled: false,
+                        stories_pinned_available: false,
+                        view_forum_as_messages: false,
+                        restricted_sponsored: false,
+                        can_view_revenue: false,
+                        paid_media_allowed: false,
+                        can_view_stars_revenue: false,
+                        paid_reactions_available: false,
+                        stargifts_available: false,
+                        paid_messages_available: false,
+                        has_welcome_messages: false,
+                        id: ch.channel_id,
+                        about: String::new(),
+                        participants_count: Some(20),
+                        admins_count: Some(2),
+                        kicked_count: None,
+                        banned_count: None,
+                        online_count: None,
+                        read_inbox_max_id: 1,
+                        read_outbox_max_id: 1,
+                        unread_count: 0,
+                        chat_photo: enums::Photo::Empty(types::PhotoEmpty { id: 0 }),
+                        notify_settings: types::PeerNotifySettings {
+                            show_previews: None,
+                            silent: None,
+                            mute_until: None,
+                            ios_sound: None,
+                            android_sound: None,
+                            other_sound: None,
+                            stories_muted: None,
+                            stories_hide_sender: None,
+                            stories_ios_sound: None,
+                            stories_android_sound: None,
+                            stories_other_sound: None,
+                        },
+                        exported_invite: None,
+                        bot_info: vec![],
+                        migrated_from_chat_id: None,
+                        migrated_from_max_id: None,
+                        pinned_msg_id: None,
+                        stickerset: None,
+                        available_min_id: None,
+                        folder_id: None,
+                        linked_chat_id: None,
+                        location: None,
+                        slowmode_seconds: Some(if ch.channel_id == 822 { 60 } else { 0 }),
+                        slowmode_next_send_date: None,
+                        stats_dc: None,
+                        pts: 1,
+                        call: None,
+                        ttl_period: None,
+                        pending_suggestions: None,
+                        groupcall_default_join_as: None,
+                        theme_emoticon: None,
+                        requests_pending: None,
+                        recent_requesters: None,
+                        default_send_as: None,
+                        available_reactions: None,
+                        reactions_limit: None,
+                        stories: None,
+                        wallpaper: None,
+                        boosts_applied: None,
+                        boosts_unrestrict: None,
+                        emojiset: None,
+                        bot_verification: None,
+                        stargifts_count: None,
+                        send_paid_messages_stars: None,
+                        main_tab: None,
+                        guard_bot_id: None,
+                        share_theme: None,
+                    })),
+                    chats: vec![chat_obj],
+                    users: vec![],
+                }
+                .to_bytes(),
+            );
+        }
+
+        if let Ok(req) = GetParticipants::from_bytes(data) {
+            if matches!(
+                req.filter,
+                enums::ChannelParticipantsFilter::ChannelParticipantsAdmins(_)
+            ) {
+                return Reply::Result(
+                    enums::channels::ChannelParticipants::ChannelParticipants(Box::new(
+                        types::channels::ChannelParticipants {
+                            count: 2,
+                            participants: vec![
+                                enums::ChannelParticipant::Creator(
+                                    types::ChannelParticipantCreator {
+                                        user_id: 100,
+                                        admin_rights: AdminPermissions::default().to_tl(),
+                                        rank: Some("Owner".into()),
+                                    },
+                                ),
+                                enums::ChannelParticipant::Admin(Box::new(
+                                    types::ChannelParticipantAdmin {
+                                        can_edit: false,
+                                        self_: false,
+                                        user_id: 303,
+                                        inviter_id: Some(100),
+                                        promoted_by: 100,
+                                        date: 1_700_000_000,
+                                        admin_rights: AdminPermissions {
+                                            delete_messages: true,
+                                            ..AdminPermissions::default()
+                                        }
+                                        .to_tl(),
+                                        rank: Some("Locked".into()),
+                                    },
+                                )),
+                            ],
+                            chats: vec![],
+                            users: vec![
+                                sample_user(100, "Owner", 100_111),
+                                sample_user(303, "LockedAdmin", 303_333),
+                            ],
+                        },
+                    ))
+                    .to_bytes(),
+                );
+            }
+            return Reply::Result(
+                enums::channels::ChannelParticipants::ChannelParticipants(Box::new(
+                    types::channels::ChannelParticipants {
+                        count: 0,
+                        participants: vec![],
+                        chats: vec![],
+                        users: vec![],
+                    },
+                ))
+                .to_bytes(),
+            );
+        }
+
+        if EditAdmin::from_bytes(data).is_ok() {
+            *lock(&ea_dc) += 1;
+            return Reply::Result(empty_updates());
+        }
+        if let Ok(req) = ToggleSlowMode::from_bytes(data) {
+            *lock(&om_dc) += 1;
+            if let enums::InputChannel::InputChannel(ch) = req.channel
+                && ch.channel_id == 821
+            {
+                // Hold reply for Group 821 to verify late reply isolation after switching to 822.
+                return Reply::Silence;
+            }
+            return Reply::Result(empty_updates());
+        }
+        if EditChatDefaultBannedRights::from_bytes(data).is_ok()
+            || EditBanned::from_bytes(data).is_ok()
+            || EditChatParticipantRank::from_bytes(data).is_ok()
+        {
+            *lock(&om_dc) += 1;
+            return Reply::Result(empty_updates());
+        }
+        Reply::Silence
+    });
+    let _ = held_slowmode_req;
+
+    assert!(app.tick_until(|c| c.snapshot_ref().dialogs.len() >= 3));
+
+    // 1. Read-only supergroup refuses all moderation mutations locally (zero RPCs).
+    let ro = ChatId::Channel(820);
+    app.client.dispatch(ClientCommand::OpenGroupModeration(ro));
+    app.client.tick();
+    assert!(app.tick_until(|c| {
+        let s = &c.snapshot_ref().group_moderation;
+        s.loaded && s.chat == Some(ro)
+    }));
+    assert!(!app.client.snapshot_ref().group_moderation.can_ban_users);
+    assert!(!app.client.snapshot_ref().group_moderation.can_add_admins);
+    assert!(!app.client.snapshot_ref().group_moderation.can_manage_ranks);
+
+    app.client
+        .dispatch(ClientCommand::UpdateDefaultPermissions {
+            chat: ro,
+            restrictions: MemberRestrictions {
+                send_polls: true,
+                ..MemberRestrictions::default()
+            },
+        });
+    app.client.dispatch(ClientCommand::SetSlowMode {
+        chat: ro,
+        seconds: 30,
+    });
+    app.client.dispatch(ClientCommand::EditAdminRole {
+        chat: ro,
+        user_id: 303,
+        rights: AdminPermissions::default(),
+        rank: String::new(),
+    });
+    app.client.dispatch(ClientCommand::EditMemberRank {
+        chat: ro,
+        user_id: 303,
+        rank: "Blocked".into(),
+    });
+    for _ in 0..3 {
+        app.client.tick();
+    }
+    assert_eq!(*lock(&edit_admin_calls), 0);
+    assert_eq!(*lock(&other_mutation_calls), 0);
+    assert!(app.client.snapshot_ref().group_moderation.error.is_some());
+
+    // 2. Editable supergroup (821): refuses mutating creator (100) AND non-editable admin (303).
+    let g1 = ChatId::Channel(821);
+    app.client.dispatch(ClientCommand::OpenGroupModeration(g1));
+    app.client.tick();
+    assert!(app.tick_until(|c| {
+        let s = &c.snapshot_ref().group_moderation;
+        s.loaded && s.chat == Some(g1) && s.can_add_admins
+    }));
+
+    app.client.dispatch(ClientCommand::EditAdminRole {
+        chat: g1,
+        user_id: 100,
+        rights: AdminPermissions::default(),
+        rank: "Nope".into(),
+    });
+    app.client.dispatch(ClientCommand::EditAdminRole {
+        chat: g1,
+        user_id: 303,
+        rights: AdminPermissions::default(),
+        rank: "Nope".into(),
+    });
+    for _ in 0..3 {
+        app.client.tick();
+    }
+    assert_eq!(
+        *lock(&edit_admin_calls),
+        0,
+        "client must refuse editing creator or can_edit == false admin locally"
+    );
+    assert!(app.client.snapshot_ref().group_moderation.error.is_some());
+
+    // 3. Switch from Group 821 (with in-flight unanswered ToggleSlowMode) to Group 822:
+    //    Group 822 starts clean (not busy), loads slow_mode == 60, and a late reply for 821
+    //    must NOT clobber Group 822's busy flag, slow_mode, or error.
+    app.client.dispatch(ClientCommand::SetSlowMode {
+        chat: g1,
+        seconds: 300,
+    });
+    app.client.tick();
+    assert!(app.client.snapshot_ref().group_moderation.busy);
+    assert_eq!(*lock(&other_mutation_calls), 1);
+
+    let g2 = ChatId::Channel(822);
+    app.client.dispatch(ClientCommand::OpenGroupModeration(g2));
+    app.client.tick();
+    assert!(app.tick_until(|c| {
+        let s = &c.snapshot_ref().group_moderation;
+        s.loaded && s.chat == Some(g2) && s.slow_mode_seconds == 60
+    }));
+    assert!(!app.client.snapshot_ref().group_moderation.busy);
+    assert!(app.client.snapshot_ref().group_moderation.error.is_none());
+}

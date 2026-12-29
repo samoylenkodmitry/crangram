@@ -48,6 +48,9 @@ pub(crate) fn handle_open_moderation(c: &mut TelegramClient, chat: ChatId) {
         _ => None,
     };
     let is_broadcast = rec.as_ref().is_some_and(|r| r.is_broadcast);
+    let can_ban_users = rec.as_ref().is_some_and(|r| r.can_ban_users);
+    let can_add_admins = rec.as_ref().is_some_and(|r| r.can_add_admins);
+    let can_manage_ranks = rec.as_ref().is_some_and(|r| r.can_manage_ranks);
     let default_restrictions = rec
         .as_ref()
         .and_then(|r| r.default_banned_rights)
@@ -60,10 +63,13 @@ pub(crate) fn handle_open_moderation(c: &mut TelegramClient, chat: ChatId) {
         loaded: false,
         loading: true,
         loading_more: false,
-        busy: false,
+        busy: has_pending_mutations(&c.pending_rpcs, chat),
         error: None,
         status_message: None,
         slow_mode_seconds: 0,
+        can_ban_users,
+        can_add_admins,
+        can_manage_ranks,
         default_restrictions,
         admins: Vec::new(),
         has_more_admins: false,
@@ -279,12 +285,19 @@ pub(crate) fn on_moderation_full_result(c: &mut TelegramClient, chat: ChatId, bo
         enums::ChatFull::CommunityFull(_) => {}
     }
 
-    if let ChatId::Group(cid) | ChatId::Channel(cid) = chat
-        && let Some(rec) = c.chats.get(&cid)
-    {
-        c.group_moderation.is_broadcast = rec.is_broadcast;
-        if let Some(defaults) = rec.default_banned_rights {
-            c.group_moderation.default_restrictions = defaults;
+    if let ChatId::Group(cid) | ChatId::Channel(cid) = chat {
+        if let Some(rec) = c.chats.get(&cid) {
+            c.group_moderation.is_broadcast = rec.is_broadcast;
+            c.group_moderation.can_ban_users = rec.can_ban_users;
+            c.group_moderation.can_add_admins = rec.can_add_admins;
+            c.group_moderation.can_manage_ranks = rec.can_manage_ranks;
+            if let Some(defaults) = rec.default_banned_rights {
+                c.group_moderation.default_restrictions = defaults;
+            }
+        } else {
+            c.group_moderation.can_ban_users = false;
+            c.group_moderation.can_add_admins = false;
+            c.group_moderation.can_manage_ranks = false;
         }
     }
     let still_loading = has_pending_loads(&c.pending_rpcs, chat);
@@ -398,7 +411,7 @@ pub(crate) fn handle_update_default_permissions(
     chat: ChatId,
     restrictions: MemberRestrictions,
 ) {
-    if !require_mutation_target(c, chat) {
+    if !require_ban_permission(c, chat) {
         return;
     }
     if c.group_moderation.is_broadcast {
@@ -460,13 +473,13 @@ pub(crate) fn on_default_permissions_result(
         c.group_moderation.default_restrictions = restrictions;
         c.group_moderation.error = None;
         c.group_moderation.status_message = Some("Default permissions updated".into());
+        c.group_moderation.busy = has_pending_mutations(&c.pending_rpcs, chat);
+        c.mark_dirty_slices(DirtySlices::CHAT_INFO);
     }
-    c.group_moderation.busy = has_pending_mutations(&c.pending_rpcs, chat);
-    c.mark_dirty_slices(DirtySlices::CHAT_INFO);
 }
 
 pub(crate) fn handle_set_slow_mode(c: &mut TelegramClient, chat: ChatId, seconds: i32) {
-    if !require_mutation_target(c, chat) {
+    if !require_ban_permission(c, chat) {
         return;
     }
     if c.group_moderation.is_broadcast {
@@ -534,9 +547,9 @@ pub(crate) fn on_toggle_slow_mode_result(
         } else {
             format!("Slow mode set to {seconds}s")
         });
+        c.group_moderation.busy = has_pending_mutations(&c.pending_rpcs, chat);
+        c.mark_dirty_slices(DirtySlices::CHAT_INFO);
     }
-    c.group_moderation.busy = has_pending_mutations(&c.pending_rpcs, chat);
-    c.mark_dirty_slices(DirtySlices::CHAT_INFO);
 }
 
 pub(crate) fn handle_edit_admin_role(
@@ -546,7 +559,24 @@ pub(crate) fn handle_edit_admin_role(
     rights: AdminPermissions,
     raw_rank: String,
 ) {
-    if !require_mutation_target(c, chat) {
+    if !require_admin_permission(c, chat) {
+        return;
+    }
+    if let Some(existing) = c
+        .group_moderation
+        .admins
+        .iter()
+        .find(|a| a.user_id == user_id)
+        && (existing.is_creator || !existing.can_edit)
+    {
+        set_error(
+            c,
+            if existing.is_creator {
+                "The group owner's administrator role cannot be modified"
+            } else {
+                "You do not have permission to edit this administrator"
+            },
+        );
         return;
     }
     let clean_rank = match validate_custom_title(&raw_rank) {
@@ -652,7 +682,7 @@ pub(crate) fn handle_edit_member_restriction(
     user_id: i64,
     restrictions: MemberRestrictions,
 ) {
-    if !require_mutation_target(c, chat) {
+    if !require_ban_permission(c, chat) {
         return;
     }
     let ChatId::Channel(cid) = chat else {
@@ -747,9 +777,9 @@ pub(crate) fn on_edit_member_banned_result(
         } else {
             "Member restrictions updated".into()
         });
+        c.group_moderation.busy = has_pending_mutations(&c.pending_rpcs, pending.chat);
+        c.mark_dirty_slices(DirtySlices::CHAT_INFO);
     }
-    c.group_moderation.busy = has_pending_mutations(&c.pending_rpcs, pending.chat);
-    c.mark_dirty_slices(DirtySlices::CHAT_INFO);
 }
 
 pub(crate) fn handle_edit_member_rank(
@@ -758,7 +788,7 @@ pub(crate) fn handle_edit_member_rank(
     user_id: i64,
     raw_rank: String,
 ) {
-    if !require_mutation_target(c, chat) {
+    if !require_rank_permission(c, chat) {
         return;
     }
     let clean_rank = match validate_custom_title(&raw_rank) {
@@ -837,9 +867,9 @@ pub(crate) fn on_edit_member_rank_result(
         } else {
             format!("Member tag set to \"{rank}\"")
         });
+        c.group_moderation.busy = has_pending_mutations(&c.pending_rpcs, chat);
+        c.mark_dirty_slices(DirtySlices::CHAT_INFO);
     }
-    c.group_moderation.busy = has_pending_mutations(&c.pending_rpcs, chat);
-    c.mark_dirty_slices(DirtySlices::CHAT_INFO);
 }
 
 pub(crate) fn on_mutation_error(c: &mut TelegramClient, chat: ChatId, err: &RpcErrorInfo) {
@@ -891,9 +921,9 @@ fn apply_admin_change(c: &mut TelegramClient, pending: EditAdminPending) {
             c.group_moderation.status_message = Some("Administrator promoted".into());
         }
         c.group_moderation.error = None;
+        c.group_moderation.busy = has_pending_mutations(&c.pending_rpcs, pending.chat);
+        c.mark_dirty_slices(DirtySlices::CHAT_INFO);
     }
-    c.group_moderation.busy = has_pending_mutations(&c.pending_rpcs, pending.chat);
-    c.mark_dirty_slices(DirtySlices::CHAT_INFO);
 }
 
 fn finish_load_success(c: &mut TelegramClient, chat: ChatId, mode: ParticipantPageMode) {
@@ -917,11 +947,11 @@ fn finish_load_error(c: &mut TelegramClient, chat: ChatId, message: String) {
 }
 
 fn fail_mutation(c: &mut TelegramClient, chat: ChatId, message: String) {
-    c.group_moderation.busy = has_pending_mutations(&c.pending_rpcs, chat);
     if c.group_moderation.chat == Some(chat) {
+        c.group_moderation.busy = has_pending_mutations(&c.pending_rpcs, chat);
         c.group_moderation.error = Some(message);
+        c.mark_dirty_slices(DirtySlices::CHAT_INFO);
     }
-    c.mark_dirty_slices(DirtySlices::CHAT_INFO);
 }
 
 fn require_loaded_target(c: &mut TelegramClient, chat: ChatId) -> bool {
@@ -938,6 +968,42 @@ fn require_mutation_target(c: &mut TelegramClient, chat: ChatId) -> bool {
     }
     if c.group_moderation.busy || has_pending_mutations(&c.pending_rpcs, chat) {
         set_error(c, "Wait for the previous moderation change to finish");
+        return false;
+    }
+    true
+}
+
+fn require_ban_permission(c: &mut TelegramClient, chat: ChatId) -> bool {
+    if !require_mutation_target(c, chat) {
+        return false;
+    }
+    if !c.group_moderation.can_ban_users {
+        set_error(
+            c,
+            "You do not have permission to edit group permissions or restrictions",
+        );
+        return false;
+    }
+    true
+}
+
+fn require_admin_permission(c: &mut TelegramClient, chat: ChatId) -> bool {
+    if !require_mutation_target(c, chat) {
+        return false;
+    }
+    if !c.group_moderation.can_add_admins {
+        set_error(c, "You do not have permission to manage administrators");
+        return false;
+    }
+    true
+}
+
+fn require_rank_permission(c: &mut TelegramClient, chat: ChatId) -> bool {
+    if !require_mutation_target(c, chat) {
+        return false;
+    }
+    if !c.group_moderation.can_manage_ranks {
+        set_error(c, "You do not have permission to edit member tags");
         return false;
     }
     true

@@ -354,6 +354,12 @@ pub struct GroupModerationState {
     pub status_message: Option<String>,
     /// Active slow-mode delay in seconds (`0` = disabled).
     pub slow_mode_seconds: i32,
+    /// Whether the logged-in user can edit default permissions, slow mode, restrictions, and bans.
+    pub can_ban_users: bool,
+    /// Whether the logged-in user can promote, edit, or demote administrators.
+    pub can_add_admins: bool,
+    /// Whether the logged-in user can edit member tags/ranks.
+    pub can_manage_ranks: bool,
     /// Default member permissions (`messages.editChatDefaultBannedRights`).
     pub default_restrictions: MemberRestrictions,
     /// Loaded administrators and creator.

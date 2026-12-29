@@ -241,8 +241,16 @@ fn PermissionsAndSlowModeSection(
     palette: CrangramPalette,
 ) {
     let defaults = state.default_restrictions;
-    let busy = state.busy;
+    let can_edit_defaults = state.can_ban_users && !state.busy;
     let slow_secs = state.slow_mode_seconds;
+
+    if !state.can_ban_users {
+        Text(
+            "Read-only: you do not have permission to edit member permissions or slow mode.",
+            Modifier::empty().test_tag("mod-readonly-notice"),
+            text_style(12.0, FontWeight::MEDIUM, palette.text_muted),
+        );
+    }
 
     Text(
         "Default Member Permissions",
@@ -344,7 +352,7 @@ fn PermissionsAndSlowModeSection(
                     tag,
                     palette,
                     Callback::new(move || {
-                        if !busy {
+                        if can_edit_defaults {
                             vm.get().on_update_defaults(chat, toggle_fn(defaults));
                         }
                     }),
@@ -374,7 +382,7 @@ fn PermissionsAndSlowModeSection(
                         tag,
                         palette,
                         Callback::new(move || {
-                            if !busy {
+                            if can_edit_defaults {
                                 vm.get().on_set_slow_mode(chat, secs);
                             }
                         }),
@@ -401,10 +409,17 @@ fn AdminsSection(
         );
         return;
     }
-    let busy = state.busy;
+    let can_edit_admins = state.can_add_admins && !state.busy;
     for entry in state.admins.iter().cloned() {
         key(entry.user_id, move || {
-            AdminRow(chat, entry.clone(), busy, confirm_demote, vm, palette);
+            AdminRow(
+                chat,
+                entry.clone(),
+                can_edit_admins,
+                confirm_demote,
+                vm,
+                palette,
+            );
         });
     }
     if state.has_more_admins {
@@ -434,7 +449,7 @@ fn AdminsSection(
 fn AdminRow(
     chat: ChatId,
     entry: AdminMemberEntry,
-    busy: bool,
+    can_edit_admins: bool,
     confirm_demote: cranpose::prelude::MutableState<Option<i64>>,
     vm: Handle<GroupModerationViewModel>,
     palette: CrangramPalette,
@@ -483,7 +498,7 @@ fn AdminRow(
                     );
                 },
             );
-            if entry.can_edit && !entry.is_creator {
+            if can_edit_admins && entry.can_edit && !entry.is_creator {
                 StyledTextField(
                     rank_field,
                     InputFieldSpec::single_line("Custom title (max 16 chars)"),
@@ -505,7 +520,7 @@ fn AdminRow(
                             "Save Title".to_owned(),
                             palette.accent,
                             palette.text_on_accent,
-                            !busy,
+                            can_edit_admins,
                             Modifier::empty().test_tag(format!("mod-admin-save-title-{uid}")),
                             move || vm.get().on_edit_admin(chat, uid, rights, r_val.clone()),
                         );
@@ -531,7 +546,7 @@ fn AdminRow(
                                 "Demote".to_owned(),
                                 palette.surface,
                                 palette.danger_red,
-                                !busy,
+                                can_edit_admins,
                                 Modifier::empty().test_tag(format!("mod-admin-demote-{uid}")),
                                 move || confirm_demote.set(Some(uid)),
                             );
@@ -559,10 +574,18 @@ fn RestrictedSection(
         );
         return;
     }
-    let busy = state.busy;
+    let can_ban = state.can_ban_users && !state.busy;
+    let can_rank = state.can_manage_ranks && !state.busy;
     for entry in state.restricted.iter().cloned() {
         key(entry.user_id, move || {
-            RestrictedRow(chat, entry.clone(), busy, confirm_ban, vm, palette);
+            RestrictedRow(
+                chat,
+                entry.clone(),
+                RowActions { can_ban, can_rank },
+                confirm_ban,
+                vm,
+                palette,
+            );
         });
     }
     if state.has_more_restricted {
@@ -588,11 +611,17 @@ fn RestrictedSection(
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct RowActions {
+    can_ban: bool,
+    can_rank: bool,
+}
+
 #[composable]
 fn RestrictedRow(
     chat: ChatId,
     entry: RestrictedMemberEntry,
-    busy: bool,
+    actions: RowActions,
     confirm_ban: cranpose::prelude::MutableState<Option<i64>>,
     vm: Handle<GroupModerationViewModel>,
     palette: CrangramPalette,
@@ -638,7 +667,7 @@ fn RestrictedRow(
                         "Save Tag".to_owned(),
                         palette.accent_soft,
                         palette.accent_text,
-                        !busy,
+                        actions.can_rank,
                         Modifier::empty().test_tag(format!("mod-member-save-tag-{uid}")),
                         move || vm.get().on_edit_rank(chat, uid, t.clone()),
                     );
@@ -646,7 +675,7 @@ fn RestrictedRow(
                         "Unrestrict".to_owned(),
                         palette.surface,
                         palette.accent_text,
-                        !busy,
+                        actions.can_ban,
                         Modifier::empty().test_tag(format!("mod-member-unrestrict-{uid}")),
                         move || {
                             vm.get()
@@ -676,7 +705,7 @@ fn RestrictedRow(
                             "Ban".to_owned(),
                             palette.surface,
                             palette.danger_red,
-                            !busy,
+                            actions.can_ban,
                             Modifier::empty().test_tag(format!("mod-member-ban-{uid}")),
                             move || confirm_ban.set(Some(uid)),
                         );
@@ -702,7 +731,7 @@ fn BannedSection(
         );
         return;
     }
-    let busy = state.busy;
+    let can_unban = state.can_ban_users && !state.busy;
     for entry in state.banned.iter().cloned() {
         let uid = entry.user_id;
         let name = entry.name;
@@ -729,7 +758,7 @@ fn BannedSection(
                         "Unban".to_owned(),
                         palette.surface,
                         palette.accent_text,
-                        !busy,
+                        can_unban,
                         Modifier::empty().test_tag(format!("mod-member-unban-{uid}")),
                         move || {
                             vm.get()

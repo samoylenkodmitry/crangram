@@ -70,6 +70,9 @@ fn moderation_modal_guards_unloaded_and_dispatches_permissions_slowmode_admins_a
         chat: Some(group),
         loaded: true,
         slow_mode_seconds: 30,
+        can_ban_users: true,
+        can_add_admins: true,
+        can_manage_ranks: true,
         admins: vec![AdminMemberEntry {
             user_id: 301,
             name: "Alice Mod".into(),
@@ -192,4 +195,44 @@ fn moderation_modal_guards_unloaded_and_dispatches_permissions_slowmode_admins_a
         ClientCommand::EditMemberRestriction { chat, user_id: 501, restrictions }
             if *chat == group && restrictions.is_unrestricted()
     )));
+}
+
+#[test]
+fn moderation_readonly_disables_default_permissions_slowmode_and_noneditable_admin() {
+    let group = ChatId::Channel(820);
+    let mut snap = conversation();
+    snap.chat_info = Some(group_info(group));
+    snap.group_moderation = GroupModerationState {
+        chat: Some(group),
+        loaded: true,
+        can_ban_users: false,
+        can_add_admins: false,
+        can_manage_ranks: false,
+        admins: vec![AdminMemberEntry {
+            user_id: 303,
+            name: "Locked Admin".into(),
+            username: None,
+            is_creator: false,
+            can_edit: false,
+            rank: "Mod".into(),
+            rights: AdminPermissions::default(),
+        }],
+        ..GroupModerationState::default()
+    };
+
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+
+    robot.find_by_tag("mod-readonly-notice").assert_exists();
+    let _ = robot.find_by_tag("mod-default-send-polls").click();
+    let _ = robot.find_by_tag("mod-slowmode-300").click();
+    assert!(robot.find_by_tag("mod-tab-admins").click());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("mod-admin-demote-303").exists());
+    assert!(
+        commands.borrow().is_empty(),
+        "read-only moderation must dispatch zero mutation commands, got {:?}",
+        *commands.borrow()
+    );
 }
