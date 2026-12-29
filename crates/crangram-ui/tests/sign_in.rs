@@ -172,7 +172,7 @@ fn registration(popup: bool) -> AppSnapshot {
 #[test]
 fn a_new_user_reviews_the_terms_and_decides_whether_to_notify_contacts() {
     let calls = Rc::new(Cell::new(0));
-    let sent = calls.clone();
+    let sent = Rc::clone(&calls);
     let mut robot = render(registration(true), move |command| {
         let ClientCommand::RegisterAccount {
             first_name,
@@ -221,7 +221,7 @@ fn a_new_user_reviews_the_terms_and_decides_whether_to_notify_contacts() {
 #[test]
 fn dismissing_the_terms_leaves_registration_unconfirmed_and_back_returns_to_phone() {
     let cancelled = Rc::new(Cell::new(false));
-    let flag = cancelled.clone();
+    let flag = Rc::clone(&cancelled);
     let mut robot = render(registration(false), move |command| {
         assert!(matches!(command, ClientCommand::CancelSignIn));
         flag.set(true);
@@ -245,7 +245,7 @@ fn no_terms_and_no_join_notification_is_a_valid_registration() {
     let mut snap = phone_screen();
     snap.auth = AuthStage::Register { terms: None };
     let submitted = Rc::new(Cell::new(false));
-    let result = submitted.clone();
+    let result = Rc::clone(&submitted);
     let mut robot = render(snap, move |command| {
         assert!(matches!(
             command,

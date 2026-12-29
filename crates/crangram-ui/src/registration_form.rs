@@ -91,7 +91,7 @@ pub(crate) fn RegistrationForm(
         );
         if reviewing.get() {
             TermsPrompt(
-                terms.clone(),
+                Arc::clone(terms),
                 palette,
                 move || {
                     accepted.set(true);
@@ -178,13 +178,13 @@ fn TermsPrompt(
     close: impl Fn() + Copy + 'static,
 ) {
     ViewModelStoreOwner(move || {
-        let terms = terms.clone();
+        let terms = Arc::clone(&terms);
         crate::list_actions::ActionDialog(Callback::new(close), move |place| {
-            let terms = terms.clone();
+            let terms = Arc::clone(&terms);
             LiquidTheme(palette.liquid_theme(), move || {
                 let age = rememberMutableStateOf(|| false);
                 let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
-                let terms = terms.clone();
+                let terms = Arc::clone(&terms);
                 Column(
                     glass_modal_modifier(
                         place.padding(12.0).width_in(0.0, 440.0).fill_max_width(),

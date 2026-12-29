@@ -110,7 +110,7 @@ fn registration_checks_terms_and_names_and_submits_the_verified_challenge_once()
         atomic::{AtomicUsize, Ordering},
     };
     let count = Arc::new(AtomicUsize::new(0));
-    let calls = count.clone();
+    let calls = Arc::clone(&count);
     let mut app = SignedIn::onboarding(move |data| {
         if functions::auth::SendCode::from_bytes(data).is_ok() {
             return sent();
@@ -139,12 +139,12 @@ fn registration_checks_terms_and_names_and_submits_the_verified_challenge_once()
     assert!(terms.popup);
     assert_eq!(terms.min_age, Some(16));
     assert_eq!(terms.text, "Please read these terms.");
-    let mut replaced = terms.clone();
+    let mut replaced = Arc::clone(&terms);
     Arc::make_mut(&mut replaced).id = "old-revision".into();
     for cmd in [
         register(None, "Pat", false),
         register(Some(replaced), "Pat", false),
-        register(Some(terms.clone()), " ", false),
+        register(Some(Arc::clone(&terms)), " ", false),
     ] {
         app.client.dispatch(cmd);
         app.client.tick();
@@ -153,7 +153,7 @@ fn registration_checks_terms_and_names_and_submits_the_verified_challenge_once()
     assert_eq!(count.load(Ordering::SeqCst), 0);
     for _ in 0..2 {
         app.client
-            .dispatch(register(Some(terms.clone()), " Pat ", false));
+            .dispatch(register(Some(Arc::clone(&terms)), " Pat ", false));
     }
     assert!(app.tick_until(
         |c| c.snapshot_ref().auth_error.as_deref() == Some("Enter a valid first name.")
