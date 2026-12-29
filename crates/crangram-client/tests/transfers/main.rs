@@ -28,6 +28,7 @@ mod tags;
 mod unread_alerts;
 mod verification;
 
+mod account_lifecycle;
 mod admin_log;
 mod archive_snooze;
 mod blocked;

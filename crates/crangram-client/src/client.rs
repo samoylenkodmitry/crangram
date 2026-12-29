@@ -1,5 +1,6 @@
 //! Cooperative pure-Rust Telegram client wired exclusively to Cranpose unified services.
 
+mod account_lifecycle;
 mod admin_log;
 mod archive_snooze;
 mod auth;
@@ -704,6 +705,26 @@ pub(crate) enum PendingRpc {
     ConfirmTwoStepEmail,
     ResendTwoStepEmail,
     CancelTwoStepEmail,
+    SendChangePhoneCode {
+        phone_number: String,
+        seq: u64,
+    },
+    ResendChangePhoneCode {
+        phone_number: String,
+        seq: u64,
+    },
+    CancelChangePhoneCode,
+    ConfirmChangePhone {
+        phone_number: String,
+        seq: u64,
+    },
+    GetPasswordForAccountDelete {
+        seq: u64,
+        pending: Box<account_lifecycle::PendingAccountDelete>,
+    },
+    DeleteAccount {
+        seq: u64,
+    },
     GetAdminLogFull {
         chat: ChatId,
         generation: u64,
@@ -1026,6 +1047,7 @@ pub struct TelegramClient {
     pub(crate) peer_history_ttl: HashMap<i64, i32>,
     pub(crate) default_history_ttl: crate::DefaultHistoryTtlState,
     inactivity: crate::AccountInactivity,
+    pub(crate) account_lifecycle: account_lifecycle::AccountLifecycleStore,
     pub(crate) chat_settings: crate::ChatSettingsState,
     pub(crate) chat_invites: Option<crate::ChatInvitesState>,
     pub(crate) invite_requester_cache: HashMap<i64, enums::InputUser>,
@@ -1383,6 +1405,7 @@ impl TelegramClient {
             peer_history_ttl: HashMap::new(),
             default_history_ttl: crate::DefaultHistoryTtlState::default(),
             inactivity: Default::default(),
+            account_lifecycle: account_lifecycle::AccountLifecycleStore::default(),
             chat_settings: crate::ChatSettingsState::default(),
             chat_invites: None,
             invite_requester_cache: HashMap::new(),
@@ -2515,6 +2538,30 @@ impl TelegramClient {
             ClientCommand::CancelTwoStepEmail => {
                 two_step::handle_cancel_email(self);
             }
+            ClientCommand::SendChangePhoneCode { phone_number } => {
+                account_lifecycle::handle_send_change_phone_code(self, phone_number);
+            }
+            ClientCommand::ResendChangePhoneCode => {
+                account_lifecycle::handle_resend_change_phone_code(self);
+            }
+            ClientCommand::CancelChangePhoneCode => {
+                account_lifecycle::handle_cancel_change_phone_code(self);
+            }
+            ClientCommand::ConfirmChangePhone { code } => {
+                account_lifecycle::handle_confirm_change_phone(self, code);
+            }
+            ClientCommand::DeleteAccount {
+                confirmation_phrase,
+                reason,
+                password,
+            } => {
+                account_lifecycle::handle_delete_account(
+                    self,
+                    confirmation_phrase,
+                    reason,
+                    password,
+                );
+            }
             ClientCommand::OpenAdminLog {
                 chat,
                 query,
@@ -3071,6 +3118,7 @@ impl TelegramClient {
                 stickers_gifs::on_disconnect(self);
                 chat_stats::on_disconnect(self);
                 community_discovery::on_disconnect(self);
+                account_lifecycle::on_disconnect(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
                 self.dialogs_loading = false;
@@ -3604,6 +3652,20 @@ impl TelegramClient {
             }
             PendingRpc::CancelTwoStepEmail => {
                 two_step::on_cancel_email_result(self, body);
+            }
+            PendingRpc::SendChangePhoneCode { phone_number, seq }
+            | PendingRpc::ResendChangePhoneCode { phone_number, seq } => {
+                account_lifecycle::on_change_phone_code_sent(self, phone_number, seq, body);
+            }
+            PendingRpc::CancelChangePhoneCode => {}
+            PendingRpc::ConfirmChangePhone { phone_number, seq } => {
+                account_lifecycle::on_change_phone_confirmed(self, phone_number, seq, body);
+            }
+            PendingRpc::GetPasswordForAccountDelete { seq, pending } => {
+                account_lifecycle::on_delete_password_params(self, seq, *pending, body);
+            }
+            PendingRpc::DeleteAccount { seq } => {
+                account_lifecycle::on_delete_account_result(self, seq, body);
             }
             PendingRpc::GetAdminLogFull { chat, generation } => {
                 admin_log::on_full_result(self, chat, generation, body);
@@ -4472,6 +4534,18 @@ impl TelegramClient {
             | PendingRpc::ResendTwoStepEmail
             | PendingRpc::CancelTwoStepEmail => {
                 two_step::on_email_action_error(self, &error);
+                return;
+            }
+            PendingRpc::SendChangePhoneCode { seq, .. }
+            | PendingRpc::ResendChangePhoneCode { seq, .. }
+            | PendingRpc::ConfirmChangePhone { seq, .. } => {
+                account_lifecycle::on_phone_change_error(self, seq, &error);
+                return;
+            }
+            PendingRpc::CancelChangePhoneCode => return,
+            PendingRpc::GetPasswordForAccountDelete { seq, .. }
+            | PendingRpc::DeleteAccount { seq } => {
+                account_lifecycle::on_delete_account_error(self, seq, &error);
                 return;
             }
             PendingRpc::GetAdminLogFull { chat, generation } => {
@@ -5423,6 +5497,9 @@ impl TelegramClient {
         if mask.intersects(DirtySlices::COMMUNITY_DISCOVERY) {
             self.cached_snapshot.community_discovery = self.community_discovery.state.clone();
         }
+        if mask.intersects(DirtySlices::ACCOUNT_LIFECYCLE) {
+            self.cached_snapshot.account_lifecycle = self.account_lifecycle.state.clone();
+        }
     }
 }
 
@@ -5492,6 +5569,7 @@ fn empty_snapshot() -> AppSnapshot {
         chat_info: None,
         report_flow: None,
         inactivity: Default::default(),
+        account_lifecycle: crate::AccountLifecycleState::default(),
         chat_settings: crate::ChatSettingsState::default(),
         chat_invites: None,
         admin_log: crate::AdminLogState::default(),

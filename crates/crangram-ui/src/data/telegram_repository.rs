@@ -232,6 +232,7 @@ struct TelegramRepositoryInner {
     member_actions: MutableStateFlow<crangram_client::MemberActionsState>,
     sessions: MutableStateFlow<SessionsSlice>,
     inactivity: MutableStateFlow<crangram_client::AccountInactivity>,
+    account_lifecycle: MutableStateFlow<crangram_client::AccountLifecycleState>,
     blocked: MutableStateFlow<Arc<BlockedPeers>>,
     self_extended_profile: MutableStateFlow<crangram_client::SelfExtendedProfileState>,
     default_history_ttl: MutableStateFlow<crangram_client::DefaultHistoryTtlState>,
@@ -343,6 +344,7 @@ impl TelegramRepository {
                 member_actions: MutableStateFlow::new(member_actions),
                 sessions: MutableStateFlow::new(sessions),
                 inactivity: MutableStateFlow::new(Default::default()),
+                account_lifecycle: MutableStateFlow::new(Default::default()),
                 blocked: MutableStateFlow::new(blocked),
                 self_extended_profile: MutableStateFlow::new(self_extended_profile),
                 default_history_ttl: MutableStateFlow::new(default_history_ttl),
@@ -409,6 +411,7 @@ impl TelegramRepository {
                 member_actions: MutableStateFlow::new(initial.member_actions.clone()),
                 sessions: MutableStateFlow::new(sessions_slice_from(&initial)),
                 inactivity: MutableStateFlow::new(initial.inactivity),
+                account_lifecycle: MutableStateFlow::new(initial.account_lifecycle.clone()),
                 blocked: MutableStateFlow::new(Arc::clone(&initial.blocked)),
                 self_extended_profile: MutableStateFlow::new(initial.self_extended_profile.clone()),
                 default_history_ttl: MutableStateFlow::new(initial.default_history_ttl.clone()),
@@ -663,6 +666,11 @@ impl TelegramRepository {
                 .community_discovery
                 .set(Arc::new(snap.community_discovery.clone()));
         }
+        if dirty.intersects(DirtySlices::ACCOUNT_LIFECYCLE) {
+            self.inner
+                .account_lifecycle
+                .set(snap.account_lifecycle.clone());
+        }
         if dirty.intersects(DirtySlices::EXPORT) {
             snap.pending_export.clone()
         } else {
@@ -750,6 +758,10 @@ impl TelegramRepository {
 
     pub(crate) fn inactivity(&self) -> StateFlow<crangram_client::AccountInactivity> {
         self.inner.inactivity.as_state_flow()
+    }
+
+    pub(crate) fn account_lifecycle(&self) -> StateFlow<crangram_client::AccountLifecycleState> {
+        self.inner.account_lifecycle.as_state_flow()
     }
 
     pub(crate) fn chat_settings(&self) -> StateFlow<crangram_client::ChatSettingsState> {

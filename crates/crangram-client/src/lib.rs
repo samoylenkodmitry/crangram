@@ -3,6 +3,11 @@
 #![deny(unsafe_code)]
 #![deny(missing_docs)]
 
+mod account_lifecycle;
+pub use account_lifecycle::{
+    AccountLifecycleState, DELETE_CONFIRMATION_PHRASE, PhoneChangeStage,
+    is_delete_confirmation_valid, validate_change_phone_number,
+};
 mod app_lock;
 pub use app_lock::{AppLock, LockAction, LockFailure, LockState};
 pub mod archive_snooze;

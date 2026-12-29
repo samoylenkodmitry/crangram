@@ -1,5 +1,6 @@
 // Settings dialog showing account profile, edit profile, connection info, theme, and API credentials.
 
+mod account_lifecycle;
 mod archive;
 mod blocked;
 mod downloads;
@@ -60,6 +61,8 @@ pub(crate) fn SettingsDialog(
     let show_profile_editor = rememberMutableStateOf(|| false);
     let show_extended_profile = rememberMutableStateOf(|| false);
     let show_two_step = rememberMutableStateOf(|| false);
+    let show_change_phone = rememberMutableStateOf(|| false);
+    let show_delete_account = rememberMutableStateOf(|| false);
     let show_profile_media = rememberMutableStateOf(|| false);
     let reveal_api_id = rememberMutableStateOf(|| false);
     let show_sessions = rememberMutableStateOf(|| false);
@@ -130,6 +133,24 @@ pub(crate) fn SettingsDialog(
             services,
             palette,
             Callback::new(move || show_two_step.set(false)),
+        );
+        return;
+    }
+    if show_change_phone.get() {
+        let current_phone = data.profile.as_ref().and_then(|p| p.phone.clone());
+        account_lifecycle::ChangePhoneDialog(
+            services,
+            current_phone,
+            palette,
+            Callback::new(move || show_change_phone.set(false)),
+        );
+        return;
+    }
+    if show_delete_account.get() {
+        account_lifecycle::DeleteAccountDialog(
+            services,
+            palette,
+            Callback::new(move || show_delete_account.set(false)),
         );
         return;
     }
@@ -248,6 +269,15 @@ pub(crate) fn SettingsDialog(
                             }
                             crate::device_lock::LockSettings(palette);
                             if info.profile.is_some() {
+                                PillButton(
+                                    "Change phone number".into(),
+                                    palette.surface,
+                                    palette.accent_text,
+                                    Modifier::empty()
+                                        .fill_max_width()
+                                        .test_tag("settings-change-phone"),
+                                    move || show_change_phone.set(true),
+                                );
                                 PillButton(
                                     "Account inactivity".into(),
                                     palette.surface,
@@ -406,8 +436,21 @@ pub(crate) fn SettingsDialog(
                                     "Log Out".to_string(),
                                     palette.danger_red,
                                     palette.text_on_accent,
-                                    Modifier::empty().fill_max_width(),
+                                    Modifier::empty()
+                                        .fill_max_width()
+                                        .test_tag("settings-logout"),
                                     move || confirm_logout.set(true),
+                                );
+                            }
+                            if info.profile.is_some() {
+                                PillButton(
+                                    "Delete Account…".to_string(),
+                                    palette.surface,
+                                    palette.danger_red,
+                                    Modifier::empty()
+                                        .fill_max_width()
+                                        .test_tag("settings-delete-account"),
+                                    move || show_delete_account.set(true),
                                 );
                             }
                             Row(
