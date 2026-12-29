@@ -4,7 +4,8 @@ use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
 use coroflow::{FlowExt, MainScope, MutableStateFlow, SharingStarted, StateFlow, combine4};
 use crangram_client::{
-    ChatQuery, ConnectionStatus, DiscussionAction, DiscussionTarget, Posting, RichText,
+    ChatQuery, ConnectionStatus, DiscussionAction, DiscussionTarget, EphemeralMediaMode,
+    EphemeralMediaSend, EphemeralMediaViewer, EphemeralVideoShape, Posting, RichText,
     ScheduledAction, ScheduledSend, SearchFilters,
     client::{DispatchFeedback, DraftTarget},
     model::{
@@ -137,6 +138,7 @@ pub(crate) struct ChatViewModel {
     has_pasted_rich: MutableStateFlow<bool>,
     last_typing_sent: RefCell<Option<(ChatId, i64)>>,
     pasted_rich: RefCell<Option<RichText>>,
+    ephemeral_mode: MutableStateFlow<EphemeralMediaMode>,
     _scope: MainScope,
 }
 
@@ -260,6 +262,7 @@ impl ChatViewModel {
             has_pasted_rich: MutableStateFlow::new(false),
             last_typing_sent: RefCell::new(None),
             pasted_rich: RefCell::new(None),
+            ephemeral_mode: MutableStateFlow::new(EphemeralMediaMode::Standard),
             _scope: scope,
         }
     }
@@ -807,6 +810,22 @@ impl ChatViewModel {
         mime_type: String,
         bytes: Vec<u8>,
     ) {
+        let mode = self.ephemeral_mode.value();
+        if self.discussion_target.is_none() && mode.is_ephemeral() && matches!(chat, ChatId::User(_))
+        {
+            self.ephemeral_mode.set(EphemeralMediaMode::Standard);
+            self.telegram
+                .dispatch(ClientCommand::SendEphemeralMedia(EphemeralMediaSend {
+                    chat,
+                    file_name,
+                    mime_type,
+                    bytes,
+                    caption: String::new(),
+                    mode,
+                    video_shape: EphemeralVideoShape::Standard,
+                }));
+            return;
+        }
         let (target, options) = self.attachment(chat, AttachmentKind::Media);
         self.telegram
             .dispatch(target.send(options, file_name, mime_type, bytes));
@@ -1559,6 +1578,13 @@ impl ChatViewModel {
             ));
             return;
         }
+        let mode = self.ephemeral_mode.value();
+        if mode.is_ephemeral() && matches!(chat, ChatId::User(_)) {
+            self.ephemeral_mode.set(EphemeralMediaMode::Standard);
+            self.telegram
+                .dispatch(ClientCommand::StopAndSendEphemeralVoiceRecording { chat, mode });
+            return;
+        }
         self.telegram
             .dispatch(ClientCommand::StopAndSendVoiceRecording { chat });
     }
@@ -1822,5 +1848,45 @@ impl ChatViewModel {
 
     pub(crate) fn on_back(&self) {
         self.messages.send(AppEvent::CloseActiveChat);
+    }
+
+    pub(crate) fn ephemeral_viewer(&self) -> StateFlow<Option<EphemeralMediaViewer>> {
+        self.telegram.ephemeral_viewer()
+    }
+
+    pub(crate) fn ephemeral_mode(&self) -> StateFlow<EphemeralMediaMode> {
+        self.ephemeral_mode.as_state_flow()
+    }
+
+    pub(crate) fn on_cycle_ephemeral_mode(&self) {
+        let next = match self.ephemeral_mode.value() {
+            EphemeralMediaMode::Standard => EphemeralMediaMode::ViewOnce,
+            EphemeralMediaMode::ViewOnce => EphemeralMediaMode::TimedSecs(10),
+            EphemeralMediaMode::TimedSecs(_) => EphemeralMediaMode::Standard,
+        };
+        self.ephemeral_mode.set(next);
+    }
+
+    pub(crate) fn on_toggle_ephemeral_voice_mode(&self) {
+        let next = if self.ephemeral_mode.value().is_ephemeral() {
+            EphemeralMediaMode::Standard
+        } else {
+            EphemeralMediaMode::ViewOnce
+        };
+        self.ephemeral_mode.set(next);
+    }
+
+    pub(crate) fn on_open_ephemeral_media(&self, chat: ChatId, message_id: i64) {
+        self.telegram
+            .dispatch(ClientCommand::OpenEphemeralMedia { chat, message_id });
+    }
+
+    pub(crate) fn on_close_ephemeral_media(&self) {
+        self.telegram.dispatch(ClientCommand::CloseEphemeralMedia);
+    }
+
+    pub(crate) fn on_finish_ephemeral_playback(&self, chat: ChatId, message_id: i64) {
+        self.telegram
+            .dispatch(ClientCommand::FinishEphemeralPlayback { chat, message_id });
     }
 }

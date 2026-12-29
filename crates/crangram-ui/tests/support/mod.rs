@@ -139,6 +139,7 @@ pub(crate) fn conversation() -> AppSnapshot {
         notify_settings: crangram_client::NotifySettingsState::default(),
         two_step: Default::default(),
         profile_media: Default::default(),
+        ephemeral_viewer: None,
         archive_settings: crangram_client::ArchiveSettingsState::default(),
         archived_mentions: vec![],
         dialog_snooze_deadlines: vec![],

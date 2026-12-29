@@ -1638,6 +1638,15 @@ pub(crate) fn MessagePane(
             Some(vm),
         );
     }
+
+    if let Some(viewer) = vm
+        .get()
+        .ephemeral_viewer()
+        .collectAsStateWithLifecycle()
+        .get()
+    {
+        crate::ephemeral_media_view::EphemeralMediaViewerModal(viewer, palette, vm);
+    }
 }
 
 #[composable]
@@ -3974,6 +3983,20 @@ pub(crate) fn ComposerArea(
                                         },
                                     );
                                 }
+                                if matches!(chat_id, ChatId::User(_)) {
+                                    let eph_mode = vm
+                                        .get()
+                                        .ephemeral_mode()
+                                        .collectAsStateWithLifecycle()
+                                        .get();
+                                    crate::ephemeral_media_view::EphemeralComposerChip(
+                                        eph_mode,
+                                        palette,
+                                        Callback::new(move || {
+                                            vm.get().on_cycle_ephemeral_mode();
+                                        }),
+                                    );
+                                }
                                 ActionChip(
                                     IconKind::Photo,
                                     "Photo",
@@ -4457,6 +4480,18 @@ fn RecordingBar(
                     );
                 }
             });
+            if matches!(chat_id, ChatId::User(_)) {
+                let eph_mode = vm
+                    .get()
+                    .ephemeral_mode()
+                    .collectAsStateWithLifecycle()
+                    .get();
+                crate::ephemeral_media_view::EphemeralVoiceTogglePill(
+                    eph_mode,
+                    palette,
+                    Callback::new(move || vm.get().on_toggle_ephemeral_voice_mode()),
+                );
+            }
             PillButton(
                 "Cancel".to_string(),
                 palette.surface,

@@ -193,6 +193,8 @@ impl DirtySlices {
     pub const TRANSCRIBE_TRANSLATE: Self = Self(1 << 17);
     /// Reaction catalog, chat reaction policy, or participant list changed.
     pub const REACTIONS: Self = Self(1 << 17);
+    /// Active one-time / self-destructing media viewer state changed (`M21`).
+    pub const EPHEMERAL_MEDIA: Self = Self(1 << 22);
     /// Every snapshot domain changed.
     pub const ALL: Self = Self(u32::MAX);
 
@@ -791,6 +793,8 @@ pub enum MessageAttachment {
         /// Optional supporting detail text.
         subtitle: String,
     },
+    /// View-once photo, one-time voice/video message, or self-destructing cloud media (`M21`).
+    EphemeralMedia(crate::EphemeralMediaSummary),
 }
 
 /// Delivery status indicator for outgoing messages.
@@ -1816,6 +1820,8 @@ pub struct AppSnapshot {
     pub active_chat_reactions: crate::AllowedReactions,
     /// Synchronized reaction catalog (default quick reaction, recent, and available emojis).
     pub reaction_catalog: crate::ReactionCatalogView,
+    /// Active transient RAM-only viewer for an open one-time photo, voice, or video message (`M21`).
+    pub ephemeral_viewer: Option<crate::EphemeralMediaViewer>,
     /// Loaded participant list for the inspected message's reactions, if open.
     pub message_reactions: Option<crate::MessageReactionsListView>,
     /// Whether more dialogs are available on the server past the loaded slice.
@@ -3426,5 +3432,39 @@ pub enum ClientCommand {
         result_id: String,
         /// Optional replied message ID.
         reply_to_id: Option<i64>,
+    },
+    /// Sends a view-once photo, one-time voice/video message, or timed self-destructing media (`M21`).
+    SendEphemeralMedia(crate::EphemeralMediaSend),
+    /// Stops voice recording and sends it as a one-time voice message without disk caching (`M21`).
+    StopAndSendEphemeralVoiceRecording {
+        /// Target private cloud chat.
+        chat: ChatId,
+        /// Expiry mode (`ViewOnce`).
+        mode: crate::EphemeralMediaMode,
+    },
+    /// Opens an incoming view-once photo, voice, or video into the RAM-only viewer (`M21`).
+    OpenEphemeralMedia {
+        /// Owning chat.
+        chat: ChatId,
+        /// Server message ID.
+        message_id: i64,
+    },
+    /// Closes the active ephemeral media viewer and expires it if already viewed (`M21`).
+    CloseEphemeralMedia,
+    /// Marks one-time voice or video playback finished, expiring and purging RAM bytes (`M21`).
+    FinishEphemeralPlayback {
+        /// Owning chat.
+        chat: ChatId,
+        /// Server message ID.
+        message_id: i64,
+    },
+    /// Updates playback progress (`0.0..=1.0`) for an active one-time voice or video message (`M21`).
+    UpdateEphemeralPlaybackProgress {
+        /// Owning chat.
+        chat: ChatId,
+        /// Server message ID.
+        message_id: i64,
+        /// Normalized playback progress (`0.0..=1.0`).
+        progress: f32,
     },
 }

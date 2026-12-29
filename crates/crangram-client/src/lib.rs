@@ -27,6 +27,12 @@ pub mod deep_link_preview;
 pub mod dialog_batch;
 pub mod discussion;
 pub mod discussion_link;
+mod ephemeral_media;
+pub use ephemeral_media::{
+    EPHEMERAL_TIMED_PRESETS, EphemeralMediaKind, EphemeralMediaLifecycle, EphemeralMediaMode,
+    EphemeralMediaSend, EphemeralMediaSummary, EphemeralMediaViewer, EphemeralVideoShape,
+    MAX_EPHEMERAL_TIMED_SECS, MIN_EPHEMERAL_TIMED_SECS, VIEW_ONCE_TTL_SECONDS,
+};
 pub mod error;
 pub mod extended_profile;
 mod fact_check;

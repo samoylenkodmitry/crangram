@@ -444,7 +444,8 @@ pub fn load_secret_messages(chat_id: i32) -> Result<Vec<StoredSecretMessage>, Cl
                 | MessageAttachment::GeoPoint { .. }
                 | MessageAttachment::Venue { .. }
                 | MessageAttachment::GeoLive { .. }
-                | MessageAttachment::InfoCard { .. } => {}
+                | MessageAttachment::InfoCard { .. }
+                | MessageAttachment::EphemeralMedia(_) => {}
             }
         }
     }
@@ -1366,6 +1367,34 @@ fn write_attachment(out: &mut Vec<u8>, attachment: Option<&MessageAttachment>) {
             out.extend_from_slice(&lat.to_le_bytes());
             out.extend_from_slice(&lon.to_le_bytes());
         }
+        Some(MessageAttachment::EphemeralMedia(summary)) => {
+            out.push(6);
+            let kind_tag = match summary.kind {
+                crate::EphemeralMediaKind::Photo => 0u8,
+                crate::EphemeralMediaKind::VoiceNote => 1u8,
+                crate::EphemeralMediaKind::Video { is_round: false } => 2u8,
+                crate::EphemeralMediaKind::Video { is_round: true } => 3u8,
+            };
+            out.push(kind_tag);
+            out.extend_from_slice(&summary.mode.to_ttl_seconds().unwrap_or(0).to_le_bytes());
+            let lifecycle_tag = match summary.lifecycle {
+                crate::EphemeralMediaLifecycle::Expired => 1u8,
+                crate::EphemeralMediaLifecycle::Unopened
+                | crate::EphemeralMediaLifecycle::Loading
+                | crate::EphemeralMediaLifecycle::Active => 0u8,
+            };
+            out.push(lifecycle_tag);
+            out.extend_from_slice(&summary.duration_secs.to_le_bytes());
+            let wf_len = summary.waveform.len().min(256);
+            #[expect(clippy::cast_possible_truncation, reason = "capped at 256")]
+            out.extend_from_slice(&(wf_len as u16).to_le_bytes());
+            for &bar in summary.waveform.iter().take(wf_len) {
+                out.extend_from_slice(&bar.to_le_bytes());
+            }
+            write_string(out, &summary.mime_type);
+            out.push(u8::from(summary.opened_by_recipient));
+            write_string(out, &summary.caption);
+        }
         Some(
             MessageAttachment::Video { .. }
             | MessageAttachment::Audio { .. }
@@ -1421,6 +1450,44 @@ fn read_attachment(r: &mut SliceReader<'_>) -> Result<Option<MessageAttachment>,
             lat: f64::from_le_bytes(r.fixed::<8>()?),
             lon: f64::from_le_bytes(r.fixed::<8>()?),
         })),
+        6 => {
+            let kind = match r.u8()? {
+                0 => crate::EphemeralMediaKind::Photo,
+                1 => crate::EphemeralMediaKind::VoiceNote,
+                2 => crate::EphemeralMediaKind::Video { is_round: false },
+                3 => crate::EphemeralMediaKind::Video { is_round: true },
+                _ => return Err(ClientError::InvalidState("invalid ephemeral media kind")),
+            };
+            let ttl = r.i32()?;
+            let mode = crate::EphemeralMediaMode::from_ttl_seconds(ttl)
+                .unwrap_or(crate::EphemeralMediaMode::ViewOnce);
+            let lifecycle = match r.u8()? {
+                0 => crate::EphemeralMediaLifecycle::Unopened,
+                1 => crate::EphemeralMediaLifecycle::Expired,
+                _ => return Err(ClientError::InvalidState("invalid ephemeral lifecycle")),
+            };
+            let duration_secs = r.i32()?;
+            let wf_len = usize::from(r.u16()?).min(256);
+            let mut waveform = Vec::with_capacity(wf_len);
+            for _ in 0..wf_len {
+                waveform.push(f32::from_le_bytes(r.fixed::<4>()?));
+            }
+            let mime_type = r.string()?;
+            let opened_by_recipient = r.bool_u8()?;
+            let caption = r.string()?;
+            Ok(Some(MessageAttachment::EphemeralMedia(
+                crate::EphemeralMediaSummary {
+                    kind,
+                    mode,
+                    lifecycle,
+                    duration_secs,
+                    waveform,
+                    mime_type,
+                    opened_by_recipient,
+                    caption,
+                },
+            )))
+        }
         _ => Err(ClientError::InvalidState("invalid attachment tag")),
     }
 }

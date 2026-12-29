@@ -9,14 +9,15 @@ mod chat_info;
 mod chat_settings;
 mod chat_tools;
 mod checklists;
-mod contacts_manage;
 mod deep_link_preview;
+mod contacts_manage;
 mod devices;
 mod dialog_batch;
 mod dialog_mark;
 mod discussion;
 mod discussion_peer;
 mod downloads;
+mod ephemeral_media;
 mod member_directory;
 mod saved;
 pub mod storage_usage;
@@ -869,6 +870,10 @@ pub(crate) enum PendingRpc {
         page: bot_interactions::InlineBotPage,
     },
     SendInlineBotResult,
+    ReadEphemeralMediaContents {
+        chat: ChatId,
+        message_id: i64,
+    },
 }
 
 pub(crate) struct ActiveCall {
@@ -1086,6 +1091,8 @@ pub struct TelegramClient {
     pub(crate) username_check_seq: u64,
     pub(crate) profile_photos_seq: u64,
     pub(crate) bot_store: bot_interactions::BotRuntimeStore,
+    pub(crate) active_ephemeral: Option<ephemeral_media::ActiveEphemeralSession>,
+    pub(crate) ephemeral_downloads: HashMap<(i64, i64), DownloadTarget>,
     dirty_rebuild: DirtySlices,
     dirty_publish: DirtySlices,
     cached_snapshot: AppSnapshot,
@@ -1444,6 +1451,8 @@ impl TelegramClient {
             username_check_seq: 0,
             profile_photos_seq: 0,
             bot_store: bot_interactions::BotRuntimeStore::default(),
+            active_ephemeral: None,
+            ephemeral_downloads: HashMap::new(),
             dirty_rebuild: DirtySlices::ALL,
             dirty_publish: DirtySlices::ALL,
             cached_snapshot: empty_snapshot(),
@@ -2693,6 +2702,28 @@ impl TelegramClient {
             } => {
                 stickers_gifs::handle_send_inline_gif(self, chat, query_id, result_id, reply_to_id);
             }
+            ClientCommand::SendEphemeralMedia(send) => {
+                ephemeral_media::handle_send_media(self, send);
+            }
+            ClientCommand::StopAndSendEphemeralVoiceRecording { chat, mode } => {
+                ephemeral_media::handle_stop_and_send_voice(self, chat, mode);
+            }
+            ClientCommand::OpenEphemeralMedia { chat, message_id } => {
+                ephemeral_media::handle_open(self, chat, message_id);
+            }
+            ClientCommand::CloseEphemeralMedia => {
+                ephemeral_media::handle_close(self);
+            }
+            ClientCommand::FinishEphemeralPlayback { chat, message_id } => {
+                ephemeral_media::handle_finish_playback(self, chat, message_id);
+            }
+            ClientCommand::UpdateEphemeralPlaybackProgress {
+                chat,
+                message_id,
+                progress,
+            } => {
+                ephemeral_media::handle_update_playback_progress(self, chat, message_id, progress);
+            }
         }
         DispatchFeedback::Handled
     }
@@ -2719,9 +2750,10 @@ impl TelegramClient {
             sync::maybe_register_push(self);
         }
 
-        transfers::drain_completed_downloads(self);
+        transfers::drain_completed_downloads(self, now_ms);
         downloads::tick(self);
         transfers::drain_ready_uploads(self);
+        ephemeral_media::tick_expiry(self, now_ms);
 
         if self.recording_voice {
             let before = self.recording_pcm.len();
@@ -3687,6 +3719,9 @@ impl TelegramClient {
             }
             PendingRpc::SendInlineBotResult => {
                 bot_interactions::on_inline_result_sent(self, body, now_ms);
+            }
+            PendingRpc::ReadEphemeralMediaContents { chat, message_id } => {
+                ephemeral_media::on_read_contents_result(self, chat, message_id);
             }
         }
     }
@@ -5065,6 +5100,10 @@ impl TelegramClient {
             self.cached_snapshot.reaction_catalog = reactions::snapshot_catalog(self);
             self.cached_snapshot.message_reactions = self.message_reactions.clone();
         }
+        if mask.intersects(DirtySlices::EPHEMERAL_MEDIA) {
+            self.cached_snapshot.ephemeral_viewer =
+                self.active_ephemeral.as_ref().map(|s| s.viewer.clone());
+        }
     }
 }
 
@@ -5171,6 +5210,7 @@ fn empty_snapshot() -> AppSnapshot {
         dark_theme_override: None,
         active_chat_reactions: Default::default(),
         reaction_catalog: Default::default(),
+        ephemeral_viewer: None,
         message_reactions: None,
         has_more_dialogs: false,
         dialogs_loading: false,

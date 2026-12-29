@@ -5,8 +5,8 @@ use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 use coroflow::{MainScope, MutableSharedFlow, MutableStateFlow, SharedFlow, StateFlow};
 use crangram_client::{
     AllowedReactions, ArchiveSettingsState, ArchivedMentionSummary, BlockedPeers,
-    DialogSnoozeDeadline, DirectorySearch, Discussion, FolderEditorState, FolderRule,
-    MessageReactionsListView, NotifySettingsState, ReactionCatalogView, ReportFlow,
+    DialogSnoozeDeadline, DirectorySearch, Discussion, EphemeralMediaViewer, FolderEditorState,
+    FolderRule, MessageReactionsListView, NotifySettingsState, ReactionCatalogView, ReportFlow,
     ScheduledOutbox, ScheduledSend, TelegramClient,
     client::{DispatchFeedback, storage_usage::StorageUsage},
     model::{
@@ -251,6 +251,7 @@ struct TelegramRepositoryInner {
     downloads: MutableStateFlow<Arc<[FileProgress]>>,
     deep_link_preview: MutableStateFlow<crangram_client::DeepLinkPreviewState>,
     transcribe_translate: MutableStateFlow<crangram_client::TranscribeTranslateState>,
+    ephemeral_viewer: MutableStateFlow<Option<EphemeralMediaViewer>>,
 }
 
 #[derive(Clone)]
@@ -356,6 +357,7 @@ impl TelegramRepository {
                 downloads: MutableStateFlow::new(Arc::default()),
                 deep_link_preview: MutableStateFlow::new(deep_link_preview),
                 transcribe_translate: MutableStateFlow::new(transcribe_translate),
+                ephemeral_viewer: MutableStateFlow::new(None),
             }),
         }
     }
@@ -420,6 +422,7 @@ impl TelegramRepository {
                 downloads: MutableStateFlow::new(Arc::clone(&initial.downloads)),
                 deep_link_preview: MutableStateFlow::new(initial.deep_link_preview.clone()),
                 transcribe_translate: MutableStateFlow::new(initial.transcribe_translate.clone()),
+                ephemeral_viewer: MutableStateFlow::new(initial.ephemeral_viewer.clone()),
             }),
         }
     }
@@ -623,6 +626,11 @@ impl TelegramRepository {
             self.inner
                 .transcribe_translate
                 .set(snap.transcribe_translate.clone());
+        }
+        if dirty.intersects(DirtySlices::EPHEMERAL_MEDIA) {
+            self.inner
+                .ephemeral_viewer
+                .set(snap.ephemeral_viewer.clone());
         }
         if dirty.intersects(DirtySlices::EXPORT) {
             snap.pending_export.clone()
@@ -861,5 +869,9 @@ impl TelegramRepository {
         &self,
     ) -> StateFlow<crangram_client::TranscribeTranslateState> {
         self.inner.transcribe_translate.as_state_flow()
+    }
+
+    pub(crate) fn ephemeral_viewer(&self) -> StateFlow<Option<EphemeralMediaViewer>> {
+        self.inner.ephemeral_viewer.as_state_flow()
     }
 }

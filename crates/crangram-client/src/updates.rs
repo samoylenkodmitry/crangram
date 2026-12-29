@@ -388,6 +388,8 @@ pub struct ExtractedMessage {
     pub auto_download: Option<DownloadTarget>,
     /// Larger generic documents deferred until `ClientCommand::DownloadDocument`.
     pub deferred_download: Option<DownloadTarget>,
+    /// Restricted RAM-only download target for unopened view-once / timed media (`M21`).
+    pub ephemeral_download: Option<DownloadTarget>,
 }
 
 /// Converts a TL `InputPeer` into [`ChatId`], returning `None` for empty/self placeholders.
@@ -1459,10 +1461,17 @@ pub fn extract_chat_message(
                 .entities
                 .as_deref()
                 .map_or_else(Vec::new, |list| parse_entities(&text, list));
-            let (mut attachment, mut auto_download, mut deferred_download) =
-                m.media.as_ref().map_or((None, None, None), |media| {
-                    extract_media(chat, i64::from(m.id), media, users, chats)
-                });
+            let (mut attachment, mut auto_download, mut deferred_download, ephemeral_download) =
+                if let Some((eph_att, eph_dl)) = extract_ephemeral_media(chat, m, &text) {
+                    text.clear();
+                    entities.clear();
+                    (Some(eph_att), None, None, eph_dl)
+                } else {
+                    let (att, auto, def) = m.media.as_ref().map_or((None, None, None), |media| {
+                        extract_media(chat, i64::from(m.id), media, users, chats)
+                    });
+                    (att, auto, def, None)
+                };
             if let Some(rich) = m.rich_message.as_ref() {
                 if text.trim().is_empty() {
                     let (rich_text, rich_entities) =
@@ -1554,8 +1563,9 @@ pub fn extract_chat_message(
             } else {
                 DeliveryState::Read
             };
+            let is_ephemeral = matches!(attachment, Some(MessageAttachment::EphemeralMedia(_)));
             let chat_msg = ChatMessage {
-                protected: m.noforwards || chat_protected(chat, chats),
+                protected: m.noforwards || is_ephemeral || chat_protected(chat, chats),
                 comments: m
                     .replies
                     .as_ref()
@@ -1591,9 +1601,10 @@ pub fn extract_chat_message(
             Some(ExtractedMessage {
                 chat,
                 message: chat_msg,
-                own_protected: m.noforwards,
+                own_protected: m.noforwards || is_ephemeral,
                 auto_download,
                 deferred_download,
+                ephemeral_download,
             })
         }
         enums::Message::Service(s) => {
@@ -1638,6 +1649,7 @@ pub fn extract_chat_message(
                 own_protected: true,
                 auto_download: None,
                 deferred_download: None,
+                ephemeral_download: None,
             })
         }
         enums::Message::Empty(_) => None,
@@ -1848,6 +1860,9 @@ pub(crate) fn attachment_preview(attachment: &Option<MessageAttachment>) -> Stri
                 format!("{badge}: {title}")
             }
         }
+        Some(MessageAttachment::EphemeralMedia(summary)) => {
+            summary.kind.title(summary.mode).to_owned()
+        }
         None => String::new(),
     }
 }
@@ -2046,6 +2061,183 @@ fn format_message_action(
             )
         }
         _ => "Service message".to_owned(),
+    }
+}
+
+pub(crate) fn extract_ephemeral_media(
+    chat: ChatId,
+    m: &types::Message,
+    caption: &str,
+) -> Option<(MessageAttachment, Option<DownloadTarget>)> {
+    let message_id = i64::from(m.id);
+    let outgoing = m.out;
+    let media_unread = m.media_unread;
+    let media = m.media.as_ref()?;
+    match media {
+        enums::MessageMedia::Photo(p) => {
+            let mode = p
+                .ttl_seconds
+                .and_then(crate::EphemeralMediaMode::from_ttl_seconds)?;
+            if let Some(enums::Photo::Photo(photo)) = p.photo.as_ref() {
+                let (_, download, _, _) = photo_source(chat, message_id, photo);
+                let opened_by_recipient = outgoing && !media_unread;
+                let lifecycle = if opened_by_recipient {
+                    crate::EphemeralMediaLifecycle::Expired
+                } else {
+                    crate::EphemeralMediaLifecycle::Unopened
+                };
+                let eph_dl = if !outgoing && lifecycle == crate::EphemeralMediaLifecycle::Unopened {
+                    download
+                } else {
+                    None
+                };
+                let summary = crate::EphemeralMediaSummary {
+                    kind: crate::EphemeralMediaKind::Photo,
+                    mode,
+                    lifecycle,
+                    duration_secs: 0,
+                    waveform: Vec::new(),
+                    mime_type: "image/jpeg".to_owned(),
+                    opened_by_recipient,
+                    caption: caption.to_owned(),
+                };
+                Some((MessageAttachment::EphemeralMedia(summary), eph_dl))
+            } else {
+                let summary = crate::EphemeralMediaSummary {
+                    kind: crate::EphemeralMediaKind::Photo,
+                    mode,
+                    lifecycle: crate::EphemeralMediaLifecycle::Expired,
+                    duration_secs: 0,
+                    waveform: Vec::new(),
+                    mime_type: "image/jpeg".to_owned(),
+                    opened_by_recipient: outgoing,
+                    caption: String::new(),
+                };
+                Some((MessageAttachment::EphemeralMedia(summary), None))
+            }
+        }
+        enums::MessageMedia::Document(d) => {
+            let mode = d
+                .ttl_seconds
+                .and_then(crate::EphemeralMediaMode::from_ttl_seconds)?;
+            if let Some(enums::Document::Document(doc)) = d.document.as_ref() {
+                let mut file_name = String::new();
+                let mut voice_info: Option<(i32, Vec<f32>)> = None;
+                let mut video_info: Option<(i32, bool)> = None;
+                for attr in &doc.attributes {
+                    match attr {
+                        enums::DocumentAttribute::Filename(f) => {
+                            file_name.clone_from(&f.file_name);
+                        }
+                        enums::DocumentAttribute::Audio(a) if a.voice || d.voice => {
+                            let bars = a.waveform.as_deref().map_or_else(
+                                || vec![0.2; 32],
+                                |raw| extract_waveform_bars(raw, 32),
+                            );
+                            voice_info = Some((a.duration, bars));
+                        }
+                        enums::DocumentAttribute::Video(v) => {
+                            #[expect(
+                                clippy::cast_possible_truncation,
+                                reason = "video duration in seconds fits cleanly in i32"
+                            )]
+                            let dur = v.duration.max(0.0).round() as i32;
+                            video_info = Some((dur, v.round_message || d.round));
+                        }
+                        _ => {}
+                    }
+                }
+                let (kind, duration_secs, waveform, doc_kind, default_name) =
+                    if let Some((dur, bars)) = voice_info {
+                        (
+                            crate::EphemeralMediaKind::VoiceNote,
+                            dur,
+                            bars,
+                            CloudDocKind::Voice,
+                            "voice.ogg",
+                        )
+                    } else if d.voice {
+                        (
+                            crate::EphemeralMediaKind::VoiceNote,
+                            0,
+                            vec![0.2; 32],
+                            CloudDocKind::Voice,
+                            "voice.ogg",
+                        )
+                    } else {
+                        let (dur, is_round) = video_info.unwrap_or((0, d.round));
+                        (
+                            crate::EphemeralMediaKind::Video { is_round },
+                            dur,
+                            Vec::new(),
+                            CloudDocKind::Video,
+                            if is_round {
+                                "video_note.mp4"
+                            } else {
+                                "video.mp4"
+                            },
+                        )
+                    };
+                let opened_by_recipient = outgoing && !media_unread;
+                let lifecycle = if opened_by_recipient {
+                    crate::EphemeralMediaLifecycle::Expired
+                } else {
+                    crate::EphemeralMediaLifecycle::Unopened
+                };
+                let eph_dl = if !outgoing && lifecycle == crate::EphemeralMediaLifecycle::Unopened {
+                    Some(DownloadTarget::CloudDocument {
+                        chat,
+                        message_id,
+                        doc_id: doc.id,
+                        access_hash: doc.access_hash,
+                        file_reference: doc.file_reference.clone(),
+                        dc_id: doc.dc_id as i16,
+                        kind: doc_kind,
+                        file_name: if file_name.is_empty() {
+                            default_name.to_owned()
+                        } else {
+                            file_name
+                        },
+                        mime_type: doc.mime_type.clone(),
+                    })
+                } else {
+                    None
+                };
+                let summary = crate::EphemeralMediaSummary {
+                    kind,
+                    mode,
+                    lifecycle,
+                    duration_secs,
+                    waveform,
+                    mime_type: doc.mime_type.clone(),
+                    opened_by_recipient,
+                    caption: caption.to_owned(),
+                };
+                Some((MessageAttachment::EphemeralMedia(summary), eph_dl))
+            } else {
+                let kind = if d.voice {
+                    crate::EphemeralMediaKind::VoiceNote
+                } else {
+                    crate::EphemeralMediaKind::Video { is_round: d.round }
+                };
+                let summary = crate::EphemeralMediaSummary {
+                    kind,
+                    mode,
+                    lifecycle: crate::EphemeralMediaLifecycle::Expired,
+                    duration_secs: 0,
+                    waveform: Vec::new(),
+                    mime_type: if d.voice {
+                        "audio/ogg".to_owned()
+                    } else {
+                        "video/mp4".to_owned()
+                    },
+                    opened_by_recipient: outgoing,
+                    caption: String::new(),
+                };
+                Some((MessageAttachment::EphemeralMedia(summary), None))
+            }
+        }
+        _ => None,
     }
 }
 
