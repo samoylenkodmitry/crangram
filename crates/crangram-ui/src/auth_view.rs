@@ -110,6 +110,17 @@ pub(crate) fn AuthView(services: Handle<AppServices>, palette: CrangramPalette) 
                         AuthStage::EnterCode { phone, .. } => {
                             CodeForm(phone, s.auth_busy, s.can_go_back(), palette, vm);
                         }
+                        AuthStage::Register { terms } => {
+                            key(terms.as_ref().map(|t| (&t.id, t.min_age, &t.text)), || {
+                                crate::registration_form::RegistrationForm(
+                                    terms.clone(),
+                                    s.auth_busy,
+                                    s.connection == ConnectionStatus::Connected,
+                                    palette,
+                                    vm,
+                                );
+                            });
+                        }
                         AuthStage::EnterPassword { hint } => {
                             PasswordForm(
                                 hint,

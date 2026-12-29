@@ -154,3 +154,114 @@ fn a_queued_phone_request_can_be_cancelled_during_reconnect() {
     robot.wait_for_motion();
     assert!(cancelled.get());
 }
+
+fn registration(popup: bool) -> AppSnapshot {
+    let mut snap = phone_screen();
+    snap.auth = AuthStage::Register {
+        terms: Some(std::sync::Arc::new(crangram_client::RegistrationTerms {
+            id: "policy".into(),
+            text: "Read the current terms.".into(),
+            entities: vec![],
+            min_age: Some(17),
+            popup,
+        })),
+    };
+    snap
+}
+
+#[test]
+fn a_new_user_reviews_the_terms_and_decides_whether_to_notify_contacts() {
+    let calls = Rc::new(Cell::new(0));
+    let sent = calls.clone();
+    let mut robot = render(registration(true), move |command| {
+        let ClientCommand::RegisterAccount {
+            first_name,
+            last_name,
+            notify_contacts,
+            accepted_terms,
+        } = command
+        else {
+            panic!("unexpected navigation")
+        };
+        assert_eq!(first_name, "Аня");
+        assert_eq!(last_name, "Lee");
+        assert_eq!(notify_contacts, crangram_client::JoinNotification::Notify);
+        assert_eq!(accepted_terms.expect("accepted terms").id, "policy");
+        sent.set(sent.get() + 1);
+    });
+    robot.set_viewport(320, 640);
+    robot.wait_for_motion();
+    robot
+        .find_by_text("Read the current terms.")
+        .assert_exists();
+    robot
+        .find_by_text("I am at least 17 years old")
+        .assert_exists();
+    let _ = robot.find_by_tag("registration-agree").click();
+    robot.wait_for_motion();
+    robot.find_by_tag("registration-terms").assert_exists();
+    assert!(robot.find_by_tag("registration-age").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("registration-agree").click());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("registration-terms").exists());
+    let _ = robot.find_by_tag("registration-submit").click();
+    assert_eq!(calls.get(), 0);
+    assert!(robot.find_by_tag("registration-first").click());
+    assert!(robot.shell_mut().on_paste("Аня"));
+    assert!(robot.find_by_tag("registration-last").click());
+    assert!(robot.shell_mut().on_paste("Lee"));
+    assert!(robot.find_by_tag("registration-notify").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("registration-submit").click());
+    robot.wait_for_motion();
+    assert_eq!(calls.get(), 1);
+}
+
+#[test]
+fn dismissing_the_terms_leaves_registration_unconfirmed_and_back_returns_to_phone() {
+    let cancelled = Rc::new(Cell::new(false));
+    let flag = cancelled.clone();
+    let mut robot = render(registration(false), move |command| {
+        assert!(matches!(command, ClientCommand::CancelSignIn));
+        flag.set(true);
+    });
+    assert!(!robot.find_by_tag("registration-terms").exists());
+    assert!(robot.find_by_tag("registration-first").click());
+    assert!(robot.shell_mut().on_paste("Kim"));
+    assert!(robot.find_by_tag("registration-review").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_text("Cancel").click());
+    robot.wait_for_motion();
+    let _ = robot.find_by_tag("registration-submit").click();
+    assert!(!cancelled.get());
+    assert!(robot.find_by_text("Back to phone").click());
+    robot.wait_for_idle();
+    assert!(cancelled.get());
+}
+
+#[test]
+fn no_terms_and_no_join_notification_is_a_valid_registration() {
+    let mut snap = phone_screen();
+    snap.auth = AuthStage::Register { terms: None };
+    let submitted = Rc::new(Cell::new(false));
+    let result = submitted.clone();
+    let mut robot = render(snap, move |command| {
+        assert!(matches!(
+            command,
+            ClientCommand::RegisterAccount {
+                notify_contacts: crangram_client::JoinNotification::Silent,
+                accepted_terms: None,
+                ..
+            }
+        ));
+        result.set(true);
+    });
+    assert!(!robot.find_by_tag("registration-review").exists());
+    assert!(robot.find_by_tag("registration-first").click());
+    assert!(robot.shell_mut().on_paste("Kim"));
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("registration-submit").click());
+    robot.wait_for_idle();
+    assert!(submitted.get());
+}

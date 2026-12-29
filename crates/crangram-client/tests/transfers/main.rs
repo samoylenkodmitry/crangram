@@ -4,6 +4,7 @@ mod comments;
 mod member_directory;
 mod notifications;
 mod photos;
+mod registration;
 mod search_dates;
 mod search_filters;
 mod streams;

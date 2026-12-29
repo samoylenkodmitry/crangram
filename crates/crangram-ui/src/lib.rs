@@ -39,6 +39,7 @@ mod presentation;
 #[cfg(feature = "preview")]
 mod preview;
 mod reading_order;
+mod registration_form;
 mod schedule_picker;
 mod scheduled_view;
 mod search_filters;

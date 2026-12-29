@@ -12,7 +12,7 @@ use crate::{
     topic_actions::forum_with,
 };
 const ROOM: ChatId = ChatId::Channel(FORUM);
-fn user(id: i64) -> enums::User {
+pub(super) fn user(id: i64) -> enums::User {
     let mut data = TlWriter::new();
     data.write_u32(types::User::CONSTRUCTOR_ID);
     data.write_u32(1 | 2 | 8);

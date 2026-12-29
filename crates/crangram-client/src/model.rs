@@ -235,6 +235,30 @@ pub enum ConnectionStatus {
     Error(String),
 }
 
+/// Contact notification preference for new accounts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JoinNotification {
+    /// Suppress the joined Telegram notification.
+    Silent,
+    /// Allow Telegram to notify contacts about this account.
+    Notify,
+}
+
+/// The exact terms supplied by Telegram for this registration request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RegistrationTerms {
+    /// Revision supplied by Telegram.
+    pub id: String,
+    /// Whether to open the prompt as soon as registration begins.
+    pub popup: bool,
+    /// The complete server-provided text.
+    pub text: String,
+    /// Text formatting and links in UTF-8 byte coordinates.
+    pub entities: Vec<TextSpan>,
+    /// Minimum age requiring an explicit confirmation, when present.
+    pub min_age: Option<i32>,
+}
+
 /// Authentication state shown by the onboarding flow.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AuthStage {
@@ -252,8 +276,11 @@ pub enum AuthStage {
     EnterCode {
         /// Phone number the code was sent to.
         phone: String,
-        /// `phone_code_hash` returned by `auth.sendCode`.
-        phone_code_hash: String,
+    },
+    /// Telegram verified the phone but found no account.
+    Register {
+        /// Terms displayed before the user can request account creation.
+        terms: Option<Arc<RegistrationTerms>>,
     },
     /// Two-step verification cloud password required (SRP-6a).
     EnterPassword {
@@ -1358,6 +1385,17 @@ pub enum ClientCommand {
     SubmitCode {
         /// Verification code digits.
         code: String,
+    },
+    /// Creates a new account after the user explicitly confirms the registration form.
+    RegisterAccount {
+        /// Required display name.
+        first_name: String,
+        /// Optional family name.
+        last_name: String,
+        /// Whether contacts may receive a join notification.
+        notify_contacts: JoinNotification,
+        /// The exact terms and age prompt that the user accepted.
+        accepted_terms: Option<Arc<RegistrationTerms>>,
     },
     /// Submits the 2FA cloud password for SRP-6a verification.
     SubmitPassword {
