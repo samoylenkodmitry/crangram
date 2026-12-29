@@ -448,3 +448,52 @@ fn toggling_a_saved_tag_retains_an_existing_custom_tag_and_uses_server_updates()
         );
     }
 }
+
+#[test]
+fn naming_and_clearing_a_saved_tag_round_trip_unicode_without_changing_its_identity() {
+    let mut title = None;
+    let mut app = SignedIn::new(move |wire| {
+        if messages::GetSavedDialogs::from_bytes(wire).is_ok() {
+            return sources(&[(71, 80)], 1);
+        }
+        if messages::GetSavedReactionTags::from_bytes(wire).is_ok() {
+            return Reply::Result(
+                types::messages::SavedReactionTags {
+                    tags: vec![types::SavedReactionTag {
+                        reaction: custom(),
+                        title: title.clone(),
+                        count: 2,
+                    }],
+                    hash: 1,
+                }
+                .to_bytes(),
+            );
+        }
+        if let Ok(req) = messages::UpdateSavedReactionTag::from_bytes(wire) {
+            assert!(matches!(req.reaction,enums::Reaction::CustomEmoji(v) if v.document_id==987));
+            assert!(req.title.is_none() || req.title.as_deref() == Some("Заметки"));
+            title = req.title;
+            return Reply::Result(true.to_bytes());
+        }
+        Reply::Silence
+    });
+    open(&mut app);
+    send(&mut app, SavedAction::Tags);
+    for (name, expected) in [
+        ("  Заметки ", Some("Заметки")),
+        ("1234567890123", Some("Заметки")),
+        (" ", None),
+    ] {
+        let result = send(
+            &mut app,
+            SavedAction::Rename {
+                reaction: crangram_client::SavedReaction::Custom(987),
+                name: name.to_owned(),
+            },
+        );
+        assert_eq!(
+            result.tags.as_ref().expect("tags")[0].title.as_deref(),
+            expected
+        );
+    }
+}

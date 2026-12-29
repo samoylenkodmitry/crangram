@@ -31,6 +31,7 @@ pub(crate) enum Request {
     Sources,
     History(Option<ChatId>),
     Tags,
+    Rename,
     Pin(ChatId, bool),
 }
 
@@ -155,6 +156,21 @@ pub(super) fn perform(c: &mut TelegramClient, action: SavedAction) {
             b.tags = Some(Arc::default());
             page(c);
         }
+        SavedAction::Rename { reaction, name }
+            if b.history.is_none()
+                && b.tags
+                    .as_ref()
+                    .is_some_and(|tags| tags.iter().any(|tag| tag.reaction == reaction)) =>
+        {
+            let label = name.trim();
+            if label.chars().count() <= crate::SavedTag::NAME_LIMIT {
+                let req = messages::UpdateSavedReactionTag {
+                    reaction: tags::reaction(&reaction),
+                    title: (!label.is_empty()).then(|| label.to_owned()),
+                };
+                send(c, &req, Request::Rename);
+            }
+        }
         SavedAction::ViewTag(tag)
             if b.history.is_none()
                 && b.tags
@@ -210,6 +226,15 @@ pub(super) fn perform(c: &mut TelegramClient, action: SavedAction) {
             send(c, &req, Request::Pin(peer, pinned));
         }
         _ => {}
+    }
+}
+
+pub(super) fn refresh_tags(c: &mut TelegramClient) {
+    if c.saved_browser
+        .as_ref()
+        .is_some_and(|b| b.tags.is_some() && b.history.is_none() && b.phase != SearchPhase::Loading)
+    {
+        page(c);
     }
 }
 
@@ -281,6 +306,11 @@ pub(super) fn receive(c: &mut TelegramClient, job: Request, body: &[u8]) {
     let result = match job {
         Request::Sources => sources(c, me, body),
         Request::Tags => tags::receive(c, body),
+        Request::Rename if matches!(bool::from_bytes(body), Ok(true)) => {
+            page(c);
+            return;
+        }
+        Request::Rename => None,
         Request::History(peer) => history(c, me, peer, body),
         Request::Pin(peer, pinned) => apply_pin(c, peer, pinned, body),
     };

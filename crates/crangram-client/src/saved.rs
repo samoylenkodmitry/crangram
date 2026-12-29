@@ -38,6 +38,11 @@ pub struct SavedTag {
     pub count: u32,
 }
 
+impl SavedTag {
+    /// Telegram accepts at most twelve Unicode characters in a tag label.
+    pub const NAME_LIMIT: usize = 12;
+}
+
 /// Exactly one filter for a page of saved messages.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SavedFilter {
@@ -97,6 +102,13 @@ pub enum SavedAction {
     Tags,
     /// Show messages with the chosen tag.
     ViewTag(SavedReaction),
+    /// Set a tag name. An empty name removes the label.
+    Rename {
+        /// Existing tag.
+        reaction: SavedReaction,
+        /// User-supplied label.
+        name: String,
+    },
     /// Return to the previous list.
     Back,
     /// Load the next page or retry the failed page.

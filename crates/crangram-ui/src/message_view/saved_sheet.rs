@@ -101,7 +101,7 @@ pub(crate) fn SavedSheet(
                         if let Some(h) = selected {
                             SavedRows(h.clone(), vm, palette);
                         } else if let Some(tags) = &screen.tags {
-                            TagRows(Arc::clone(tags), vm, palette);
+                            TagRows(Arc::clone(tags), busy, vm, palette);
                         } else {
                             PillButtonEnabled(
                                 "View tags".into(),
@@ -318,7 +318,16 @@ fn heading(browser: &SavedBrowser) -> String {
 }
 
 #[composable]
-fn TagRows(tags: Arc<Vec<SavedTag>>, vm: Handle<ChatViewModel>, palette: CrangramPalette) {
+fn TagRows(
+    tags: Arc<Vec<SavedTag>>,
+    busy: bool,
+    vm: Handle<ChatViewModel>,
+    palette: CrangramPalette,
+) {
+    let editing = cranpose::prelude::rememberMutableStateOf(|| None::<SavedTag>);
+    if let Some(tag) = editing.get() {
+        TagEditor(tag, vm, palette, move || editing.set(None));
+    }
     let scroll = rememberLazyListState();
     LazyColumn(
         Modifier::empty().weight(1.0).fill_max_width(),
@@ -334,21 +343,121 @@ fn TagRows(tags: Arc<Vec<SavedTag>>, vm: Handle<ChatViewModel>, palette: Crangra
                     1 => "1 message".to_owned(),
                     n => format!("{n} messages"),
                 };
-                SavedLabel(
-                    label.clone(),
-                    count.clone(),
-                    Modifier::empty()
-                        .fill_max_width()
-                        .test_tag(format!("saved-tag-{i}"))
-                        .content_description(format!("{label}, {count}"))
-                        .clickable(move |_: Point| {
-                            vm.get().on_saved(SavedAction::ViewTag(id.clone()))
-                        })
-                        .padding_symmetric(0.0, 7.0),
-                    palette,
+                let chosen = tag.clone();
+                Row(
+                    Modifier::empty().fill_max_width(),
+                    RowSpec::new()
+                        .vertical_alignment(VerticalAlignment::CenterVertically)
+                        .horizontal_arrangement(LinearArrangement::SpacedBy(8.0)),
+                    move || {
+                        let identity = id.clone();
+                        let value = chosen.clone();
+                        SavedLabel(
+                            label.clone(),
+                            count.clone(),
+                            Modifier::empty()
+                                .weight(1.0)
+                                .test_tag(format!("saved-tag-{i}"))
+                                .content_description(format!("{label}, {count}"))
+                                .clickable(move |_: Point| {
+                                    vm.get().on_saved(SavedAction::ViewTag(identity.clone()));
+                                })
+                                .padding_symmetric(0.0, 7.0),
+                            palette,
+                        );
+                        PillButtonEnabled(
+                            "Edit".into(),
+                            palette.surface,
+                            palette.accent_text,
+                            !busy,
+                            Modifier::empty()
+                                .test_tag(format!("saved-edit-{i}"))
+                                .content_description(format!("Rename {label}")),
+                            move || editing.set(Some(value.clone())),
+                        );
+                    },
                 );
                 GlassHairline(palette, 0.0, 0.0);
             });
         },
     );
+}
+
+#[composable]
+fn TagEditor(
+    tag: SavedTag,
+    vm: Handle<ChatViewModel>,
+    palette: CrangramPalette,
+    dismiss: impl Fn() + Copy + 'static,
+) {
+    use cranpose::prelude::{ScrollState, TextFieldState, remember};
+
+    use crate::widgets::{InputFieldSpec, StyledTextField};
+    crate::list_actions::ActionDialog(Callback::new(dismiss), move |place| {
+        let data = tag.clone();
+        LiquidTheme(palette.liquid_theme(), move || {
+            let scroll = remember(|| ScrollState::new(0.0)).with(|v| *v);
+            let input = remember(|| TextFieldState::new(data.title.as_deref().unwrap_or_default()))
+                .with(|v| *v);
+            let identity = data.reaction.clone();
+            Column(
+                glass_modal_modifier(
+                    place
+                        .clone()
+                        .padding(12.0)
+                        .width_in(0.0, 420.0)
+                        .fill_max_width(),
+                    20.0,
+                    palette,
+                )
+                .vertical_scroll(scroll, false)
+                .clickable(|_: Point| {})
+                .padding(14.0),
+                ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
+                move || {
+                    let reaction = identity.clone();
+                    let name = input.text();
+                    let len = name.trim().chars().count();
+                    Text(
+                        format!("Tag name  {len}/{}", SavedTag::NAME_LIMIT),
+                        Modifier::empty(),
+                        text_style(16.0, FontWeight::BOLD, palette.text_primary),
+                    );
+                    StyledTextField(
+                        input,
+                        InputFieldSpec::single_line("Optional name"),
+                        Modifier::empty()
+                            .fill_max_width()
+                            .test_tag("saved-tag-name"),
+                        palette,
+                    );
+                    PillButtonEnabled(
+                        if len == 0 { "Clear name" } else { "Save" }.to_owned(),
+                        palette.surface,
+                        palette.accent_text,
+                        len <= SavedTag::NAME_LIMIT,
+                        Modifier::empty()
+                            .fill_max_width()
+                            .test_tag("saved-save-name"),
+                        move || {
+                            vm.get().on_saved(SavedAction::Rename {
+                                reaction: reaction.clone(),
+                                name: input.text(),
+                            });
+                            dismiss();
+                        },
+                    );
+                    PillButton(
+                        "Cancel".into(),
+                        palette.surface,
+                        palette.text_secondary,
+                        Modifier::empty()
+                            .fill_max_width()
+                            .test_tag("saved-cancel-name"),
+                        dismiss,
+                    );
+                },
+            );
+        });
+    });
 }

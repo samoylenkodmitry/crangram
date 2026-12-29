@@ -34,15 +34,19 @@ pub(super) fn receive(c: &mut TelegramClient, body: &[u8]) -> Option<()> {
     Some(())
 }
 
-pub(super) fn search(tag: &SavedReaction, next: Option<NonZeroI32>) -> messages::Search {
-    let reaction = match tag {
+pub(super) fn reaction(tag: &SavedReaction) -> enums::Reaction {
+    match tag {
         SavedReaction::Emoji(value) => enums::Reaction::Emoji(types::ReactionEmoji {
             emoticon: value.clone(),
         }),
         SavedReaction::Custom(id) => {
             enums::Reaction::CustomEmoji(types::ReactionCustomEmoji { document_id: *id })
         }
-    };
+    }
+}
+
+pub(super) fn search(tag: &SavedReaction, next: Option<NonZeroI32>) -> messages::Search {
+    let reaction = reaction(tag);
     messages::Search {
         peer: enums::InputPeer::Self_(types::InputPeerSelf),
         q: String::new(),

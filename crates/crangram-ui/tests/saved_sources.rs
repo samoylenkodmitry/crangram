@@ -182,3 +182,40 @@ fn tag_selection_uses_the_real_reaction_and_preserves_the_source_list() {
         ]
     );
 }
+
+#[test]
+fn naming_a_tag_uses_the_selected_custom_emoji() {
+    use crangram_client::{SavedReaction, SavedTag};
+    let mut snap = saved();
+    let mut data = sources();
+    let reaction = SavedReaction::Custom(987);
+    data.tags = Some(Arc::new(vec![SavedTag {
+        reaction: reaction.clone(),
+        title: None,
+        count: 1,
+    }]));
+    snap.saved_browser = Some(data);
+    let actions = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&actions);
+    let mut robot = render(snap, move |cmd| {
+        if let ClientCommand::Saved(action) = cmd {
+            sink.borrow_mut().push(action);
+        }
+    });
+    robot.set_viewport(320, 640);
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("saved-edit-0").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("saved-tag-name").click());
+    assert!(robot.shell_mut().on_paste("Заметки"));
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("saved-save-name").click());
+    robot.wait_for_motion();
+    assert_eq!(
+        *actions.borrow(),
+        [SavedAction::Rename {
+            reaction,
+            name: "Заметки".into()
+        }]
+    );
+}
