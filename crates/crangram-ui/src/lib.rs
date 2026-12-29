@@ -71,6 +71,7 @@ mod search_header;
 mod secret_sheet;
 mod send_as_picker;
 mod settings_view;
+mod shared_folders_dialog;
 mod tab_lens;
 mod theme;
 mod tide;

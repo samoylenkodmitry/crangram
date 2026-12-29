@@ -25,6 +25,7 @@ pub(crate) fn conversation() -> AppSnapshot {
         auth: AuthStage::Authorized,
         profile: None,
         folders: vec![],
+        shared_folders: Default::default(),
         active_folder_id: 0,
         dialogs: vec![DialogSummary {
             id: CHAT,
