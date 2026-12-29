@@ -35,7 +35,7 @@ use crate::{
     motion::{Entrance, colour_shift, entering, popping, rememberTouch},
     presentation::{ChatViewModel, MediaPlayerViewModel, MediaTarget},
     theme::{CrangramPalette, text_style},
-    widgets::{format_bytes, format_compact_u32, format_duration, single_line_options},
+    widgets::{Callback, format_bytes, format_compact_u32, format_duration, single_line_options},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -732,27 +732,39 @@ pub(crate) fn AttachmentView(
             StickerAttachment(ctx.chat, ctx.message_id, alt, animated, bytes, palette);
         }
         MessageAttachment::WebPage {
+            page_id,
             layout,
             url,
             site_name,
             title,
             description,
             photo_bytes,
-            ..
-        } => WebPageAttachment(
-            WebPageViewData {
-                size: layout.size,
-                chat: ctx.chat,
-                message_id: ctx.message_id,
-                url,
-                site_name,
-                title,
-                description,
-                photo_bytes,
-                outgoing: ctx.outgoing,
-            },
-            palette,
-        ),
+            has_instant_view,
+        } => {
+            let iv_url = url.clone();
+            let on_instant_view = has_instant_view.then(|| {
+                Callback::new(move || {
+                    vm.get()
+                        .on_open_instant_view(iv_url.clone(), (page_id != 0).then_some(page_id));
+                })
+            });
+            WebPageAttachment(
+                WebPageViewData {
+                    size: layout.size,
+                    chat: ctx.chat,
+                    message_id: ctx.message_id,
+                    url,
+                    site_name,
+                    title,
+                    description,
+                    photo_bytes,
+                    outgoing: ctx.outgoing,
+                    has_instant_view,
+                    on_instant_view,
+                },
+                palette,
+            );
+        }
         MessageAttachment::Poll {
             question,
             question_entities,

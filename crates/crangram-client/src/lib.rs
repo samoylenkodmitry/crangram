@@ -42,6 +42,7 @@ pub use history_day::{HistoryDay, SearchDates};
 mod history_page;
 pub use history_page::HistoryExtent;
 pub mod invite_links;
+pub mod instant_view;
 mod link_preview;
 pub mod location_contact;
 pub use link_preview::{LinkPreview, PreviewLayout, PreviewSize, preview_links};
@@ -123,6 +124,11 @@ pub use extended_profile::{
 pub use invite_links::{
     ChatInviteLinkView, ChatInvitesState, CreateInviteLinkSpec, EditInviteLinkSpec,
     JoinRequestDecision, PendingJoinRequestView,
+};
+pub use instant_view::{
+    InstantViewBlock, InstantViewButton, InstantViewCaption, InstantViewLink,
+    InstantViewLinkTarget, InstantViewListItem, InstantViewNavEntry, InstantViewPage,
+    InstantViewRelatedArticle, InstantViewState, InstantViewTableCell, InstantViewText,
 };
 pub use model::*;
 pub use notify_settings::{

@@ -26,6 +26,7 @@ mod forum_manage;
 mod forwarding;
 mod global_search;
 mod invite_links;
+mod instant_view;
 mod jump_date;
 mod location_contact;
 mod messaging;
@@ -288,6 +289,10 @@ pub(crate) enum PendingRpc {
         topic_id: Option<i32>,
         kind: UnreadAlertKind,
         step: u16,
+    },
+    GetWebPage {
+        seq: u64,
+        requested_url: String,
     },
     GetFullUser {
         chat: ChatId,
@@ -763,6 +768,7 @@ pub struct TelegramClient {
     send_as_peers: HashMap<i64, send_as::SendAsChatState>,
     send_as_defaults: HashMap<i64, ChatId>,
     pub(crate) transcribe_translate: transcribe_translate::TranscribeTranslateStore,
+    instant_view: instant_view::InstantViewStore,
     dirty_rebuild: DirtySlices,
     dirty_publish: DirtySlices,
     cached_snapshot: AppSnapshot,
@@ -1025,6 +1031,7 @@ impl TelegramClient {
             send_as_peers: HashMap::new(),
             send_as_defaults,
             transcribe_translate,
+            instant_view: instant_view::InstantViewStore::default(),
             dirty_rebuild: DirtySlices::ALL,
             dirty_publish: DirtySlices::ALL,
             cached_snapshot: empty_snapshot(),
@@ -1836,6 +1843,16 @@ impl TelegramClient {
             ClientCommand::ResetAllNotifySettings => {
                 notify_settings::handle_reset_all(self);
             }
+            ClientCommand::OpenInstantView {
+                url,
+                page_id,
+                anchor,
+            } => instant_view::handle_open(self, url, page_id, anchor),
+            ClientCommand::InstantViewBack => instant_view::handle_back(self),
+            ClientCommand::InstantViewJumpAnchor { anchor } => {
+                instant_view::handle_jump_anchor(self, anchor);
+            }
+            ClientCommand::CloseInstantView => instant_view::handle_close(self),
         }
     }
 
@@ -1993,6 +2010,7 @@ impl TelegramClient {
                 send_as::on_disconnect(self);
                 transcribe_translate::on_disconnect(self);
                 notify_settings::on_disconnect(self);
+                instant_view::on_disconnect(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
                 self.dialogs_loading = false;
@@ -2510,6 +2528,8 @@ impl TelegramClient {
             PendingRpc::TogglePeerTranslations { chat, action } => {
                 transcribe_translate::on_toggle_peer_translations_result(self, chat, action, body);
             }
+            PendingRpc::GetWebPage { seq, requested_url } => {
+                instant_view::on_webpage_response(self, seq, &requested_url, Ok(body));
         }
     }
 
@@ -2874,6 +2894,15 @@ impl TelegramClient {
             }
             PendingRpc::ResetNotifySettings => {
                 notify_settings::on_reset_all_error(self, &error);
+                return;
+            }
+            PendingRpc::GetWebPage { seq, requested_url } => {
+                instant_view::on_webpage_response(
+                    self,
+                    seq,
+                    &requested_url,
+                    Err(format_rpc_error(&error)),
+                );
                 return;
             }
             PendingRpc::GetAllStickers
@@ -3497,6 +3526,8 @@ impl TelegramClient {
         if mask.intersects(DirtySlices::DEEP_LINK) {
             self.cached_snapshot.deep_link_preview = self.deep_link_preview.clone();
         }
+        if mask.intersects(DirtySlices::INSTANT_VIEW) {
+            self.cached_snapshot.instant_view = self.instant_view.snapshot();
         if mask.intersects(DirtySlices::DOWNLOADS) {
             self.cached_snapshot.downloads = self
                 .file_downloads
@@ -3586,6 +3617,7 @@ fn empty_snapshot() -> AppSnapshot {
         unread_alerts: UnreadAlertsState::default(),
         deep_link_preview: crate::DeepLinkPreviewState::default(),
         send_as: None,
+        instant_view: crate::InstantViewState::default(),
         forum_topics: Vec::new(),
         forum_paging: crate::ForumPaging::Complete,
         forum_manage: crate::ForumManageState::default(),

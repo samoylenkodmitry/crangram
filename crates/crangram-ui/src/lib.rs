@@ -38,6 +38,7 @@ mod global_filters;
 mod header_blur;
 mod icons;
 mod invite_links_dialog;
+mod instant_view_sheet;
 mod list_actions;
 mod live_glass;
 mod location_contact_dialog;

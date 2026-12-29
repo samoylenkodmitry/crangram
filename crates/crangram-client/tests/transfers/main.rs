@@ -38,6 +38,7 @@ mod forum_manage;
 mod global_search;
 mod location_contact;
 mod invite_links;
+mod instant_view;
 mod polls;
 mod saved_sources;
 mod top_peers;

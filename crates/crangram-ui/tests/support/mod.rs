@@ -132,6 +132,7 @@ pub(crate) fn conversation() -> AppSnapshot {
         poll_voters: None,
         unread_alerts: crangram_client::UnreadAlertsState::default(),
         send_as: None,
+        instant_view: Default::default(),
         forum_topics: vec![],
         forum_paging: crangram_client::ForumPaging::Complete,
         forum_manage: Default::default(),
