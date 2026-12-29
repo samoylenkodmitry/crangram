@@ -70,7 +70,7 @@ use crate::{
 enum DiscussionEntry {
     RootPost { msg_index: usize, msg_id: i64 },
     RootAlbum { count: usize, first_msg_id: i64 },
-    CommentsDivider { label: String },
+    OriginalPost,
     Timeline(TimelineItem),
     Tail(Tail),
 }
@@ -103,7 +103,7 @@ impl DiscussionEntry {
             Self::RootAlbum { first_msg_id, .. } => {
                 ((first_msg_id.cast_unsigned() & MASK_58) << 3) | 7
             }
-            Self::CommentsDivider { .. } => 8,
+            Self::OriginalPost => 8,
             Self::Tail(_) => 9,
             Self::Timeline(item) => item.stable_key(arrivals).wrapping_add(16),
         }
@@ -113,7 +113,7 @@ impl DiscussionEntry {
         match self {
             Self::RootPost { .. } => 20,
             Self::RootAlbum { .. } => 21,
-            Self::CommentsDivider { .. } => 22,
+            Self::OriginalPost => 22,
             Self::Timeline(item) => item.content_type(),
             Self::Tail(_) => 23,
         }
@@ -407,7 +407,7 @@ fn DiscussionPane(
         HistoryAvailability::Exhausted
     };
     let mut entries = Vec::new();
-    if is_thread && !root_arc.is_empty() {
+    if is_thread {
         if root_arc.len() >= 2 && root_arc[0].grouped_id.is_some() {
             entries.push(DiscussionEntry::RootAlbum {
                 count: root_arc.len(),
@@ -421,9 +421,7 @@ fn DiscussionPane(
                 });
             }
         }
-        entries.push(DiscussionEntry::CommentsDivider {
-            label: comments_label(view.total),
-        });
+        entries.push(DiscussionEntry::OriginalPost);
     }
     for item in build_timeline(&messages_arc, None, history_avail, now_unix) {
         entries.push(DiscussionEntry::Timeline(item));
@@ -755,11 +753,26 @@ fn DiscussionPane(
                                             },
                                         );
                                     }
-                                    DiscussionEntry::CommentsDivider { label } => {
-                                        CenteredPillDivider(
-                                            label,
-                                            palette.accent_soft,
-                                            palette.accent_text,
+                                    DiscussionEntry::OriginalPost => {
+                                        Box(
+                                            Modifier::empty()
+                                                .fill_max_width()
+                                                .padding_vertical(4.0),
+                                            BoxSpec::new().content_alignment(Alignment::CENTER),
+                                            move || {
+                                                PillButton(
+                                                    "View original post".into(),
+                                                    palette.accent_soft,
+                                                    palette.accent_text,
+                                                    Modifier::empty()
+                                                        .test_tag("discussion-original-post"),
+                                                    move || {
+                                                        discussion_vm.get().on_action(
+                                                            DiscussionAction::ShowOriginalPost,
+                                                        );
+                                                    },
+                                                );
+                                            },
                                         );
                                     }
                                     DiscussionEntry::Tail(tail) => {

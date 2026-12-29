@@ -101,6 +101,17 @@ pub(super) fn dispatch(c: &mut TelegramClient, target: DiscussionTarget, action:
         close(c);
         return;
     }
+    if matches!(action, DiscussionAction::ShowOriginalPost) {
+        if let Some(post_id) = target.post_id.filter(|id| *id > 0) {
+            close(c);
+            super::chat_tools::handle_jump_to_message(
+                c,
+                ChatId::Channel(target.channel_id),
+                i64::from(post_id),
+            );
+        }
+        return;
+    }
     if session.pending.is_some() {
         return;
     }
