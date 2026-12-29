@@ -1658,6 +1658,16 @@ pub(crate) fn ingest_message(
     }
     super::chat_settings::record_own_protection(c, &extracted);
     if let enums::Message::Message(m) = msg {
+        if let Some(effect_id) = m.effect {
+            super::effects_dice_emoji::record_message_effect(
+                c,
+                extracted.chat,
+                extracted.message.id,
+                effect_id,
+                origin,
+                cranpose_services::unix_time_ms(),
+            );
+        }
         super::bot_interactions::ingest_message_markup(
             c,
             extracted.chat,

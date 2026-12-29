@@ -41,6 +41,7 @@ mod dialog_batch;
 mod dialog_mark;
 mod dialogs;
 mod drafts;
+mod effects_dice_emoji;
 mod extended_profile;
 mod folders;
 #[path = "../support/forum.rs"]

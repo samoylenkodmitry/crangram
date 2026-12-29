@@ -26,6 +26,12 @@ mod deep_link;
 pub mod deep_link_preview;
 pub mod dialog_batch;
 pub mod discussion;
+mod effects_dice_emoji;
+pub use effects_dice_emoji::{
+    ActiveEffectBurst, AnimatedReactionBurst, CustomEmojiMatch, CustomEmojiPackSummary,
+    DiceOutcome, EFFECT_BURST_DURATION_MS, EffectsDiceEmojiState, INTERACTIVE_DICE_EMOTICONS,
+    MessageEffectItem, decode_dice_outcome, is_supported_dice_emoticon,
+};
 pub mod error;
 pub mod extended_profile;
 mod fact_check;

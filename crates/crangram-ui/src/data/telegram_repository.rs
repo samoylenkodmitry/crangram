@@ -5,7 +5,7 @@ use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 use coroflow::{MainScope, MutableSharedFlow, MutableStateFlow, SharedFlow, StateFlow};
 use crangram_client::{
     AllowedReactions, ArchiveSettingsState, ArchivedMentionSummary, BlockedPeers,
-    DialogSnoozeDeadline, DirectorySearch, Discussion, FolderEditorState, FolderRule,
+    DialogSnoozeDeadline, DirectorySearch, Discussion, EffectsDiceEmojiState, FolderEditorState, FolderRule,
     MessageReactionsListView, NotifySettingsState, ReactionCatalogView, ReportFlow,
     ScheduledOutbox, ScheduledSend, TelegramClient,
     client::DispatchFeedback,
@@ -251,6 +251,7 @@ struct TelegramRepositoryInner {
     downloads: MutableStateFlow<Arc<[FileProgress]>>,
     deep_link_preview: MutableStateFlow<crangram_client::DeepLinkPreviewState>,
     transcribe_translate: MutableStateFlow<crangram_client::TranscribeTranslateState>,
+    effects_dice_emoji: MutableStateFlow<Arc<EffectsDiceEmojiState>>,
 }
 
 #[derive(Clone)]
@@ -356,6 +357,9 @@ impl TelegramRepository {
                 downloads: MutableStateFlow::new(Arc::default()),
                 deep_link_preview: MutableStateFlow::new(deep_link_preview),
                 transcribe_translate: MutableStateFlow::new(transcribe_translate),
+                effects_dice_emoji: MutableStateFlow::new(Arc::new(
+                    EffectsDiceEmojiState::default(),
+                )),
             }),
         }
     }
@@ -420,6 +424,9 @@ impl TelegramRepository {
                 downloads: MutableStateFlow::new(Arc::clone(&initial.downloads)),
                 deep_link_preview: MutableStateFlow::new(initial.deep_link_preview.clone()),
                 transcribe_translate: MutableStateFlow::new(initial.transcribe_translate.clone()),
+                effects_dice_emoji: MutableStateFlow::new(Arc::new(
+                    initial.effects_dice_emoji.clone(),
+                )),
             }),
         }
     }
@@ -623,6 +630,11 @@ impl TelegramRepository {
             self.inner
                 .transcribe_translate
                 .set(snap.transcribe_translate.clone());
+        }
+        if dirty.intersects(DirtySlices::EFFECTS_DICE_EMOJI.union(DirtySlices::ACTIVE_CHAT)) {
+            self.inner
+                .effects_dice_emoji
+                .set(Arc::new(snap.effects_dice_emoji.clone()));
         }
         if dirty.intersects(DirtySlices::EXPORT) {
             snap.pending_export.clone()
@@ -842,5 +854,9 @@ impl TelegramRepository {
         &self,
     ) -> StateFlow<crangram_client::TranscribeTranslateState> {
         self.inner.transcribe_translate.as_state_flow()
+    }
+
+    pub(crate) fn effects_dice_emoji(&self) -> StateFlow<Arc<EffectsDiceEmojiState>> {
+        self.inner.effects_dice_emoji.as_state_flow()
     }
 }

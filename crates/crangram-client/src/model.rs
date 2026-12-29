@@ -193,6 +193,8 @@ impl DirtySlices {
     pub const TRANSCRIBE_TRANSLATE: Self = Self(1 << 17);
     /// Reaction catalog, chat reaction policy, or participant list changed.
     pub const REACTIONS: Self = Self(1 << 17);
+    /// Custom emoji pack search, message effects, or animated effect/reaction bursts changed (`C08`).
+    pub const EFFECTS_DICE_EMOJI: Self = Self(1 << 23);
     /// Every snapshot domain changed.
     pub const ALL: Self = Self(u32::MAX);
 
@@ -790,6 +792,13 @@ pub enum MessageAttachment {
         title: String,
         /// Optional supporting detail text.
         subtitle: String,
+    },
+    /// Interactive Telegram dice (`messageMediaDice`, `C08`).
+    Dice {
+        /// Dice game emoticon (`🎲`, `🎯`, `🏀`, `⚽`, `🎳`, `🎰`).
+        emoticon: String,
+        /// Server-rolled result (`0` while pending/rolling).
+        value: i32,
     },
 }
 
@@ -1768,6 +1777,8 @@ pub struct AppSnapshot {
     pub active_chat_reactions: crate::AllowedReactions,
     /// Synchronized reaction catalog (default quick reaction, recent, and available emojis).
     pub reaction_catalog: crate::ReactionCatalogView,
+    /// Custom emoji pack discovery/search, message effects, and animated bursts (`C08`).
+    pub effects_dice_emoji: crate::EffectsDiceEmojiState,
     /// Loaded participant list for the inspected message's reactions, if open.
     pub message_reactions: Option<crate::MessageReactionsListView>,
     /// Whether more dialogs are available on the server past the loaded slice.
@@ -3353,5 +3364,55 @@ pub enum ClientCommand {
         result_id: String,
         /// Optional replied message ID.
         reply_to_id: Option<i64>,
+    },
+    /// Loads available message effects from Telegram (`messages.getAvailableEffects`, `C08`).
+    LoadMessageEffects,
+    /// Arms or clears a free message effect for the next outgoing message in a private chat (`C08`).
+    SelectMessageEffect(Option<i64>),
+    /// Replays the animated effect burst on a message bubble (`C08`).
+    ReplayMessageEffect {
+        /// Owning chat.
+        chat: ChatId,
+        /// Message ID carrying the effect.
+        message_id: i64,
+        /// Server effect ID.
+        effect_id: i64,
+    },
+    /// Sends an interactive Telegram dice message (`InputMediaDice`, `C08`).
+    SendDice {
+        /// Target cloud chat.
+        chat: ChatId,
+        /// Dice emoticon (`🎲`, `🎯`, `🏀`, `⚽`, `🎳`, `🎰`).
+        emoticon: String,
+        /// Optional replied message ID.
+        reply_to_id: Option<i64>,
+    },
+    /// Loads installed and featured custom emoji packs (`C08`).
+    LoadCustomEmojiPacks,
+    /// Searches custom emoji packs by query (`messages.searchEmojiStickerSets`, `C08`).
+    SearchCustomEmojiPacks {
+        /// Search query text.
+        query: String,
+    },
+    /// Searches custom emojis matching a base emoticon (`messages.searchCustomEmoji`, `C08`).
+    SearchCustomEmojiByEmoticon {
+        /// Base emoticon (e.g. `"🔥"`).
+        emoticon: String,
+    },
+    /// Installs a discovered custom emoji pack (`messages.installStickerSet`, `C08`).
+    InstallCustomEmojiPack {
+        /// Sticker set ID (`0` to install by `short_name`).
+        set_id: i64,
+        /// Sticker set access hash.
+        access_hash: i64,
+        /// Public pack short name.
+        short_name: String,
+    },
+    /// Removes an installed custom emoji pack (`messages.uninstallStickerSet`, `C08`).
+    UninstallCustomEmojiPack {
+        /// Sticker set ID.
+        set_id: i64,
+        /// Sticker set access hash.
+        access_hash: i64,
     },
 }

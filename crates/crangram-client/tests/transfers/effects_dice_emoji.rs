@@ -1,0 +1,720 @@
+//! Offline integration tests for custom emoji pack search, animated reaction bursts,
+//! message effects (free vs Premium lock), and interactive dice (`C08`).
+
+use std::sync::{Arc, Mutex};
+
+use crangram_client::{
+    ChatId, ClientCommand, MessageAttachment, ReactionKind, decode_dice_outcome,
+};
+use crangram_tl::{
+    TlDeserialize, TlSerialize,
+    api::{
+        enums,
+        functions::messages::{
+            GetAvailableEffects, GetCustomEmojiDocuments, GetDialogs, GetEmojiStickers,
+            GetFeaturedEmojiStickers, GetHistory, InstallStickerSet, SearchCustomEmoji,
+            SearchEmojiStickerSets, SendMedia, SendMessage, SendReaction, UninstallStickerSet,
+        },
+        types,
+    },
+};
+
+use super::support::{Reply, SignedIn, blobs::lock};
+
+const PEER_USER_ID: i64 = 5_100_200;
+const PEER_ACCESS_HASH: i64 = 77_333;
+const FREE_EFFECT_ID: i64 = 5159385139981059251;
+const PREMIUM_EFFECT_ID: i64 = 5159385139981059999;
+
+fn user_peer(id: i64, access_hash: i64, is_self: bool, premium: bool) -> enums::User {
+    enums::User::User(Box::new(types::User {
+        self_: is_self,
+        contact: !is_self,
+        mutual_contact: !is_self,
+        deleted: false,
+        bot: false,
+        bot_chat_history: false,
+        bot_nochats: false,
+        verified: false,
+        restricted: false,
+        min: false,
+        bot_inline_geo: false,
+        support: false,
+        scam: false,
+        apply_min_photo: false,
+        fake: false,
+        bot_attach_menu: false,
+        premium,
+        attach_menu_enabled: false,
+        bot_can_edit: false,
+        close_friend: false,
+        stories_hidden: false,
+        stories_unavailable: false,
+        contact_require_premium: false,
+        bot_business: false,
+        bot_has_main_app: false,
+        bot_forum_view: false,
+        bot_forum_can_manage_topics: false,
+        bot_can_manage_bots: false,
+        bot_guestchat: false,
+        bot_guard: false,
+        bot_forum_sidebar: false,
+        id,
+        access_hash: Some(access_hash),
+        first_name: Some(if is_self { "Me".into() } else { "Bob".into() }),
+        last_name: None,
+        username: Some(if is_self { "me".into() } else { "bob".into() }),
+        phone: None,
+        photo: None,
+        status: None,
+        bot_info_version: None,
+        restriction_reason: None,
+        bot_inline_placeholder: None,
+        lang_code: None,
+        emoji_status: None,
+        usernames: None,
+        stories_max_id: None,
+        color: None,
+        profile_color: None,
+        bot_active_users: None,
+        bot_verification_icon: None,
+        send_paid_messages_stars: None,
+        linked_community_id: None,
+    }))
+}
+
+fn empty_notify_settings() -> types::PeerNotifySettings {
+    types::PeerNotifySettings {
+        show_previews: None,
+        silent: None,
+        mute_until: None,
+        ios_sound: None,
+        android_sound: None,
+        other_sound: None,
+        stories_muted: None,
+        stories_hide_sender: None,
+        stories_ios_sound: None,
+        stories_android_sound: None,
+        stories_other_sound: None,
+    }
+}
+
+fn dialogs_reply() -> Reply {
+    Reply::Result(
+        enums::messages::Dialogs::Dialogs(Box::new(types::messages::Dialogs {
+            dialogs: vec![enums::Dialog::Dialog(Box::new(types::Dialog {
+                pinned: false,
+                unread_mark: false,
+                view_forum_as_messages: false,
+                spam: false,
+                peer: enums::Peer::User(types::PeerUser {
+                    user_id: PEER_USER_ID,
+                }),
+                top_message: 10,
+                read_inbox_max_id: 0,
+                read_outbox_max_id: 0,
+                unread_count: 0,
+                unread_mentions_count: 0,
+                unread_reactions_count: 0,
+                unread_poll_votes_count: 0,
+                notify_settings: empty_notify_settings(),
+                pts: None,
+                draft: None,
+                folder_id: None,
+                ttl_period: None,
+            }))],
+            messages: vec![],
+            chats: vec![],
+            users: vec![
+                user_peer(1, 111, true, false),
+                user_peer(PEER_USER_ID, PEER_ACCESS_HASH, false, false),
+            ],
+            topics: None,
+        }))
+        .to_bytes(),
+    )
+}
+
+fn sample_message(
+    id: i32,
+    out: bool,
+    text: &str,
+    media: Option<enums::MessageMedia>,
+    effect: Option<i64>,
+) -> enums::Message {
+    enums::Message::Message(Box::new(types::Message {
+        out,
+        mentioned: false,
+        media_unread: false,
+        silent: false,
+        post: false,
+        from_scheduled: false,
+        legacy: false,
+        edit_hide: false,
+        pinned: false,
+        noforwards: false,
+        invert_media: false,
+        offline: false,
+        video_processing_pending: false,
+        paid_suggested_post_stars: false,
+        paid_suggested_post_ton: false,
+        id,
+        from_id: Some(enums::Peer::User(types::PeerUser {
+            user_id: if out { 1 } else { PEER_USER_ID },
+        })),
+        from_boosts_applied: None,
+        from_rank: None,
+        peer_id: enums::Peer::User(types::PeerUser {
+            user_id: PEER_USER_ID,
+        }),
+        saved_peer_id: None,
+        fwd_from: None,
+        via_bot_id: None,
+        via_business_bot_id: None,
+        guestchat_via_from: None,
+        reply_to: None,
+        date: 1_700_000_000 + id,
+        message: text.into(),
+        media,
+        reply_markup: None,
+        entities: None,
+        views: None,
+        forwards: None,
+        replies: None,
+        edit_date: None,
+        post_author: None,
+        grouped_id: None,
+        reactions: None,
+        restriction_reason: None,
+        ttl_period: None,
+        quick_reply_shortcut_id: None,
+        effect,
+        factcheck: None,
+        report_delivery_until_date: None,
+        paid_message_stars: None,
+        suggested_post: None,
+        schedule_repeat_period: None,
+        summary_from_language: None,
+        rich_message: None,
+    }))
+}
+
+fn sample_sticker_set(id: i64, title: &str, short_name: &str, count: i32) -> types::StickerSet {
+    types::StickerSet {
+        archived: false,
+        official: false,
+        masks: false,
+        emojis: true,
+        text_color: false,
+        channel_emoji_status: false,
+        creator: false,
+        installed_date: None,
+        id,
+        access_hash: id * 10,
+        title: title.into(),
+        short_name: short_name.into(),
+        thumbs: None,
+        thumb_dc_id: None,
+        thumb_version: None,
+        thumb_document_id: None,
+        count,
+        hash: 42,
+    }
+}
+
+fn custom_emoji_doc(id: i64, alt: &str) -> enums::Document {
+    enums::Document::Document(Box::new(types::Document {
+        id,
+        access_hash: id * 3,
+        file_reference: vec![1, 2],
+        date: 1_700_000_000,
+        mime_type: "image/webp".into(),
+        size: 128,
+        thumbs: None,
+        video_thumbs: None,
+        dc_id: 2,
+        attributes: vec![enums::DocumentAttribute::CustomEmoji(
+            types::DocumentAttributeCustomEmoji {
+                free: true,
+                text_color: false,
+                alt: alt.into(),
+                stickerset: enums::InputStickerSet::Empty(types::InputStickerSetEmpty),
+            },
+        )],
+    }))
+}
+
+#[test]
+fn interactive_dice_sends_decodes_and_effects_enforce_free_vs_premium_and_bursts() {
+    let sent_dice_emoticons = Arc::new(Mutex::new(Vec::<String>::new()));
+    let sent_text_effects = Arc::new(Mutex::new(Vec::<Option<i64>>::new()));
+    let effects_hashes = Arc::new(Mutex::new(Vec::<i32>::new()));
+
+    let sd_c = Arc::clone(&sent_dice_emoticons);
+    let se_c = Arc::clone(&sent_text_effects);
+    let eh_c = Arc::clone(&effects_hashes);
+
+    let mut app = SignedIn::new(move |body| {
+        if let Ok(req) = GetDialogs::from_bytes(body) {
+            if req.folder_id == Some(1) {
+                return Reply::Result(
+                    enums::messages::Dialogs::Dialogs(Box::new(types::messages::Dialogs {
+                        dialogs: vec![],
+                        messages: vec![],
+                        chats: vec![],
+                        users: vec![],
+                        topics: None,
+                    }))
+                    .to_bytes(),
+                );
+            }
+            return dialogs_reply();
+        }
+        if GetHistory::from_bytes(body).is_ok() {
+            return Reply::Result(
+                enums::messages::Messages::Messages(Box::new(types::messages::Messages {
+                    messages: vec![sample_message(
+                        10,
+                        false,
+                        "Congrats!",
+                        None,
+                        Some(FREE_EFFECT_ID),
+                    )],
+                    topics: vec![],
+                    chats: vec![],
+                    users: vec![user_peer(PEER_USER_ID, PEER_ACCESS_HASH, false, false)],
+                }))
+                .to_bytes(),
+            );
+        }
+        if let Ok(req) = GetAvailableEffects::from_bytes(body) {
+            lock(&eh_c).push(req.hash);
+            if req.hash == 777 {
+                return Reply::Result(
+                    enums::messages::AvailableEffects::NotModified(
+                        types::messages::AvailableEffectsNotModified,
+                    )
+                    .to_bytes(),
+                );
+            }
+            return Reply::Result(
+                enums::messages::AvailableEffects::AvailableEffects(
+                    types::messages::AvailableEffects {
+                        hash: 777,
+                        effects: vec![
+                            types::AvailableEffect {
+                                premium_required: false,
+                                id: FREE_EFFECT_ID,
+                                emoticon: "🔥".into(),
+                                static_icon_id: None,
+                                effect_sticker_id: 9001,
+                                effect_animation_id: Some(9002),
+                            },
+                            types::AvailableEffect {
+                                premium_required: true,
+                                id: PREMIUM_EFFECT_ID,
+                                emoticon: "👑".into(),
+                                static_icon_id: None,
+                                effect_sticker_id: 9003,
+                                effect_animation_id: None,
+                            },
+                        ],
+                        documents: vec![],
+                    },
+                )
+                .to_bytes(),
+            );
+        }
+        if let Ok(req) = SendMedia::from_bytes(body)
+            && let enums::InputMedia::Dice(dice) = &req.media
+        {
+            lock(&sd_c).push(dice.emoticon.clone());
+            let rolled_value = if dice.emoticon == "🎰" { 64 } else { 6 };
+            let msg = sample_message(
+                42,
+                true,
+                "",
+                Some(enums::MessageMedia::Dice(types::MessageMediaDice {
+                    value: rolled_value,
+                    emoticon: dice.emoticon.clone(),
+                    game_outcome: None,
+                })),
+                req.effect,
+            );
+            return Reply::Result(
+                enums::Updates::Updates(Box::new(types::Updates {
+                    updates: vec![enums::Update::NewMessage(types::UpdateNewMessage {
+                        message: msg,
+                        pts: 20,
+                        pts_count: 1,
+                    })],
+                    users: vec![],
+                    chats: vec![],
+                    date: 1_700_000_042,
+                    seq: 1,
+                }))
+                .to_bytes(),
+            );
+        }
+        if let Ok(req) = SendMessage::from_bytes(body) {
+            lock(&se_c).push(req.effect);
+            return Reply::Result(
+                enums::Updates::UpdateShortSentMessage(Box::new(types::UpdateShortSentMessage {
+                    out: true,
+                    id: 50,
+                    pts: 21,
+                    pts_count: 1,
+                    date: 1_700_000_050,
+                    media: None,
+                    entities: None,
+                    ttl_period: None,
+                }))
+                .to_bytes(),
+            );
+        }
+        if SendReaction::from_bytes(body).is_ok() {
+            return Reply::Result(
+                enums::Updates::Updates(Box::new(types::Updates {
+                    updates: vec![],
+                    users: vec![],
+                    chats: vec![],
+                    date: 1_700_000_060,
+                    seq: 2,
+                }))
+                .to_bytes(),
+            );
+        }
+        Reply::unknown()
+    });
+
+    let peer = ChatId::User(PEER_USER_ID);
+    assert!(app.tick_until(|c| !c.snapshot_ref().dialogs.is_empty()));
+    app.client.dispatch(ClientCommand::OpenChat(Some(peer)));
+    assert!(app.tick_until(|c| !c.snapshot_ref().active_messages.is_empty()));
+
+    // Incoming history message effect is recorded.
+    assert!(
+        app.client
+            .snapshot_ref()
+            .effects_dice_emoji
+            .active_chat_message_effects
+            .contains(&(10, FREE_EFFECT_ID))
+    );
+
+    // Load available effects & verify hash caching on reload.
+    app.client.dispatch(ClientCommand::LoadMessageEffects);
+    assert!(app.tick_until(|c| c.snapshot_ref().effects_dice_emoji.available_effects.len() == 2));
+    app.client.dispatch(ClientCommand::LoadMessageEffects);
+    assert!(app.tick_until(|_| lock(&effects_hashes).as_slice() == [0, 777]));
+
+    // Premium effect must be rejected on non-Premium account.
+    app.client
+        .dispatch(ClientCommand::SelectMessageEffect(Some(PREMIUM_EFFECT_ID)));
+    app.client.tick();
+    assert_eq!(
+        app.client
+            .snapshot_ref()
+            .effects_dice_emoji
+            .selected_effect_id,
+        None
+    );
+    assert!(
+        app.client
+            .snapshot_ref()
+            .effects_dice_emoji
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("Premium"))
+    );
+
+    // Arm free effect, send text, confirm SendMessage.effect carried it and cleared arm state.
+    app.client
+        .dispatch(ClientCommand::SelectMessageEffect(Some(FREE_EFFECT_ID)));
+    app.client.tick();
+    assert_eq!(
+        app.client
+            .snapshot_ref()
+            .effects_dice_emoji
+            .selected_effect_id,
+        Some(FREE_EFFECT_ID)
+    );
+    app.client.dispatch(ClientCommand::SendText {
+        chat: peer,
+        text: "Boom!".into(),
+        entities: Vec::new(),
+        reply_to_id: None,
+        delivery_mode: Default::default(),
+        quote: None,
+        preview: Default::default(),
+    });
+    assert!(app.tick_until(|_| lock(&sent_text_effects).len() == 1));
+    assert_eq!(lock(&sent_text_effects)[0], Some(FREE_EFFECT_ID));
+    assert_eq!(
+        app.client
+            .snapshot_ref()
+            .effects_dice_emoji
+            .selected_effect_id,
+        None
+    );
+
+    // Replay effect burst + animated reaction burst.
+    app.client.dispatch(ClientCommand::ReplayMessageEffect {
+        chat: peer,
+        message_id: 10,
+        effect_id: FREE_EFFECT_ID,
+    });
+    app.client.dispatch(ClientCommand::ToggleReaction {
+        chat: peer,
+        message_id: 10,
+        reaction: ReactionKind::Emoji("🔥".into()),
+    });
+    app.client.tick();
+    assert_eq!(
+        app.client
+            .snapshot_ref()
+            .effects_dice_emoji
+            .active_effect_burst
+            .as_ref()
+            .map(|b| (b.message_id, b.emoticon.as_str())),
+        Some((10, "🔥"))
+    );
+    assert!(
+        app.client
+            .snapshot_ref()
+            .effects_dice_emoji
+            .active_reaction_bursts
+            .iter()
+            .any(|b| b.message_id == 10 && b.emoji == "🔥")
+    );
+
+    // Send interactive slot-machine dice and verify jackpot decoding.
+    app.client.dispatch(ClientCommand::SendDice {
+        chat: peer,
+        emoticon: "🎰".into(),
+        reply_to_id: None,
+    });
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref().active_messages.iter().any(|m| {
+            matches!(
+                &m.attachment,
+                Some(MessageAttachment::Dice { emoticon, value: 64 }) if emoticon == "🎰"
+            )
+        })
+    }));
+    assert_eq!(lock(&sent_dice_emoticons).as_slice(), ["🎰"]);
+    let jackpot = decode_dice_outcome("🎰", 64);
+    assert!(jackpot.is_win);
+    assert_eq!(jackpot.label, "777 Jackpot!");
+    assert_eq!(jackpot.slot_reels, Some(["7️⃣", "7️⃣", "7️⃣"]));
+}
+
+#[test]
+fn custom_emoji_pack_search_stale_guard_emoticon_lookup_and_install_uninstall() {
+    let installed_calls = Arc::new(Mutex::new(Vec::<i64>::new()));
+    let uninstalled_calls = Arc::new(Mutex::new(Vec::<i64>::new()));
+    let ic = Arc::clone(&installed_calls);
+    let uc = Arc::clone(&uninstalled_calls);
+
+    let mut app = SignedIn::new(move |body| {
+        if let Ok(req) = GetDialogs::from_bytes(body) {
+            if req.folder_id == Some(1) {
+                return Reply::Result(
+                    enums::messages::Dialogs::Dialogs(Box::new(types::messages::Dialogs {
+                        dialogs: vec![],
+                        messages: vec![],
+                        chats: vec![],
+                        users: vec![],
+                        topics: None,
+                    }))
+                    .to_bytes(),
+                );
+            }
+            return dialogs_reply();
+        }
+        if GetEmojiStickers::from_bytes(body).is_ok() {
+            return Reply::Result(
+                enums::messages::AllStickers::AllStickers(types::messages::AllStickers {
+                    hash: 11,
+                    sets: vec![sample_sticker_set(100, "Installed Pack", "inst_pack", 20)],
+                })
+                .to_bytes(),
+            );
+        }
+        if GetFeaturedEmojiStickers::from_bytes(body).is_ok() {
+            return Reply::Result(
+                enums::messages::FeaturedStickers::FeaturedStickers(Box::new(
+                    types::messages::FeaturedStickers {
+                        premium: false,
+                        hash: 22,
+                        count: 1,
+                        sets: vec![enums::StickerSetCovered::StickerSetMultiCovered(
+                            types::StickerSetMultiCovered {
+                                set: sample_sticker_set(200, "Featured Glow", "feat_glow", 15),
+                                covers: vec![custom_emoji_doc(901, "✨")],
+                            },
+                        )],
+                        unread: vec![],
+                    },
+                ))
+                .to_bytes(),
+            );
+        }
+        if let Ok(req) = SearchEmojiStickerSets::from_bytes(body) {
+            if req.q == "old" {
+                // Hold the older search query so the newer query answers first.
+                return Reply::Hold;
+            }
+            if req.q == "flush" {
+                let stale = enums::messages::FoundStickerSets::FoundStickerSets(
+                    types::messages::FoundStickerSets {
+                        hash: 1,
+                        sets: vec![enums::StickerSetCovered::StickerSetNoCovered(
+                            types::StickerSetNoCovered {
+                                set: sample_sticker_set(999, "Stale Pack", "stale_pack", 5),
+                            },
+                        )],
+                    },
+                )
+                .to_bytes();
+                return Reply::FlushOldestHeldResult(stale);
+            }
+            return Reply::Result(
+                enums::messages::FoundStickerSets::FoundStickerSets(
+                    types::messages::FoundStickerSets {
+                        hash: 33,
+                        sets: vec![enums::StickerSetCovered::StickerSetCovered(
+                            types::StickerSetCovered {
+                                set: sample_sticker_set(300, "Neon Cats", "neon_cats", 12),
+                                cover: custom_emoji_doc(902, "🐱"),
+                            },
+                        )],
+                    },
+                )
+                .to_bytes(),
+            );
+        }
+        if SearchCustomEmoji::from_bytes(body).is_ok() {
+            return Reply::Result(
+                enums::EmojiList::EmojiList(types::EmojiList {
+                    hash: 44,
+                    document_id: vec![8001, 8002],
+                })
+                .to_bytes(),
+            );
+        }
+        if GetCustomEmojiDocuments::from_bytes(body).is_ok() {
+            return Reply::Result(
+                vec![custom_emoji_doc(8001, "🔥"), custom_emoji_doc(8002, "💥")].to_bytes(),
+            );
+        }
+        if let Ok(req) = InstallStickerSet::from_bytes(body) {
+            if let enums::InputStickerSet::Id(id) = req.stickerset {
+                lock(&ic).push(id.id);
+            }
+            return Reply::Result(
+                enums::messages::StickerSetInstallResult::Success(
+                    types::messages::StickerSetInstallResultSuccess,
+                )
+                .to_bytes(),
+            );
+        }
+        if let Ok(req) = UninstallStickerSet::from_bytes(body) {
+            if let enums::InputStickerSet::Id(id) = req.stickerset {
+                lock(&uc).push(id.id);
+            }
+            return Reply::Result(true.to_bytes());
+        }
+        Reply::unknown()
+    });
+
+    assert!(app.tick_until(|c| !c.snapshot_ref().dialogs.is_empty()));
+
+    // Load installed + featured emoji packs.
+    app.client.dispatch(ClientCommand::LoadCustomEmojiPacks);
+    assert!(app.tick_until(|c| {
+        let s = &c.snapshot_ref().effects_dice_emoji;
+        s.installed_emoji_packs.len() == 1 && s.featured_emoji_packs.len() == 1
+    }));
+
+    // Stale out-of-order pack search reply cannot overwrite newer search results.
+    app.client.dispatch(ClientCommand::SearchCustomEmojiPacks {
+        query: "old".into(),
+    });
+    app.client.tick();
+    app.client.dispatch(ClientCommand::SearchCustomEmojiPacks {
+        query: "cats".into(),
+    });
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .effects_dice_emoji
+            .searched_emoji_packs
+            .iter()
+            .any(|p| p.id == 300 && p.title == "Neon Cats")
+    }));
+    // Flush the held older reply and assert Neon Cats remains intact.
+    app.client.dispatch(ClientCommand::SearchCustomEmojiPacks {
+        query: "flush".into(),
+    });
+    app.client.tick();
+    app.client.tick();
+    assert!(
+        !app.client
+            .snapshot_ref()
+            .effects_dice_emoji
+            .searched_emoji_packs
+            .iter()
+            .any(|p| p.id == 999)
+    );
+
+    // Re-search "cats", install pack 300, then uninstall it.
+    app.client.dispatch(ClientCommand::SearchCustomEmojiPacks {
+        query: "cats".into(),
+    });
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .effects_dice_emoji
+            .searched_emoji_packs
+            .iter()
+            .any(|p| p.id == 300 && !p.installed)
+    }));
+    app.client.dispatch(ClientCommand::InstallCustomEmojiPack {
+        set_id: 300,
+        access_hash: 3000,
+        short_name: "neon_cats".into(),
+    });
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .effects_dice_emoji
+            .installed_emoji_packs
+            .iter()
+            .any(|p| p.id == 300)
+    }));
+    assert_eq!(lock(&installed_calls).as_slice(), [300]);
+
+    app.client
+        .dispatch(ClientCommand::UninstallCustomEmojiPack {
+            set_id: 300,
+            access_hash: 3000,
+        });
+    assert!(app.tick_until(|c| {
+        !c.snapshot_ref()
+            .effects_dice_emoji
+            .installed_emoji_packs
+            .iter()
+            .any(|p| p.id == 300)
+    }));
+    assert_eq!(lock(&uninstalled_calls).as_slice(), [300]);
+
+    // Emoticon lookup resolves custom emoji documents via GetCustomEmojiDocuments.
+    app.client
+        .dispatch(ClientCommand::SearchCustomEmojiByEmoticon {
+            emoticon: "🔥".into(),
+        });
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .effects_dice_emoji
+            .matched_custom_emojis
+            .iter()
+            .any(|m| m.document_id == 8002 && m.alt == "💥")
+    }));
+}

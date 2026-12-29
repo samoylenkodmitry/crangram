@@ -2733,6 +2733,47 @@ pub(crate) fn MessageItemRow(
                                     vm,
                                 );
                             }
+                            let c08_state = vm
+                                .get()
+                                .effects_dice_emoji()
+                                .collectAsStateWithLifecycle()
+                                .get();
+                            if let Some(&(_, effect_id)) = c08_state
+                                .active_chat_message_effects
+                                .iter()
+                                .find(|(id, _)| *id == msg_id)
+                            {
+                                let playing = c08_state.active_effect_burst.as_ref().is_some_and(
+                                    |b| b.chat == chat_id && b.message_id == msg_id,
+                                );
+                                let emoticon = c08_state
+                                    .available_effects
+                                    .iter()
+                                    .find(|e| e.id == effect_id)
+                                    .map_or_else(|| "✨".to_owned(), |e| e.emoticon.clone());
+                                crate::effects_dice_emoji_ui::MessageEffectBadge(
+                                    crate::effects_dice_emoji_ui::MessageEffectBadgeData {
+                                        chat: chat_id,
+                                        message_id: msg_id,
+                                        effect_id,
+                                        emoticon,
+                                        playing,
+                                    },
+                                    palette,
+                                    vm,
+                                );
+                            }
+                            if let Some(burst) = c08_state
+                                .active_reaction_bursts
+                                .iter()
+                                .find(|b| b.chat == chat_id && b.message_id == msg_id)
+                            {
+                                crate::effects_dice_emoji_ui::ReactionBurstBadge(
+                                    msg_id,
+                                    burst.emoji.clone(),
+                                    palette,
+                                );
+                            }
                             if msg_body.text.trim().is_empty() && msg_body.attachment.is_none() {
                                 Text(
                                     "Message unavailable",
@@ -3727,6 +3768,7 @@ pub(crate) fn ComposerArea(
     let show_location_picker = rememberMutableStateOf(|| false);
     let show_contact_picker = rememberMutableStateOf(|| false);
     let show_checklist_composer = rememberMutableStateOf(|| false);
+    let show_effects_dice_picker = rememberMutableStateOf(|| false);
     let can_create_poll = schedule_enabled && !chat_id.is_secret();
     let active_topic_id = vm
         .get()
@@ -3746,6 +3788,20 @@ pub(crate) fn ComposerArea(
             vm,
             palette,
             Callback::new(move || show_poll_composer.set(false)),
+        );
+    }
+    if show_effects_dice_picker.get() && !chat_id.is_secret() {
+        let c08_state = vm
+            .get()
+            .effects_dice_emoji()
+            .collectAsStateWithLifecycle()
+            .get();
+        crate::effects_dice_emoji_ui::EffectsDiceEmojiSheet(
+            chat_id,
+            c08_state,
+            palette,
+            vm,
+            Callback::new(move || show_effects_dice_picker.set(false)),
         );
     }
     if show_location_picker.get() && can_create_poll {
@@ -3989,6 +4045,25 @@ pub(crate) fn ComposerArea(
                                         vm.get().on_pick_attachment(chat_id, AttachmentKind::File);
                                     },
                                 );
+                                if !chat_id.is_secret() {
+                                    Box(
+                                        Modifier::empty().test_tag("composer-effects-dice-btn"),
+                                        BoxSpec::new(),
+                                        move || {
+                                            ActionChip(
+                                                IconKind::Emoji,
+                                                "Dice & Effects",
+                                                palette.text_primary,
+                                                move || {
+                                                    show_attach.set(false);
+                                                    show_effects_dice_picker.set(true);
+                                                    vm.get().on_load_message_effects();
+                                                    vm.get().on_load_custom_emoji_packs();
+                                                },
+                                            );
+                                        },
+                                    );
+                                }
                                 if can_create_poll {
                                     Box(
                                         Modifier::empty().test_tag("composer-attach-poll"),

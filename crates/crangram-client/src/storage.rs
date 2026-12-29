@@ -444,7 +444,8 @@ pub fn load_secret_messages(chat_id: i32) -> Result<Vec<StoredSecretMessage>, Cl
                 | MessageAttachment::GeoPoint { .. }
                 | MessageAttachment::Venue { .. }
                 | MessageAttachment::GeoLive { .. }
-                | MessageAttachment::InfoCard { .. } => {}
+                | MessageAttachment::InfoCard { .. }
+                | MessageAttachment::Dice { .. } => {}
             }
         }
     }
@@ -1358,6 +1359,11 @@ fn write_attachment(out: &mut Vec<u8>, attachment: Option<&MessageAttachment>) {
             out.extend_from_slice(&lat.to_le_bytes());
             out.extend_from_slice(&lon.to_le_bytes());
         }
+        Some(MessageAttachment::Dice { emoticon, value }) => {
+            out.push(7);
+            write_string(out, emoticon);
+            out.extend_from_slice(&value.to_le_bytes());
+        }
         Some(
             MessageAttachment::Video { .. }
             | MessageAttachment::Audio { .. }
@@ -1412,6 +1418,10 @@ fn read_attachment(r: &mut SliceReader<'_>) -> Result<Option<MessageAttachment>,
         5 => Ok(Some(MessageAttachment::GeoPoint {
             lat: f64::from_le_bytes(r.fixed::<8>()?),
             lon: f64::from_le_bytes(r.fixed::<8>()?),
+        })),
+        7 => Ok(Some(MessageAttachment::Dice {
+            emoticon: r.string()?,
+            value: r.i32()?,
         })),
         _ => Err(ClientError::InvalidState("invalid attachment tag")),
     }

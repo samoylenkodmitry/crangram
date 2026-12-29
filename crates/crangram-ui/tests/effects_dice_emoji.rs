@@ -1,0 +1,184 @@
+//! Headless UI tests for interactive dice cards, message effect replay badges,
+//! animated reaction bursts, and the C08 Dice / Effects / Custom Emoji Packs sheet (`C08`).
+
+#![cfg(feature = "preview")]
+
+use std::{cell::RefCell, rc::Rc};
+
+mod support;
+
+use crangram_client::{
+    ActiveEffectBurst, AnimatedReactionBurst, ChatMessage, ClientCommand, CustomEmojiMatch,
+    CustomEmojiPackSummary, DeliveryState, MessageAttachment, MessageEffectItem,
+};
+use support::{CHAT, conversation, render};
+
+fn dice_message(id: i64, emoticon: &str, value: i32) -> ChatMessage {
+    ChatMessage {
+        protected: false,
+        comments: None,
+        id,
+        sender_id: Some(CHAT),
+        sender_name: "Bob".into(),
+        outgoing: false,
+        text: String::new(),
+        entities: Vec::new(),
+        date: 1_700_000_100,
+        time_label: "12:00".into(),
+        edited: false,
+        pinned: false,
+        forwarded_from: None,
+        forwarded_from_chat: None,
+        reply_to_id: None,
+        reply_preview: None,
+        delivery: DeliveryState::Read,
+        reactions: Vec::new(),
+        attachment: Some(MessageAttachment::Dice {
+            emoticon: emoticon.into(),
+            value,
+        }),
+        ttl_seconds: 0,
+        ttl_remaining_secs: None,
+        is_service: false,
+        views: None,
+        post_author: None,
+        grouped_id: None,
+        fact_check: None,
+    }
+}
+
+#[test]
+fn dice_card_effect_badge_and_reaction_burst_render_and_dispatch() {
+    let mut snap = conversation();
+    snap.active_messages = vec![dice_message(10, "🎰", 64)];
+    snap.effects_dice_emoji.available_effects = vec![MessageEffectItem {
+        id: 7001,
+        emoticon: "🔥".into(),
+        static_icon_id: None,
+        effect_sticker_id: 1,
+        effect_animation_id: None,
+        premium_required: false,
+    }];
+    snap.effects_dice_emoji.active_chat_message_effects = vec![(10, 7001)];
+    snap.effects_dice_emoji.active_effect_burst = Some(ActiveEffectBurst {
+        chat: CHAT,
+        message_id: 10,
+        effect_id: 7001,
+        emoticon: "🔥".into(),
+        started_at_ms: 1000,
+    });
+    snap.effects_dice_emoji.active_reaction_bursts = vec![AnimatedReactionBurst {
+        chat: CHAT,
+        message_id: 10,
+        emoji: "🔥".into(),
+        started_at_ms: 1000,
+    }];
+
+    let sent = Rc::new(RefCell::new(Vec::<ClientCommand>::new()));
+    let record = Rc::clone(&sent);
+    let mut robot = render(snap, move |cmd| record.borrow_mut().push(cmd));
+
+    robot.find_by_tag("dice-card-10").assert_exists();
+    robot.find_by_tag("dice-slots-10").assert_exists();
+    robot.find_by_tag("reaction-burst-10").assert_exists();
+
+    robot.find_by_tag("dice-reroll-10").click();
+    assert!(sent.borrow().iter().any(|c| matches!(
+        c,
+        ClientCommand::SendDice { chat, emoticon, .. } if *chat == CHAT && emoticon == "🎰"
+    )));
+
+    robot.find_by_tag("msg-effect-10").click();
+    assert!(sent.borrow().iter().any(|c| matches!(
+        c,
+        ClientCommand::ReplayMessageEffect {
+            chat,
+            message_id: 10,
+            effect_id: 7001,
+        } if *chat == CHAT
+    )));
+}
+
+#[test]
+fn c08_picker_sheet_switches_tabs_sends_dice_arms_effects_and_installs_emoji_packs() {
+    let mut snap = conversation();
+    snap.effects_dice_emoji.available_effects = vec![
+        MessageEffectItem {
+            id: 7001,
+            emoticon: "🔥".into(),
+            static_icon_id: None,
+            effect_sticker_id: 1,
+            effect_animation_id: None,
+            premium_required: false,
+        },
+        MessageEffectItem {
+            id: 7002,
+            emoticon: "👑".into(),
+            static_icon_id: None,
+            effect_sticker_id: 2,
+            effect_animation_id: None,
+            premium_required: true,
+        },
+    ];
+    snap.effects_dice_emoji.featured_emoji_packs = vec![CustomEmojiPackSummary {
+        id: 300,
+        access_hash: 3000,
+        title: "Neon Cats".into(),
+        short_name: "neon_cats".into(),
+        count: 12,
+        installed: false,
+        sample_emojis: vec!["🐱".into()],
+    }];
+    snap.effects_dice_emoji.matched_custom_emojis = vec![CustomEmojiMatch {
+        document_id: 8001,
+        alt: "🔥".into(),
+    }];
+
+    let sent = Rc::new(RefCell::new(Vec::<ClientCommand>::new()));
+    let record = Rc::clone(&sent);
+    let mut robot = render(snap, move |cmd| record.borrow_mut().push(cmd));
+
+    // Open attach menu -> open Dice & Effects sheet.
+    assert!(robot.find_by_tag("composer-attach-btn").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("composer-effects-dice-btn").click());
+    robot.wait_for_motion();
+    robot.find_by_tag("c08-picker-sheet").assert_exists();
+
+    // Switch to Effects tab and arm a free effect.
+    robot.find_by_tag("c08-tab-effects").click();
+    robot.find_by_tag("c08-effect-7001").click();
+    assert!(
+        sent.borrow()
+            .iter()
+            .any(|c| matches!(c, ClientCommand::SelectMessageEffect(Some(7001))))
+    );
+
+    // Switch to Emoji Packs tab, trigger emoticon search, and install a pack.
+    robot.find_by_tag("c08-tab-emoji-packs").click();
+    robot
+        .find_by_tag("c08-custom-emoji-matches")
+        .assert_exists();
+    robot.find_by_tag("c08-emoticon-search-0").click();
+    assert!(sent.borrow().iter().any(|c| matches!(
+        c,
+        ClientCommand::SearchCustomEmojiByEmoticon { emoticon } if emoticon == "🔥"
+    )));
+    robot.find_by_tag("c08-emoji-pack-install-300").click();
+    assert!(sent.borrow().iter().any(|c| matches!(
+        c,
+        ClientCommand::InstallCustomEmojiPack {
+            set_id: 300,
+            access_hash: 3000,
+            short_name,
+        } if short_name == "neon_cats"
+    )));
+
+    // Switch back to Dice tab and send a dart.
+    robot.find_by_tag("c08-tab-dice").click();
+    robot.find_by_tag("c08-dice-1").click();
+    assert!(sent.borrow().iter().any(|c| matches!(
+        c,
+        ClientCommand::SendDice { chat, emoticon, .. } if *chat == CHAT && emoticon == "🎯"
+    )));
+}
