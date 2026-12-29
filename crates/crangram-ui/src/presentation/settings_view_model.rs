@@ -187,6 +187,23 @@ impl SettingsViewModel {
         self.telegram.dispatch(ClientCommand::ClearCache);
     }
 
+    pub(crate) fn top_peers(&self) -> StateFlow<crangram_client::TopPeersState> {
+        self.telegram.top_peers()
+    }
+
+    pub(crate) fn on_set_top_peers_enabled(&self, enabled: bool) {
+        self.telegram
+            .dispatch(ClientCommand::SetTopPeersEnabled(enabled));
+    }
+
+    pub(crate) fn on_clear_all_top_peers(&self) {
+        self.telegram.dispatch(ClientCommand::ClearAllTopPeers);
+    }
+
+    pub(crate) fn on_refresh_top_peers(&self) {
+        self.telegram.dispatch(ClientCommand::RefreshTopPeers);
+    }
+
     pub(crate) fn on_log_out(&self) {
         self.telegram.dispatch(ClientCommand::LogOut);
     }

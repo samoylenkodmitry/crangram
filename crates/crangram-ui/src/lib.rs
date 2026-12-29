@@ -61,6 +61,7 @@ mod settings_view;
 mod tab_lens;
 mod theme;
 mod tide;
+mod top_peers_strip;
 mod verification_form;
 mod wallpaper;
 mod widgets;

@@ -28,6 +28,7 @@ mod forum;
 mod global_search;
 mod polls;
 mod saved_sources;
+mod top_peers;
 mod topic_actions;
 
 mod devices;

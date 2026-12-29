@@ -52,6 +52,8 @@ pub mod storage;
 mod stream_queue;
 mod topic_history;
 pub use topic_history::TopicHistory;
+mod top_peers;
+pub use top_peers::{TopPeerCategoryKind, TopPeerEntry, TopPeersState};
 pub mod updates;
 
 pub use client::TelegramClient;

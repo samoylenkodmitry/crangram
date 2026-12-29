@@ -1561,6 +1561,8 @@ pub struct AppSnapshot {
     pub has_more_dialogs: bool,
     /// Whether an additional page of dialogs is currently loading.
     pub dialogs_loading: bool,
+    /// Synchronized frequent peers and opt-out state (`contacts.getTopPeers`).
+    pub top_peers: crate::TopPeersState,
 }
 
 /// User actions dispatched from `crangram-ui` into `TelegramClient`.
@@ -2177,4 +2179,17 @@ pub enum ClientCommand {
     LoadMorePollVoters,
     /// Closes the active voter list modal.
     ClosePollVoters,
+    /// Refreshes synchronized frequent peers (`contacts.getTopPeers`).
+    RefreshTopPeers,
+    /// Removes a single frequent peer from the server-backed ranking (`contacts.resetTopPeerRating`).
+    RemoveTopPeer {
+        /// Peer to remove.
+        chat: ChatId,
+        /// Top-peer category returned by Telegram for this entry.
+        category: crate::TopPeerCategoryKind,
+    },
+    /// Resets every loaded frequent peer rating on the server.
+    ClearAllTopPeers,
+    /// Enables or disables Telegram frequent-peer suggestions (`contacts.toggleTopPeers`).
+    SetTopPeersEnabled(bool),
 }
