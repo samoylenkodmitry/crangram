@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use crangram_tl::api::{enums, types};
+use crangram_tl::api::{enums, functions, types};
 
 use super::{TelegramClient, sync};
 use crate::{ChatId, DirtySlices, updates::peer_to_chat_id};
@@ -53,13 +53,32 @@ pub(super) fn on_update(c: &mut TelegramClient, update: &types::UpdateNotifySett
             if let Some(dialog) = c.dialogs.get_mut(&chat.stable_key()) {
                 dialog.muted = c.mutes.muted(chat, None, now);
                 sync::recompute_folder_unreads(c);
-                c.mark_dirty_slices(DirtySlices::DIALOGS);
+                c.mark_dirty_slices(DirtySlices::DIALOGS.union(DirtySlices::MESSAGES));
             }
         }
         enums::NotifyPeer::NotifyForumTopic(peer) => {
             c.mutes
                 .set(peer_to_chat_id(&peer.peer), Some(peer.top_msg_id), until);
+            c.mark_dirty_slices(DirtySlices::MESSAGES);
         }
         _ => {}
+    }
+}
+
+pub(super) fn request(
+    peer: enums::InputNotifyPeer,
+    until: i32,
+) -> functions::account::UpdateNotifySettings {
+    functions::account::UpdateNotifySettings {
+        peer,
+        settings: types::InputPeerNotifySettings {
+            show_previews: None,
+            silent: None,
+            mute_until: Some(until),
+            sound: None,
+            stories_muted: None,
+            stories_hide_sender: None,
+            stories_sound: None,
+        },
     }
 }

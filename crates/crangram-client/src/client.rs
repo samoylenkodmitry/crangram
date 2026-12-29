@@ -3,6 +3,7 @@
 mod auth;
 mod chat_info;
 mod chat_tools;
+mod dialog_mark;
 mod discussion;
 mod discussion_peer;
 pub use discussion_peer::DiscussionPeer;
@@ -20,6 +21,7 @@ mod scheduled_text;
 mod secret;
 mod social;
 mod sync;
+mod topic_actions;
 mod transfers;
 mod voip;
 
@@ -131,6 +133,7 @@ pub(crate) enum PendingRpc {
         mode: DialogPageMode,
     },
     GetPeerDialogs,
+    DialogMark(dialog_mark::Request),
     GetDialogFilters,
     GetContacts,
     SearchContacts,
@@ -194,6 +197,7 @@ pub(crate) enum PendingRpc {
         chat: ChatId,
         message_id: i64,
     },
+    TopicAction(topic_actions::Request),
     GetForumTopics {
         chat: ChatId,
     },
@@ -805,6 +809,11 @@ impl TelegramClient {
                 self.message_read_by = None;
                 self.mark_dirty_slices(DirtySlices::MESSAGES);
             }
+            ClientCommand::TopicAction {
+                chat,
+                topic_id,
+                action,
+            } => topic_actions::perform(self, chat, topic_id, action),
             ClientCommand::SelectForumTopic { chat, topic_id } => {
                 self.pending_notification = None;
                 expressions::handle_select_forum_topic(self, chat, topic_id);
@@ -829,8 +838,19 @@ impl TelegramClient {
                 self.mark_dirty();
             }
             ClientCommand::SendTyping(chat) => messaging::handle_send_typing(self, chat),
+            ClientCommand::MarkDialogUnread(chat) => dialog_mark::mark(self, chat),
+            ClientCommand::MarkDialogRead(chat) => {
+                dialog_mark::clear(self, chat);
+                if self
+                    .dialogs
+                    .get(&chat.stable_key())
+                    .is_some_and(|d| d.unread_count > 0)
+                {
+                    messaging::handle_mark_read(self, chat, None);
+                }
+            }
             ClientCommand::MarkRead { chat, max_id } => {
-                messaging::handle_mark_read(self, chat, max_id);
+                messaging::handle_mark_read(self, chat, Some(max_id));
             }
             ClientCommand::SaveDraft { chat, text } => {
                 DraftTarget {
@@ -1071,6 +1091,7 @@ impl TelegramClient {
                 scheduled::disconnected(self);
                 chat_tools::disconnect_searches(self);
                 expressions::disconnect_forums(self);
+                dialog_mark::disconnected(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
                 self.dialogs_loading = false;
@@ -1123,6 +1144,7 @@ impl TelegramClient {
                 sync::on_channel_difference(self, channel_id, body, now_ms);
             }
             PendingRpc::GetDialogs { mode } => sync::on_dialogs(self, body, mode),
+            PendingRpc::DialogMark(request) => request.on_result(self, body),
             PendingRpc::GetPeerDialogs => sync::on_peer_dialogs(self, body),
             PendingRpc::GetDialogFilters => sync::on_dialog_filters(self, body),
             PendingRpc::GetContacts => sync::on_contacts(self, body),
@@ -1170,6 +1192,7 @@ impl TelegramClient {
             PendingRpc::GetMessageReadBy { chat, message_id } => {
                 expressions::on_message_read_by(self, chat, message_id, body);
             }
+            PendingRpc::TopicAction(request) => request.on_result(self, body),
             PendingRpc::GetForumTopics { chat } => {
                 expressions::on_forum_topics(self, chat, body);
             }
@@ -1352,6 +1375,10 @@ impl TelegramClient {
                 self.mark_dirty();
                 return;
             }
+            PendingRpc::DialogMark(request) => {
+                request.fail(self);
+                return;
+            }
             PendingRpc::GetPeerDialogs | PendingRpc::GetChannelParticipants { .. } => {
                 log::debug!("optional dialog/participant fetch failed: {error}");
                 return;
@@ -1412,6 +1439,10 @@ impl TelegramClient {
             }
             PendingRpc::GetMessageReadBy { chat, message_id } => {
                 expressions::finish_message_read_by_loading(self, chat, message_id);
+                return;
+            }
+            PendingRpc::TopicAction(_) => {
+                topic_actions::failed(self);
                 return;
             }
             PendingRpc::GetForumTopics { chat } => {
@@ -1735,6 +1766,14 @@ impl TelegramClient {
             self.cached_snapshot.forum_paging = forum.map_or_default(crate::ForumList::paging);
             self.cached_snapshot.forum_topics =
                 forum.map_or_else(Vec::new, |topics| topics.rows().to_vec());
+            if let Some(chat) = self.active_chat
+                && forum.is_some()
+            {
+                let now = cranpose_services::unix_time_secs() as i32;
+                for row in &mut self.cached_snapshot.forum_topics {
+                    row.muted = self.mutes.muted(chat, Some(row.id), now);
+                }
+            }
             self.cached_snapshot.active_forum_topic_id = self.topic_id();
         }
 

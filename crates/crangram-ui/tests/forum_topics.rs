@@ -20,6 +20,7 @@ const FORUM: ChatId = ChatId::Channel(700);
 
 fn topic(id: i32, title: &str) -> ForumTopicSummary {
     ForumTopicSummary {
+        muted: false,
         draft: None,
         id,
         title: title.into(),
@@ -403,5 +404,67 @@ fn the_header_protects_the_member_count_on_a_scrolled_forum_and_in_its_thread() 
         view.tap(&row);
         assert!(!view.shows_topics());
         header_blur::check_header(&mut view.robot, "chat-header-info", insets.top);
+    }
+}
+
+#[test]
+fn topic_actions_target_the_pressed_row_and_leave_the_list_open() {
+    use crangram_client::TopicAction;
+    for (topic_id, label, action) in [
+        (1, "Mute topic", TopicAction::Mute),
+        (42, "Unmute topic", TopicAction::Unmute),
+        (42, "Mark as read", TopicAction::MarkRead),
+    ] {
+        let mut snap = forum();
+        snap.forum_topics[1].muted = true;
+        snap.forum_topics[1].unread_count = 3;
+        snap.forum_topics[1].read_max_id = 87;
+        let mut view = open(snap);
+        view.robot.set_viewport(320, 640);
+        view.robot.wait_for_motion();
+        view.robot
+            .shell_mut()
+            .set_pointer_source(cranpose::prelude::PointerSource::Touch);
+        assert!(
+            view.robot
+                .find_by_tag(&format!("forum-topic-{topic_id}"))
+                .long_press()
+        );
+        view.robot.wait_for_motion();
+        let menu = view
+            .robot
+            .find_by_tag("row-action-menu")
+            .bounds()
+            .expect("row menu");
+        assert!(
+            menu.x > 0.0 && menu.x + menu.width < 320.0,
+            "menu fits inside the narrow screen: {menu:?}"
+        );
+        assert_eq!(
+            view.robot.find_by_text("Mark as read").exists(),
+            topic_id == 42
+        );
+        assert!(view.robot.find_by_text(label).click(), "{label}");
+        view.robot.wait_for_motion();
+        assert!(!view.robot.find_by_text(label).exists());
+        assert!(view.shows_topics());
+        let sent = view.sent.borrow();
+        assert!(
+            !sent
+                .iter()
+                .any(|c| matches!(c, ClientCommand::SelectForumTopic { .. }))
+        );
+        let actions: Vec<_> = sent
+            .iter()
+            .filter_map(|cmd| match cmd {
+                ClientCommand::TopicAction {
+                    chat,
+                    topic_id,
+                    action,
+                } => Some((*chat, *topic_id, *action)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(actions, [(FORUM, topic_id, action)]);
     }
 }

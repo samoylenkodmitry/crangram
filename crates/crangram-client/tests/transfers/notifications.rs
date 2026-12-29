@@ -3,16 +3,17 @@
 use std::sync::{Arc, Mutex};
 
 use crangram_client::{ChatId, ClientCommand, NotificationLink};
-#[path = "../support/forum.rs"]
-mod forum;
 use crangram_tl::{
-    TlDeserialize, TlSerialize, TlWriter,
+    TlDeserialize, TlSerialize,
     api::{enums, functions, types},
 };
 use cranpose_services::{Notifier, NotifyRequest, clear_platform_notifier, set_platform_notifier};
-use forum::FORUM;
 
-use super::support::{CHAT, Reply, SignedIn, blobs::lock, calls};
+use super::{
+    dialogs::{deliver, forum_dialogs, forum_peer, settings},
+    forum::{self, FORUM},
+    support::{CHAT, Reply, SignedIn, blobs::lock, calls},
+};
 
 #[derive(Default)]
 struct Alerts(Mutex<Vec<NotifyRequest>>);
@@ -37,14 +38,6 @@ impl Drop for NotificationHost {
     }
 }
 
-fn deliver(app: &mut SignedIn) {
-    app.client.dispatch(ClientCommand::PinDialog {
-        chat: CHAT,
-        pinned: true,
-    });
-    app.client.tick();
-}
-
 fn message(id: i32) -> Vec<u8> {
     let user_id = CHAT.stable_key();
     types::UpdateShortMessage {
@@ -65,22 +58,6 @@ fn message(id: i32) -> Vec<u8> {
         ttl_period: None,
     }
     .to_bytes()
-}
-
-fn settings(mute_until: i32) -> types::PeerNotifySettings {
-    types::PeerNotifySettings {
-        mute_until: Some(mute_until),
-        show_previews: None,
-        silent: None,
-        ios_sound: None,
-        android_sound: None,
-        other_sound: None,
-        stories_muted: None,
-        stories_hide_sender: None,
-        stories_ios_sound: None,
-        stories_android_sound: None,
-        stories_other_sound: None,
-    }
 }
 
 fn remote_mute(until: i32) -> Vec<u8> {
@@ -168,50 +145,6 @@ fn muted_and_replayed_messages_still_reach_history_without_an_alert() {
     assert_eq!(snapshot.active_messages.len(), 5);
 }
 
-fn forum_peer() -> enums::Peer {
-    enums::Peer::Channel(types::PeerChannel { channel_id: FORUM })
-}
-
-fn archived_forum() -> Vec<u8> {
-    let mut wire = TlWriter::new();
-    wire.write_u32(types::Channel::CONSTRUCTOR_ID);
-    // A forum supergroup with an access hash.
-    wire.write_u32((1 << 30) | (1 << 8) | (1 << 13));
-    wire.write_u32(0);
-    wire.write_i64(FORUM);
-    wire.write_i64(123);
-    wire.write_str("Forum");
-    types::ChatPhotoEmpty.serialize_boxed(&mut wire);
-    wire.write_i32(1);
-    let dialog = types::Dialog {
-        pinned: false,
-        unread_mark: false,
-        view_forum_as_messages: false,
-        spam: false,
-        peer: forum_peer(),
-        top_message: 40,
-        read_inbox_max_id: 39,
-        read_outbox_max_id: 39,
-        unread_count: 1,
-        unread_mentions_count: 0,
-        unread_reactions_count: 0,
-        unread_poll_votes_count: 0,
-        notify_settings: settings(0),
-        pts: None,
-        draft: None,
-        folder_id: Some(1),
-        ttl_period: None,
-    };
-    types::messages::Dialogs {
-        topics: None,
-        dialogs: vec![enums::Dialog::Dialog(Box::new(dialog))],
-        messages: vec![forum::message(40, 40, "History", Some(9))],
-        users: vec![],
-        chats: vec![enums::Chat::from_bytes(wire.as_slice()).expect("forum")],
-    }
-    .to_bytes()
-}
-
 fn topic_message(id: i32, topic: Option<i32>) -> Vec<u8> {
     types::UpdateShort {
         update: enums::Update::NewChannelMessage(types::UpdateNewChannelMessage {
@@ -251,7 +184,7 @@ fn cold_tap_waits_for_archived_forum_and_live_tap_opens_general() {
     let mut app = SignedIn::new(move |query| {
         if let Ok(req) = functions::messages::GetDialogs::from_bytes(query) {
             return Reply::Result(if req.folder_id == Some(1) {
-                archived_forum()
+                forum_dialogs().to_bytes()
             } else {
                 types::messages::Dialogs {
                     dialogs: vec![],
