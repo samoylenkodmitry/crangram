@@ -401,20 +401,7 @@ fn fetch_shared_media(c: &mut TelegramClient, chat: ChatId, tab: SharedMediaTab)
         finish_shared_loading(c, chat, tab);
         return;
     };
-    let filter = match tab {
-        SharedMediaTab::Media => enums::MessagesFilter::InputMessagesFilterPhotoVideo(
-            types::InputMessagesFilterPhotoVideo,
-        ),
-        SharedMediaTab::Files => {
-            enums::MessagesFilter::InputMessagesFilterDocument(types::InputMessagesFilterDocument)
-        }
-        SharedMediaTab::Links => {
-            enums::MessagesFilter::InputMessagesFilterUrl(types::InputMessagesFilterUrl)
-        }
-        SharedMediaTab::Audio => {
-            enums::MessagesFilter::InputMessagesFilterMusic(types::InputMessagesFilterMusic)
-        }
-    };
+    let filter = crate::SearchKind::from(tab).telegram();
     let req = functions::messages::Search {
         peer,
         q: String::new(),
@@ -645,30 +632,12 @@ fn collect_local_shared_media(list: &[ChatMessage], tab: SharedMediaTab) -> Vec<
     let mut items: Vec<SharedMediaItem> = list
         .iter()
         .rev()
-        .filter(|msg| message_matches_tab(msg, tab))
+        .filter(|msg| crate::SearchKind::from(tab).matches(msg))
         .take(SHARED_MEDIA_LIMIT as usize)
         .map(|msg| shared_item_from_message(msg, tab))
         .collect();
     items.sort_by_key(|item| Reverse(item.message_id));
     items
-}
-
-fn message_matches_tab(msg: &ChatMessage, tab: SharedMediaTab) -> bool {
-    match tab {
-        SharedMediaTab::Media => matches!(
-            msg.attachment,
-            Some(MessageAttachment::Photo { .. } | MessageAttachment::Video { .. })
-        ),
-        SharedMediaTab::Files => matches!(msg.attachment, Some(MessageAttachment::Document { .. })),
-        SharedMediaTab::Links => {
-            matches!(msg.attachment, Some(MessageAttachment::WebPage { .. }))
-                || msg
-                    .entities
-                    .iter()
-                    .any(|e| matches!(e.kind, crate::model::TextStyleKind::Link(_)))
-        }
-        SharedMediaTab::Audio => matches!(msg.attachment, Some(MessageAttachment::Audio { .. })),
-    }
 }
 
 fn shared_item_from_message(msg: &ChatMessage, tab: SharedMediaTab) -> SharedMediaItem {

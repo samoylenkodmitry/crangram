@@ -4,6 +4,7 @@ mod comments;
 mod notifications;
 mod photos;
 mod search_dates;
+mod search_filters;
 mod streams;
 mod support;
 

@@ -187,14 +187,17 @@ pub(super) fn disconnect_searches(c: &mut TelegramClient) {
     }
 }
 
-pub(crate) fn handle_search_chat_messages(c: &mut TelegramClient, chat: ChatId, query: String) {
+pub(crate) fn handle_search_chat_messages(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    query: crate::ChatQuery,
+) {
     if c.active_chat != Some(chat) {
         return;
     }
     c.pending_rpcs
         .retain(|_, rpc| !matches!(rpc, PendingRpc::SearchChatMessages { .. }));
-    let trimmed = query.trim();
-    if trimmed.is_empty() {
+    if query.is_empty() {
         c.in_chat_search = None;
         c.mark_dirty_slices(DirtySlices::MESSAGES);
         return;
@@ -203,8 +206,8 @@ pub(crate) fn handle_search_chat_messages(c: &mut TelegramClient, chat: ChatId, 
         ChatId::Secret(secret_id) => c.secret_messages.get(&secret_id),
         other => c.messages.get(&other.stable_key()),
     };
-    c.in_chat_search = Some(InChatSearchState::in_history(
-        trimmed,
+    c.in_chat_search = Some(InChatSearchState::filtered(
+        query,
         history.map_or(&[], Vec::as_slice),
         c.active_topic.as_ref(),
     ));
@@ -214,11 +217,15 @@ pub(crate) fn handle_search_chat_messages(c: &mut TelegramClient, chat: ChatId, 
     c.mark_dirty_slices(DirtySlices::MESSAGES);
 }
 
-pub(super) fn load_older_search_matches(c: &mut TelegramClient, chat: ChatId, query: &str) {
+pub(super) fn load_older_search_matches(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    query: &crate::ChatQuery,
+) {
     if c.active_chat == Some(chat)
         && !chat.is_secret()
         && let Some(search) = &c.in_chat_search
-        && search.query == query
+        && &search.query == query
         && search.phase != SearchPhase::Loading
         && search.next_offset.is_some()
     {
@@ -227,9 +234,52 @@ pub(super) fn load_older_search_matches(c: &mut TelegramClient, chat: ChatId, qu
     }
 }
 
+// Telegram permits a sender seen only as a minimal peer to be referenced
+// through a message. Never silently widen an unresolved sender to everyone.
+fn search_sender(c: &TelegramClient, chat: ChatId, sender: ChatId) -> Option<enums::InputPeer> {
+    if let ChatId::User(id) = sender
+        && Some(id) == c.session.user_id
+    {
+        return Some(enums::InputPeer::Self_(types::InputPeerSelf));
+    }
+    if sender == chat || c.access_hash_for(sender) != 0 {
+        return c.input_peer_for(sender);
+    }
+    let msg_id = c
+        .messages
+        .get(&chat.stable_key())?
+        .iter()
+        .rev()
+        .filter(|m| m.sender_id == Some(sender))
+        .find_map(|m| i32::try_from(m.id).ok().filter(|id| *id > 0))?;
+    let peer = c.input_peer_for(chat)?;
+    match sender {
+        ChatId::User(user_id) => Some(enums::InputPeer::UserFromMessage(Box::new(
+            types::InputPeerUserFromMessage {
+                peer: Box::new(peer),
+                msg_id,
+                user_id,
+            },
+        ))),
+        ChatId::Channel(channel_id) => Some(enums::InputPeer::ChannelFromMessage(Box::new(
+            types::InputPeerChannelFromMessage {
+                peer: Box::new(peer),
+                msg_id,
+                channel_id,
+            },
+        ))),
+        _ => None,
+    }
+}
+
 fn request_search_page(c: &mut TelegramClient, chat: ChatId) {
     let topic_id = c.topic_id();
     let peer = c.input_peer_for(chat);
+    let sender = c
+        .in_chat_search
+        .as_ref()
+        .and_then(|search| search.query.filters.sender);
+    let from_id = sender.and_then(|id| search_sender(c, chat, id));
     let Some(search) = &mut c.in_chat_search else {
         return;
     };
@@ -237,18 +287,18 @@ fn request_search_page(c: &mut TelegramClient, chat: ChatId) {
         search.phase = SearchPhase::Offline;
         return;
     }
-    let Some(peer) = peer else {
+    let Some(peer) = peer.filter(|_| sender.is_none() || from_id.is_some()) else {
         search.phase = SearchPhase::Failed;
         return;
     };
     let req = functions::messages::Search {
         peer,
-        q: search.query.clone(),
-        from_id: None,
+        q: search.query.text.clone(),
+        from_id,
         saved_peer_id: None,
         saved_reaction: None,
         top_msg_id: topic_id,
-        filter: enums::MessagesFilter::InputMessagesFilterEmpty(types::InputMessagesFilterEmpty),
+        filter: search.query.filters.kind.telegram(),
         min_date: 0,
         max_date: 0,
         offset_id: search.next_offset.map_or(0, core::num::NonZeroI32::get),
@@ -271,13 +321,13 @@ fn request_search_page(c: &mut TelegramClient, chat: ChatId) {
 pub(crate) fn on_chat_search_results(
     c: &mut TelegramClient,
     chat: ChatId,
-    query: &str,
+    query: &crate::ChatQuery,
     body: &[u8],
 ) {
     if c.active_chat != Some(chat) {
         return;
     }
-    if c.in_chat_search.as_ref().map(|s| s.query.as_str()) != Some(query) {
+    if c.in_chat_search.as_ref().map(|s| &s.query) != Some(query) {
         return;
     }
     let Ok(resp) = enums::messages::Messages::from_bytes(body) else {
@@ -324,10 +374,10 @@ pub(crate) fn on_chat_search_results(
     c.mark_dirty_slices(DirtySlices::MESSAGES);
 }
 
-pub(crate) fn on_chat_search_error(c: &mut TelegramClient, chat: ChatId, query: &str) {
+pub(crate) fn on_chat_search_error(c: &mut TelegramClient, chat: ChatId, query: &crate::ChatQuery) {
     if c.active_chat == Some(chat)
         && let Some(search) = c.in_chat_search.as_mut()
-        && search.query == query
+        && &search.query == query
     {
         search.phase = SearchPhase::Failed;
         c.mark_dirty_slices(DirtySlices::MESSAGES);

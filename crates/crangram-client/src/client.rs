@@ -151,7 +151,7 @@ pub(crate) enum PendingRpc {
     UpdatePinnedMessage,
     SearchChatMessages {
         chat: ChatId,
-        query: String,
+        query: crate::ChatQuery,
     },
     JumpToDate(jump_date::Lookup),
     JumpToMessage {
