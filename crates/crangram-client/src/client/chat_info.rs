@@ -202,19 +202,7 @@ pub(crate) fn on_full_chat(c: &mut TelegramClient, chat: ChatId, body: &[u8]) {
                         .iter()
                         .take(60)
                         .map(|part| {
-                            let (uid, role) = match part {
-                                enums::ChatParticipant::ChatParticipant(m) => {
-                                    (m.user_id, m.rank.clone())
-                                }
-                                enums::ChatParticipant::Creator(m) => (
-                                    m.user_id,
-                                    m.rank.clone().or_else(|| Some("Owner".to_owned())),
-                                ),
-                                enums::ChatParticipant::Admin(m) => (
-                                    m.user_id,
-                                    m.rank.clone().or_else(|| Some("Admin".to_owned())),
-                                ),
-                            };
+                            let (uid, role) = group_participant(part);
                             build_member_summary(c, uid, role)
                         })
                         .collect();
@@ -313,25 +301,8 @@ pub(crate) fn on_channel_participants(c: &mut TelegramClient, chat: ChatId, body
     let members: Vec<ChatMemberSummary> = resp
         .participants
         .iter()
-        .filter_map(|part| match part {
-            enums::ChannelParticipant::ChannelParticipant(m) => {
-                Some(build_member_summary(c, m.user_id, m.rank.clone()))
-            }
-            enums::ChannelParticipant::Self_(m) => {
-                Some(build_member_summary(c, m.user_id, m.rank.clone()))
-            }
-            enums::ChannelParticipant::Creator(m) => Some(build_member_summary(
-                c,
-                m.user_id,
-                m.rank.clone().or_else(|| Some("Owner".to_owned())),
-            )),
-            enums::ChannelParticipant::Admin(m) => Some(build_member_summary(
-                c,
-                m.user_id,
-                m.rank.clone().or_else(|| Some("Admin".to_owned())),
-            )),
-            enums::ChannelParticipant::Banned(_) | enums::ChannelParticipant::Left(_) => None,
-        })
+        .filter_map(channel_participant)
+        .map(|(uid, role)| build_member_summary(c, uid, role))
         .collect();
     if let Some(info) = c.chat_info.as_mut().filter(|i| i.chat == chat) {
         info.members = members;
@@ -339,6 +310,34 @@ pub(crate) fn on_channel_participants(c: &mut TelegramClient, chat: ChatId, body
             info.member_count = Some(resp.count);
         }
         c.mark_dirty_slices(DirtySlices::CHAT_INFO);
+    }
+}
+
+pub(super) fn group_participant(part: &enums::ChatParticipant) -> (i64, Option<String>) {
+    match part {
+        enums::ChatParticipant::ChatParticipant(m) => (m.user_id, m.rank.clone()),
+        enums::ChatParticipant::Creator(m) => {
+            (m.user_id, m.rank.clone().or_else(|| Some("Owner".into())))
+        }
+        enums::ChatParticipant::Admin(m) => {
+            (m.user_id, m.rank.clone().or_else(|| Some("Admin".into())))
+        }
+    }
+}
+
+pub(super) fn channel_participant(
+    part: &enums::ChannelParticipant,
+) -> Option<(i64, Option<String>)> {
+    match part {
+        enums::ChannelParticipant::ChannelParticipant(m) => Some((m.user_id, m.rank.clone())),
+        enums::ChannelParticipant::Self_(m) => Some((m.user_id, m.rank.clone())),
+        enums::ChannelParticipant::Creator(m) => {
+            Some((m.user_id, m.rank.clone().or_else(|| Some("Owner".into()))))
+        }
+        enums::ChannelParticipant::Admin(m) => {
+            Some((m.user_id, m.rank.clone().or_else(|| Some("Admin".into()))))
+        }
+        enums::ChannelParticipant::Banned(_) | enums::ChannelParticipant::Left(_) => None,
     }
 }
 
@@ -401,20 +400,7 @@ fn fetch_shared_media(c: &mut TelegramClient, chat: ChatId, tab: SharedMediaTab)
         finish_shared_loading(c, chat, tab);
         return;
     };
-    let filter = match tab {
-        SharedMediaTab::Media => enums::MessagesFilter::InputMessagesFilterPhotoVideo(
-            types::InputMessagesFilterPhotoVideo,
-        ),
-        SharedMediaTab::Files => {
-            enums::MessagesFilter::InputMessagesFilterDocument(types::InputMessagesFilterDocument)
-        }
-        SharedMediaTab::Links => {
-            enums::MessagesFilter::InputMessagesFilterUrl(types::InputMessagesFilterUrl)
-        }
-        SharedMediaTab::Audio => {
-            enums::MessagesFilter::InputMessagesFilterMusic(types::InputMessagesFilterMusic)
-        }
-    };
+    let filter = crate::SearchKind::from(tab).telegram();
     let req = functions::messages::Search {
         peer,
         q: String::new(),
@@ -645,30 +631,12 @@ fn collect_local_shared_media(list: &[ChatMessage], tab: SharedMediaTab) -> Vec<
     let mut items: Vec<SharedMediaItem> = list
         .iter()
         .rev()
-        .filter(|msg| message_matches_tab(msg, tab))
+        .filter(|msg| crate::SearchKind::from(tab).matches(msg))
         .take(SHARED_MEDIA_LIMIT as usize)
         .map(|msg| shared_item_from_message(msg, tab))
         .collect();
     items.sort_by_key(|item| Reverse(item.message_id));
     items
-}
-
-fn message_matches_tab(msg: &ChatMessage, tab: SharedMediaTab) -> bool {
-    match tab {
-        SharedMediaTab::Media => matches!(
-            msg.attachment,
-            Some(MessageAttachment::Photo { .. } | MessageAttachment::Video { .. })
-        ),
-        SharedMediaTab::Files => matches!(msg.attachment, Some(MessageAttachment::Document { .. })),
-        SharedMediaTab::Links => {
-            matches!(msg.attachment, Some(MessageAttachment::WebPage { .. }))
-                || msg
-                    .entities
-                    .iter()
-                    .any(|e| matches!(e.kind, crate::model::TextStyleKind::Link(_)))
-        }
-        SharedMediaTab::Audio => matches!(msg.attachment, Some(MessageAttachment::Audio { .. })),
-    }
 }
 
 fn shared_item_from_message(msg: &ChatMessage, tab: SharedMediaTab) -> SharedMediaItem {

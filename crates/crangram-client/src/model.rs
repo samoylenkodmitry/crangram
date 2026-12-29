@@ -870,11 +870,39 @@ pub struct ChatSearchHit {
     pub time_label: String,
 }
 
+/// One entry in the group member search.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchMember {
+    /// Stable author ID, independent of the display name.
+    pub user_id: i64,
+    /// Display name from Telegram.
+    pub name: String,
+    /// Public username, without its prefix.
+    pub username: Option<String>,
+}
+
+/// Group members available to the sender filter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MemberDirectory {
+    /// Group or channel that hosts this search.
+    pub chat: ChatId,
+    /// The server query. Basic groups return the entire list.
+    pub query: String,
+    /// Status of the current page.
+    pub phase: SearchPhase,
+    /// Next participant offset, when Telegram has more results.
+    pub next: Option<core::num::NonZeroI32>,
+    /// Telegram limits this member list to administrators.
+    pub restricted: bool,
+    /// Current participants, with duplicates removed.
+    pub members: Arc<Vec<SearchMember>>,
+}
+
 /// Live in-chat search state for the currently open conversation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InChatSearchState {
-    /// Active search query string.
-    pub query: String,
+    /// Keyword and filters of this result set.
+    pub query: crate::ChatQuery,
     /// Progress of the current request.
     pub phase: SearchPhase,
     /// Exclusive Telegram message offset for the next older page.
@@ -1304,6 +1332,8 @@ pub struct AppSnapshot {
     pub pinned_messages: Vec<PinnedMessageSummary>,
     /// Active in-chat message search state for the open conversation.
     pub in_chat_search: Option<InChatSearchState>,
+    /// Member results scoped to the open sender picker.
+    pub member_directory: Option<MemberDirectory>,
     /// Target message ID requested via [`ClientCommand::JumpToMessage`] once loaded.
     pub jump_target_message_id: Option<i64>,
     /// Open chat/user/channel info sheet state, if any.
@@ -1634,14 +1664,30 @@ pub enum ClientCommand {
         /// Currently displayed conversation.
         chat: ChatId,
         /// Query associated with the displayed page.
+        query: crate::ChatQuery,
+    },
+    /// Loads matching group members for the sender filter.
+    SearchMembers {
+        /// The current group.
+        chat: ChatId,
+        /// Name or username. Basic groups filter locally.
         query: String,
     },
+    /// Fetches additional matching members of the same group.
+    MoreMembers {
+        /// Group that owns the current page.
+        chat: ChatId,
+        /// Original filter text.
+        query: String,
+    },
+    /// Releases the member list and cancels pending lookups for a group.
+    CloseMemberSearch(ChatId),
     /// Searches messages within a single open conversation (empty query clears results).
     SearchChatMessages {
         /// Target chat.
         chat: ChatId,
-        /// Search query text.
-        query: String,
+        /// Search text and optional restrictions.
+        query: crate::ChatQuery,
     },
     /// Drops a pending calendar or message jump when the user leaves the timeline.
     CancelHistoryJump(ChatId),

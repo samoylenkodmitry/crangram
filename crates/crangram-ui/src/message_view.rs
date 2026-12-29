@@ -579,9 +579,6 @@ pub(crate) fn MessagePane(
         {
             return true;
         }
-        if can_post_for_keys && try_format_shortcut(event, composer_state) {
-            return true;
-        }
         if event.type_() != KeyEventType::KeyDown || event.key() != Key::Escape {
             return false;
         }
@@ -3364,7 +3361,6 @@ pub(crate) fn ComposerArea(
         .expression_picker()
         .collectAsStateWithLifecycle()
         .get();
-    let mention_candidates = vm.get().mention_candidates();
     let insets = window_insets();
     let bottom_pad = insets.safe_area.bottom.max(insets.ime.bottom);
 
@@ -3382,7 +3378,7 @@ pub(crate) fn ComposerArea(
             .padding_each(2.0, 2.0, 2.0, bottom_pad),
         ColumnSpec::new(),
         move || {
-            ComposerAutocompleteBar(composer_state, mention_candidates.clone(), palette);
+            ComposerAutocompleteBar(composer_state, vm, palette);
             let editing = matches!(composer_mode, ComposerMode::Edit { .. });
             let delivery =
                 (delivery_mode != SendDeliveryMode::Normal && !editing).then_some(delivery_mode);
@@ -3747,7 +3743,12 @@ fn ComposerInputOrRecordingSlot(
                         .with_submit(send_cb.clone())
                         .with_up_when_empty(on_up_empty.clone())
                         .with_focus(composer_focus.clone()),
-                    Modifier::empty().weight(1.0).test_tag(input_test_tag),
+                    Modifier::empty()
+                        .weight(1.0)
+                        .test_tag(input_test_tag)
+                        .on_preview_key_event(move |event| {
+                            try_format_shortcut(event, composer_state)
+                        }),
                     palette,
                 );
             });

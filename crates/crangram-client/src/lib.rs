@@ -20,6 +20,8 @@ pub use history_page::HistoryExtent;
 pub mod media;
 mod media_stream;
 pub use media_stream::MediaStream;
+mod message_filter;
+pub use message_filter::{ChatQuery, SearchFilters, SearchKind};
 mod message_quote;
 pub use message_quote::MessageQuote;
 pub mod model;

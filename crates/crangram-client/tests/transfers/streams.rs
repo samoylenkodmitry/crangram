@@ -233,6 +233,21 @@ fn a_film_that_played_before_plays_again_without_a_request() {
     assert_eq!(lock(&asked)[0], 0);
 }
 
+#[test]
+fn a_film_that_plays_while_the_cache_is_cleared_opens_again() {
+    let size = (5 << 20) + 5;
+    let (_, answer) = cinema(size, |_| None);
+    let mut app = SignedIn::new(answer);
+    let player = play(&mut app, size);
+    assert!(read(&mut app, &player, 0, size).unwrap() == film(0..size));
+
+    app.client.dispatch(ClientCommand::ClearCache);
+
+    let again = stream(&mut app, FILM, size);
+    assert!(read(&mut app, &again, 0, size).unwrap() == film(0..size));
+    assert!(read(&mut app, &player, 0, size).unwrap() == film(0..size));
+}
+
 fn open(folder: &TempDir, size: u64) -> ProgressiveMedia {
     let cache = MediaCache::open(folder.path(), 1 << 30).expect("a cache");
     cache.open_media("film", size, PART as u64)

@@ -1,5 +1,7 @@
 //! Files of messages that arrive by parts, for a player or for the disk.
 
+use std::sync::Arc;
+
 use cranpose_services::{MediaCache, MediaDownload, ProgressiveMedia};
 
 use super::{TelegramClient, discussion};
@@ -225,6 +227,41 @@ pub(super) fn mark(c: &mut TelegramClient, chat: ChatId, message_id: i64, state:
     if discussion::for_message_mut(c, chat, message_id, set) {
         c.mark_dirty_slices(DirtySlices::DISCUSSION);
     }
+}
+
+/// Removes the media files from the disk and shows that in their messages.
+pub(super) fn clear(c: &mut TelegramClient) {
+    if let Some(cache) = &c.media_cache {
+        cache.clear();
+    }
+    let comments = c.discussion.iter_mut().flat_map(|open| {
+        let view = Arc::make_mut(&mut open.view);
+        view.messages.iter_mut().chain(&mut view.root_messages)
+    });
+    let messages = c.messages.values_mut().flatten().chain(comments);
+    for message in messages.filter(|message| has_file_here(message)) {
+        set_state(message, FileState::Remote);
+    }
+    c.mark_dirty_slices(DirtySlices::MESSAGES.union(DirtySlices::DISCUSSION));
+}
+
+fn has_file_here(message: &ChatMessage) -> bool {
+    message.attachment.as_ref().is_some_and(|attachment| {
+        loads_by_parts(attachment)
+            && matches!(
+                attachment,
+                MessageAttachment::Document {
+                    downloaded: true,
+                    ..
+                } | MessageAttachment::Video {
+                    downloaded: true,
+                    ..
+                } | MessageAttachment::Audio {
+                    downloaded: true,
+                    ..
+                }
+            )
+    })
 }
 
 fn set_state(message: &mut ChatMessage, state: FileState) {

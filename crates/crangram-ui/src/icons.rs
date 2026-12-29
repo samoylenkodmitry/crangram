@@ -43,6 +43,7 @@ pub(crate) enum IconKind {
     DoubleCheck,
     Unread,
     Clock,
+    Filter,
     Calendar,
     OlderMatch,
     NewerMatch,
@@ -98,6 +99,7 @@ impl IconKind {
             Self::DoubleCheck => "Read",
             Self::Unread => "Unread",
             Self::Clock => "Pending",
+            Self::Filter => "Search filters",
             Self::Calendar => "Jump to date",
             Self::OlderMatch => "Older match",
             Self::NewerMatch => "Newer match",
@@ -618,6 +620,11 @@ fn draw_icon(scope: &mut dyn DrawScope, kind: IconKind, color: Color) {
             scope.draw_line(brush.clone(), pt(s, 0.28, 0.72), pt(s, 0.62, 0.28), thin);
             scope.draw_line(brush.clone(), pt(s, 0.38, 0.62), pt(s, 0.48, 0.72), thin);
             scope.draw_line(brush, pt(s, 0.48, 0.72), pt(s, 0.88, 0.28), thin);
+        }
+        IconKind::Filter => {
+            for (y, inset) in [(0.24, 0.10), (0.50, 0.23), (0.76, 0.39)] {
+                scope.draw_line(brush.clone(), pt(s, inset, y), pt(s, 1.0 - inset, y), thin);
+            }
         }
         IconKind::Calendar => {
             scope.draw_round_rect_at_stroked(

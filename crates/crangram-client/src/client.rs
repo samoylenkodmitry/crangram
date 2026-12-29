@@ -7,6 +7,7 @@ mod dialog_mark;
 mod discussion;
 mod discussion_peer;
 mod downloads;
+mod member_directory;
 pub use discussion_peer::DiscussionPeer;
 mod draft_target;
 pub use draft_target::DraftTarget;
@@ -139,6 +140,9 @@ pub(crate) enum PendingRpc {
     GetDialogFilters,
     GetContacts,
     SearchContacts,
+    SearchMembers {
+        chat: ChatId,
+    },
     UpdateProfile {
         first_name: String,
         last_name: String,
@@ -153,7 +157,7 @@ pub(crate) enum PendingRpc {
     UpdatePinnedMessage,
     SearchChatMessages {
         chat: ChatId,
-        query: String,
+        query: crate::ChatQuery,
     },
     JumpToDate(jump_date::Lookup),
     JumpToMessage {
@@ -353,6 +357,7 @@ pub struct TelegramClient {
     pub(crate) pinned_messages: HashMap<i64, Vec<PinnedMessageSummary>>,
     pub(crate) pinned_loaded: HashSet<i64>,
     pub(crate) in_chat_search: Option<InChatSearchState>,
+    pub(crate) member_directory: Option<crate::MemberDirectory>,
     pub(crate) jump_target_message_id: Option<i64>,
     pub(crate) chat_info: Option<ChatInfoView>,
     pub(crate) active_sessions: Vec<ActiveSessionSummary>,
@@ -532,6 +537,7 @@ impl TelegramClient {
             pinned_messages: HashMap::new(),
             pinned_loaded: HashSet::new(),
             in_chat_search: None,
+            member_directory: None,
             jump_target_message_id: None,
             chat_info: None,
             active_sessions: Vec::new(),
@@ -733,6 +739,17 @@ impl TelegramClient {
                 message_id,
                 action,
             } => chat_tools::handle_update_message_pin(self, chat, message_id, action),
+            ClientCommand::SearchMembers { chat, query } => {
+                member_directory::search(self, chat, &query, member_directory::Page::First);
+            }
+            ClientCommand::MoreMembers { chat, query } => {
+                member_directory::search(self, chat, &query, member_directory::Page::Next);
+            }
+            ClientCommand::CloseMemberSearch(chat) => {
+                if self.active_chat == Some(chat) {
+                    member_directory::close(self);
+                }
+            }
             ClientCommand::LoadOlderSearchMatches { chat, query } => {
                 chat_tools::load_older_search_matches(self, chat, &query);
             }
@@ -935,9 +952,7 @@ impl TelegramClient {
                 if let Err(err) = clear_media_cache() {
                     log::warn!("failed to clear media cache: {err}");
                 }
-                if let Some(cache) = &self.media_cache {
-                    cache.clear();
-                }
+                downloads::clear(self);
                 self.cached_media_keys.clear();
                 self.status_banner = Some("Media cache cleared".to_owned());
                 self.mark_dirty();
@@ -1155,6 +1170,7 @@ impl TelegramClient {
             PendingRpc::GetPeerDialogs => sync::on_peer_dialogs(self, body),
             PendingRpc::GetDialogFilters => sync::on_dialog_filters(self, body),
             PendingRpc::GetContacts => sync::on_contacts(self, body),
+            PendingRpc::SearchMembers { chat } => member_directory::receive(self, chat, body),
             PendingRpc::SearchContacts => sync::on_contact_search(self, body),
             PendingRpc::UpdateProfile {
                 first_name,
@@ -1395,6 +1411,17 @@ impl TelegramClient {
                 return;
             }
             PendingRpc::LoadPinnedMessages { .. } => {
+                return;
+            }
+            PendingRpc::SearchMembers { chat } => {
+                if matches!(
+                    error.message.as_str(),
+                    "CHAT_ADMIN_REQUIRED" | "CHANNEL_PRIVATE" | "USER_NOT_PARTICIPANT"
+                ) {
+                    member_directory::restricted(self, chat);
+                } else {
+                    member_directory::failed(self, chat);
+                }
                 return;
             }
             PendingRpc::SearchGlobal | PendingRpc::SearchContacts => {
@@ -1774,6 +1801,9 @@ impl TelegramClient {
                 .and_then(|chat| self.pinned_messages.get(&chat.stable_key()).cloned())
                 .unwrap_or_default();
             self.cached_snapshot.in_chat_search = self.in_chat_search.clone();
+            self.cached_snapshot
+                .member_directory
+                .clone_from(&self.member_directory);
             self.cached_snapshot.jump_target_message_id = self.jump_target_message_id;
             self.cached_snapshot.message_read_by = self.message_read_by.clone();
             let forum = self
@@ -2004,6 +2034,7 @@ fn empty_snapshot() -> AppSnapshot {
         voice_playback_speed: 1.0,
         pinned_messages: Vec::new(),
         in_chat_search: None,
+        member_directory: None,
         jump_target_message_id: None,
         chat_info: None,
         active_sessions: Vec::new(),

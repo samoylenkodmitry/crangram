@@ -2,9 +2,11 @@
 
 mod comments;
 mod downloads;
+mod member_directory;
 mod notifications;
 mod photos;
 mod search_dates;
+mod search_filters;
 mod streams;
 mod support;
 

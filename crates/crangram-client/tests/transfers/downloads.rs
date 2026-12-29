@@ -86,6 +86,23 @@ fn a_save_after_the_film_asks_only_for_the_missing_parts() {
 }
 
 #[test]
+fn a_cleared_cache_shows_in_the_message_and_the_file_loads_again() {
+    let size = (3 << 20) + 5;
+    let (_, answer) = cinema(size, |_| None);
+    let mut app = SignedIn::new(answer);
+    wait_for_film(&mut app);
+    download(&mut app);
+    wait_for_whole_film(&mut app);
+
+    app.client.dispatch(ClientCommand::ClearCache);
+    wait_for_film(&mut app);
+
+    download(&mut app);
+    wait_for_whole_film(&mut app);
+    assert!(save(&mut app, FILM) == film(0..size));
+}
+
+#[test]
 fn a_file_of_a_download_plays_and_saves_without_a_request() {
     let size = (3 << 20) + 5;
     let (asked, answer) = cinema(size, |_| None);

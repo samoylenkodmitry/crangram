@@ -105,6 +105,7 @@ pub(crate) fn conversation() -> AppSnapshot {
         voice_playback_speed: 1.0,
         pinned_messages: vec![],
         in_chat_search: None,
+        member_directory: None,
         jump_target_message_id: None,
         chat_info: None,
         active_sessions: vec![],

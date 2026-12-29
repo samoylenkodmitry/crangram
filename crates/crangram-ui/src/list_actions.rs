@@ -56,7 +56,41 @@ pub(crate) fn QuickMenu(
     items: impl Fn() + Clone + 'static,
 ) {
     let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
-    let safe = cranpose::prelude::window_insets().safe_area;
+    ActionDialog(on_dismiss, move |place| {
+        let title = title.clone();
+        let items = items.clone();
+        Column(
+            glass_modal_modifier(
+                place
+                    .padding(12.0)
+                    .width_in(0.0, 270.0)
+                    .test_tag("row-action-menu"),
+                22.0,
+                palette,
+            )
+            .padding_symmetric(6.0, 5.0)
+            .vertical_scroll(scroll, false),
+            ColumnSpec::new(),
+            move || {
+                TextWithOptions(
+                    title.clone(),
+                    Modifier::empty()
+                        .fill_max_width()
+                        .padding_symmetric(10.0, 10.0),
+                    text_style(15.0, FontWeight::BOLD, palette.text_primary),
+                    single_line_options(),
+                );
+                items();
+            },
+        );
+    });
+}
+
+/// Full bleed blur behind the menu. Only the panel avoids the keyboard and system bars.
+#[composable]
+pub(crate) fn ActionDialog(on_dismiss: Callback, content: impl Fn(Modifier) + Clone + 'static) {
+    let insets = cranpose::prelude::window_insets();
+    let safe = insets.safe_area;
     let dismiss = on_dismiss.clone();
     let shown = animate_float_as_state_with_initial(0.0, 1.0, colour_shift(), "row actions");
     DialogWithFadingScrim(
@@ -66,8 +100,7 @@ pub(crate) fn QuickMenu(
         move |_| dismiss.call(),
         move || {
             let outside = on_dismiss.clone();
-            let title = title.clone();
-            let items = items.clone();
+            let content = content.clone();
             Box(
                 action_backdrop(),
                 BoxSpec::new().content_alignment(Alignment::CENTER),
@@ -80,37 +113,12 @@ pub(crate) fn QuickMenu(
                         BoxSpec::new(),
                         || {},
                     );
-                    let title = title.clone();
-                    let items = items.clone();
-                    Column(
-                        glass_modal_modifier(
-                            Modifier::empty()
-                                .padding_each(
-                                    safe.left + 12.0,
-                                    safe.top + 12.0,
-                                    safe.right + 12.0,
-                                    safe.bottom + 12.0,
-                                )
-                                .width_in(0.0, 270.0)
-                                .test_tag("row-action-menu"),
-                            22.0,
-                            palette,
-                        )
-                        .padding_symmetric(6.0, 5.0)
-                        .vertical_scroll(scroll, false),
-                        ColumnSpec::new(),
-                        move || {
-                            TextWithOptions(
-                                title.clone(),
-                                Modifier::empty()
-                                    .fill_max_width()
-                                    .padding_symmetric(10.0, 10.0),
-                                text_style(15.0, FontWeight::BOLD, palette.text_primary),
-                                single_line_options(),
-                            );
-                            items();
-                        },
-                    );
+                    content(Modifier::empty().padding_each(
+                        safe.left,
+                        safe.top,
+                        safe.right,
+                        safe.bottom.max(insets.ime.bottom),
+                    ));
                 },
             );
         },

@@ -45,6 +45,7 @@ mod reading_order;
 mod save_files;
 mod schedule_picker;
 mod scheduled_view;
+mod search_filters;
 mod search_header;
 mod secret_sheet;
 mod settings_view;

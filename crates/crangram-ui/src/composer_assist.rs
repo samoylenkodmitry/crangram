@@ -1,16 +1,16 @@
 // Composer helpers: `:emoji:` & `@mention` autocomplete bar and Markdown formatting shortcuts/strip.
 
-use std::collections::BTreeSet;
-
-use crangram_client::model::{ChatId, ChatMessage, DialogSummary, SendDeliveryMode};
+use crangram_client::model::SendDeliveryMode;
 use cranpose::{
     prelude::{
         Alignment, Box, BoxSpec, Color, Key, KeyEvent, KeyEventType, LinearArrangement, Modifier,
-        Point, Row, RowSpec, Text, TextFieldState, TextWithOptions, VerticalAlignment, composable,
+        Point, Row, RowSpec, Text, TextFieldState, TextRange, TextWithOptions, VerticalAlignment,
+        composable,
     },
     text::FontWeight,
     widgets::{FlowRow, FlowSpec},
 };
+use cranpose_coroflow::Handle;
 
 use crate::{
     icons::{IconKind, VectorIcon},
@@ -107,12 +107,6 @@ pub(crate) enum CompletionTrigger {
     Mention { replace_start: usize, query: String },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct MentionCandidate {
-    pub(crate) handle: String,
-    pub(crate) label: String,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ComposerFormatKind {
     Bold,
@@ -174,90 +168,49 @@ pub(crate) fn parse_completion_trigger(text: &str) -> Option<CompletionTrigger> 
             });
         }
     } else if let Some(query) = token.strip_prefix('@')
-        && !query.is_empty()
-        && query
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        && query.chars().all(|c| c.is_alphanumeric() || c == '_')
     {
         return Some(CompletionTrigger::Mention {
             replace_start: token_start,
-            query: query.to_ascii_lowercase(),
+            query: query.to_lowercase(),
         });
     }
     None
 }
 
-pub(crate) fn apply_completion(text: &str, replace_start: usize, insertion: &str) -> String {
-    let prefix = if replace_start <= text.len() && text.is_char_boundary(replace_start) {
-        &text[..replace_start]
-    } else {
-        text
-    };
-    format!("{prefix}{insertion} ")
-}
-
-pub(crate) fn collect_mention_candidates(
-    messages: &[ChatMessage],
-    dialogs: &[DialogSummary],
-) -> Vec<MentionCandidate> {
-    let mut seen = BTreeSet::new();
-    let mut out = Vec::new();
-    for dialog in dialogs {
-        if let Some(username) = dialog.username.as_deref().filter(|u| !u.is_empty())
-            && matches!(dialog.id, ChatId::User(_) | ChatId::Channel(_))
-            && seen.insert(username.to_ascii_lowercase())
+fn apply_completion(state: TextFieldState, range: TextRange, token: &str, insertion: &str) {
+    state.edit(|buf| {
+        if buf.selection() != TextRange::cursor(range.end)
+            || buf.text().get(range.start..range.end) != Some(token)
         {
-            out.push(MentionCandidate {
-                handle: format!("@{username}"),
-                label: dialog.title.clone(),
-            });
+            return;
         }
-    }
-    for msg in messages.iter().rev() {
-        let sender = msg.sender_name.trim();
-        if sender.is_empty() || sender == "You" {
-            continue;
+        let at_end = range.end == buf.text().len();
+        buf.replace(range, insertion);
+        if at_end {
+            buf.insert(" ");
         }
-        let compact: String = sender
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
-            .collect();
-        if compact.len() >= 2 && seen.insert(compact.to_ascii_lowercase()) {
-            out.push(MentionCandidate {
-                handle: format!("@{compact}"),
-                label: sender.to_owned(),
-            });
-        }
-        if out.len() >= 48 {
-            break;
-        }
-    }
-    out
+    });
 }
 
 pub(crate) fn insert_format_marker(state: TextFieldState, kind: ComposerFormatKind) {
     let delim = kind.delimiter();
-    let current = state.text();
     state.edit(|buf| {
-        if current.is_empty() {
-            buf.insert(&format!("{delim}{delim}"));
-        } else if let Some(last_ws) = current.rfind(char::is_whitespace) {
-            let ws_len = current[last_ws..].chars().next().map_or(1, char::len_utf8);
-            let word_start = last_ws + ws_len;
-            let word = &current[word_start..];
-            if word.is_empty() {
-                buf.insert(&format!("{delim}{delim}"));
-            } else {
-                let wrapped = format!("{}{delim}{word}{delim}", &current[..word_start]);
-                buf.clear();
-                buf.insert(&wrapped);
-                buf.place_cursor_at_end();
-            }
+        let selection = buf.selection();
+        let end = selection.max();
+        let start = if selection.collapsed() {
+            buf.text()[..end]
+                .char_indices()
+                .rev()
+                .find(|(_, c)| c.is_whitespace())
+                .map_or(0, |(i, c)| i + c.len_utf8())
         } else {
-            let wrapped = format!("{delim}{current}{delim}");
-            buf.clear();
-            buf.insert(&wrapped);
-            buf.place_cursor_at_end();
+            selection.min()
+        };
+        let marked = format!("{delim}{}{delim}", &buf.text()[start..end]);
+        buf.replace(TextRange::new(start, end), &marked);
+        if start == end {
+            buf.place_cursor_before_char(start + delim.len());
         }
     });
 }
@@ -289,11 +242,21 @@ pub(crate) fn try_format_shortcut(event: &KeyEvent, state: TextFieldState) -> bo
 #[composable]
 pub(crate) fn ComposerAutocompleteBar(
     composer_state: TextFieldState,
-    mentions: Vec<MentionCandidate>,
+    vm: Handle<crate::presentation::ChatViewModel>,
     palette: CrangramPalette,
 ) {
     let text = composer_state.text();
-    let Some(trigger) = parse_completion_trigger(&text) else {
+    let selection = composer_state.selection();
+    let end = selection.end;
+    if !selection.collapsed()
+        || text
+            .get(end..)
+            .and_then(|suffix| suffix.chars().next())
+            .is_some_and(|c| c.is_alphanumeric() || c == '_')
+    {
+        return;
+    }
+    let Some(trigger) = text.get(..end).and_then(parse_completion_trigger) else {
         return;
     };
 
@@ -320,23 +283,13 @@ pub(crate) fn ComposerAutocompleteBar(
             replace_start,
             query,
         } => {
-            for cand in mentions {
-                let handle_lower = cand.handle.trim_start_matches('@').to_ascii_lowercase();
-                let label_lower = cand.label.to_ascii_lowercase();
-                if handle_lower.contains(&query) || label_lower.contains(&query) {
-                    let display = if cand
-                        .label
-                        .eq_ignore_ascii_case(cand.handle.trim_start_matches('@'))
-                    {
-                        cand.handle.clone()
-                    } else {
-                        format!("{} · {}", cand.handle, cand.label)
-                    };
-                    suggestions.push((display, cand.handle, replace_start));
-                    if suggestions.len() >= 6 {
-                        break;
-                    }
-                }
+            for (handle, label) in vm.get().mention_candidates(&query) {
+                let display = if label.eq_ignore_ascii_case(handle.trim_start_matches('@')) {
+                    handle.clone()
+                } else {
+                    format!("{handle} · {label}")
+                };
+                suggestions.push((display, handle, replace_start));
             }
         }
     }
@@ -359,18 +312,18 @@ pub(crate) fn ComposerAutocompleteBar(
                 let disp = display.clone();
                 let ins = insertion.clone();
                 let start = *replace_start;
+                let token = text[start..end].to_owned();
                 Box(
                     Modifier::empty()
                         .background(palette.sidebar_bg)
                         .rounded_corners(10.0)
                         .clickable(move |_: Point| {
-                            let current = composer_state.text();
-                            let updated = apply_completion(&current, start, &ins);
-                            composer_state.edit(|buf| {
-                                buf.clear();
-                                buf.insert(&updated);
-                                buf.place_cursor_at_end();
-                            });
+                            apply_completion(
+                                composer_state,
+                                TextRange::new(start, end),
+                                &token,
+                                &ins,
+                            );
                         })
                         .padding_symmetric(10.0, 5.0)
                         .test_tag(format!("composer-suggest-{idx}")),
