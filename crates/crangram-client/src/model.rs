@@ -432,6 +432,8 @@ pub enum TextStyleKind {
     Mention,
     /// `#hashtag`.
     Hashtag,
+    /// A Telegram cashtag such as `$ACME`.
+    Cashtag,
     /// Block quote.
     Blockquote,
     /// An expandable block quotation folded by default.

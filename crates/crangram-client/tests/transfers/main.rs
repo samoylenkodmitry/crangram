@@ -12,6 +12,7 @@ mod search_filters;
 mod shared_media;
 mod streams;
 mod support;
+mod tags;
 mod verification;
 
 mod dialog_mark;
