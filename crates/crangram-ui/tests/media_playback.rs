@@ -22,7 +22,7 @@ use cranpose::prelude::{
 };
 use cranpose_coroflow::{ProvideViewModelStore, ViewModelStore};
 use cranpose_services::{BlobStore, BlobStoreError, set_platform_blob_store};
-use cranpose_testing::{create_headless_robot_test, placed_semantics_from_shell};
+use cranpose_testing::create_headless_robot_test;
 use support::{CHAT, Robot, conversation, render};
 
 #[derive(Default)]
@@ -414,6 +414,7 @@ mod players {
         PlayerBackendFactory, PlayerError, PlayerSink, PlayerState, TrackSelectionParameters,
         set_platform_player_factory,
     };
+    use cranpose_testing::placed_semantics_from_shell;
 
     use super::*;
 
