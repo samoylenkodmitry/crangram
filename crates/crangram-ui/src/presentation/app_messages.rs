@@ -29,6 +29,7 @@ pub(crate) enum AttachmentTarget {
         user_id: i64,
         action: ContactPhotoAction,
     },
+    Ringtone,
 }
 
 impl AttachmentTarget {
@@ -74,6 +75,11 @@ impl AttachmentTarget {
                     caption,
                 },
             ),
+            Self::Ringtone => ClientCommand::UploadRingtone {
+                file_name,
+                mime_type,
+                bytes,
+            },
         }
     }
 }
@@ -91,6 +97,7 @@ pub(crate) enum AppEvent {
     PickProfileVideo {
         visibility: ProfilePhotoVisibility,
     },
+    PickRingtone,
     OpenSettings,
     OpenNewChat(NewChatStart),
     OpenSecretSheet,

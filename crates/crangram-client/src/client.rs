@@ -65,6 +65,7 @@ mod profile_media;
 mod proxy_diagnostics;
 mod reactions;
 mod reporting;
+mod ringtones;
 mod scheduled;
 mod scheduled_text;
 mod search_history;
@@ -721,7 +722,14 @@ pub(crate) enum PendingRpc {
         category: crate::NotifyCategory,
         seq: u64,
     },
+    ResetPeerNotifyException(ChatId),
     ResetNotifySettings,
+    GetSavedRingtones,
+    UploadRingtone,
+    SaveRingtone {
+        id: i64,
+        action: crate::RingtoneSaveAction,
+    },
     RequestPasswordRecovery {
         hint: String,
     },
@@ -1206,6 +1214,7 @@ pub struct TelegramClient {
     pub(crate) raw_notify_settings: HashMap<crate::NotifyTarget, types::PeerNotifySettings>,
     pub(crate) notify_peer_seq: u64,
     pub(crate) notify_exceptions_seq: u64,
+    pub(crate) ringtones_hash: i64,
     pub(crate) archive_settings: crate::ArchiveSettingsState,
     pub(crate) raw_global_privacy: Option<types::GlobalPrivacySettings>,
     pub(crate) dialog_unread_mentions: HashMap<i64, u32>,
@@ -1585,6 +1594,7 @@ impl TelegramClient {
             raw_notify_settings: HashMap::new(),
             notify_peer_seq: 0,
             notify_exceptions_seq: 0,
+            ringtones_hash: 0,
             profile_media: crate::ProfileMediaState::default(),
             archive_settings: crate::ArchiveSettingsState::default(),
             raw_global_privacy: None,
@@ -2655,8 +2665,32 @@ impl TelegramClient {
             ClientCommand::LoadNotifyExceptions(category) => {
                 notify_settings::handle_load_exceptions(self, category);
             }
+            ClientCommand::ResetPeerNotifyException(chat) => {
+                notify_settings::handle_reset_peer_exception(self, chat);
+            }
             ClientCommand::ResetAllNotifySettings => {
                 notify_settings::handle_reset_all(self);
+            }
+            ClientCommand::LoadSavedRingtones => {
+                ringtones::handle_load_ringtones(self);
+            }
+            ClientCommand::UploadRingtone {
+                file_name,
+                mime_type,
+                bytes,
+            } => {
+                ringtones::handle_upload_ringtone(self, file_name, mime_type, bytes);
+            }
+            ClientCommand::SaveRingtone {
+                id,
+                access_hash,
+                file_reference,
+                action,
+            } => {
+                ringtones::handle_save_ringtone(self, id, access_hash, file_reference, action);
+            }
+            ClientCommand::HandleNotificationAction { link, action } => {
+                notifications::handle_action(self, link, action);
             }
             ClientCommand::OpenInstantView {
                 url,
@@ -4032,8 +4066,20 @@ impl TelegramClient {
             PendingRpc::GetNotifyExceptions { category, seq } => {
                 notify_settings::on_exceptions_result(self, category, seq, body);
             }
+            PendingRpc::ResetPeerNotifyException(chat) => {
+                notify_settings::on_reset_peer_exception_result(self, chat, body);
+            }
             PendingRpc::ResetNotifySettings => {
                 notify_settings::on_reset_all_result(self, body);
+            }
+            PendingRpc::GetSavedRingtones => {
+                ringtones::on_load_ringtones_result(self, body);
+            }
+            PendingRpc::UploadRingtone => {
+                ringtones::on_upload_ringtone_result(self, body);
+            }
+            PendingRpc::SaveRingtone { id, action } => {
+                ringtones::on_save_ringtone_result(self, id, action, body);
             }
             PendingRpc::RequestPasswordRecovery { hint } => {
                 two_step::on_request_login_recovery_result(self, hint, body);
@@ -4999,8 +5045,24 @@ impl TelegramClient {
                 notify_settings::on_exceptions_error(self, category, seq, &error);
                 return;
             }
+            PendingRpc::ResetPeerNotifyException(chat) => {
+                notify_settings::on_reset_peer_exception_error(self, chat, &error);
+                return;
+            }
             PendingRpc::ResetNotifySettings => {
                 notify_settings::on_reset_all_error(self, &error);
+                return;
+            }
+            PendingRpc::GetSavedRingtones => {
+                ringtones::on_load_ringtones_error(self, &error);
+                return;
+            }
+            PendingRpc::UploadRingtone => {
+                ringtones::on_upload_ringtone_error(self, &error);
+                return;
+            }
+            PendingRpc::SaveRingtone { .. } => {
+                ringtones::on_save_ringtone_error(self, &error);
                 return;
             }
             PendingRpc::GetWebPage { seq, requested_url } => {

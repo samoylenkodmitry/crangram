@@ -478,6 +478,10 @@ pub(crate) fn on_upload_payload_error(c: &mut TelegramClient, payload: UploadPay
             super::data_portability::on_history_import_upload_failed(c, seq);
             return;
         }
+        UploadPayload::Ringtone { .. } => {
+            super::ringtones::on_ringtone_upload_failed(c);
+            return;
+        }
     };
     mark_upload_failed(c, chat, random_id);
 }
@@ -1206,6 +1210,14 @@ fn send_uploaded_cloud_media(
             media_count,
             input_file,
         );
+        return;
+    }
+    if let UploadPayload::Ringtone {
+        file_name,
+        mime_type,
+    } = payload
+    {
+        super::ringtones::on_ringtone_file_uploaded(c, input_file, file_name, mime_type);
         return;
     }
     let (chat, media, caption, random_id, reply_to, noforwards) = match payload {

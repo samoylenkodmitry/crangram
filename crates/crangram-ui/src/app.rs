@@ -480,6 +480,23 @@ fn AuthorizedShell(
                     .with_filter(FileFilter::new("Videos", &["mp4", "mov"])),
             );
         }
+        AppEvent::PickRingtone => {
+            if attachment.is_in_flight() {
+                return;
+            }
+            pick_target.set(Some((
+                AttachmentTarget::Ringtone,
+                AttachmentOptions::default(),
+            )));
+            attachment.launch(
+                FilePickerOptions::default()
+                    .with_title("Choose notification sound")
+                    .with_filter(FileFilter::new(
+                        "Audio",
+                        &["mp3", "ogg", "m4a", "wav", "opus", "aac"],
+                    )),
+            );
+        }
         AppEvent::OpenSettings => show_settings.set(true),
         AppEvent::OpenNewChat(start) => show_new_chat.set(Some(start)),
         AppEvent::OpenSecretSheet => show_secret_sheet.set(true),

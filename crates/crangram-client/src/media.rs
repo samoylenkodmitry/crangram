@@ -397,6 +397,13 @@ pub enum UploadPayload {
         /// Number of referenced media items (0 for text-only).
         media_count: i32,
     },
+    /// Custom notification sound upload for `account.uploadRingtone` (`C10`).
+    Ringtone {
+        /// Audio file name (e.g. `chime.mp3`).
+        file_name: String,
+        /// Audio MIME type (e.g. `audio/mpeg`).
+        mime_type: String,
+    },
 }
 
 /// Completed upload descriptor ready to be sent via `messages.sendMedia` or `messages.sendEncryptedFile`.
@@ -1270,7 +1277,8 @@ impl MediaQueue {
             | UploadPayload::ProfileMedia { .. }
             | UploadPayload::StoryMedia(_)
             | UploadPayload::CreateStickerPack { .. }
-            | UploadPayload::HistoryImport { .. } => {
+            | UploadPayload::HistoryImport { .. }
+            | UploadPayload::Ringtone { .. } => {
                 let input_file = if finished.is_big {
                     enums::InputFile::Big(types::InputFileBig {
                         id: finished.file_id,
