@@ -868,25 +868,46 @@ fn decode_inline_rows(rows: &[types::KeyboardInlineButtonRow]) -> Vec<Vec<Inline
 
 fn decode_inline_result(res: enums::BotInlineResult) -> InlineBotResultItem {
     match res {
-        enums::BotInlineResult::BotInlineResult(r) => InlineBotResultItem {
-            id: r.id,
-            result_type: r.r#type,
-            title: r
-                .title
-                .filter(|t| !t.trim().is_empty())
-                .unwrap_or_else(|| "Result".into()),
-            description: r.description.filter(|d| !d.trim().is_empty()),
-        },
-        enums::BotInlineResult::BotInlineMediaResult(m) => InlineBotResultItem {
-            id: m.id,
-            result_type: m.r#type,
-            title: m
-                .title
-                .filter(|t| !t.trim().is_empty())
-                .unwrap_or_else(|| "Media result".into()),
-            description: m.description.filter(|d| !d.trim().is_empty()),
-        },
+        enums::BotInlineResult::BotInlineResult(r) => {
+            let rich_fallback = inline_message_rich_preview(&r.send_message);
+            InlineBotResultItem {
+                id: r.id,
+                result_type: r.r#type,
+                title: r
+                    .title
+                    .filter(|t| !t.trim().is_empty())
+                    .unwrap_or_else(|| "Result".into()),
+                description: r
+                    .description
+                    .filter(|d| !d.trim().is_empty())
+                    .or(rich_fallback),
+            }
+        }
+        enums::BotInlineResult::BotInlineMediaResult(m) => {
+            let rich_fallback = inline_message_rich_preview(&m.send_message);
+            InlineBotResultItem {
+                id: m.id,
+                result_type: m.r#type,
+                title: m
+                    .title
+                    .filter(|t| !t.trim().is_empty())
+                    .unwrap_or_else(|| "Media result".into()),
+                description: m
+                    .description
+                    .filter(|d| !d.trim().is_empty())
+                    .or(rich_fallback),
+            }
+        }
     }
+}
+
+fn inline_message_rich_preview(msg: &enums::BotInlineMessage) -> Option<String> {
+    let enums::BotInlineMessage::RichMessage(rm) = msg else {
+        return None;
+    };
+    let (text, _) = crate::rich_message::extract_rich_message_text(&rm.rich_message);
+    let trimmed = text.trim();
+    (!trimmed.is_empty()).then(|| trimmed.chars().take(160).collect())
 }
 
 fn set_error(c: &mut TelegramClient, message: String) {

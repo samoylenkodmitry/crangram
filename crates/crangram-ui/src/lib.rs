@@ -83,6 +83,7 @@ mod reading_order;
 mod recent_searches;
 mod registration_form;
 mod report_dialog;
+mod rich_documents_ui;
 mod save_files;
 mod schedule_picker;
 mod scheduled_view;

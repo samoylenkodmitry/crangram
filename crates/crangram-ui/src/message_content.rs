@@ -366,6 +366,11 @@ fn entity_style(
             color: Some(link_color),
             ..SpanStyle::default()
         },
+        TextStyleKind::FormattedDate { .. } => SpanStyle {
+            color: Some(link_color),
+            text_decoration: Some(TextDecoration::UNDERLINE),
+            ..SpanStyle::default()
+        },
     }
 }
 
@@ -429,6 +434,7 @@ pub(crate) fn RichMessageBody(
             palette,
             links,
         );
+        FormattedDateBadges(message.id, &message.entities, palette);
         return;
     }
     for block in blocks {
@@ -493,6 +499,33 @@ pub(crate) fn RichMessageBody(
             revealed_spoilers,
             palette,
             links,
+        );
+    }
+    FormattedDateBadges(message.id, &message.entities, palette);
+}
+
+#[composable]
+fn FormattedDateBadges(message_id: i64, entities: &[TextSpan], palette: CrangramPalette) {
+    let dates: Vec<(i32, crangram_client::FormattedDateFormat)> = entities
+        .iter()
+        .filter_map(|span| match span.kind {
+            TextStyleKind::FormattedDate { date, format } => Some((date, format)),
+            _ => None,
+        })
+        .collect();
+    if dates.is_empty() {
+        return;
+    }
+    let now_secs = cranpose_services::unix_time_secs() as i32;
+    for (date, format) in dates {
+        let formatted = crangram_client::format_formatted_date(date, format, now_secs);
+        if formatted.is_empty() {
+            continue;
+        }
+        Text(
+            format!("Date: {formatted}"),
+            Modifier::empty().test_tag(format!("formatted-date-{message_id}-{date}")),
+            text_style(11.0, FontWeight::MEDIUM, palette.text_muted),
         );
     }
 }

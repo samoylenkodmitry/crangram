@@ -70,6 +70,7 @@ mod polls;
 mod privacy;
 mod profile_media;
 mod proxy_diagnostics;
+mod rich_documents;
 mod saved_sources;
 mod send_as;
 mod shared_folders;

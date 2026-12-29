@@ -188,6 +188,13 @@ pub use reactions::{
     AllowedReactions, CUSTOM_EMOJI_FALLBACK, DEFAULT_QUICK_REACTIONS, MessageReactionsListView,
     ReactionCatalogView, ReactionKind, ReactionOption, ReactionPeerView,
 };
+mod rich_documents;
+pub use rich_documents::{
+    EditableButtonKind, EditableButtonStyle, EditableMessageButton, MAX_EDITABLE_BUTTONS,
+    RichDocumentComposer, RichDocumentDraft, RichDocumentReader, RichDocumentSummary,
+    RichDocumentsState, decode_editable_buttons, encode_editable_buttons, format_formatted_date,
+    parse_formatted_date_url,
+};
 mod rich_message;
 pub mod rich_text;
 pub mod scheduled;
