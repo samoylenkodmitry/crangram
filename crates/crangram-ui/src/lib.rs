@@ -48,6 +48,7 @@ mod poll_dialogs;
 mod presentation;
 #[cfg(feature = "preview")]
 mod preview;
+mod public_post_prompt;
 mod reading_order;
 mod recent_searches;
 mod registration_form;

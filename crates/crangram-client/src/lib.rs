@@ -24,7 +24,8 @@ pub use saved::{
 };
 mod global_search;
 pub use global_search::{
-    GlobalCursor, GlobalFilters, GlobalHit, GlobalSearch, SearchFolder, SearchPeers,
+    GlobalCursor, GlobalFilters, GlobalHit, GlobalSearch, PublicPostPrompt, SearchFolder,
+    SearchPeers,
 };
 mod history_day;
 pub use history_day::{HistoryDay, SearchDates};
