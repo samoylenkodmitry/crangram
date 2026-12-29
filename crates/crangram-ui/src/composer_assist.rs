@@ -4,8 +4,8 @@ use crangram_client::model::SendDeliveryMode;
 use cranpose::{
     prelude::{
         Alignment, Box, BoxSpec, Color, Key, KeyEvent, KeyEventType, LinearArrangement, Modifier,
-        Point, Row, RowSpec, Text, TextFieldState, TextRange, TextWithOptions, VerticalAlignment,
-        composable,
+        Point, Row, RowSpec, ScrollState, Text, TextFieldState, TextRange, VerticalAlignment,
+        composable, key, remember,
     },
     text::FontWeight,
     widgets::{FlowRow, FlowSpec},
@@ -15,7 +15,7 @@ use cranpose_coroflow::Handle;
 use crate::{
     icons::{IconKind, VectorIcon},
     theme::{CrangramPalette, text_style},
-    widgets::{Callback, single_line_options},
+    widgets::{Callback, PillButton},
 };
 
 const EMOJI_SHORTCODES: &[(&str, &str)] = &[
@@ -185,10 +185,12 @@ fn apply_completion(state: TextFieldState, range: TextRange, token: &str, insert
         {
             return;
         }
-        let at_end = range.end == buf.text().len();
+        let suffix = buf.text()[range.end..].chars().next();
         buf.replace(range, insertion);
-        if at_end {
-            buf.insert(" ");
+        match suffix {
+            None => buf.insert(" "),
+            Some(' ') => buf.move_cursor_right(),
+            Some(_) => {}
         }
     });
 }
@@ -260,81 +262,69 @@ pub(crate) fn ComposerAutocompleteBar(
         return;
     };
 
-    let mut suggestions: Vec<(String, String, usize)> = Vec::new();
-    match trigger {
+    let mut suggestions = Vec::new();
+    let start = match trigger {
         CompletionTrigger::Emoji {
             replace_start,
             query,
         } => {
             for &(code, glyph) in EMOJI_SHORTCODES {
                 if code.starts_with(&query) || code.contains(&query) {
-                    suggestions.push((
-                        format!("{glyph} :{code}:"),
-                        glyph.to_owned(),
-                        replace_start,
-                    ));
+                    suggestions.push((format!("{glyph} :{code}:"), glyph.to_owned()));
                     if suggestions.len() >= 8 {
                         break;
                     }
                 }
             }
+            replace_start
         }
         CompletionTrigger::Mention {
             replace_start,
             query,
         } => {
             for (handle, label) in vm.get().mention_candidates(&query) {
+                if handle == text[replace_start..end] && end < text.len() {
+                    return;
+                }
                 let display = if label.eq_ignore_ascii_case(handle.trim_start_matches('@')) {
                     handle.clone()
                 } else {
                     format!("{handle} · {label}")
                 };
-                suggestions.push((display, handle, replace_start));
+                suggestions.push((display, handle));
             }
+            replace_start
         }
-    }
+    };
 
     if suggestions.is_empty() {
         return;
     }
 
-    FlowRow(
+    let token = &text[start..end];
+    let scroll = key((start, token), || {
+        remember(|| ScrollState::new(0.0)).with(|s| *s)
+    });
+    Row(
         Modifier::empty()
             .fill_max_width()
-            .background(palette.surface)
-            .padding_symmetric(10.0, 6.0)
-            .test_tag("composer-autocomplete"),
-        FlowSpec::new()
-            .main_axis_spacing(6.0)
-            .cross_axis_spacing(6.0),
+            .test_tag("composer-autocomplete")
+            .horizontal_scroll(scroll, false)
+            .padding_symmetric(10.0, 6.0),
+        RowSpec::new()
+            .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
+            .vertical_alignment(VerticalAlignment::CenterVertically),
         move || {
-            for (idx, (display, insertion, replace_start)) in suggestions.iter().enumerate() {
-                let disp = display.clone();
+            for (idx, (display, insertion)) in suggestions.iter().enumerate() {
                 let ins = insertion.clone();
-                let start = *replace_start;
                 let token = text[start..end].to_owned();
-                Box(
-                    Modifier::empty()
-                        .background(palette.sidebar_bg)
-                        .rounded_corners(10.0)
-                        .clickable(move |_: Point| {
-                            apply_completion(
-                                composer_state,
-                                TextRange::new(start, end),
-                                &token,
-                                &ins,
-                            );
-                        })
-                        .padding_symmetric(10.0, 5.0)
-                        .test_tag(format!("composer-suggest-{idx}")),
-                    BoxSpec::new().content_alignment(Alignment::CENTER),
+                PillButton(
+                    display.clone(),
+                    palette.sidebar_bg,
+                    palette.text_primary,
+                    Modifier::empty().test_tag(format!("composer-suggest-{idx}")),
                     move || {
-                        TextWithOptions(
-                            disp.clone(),
-                            Modifier::empty(),
-                            text_style(12.5, FontWeight::MEDIUM, palette.text_primary),
-                            single_line_options(),
-                        );
+                        apply_completion(composer_state, TextRange::new(start, end), &token, &ins);
                     },
                 );
             }

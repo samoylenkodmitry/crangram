@@ -168,6 +168,25 @@ fn a_comment_uses_the_thread_and_never_the_channel_composer() {
 }
 
 #[test]
+fn comment_completion_keeps_the_keyboard_until_a_press_in_the_thread() {
+    let mut robot = render(with_comments(DiscussionStatus::Ready), |_| {});
+    assert!(robot.find_by_tag("discussion-input").click());
+    assert!(robot.shell_mut().on_paste(":wave"));
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("composer-suggest-0").click());
+    robot.wait_for_motion();
+    assert!(robot.shell_mut().on_paste("Hello"));
+    robot.wait_for_idle();
+    assert_eq!(
+        robot.shell_mut().ime_editor_state().expect("comment").text,
+        "👋 Hello"
+    );
+    assert!(robot.find_by_text("Example reply").click());
+    robot.wait_for_motion();
+    assert!(robot.shell_mut().ime_editor_state().is_none());
+}
+
+#[test]
 fn read_only_discussion_has_no_composer() {
     let mut snapshot = with_comments(DiscussionStatus::Ready);
     Arc::make_mut(snapshot.discussion.as_mut().expect("discussion")).posting = Posting::Closed;
