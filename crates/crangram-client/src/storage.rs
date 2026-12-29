@@ -1022,6 +1022,10 @@ fn write_entities(out: &mut Vec<u8>, entities: &[TextSpan]) {
                 write_string(out, url);
             }
             TextStyleKind::Mention => out.push(8),
+            TextStyleKind::MentionName(uid) => {
+                out.push(13);
+                out.extend_from_slice(&uid.to_le_bytes());
+            }
             TextStyleKind::Hashtag => out.push(9),
             TextStyleKind::Blockquote => out.push(10),
             TextStyleKind::ExpandableBlockquote => out.push(11),
@@ -1054,6 +1058,7 @@ fn read_entities(r: &mut SliceReader<'_>) -> Result<Vec<TextSpan>, ClientError> 
             10 => TextStyleKind::Blockquote,
             11 => TextStyleKind::ExpandableBlockquote,
             12 => TextStyleKind::Cashtag,
+            13 => TextStyleKind::MentionName(r.i64()?),
             _ => return Err(ClientError::InvalidState("invalid text style kind")),
         };
         out.push(TextSpan { start, end, kind });

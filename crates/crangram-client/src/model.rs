@@ -460,6 +460,8 @@ pub enum TextStyleKind {
     Link(String),
     /// `@username` mention.
     Mention,
+    /// Peer-backed mention referencing a user by Telegram ID (`messageEntityMentionName`).
+    MentionName(i64),
     /// `#hashtag`.
     Hashtag,
     /// A Telegram cashtag such as `$ACME`.
@@ -1525,6 +1527,8 @@ pub struct AppSnapshot {
     pub saved_browser: Option<crate::SavedBrowser>,
     /// Member results scoped to the open sender picker.
     pub member_directory: Option<MemberDirectory>,
+    /// Active chat participants available for `@` mention autocomplete (including users without usernames).
+    pub active_chat_participants: Vec<crate::MentionCandidate>,
     /// Target message ID requested via [`ClientCommand::JumpToMessage`] once loaded.
     pub jump_target_message_id: Option<i64>,
     /// Open chat/user/channel info sheet state, if any.
@@ -1863,6 +1867,13 @@ pub enum ClientCommand {
     },
     /// Searches users globally by `@username` or name for `NewChatDialog`.
     SearchContacts(String),
+    /// Fetches chat participants for `@` mention autocomplete in a group or supergroup.
+    LoadMentionCandidates {
+        /// Active group or supergroup chat.
+        chat: ChatId,
+        /// Partial query typed after `@`.
+        query: String,
+    },
     /// Brings the bytes of a video or an audio file while its player reads the stream.
     StreamMedia(MediaStream),
     /// Loads the missing parts of a file attachment.

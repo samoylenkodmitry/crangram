@@ -112,6 +112,7 @@ pub(crate) fn conversation() -> AppSnapshot {
         in_chat_search: None,
         saved_browser: None,
         member_directory: None,
+        active_chat_participants: vec![],
         jump_target_message_id: None,
         chat_info: None,
         active_sessions: vec![],

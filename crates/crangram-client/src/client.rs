@@ -20,6 +20,7 @@ mod file_reference;
 mod forwarding;
 mod global_search;
 mod jump_date;
+mod mentions;
 mod messaging;
 mod mutes;
 mod notifications;
@@ -158,6 +159,9 @@ pub(crate) enum PendingRpc {
     WriteSavedTags(i32),
     SearchContacts,
     SearchMembers {
+        chat: ChatId,
+    },
+    LoadMentionCandidates {
         chat: ChatId,
     },
     UpdateProfile {
@@ -394,6 +398,8 @@ pub struct TelegramClient {
     pub(crate) in_chat_search: Option<InChatSearchState>,
     pub(crate) saved_browser: Option<crate::SavedBrowser>,
     pub(crate) member_directory: Option<crate::MemberDirectory>,
+    pub(crate) chat_participants: HashMap<i64, Vec<i64>>,
+    pub(crate) mention_queries_loaded: HashSet<(i64, String)>,
     pub(crate) jump_target_message_id: Option<i64>,
     calendar: Option<Arc<crate::CalendarPage>>,
     pub(crate) chat_info: Option<ChatInfoView>,
@@ -582,6 +588,8 @@ impl TelegramClient {
             in_chat_search: None,
             saved_browser: None,
             member_directory: None,
+            chat_participants: HashMap::new(),
+            mention_queries_loaded: HashSet::new(),
             jump_target_message_id: None,
             calendar: None,
             chat_info: None,
@@ -824,6 +832,9 @@ impl TelegramClient {
             ClientCommand::Saved(action) => saved::perform(self, action),
             ClientCommand::SearchMembers { chat, query } => {
                 member_directory::search(self, chat, &query, member_directory::Page::First);
+            }
+            ClientCommand::LoadMentionCandidates { chat, query } => {
+                mentions::handle_load_mention_candidates(self, chat, query);
             }
             ClientCommand::MoreMembers { chat, query } => {
                 member_directory::search(self, chat, &query, member_directory::Page::Next);
@@ -1293,6 +1304,9 @@ impl TelegramClient {
             PendingRpc::ReadSavedTags { id, emoji } => saved::update_tag(self, id, emoji, body),
             PendingRpc::WriteSavedTags(_) => sync::handle_updates_bytes(self, body, now_ms),
             PendingRpc::SearchMembers { chat } => member_directory::receive(self, chat, body),
+            PendingRpc::LoadMentionCandidates { chat } => {
+                mentions::on_participants_loaded(self, chat, body);
+            }
             PendingRpc::SearchContacts => sync::on_contact_search(self, body),
             PendingRpc::UpdateProfile {
                 first_name,
@@ -1590,6 +1604,9 @@ impl TelegramClient {
                 self.mark_dirty_slices(DirtySlices::BANNER);
                 return;
             }
+            PendingRpc::LoadMentionCandidates { .. } => {
+                return;
+            }
             PendingRpc::SearchMembers { chat } => {
                 if matches!(
                     error.message.as_str(),
@@ -1808,6 +1825,23 @@ impl TelegramClient {
         }
     }
 
+    pub(crate) fn input_user_for(&self, user_id: i64) -> Option<enums::InputUser> {
+        if user_id <= 0 {
+            return None;
+        }
+        if self.session.user_id == Some(user_id) {
+            return Some(enums::InputUser::Self_(types::InputUserSelf));
+        }
+        let rec = self.users.get(&user_id)?;
+        if rec.is_self {
+            return Some(enums::InputUser::Self_(types::InputUserSelf));
+        }
+        (rec.access_hash != 0).then_some(enums::InputUser::InputUser(types::InputUser {
+            user_id,
+            access_hash: rec.access_hash,
+        }))
+    }
+
     pub(crate) fn send_rpc_tracked<F: TlFunction>(&mut self, func: &F, pending: PendingRpc) {
         if !self.link.is_ready() {
             return;
@@ -2007,6 +2041,7 @@ impl TelegramClient {
             self.cached_snapshot
                 .member_directory
                 .clone_from(&self.member_directory);
+            self.cached_snapshot.active_chat_participants = mentions::active_chat_candidates(self);
             self.cached_snapshot.jump_target_message_id = self.jump_target_message_id;
             self.cached_snapshot.message_read_by = self.message_read_by.clone();
             self.cached_snapshot.poll_voters = self.poll_voters.clone();
@@ -2246,6 +2281,7 @@ fn empty_snapshot() -> AppSnapshot {
         in_chat_search: None,
         saved_browser: None,
         member_directory: None,
+        active_chat_participants: Vec::new(),
         jump_target_message_id: None,
         chat_info: None,
         active_sessions: Vec::new(),

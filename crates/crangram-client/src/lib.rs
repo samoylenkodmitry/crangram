@@ -33,6 +33,10 @@ pub use link_preview::{LinkPreview, PreviewLayout, PreviewSize, preview_links};
 pub mod media;
 mod media_stream;
 pub use media_stream::MediaStream;
+mod mentions;
+pub use mentions::{
+    MentionCandidate, format_mention_markdown, format_mentions_as_markdown, parse_user_mention_url,
+};
 mod message_filter;
 pub use message_filter::{ChatQuery, SearchFilters, SearchKind};
 mod message_quote;
