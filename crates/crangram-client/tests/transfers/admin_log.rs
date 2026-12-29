@@ -781,3 +781,166 @@ fn admin_log_readonly_blocks_antispam_and_busy_guards_duplicate_writes() {
     assert_eq!(*lock(&mutations), 1);
     assert!(app.client.snapshot_ref().admin_log.error.is_some());
 }
+
+#[test]
+fn admin_log_generation_guard_ignores_stale_replies_and_errors_and_finishes_current_load() {
+    let mut app = SignedIn::new(move |data| {
+        if let Ok(req) = GetDialogs::from_bytes(data)
+            && req.folder_id != Some(1)
+        {
+            return Reply::Result(
+                enums::messages::Dialogs::Dialogs(Box::new(types::messages::Dialogs {
+                    dialogs: vec![enums::Dialog::Dialog(Box::new(types::Dialog {
+                        pinned: false,
+                        unread_mark: false,
+                        view_forum_as_messages: false,
+                        spam: false,
+                        peer: enums::Peer::Channel(types::PeerChannel { channel_id: 985 }),
+                        top_message: 1,
+                        read_inbox_max_id: 1,
+                        read_outbox_max_id: 1,
+                        unread_count: 0,
+                        unread_mentions_count: 0,
+                        unread_reactions_count: 0,
+                        unread_poll_votes_count: 0,
+                        notify_settings: types::PeerNotifySettings {
+                            show_previews: None,
+                            silent: None,
+                            mute_until: None,
+                            ios_sound: None,
+                            android_sound: None,
+                            other_sound: None,
+                            stories_muted: None,
+                            stories_hide_sender: None,
+                            stories_ios_sound: None,
+                            stories_android_sound: None,
+                            stories_other_sound: None,
+                        },
+                        pts: Some(1),
+                        draft: None,
+                        folder_id: None,
+                        ttl_period: None,
+                    }))],
+                    messages: vec![],
+                    topics: None,
+                    chats: vec![sample_channel(985, 98_500, "Race Group", true)],
+                    users: vec![sample_user(601, 60_100, "Admin Alice")],
+                }))
+                .to_bytes(),
+            );
+        }
+
+        if GetFullChannel::from_bytes(data).is_ok() {
+            return Reply::Result(sample_channel_full_reply(
+                985,
+                98_500,
+                "Race Group",
+                true,
+                false,
+            ));
+        }
+
+        if let Ok(req) = GetAdminLog::from_bytes(data) {
+            match req.q.as_str() {
+                "old_pending" | "new_pending" => return Reply::Silence,
+                "old_err" => return Reply::Error(400, "STALE_ADMIN_LOG_ERROR".into()),
+                "old_ok" => {
+                    return Reply::Result(
+                        types::channels::AdminLogResults {
+                            events: vec![types::ChannelAdminLogEvent {
+                                id: 500,
+                                date: 1_700_000_000,
+                                user_id: 601,
+                                action: enums::ChannelAdminLogEventAction::ChangeTitle(
+                                    types::ChannelAdminLogEventActionChangeTitle {
+                                        prev_value: "A".into(),
+                                        new_value: "Stale".into(),
+                                    },
+                                ),
+                            }],
+                            chats: vec![],
+                            users: vec![sample_user(601, 60_100, "Admin Alice")],
+                        }
+                        .to_bytes(),
+                    );
+                }
+                "fresh" => {
+                    return Reply::Result(
+                        types::channels::AdminLogResults {
+                            events: vec![types::ChannelAdminLogEvent {
+                                id: 900,
+                                date: 1_700_000_100,
+                                user_id: 601,
+                                action: enums::ChannelAdminLogEventAction::ChangeTitle(
+                                    types::ChannelAdminLogEventActionChangeTitle {
+                                        prev_value: "A".into(),
+                                        new_value: "Fresh".into(),
+                                    },
+                                ),
+                            }],
+                            chats: vec![],
+                            users: vec![sample_user(601, 60_100, "Admin Alice")],
+                        }
+                        .to_bytes(),
+                    );
+                }
+                _ => {}
+            }
+        }
+
+        Reply::Silence
+    });
+
+    assert!(app.tick_until(|c| !c.snapshot_ref().dialogs.is_empty()));
+    let chat = ChatId::Channel(985);
+
+    // 1. "old_pending" stays in flight while "fresh" replies -> current generation MUST finish loading & set loaded=true!
+    app.client.dispatch(ClientCommand::OpenAdminLog {
+        chat,
+        query: "old_pending".into(),
+        filter: AdminLogFilter::all(),
+        admin_ids: Vec::new(),
+    });
+    app.client.dispatch(ClientCommand::OpenAdminLog {
+        chat,
+        query: "fresh".into(),
+        filter: AdminLogFilter::all(),
+        admin_ids: Vec::new(),
+    });
+    app.client.tick();
+    assert!(app.tick_until(|c| {
+        let s = &c.snapshot_ref().admin_log;
+        s.loaded && !s.loading && s.query == "fresh"
+    }));
+    assert_eq!(app.client.snapshot_ref().admin_log.events.len(), 1);
+    assert_eq!(app.client.snapshot_ref().admin_log.events[0].id, 900);
+
+    // 2. Stale "old_ok" and "old_err" arriving while "new_pending" is active MUST be ignored without clobbering loading or error!
+    app.client.dispatch(ClientCommand::OpenAdminLog {
+        chat,
+        query: "old_ok".into(),
+        filter: AdminLogFilter::all(),
+        admin_ids: Vec::new(),
+    });
+    app.client.dispatch(ClientCommand::OpenAdminLog {
+        chat,
+        query: "old_err".into(),
+        filter: AdminLogFilter::all(),
+        admin_ids: Vec::new(),
+    });
+    app.client.dispatch(ClientCommand::OpenAdminLog {
+        chat,
+        query: "new_pending".into(),
+        filter: AdminLogFilter::all(),
+        admin_ids: Vec::new(),
+    });
+    for _ in 0..8 {
+        app.client.tick();
+    }
+    let snap = &app.client.snapshot_ref().admin_log;
+    assert_eq!(snap.query, "new_pending");
+    assert!(snap.loading);
+    assert!(!snap.loaded);
+    assert!(snap.events.is_empty());
+    assert!(snap.error.is_none());
+}

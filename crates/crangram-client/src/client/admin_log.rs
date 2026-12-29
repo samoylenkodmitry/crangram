@@ -31,6 +31,7 @@ pub(crate) enum AntiSpamSetting {
 
 #[derive(Clone, Debug)]
 pub(crate) struct AdminLogQueryPending {
+    pub(crate) generation: u64,
     pub(crate) chat: ChatId,
     pub(crate) query: String,
     pub(crate) filter: AdminLogFilter,
@@ -53,6 +54,8 @@ pub(crate) fn handle_open_or_filter(
     if switching_chat {
         c.admin_log_user_cache.clear();
     }
+    c.admin_log_load_gen = c.admin_log_load_gen.wrapping_add(1);
+    let generation = c.admin_log_load_gen;
     let rec = c.chats.get(&cid).cloned();
     let is_broadcast = rec.as_ref().is_some_and(|r| r.is_broadcast);
     let can_manage_antispam = rec.as_ref().is_some_and(|r| r.can_manage_antispam);
@@ -122,13 +125,14 @@ pub(crate) fn handle_open_or_filter(
             &functions::channels::GetFullChannel {
                 channel: channel.clone(),
             },
-            PendingRpc::GetAdminLogFull { chat },
+            PendingRpc::GetAdminLogFull { chat, generation },
         )
     {
         first_error.get_or_insert(err);
     }
 
     let pending = AdminLogQueryPending {
+        generation,
         chat,
         query: query.clone(),
         filter,
@@ -152,13 +156,14 @@ pub(crate) fn handle_open_or_filter(
         first_error.get_or_insert(err);
     }
 
-    c.admin_log.loading = has_pending_loads(&c.pending_rpcs, chat);
+    c.admin_log.loading = has_pending_loads(&c.pending_rpcs, chat, generation);
     c.admin_log.error = first_error;
     c.mark_dirty_slices(DirtySlices::CHAT_INFO);
 }
 
 pub(crate) fn handle_close(c: &mut TelegramClient) {
     if c.admin_log.chat.is_some() {
+        c.admin_log_load_gen = c.admin_log_load_gen.wrapping_add(1);
         c.admin_log = AdminLogState::default();
         c.admin_log_user_cache.clear();
         c.mark_dirty_slices(DirtySlices::CHAT_INFO);
@@ -172,7 +177,8 @@ pub(crate) fn handle_load_more(c: &mut TelegramClient, chat: ChatId) {
     let ChatId::Channel(cid) = chat else {
         return;
     };
-    if !c.admin_log.has_more || has_pending_loads(&c.pending_rpcs, chat) {
+    let generation = c.admin_log_load_gen;
+    if !c.admin_log.has_more || has_pending_loads(&c.pending_rpcs, chat, generation) {
         return;
     }
     let Some(max_id) = c.admin_log.events.iter().map(|e| e.id).min() else {
@@ -208,6 +214,7 @@ pub(crate) fn handle_load_more(c: &mut TelegramClient, chat: ChatId) {
     c.admin_log.error = None;
 
     let pending = AdminLogQueryPending {
+        generation,
         chat,
         query: query.clone(),
         filter,
@@ -234,14 +241,15 @@ pub(crate) fn handle_load_more(c: &mut TelegramClient, chat: ChatId) {
     c.mark_dirty_slices(DirtySlices::CHAT_INFO);
 }
 
-pub(crate) fn on_full_result(c: &mut TelegramClient, chat: ChatId, body: &[u8]) {
-    if c.admin_log.chat != Some(chat) {
+pub(crate) fn on_full_result(c: &mut TelegramClient, chat: ChatId, generation: u64, body: &[u8]) {
+    if generation != c.admin_log_load_gen || c.admin_log.chat != Some(chat) {
         return;
     }
     let Ok(resp) = types::messages::ChatFull::from_bytes(body) else {
         finish_load_error(
             c,
             chat,
+            generation,
             "Unexpected channel metadata reply from Telegram".into(),
         );
         return;
@@ -260,7 +268,7 @@ pub(crate) fn on_full_result(c: &mut TelegramClient, chat: ChatId, body: &[u8]) 
             c.admin_log.can_manage_antispam = false;
         }
     }
-    finish_load_success(c, chat, AdminLogPageMode::Replace);
+    finish_load_success(c, chat, generation, AdminLogPageMode::Replace);
 }
 
 pub(crate) fn on_admin_log_result(
@@ -268,7 +276,8 @@ pub(crate) fn on_admin_log_result(
     pending: AdminLogQueryPending,
     body: &[u8],
 ) {
-    if c.admin_log.chat != Some(pending.chat)
+    if pending.generation != c.admin_log_load_gen
+        || c.admin_log.chat != Some(pending.chat)
         || c.admin_log.query != pending.query
         || c.admin_log.filter != pending.filter
         || c.admin_log.selected_admin_ids != pending.admin_ids
@@ -280,6 +289,7 @@ pub(crate) fn on_admin_log_result(
         finish_load_error(
             c,
             pending.chat,
+            pending.generation,
             "Unexpected admin log reply from Telegram".into(),
         );
         return;
@@ -310,14 +320,19 @@ pub(crate) fn on_admin_log_result(
     let progressed =
         pending.mode == AdminLogPageMode::Replace || c.admin_log.events.len() > prev_len;
     c.admin_log.has_more = raw_count >= ADMIN_LOG_PAGE_LIMIT as usize && progressed;
-    finish_load_success(c, pending.chat, pending.mode);
+    finish_load_success(c, pending.chat, pending.generation, pending.mode);
 }
 
-pub(crate) fn on_load_error(c: &mut TelegramClient, chat: ChatId, err: &RpcErrorInfo) {
-    if c.admin_log.chat != Some(chat) {
+pub(crate) fn on_load_error(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    generation: u64,
+    err: &RpcErrorInfo,
+) {
+    if generation != c.admin_log_load_gen || c.admin_log.chat != Some(chat) {
         return;
     }
-    finish_load_error(c, chat, format_rpc_error(err));
+    finish_load_error(c, chat, generation, format_rpc_error(err));
 }
 
 pub(crate) fn handle_set_antispam(c: &mut TelegramClient, chat: ChatId, setting: AntiSpamSetting) {
@@ -459,12 +474,18 @@ pub(crate) fn on_disconnect(c: &mut TelegramClient) {
 }
 
 pub(crate) fn clear_state(c: &mut TelegramClient) {
+    c.admin_log_load_gen = c.admin_log_load_gen.wrapping_add(1);
     c.admin_log = AdminLogState::default();
     c.admin_log_user_cache.clear();
 }
 
-fn finish_load_success(c: &mut TelegramClient, chat: ChatId, mode: AdminLogPageMode) {
-    let still_loading = has_pending_loads(&c.pending_rpcs, chat);
+fn finish_load_success(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    generation: u64,
+    mode: AdminLogPageMode,
+) {
+    let still_loading = has_pending_loads(&c.pending_rpcs, chat, generation);
     c.admin_log.loading = still_loading && mode == AdminLogPageMode::Replace;
     c.admin_log.loading_more = still_loading && mode == AdminLogPageMode::Append;
     if !still_loading {
@@ -473,8 +494,8 @@ fn finish_load_success(c: &mut TelegramClient, chat: ChatId, mode: AdminLogPageM
     c.mark_dirty_slices(DirtySlices::CHAT_INFO);
 }
 
-fn finish_load_error(c: &mut TelegramClient, chat: ChatId, message: String) {
-    let still_loading = has_pending_loads(&c.pending_rpcs, chat);
+fn finish_load_error(c: &mut TelegramClient, chat: ChatId, generation: u64, message: String) {
+    let still_loading = has_pending_loads(&c.pending_rpcs, chat, generation);
     c.admin_log.loading = still_loading;
     if !still_loading {
         c.admin_log.loading_more = false;
@@ -955,10 +976,18 @@ fn user_display(c: &TelegramClient, user_id: i64) -> (String, Option<String>) {
     )
 }
 
-fn has_pending_loads(pending: &HashMap<i64, PendingRpc>, chat: ChatId) -> bool {
+fn has_pending_loads(pending: &HashMap<i64, PendingRpc>, chat: ChatId, generation: u64) -> bool {
     pending.values().any(|p| {
-        matches!(p, PendingRpc::GetAdminLogFull { chat: target } if *target == chat)
-            || matches!(p, PendingRpc::GetAdminLog(q) if q.chat == chat)
+        matches!(
+            p,
+            PendingRpc::GetAdminLogFull {
+                chat: target,
+                generation: g
+            } if *target == chat && *g == generation
+        ) || matches!(
+            p,
+            PendingRpc::GetAdminLog(q) if q.chat == chat && q.generation == generation
+        )
     })
 }
 

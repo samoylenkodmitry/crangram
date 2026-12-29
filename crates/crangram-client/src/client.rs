@@ -266,6 +266,7 @@ pub(crate) enum PendingRpc {
     },
     GetAdminLogFull {
         chat: ChatId,
+        generation: u64,
     },
     GetAdminLog(Box<admin_log::AdminLogQueryPending>),
     ToggleAntiSpam {
@@ -409,6 +410,7 @@ pub struct TelegramClient {
     pub(crate) chat_info: Option<ChatInfoView>,
     pub(crate) admin_log: crate::AdminLogState,
     pub(crate) admin_log_user_cache: HashMap<i64, i64>,
+    pub(crate) admin_log_load_gen: u64,
     pub(crate) active_sessions: Vec<ActiveSessionSummary>,
     pub(crate) sessions_loading: bool,
     pub(crate) blocked: Arc<crate::model::BlockedPeers>,
@@ -597,6 +599,7 @@ impl TelegramClient {
             chat_info: None,
             admin_log: crate::AdminLogState::default(),
             admin_log_user_cache: HashMap::new(),
+            admin_log_load_gen: 0,
             active_sessions: Vec::new(),
             sessions_loading: false,
             blocked: Default::default(),
@@ -1417,8 +1420,8 @@ impl TelegramClient {
             PendingRpc::GetPollVotes { request_id, mode } => {
                 polls::on_poll_votes(self, request_id, mode, body);
             }
-            PendingRpc::GetAdminLogFull { chat } => {
-                admin_log::on_full_result(self, chat, body);
+            PendingRpc::GetAdminLogFull { chat, generation } => {
+                admin_log::on_full_result(self, chat, generation, body);
             }
             PendingRpc::GetAdminLog(pending) => {
                 admin_log::on_admin_log_result(self, *pending, body);
@@ -1689,12 +1692,12 @@ impl TelegramClient {
                 polls::on_poll_votes_rpc_error(self, request_id, &error);
                 return;
             }
-            PendingRpc::GetAdminLogFull { chat } => {
-                admin_log::on_load_error(self, chat, &error);
+            PendingRpc::GetAdminLogFull { chat, generation } => {
+                admin_log::on_load_error(self, chat, generation, &error);
                 return;
             }
             PendingRpc::GetAdminLog(pending) => {
-                admin_log::on_load_error(self, pending.chat, &error);
+                admin_log::on_load_error(self, pending.chat, pending.generation, &error);
                 return;
             }
             PendingRpc::ToggleAntiSpam { chat, .. }
