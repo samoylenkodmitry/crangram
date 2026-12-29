@@ -5,15 +5,9 @@ use std::collections::HashSet;
 use super::{
     ClientError, STORE_NAMESPACE, SessionRecord, blob_store, remove_and_flush, write_and_flush,
 };
-use crate::notification_link::environment_name;
 
 fn key(session: &SessionRecord) -> Option<String> {
-    let owner = session.user_id?;
-    session.auth_key.as_ref()?;
-    Some(format!(
-        "recent_v1_{}_{owner}",
-        environment_name(session.env)
-    ))
+    super::account_key(session, "recent_v1")
 }
 
 pub(crate) fn load_recent_searches(session: &SessionRecord) -> Result<Vec<i64>, ClientError> {

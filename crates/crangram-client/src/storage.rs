@@ -1,5 +1,6 @@
 //! Durable session, Secret Chat, and media cache persistence via `cranpose_services::blob_store`.
 
+pub(crate) mod downloads;
 pub(crate) mod recent_searches;
 
 use core::fmt;
@@ -20,6 +21,13 @@ use crate::{
 
 /// Blob store namespace owning all CranGram persisted records.
 pub const STORE_NAMESPACE: &str = "crangram";
+
+fn account_key(session: &SessionRecord, prefix: &str) -> Option<String> {
+    let owner = session.user_id?;
+    session.auth_key.as_ref()?;
+    let env = crate::notification_link::environment_name(session.env);
+    Some(format!("{prefix}_{env}_{owner}"))
+}
 
 const APP_LOCK_KEY: &str = "app_lock";
 

@@ -1210,6 +1210,7 @@ pub(crate) fn append_message(
 }
 
 pub(crate) fn remove_cloud_messages(c: &mut TelegramClient, chat: ChatId, message_ids: &[i64]) {
+    downloads::restore::forget(c, |peer, id| peer == chat && message_ids.contains(&id));
     c.pending_random_ids
         .retain(|id, pending| pending.chat != chat || !message_ids.contains(id));
     for &message_id in message_ids {

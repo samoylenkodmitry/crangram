@@ -3,6 +3,7 @@
 use std::fs;
 
 use crangram_client::{
+    TelegramClient,
     media::{CloudDocKind, DownloadTarget, MediaQueue, PartsFor},
     model::{
         ChatMessage, ClientCommand, DownloadAction, DownloadStatus, ExportContent,
@@ -216,14 +217,8 @@ fn a_file_of_a_message_that_is_deleted_meanwhile_stays_in_the_app() {
 
 #[test]
 fn a_file_of_a_message_that_is_protected_meanwhile_stays_in_the_app() {
-    let bytes = history(&[(FILM, film_message((16 << 20) + 5))]);
-    let mut page = types::messages::Messages::from_bytes(&bytes).expect("a history");
-    let mut message = page.messages.pop().expect("the film");
-    if let enums::Message::Message(film) = &mut message {
-        film.noforwards = true;
-    }
     let change = enums::Update::EditMessage(types::UpdateEditMessage {
-        message,
+        message: protected_film((16 << 20) + 5),
         pts: 1,
         pts_count: 1,
     });
@@ -663,4 +658,229 @@ fn batch_pause_and_resume_leave_later_transfers_and_cancelled_rows_alone() {
     assert!(on_disk(COPY));
     assert!(!on_disk(FILM));
     assert!(save(&mut app, COPY) == film(0..size));
+}
+
+fn interrupted_save(size: usize, fresh: enums::MessageMedia) -> (SignedIn, Asked) {
+    restart_with(size, move |query| {
+        calls::<functions::messages::GetMessages>(query)
+            .then(|| Reply::Result(history(&[(FILM, fresh.clone())])))
+    })
+}
+
+fn restart_with(
+    size: usize,
+    mut intercept: impl FnMut(&[u8]) -> Option<Reply> + Send + 'static,
+) -> (SignedIn, Asked) {
+    let (asked, mut answer) = cinema(size, |_| None);
+    let mut app = SignedIn::new(move |query| intercept(query).unwrap_or_else(|| answer(query)));
+    wait_for_film(&mut app);
+    request_export(&mut app, FILM);
+    assert!(app.tick_until(|client| {
+        matches!(&*client.snapshot_ref().downloads, [file] if (20..90).contains(&file.percent))
+    }));
+    let first = app.client.snapshot_ref().downloads[0].clone();
+    app.client = TelegramClient::new();
+    let queue = &app.client.snapshot_ref().downloads;
+    assert_eq!(queue.len(), 1, "restart must preserve the queue");
+    assert_eq!(queue[0].document_id, first.document_id);
+    assert_eq!(queue[0].name, first.name);
+    assert!(queue[0].percent > 0);
+    assert_eq!(queue[0].status, DownloadStatus::Interrupted);
+    assert!(app.client.snapshot_ref().active_chat.is_none());
+    assert!(app.tick_until(|c| c.snapshot_ref().connection.can_submit_message()));
+    (app, asked)
+}
+
+#[test]
+fn restart_requires_an_explicit_resume_and_never_replays_a_save_dialog() {
+    let size = (8 << 20) + 5;
+    let (mut app, asked) = interrupted_save(size, film_message(size));
+    let before = lock(&asked).len();
+    let usage = app.client.storage_scan().measure();
+    assert!(usage.total_bytes() > 0);
+    assert!(app.client.snapshot_ref().downloads[0].percent > 0);
+    assert_eq!(before, lock(&asked).len());
+    app.client
+        .dispatch(queue_action(i64::from(FILM), DownloadAction::Resume));
+    assert!(app.tick_until(|c| c.snapshot_ref().downloads.is_empty()));
+    assert!(app.client.snapshot_ref().pending_export.is_none());
+    assert!(app.client.snapshot_ref().active_chat.is_none());
+    assert_eq!(
+        app.client.storage_scan().measure().total_bytes(),
+        size as u64
+    );
+    assert!(
+        !lock(&asked)[before..].contains(&0),
+        "the saved first part must be reused"
+    );
+    app.client = TelegramClient::new();
+    assert!(app.client.snapshot_ref().downloads.is_empty());
+}
+
+#[test]
+fn restart_rejects_a_replacement_file_even_if_its_size_matches() {
+    let size = (8 << 20) + 5;
+    let (mut app, asked) = interrupted_save(size, film_message_of(COPY, size));
+    let before = lock(&asked).len();
+    app.client
+        .dispatch(queue_action(i64::from(FILM), DownloadAction::Resume));
+    assert!(app.tick_until(|c| c.snapshot_ref().downloads.is_empty()));
+    assert_eq!(before, lock(&asked).len());
+    assert!(app.client.snapshot_ref().pending_export.is_none());
+    app.client = TelegramClient::new();
+    assert!(app.client.snapshot_ref().downloads.is_empty());
+}
+
+#[test]
+fn restart_after_cancel_or_cache_clear_does_not_resurrect_a_file() {
+    for action in [
+        queue_action(i64::from(FILM), DownloadAction::Cancel),
+        ClientCommand::ClearCache,
+    ] {
+        let size = (8 << 20) + 5;
+        let (mut app, _) = interrupted_save(size, film_message(size));
+        app.client.dispatch(action);
+        app.client = TelegramClient::new();
+        assert!(app.client.snapshot_ref().downloads.is_empty());
+    }
+}
+
+#[test]
+fn restart_after_a_remote_delete_forgets_the_file_without_opening_the_chat() {
+    let size = (8 << 20) + 5;
+    let (mut app, asked) = interrupted_save(size, film_message(size));
+    let before = lock(&asked).len();
+    app.deliver(
+        types::UpdateShort {
+            update: enums::Update::DeleteMessages(types::UpdateDeleteMessages {
+                messages: vec![FILM],
+                pts: 1,
+                pts_count: 1,
+            }),
+            date: 1,
+        }
+        .to_bytes(),
+    );
+    assert!(app.client.snapshot_ref().downloads.is_empty());
+    app.client = TelegramClient::new();
+    assert!(app.client.snapshot_ref().downloads.is_empty());
+    assert_eq!(before, lock(&asked).len());
+}
+
+#[test]
+fn restart_isolates_accounts_and_logout_removes_the_saved_queue() {
+    use crangram_client::storage::{load_session, save_session};
+    let size = (8 << 20) + 5;
+    let (mut app, _) = interrupted_save(size, film_message(size));
+    let mut session = load_session().expect("read session").expect("signed in");
+    let owner = session.user_id;
+    session.user_id = Some(6);
+    save_session(&session).expect("second session");
+    app.client = TelegramClient::new();
+    assert!(app.client.snapshot_ref().downloads.is_empty());
+    session.user_id = owner;
+    save_session(&session).expect("return to original session");
+    app.client = TelegramClient::new();
+    assert_eq!(app.client.snapshot_ref().downloads.len(), 1);
+    app.client.dispatch(ClientCommand::LogOut);
+    save_session(&session).expect("sign in again");
+    app.client = TelegramClient::new();
+    assert!(app.client.snapshot_ref().downloads.is_empty());
+}
+
+#[test]
+fn restart_cancel_during_verification_ignores_a_late_message() {
+    let size = (8 << 20) + 5;
+    let (mut app, asked) = restart_with(size, move |query| {
+        if calls::<functions::messages::GetMessages>(query) {
+            return Some(Reply::Hold);
+        }
+        if calls::<functions::account::GetAccountTtl>(query) {
+            return Some(Reply::FlushOldestHeldResult(history(&[(
+                FILM,
+                film_message(size),
+            )])));
+        }
+        None
+    });
+    let before = lock(&asked).len();
+    app.client
+        .dispatch(queue_action(i64::from(FILM), DownloadAction::Resume));
+    assert!(app.tick_until(|c| matches!(&*c.snapshot_ref().downloads, [file] if file.status == DownloadStatus::Checking)));
+    app.client
+        .dispatch(queue_action(i64::from(FILM), DownloadAction::Cancel));
+    app.client.dispatch(ClientCommand::LoadInactivity);
+    app.client.dispatch(ClientCommand::OpenChat(Some(CHAT)));
+    wait_for_film(&mut app);
+    assert!(app.client.snapshot_ref().downloads.is_empty());
+    assert!(app.client.snapshot_ref().pending_export.is_none());
+    assert_eq!(before, lock(&asked).len());
+}
+
+#[test]
+fn restart_after_a_retryable_check_failure_keeps_the_file_for_retry() {
+    let size = (8 << 20) + 5;
+    let mut first = true;
+    let (mut app, asked) = restart_with(size, move |query| {
+        if !calls::<functions::messages::GetMessages>(query) {
+            return None;
+        }
+        if std::mem::take(&mut first) {
+            return Some(Reply::Error(500, "INTERNAL".into()));
+        }
+        Some(Reply::Result(history(&[(FILM, film_message(size))])))
+    });
+    let before = lock(&asked).len();
+    app.client
+        .dispatch(queue_action(i64::from(FILM), DownloadAction::Resume));
+    assert!(app.tick_until(|c| {
+        let snap = c.snapshot_ref();
+        matches!(&*snap.downloads, [file] if file.status == DownloadStatus::Interrupted)
+            && snap
+                .status_banner
+                .as_deref()
+                .is_some_and(|reason| reason.contains("original message"))
+    }));
+    assert_eq!(before, lock(&asked).len());
+    app.client
+        .dispatch(queue_action(i64::from(FILM), DownloadAction::Resume));
+    assert!(app.tick_until(|c| c.snapshot_ref().downloads.is_empty()));
+    assert_eq!(
+        app.client.storage_scan().measure().total_bytes(),
+        size as u64
+    );
+}
+
+fn protected_film(size: usize) -> enums::Message {
+    let bytes = history(&[(FILM, film_message(size))]);
+    let mut page = types::messages::Messages::from_bytes(&bytes).expect("a history");
+    let mut message = page.messages.pop().expect("the film");
+    if let enums::Message::Message(film) = &mut message {
+        film.noforwards = true;
+    }
+    message
+}
+
+#[test]
+fn restart_forgets_a_protected_file_before_the_user_resumes_it() {
+    let size = (8 << 20) + 5;
+    let (mut app, asked) = interrupted_save(size, film_message(size));
+    let before = lock(&asked).len();
+    app.deliver(
+        types::UpdateShort {
+            update: enums::Update::EditMessage(types::UpdateEditMessage {
+                message: protected_film(size),
+                pts: 1,
+                pts_count: 1,
+            }),
+            date: 1,
+        }
+        .to_bytes(),
+    );
+    assert!(app.client.snapshot_ref().downloads.is_empty());
+    app.client
+        .dispatch(queue_action(i64::from(FILM), DownloadAction::Resume));
+    app.client = TelegramClient::new();
+    assert!(app.client.snapshot_ref().downloads.is_empty());
+    assert_eq!(before, lock(&asked).len());
 }
