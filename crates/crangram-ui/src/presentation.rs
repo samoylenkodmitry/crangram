@@ -1,5 +1,6 @@
 // Pure-Rust ViewModels and event buses built on coroflow without any Cranpose dependency.
 
+mod admin_log_view_model;
 mod app_messages;
 mod auth_view_model;
 mod calendar_view_model;
@@ -31,6 +32,7 @@ mod shared_media_view_model;
 mod translation_settings_view_model;
 mod two_step_view_model;
 
+pub(crate) use admin_log_view_model::AdminLogViewModel;
 pub(crate) use app_messages::{AppEvent, AppMessages, AttachmentKind, NewChatStart};
 pub(crate) use auth_view_model::{AuthViewModel, AuthViewState};
 pub(crate) use calendar_view_model::CalendarViewModel;

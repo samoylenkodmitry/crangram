@@ -24,11 +24,12 @@ use cranpose::{
 use cranpose_coroflow::{Handle, StateFlowCollect, ViewModelStoreOwner, viewModel};
 
 use crate::{
+    admin_log_dialog::AdminLogDialog,
     data::AppServices,
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButtonWithModifier},
     media_gallery::{MediaGalleryDialog, avatar_gallery_item},
     presentation::{
-        AppEvent, AppMessages, InfoTabMode, MediaAction, MediaPlayerViewModel,
+        AdminLogViewModel, AppEvent, AppMessages, InfoTabMode, MediaAction, MediaPlayerViewModel,
         NotifySettingsViewModel, SharedMediaViewModel,
     },
     theme::{CrangramPalette, text_style},
@@ -122,15 +123,20 @@ pub(crate) fn ChatInfoSlot(
                         services.get().telegram.clone(),
                     )
                 });
+                let admin_log_vm = viewModel(current.chat, move |scope| {
+                    AdminLogViewModel::new(scope, services.get().telegram.clone())
+                });
                 ChatInfoContents(
                     current.clone(),
                     settings_vm,
+                    admin_log_vm,
                     services,
                     messages,
                     media,
                     palette,
                 );
                 crate::chat_settings_dialog::ChatSettingsDialog(settings_vm, palette);
+                AdminLogDialog(admin_log_vm, palette);
             });
         },
     );
@@ -140,6 +146,7 @@ pub(crate) fn ChatInfoSlot(
 fn ChatInfoContents(
     info: ChatInfoView,
     settings_vm: Handle<crate::presentation::ChatSettingsViewModel>,
+    admin_log_vm: Handle<AdminLogViewModel>,
     services: Handle<AppServices>,
     messages: Handle<AppMessages>,
     media: Handle<MediaPlayerViewModel>,
@@ -406,6 +413,23 @@ fn ChatInfoContents(
                                                 "info-copy-link",
                                                 palette,
                                                 move || clipboard_write_text(&url),
+                                            );
+                                        }
+                                        if matches!(chat, ChatId::Channel(_)) {
+                                            GlassVerticalDivider(palette, 26.0);
+                                            ProfileAction(
+                                                IconKind::Shield,
+                                                "Admin Log",
+                                                "chat-info-admin-log",
+                                                palette,
+                                                move || {
+                                                    admin_log_vm.get().on_open_or_filter(
+                                                        chat,
+                                                        String::new(),
+                                                        crangram_client::AdminLogFilter::all(),
+                                                        Vec::new(),
+                                                    );
+                                                },
                                             );
                                         }
                                     },

@@ -23,6 +23,7 @@ mod tags;
 mod unread_alerts;
 mod verification;
 
+mod admin_log;
 mod blocked;
 mod calendar;
 mod deep_link_preview;

@@ -1622,6 +1622,8 @@ pub struct AppSnapshot {
     pub chat_settings: crate::ChatSettingsState,
     /// Open group/channel invite links and pending join requests state (`G06`).
     pub chat_invites: Option<crate::ChatInvitesState>,
+    /// Open supergroup/channel admin event log and antispam dialog state (`G07`).
+    pub admin_log: crate::AdminLogState,
     /// Active Telegram sessions loaded for Settings -> Devices.
     pub active_sessions: Vec<ActiveSessionSummary>,
     /// Whether active sessions are currently being fetched from Telegram.
@@ -2825,4 +2827,36 @@ pub enum ClientCommand {
     ResendTwoStepEmail,
     /// Cancels a pending unconfirmed recovery email (`account.cancelPasswordEmail`, `A03`).
     CancelTwoStepEmail,
+    /// Opens or filters the channel/supergroup admin event log (`channels.getAdminLog`).
+    OpenAdminLog {
+        /// Target supergroup or broadcast channel.
+        chat: ChatId,
+        /// Optional text search query.
+        query: String,
+        /// Event category filter bitset.
+        filter: crate::AdminLogFilter,
+        /// Optional administrator user IDs to filter by (empty = all admins).
+        admin_ids: Vec<i64>,
+    },
+    /// Loads the next older page of admin log events using `max_id` pagination.
+    LoadMoreAdminLog {
+        /// Target supergroup or broadcast channel.
+        chat: ChatId,
+    },
+    /// Closes the admin event log modal.
+    CloseAdminLog,
+    /// Toggles Telegram Aggressive Anti-Spam (`channels.toggleAntiSpam`).
+    SetChannelAntiSpam {
+        /// Target supergroup.
+        chat: ChatId,
+        /// `true` enables Aggressive Anti-Spam.
+        enabled: bool,
+    },
+    /// Reports an automated anti-spam message deletion as a false positive (`channels.reportAntiSpamFalsePositive`).
+    ReportAntiSpamFalsePositive {
+        /// Target supergroup.
+        chat: ChatId,
+        /// Deleted message ID from the admin log.
+        msg_id: i32,
+    },
 }

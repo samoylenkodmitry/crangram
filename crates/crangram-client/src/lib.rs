@@ -55,6 +55,10 @@ mod message_filter;
 pub use message_filter::{ChatQuery, SearchFilters, SearchKind};
 mod message_quote;
 pub use message_quote::MessageQuote;
+pub mod admin_log;
+pub use admin_log::{
+    AdminLogActor, AdminLogCategory, AdminLogEntry, AdminLogFilter, AdminLogState,
+};
 pub mod model;
 mod notification_link;
 pub use notification_link::NotificationLink;

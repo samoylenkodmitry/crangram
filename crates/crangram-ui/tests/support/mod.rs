@@ -121,6 +121,7 @@ pub(crate) fn conversation() -> AppSnapshot {
         report_flow: None,
         chat_settings: crangram_client::ChatSettingsState::default(),
         chat_invites: None,
+        admin_log: Default::default(),
         active_sessions: vec![],
         sessions_loading: false,
         websites: Default::default(),
