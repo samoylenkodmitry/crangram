@@ -10,7 +10,9 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # Let the active main build finish so a stream of merges cannot starve release checks.
+  # GitHub retains only the latest pending run for this ref.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -21,6 +23,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+      - name: Test CI recovery rules
+        run: python3 -B scripts/ci/test_recover_hosted.py
       - name: Install Linux desktop headers
         run: |
           sudo apt-get update
