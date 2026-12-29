@@ -22,6 +22,8 @@ pub use history_day::{HistoryDay, SearchDates};
 mod history_page;
 pub use history_page::HistoryExtent;
 pub mod media;
+mod media_time;
+pub use media_time::{MediaTime, SpoilerVisibility};
 mod media_stream;
 pub use media_stream::MediaStream;
 mod message_filter;

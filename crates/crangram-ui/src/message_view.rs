@@ -2635,7 +2635,14 @@ pub(crate) fn MessageItemRow(
                                 );
                             }
                             if !msg_body.text.is_empty() {
-                                RichMessageBody(chat_id, &msg_body, revealed_spoilers, palette, vm);
+                                RichMessageBody(
+                                    chat_id,
+                                    &msg_body,
+                                    revealed_spoilers,
+                                    palette,
+                                    vm,
+                                    media_vm,
+                                );
                             }
                             if msg_body.text.trim().is_empty() && msg_body.attachment.is_none() {
                                 Text(

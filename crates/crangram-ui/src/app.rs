@@ -200,6 +200,9 @@ fn AuthorizedShell(
     let media_vm = viewModel((), move |scope| {
         MediaPlayerViewModel::new(scope, services.get().telegram.clone())
     });
+    cranpose::DisposableEffect((), move |scope| {
+        scope.on_dispose(move || media_vm.get().on_leave_session())
+    });
     let initial_call = if initial_overlays.call_minimized {
         CallPresentation::Minimized
     } else {

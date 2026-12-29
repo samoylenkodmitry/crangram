@@ -395,7 +395,7 @@ pub(crate) fn AudioAttachment(
     let chat = data.chat;
     let message_id = data.message_id;
     let downloaded = data.downloaded;
-    let is_pending = media_state.pending_play == Some((chat, message_id));
+    let is_pending = media_state.waiting_for(chat, message_id);
     // An Ogg file plays after all of it is here. The others play while they load.
     let busy = is_pending;
     let percent = if data.downloading {

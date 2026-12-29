@@ -936,11 +936,6 @@ impl ChatViewModel {
             .dispatch(ClientCommand::StopAndSendVoiceRecording { chat });
     }
 
-    pub(crate) fn on_toggle_voice_playback(&self, chat: ChatId, message_id: i64) {
-        self.telegram
-            .dispatch(ClientCommand::ToggleVoicePlayback { chat, message_id });
-    }
-
     pub(crate) fn on_seek_voice_playback(&self, chat: ChatId, message_id: i64, fraction: f32) {
         self.telegram.dispatch(ClientCommand::SeekVoicePlayback {
             chat,

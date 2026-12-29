@@ -33,7 +33,7 @@ use crate::{
         WebPageViewData,
     },
     motion::{Entrance, colour_shift, entering, popping, rememberTouch},
-    presentation::{ChatViewModel, MediaPlayerViewModel},
+    presentation::{ChatViewModel, MediaPlayerViewModel, MediaTarget},
     theme::{CrangramPalette, text_style},
     widgets::{format_bytes, format_compact_u32, format_duration, single_line_options},
 };
@@ -125,24 +125,30 @@ pub(crate) fn MessageMetaRow(meta: VoiceMeta, palette: CrangramPalette) {
     );
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "constructs annotated spans with spoiler/hashtag interactive callbacks"
-)]
+#[derive(Clone, Copy, PartialEq)]
+struct MessageLinks {
+    vm: Handle<ChatViewModel>,
+    player: Handle<MediaPlayerViewModel>,
+    target: Option<MediaTarget>,
+}
+
 fn build_rich_text(
     text: &str,
     entities: &[TextSpan],
-    message_id: i64,
+    message: &crangram_client::ChatMessage,
     revealed: bool,
-    outgoing: bool,
     revealed_spoilers: MutableState<BTreeSet<i64>>,
     palette: CrangramPalette,
-    vm: Handle<ChatViewModel>,
+    links: MessageLinks,
 ) -> AnnotatedString {
+    let message_id = message.id;
+    let outgoing = message.outgoing;
+    let MessageLinks { vm, player, target } = links;
     enum InteractiveSpan<'a> {
         Url(&'a str),
         TelegramLink(&'a str),
         SearchTag(&'a str),
+        Timestamp(MediaTarget, std::time::Duration),
         Spoiler,
     }
 
@@ -173,6 +179,20 @@ fn build_rich_text(
             }
         })
         .collect();
+    if let Some(target) = target {
+        let spoilers = if revealed {
+            crangram_client::SpoilerVisibility::Revealed
+        } else {
+            crangram_client::SpoilerVisibility::Hidden
+        };
+        for cue in crangram_client::MediaTime::in_text(text, entities, target.duration, spoilers) {
+            interactive.push((
+                cue.range.start,
+                cue.range.end,
+                InteractiveSpan::Timestamp(target, cue.position),
+            ));
+        }
+    }
     interactive.sort_by_key(|&(start, _, _)| start);
 
     let mut builder = AnnotatedString::builder();
@@ -205,6 +225,10 @@ fn build_rich_text(
                     }),
                 }
             }
+            InteractiveSpan::Timestamp(target, position) => LinkAnnotation::Clickable {
+                tag: format!("media-time-{message_id}-{start}"),
+                handler: Rc::new(move || player.get().on_timestamp(target, position)),
+            },
             InteractiveSpan::Spoiler => LinkAnnotation::Clickable {
                 tag: format!("spoiler-{message_id}"),
                 handler: Rc::new(move || {
@@ -214,7 +238,20 @@ fn build_rich_text(
                 }),
             },
         };
+        let timestamp = matches!(&kind, InteractiveSpan::Timestamp(..));
         builder = builder.with_link(annotation, |b| b.append(slice));
+        if timestamp {
+            // The bright band of the glass wallpaper can cross either bubble.
+            builder = builder.add_style(
+                SpanStyle {
+                    color: Some(palette.bubble_out_link),
+                    font_weight: Some(FontWeight::SEMI_BOLD),
+                    text_decoration: Some(TextDecoration::UNDERLINE),
+                    ..SpanStyle::default()
+                },
+                start..end,
+            );
+        }
         cursor = end;
     }
     if cursor < text.len() {
@@ -321,7 +358,13 @@ pub(crate) fn RichMessageBody(
     revealed_spoilers: MutableState<BTreeSet<i64>>,
     palette: CrangramPalette,
     vm: Handle<ChatViewModel>,
+    player: Handle<MediaPlayerViewModel>,
 ) {
+    let links = MessageLinks {
+        vm,
+        player,
+        target: player.get().target(chat, message),
+    };
     let mut cursor = 0;
     let mut blocks = message
         .entities
@@ -336,7 +379,7 @@ pub(crate) fn RichMessageBody(
             PartMode::Body,
             revealed_spoilers,
             palette,
-            vm,
+            links,
         );
         return;
     }
@@ -358,7 +401,7 @@ pub(crate) fn RichMessageBody(
                 PartMode::Body,
                 revealed_spoilers,
                 palette,
-                vm,
+                links,
             );
         }
         key((chat, message.id, block.start, block.end), || {
@@ -376,7 +419,7 @@ pub(crate) fn RichMessageBody(
                 mode,
                 revealed_spoilers,
                 palette,
-                vm,
+                links,
             );
             crate::widgets::PillButton(
                 if shown {
@@ -401,7 +444,7 @@ pub(crate) fn RichMessageBody(
             PartMode::Body,
             revealed_spoilers,
             palette,
-            vm,
+            links,
         );
     }
 }
@@ -421,8 +464,9 @@ fn MessagePart(
     mode: PartMode,
     revealed_spoilers: MutableState<BTreeSet<i64>>,
     palette: CrangramPalette,
-    vm: Handle<ChatViewModel>,
+    links: MessageLinks,
 ) {
+    let vm = links.vm;
     let message_id = message.id;
     let full = range.start == 0 && range.end == message.text.len();
     let spans: std::borrow::Cow<'_, [TextSpan]> = if full {
@@ -443,12 +487,11 @@ fn MessagePart(
     let annotated = build_rich_text(
         &message.text[range.clone()],
         &spans,
-        message_id,
+        message,
         is_revealed,
-        message.outgoing,
         revealed_spoilers,
         palette,
-        vm,
+        links,
     );
     let style = text_style(14.0, FontWeight::NORMAL, palette.text_primary);
     if mode == PartMode::Preview {
@@ -641,6 +684,7 @@ pub(crate) fn AttachmentView(
                 speed: ctx.voice_speed,
                 outgoing: ctx.outgoing,
                 meta: ctx.voice_meta,
+                media_vm: ctx.media_vm,
             },
             palette,
             vm,
@@ -947,6 +991,7 @@ fn PhotoPlaceholder(
 
 #[derive(Clone, PartialEq)]
 struct VoiceViewData {
+    media_vm: Handle<MediaPlayerViewModel>,
     chat: ChatId,
     message_id: i64,
     duration_secs: i32,
@@ -1006,7 +1051,7 @@ fn VoiceNoteAttachment(data: VoiceViewData, palette: CrangramPalette, vm: Handle
                 },
                 40.0,
                 palette,
-                move || vm.get().on_toggle_voice_playback(chat, message_id),
+                move || data.media_vm.get().on_voice(chat, message_id),
             );
             let bars_col = data.waveform.clone();
             let dur_col = time_label.clone();

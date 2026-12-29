@@ -232,6 +232,7 @@ pub(crate) fn MediaAlbumBubble(
                                             revealed_spoilers,
                                             palette,
                                             vm,
+                                            media_vm,
                                         );
                                     },
                                 );

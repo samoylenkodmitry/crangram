@@ -438,7 +438,12 @@ pub(crate) fn handle_stop_voice_recording(c: &mut TelegramClient, chat: ChatId) 
     c.mark_dirty();
 }
 
-pub(crate) fn handle_toggle_voice_playback(c: &mut TelegramClient, chat: ChatId, message_id: i64) {
+pub(crate) fn handle_voice_playback(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    message_id: i64,
+    position: Option<std::time::Duration>,
+) {
     let msg_opt = if let ChatId::Secret(secret_id) = chat {
         c.secret_messages
             .get(&secret_id)
@@ -449,19 +454,39 @@ pub(crate) fn handle_toggle_voice_playback(c: &mut TelegramClient, chat: ChatId,
             .and_then(|list| list.iter().find(|msg| msg.id == message_id))
             .or_else(|| super::discussion::find_message(c, chat, message_id))
     };
-    let ogg_opt = msg_opt.and_then(|msg| match &msg.attachment {
-        Some(MessageAttachment::VoiceNote { ogg_bytes, .. }) => ogg_bytes.clone(),
+    let ogg_opt = match msg_opt.and_then(|msg| msg.attachment.as_ref()) {
+        Some(MessageAttachment::VoiceNote {
+            ogg_bytes,
+            duration_secs,
+            ..
+        }) => {
+            if position
+                .is_some_and(|at| at.as_secs() >= u64::try_from(*duration_secs).unwrap_or_default())
+            {
+                return;
+            }
+            ogg_bytes.clone()
+        }
         Some(MessageAttachment::Audio {
             downloaded: true, ..
-        }) => load_cached_message_media(chat, message_id),
-        _ => None,
-    });
+        }) if position.is_none() => load_cached_message_media(chat, message_id),
+        _ => return,
+    };
     let Some(ogg) = ogg_opt else {
         c.status_banner = Some("Voice note is still downloading".to_owned());
         c.mark_dirty();
         return;
     };
-    if let Err(err) = c.voice_player.toggle(chat, message_id, &ogg, &mut c.audio) {
+    let result = match position {
+        Some(at) => c
+            .voice_player
+            .play_from(chat, message_id, &ogg, at, &mut c.audio),
+        None => c
+            .voice_player
+            .toggle(chat, message_id, &ogg, &mut c.audio)
+            .map(|_| ()),
+    };
+    if let Err(err) = result {
         c.status_banner = Some(err.to_string());
     }
     c.mark_dirty();
