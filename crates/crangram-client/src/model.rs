@@ -197,6 +197,8 @@ impl DirtySlices {
     pub const EPHEMERAL_MEDIA: Self = Self(1 << 22);
     /// Custom emoji pack search, message effects, or animated effect/reaction bursts changed (`C08`).
     pub const EFFECTS_DICE_EMOJI: Self = Self(1 << 23);
+    /// Channel or supergroup statistics and post public forwards modal state changed (`G10`).
+    pub const CHAT_STATS: Self = Self(1 << 24);
     /// Every snapshot domain changed.
     pub const ALL: Self = Self(u32::MAX);
 
@@ -1761,6 +1763,8 @@ pub struct AppSnapshot {
     pub chat_invites: Option<crate::ChatInvitesState>,
     /// Open supergroup/channel admin event log and antispam dialog state (`G07`).
     pub admin_log: crate::AdminLogState,
+    /// Open channel/supergroup statistics and post public forwards modal state (`G10`).
+    pub chat_stats: crate::ChatStatsState,
     /// Open group/channel moderation & permissions dialog state.
     pub group_moderation: crate::GroupModerationState,
     /// Open group/channel member search, invite, and removal dialog state (`G04`).
@@ -3165,6 +3169,36 @@ pub enum ClientCommand {
     },
     /// Closes the admin event log modal.
     CloseAdminLog,
+    /// Opens channel or supergroup statistics (`stats.getBroadcastStats` / `stats.getMegagroupStats`, `G10`).
+    OpenChatStats {
+        /// Target broadcast channel or supergroup.
+        chat: ChatId,
+    },
+    /// Closes the channel/supergroup statistics modal.
+    CloseChatStats,
+    /// Resolves a deferred statistics graph token (`stats.loadAsyncGraph`, `G10`).
+    LoadStatsAsyncGraph {
+        /// Target chart slot to populate.
+        slot: crate::StatsGraphSlot,
+        /// Opaque async graph token returned by Telegram.
+        token: String,
+    },
+    /// Opens per-post statistics and public forwards (`stats.getMessageStats` + `stats.getMessagePublicForwards`, `G10`).
+    OpenMessageStats {
+        /// Broadcast channel containing the post.
+        chat: ChatId,
+        /// Server message ID of the post.
+        message_id: i32,
+    },
+    /// Loads the next paginated slice of public forwards for the currently inspected post (`G10`).
+    LoadMorePublicForwards {
+        /// Broadcast channel containing the post.
+        chat: ChatId,
+        /// Server message ID of the post.
+        message_id: i32,
+    },
+    /// Closes the post statistics drill-down while keeping the channel overview open.
+    CloseMessageStats,
     /// Toggles Telegram Aggressive Anti-Spam (`channels.toggleAntiSpam`).
     SetChannelAntiSpam {
         /// Target supergroup.

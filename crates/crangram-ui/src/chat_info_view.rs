@@ -462,6 +462,18 @@ fn ChatInfoContents(
                                         if matches!(chat, ChatId::Channel(_)) {
                                             GlassVerticalDivider(palette, 26.0);
                                             ProfileAction(
+                                                IconKind::Stats,
+                                                "Statistics",
+                                                "chat-info-stats-btn",
+                                                palette,
+                                                move || {
+                                                    services.get().telegram.dispatch(
+                                                        ClientCommand::OpenChatStats { chat },
+                                                    );
+                                                },
+                                            );
+                                            GlassVerticalDivider(palette, 26.0);
+                                            ProfileAction(
                                                 IconKind::Shield,
                                                 "Admin Log",
                                                 "chat-info-admin-log",

@@ -18,6 +18,14 @@ mod calendar;
 pub use calendar::{CalendarPage, CalendarSource, CalendarStatus, CalendarWindow};
 mod cdn;
 pub mod chat_settings;
+mod chat_stats;
+pub use chat_stats::{
+    BroadcastStatsSummary, ChatStatsPayload, ChatStatsState, MegagroupStatsSummary,
+    MessageStatsSummary, PUBLIC_FORWARDS_PAGE_LIMIT, PostInteractionRow, PublicForwardEntry,
+    StatsDateRange, StatsGraphCard, StatsGraphSeries, StatsGraphSlot, StatsGraphState,
+    StatsMetricValue, StatsPercentMetric, TopGroupAdmin, TopGroupInviter, TopGroupPoster,
+    parse_stats_graph_json,
+};
 pub mod checklists;
 pub mod client;
 pub mod contacts_manage;

@@ -7,6 +7,7 @@ mod blocked;
 mod bot_interactions;
 mod chat_info;
 mod chat_settings;
+mod chat_stats;
 mod chat_tools;
 mod checklists;
 mod deep_link_preview;
@@ -707,6 +708,29 @@ pub(crate) enum PendingRpc {
         generation: u64,
     },
     GetAdminLog(Box<admin_log::AdminLogQueryPending>),
+    GetBroadcastStats {
+        chat: ChatId,
+        seq: u64,
+    },
+    GetMegagroupStats {
+        chat: ChatId,
+        seq: u64,
+    },
+    LoadStatsAsyncGraph {
+        slot: crate::StatsGraphSlot,
+        seq: u64,
+    },
+    GetMessageStats {
+        chat: ChatId,
+        message_id: i32,
+        seq: u64,
+    },
+    GetMessagePublicForwards {
+        chat: ChatId,
+        message_id: i32,
+        seq: u64,
+        mode: chat_stats::ForwardsPageMode,
+    },
     ToggleAntiSpam {
         chat: ChatId,
         setting: admin_log::AntiSpamSetting,
@@ -987,6 +1011,7 @@ pub struct TelegramClient {
     pub(crate) admin_log: crate::AdminLogState,
     pub(crate) admin_log_user_cache: HashMap<i64, i64>,
     pub(crate) admin_log_load_gen: u64,
+    pub(crate) chat_stats: chat_stats::ChatStatsStore,
     pub(crate) group_moderation: crate::GroupModerationState,
     pub(crate) moderation_user_cache: HashMap<i64, i64>,
     pub(crate) member_actions: crate::MemberActionsState,
@@ -1342,6 +1367,7 @@ impl TelegramClient {
             admin_log: crate::AdminLogState::default(),
             admin_log_user_cache: HashMap::new(),
             admin_log_load_gen: 0,
+            chat_stats: chat_stats::ChatStatsStore::default(),
             group_moderation: crate::GroupModerationState::default(),
             moderation_user_cache: HashMap::new(),
             member_actions: crate::MemberActionsState::default(),
@@ -2474,6 +2500,20 @@ impl TelegramClient {
             } => admin_log::handle_open_or_filter(self, chat, query, filter, admin_ids),
             ClientCommand::LoadMoreAdminLog { chat } => admin_log::handle_load_more(self, chat),
             ClientCommand::CloseAdminLog => admin_log::handle_close(self),
+            ClientCommand::OpenChatStats { chat } => {
+                chat_stats::handle_open_chat_stats(self, chat);
+            }
+            ClientCommand::CloseChatStats => chat_stats::handle_close_chat_stats(self),
+            ClientCommand::LoadStatsAsyncGraph { slot, token } => {
+                chat_stats::handle_load_async_graph(self, slot, token);
+            }
+            ClientCommand::OpenMessageStats { chat, message_id } => {
+                chat_stats::handle_open_message_stats(self, chat, message_id);
+            }
+            ClientCommand::LoadMorePublicForwards { chat, message_id } => {
+                chat_stats::handle_load_more_public_forwards(self, chat, message_id);
+            }
+            ClientCommand::CloseMessageStats => chat_stats::handle_close_message_stats(self),
             ClientCommand::SetChannelAntiSpam { chat, enabled } => {
                 let setting = if enabled {
                     admin_log::AntiSpamSetting::Enabled
@@ -2982,6 +3022,7 @@ impl TelegramClient {
                 reactions::on_disconnect(self);
                 bot_interactions::on_disconnect(self);
                 stickers_gifs::on_disconnect(self);
+                chat_stats::on_disconnect(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
                 self.dialogs_loading = false;
@@ -3521,6 +3562,30 @@ impl TelegramClient {
             }
             PendingRpc::GetAdminLog(pending) => {
                 admin_log::on_admin_log_result(self, *pending, body);
+            }
+            PendingRpc::GetBroadcastStats { chat, seq } => {
+                chat_stats::on_broadcast_stats(self, chat, seq, body);
+            }
+            PendingRpc::GetMegagroupStats { chat, seq } => {
+                chat_stats::on_megagroup_stats(self, chat, seq, body);
+            }
+            PendingRpc::LoadStatsAsyncGraph { slot, seq } => {
+                chat_stats::on_async_graph(self, slot, seq, body);
+            }
+            PendingRpc::GetMessageStats {
+                chat,
+                message_id,
+                seq,
+            } => {
+                chat_stats::on_message_stats(self, chat, message_id, seq, body);
+            }
+            PendingRpc::GetMessagePublicForwards {
+                chat,
+                message_id,
+                seq,
+                mode,
+            } => {
+                chat_stats::on_public_forwards(self, chat, message_id, seq, mode, body);
             }
             PendingRpc::ToggleAntiSpam { chat, setting } => {
                 admin_log::on_toggle_antispam_result(self, chat, setting, body, now_ms);
@@ -4335,6 +4400,29 @@ impl TelegramClient {
             }
             PendingRpc::GetAdminLog(pending) => {
                 admin_log::on_load_error(self, pending.chat, pending.generation, &error);
+                return;
+            }
+            PendingRpc::GetBroadcastStats { chat, seq }
+            | PendingRpc::GetMegagroupStats { chat, seq } => {
+                chat_stats::on_overview_error(self, chat, seq, &error);
+                return;
+            }
+            PendingRpc::LoadStatsAsyncGraph { slot, seq } => {
+                chat_stats::on_async_graph_error(self, slot, seq, &error);
+                return;
+            }
+            PendingRpc::GetMessageStats {
+                chat,
+                message_id,
+                seq,
+            }
+            | PendingRpc::GetMessagePublicForwards {
+                chat,
+                message_id,
+                seq,
+                ..
+            } => {
+                chat_stats::on_message_stats_error(self, chat, message_id, seq, &error);
                 return;
             }
             PendingRpc::ToggleAntiSpam { chat, .. }
@@ -5232,6 +5320,9 @@ impl TelegramClient {
             self.cached_snapshot.effects_dice_emoji =
                 self.effects_dice_emoji.snapshot(self.active_chat);
         }
+        if mask.intersects(DirtySlices::CHAT_STATS) {
+            self.cached_snapshot.chat_stats = self.chat_stats.state.clone();
+        }
     }
 }
 
@@ -5304,6 +5395,7 @@ fn empty_snapshot() -> AppSnapshot {
         chat_settings: crate::ChatSettingsState::default(),
         chat_invites: None,
         admin_log: crate::AdminLogState::default(),
+        chat_stats: crate::ChatStatsState::default(),
         group_moderation: crate::GroupModerationState::default(),
         member_actions: crate::MemberActionsState::default(),
         active_sessions: Vec::new(),
