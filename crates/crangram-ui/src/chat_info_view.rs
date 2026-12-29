@@ -163,6 +163,18 @@ fn ChatInfoContents(
     } else {
         InfoTabMode::Shared
     };
+    let chat_invites = services
+        .get()
+        .telegram
+        .chat_invites()
+        .collectAsStateWithLifecycle()
+        .get();
+    if let Some(invites_state) = chat_invites
+        && invites_state.chat == chat
+    {
+        crate::invite_links_dialog::ChatInvitesDialog(invites_state, services, palette);
+        return;
+    }
     let active_tab = info.active_tab;
     let action = profile.get().action().collectAsStateWithLifecycle().get();
     match &action {
@@ -815,6 +827,23 @@ fn ChatInfoContents(
                                                     },
                                                 );
                                             }
+                                        },
+                                    );
+                                }
+
+                                if !is_user && !chat.is_secret() {
+                                    PillButton(
+                                        "Invite Links & Requests".to_owned(),
+                                        palette.surface,
+                                        palette.accent_text,
+                                        Modifier::empty()
+                                            .fill_max_width()
+                                            .test_tag("chat-info-invites"),
+                                        move || {
+                                            services
+                                                .get()
+                                                .telegram
+                                                .dispatch(ClientCommand::LoadChatInvites(chat));
                                         },
                                     );
                                 }

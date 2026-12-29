@@ -19,6 +19,7 @@ mod expressions;
 mod file_reference;
 mod forwarding;
 mod global_search;
+mod invite_links;
 mod jump_date;
 mod messaging;
 mod mutes;
@@ -156,6 +157,23 @@ pub(crate) enum PendingRpc {
         emoji: String,
     },
     WriteSavedTags(i32),
+    GetExportedChatInvites {
+        chat: ChatId,
+        kind: invite_links::InviteListKind,
+    },
+    GetChatInviteImporters {
+        chat: ChatId,
+    },
+    ExportChatInvite {
+        chat: ChatId,
+    },
+    EditExportedChatInvite(invite_links::EditInvitePending),
+    DeleteExportedChatInvite {
+        chat: ChatId,
+        link: String,
+    },
+    HideChatJoinRequest(Box<invite_links::DecideJoinRequestPending>),
+    HideAllChatJoinRequests(Box<invite_links::DecideAllRequestsPending>),
     SearchContacts,
     SearchMembers {
         chat: ChatId,
@@ -397,6 +415,8 @@ pub struct TelegramClient {
     pub(crate) jump_target_message_id: Option<i64>,
     calendar: Option<Arc<crate::CalendarPage>>,
     pub(crate) chat_info: Option<ChatInfoView>,
+    pub(crate) chat_invites: Option<crate::ChatInvitesState>,
+    pub(crate) invite_requester_cache: HashMap<i64, enums::InputUser>,
     pub(crate) active_sessions: Vec<ActiveSessionSummary>,
     pub(crate) sessions_loading: bool,
     pub(crate) blocked: Arc<crate::model::BlockedPeers>,
@@ -585,6 +605,8 @@ impl TelegramClient {
             jump_target_message_id: None,
             calendar: None,
             chat_info: None,
+            chat_invites: None,
+            invite_requester_cache: HashMap::new(),
             active_sessions: Vec::new(),
             sessions_loading: false,
             blocked: Default::default(),
@@ -1086,6 +1108,29 @@ impl TelegramClient {
             } => polls::handle_open_poll_voters(self, chat, message_id, option),
             ClientCommand::LoadMorePollVoters => polls::handle_load_more_poll_voters(self),
             ClientCommand::ClosePollVoters => polls::handle_close_poll_voters(self),
+            ClientCommand::LoadChatInvites(chat) => {
+                invite_links::handle_load_chat_invites(self, chat);
+            }
+            ClientCommand::CloseChatInvites => invite_links::handle_close_chat_invites(self),
+            ClientCommand::CreateInviteLink(spec) => {
+                invite_links::handle_create_invite_link(self, spec);
+            }
+            ClientCommand::EditInviteLink(spec) => {
+                invite_links::handle_edit_invite_link(self, spec);
+            }
+            ClientCommand::DeleteRevokedInviteLink { chat, link } => {
+                invite_links::handle_delete_revoked_link(self, chat, link);
+            }
+            ClientCommand::DecideJoinRequest {
+                chat,
+                user_id,
+                decision,
+            } => invite_links::handle_decide_join_request(self, chat, user_id, decision),
+            ClientCommand::DecideAllJoinRequests {
+                chat,
+                link,
+                decision,
+            } => invite_links::handle_decide_all_join_requests(self, chat, link, decision),
         }
     }
 
@@ -1230,6 +1275,7 @@ impl TelegramClient {
                 dialog_mark::disconnected(self);
                 blocked::disconnected(self);
                 polls::on_disconnect(self);
+                invite_links::on_disconnect(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
                 self.dialogs_loading = false;
@@ -1292,6 +1338,27 @@ impl TelegramClient {
             PendingRpc::Saved(job) => saved::receive(self, job, body),
             PendingRpc::ReadSavedTags { id, emoji } => saved::update_tag(self, id, emoji, body),
             PendingRpc::WriteSavedTags(_) => sync::handle_updates_bytes(self, body, now_ms),
+            PendingRpc::GetExportedChatInvites { chat, kind } => {
+                invite_links::on_exported_invites_result(self, chat, kind, body);
+            }
+            PendingRpc::GetChatInviteImporters { chat } => {
+                invite_links::on_invite_importers_result(self, chat, body);
+            }
+            PendingRpc::ExportChatInvite { chat } => {
+                invite_links::on_export_invite_result(self, chat, body);
+            }
+            PendingRpc::EditExportedChatInvite(pending) => {
+                invite_links::on_edit_invite_result(self, pending, body);
+            }
+            PendingRpc::DeleteExportedChatInvite { chat, link } => {
+                invite_links::on_delete_invite_result(self, chat, &link, body);
+            }
+            PendingRpc::HideChatJoinRequest(pending) => {
+                invite_links::on_decide_join_request_result(self, *pending, body, now_ms);
+            }
+            PendingRpc::HideAllChatJoinRequests(pending) => {
+                invite_links::on_decide_all_requests_result(self, *pending, body, now_ms);
+            }
             PendingRpc::SearchMembers { chat } => member_directory::receive(self, chat, body),
             PendingRpc::SearchContacts => sync::on_contact_search(self, body),
             PendingRpc::UpdateProfile {
@@ -1655,6 +1722,25 @@ impl TelegramClient {
             }
             PendingRpc::GetPollVotes { request_id, .. } => {
                 polls::on_poll_votes_rpc_error(self, request_id, &error);
+                return;
+            }
+            PendingRpc::GetExportedChatInvites { chat, .. }
+            | PendingRpc::GetChatInviteImporters { chat }
+            | PendingRpc::ExportChatInvite { chat }
+            | PendingRpc::DeleteExportedChatInvite { chat, .. } => {
+                invite_links::on_invite_rpc_error(self, chat, &error);
+                return;
+            }
+            PendingRpc::EditExportedChatInvite(pending) => {
+                invite_links::on_invite_rpc_error(self, pending.chat, &error);
+                return;
+            }
+            PendingRpc::HideChatJoinRequest(pending) => {
+                invite_links::on_invite_rpc_error(self, pending.chat, &error);
+                return;
+            }
+            PendingRpc::HideAllChatJoinRequests(pending) => {
+                invite_links::on_invite_rpc_error(self, pending.chat, &error);
                 return;
             }
             PendingRpc::GetAllStickers
@@ -2156,6 +2242,7 @@ impl TelegramClient {
 
         if mask.intersects(DirtySlices::CHAT_INFO) {
             self.cached_snapshot.chat_info = self.chat_info.clone();
+            self.cached_snapshot.chat_invites = self.chat_invites.clone();
         }
 
         if mask.intersects(DirtySlices::ACCOUNT_SETTINGS) {
@@ -2248,6 +2335,7 @@ fn empty_snapshot() -> AppSnapshot {
         member_directory: None,
         jump_target_message_id: None,
         chat_info: None,
+        chat_invites: None,
         active_sessions: Vec::new(),
         sessions_loading: false,
         blocked: Default::default(),

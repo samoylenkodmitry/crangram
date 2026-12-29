@@ -1529,6 +1529,8 @@ pub struct AppSnapshot {
     pub jump_target_message_id: Option<i64>,
     /// Open chat/user/channel info sheet state, if any.
     pub chat_info: Option<ChatInfoView>,
+    /// Open group/channel invite links and pending join requests state (`G06`).
+    pub chat_invites: Option<crate::ChatInvitesState>,
     /// Active Telegram sessions loaded for Settings -> Devices.
     pub active_sessions: Vec<ActiveSessionSummary>,
     /// Whether active sessions are currently being fetched from Telegram.
@@ -2177,4 +2179,37 @@ pub enum ClientCommand {
     LoadMorePollVoters,
     /// Closes the active voter list modal.
     ClosePollVoters,
+    /// Loads active/revoked invite links and pending join requests for a group or channel (`G06`).
+    LoadChatInvites(ChatId),
+    /// Closes the active invite links and join requests modal.
+    CloseChatInvites,
+    /// Creates a new invite link with optional title, expiration, usage limit, or approval (`messages.exportChatInvite`).
+    CreateInviteLink(crate::CreateInviteLinkSpec),
+    /// Edits or revokes an existing invite link (`messages.editExportedChatInvite`).
+    EditInviteLink(crate::EditInviteLinkSpec),
+    /// Permanently deletes a revoked invite link (`messages.deleteExportedChatInvite`).
+    DeleteRevokedInviteLink {
+        /// Target group or channel.
+        chat: ChatId,
+        /// Exact revoked invite URL.
+        link: String,
+    },
+    /// Approves or declines a single pending join request (`messages.hideChatJoinRequest`).
+    DecideJoinRequest {
+        /// Target group or channel.
+        chat: ChatId,
+        /// Requesting Telegram user ID.
+        user_id: i64,
+        /// Approve or decline decision.
+        decision: crate::JoinRequestDecision,
+    },
+    /// Approves or declines all pending join requests, optionally scoped to one link (`messages.hideAllChatJoinRequests`).
+    DecideAllJoinRequests {
+        /// Target group or channel.
+        chat: ChatId,
+        /// Optional invite link filter (`None` applies to all pending requests).
+        link: Option<String>,
+        /// Approve or decline decision.
+        decision: crate::JoinRequestDecision,
+    },
 }

@@ -1,0 +1,417 @@
+//! Group/channel invite link management and pending join request review (`G06`) verified
+//! through public client commands against an in-memory MTProto data center.
+
+use std::sync::{Arc, Mutex};
+
+use crangram_client::{
+    ChatId, ClientCommand, CreateInviteLinkSpec, EditInviteLinkSpec, JoinRequestDecision,
+};
+use crangram_tl::{
+    TlDeserialize, TlSerialize,
+    api::{
+        enums,
+        functions::messages::{
+            DeleteExportedChatInvite, EditExportedChatInvite, ExportChatInvite,
+            GetChatInviteImporters, GetExportedChatInvites, HideAllChatJoinRequests,
+            HideChatJoinRequest,
+        },
+        types,
+    },
+};
+
+use super::support::{Reply, SignedIn, blobs::lock};
+
+fn sample_user(id: i64, first_name: &str, access_hash: i64) -> enums::User {
+    enums::User::User(Box::new(types::User {
+        self_: false,
+        contact: false,
+        mutual_contact: false,
+        deleted: false,
+        bot: false,
+        bot_chat_history: false,
+        bot_nochats: false,
+        verified: false,
+        restricted: false,
+        min: false,
+        bot_inline_geo: false,
+        support: false,
+        scam: false,
+        apply_min_photo: false,
+        fake: false,
+        bot_attach_menu: false,
+        premium: false,
+        attach_menu_enabled: false,
+        bot_can_edit: false,
+        close_friend: false,
+        stories_hidden: false,
+        stories_unavailable: false,
+        contact_require_premium: false,
+        bot_business: false,
+        bot_has_main_app: false,
+        bot_forum_view: false,
+        bot_forum_can_manage_topics: false,
+        bot_can_manage_bots: false,
+        bot_guestchat: false,
+        bot_guard: false,
+        bot_forum_sidebar: false,
+        id,
+        access_hash: Some(access_hash),
+        first_name: Some(first_name.into()),
+        last_name: None,
+        username: None,
+        phone: None,
+        photo: None,
+        status: None,
+        bot_info_version: None,
+        restriction_reason: None,
+        bot_inline_placeholder: None,
+        lang_code: None,
+        emoji_status: None,
+        usernames: None,
+        stories_max_id: None,
+        color: None,
+        profile_color: None,
+        bot_active_users: None,
+        bot_verification_icon: None,
+        send_paid_messages_stars: None,
+        linked_community_id: None,
+    }))
+}
+
+fn exported(
+    link: &str,
+    title: Option<&str>,
+    revoked: bool,
+    permanent: bool,
+    request_needed: bool,
+    usage_limit: Option<i32>,
+    expire_date: Option<i32>,
+) -> enums::ExportedChatInvite {
+    enums::ExportedChatInvite::ChatInviteExported(Box::new(types::ChatInviteExported {
+        revoked,
+        permanent,
+        request_needed,
+        link: link.into(),
+        admin_id: 1,
+        date: 1_700_000_000,
+        start_date: None,
+        expire_date,
+        usage_limit,
+        usage: Some(0),
+        requested: Some(if request_needed { 2 } else { 0 }),
+        subscription_expired: None,
+        title: title.map(str::to_owned),
+        subscription_pricing: None,
+    }))
+}
+
+#[test]
+fn invite_links_crud_validation_replacement_and_join_request_approval() {
+    let created_specs = Arc::new(Mutex::new(Vec::<(bool, Option<i32>, Option<i32>)>::new()));
+    let decided_users = Arc::new(Mutex::new(Vec::<(i64, bool)>::new()));
+    let deleted_links = Arc::new(Mutex::new(Vec::<String>::new()));
+    let bulk_decisions = Arc::new(Mutex::new(Vec::<bool>::new()));
+    let fail_next_decision = Arc::new(Mutex::new(true));
+
+    let create_dc = Arc::clone(&created_specs);
+    let decide_dc = Arc::clone(&decided_users);
+    let delete_dc = Arc::clone(&deleted_links);
+    let bulk_dc = Arc::clone(&bulk_decisions);
+    let fail_dc = Arc::clone(&fail_next_decision);
+
+    let group = ChatId::Group(404);
+    let mut app = SignedIn::new(move |data| {
+        if let Ok(req) = GetExportedChatInvites::from_bytes(data) {
+            let invites = if req.revoked {
+                vec![exported(
+                    "https://t.me/+oldrevoked",
+                    Some("Old"),
+                    true,
+                    false,
+                    false,
+                    None,
+                    None,
+                )]
+            } else {
+                vec![exported(
+                    "https://t.me/+primary",
+                    None,
+                    false,
+                    true,
+                    false,
+                    None,
+                    None,
+                )]
+            };
+            return Reply::Result(
+                types::messages::ExportedChatInvites {
+                    count: 1,
+                    invites,
+                    users: vec![],
+                }
+                .to_bytes(),
+            );
+        }
+        if GetChatInviteImporters::from_bytes(data).is_ok() {
+            return Reply::Result(
+                types::messages::ChatInviteImporters {
+                    count: 2,
+                    importers: vec![
+                        types::ChatInviteImporter {
+                            requested: true,
+                            via_chatlist: false,
+                            user_id: 801,
+                            date: 1_700_000_100,
+                            about: Some("Rust dev".into()),
+                            approved_by: None,
+                        },
+                        types::ChatInviteImporter {
+                            requested: true,
+                            via_chatlist: false,
+                            user_id: 802,
+                            date: 1_700_000_200,
+                            about: None,
+                            approved_by: None,
+                        },
+                    ],
+                    users: vec![
+                        sample_user(801, "Ada", 88_001),
+                        sample_user(802, "Grace", 88_002),
+                    ],
+                }
+                .to_bytes(),
+            );
+        }
+        if let Ok(req) = ExportChatInvite::from_bytes(data) {
+            lock(&create_dc).push((req.request_needed, req.usage_limit, req.expire_date));
+            return Reply::Result(
+                exported(
+                    "https://t.me/+teaminvite",
+                    req.title.as_deref(),
+                    false,
+                    false,
+                    req.request_needed,
+                    req.usage_limit,
+                    req.expire_date,
+                )
+                .to_bytes(),
+            );
+        }
+        if let Ok(req) = EditExportedChatInvite::from_bytes(data) {
+            if req.revoked && req.link == "https://t.me/+primary" {
+                return Reply::Result(
+                    enums::messages::ExportedChatInvite::Replaced(
+                        types::messages::ExportedChatInviteReplaced {
+                            invite: exported(
+                                "https://t.me/+primary",
+                                None,
+                                true,
+                                true,
+                                false,
+                                None,
+                                None,
+                            ),
+                            new_invite: exported(
+                                "https://t.me/+primary_v2",
+                                None,
+                                false,
+                                true,
+                                false,
+                                None,
+                                None,
+                            ),
+                            users: vec![],
+                        },
+                    )
+                    .to_bytes(),
+                );
+            }
+            return Reply::Result(
+                enums::messages::ExportedChatInvite::ExportedChatInvite(
+                    types::messages::ExportedChatInvite {
+                        invite: exported(
+                            &req.link,
+                            req.title.as_deref(),
+                            req.revoked,
+                            false,
+                            req.request_needed.unwrap_or(false),
+                            req.usage_limit,
+                            req.expire_date,
+                        ),
+                        users: vec![],
+                    },
+                )
+                .to_bytes(),
+            );
+        }
+        if let Ok(req) = DeleteExportedChatInvite::from_bytes(data) {
+            lock(&delete_dc).push(req.link);
+            return Reply::Result(true.to_bytes());
+        }
+        if let Ok(req) = HideChatJoinRequest::from_bytes(data) {
+            let uid = match req.user_id {
+                enums::InputUser::InputUser(u) => {
+                    assert_ne!(u.access_hash, 0, "requester access_hash must be resolved");
+                    u.user_id
+                }
+                _ => 0,
+            };
+            lock(&decide_dc).push((uid, req.approved));
+            let mut should_fail = lock(&fail_dc);
+            if *should_fail {
+                *should_fail = false;
+                return Reply::Error(400, "USER_ALREADY_PARTICIPANT".into());
+            }
+            return Reply::Result(enums::Updates::TooLong(types::UpdatesTooLong).to_bytes());
+        }
+        if let Ok(req) = HideAllChatJoinRequests::from_bytes(data) {
+            lock(&bulk_dc).push(req.approved);
+            return Reply::Result(enums::Updates::TooLong(types::UpdatesTooLong).to_bytes());
+        }
+        Reply::Silence
+    });
+
+    // 1. Load active links, revoked links, and pending join requests.
+    app.client.dispatch(ClientCommand::LoadChatInvites(group));
+    app.client.tick();
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref().chat_invites.as_ref().is_some_and(|s| {
+            !s.loading && !s.active_links.is_empty() && s.pending_requests.len() == 2
+        })
+    }));
+
+    // 2. Reject invalid combination (request_needed + usage_limit) client-side with zero RPC.
+    app.client
+        .dispatch(ClientCommand::CreateInviteLink(CreateInviteLinkSpec {
+            chat: group,
+            title: Some("Bad".into()),
+            expire_date: None,
+            usage_limit: Some(5),
+            request_needed: true,
+        }));
+    app.client.tick();
+    assert!(lock(&created_specs).is_empty());
+    assert!(
+        app.client
+            .snapshot_ref()
+            .chat_invites
+            .as_ref()
+            .and_then(|s| s.error.as_ref())
+            .is_some()
+    );
+
+    // 3. Create valid limited + expiring invite link.
+    app.client
+        .dispatch(ClientCommand::CreateInviteLink(CreateInviteLinkSpec {
+            chat: group,
+            title: Some("Launch Team".into()),
+            expire_date: Some(1_700_086_400),
+            usage_limit: Some(10),
+            request_needed: false,
+        }));
+    app.client.tick();
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref().chat_invites.as_ref().is_some_and(|s| {
+            !s.busy
+                && s.active_links
+                    .iter()
+                    .any(|l| l.link == "https://t.me/+teaminvite")
+        })
+    }));
+
+    // 4. Revoking primary permanent link handles ExportedChatInviteReplaced cleanly.
+    app.client
+        .dispatch(ClientCommand::EditInviteLink(EditInviteLinkSpec {
+            chat: group,
+            link: "https://t.me/+primary".into(),
+            title: None,
+            expire_date: None,
+            usage_limit: None,
+            request_needed: false,
+            revoke: true,
+        }));
+    app.client.tick();
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref().chat_invites.as_ref().is_some_and(|s| {
+            !s.busy
+                && s.active_links
+                    .iter()
+                    .any(|l| l.link == "https://t.me/+primary_v2")
+                && s.revoked_links
+                    .iter()
+                    .any(|l| l.link == "https://t.me/+primary")
+        })
+    }));
+
+    // 5. Deleting a revoked link removes it after server confirmation.
+    app.client.dispatch(ClientCommand::DeleteRevokedInviteLink {
+        chat: group,
+        link: "https://t.me/+oldrevoked".into(),
+    });
+    app.client.tick();
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref().chat_invites.as_ref().is_some_and(|s| {
+            !s.busy
+                && !s
+                    .revoked_links
+                    .iter()
+                    .any(|l| l.link == "https://t.me/+oldrevoked")
+        })
+    }));
+    assert_eq!(
+        *lock(&deleted_links),
+        vec!["https://t.me/+oldrevoked".to_owned()]
+    );
+
+    // 6. Failed approval keeps requester in pending list; retry succeeds and decrements total.
+    app.client.dispatch(ClientCommand::DecideJoinRequest {
+        chat: group,
+        user_id: 801,
+        decision: JoinRequestDecision::Approve,
+    });
+    app.client.tick();
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .chat_invites
+            .as_ref()
+            .is_some_and(|s| !s.busy && s.error.is_some())
+    }));
+    assert_eq!(
+        app.client
+            .snapshot_ref()
+            .chat_invites
+            .as_ref()
+            .expect("invites")
+            .pending_requests
+            .len(),
+        2
+    );
+
+    app.client.dispatch(ClientCommand::DecideJoinRequest {
+        chat: group,
+        user_id: 801,
+        decision: JoinRequestDecision::Approve,
+    });
+    app.client.tick();
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .chat_invites
+            .as_ref()
+            .is_some_and(|s| !s.busy && s.pending_requests.len() == 1)
+    }));
+
+    // 7. Decline all remaining requests via hideAllChatJoinRequests.
+    app.client.dispatch(ClientCommand::DecideAllJoinRequests {
+        chat: group,
+        link: None,
+        decision: JoinRequestDecision::Decline,
+    });
+    app.client.tick();
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .chat_invites
+            .as_ref()
+            .is_some_and(|s| !s.busy && s.pending_requests.is_empty())
+    }));
+    assert_eq!(*lock(&bulk_decisions), vec![false]);
+}
