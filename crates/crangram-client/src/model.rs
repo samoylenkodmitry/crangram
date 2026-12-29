@@ -284,6 +284,14 @@ pub enum ConnectionStatus {
     Error(String),
 }
 
+impl ConnectionStatus {
+    /// Whether the primary link can take new requests during this phase.
+    #[must_use]
+    pub const fn can_submit_message(&self) -> bool {
+        matches!(self, Self::Syncing | Self::Connected)
+    }
+}
+
 /// Contact notification preference for new accounts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JoinNotification {
@@ -530,6 +538,34 @@ pub struct PollOptionView {
     pub correct: bool,
 }
 
+/// Author's choice of presentation for a new attachment.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AttachmentKind {
+    /// Let the media type choose a photo, video, audio or document bubble.
+    #[default]
+    Media,
+    /// Keep the original bytes and filename as a document.
+    File,
+}
+
+/// The specific message and optional selection addressed by an uploaded file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AttachmentReply {
+    /// Message identifier in the destination thread.
+    pub message_id: i64,
+    /// Selected text with its Telegram UTF-16 offset.
+    pub quote: Option<crate::MessageQuote>,
+}
+
+/// Choices that must survive a platform picker and an asynchronous read.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AttachmentOptions {
+    /// How Telegram should present the attachment.
+    pub kind: AttachmentKind,
+    /// Optional original message or excerpt.
+    pub reply: Option<AttachmentReply>,
+}
+
 /// Media attachment displayed inside a message bubble.
 #[derive(Clone, Debug, PartialEq)]
 pub enum MessageAttachment {
@@ -723,8 +759,19 @@ pub enum DeliveryState {
     Sent,
     /// Read by the peer.
     Read,
+    /// The cloud message lost its receipt. The original request can be retried.
+    Unconfirmed,
     /// Failed to send.
     Failed,
+}
+
+/// An author decision after a cloud message lost its receipt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MessageRecovery {
+    /// Resend the same request with its original Telegram random ID.
+    Retry,
+    /// Discard the local copy. This cannot revoke a message on Telegram.
+    Dismiss,
 }
 
 /// One message rendered inside a conversation timeline.
@@ -1756,6 +1803,15 @@ pub enum ClientCommand {
         /// Normal or silent notification delivery.
         delivery_mode: SendDeliveryMode,
     },
+    /// Resolves an unconfirmed local message after a lost receipt.
+    RecoverMessage {
+        /// Action selected by the author.
+        action: MessageRecovery,
+        /// Chat that owns the outgoing message.
+        chat: ChatId,
+        /// ID of the unconfirmed local bubble.
+        random_id: i64,
+    },
     /// Forwards one cloud message with its original attribution.
     ForwardMessage {
         /// Chat containing the original message.
@@ -1817,8 +1873,10 @@ pub enum ClientCommand {
     },
     /// Sends a file or image attachment chosen via `cranpose_services` picker.
     SendAttachment {
-        /// Target chat.
-        chat: ChatId,
+        /// Destination captured when the user started the upload.
+        target: crate::client::DraftTarget,
+        /// Presentation and reply selected in the composer.
+        options: AttachmentOptions,
         /// Filename.
         file_name: String,
         /// MIME type.

@@ -4,6 +4,8 @@
 
 use std::{cell::RefCell, rc::Rc};
 
+#[path = "composer/file_picker.rs"]
+mod file_picker;
 #[path = "support/selection.rs"]
 mod selection;
 mod support;
@@ -615,6 +617,208 @@ fn a_read_only_post_still_offers_copy_link_for_a_selected_label() {
             .enter(cranpose::clipboard_session::clipboard_read_text)
             .as_deref(),
         Some("https://example.org/plan?lang=en")
+    );
+}
+
+#[test]
+fn offline_submit_preserves_the_composer_until_explicit_retry() {
+    use crangram_client::ConnectionStatus;
+
+    for (action, banner) in [("Edit", "Editing"), ("Reply", "Replying")] {
+        let mut snap = conversation();
+        snap.connection = ConnectionStatus::Disconnected;
+        let updates = coroflow::MutableStateFlow::new(snap.clone());
+        let submitted = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&submitted);
+        let observer = crangram_ui::PreviewCommands::new(move |cmd| {
+            if matches!(
+                cmd,
+                ClientCommand::SendText { .. } | ClientCommand::EditMessage { .. }
+            ) {
+                sink.borrow_mut().push(cmd);
+            }
+        })
+        .with_snapshots(updates.as_state_flow());
+        let mut robot = support::render_commands(snap, observer, None);
+        choose_action(&mut robot, action);
+        let current = editor_text(&mut robot);
+        assert!(robot.shell_mut().on_ime_set_selection(0, current.len()));
+        assert!(robot.shell_mut().on_paste("keep my text"));
+        assert!(robot.shell_mut().on_ime_action(ImeAction::Send));
+        robot.wait_for_motion();
+        assert!(submitted.borrow().is_empty());
+        assert_eq!(editor_text(&mut robot), "keep my text");
+        robot.find_by_text(banner).assert_exists();
+        robot.find_by_tag("composer-offline").assert_exists();
+        let assert_send = |robot: &mut Robot, enabled| {
+            let tree =
+                cranpose_testing::placed_semantics_from_shell(robot.shell_mut()).expect("screen");
+            let button = tree.find_by_tag("composer-send-btn").expect("send button");
+            assert_eq!(button.enabled, enabled);
+            assert_eq!(button.clickable, enabled);
+        };
+        assert_send(&mut robot, false);
+
+        let mut connected = updates.value();
+        connected.connection = ConnectionStatus::Connected;
+        updates.set(connected);
+        robot.wait_for_motion();
+        assert!(!robot.find_by_tag("composer-offline").exists());
+        assert_send(&mut robot, true);
+        assert!(submitted.borrow().is_empty());
+        assert!(robot.shell_mut().on_ime_action(ImeAction::Send));
+        robot.wait_for_motion();
+        let sent = submitted.borrow();
+        match (action, sent.as_slice()) {
+            (
+                "Edit",
+                [
+                    ClientCommand::EditMessage {
+                        message_id: 1,
+                        text,
+                        ..
+                    },
+                ],
+            )
+            | (
+                "Reply",
+                [
+                    ClientCommand::SendText {
+                        reply_to_id: Some(1),
+                        text,
+                        ..
+                    },
+                ],
+            ) => {
+                assert_eq!(text, "keep my text");
+            }
+            _ => panic!("expected one {action} for the original message"),
+        }
+    }
+}
+
+#[test]
+fn lost_receipt_retry_waits_for_connectivity_and_keeps_the_new_composer_text() {
+    verify_recovery(conversation());
+}
+
+#[test]
+fn media_lost_receipt_retry_checks_the_file_and_the_newer_draft_on_narrow_screens() {
+    let mut snap = conversation();
+    snap.active_messages[0].attachment = Some(crangram_client::MessageAttachment::Document {
+        file_name: "notes.txt".into(),
+        mime_type: "text/plain".into(),
+        size_bytes: 2048,
+        downloaded: true,
+        downloading: false,
+    });
+    verify_recovery(snap);
+}
+
+fn verify_recovery(mut snap: crangram_client::AppSnapshot) {
+    use crangram_client::{ConnectionStatus, DeliveryState};
+    let document = snap.active_messages[0].attachment.is_some();
+    snap.connection = ConnectionStatus::Disconnected;
+    let msg = &mut snap.active_messages[0];
+    msg.delivery = DeliveryState::Unconfirmed;
+    msg.id = -71;
+    let updates = coroflow::MutableStateFlow::new(snap.clone());
+    let submitted = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&submitted);
+    let observer = crangram_ui::PreviewCommands::new(move |cmd| {
+        if let ClientCommand::RecoverMessage {
+            chat,
+            random_id,
+            action: crangram_client::MessageRecovery::Retry,
+        } = cmd
+        {
+            sink.borrow_mut().push((chat, random_id));
+        }
+    })
+    .with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(snap, observer, None);
+    if document {
+        robot.set_viewport(320, 640);
+        robot.wait_for_motion();
+        robot.find_by_text("notes.txt").assert_exists();
+        let action = robot
+            .find_by_text("Save copy")
+            .bounds()
+            .expect("file action");
+        let card = robot
+            .find_by_tag("document-card--71")
+            .bounds()
+            .expect("document");
+        assert!(action.x >= card.x && action.x + action.width <= card.x + card.width);
+        assert!(action.y >= card.y && action.y + action.height <= card.y + card.height);
+    }
+    robot.find_by_text("Delivery unconfirmed").assert_exists();
+    let draft = editor_text(&mut robot);
+    let enabled = |robot: &mut Robot| {
+        let tree =
+            cranpose_testing::placed_semantics_from_shell(robot.shell_mut()).expect("screen");
+        let button = tree.find_by_tag("retry-message").expect("retry");
+        assert_eq!(button.enabled, button.clickable);
+        button.enabled
+    };
+    assert!(!enabled(&mut robot));
+    let mut connected = updates.value();
+    connected.connection = ConnectionStatus::Connected;
+    connected.dialogs[0].can_post = false;
+    updates.set(connected);
+    robot.wait_for_motion();
+    assert!(!enabled(&mut robot));
+    let mut writable = updates.value();
+    writable.dialogs[0].can_post = true;
+    updates.set(writable);
+    robot.wait_for_motion();
+    assert!(enabled(&mut robot));
+    assert!(submitted.borrow().is_empty());
+    assert!(robot.find_by_tag("retry-message").click());
+    robot.wait_for_motion();
+    assert_eq!(submitted.borrow().as_slice(), &[(CHAT, -71)]);
+    let mut pending = updates.value();
+    pending.active_messages[0].delivery = DeliveryState::Pending;
+    updates.set(pending);
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("retry-message").exists());
+    assert_eq!(editor_text(&mut robot), draft);
+}
+
+#[test]
+fn lost_receipt_dismissal_requires_confirmation_even_offline() {
+    use crangram_client::{ConnectionStatus, DeliveryState, MessageRecovery};
+    let mut snap = conversation();
+    snap.connection = ConnectionStatus::Disconnected;
+    let msg = &mut snap.active_messages[0];
+    msg.delivery = DeliveryState::Unconfirmed;
+    msg.id = -73;
+    let actions = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&actions);
+    let observer = crangram_ui::PreviewCommands::new(move |cmd| {
+        if let ClientCommand::RecoverMessage {
+            chat,
+            random_id,
+            action,
+        } = cmd
+        {
+            sink.borrow_mut().push((chat, random_id, action));
+        }
+    });
+    let mut robot = support::render_commands(snap, observer, None);
+    for tag in [
+        "dismiss-message",
+        "keep-message",
+        "dismiss-message",
+        "remove-local-message",
+    ] {
+        assert!(actions.borrow().is_empty());
+        assert!(robot.find_by_tag(tag).click(), "{tag}");
+        robot.wait_for_motion();
+    }
+    assert_eq!(
+        actions.borrow().as_slice(),
+        &[(CHAT, -73, MessageRecovery::Dismiss)]
     );
 }
 

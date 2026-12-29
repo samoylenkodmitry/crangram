@@ -329,7 +329,11 @@ impl DialogListViewModel {
         bytes: Vec<u8>,
     ) {
         self.telegram.dispatch(ClientCommand::SendAttachment {
-            chat,
+            target: crangram_client::client::DraftTarget {
+                chat,
+                topic_id: None,
+            },
+            options: crangram_client::AttachmentOptions::default(),
             file_name,
             mime_type,
             bytes,

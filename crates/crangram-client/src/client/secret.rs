@@ -642,16 +642,14 @@ pub(crate) fn send_secret_text(
     reply_to_id: Option<i64>,
     random_id: i64,
     now_secs: i32,
-) {
+) -> Result<(), String> {
     let Some(pos) = c.secret_chats.iter().position(|s| s.id().0 == chat_id) else {
-        return;
+        return Err("This secret chat is unavailable.".into());
     };
     let ttl = c.secret_chats[pos].ttl_seconds();
     let access_hash = c.secret_chats[pos].access_hash();
     let mut entropy = [0u8; 64];
-    if fill_random(&mut entropy).is_err() {
-        return;
-    }
+    fill_random(&mut entropy).map_err(|_| "Could not prepare the secret message.")?;
     let secret_msg = SecretMessage {
         random_id,
         ttl,
@@ -663,14 +661,25 @@ pub(crate) fn send_secret_text(
         silent: false,
         no_webpage: false,
     };
-    let data = match c.secret_chats[pos].encrypt_message(secret_msg, &entropy, now_secs) {
-        Ok(bytes) => bytes,
-        Err(err) => {
-            c.status_banner = Some(err.to_string());
-            c.mark_dirty();
-            return;
-        }
+    let data = c.secret_chats[pos]
+        .encrypt_message(secret_msg, &entropy, now_secs)
+        .map_err(|err| err.to_string())?;
+    let req = functions::messages::SendEncrypted {
+        silent: false,
+        peer: types::InputEncryptedChat {
+            chat_id,
+            access_hash,
+        },
+        random_id,
+        data,
     };
+    save_chats_logged(&c.secret_chats);
+    super::tracked_rpc(
+        &mut c.link,
+        &mut c.pending_rpcs,
+        &req,
+        PendingRpc::SendEncrypted { chat_id, random_id },
+    )?;
     let reply_preview = reply_to_id
         .and_then(|rid| messaging::resolve_reply_preview(c, ChatId::Secret(chat_id), rid));
     let local = ChatMessage {
@@ -703,22 +712,12 @@ pub(crate) fn send_secret_text(
     };
     c.secret_messages.entry(chat_id).or_default().push(local);
     persist_secret_messages(c, chat_id);
-    let req = functions::messages::SendEncrypted {
-        silent: false,
-        peer: types::InputEncryptedChat {
-            chat_id,
-            access_hash,
-        },
-        random_id,
-        data,
-    };
-    c.send_rpc_tracked(&req, PendingRpc::SendEncrypted { chat_id, random_id });
-    save_chats_logged(&c.secret_chats);
     if c.secret_chats[pos].needs_rekey(now_secs) {
         trigger_rekey(c, chat_id);
     }
     seed_secret_dialogs(c);
     c.mark_dirty();
+    Ok(())
 }
 
 pub(crate) fn send_uploaded_secret_media(

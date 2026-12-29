@@ -294,12 +294,30 @@ pub(crate) fn AccentIconButton(
     spec: IconButtonSpec,
     on_click: impl Fn() + 'static,
 ) {
+    AccentIconButtonEnabled(kind, spec, Modifier::empty(), true, on_click);
+}
+
+#[composable]
+pub(crate) fn AccentIconButtonEnabled(
+    kind: IconKind,
+    spec: IconButtonSpec,
+    modifier: Modifier,
+    enabled: bool,
+    on_click: impl Fn() + 'static,
+) {
     let size = spec.visual_size;
     let fill = animateColorAsState(spec.bg, colour_shift(), "button fill").get();
+    let mut surface = accent_circle(modifier, size, fill)
+        .content_description(kind.label())
+        .semantics(move |config| {
+            config.role = Some(cranpose::SemanticsWidgetRole::Button);
+            config.enabled = enabled;
+        });
+    if enabled {
+        surface = surface.clickable(move |_: Point| on_click());
+    }
     Box(
-        accent_circle(Modifier::empty(), size, fill)
-            .content_description(kind.label())
-            .clickable(move |_: Point| on_click()),
+        surface,
         BoxSpec::new().content_alignment(Alignment::CENTER),
         move || MorphingIcon(kind, spec.fg, size * 0.46),
     );

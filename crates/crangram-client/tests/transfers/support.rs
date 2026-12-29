@@ -46,6 +46,8 @@ pub(crate) enum Reply {
     Result(Vec<u8>),
     /// It sends an error with this code and this name.
     Error(i32, String),
+    /// It consumes the request and closes the connection before a receipt.
+    Disconnect,
     /// It sends nothing.
     Silence,
     /// Holds the request metadata so a later call can flush its reply out of order.
@@ -90,6 +92,7 @@ impl SocketProvider for FakeDc {
             replies: VecDeque::new(),
             held: VecDeque::new(),
             next_message: 0,
+            closed: false,
         }))
     }
 
@@ -131,6 +134,7 @@ struct Connection {
     replies: VecDeque<u8>,
     held: VecDeque<(i64, i64, i64)>,
     next_message: i64,
+    closed: bool,
 }
 
 impl Connection {
@@ -205,6 +209,10 @@ impl Connection {
                 error.write_str(&name);
                 error.into_bytes()
             }
+            Reply::Disconnect => {
+                self.closed = true;
+                return;
+            }
             Reply::Silence => return,
             Reply::Hold => {
                 self.held.push_back((salt, session, request));
@@ -271,7 +279,11 @@ impl TcpConnection for Connection {
 
     fn try_read(&mut self, buf: &mut [u8]) -> Result<usize, SocketError> {
         if self.replies.is_empty() {
-            return Err(SocketError::WouldBlock);
+            return if self.closed {
+                Ok(0)
+            } else {
+                Err(SocketError::WouldBlock)
+            };
         }
         let len = buf.len().min(self.replies.len());
         for (slot, byte) in buf.iter_mut().zip(self.replies.drain(..len)) {

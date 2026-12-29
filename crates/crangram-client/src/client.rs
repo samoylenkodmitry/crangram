@@ -28,6 +28,7 @@ mod location_contact;
 mod messaging;
 mod mutes;
 mod notifications;
+mod outgoing;
 mod pinned;
 mod polls;
 mod reporting;
@@ -99,6 +100,23 @@ use crate::{
 
 const TTL_TICK_MS: u64 = 500;
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Immediate composer feedback. Server confirmation arrives through the normal updates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DispatchFeedback {
+    /// The command follows its usual completion path.
+    Handled,
+    /// Telegram could not accept a text request locally. Preserve the editor and reply context.
+    KeepDraft,
+}
+
+impl DispatchFeedback {
+    fn rejected(c: &mut TelegramClient, reason: String) -> Self {
+        c.status_banner = Some(reason);
+        c.mark_dirty_slices(DirtySlices::BANNER);
+        Self::KeepDraft
+    }
+}
 
 fn request_id(link: &mut DcLink, rpc: &impl TlFunction) -> Result<i64, String> {
     if !link.is_ready() {
@@ -552,7 +570,7 @@ pub struct TelegramClient {
     pub(crate) history_error: Option<(i32, String)>,
     pub(crate) first_unread_id: Option<i64>,
     pub(crate) channel_pts: HashMap<i64, i32>,
-    pub(crate) pending_random_ids: HashMap<i64, (ChatId, i64)>,
+    pending_random_ids: HashMap<i64, outgoing::PendingOutgoing>,
     pub(crate) pending_webpages: HashMap<i64, Vec<(ChatId, i64)>>,
     pub(crate) pending_doc_downloads: HashMap<(i64, i64), DownloadTarget>,
     pub(crate) cached_media_keys: HashSet<String>,
@@ -855,6 +873,12 @@ impl TelegramClient {
 
     /// Dispatches a user command from `crangram-ui` without blocking.
     pub fn dispatch(&mut self, cmd: ClientCommand) {
+        let _ = self.dispatch_with_feedback(cmd);
+    }
+
+    /// Dispatches a command and tells the composer when to keep the input for retry.
+    #[must_use]
+    pub fn dispatch_with_feedback(&mut self, cmd: ClientCommand) -> DispatchFeedback {
         match cmd {
             ClientCommand::SetApiCredentials {
                 api_id,
@@ -938,7 +962,7 @@ impl TelegramClient {
                 preview,
                 delivery_mode,
             } => {
-                messaging::handle_send_text(
+                return messaging::handle_send_text(
                     self,
                     chat,
                     crate::RichText { text, entities },
@@ -947,6 +971,13 @@ impl TelegramClient {
                     delivery_mode,
                     preview,
                 );
+            }
+            ClientCommand::RecoverMessage {
+                chat,
+                random_id,
+                action,
+            } => {
+                outgoing::recover(self, chat, random_id, action);
             }
             ClientCommand::ForwardMessage {
                 source,
@@ -967,7 +998,7 @@ impl TelegramClient {
                 message_id,
                 text,
                 preview,
-            } => messaging::handle_edit_message(self, chat, message_id, text, preview),
+            } => return messaging::handle_edit_message(self, chat, message_id, text, preview),
             ClientCommand::DeleteMessage { chat, message_id } => {
                 messaging::handle_delete_message(self, chat, message_id);
             }
@@ -983,13 +1014,16 @@ impl TelegramClient {
                 emoji,
             } => messaging::handle_toggle_reaction(self, chat, message_id, emoji),
             ClientCommand::SendAttachment {
-                chat,
+                options,
+                target,
                 file_name,
                 mime_type,
                 bytes,
                 caption,
             } => {
-                transfers::handle_send_attachment(self, chat, file_name, mime_type, bytes, caption);
+                transfers::handle_send_attachment(
+                    self, target, options, file_name, mime_type, bytes, caption,
+                );
             }
             ClientCommand::StartVoiceRecording => messaging::handle_start_voice_recording(self),
             ClientCommand::StopAndSendVoiceRecording { chat } => {
@@ -1423,6 +1457,7 @@ impl TelegramClient {
                 extended_profile::handle_update_emoji_status(self, document_id, until);
             }
         }
+        DispatchFeedback::Handled
     }
 
     /// Cooperative non-blocking single-step pump driven by the Cranpose frame loop.
@@ -1562,6 +1597,7 @@ impl TelegramClient {
                 websites::failed(self);
                 discussion::disconnected(self);
                 scheduled::disconnected(self);
+                outgoing::disconnected(self);
                 chat_tools::disconnect_searches(self);
                 expressions::disconnect_forums(self);
                 dialog_mark::disconnected(self);
@@ -1779,7 +1815,9 @@ impl TelegramClient {
             }
             PendingRpc::SendMedia { chat, random_id } => {
                 messaging::on_sent_message(self, chat, random_id, body, now_ms, None);
-                discussion::on_media_sent(self, chat);
+                if !self.pending_random_ids.contains_key(&random_id) {
+                    discussion::on_media_sent(self, chat);
+                }
             }
             PendingRpc::EditLiveLocation(pending) => {
                 location_contact::on_edit_live_location_result(self, *pending, body, now_ms);
@@ -1845,7 +1883,9 @@ impl TelegramClient {
                 } else {
                     UploadAck::Rejected
                 };
-                self.media.on_upload_result(job_id, ack);
+                if let Some(payload) = self.media.on_upload_result(job_id, ack) {
+                    transfers::on_upload_payload_error(self, payload);
+                }
             }
             PendingRpc::GetDhConfig => secret::on_dh_config(self, body),
             PendingRpc::RequestEncryption {

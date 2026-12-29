@@ -523,12 +523,28 @@ mod players {
         }
         let mut message = message_with_attachment(FILM, clip);
         message.text = "1:23".into();
+        message.fact_check = Some(crangram_client::MessageFactCheck {
+            need_check: false,
+            country: None,
+            text: "0:42".into(),
+            entities: Vec::new(),
+            hash: 42,
+            loading: false,
+            error: None,
+        });
         let first = snapshot_with_message(message, 1.0);
         let server = coroflow::MutableStateFlow::new(first.clone());
         let mut robot = support::render_commands(
             first.clone(),
             PreviewCommands::new(|_| {}).with_snapshots(server.as_state_flow()),
             None,
+        );
+        let note = robot.find_by_text("0:42").center().expect("fact check");
+        robot.click_at(note.x, note.y);
+        robot.wait_for_idle();
+        assert!(
+            player_of(size).is_none(),
+            "fact check must leave the video closed"
         );
         assert!(robot.find_by_text("1:23").click());
         robot.wait_for_idle();
@@ -714,9 +730,21 @@ mod players {
             sink.set(sink.get() || matches!(cmd, ClientCommand::PauseDownload { .. }));
         });
 
-        robot
-            .find_by_text("3.00 GB · application/pdf · 42 %")
-            .assert_exists();
+        let metadata = robot
+            .find_by_text("3.00 GB · application/pdf")
+            .bounds()
+            .expect("file details");
+        let progress = robot
+            .find_by_text("42 %")
+            .bounds()
+            .expect("download progress");
+        assert!(metadata.y + metadata.height <= progress.y);
+        let card = robot
+            .find_by_tag("document-card-45")
+            .bounds()
+            .expect("document");
+        assert!(progress.x >= card.x && progress.x + progress.width <= card.x + card.width);
+        assert!(progress.y + progress.height <= card.y + card.height);
         assert!(robot.find_by_tag("document-card-45").click());
 
         assert!(stopped.get());

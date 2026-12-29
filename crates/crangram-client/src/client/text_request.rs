@@ -3,7 +3,8 @@
 
 use crangram_tl::api::functions::messages::{SendMedia, SendMessage};
 
-use crate::LinkPreview;
+use super::{PendingRpc, TelegramClient, outgoing::PendingOutgoing};
+use crate::{ChatId, LinkPreview, PreviewLayout};
 
 pub(super) enum TextRequest {
     Plain(SendMessage),
@@ -11,6 +12,51 @@ pub(super) enum TextRequest {
 }
 
 impl TextRequest {
+    pub(super) fn send(&self, link: &mut super::DcLink) -> Result<i64, String> {
+        match self {
+            Self::Plain(req) => super::request_id(link, req),
+            Self::Preview(req) => super::request_id(link, req),
+        }
+    }
+
+    pub(super) fn submit(self, link: &mut super::DcLink) -> Result<(i64, String), String> {
+        let id = self.send(link)?;
+        let body = match self {
+            Self::Plain(req) => req.message,
+            Self::Preview(req) => req.message,
+        };
+        Ok((id, body))
+    }
+
+    pub(super) fn submit_now(
+        mut self,
+        c: &mut TelegramClient,
+        chat: ChatId,
+        random_id: i64,
+        preview: Option<PreviewLayout>,
+    ) -> Result<String, String> {
+        let id = self.send(&mut c.link)?;
+        c.pending_rpcs.insert(
+            id,
+            PendingRpc::SendText {
+                chat,
+                random_id,
+                preview,
+            },
+        );
+        // The bubble and the wire request have independent lifetimes. A retry
+        // must never erase a draft composed after the original submission.
+        let (clear_draft, body) = match &mut self {
+            Self::Plain(req) => (&mut req.clear_draft, &req.message),
+            Self::Preview(req) => (&mut req.clear_draft, &req.message),
+        };
+        *clear_draft = false;
+        let text = body.to_owned();
+        c.pending_random_ids
+            .insert(random_id, PendingOutgoing::text(chat, self, preview));
+        Ok(text)
+    }
+
     pub(super) fn new(mut req: SendMessage, preview: LinkPreview) -> Self {
         req.no_webpage = preview == LinkPreview::Hidden;
         req.invert_media = preview.above();

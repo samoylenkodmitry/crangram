@@ -31,10 +31,18 @@ use crate::{
 const COPY: i32 = 42;
 
 fn save(app: &mut SignedIn, message_id: i32) -> Vec<u8> {
+    request_export(app, message_id);
+    exported_bytes(app)
+}
+
+fn request_export(app: &mut SignedIn, message_id: i32) {
     app.client.dispatch(ClientCommand::RequestExportMedia {
         chat: CHAT,
         message_id: i64::from(message_id),
     });
+}
+
+fn exported_bytes(app: &mut SignedIn) -> Vec<u8> {
     assert!(app.tick_until(|client| client.snapshot_ref().pending_export.is_some()));
     let export = app.client.snapshot_ref().pending_export.clone();
     match export.expect("an export").content {
@@ -134,7 +142,15 @@ fn a_file_over_64_mebibytes_goes_to_the_save_dialog() {
     let mut app = SignedIn::new(answer);
     wait_for_film(&mut app);
 
-    assert!(save(&mut app, FILM) == film(0..size));
+    request_export(&mut app, FILM);
+    // The test clock limits a stalled part. A busy host can take longer for the whole file.
+    for count in 1..=size.div_ceil(PART) {
+        assert!(
+            app.tick_until(|_| lock(&asked).len() >= count),
+            "request for part {count}"
+        );
+    }
+    assert!(exported_bytes(&mut app) == film(0..size));
 
     assert_each_part_once(&asked, size);
 }

@@ -635,6 +635,8 @@ pub(crate) fn on_channel_membership_updated(
         super::search_history::forget(c, chat);
         c.dialogs.remove(&chat.stable_key());
         c.messages.remove(&chat.stable_key());
+        c.pending_random_ids
+            .retain(|_, pending| pending.chat != chat);
         if c.active_chat == Some(chat) {
             c.active_chat = None;
         }
@@ -665,9 +667,18 @@ pub(crate) fn handle_clear_chat_history(c: &mut TelegramClient, chat: ChatId) {
             let max_id = c
                 .messages
                 .get(&key)
-                .and_then(|list| list.last())
+                .and_then(|list| {
+                    list.iter().rev().find(|m| {
+                        matches!(
+                            m.delivery,
+                            crate::DeliveryState::Sent | crate::DeliveryState::Read
+                        )
+                    })
+                })
                 .map_or(0, |m| m.id as i32);
             c.messages.insert(key, Vec::new());
+            c.pending_random_ids
+                .retain(|_, pending| pending.chat != chat);
             super::pinned::clear_chat(c, key);
             super::unread_alerts::clear_chat(c, key);
             if let Some(d) = c.dialogs.get_mut(&key) {
@@ -691,6 +702,8 @@ pub(crate) fn handle_clear_chat_history(c: &mut TelegramClient, chat: ChatId) {
                 return;
             };
             c.messages.insert(key, Vec::new());
+            c.pending_random_ids
+                .retain(|_, pending| pending.chat != chat);
             super::pinned::clear_chat(c, key);
             super::unread_alerts::clear_chat(c, key);
             if let Some(d) = c.dialogs.get_mut(&key) {
