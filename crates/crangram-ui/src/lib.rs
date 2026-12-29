@@ -28,6 +28,7 @@ mod forward_dialog;
 mod glass;
 mod glass_panel;
 mod global_filters;
+mod group_moderation_dialog;
 mod header_blur;
 mod icons;
 mod list_actions;

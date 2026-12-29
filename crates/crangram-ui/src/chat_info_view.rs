@@ -115,7 +115,14 @@ pub(crate) fn ChatInfoSlot(
         move || {
             let current = info.clone();
             ViewModelStoreOwner(move || {
-                ChatInfoContents(current.clone(), services, messages, media, palette);
+                let mod_vm = viewModel(current.chat, move |scope| {
+                    crate::presentation::GroupModerationViewModel::new(
+                        scope,
+                        services.get().telegram.clone(),
+                    )
+                });
+                ChatInfoContents(current.clone(), mod_vm, services, messages, media, palette);
+                crate::group_moderation_dialog::GroupModerationDialog(mod_vm, palette);
             });
         },
     );
@@ -124,6 +131,7 @@ pub(crate) fn ChatInfoSlot(
 #[composable]
 fn ChatInfoContents(
     info: ChatInfoView,
+    mod_vm: Handle<crate::presentation::GroupModerationViewModel>,
     services: Handle<AppServices>,
     messages: Handle<AppMessages>,
     media: Handle<MediaPlayerViewModel>,
@@ -517,6 +525,16 @@ fn ChatInfoContents(
                                                             },
                                                         );
                                                     },
+                                                );
+                                            }
+                                            if !is_user && !chat.is_secret() {
+                                                PillButton(
+                                                    "Moderation".to_string(),
+                                                    palette.accent_soft,
+                                                    palette.accent_text,
+                                                    Modifier::empty()
+                                                        .test_tag("chat-info-moderation"),
+                                                    move || mod_vm.get().on_open(chat),
                                                 );
                                             }
                                             if confirming {

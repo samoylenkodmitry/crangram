@@ -1,0 +1,195 @@
+//! Headless UI tests for group/channel moderation modal (`G05`):
+//! unloaded guard, default permissions, slow mode presets, admin title + 2-step demote,
+//! restricted member tag + 2-step ban, and banned unban via `GroupModerationViewModel`.
+
+#![cfg(feature = "preview")]
+
+use std::{cell::RefCell, rc::Rc};
+
+mod support;
+
+use crangram_client::{
+    AdminMemberEntry, AdminPermissions, ChatId, ChatInfoView, ClientCommand, GroupModerationState,
+    MemberRestrictions, ModerationParticipantKind, RestrictedMemberEntry, SharedMediaTab,
+};
+use support::{conversation, render};
+
+fn group_info(chat: ChatId) -> ChatInfoView {
+    ChatInfoView {
+        chat,
+        title: "Moderation Group".into(),
+        username: None,
+        phone: None,
+        bio: String::new(),
+        member_count: Some(40),
+        online_count: None,
+        common_chats_count: None,
+        invite_link: None,
+        linked_chat_id: None,
+        linked_chat_title: None,
+        members: vec![],
+        blocked: false,
+        is_channel: false,
+        is_member: true,
+        verified: false,
+        loading: false,
+        active_tab: SharedMediaTab::Media,
+        shared_loading: false,
+        shared_older: None,
+        shared_through: None,
+        shared_items: vec![],
+        avatar_bytes: None,
+        avatar_color: 3,
+    }
+}
+
+#[test]
+fn moderation_modal_guards_unloaded_and_dispatches_permissions_slowmode_admins_and_bans() {
+    let group = ChatId::Channel(810);
+
+    // 1. Unloaded state hides editable controls.
+    let mut unloaded = conversation();
+    unloaded.chat_info = Some(group_info(group));
+    unloaded.group_moderation = GroupModerationState {
+        chat: Some(group),
+        loaded: false,
+        loading: true,
+        ..GroupModerationState::default()
+    };
+    let mut robot = render(unloaded, |_| {});
+    robot
+        .find_by_tag("group-moderation-loading")
+        .assert_exists();
+    assert!(!robot.find_by_tag("mod-slowmode-300").exists());
+    drop(robot);
+
+    // 2. Loaded state exercises permissions, slow mode, admins (with 2-step demote), restricted, banned.
+    let mut loaded = conversation();
+    loaded.chat_info = Some(group_info(group));
+    loaded.group_moderation = GroupModerationState {
+        chat: Some(group),
+        loaded: true,
+        slow_mode_seconds: 30,
+        admins: vec![AdminMemberEntry {
+            user_id: 301,
+            name: "Alice Mod".into(),
+            username: Some("alicemod".into()),
+            is_creator: false,
+            can_edit: true,
+            rank: "Mod".into(),
+            rights: AdminPermissions {
+                delete_messages: true,
+                ..AdminPermissions::default()
+            },
+        }],
+        has_more_admins: true,
+        restricted: vec![RestrictedMemberEntry {
+            user_id: 401,
+            name: "Charlie".into(),
+            username: None,
+            banned: false,
+            rank: "Muted".into(),
+            restrictions: MemberRestrictions {
+                send_media: true,
+                ..MemberRestrictions::default()
+            },
+        }],
+        banned: vec![RestrictedMemberEntry {
+            user_id: 501,
+            name: "Spammer".into(),
+            username: None,
+            banned: true,
+            rank: String::new(),
+            restrictions: MemberRestrictions {
+                view_messages: true,
+                ..MemberRestrictions::default()
+            },
+        }],
+        ..GroupModerationState::default()
+    };
+
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(loaded, move |cmd| sink.borrow_mut().push(cmd));
+
+    assert!(robot.find_by_tag("mod-default-send-polls").click());
+    robot.wait_for_motion();
+    assert!(commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::UpdateDefaultPermissions { chat, restrictions }
+            if *chat == group && restrictions.send_polls
+    )));
+
+    assert!(robot.find_by_tag("mod-slowmode-300").click());
+    robot.wait_for_motion();
+    assert!(commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::SetSlowMode { chat, seconds: 300 } if *chat == group
+    )));
+
+    // Switch to Admins tab: save title, confirm demote, load more.
+    assert!(robot.find_by_tag("mod-tab-admins").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("mod-admin-save-title-301").click());
+    robot.wait_for_motion();
+    assert!(commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::EditAdminRole { chat, user_id: 301, rank, .. }
+            if *chat == group && rank == "Mod"
+    )));
+
+    assert!(robot.find_by_tag("mod-admin-demote-301").click());
+    robot.wait_for_motion();
+    assert!(!commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::EditAdminRole { user_id: 301, rights, .. } if rights.is_empty()
+    )));
+    assert!(robot.find_by_tag("mod-admin-demote-confirm-301").click());
+    robot.wait_for_motion();
+    assert!(commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::EditAdminRole { chat, user_id: 301, rights, .. }
+            if *chat == group && rights.is_empty()
+    )));
+
+    assert!(robot.find_by_tag("mod-load-more-admins").click());
+    robot.wait_for_motion();
+    assert!(commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::LoadMoreModerationParticipants {
+            chat,
+            kind: ModerationParticipantKind::Admins
+        } if *chat == group
+    )));
+
+    // Switch to Restricted tab: save tag & 2-step ban confirmation.
+    assert!(robot.find_by_tag("mod-tab-restricted").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("mod-member-save-tag-401").click());
+    robot.wait_for_motion();
+    assert!(commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::EditMemberRank { chat, user_id: 401, rank }
+            if *chat == group && rank == "Muted"
+    )));
+    assert!(robot.find_by_tag("mod-member-ban-401").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("mod-member-ban-confirm-401").click());
+    robot.wait_for_motion();
+    assert!(commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::EditMemberRestriction { chat, user_id: 401, restrictions }
+            if *chat == group && restrictions.view_messages
+    )));
+
+    // Switch to Banned tab: unban 501.
+    assert!(robot.find_by_tag("mod-tab-banned").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("mod-member-unban-501").click());
+    robot.wait_for_motion();
+    assert!(commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::EditMemberRestriction { chat, user_id: 501, restrictions }
+            if *chat == group && restrictions.is_unrestricted()
+    )));
+}

@@ -9,6 +9,7 @@ mod dialog_list_view_model;
 mod discussion_view_model;
 mod forward_view_model;
 mod glass_view_model;
+mod group_moderation_view_model;
 mod link_editor;
 mod media_player_view_model;
 mod new_chat_view_model;
@@ -31,6 +32,7 @@ pub(crate) use dialog_list_view_model::{
 pub(crate) use discussion_view_model::DiscussionViewModel;
 pub(crate) use forward_view_model::ForwardViewModel;
 pub(crate) use glass_view_model::{GlassPanel, GlassPanelState, GlassShown, GlassViewModel};
+pub(crate) use group_moderation_view_model::GroupModerationViewModel;
 pub(crate) use media_player_view_model::{
     ActiveAudio, ActiveRoundVideo, ActiveVideo, AudioPlayRequest, MediaPlayerViewModel,
     VideoPlayRequest,

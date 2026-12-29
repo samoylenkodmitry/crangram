@@ -1529,6 +1529,8 @@ pub struct AppSnapshot {
     pub jump_target_message_id: Option<i64>,
     /// Open chat/user/channel info sheet state, if any.
     pub chat_info: Option<ChatInfoView>,
+    /// Open group/channel moderation & permissions dialog state.
+    pub group_moderation: crate::GroupModerationState,
     /// Active Telegram sessions loaded for Settings -> Devices.
     pub active_sessions: Vec<ActiveSessionSummary>,
     /// Whether active sessions are currently being fetched from Telegram.
@@ -2177,4 +2179,58 @@ pub enum ClientCommand {
     LoadMorePollVoters,
     /// Closes the active voter list modal.
     ClosePollVoters,
+    /// Opens group/channel moderation and loads authoritative permissions, slow mode, and participants (`G05`).
+    OpenGroupModeration(ChatId),
+    /// Closes the group/channel moderation modal.
+    CloseGroupModeration,
+    /// Loads the next paginated slice of admins, restricted, or banned participants.
+    LoadMoreModerationParticipants {
+        /// Target group or channel.
+        chat: ChatId,
+        /// Participant bucket to advance.
+        kind: crate::ModerationParticipantKind,
+    },
+    /// Updates granular default member permissions (`messages.editChatDefaultBannedRights`).
+    UpdateDefaultPermissions {
+        /// Target group or supergroup.
+        chat: ChatId,
+        /// Complete default restriction bitset.
+        restrictions: crate::MemberRestrictions,
+    },
+    /// Sets supergroup slow-mode interval in seconds (`channels.toggleSlowMode`).
+    SetSlowMode {
+        /// Target supergroup.
+        chat: ChatId,
+        /// Delay in seconds (`0, 10, 30, 60, 300, 900, 3600`).
+        seconds: i32,
+    },
+    /// Promotes, edits rights/custom title, or demotes an administrator (`channels.editAdmin` / `messages.editChatAdmin`).
+    EditAdminRole {
+        /// Target group or channel.
+        chat: ChatId,
+        /// Target user ID.
+        user_id: i64,
+        /// Granular administrator permissions (all false demotes).
+        rights: crate::AdminPermissions,
+        /// Custom title shown beside the administrator's name (`0..=16` chars).
+        rank: String,
+    },
+    /// Restricts, bans (`view_messages = true`), or unbans/unrestricts a member (`channels.editBanned`).
+    EditMemberRestriction {
+        /// Target supergroup or channel.
+        chat: ChatId,
+        /// Target user ID.
+        user_id: i64,
+        /// Restriction bitset and optional expiration timestamp.
+        restrictions: crate::MemberRestrictions,
+    },
+    /// Updates a member's tag/rank (`messages.editChatParticipantRank`).
+    EditMemberRank {
+        /// Target group or supergroup.
+        chat: ChatId,
+        /// Target user ID.
+        user_id: i64,
+        /// Custom member tag (`0..=16` chars).
+        rank: String,
+    },
 }
