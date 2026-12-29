@@ -409,6 +409,7 @@ impl TelegramRepository {
                 )),
                 sticker_gif_catalog: MutableStateFlow::new(Arc::new(
                     initial.sticker_gif_catalog.clone(),
+                )),
                 messages: MutableStateFlow::new(messages_slice_from(&initial)),
                 reactions: MutableStateFlow::new(reactions_slice_from(&initial)),
                 call: MutableStateFlow::new(initial.active_call.clone()),
