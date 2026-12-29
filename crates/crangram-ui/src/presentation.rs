@@ -10,6 +10,7 @@ mod discussion_view_model;
 mod forward_view_model;
 mod glass_view_model;
 mod media_player_view_model;
+mod member_actions_view_model;
 mod new_chat_view_model;
 mod outbox_view_model;
 mod search_author;
@@ -34,6 +35,7 @@ pub(crate) use media_player_view_model::{
     ActiveAudio, ActiveRoundVideo, ActiveVideo, AudioPlayRequest, MediaPlayerViewModel,
     VideoPlayRequest,
 };
+pub(crate) use member_actions_view_model::MemberActionsViewModel;
 pub(crate) use new_chat_view_model::NewChatViewModel;
 pub(crate) use outbox_view_model::{OutboxViewModel, Selection};
 pub(crate) use search_author::SearchAuthor;

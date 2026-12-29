@@ -30,6 +30,7 @@ mod history_page;
 pub use history_page::HistoryExtent;
 pub mod media;
 mod media_stream;
+pub mod member_actions;
 pub use media_stream::MediaStream;
 mod message_filter;
 pub use message_filter::{ChatQuery, SearchFilters, SearchKind};
@@ -58,6 +59,10 @@ pub use discussion::{
     Posting,
 };
 pub use error::ClientError;
+pub use member_actions::{
+    GroupMemberEntry, GroupMemberRole, InvitePrivacyRestriction, MemberActionsState,
+    MemberSearchFilter,
+};
 pub use model::*;
 pub use polls::{
     MAX_POLL_OPTION_CHARS, MAX_POLL_OPTIONS, MAX_POLL_QUESTION_CHARS, MAX_POLL_SOLUTION_CHARS,

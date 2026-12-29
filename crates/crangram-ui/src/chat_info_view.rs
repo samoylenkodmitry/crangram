@@ -27,8 +27,10 @@ use crate::{
     data::AppServices,
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButtonWithModifier},
     media_gallery::{MediaGalleryDialog, single_photo_gallery_item},
+    member_actions_dialog::MemberActionsDialog,
     presentation::{
-        AppEvent, AppMessages, InfoTabMode, MediaAction, MediaPlayerViewModel, SharedMediaViewModel,
+        AppEvent, AppMessages, InfoTabMode, MediaAction, MediaPlayerViewModel,
+        MemberActionsViewModel, SharedMediaViewModel,
     },
     theme::{CrangramPalette, text_style},
     widgets::{
@@ -115,7 +117,18 @@ pub(crate) fn ChatInfoSlot(
         move || {
             let current = info.clone();
             ViewModelStoreOwner(move || {
-                ChatInfoContents(current.clone(), services, messages, media, palette);
+                let member_actions_vm = viewModel(current.chat, move |scope| {
+                    MemberActionsViewModel::new(scope, services.get().telegram.clone())
+                });
+                ChatInfoContents(
+                    current.clone(),
+                    member_actions_vm,
+                    services,
+                    messages,
+                    media,
+                    palette,
+                );
+                MemberActionsDialog(member_actions_vm, services, palette);
             });
         },
     );
@@ -124,6 +137,7 @@ pub(crate) fn ChatInfoSlot(
 #[composable]
 fn ChatInfoContents(
     info: ChatInfoView,
+    member_actions_vm: Handle<MemberActionsViewModel>,
     services: Handle<AppServices>,
     messages: Handle<AppMessages>,
     media: Handle<MediaPlayerViewModel>,
@@ -378,6 +392,22 @@ fn ChatInfoContents(
                                                 "info-copy-link",
                                                 palette,
                                                 move || clipboard_write_text(&url),
+                                            );
+                                        }
+                                        if !is_user && !chat.is_secret() {
+                                            GlassVerticalDivider(palette, 26.0);
+                                            ProfileAction(
+                                                IconKind::Search,
+                                                "Members",
+                                                "chat-info-members-manage",
+                                                palette,
+                                                move || {
+                                                    member_actions_vm.get().on_search(
+                                                        chat,
+                                                        crangram_client::MemberSearchFilter::AllMembers,
+                                                        String::new(),
+                                                    );
+                                                },
                                             );
                                         }
                                     },
