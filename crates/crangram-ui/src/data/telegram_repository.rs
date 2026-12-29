@@ -8,19 +8,14 @@ use crangram_client::{
     model::{
         AccountProfile, ActiveSessionSummary, AppSnapshot, AuthStage, ChatId, ChatInfoView,
         ChatMessage, ClientCommand, ConnectionStatus, ContactSummary, DialogSummary, DirtySlices,
-        ExpressionPickerState, FolderPage, FolderTab, ForumTopicSummary, InChatSearchState,
-        MessageReadByState, PinnedListState, PinnedMessageSummary, SecretChatInfo, VoipCallView,
+        ExpressionPickerState, FileProgress, FolderPage, FolderTab, ForumTopicSummary,
+        InChatSearchState, MediaExport, MessageReadByState, PinnedListState, PinnedMessageSummary,
+        SecretChatInfo, VoipCallView,
     },
 };
 
 const CLIENT_TICK_INTERVAL: Duration = Duration::from_millis(33);
 const EXPORT_BUFFER: usize = 8;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ExportPayload {
-    pub(crate) file_name: String,
-    pub(crate) bytes: Vec<u8>,
-}
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct AuthSlice {
@@ -178,7 +173,8 @@ struct TelegramRepositoryInner {
     call: MutableStateFlow<Option<VoipCallView>>,
     recording: MutableStateFlow<RecordingSlice>,
     banner: MutableStateFlow<Option<String>>,
-    exports: MutableSharedFlow<ExportPayload>,
+    exports: MutableSharedFlow<MediaExport>,
+    downloads: MutableStateFlow<Arc<[FileProgress]>>,
 }
 
 #[derive(Clone)]
@@ -232,6 +228,7 @@ impl TelegramRepository {
                 recording: MutableStateFlow::new(recording),
                 banner: MutableStateFlow::new(banner),
                 exports: MutableSharedFlow::new(0, EXPORT_BUFFER),
+                downloads: MutableStateFlow::new(Arc::default()),
             }),
         }
     }
@@ -265,6 +262,7 @@ impl TelegramRepository {
                 recording: MutableStateFlow::new(recording_slice_from(&initial)),
                 banner: MutableStateFlow::new(initial.status_banner.clone()),
                 exports: MutableSharedFlow::new(0, EXPORT_BUFFER),
+                downloads: MutableStateFlow::new(Arc::clone(&initial.downloads)),
             }),
         }
     }
@@ -339,11 +337,8 @@ impl TelegramRepository {
         }
     }
 
-    fn emit_and_clear_export(&self, (file_name, bytes): (String, Vec<u8>)) {
-        let _ = self
-            .inner
-            .exports
-            .try_emit(ExportPayload { file_name, bytes });
+    fn emit_and_clear_export(&self, export: MediaExport) {
+        let _ = self.inner.exports.try_emit(export);
         let mut guard = self.inner.client.borrow_mut();
         if let Some(client) = guard.as_mut() {
             client.dispatch(ClientCommand::ClearPendingExport);
@@ -355,11 +350,7 @@ impl TelegramRepository {
         }
     }
 
-    fn publish_dirty_slices(
-        &self,
-        snap: &AppSnapshot,
-        dirty: DirtySlices,
-    ) -> Option<(String, Vec<u8>)> {
+    fn publish_dirty_slices(&self, snap: &AppSnapshot, dirty: DirtySlices) -> Option<MediaExport> {
         if dirty.intersects(DirtySlices::AUTH) {
             self.inner.auth.set(auth_slice_from(snap));
         }
@@ -408,6 +399,9 @@ impl TelegramRepository {
         }
         if dirty.intersects(DirtySlices::BANNER) {
             self.inner.banner.set(snap.status_banner.clone());
+        }
+        if dirty.intersects(DirtySlices::DOWNLOADS) {
+            self.inner.downloads.set(Arc::clone(&snap.downloads));
         }
         if dirty.intersects(DirtySlices::EXPORT) {
             snap.pending_export.clone()
@@ -488,7 +482,11 @@ impl TelegramRepository {
         self.inner.banner.as_state_flow()
     }
 
-    pub(crate) fn exports(&self) -> SharedFlow<ExportPayload> {
+    pub(crate) fn downloads(&self) -> StateFlow<Arc<[FileProgress]>> {
+        self.inner.downloads.as_state_flow()
+    }
+
+    pub(crate) fn exports(&self) -> SharedFlow<MediaExport> {
         self.inner.exports.as_shared_flow()
     }
 }

@@ -154,8 +154,9 @@ fn MinimizedCallBanner(call: VoipCallView, palette: CrangramPalette, vm: Handle<
 
 #[composable]
 fn FullScreenCallView(call: VoipCallView, vm: Handle<CallViewModel>) {
-    // The water of a call is dark in both themes.
-    let palette = crate::theme::palette(Some(true));
+    // The wallpaper of a call is dark in both themes.
+    let look = crate::wallpaper::local_appearance().current();
+    let palette = crate::theme::palette(Some(true), look);
     DisposableEffect((), move |disposable| {
         let reg = register_modal(Rc::new(move || vm.get().on_set_minimized(true)));
         disposable.on_dispose(move || drop(reg))
@@ -192,7 +193,7 @@ fn FullScreenCallView(call: VoipCallView, vm: Handle<CallViewModel>) {
         BoxSpec::new().content_alignment(Alignment::CENTER),
         move || {
             if !show_video_stage {
-                crate::glass::Wallpaper(palette);
+                crate::wallpaper::Wallpaper(palette);
             }
             #[cfg(feature = "video")]
             if let Some(frames) = remote_frames.clone() {
@@ -314,7 +315,7 @@ fn FullScreenCallView(call: VoipCallView, vm: Handle<CallViewModel>) {
                                         );
                                     }
                                     Row(
-                                        crate::glass::button(
+                                        crate::glass::panel(
                                             Modifier::empty().height_in(36.0, f32::INFINITY),
                                             18.0,
                                             if show_stats.get() {

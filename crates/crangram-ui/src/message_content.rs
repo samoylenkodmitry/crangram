@@ -23,6 +23,7 @@ use cranpose_animation::{Easing, animateColorAsState, animateFloatAsState, tween
 use cranpose_coroflow::Handle;
 
 use crate::{
+    file_progress::{DownloadRing, rememberDownloadPercent},
     glass::mix,
     icons::{IconKind, MorphingIcon, PlayButton, VectorIcon},
     media_cards::{
@@ -1161,12 +1162,16 @@ pub(crate) fn DocumentAttachment(
     palette: CrangramPalette,
     vm: Handle<ChatViewModel>,
 ) {
-    let status = if data.downloading {
-        "Downloading…"
-    } else if data.downloaded {
-        "Save copy"
+    let percent = if data.downloading {
+        rememberDownloadPercent(vm, data.chat, data.message_id)
     } else {
-        "Download"
+        None
+    };
+    let status = match percent {
+        Some(percent) => format!("{percent} %"),
+        None if data.downloading => "Downloading…".to_owned(),
+        None if data.downloaded => "Save copy".to_owned(),
+        None => "Download".to_owned(),
     };
     let meta = format!(
         "{} · {} · {status}",
@@ -1207,11 +1212,11 @@ pub(crate) fn DocumentAttachment(
             .width_in(200.0, 280.0)
             .background(card_bg)
             .rounded_corners(10.0)
+            .test_tag(format!("document-card-{message_id}"))
             .clickable(move |_: Point| {
                 if downloading {
-                    return;
-                }
-                if downloaded {
+                    vm.get().on_stop_download(chat, message_id);
+                } else if downloaded {
                     vm.get().on_export_media(chat, message_id);
                 } else {
                     vm.get().on_download_document(chat, message_id);
@@ -1230,11 +1235,7 @@ pub(crate) fn DocumentAttachment(
                 BoxSpec::new().content_alignment(Alignment::CENTER),
                 move || {
                     if downloading {
-                        CircularProgressIndicator(
-                            Modifier::empty().size_points(20.0, 20.0),
-                            icon_fg,
-                            2.5,
-                        );
+                        DownloadRing(percent, 28.0, icon_fg);
                     } else {
                         VectorIcon(
                             if downloaded {

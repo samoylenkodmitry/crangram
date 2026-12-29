@@ -20,6 +20,7 @@ use cranpose_animation::{animateColorAsState, animateFloatAsState};
 use cranpose_coroflow::{Handle, StateFlowCollect};
 
 use crate::{
+    file_progress::{DownloadRing, rememberDownloadPercent},
     icons::{IconButtonSpec, IconKind, MorphingIcon, VectorIcon, VectorIconButton},
     media_player::{InlineGifSurface, InlineRoundVideoSurface},
     motion::colour_shift,
@@ -200,7 +201,9 @@ pub(crate) fn VideoAttachment(
     let chat = data.chat;
     let message_id = data.message_id;
     let downloaded = data.downloaded;
-    let busy = data.downloading;
+    let loads = data.downloading;
+    // A GIF plays after all of it is here. A video plays while it loads.
+    let busy = loads && data.is_gif;
     let active_round = if data.is_round {
         media_state
             .active_round
@@ -356,22 +359,21 @@ pub(crate) fn VideoAttachment(
                         );
                     },
                 );
-            } else if busy && !data.is_round {
+            } else if loads && !data.is_round {
+                let percent = rememberDownloadPercent(vm, chat, message_id);
                 Box(
                     Modifier::empty()
                         .align(Alignment::BOTTOM_END)
                         .padding(6.0)
-                        .background(Color::from_rgba_u8(6, 16, 30, 145))
-                        .rounded_corners(8.0)
-                        .padding_symmetric(6.0, 2.0),
+                        .background(Color::from_rgba_u8(6, 16, 30, 155))
+                        .rounded_corners(15.0)
+                        .test_tag(format!("video-stop-{message_id}"))
+                        .clickable(move |_: Point| {
+                            vm.get().on_stop_download(chat, message_id);
+                        })
+                        .padding(4.0),
                     BoxSpec::new(),
-                    move || {
-                        Text(
-                            "Loading…",
-                            Modifier::empty(),
-                            text_style(10.0, FontWeight::MEDIUM, Color::from_rgb_u8(255, 255, 255)),
-                        );
-                    },
+                    move || DownloadRing(percent, 22.0, Color::from_rgb_u8(255, 255, 255)),
                 );
             }
         },
@@ -390,7 +392,13 @@ pub(crate) fn AudioAttachment(
     let message_id = data.message_id;
     let downloaded = data.downloaded;
     let is_pending = media_state.pending_play == Some((chat, message_id));
-    let busy = data.downloading || is_pending;
+    // An Ogg file plays after all of it is here. The others play while they load.
+    let busy = is_pending;
+    let percent = if data.downloading {
+        rememberDownloadPercent(vm, chat, message_id)
+    } else {
+        None
+    };
     let is_active = media_state
         .active_audio
         .as_ref()
@@ -408,12 +416,11 @@ pub(crate) fn AudioAttachment(
     };
     let dur_str = format_duration(data.duration_secs.max(0) as u32);
     let size_str = format_bytes(data.size_bytes);
-    let status_suffix = if busy {
-        " · Loading…"
-    } else if is_active {
-        " · Playing"
-    } else {
-        ""
+    let status_suffix = match percent {
+        Some(percent) => format!(" · {percent} %"),
+        None if busy || data.downloading => " · Loading…".to_owned(),
+        None if is_active => " · Playing".to_owned(),
+        None => String::new(),
     };
     let sub = match data.performer.as_deref() {
         Some(artist) => format!("{artist} · {dur_str} · {size_str}{status_suffix}"),

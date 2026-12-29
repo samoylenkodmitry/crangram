@@ -186,7 +186,7 @@ pub(crate) fn MediaGalleryDialog(
                     Box(
                         Modifier::empty().fill_max_size().blur(24.0.into()),
                         BoxSpec::new(),
-                        move || crate::glass::Wallpaper(palette),
+                        move || crate::wallpaper::Wallpaper(palette),
                     );
                     let pages_inner = Rc::clone(&pages);
                     HorizontalPager(

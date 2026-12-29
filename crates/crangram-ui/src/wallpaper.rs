@@ -1,0 +1,164 @@
+//! The material behind the glass of the app.
+
+use std::{
+    cell::OnceCell,
+    sync::{Arc, OnceLock},
+};
+
+use cranpose::{
+    prelude::*,
+    widgets::{AnimatedVisibility, fade_in, fade_out},
+};
+use cranpose_animation::{Easing, animateFloatAsState, tween};
+use cranpose_services::{ImageLoadState, ImageRequest, rememberAsyncImage};
+use cranpose_ui_graphics::{RUNTIME_SHADER_PRELUDE_WGSL, request_shader_warm_ups};
+
+use crate::{
+    data::{Appearance, Backdrop},
+    dye,
+    motion::colour_shift,
+    theme::CrangramPalette,
+    tide::{TideFrame, local_tide},
+};
+
+// The slot of the dye, after the numbers of the tide.
+const DYE: usize = 20;
+// A small picture of a material stands still at this turn of the drift.
+const POSE: f32 = 0.6;
+
+fn source(backdrop: Backdrop) -> Arc<str> {
+    static SOURCES: [OnceLock<Arc<str>>; Backdrop::ALL.len()] =
+        [const { OnceLock::new() }; Backdrop::ALL.len()];
+    let source = SOURCES[backdrop as usize].get_or_init(|| {
+        let surface = match backdrop {
+            Backdrop::Water => include_str!("wallpaper/water.wgsl"),
+            Backdrop::Silk => include_str!("wallpaper/silk.wgsl"),
+            Backdrop::Marble => include_str!("wallpaper/marble.wgsl"),
+            Backdrop::Mercury => include_str!("wallpaper/mercury.wgsl"),
+            Backdrop::Pearl => include_str!("wallpaper/pearl.wgsl"),
+            Backdrop::Walnut => include_str!("wallpaper/walnut.wgsl"),
+            Backdrop::Leather => include_str!("wallpaper/leather.wgsl"),
+            Backdrop::Sand => include_str!("wallpaper/sand.wgsl"),
+            Backdrop::Amethyst => include_str!("wallpaper/amethyst.wgsl"),
+            Backdrop::Ice => include_str!("wallpaper/ice.wgsl"),
+            Backdrop::Lava => include_str!("wallpaper/lava.wgsl"),
+            Backdrop::Rain => include_str!("wallpaper/rain.wgsl"),
+            Backdrop::Tiles => include_str!("wallpaper/tiles.wgsl"),
+            Backdrop::Mosaic => include_str!("wallpaper/mosaic.wgsl"),
+            Backdrop::Snow => include_str!("wallpaper/snow.wgsl"),
+            Backdrop::Christmas => include_str!("wallpaper/christmas.wgsl"),
+        };
+        let tide = include_str!("wallpaper/tide.wgsl");
+        Arc::from(format!("{RUNTIME_SHADER_PRELUDE_WGSL}{tide}{surface}"))
+    });
+    Arc::clone(source)
+}
+
+fn shader(backdrop: Backdrop) -> RuntimeShader {
+    let mut shader = RuntimeShader::from_shared_source(source(backdrop));
+    shader.set_position_independent(true);
+    shader
+}
+
+/// `backdrop` as one frame of `tide` leaves it, at the light `day` between night and noon.
+fn painted(backdrop: Backdrop, dye: Color, day: f32, tide: TideFrame) -> GraphicsLayer {
+    let mut shader = shader(backdrop);
+    shader.set_float(0, day);
+    tide.write(&mut shader);
+    for (offset, value) in dye::light(dye).into_iter().enumerate() {
+        shader.set_float(DYE + offset, value);
+    }
+    GraphicsLayer {
+        render_effect: Some(RenderEffect::runtime_shader(shader)),
+        ..Default::default()
+    }
+}
+
+/// The look of the app at this part of the UI.
+pub(crate) fn local_appearance() -> CompositionLocal<Appearance> {
+    thread_local! {
+        static LOOK: OnceCell<CompositionLocal<Appearance>> = const { OnceCell::new() };
+    }
+    LOOK.with(|slot| {
+        slot.get_or_init(|| compositionLocalOf(Appearance::default))
+            .clone()
+    })
+}
+
+/// Fills its place with the chosen material, which follows the tide.
+#[composable]
+pub(crate) fn Wallpaper(palette: CrangramPalette) {
+    let chosen = local_appearance().current().backdrop;
+    Box(
+        Modifier::empty()
+            .fill_max_size()
+            .background(palette.window_bg),
+        BoxSpec::new(),
+        move || {
+            for backdrop in Backdrop::ALL {
+                key(backdrop as usize, move || {
+                    AnimatedVisibility(
+                        backdrop == chosen,
+                        fade_in().with_animation(colour_shift()),
+                        fade_out().with_animation(colour_shift()),
+                        move || LiveMaterial(backdrop, palette),
+                    );
+                });
+            }
+        },
+    );
+}
+
+#[composable]
+fn LiveMaterial(backdrop: Backdrop, palette: CrangramPalette) {
+    remember(move || request_shader_warm_ups([shader(backdrop)]));
+    let tide = local_tide();
+    let day = animateFloatAsState(
+        if palette.is_dark { 0.0 } else { 1.0 },
+        tween(520, Easing::FastOutSlowInEasing),
+        "wallpaper day",
+    );
+    Box(
+        Modifier::empty().fill_max_size().graphics_layer(move || {
+            let frame = tide.as_ref().map(|tide| tide.frame());
+            painted(backdrop, palette.silk, day.get(), frame.unwrap_or_default())
+        }),
+        BoxSpec::new(),
+        move || Sheet(backdrop),
+    );
+}
+
+/// The pictures that the shader of the painted tiles lays on the wall. The other materials need
+/// none.
+#[composable]
+fn Sheet(backdrop: Backdrop) {
+    static PICTURES: &[u8] = include_bytes!("wallpaper/tiles.jpg");
+    if backdrop != Backdrop::Tiles {
+        return;
+    }
+    let request = remember(|| ImageRequest::bytes("wallpaper-tiles", PICTURES));
+    let sheet = rememberAsyncImage(request.with(ImageRequest::clone)).get();
+    if let ImageLoadState::Ready(sheet) = sheet {
+        Image(
+            BitmapPainter(sheet),
+            None,
+            Modifier::empty().fill_max_size(),
+            Alignment::CENTER,
+            ContentScale::FillBounds,
+            1.0,
+            None,
+        );
+    }
+}
+
+/// A small picture of a material that stands still.
+#[composable]
+pub(crate) fn MaterialPicture(backdrop: Backdrop, palette: CrangramPalette, modifier: Modifier) {
+    let day = if palette.is_dark { 0.0 } else { 1.0 };
+    Box(
+        modifier
+            .graphics_layer(move || painted(backdrop, palette.silk, day, TideFrame::still(POSE))),
+        BoxSpec::new(),
+        move || Sheet(backdrop),
+    );
+}

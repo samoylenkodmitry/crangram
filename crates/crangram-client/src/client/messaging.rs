@@ -1,7 +1,5 @@
 //! Cloud message send/edit/delete/react, optimistic correlation, drafts, typing, and voice notes.
 
-use std::sync::Arc;
-
 use crangram_tl::{
     TlDeserialize,
     api::{enums, functions, types},
@@ -13,14 +11,18 @@ use crangram_tl::{
 use crangram_voip::audio::OPUS_SAMPLE_RATE;
 use cranpose_services::{fill_random, unix_time_ms, unix_time_secs};
 
-use super::{PendingRpc, TelegramClient, random_i64, secret, sync};
+use super::{
+    PendingRpc, TelegramClient,
+    downloads::{self, FileState},
+    random_i64, secret, sync,
+};
 use crate::{
     MediaStream,
     audio_bridge::AudioMode,
-    media::{MAX_FILE_BYTES, encode_ogg_voice},
+    media::{MAX_FILE_BYTES, PartsFor, encode_ogg_voice},
     model::{
-        ChatId, ChatMessage, DeliveryState, DialogSummary, DirtySlices, MessageAttachment,
-        MessageReaction, SendDeliveryMode, TextSpan,
+        ChatId, ChatMessage, DeliveryState, DialogSummary, DirtySlices, ExportContent, MediaExport,
+        MessageAttachment, MessageReaction, SendDeliveryMode, SharedBytes, TextSpan,
     },
     rich_text::{encode_entities, parse_markdown},
     storage::{
@@ -484,111 +486,63 @@ pub(crate) fn handle_set_voice_playback_speed(c: &mut TelegramClient, speed: f32
     }
 }
 
-fn file_size(c: &TelegramClient, chat: ChatId, message_id: i64) -> Option<u64> {
-    let message = c
-        .messages
-        .get(&chat.stable_key())
-        .and_then(|list| list.iter().find(|message| message.id == message_id))
-        .or_else(|| super::discussion::find_message(c, chat, message_id))?;
-    match &message.attachment {
-        Some(
-            MessageAttachment::Document { size_bytes, .. }
-            | MessageAttachment::Video { size_bytes, .. }
-            | MessageAttachment::Audio { size_bytes, .. },
-        ) => u64::try_from(*size_bytes).ok(),
-        _ => None,
-    }
-}
-
-/// Feeds the stream of a player from the store or from the data center of the file.
+/// Tells the stream of a player where its bytes are. The missing ones load for the player.
 pub(crate) fn handle_stream_media(c: &mut TelegramClient, stream: &MediaStream) {
-    let message = (stream.chat().stable_key(), stream.message_id());
+    let message = (stream.chat(), stream.message_id());
     let stored = message_media_cache_key(stream.chat(), stream.message_id());
     if c.cached_media_keys.contains(&media_blob_key(&stored)) {
-        stream.use_stored(stored);
-    } else if let Some(target) = c.pending_doc_downloads.get(&message) {
-        stream.use_cache(Arc::clone(&c.stream_cache));
-        c.media.open_stream(stream, target.clone());
-    } else {
-        stream.fail("the message has no file");
+        stream.play_stored(stored);
+        return;
+    }
+    match downloads::open(c, message, stream.size(), PartsFor::Playback) {
+        Ok(media) => stream.play_parts(media),
+        Err(reason) => stream.fail(reason),
     }
 }
 
 pub(crate) fn handle_download_document(c: &mut TelegramClient, chat: ChatId, message_id: i64) {
-    let key = (chat.stable_key(), message_id);
-    let Some(target) = c.pending_doc_downloads.get(&key).cloned() else {
-        c.status_banner = Some("Document download unavailable".to_owned());
-        c.mark_dirty();
-        return;
+    let by_parts = c.media_cache.is_some()
+        && downloads::cloud_message(c, chat, message_id)
+            .and_then(|message| message.attachment.as_ref())
+            .is_some_and(downloads::loads_by_parts);
+    let refused = if by_parts {
+        downloads::start(c, (chat, message_id), None).err()
+    } else {
+        download_whole(c, chat, message_id).err()
     };
-    if file_size(c, chat, message_id).is_some_and(|size| size > MAX_FILE_BYTES as u64) {
-        c.status_banner = Some("A file over 64 MiB plays here but cannot be saved yet".to_owned());
+    if let Some(reason) = refused {
+        c.status_banner = Some(format!("The file did not load: {reason}"));
         c.mark_dirty();
-        return;
     }
-    let cache_key = format!("cloud_{}_{}", chat.stable_key(), message_id);
-    if let Some(list) = c.messages.get_mut(&chat.stable_key())
-        && let Some(msg) = list.iter_mut().find(|m| m.id == message_id)
-        && let Some(
-            MessageAttachment::Document {
-                ref mut downloading,
-                ..
-            }
-            | MessageAttachment::Video {
-                ref mut downloading,
-                ..
-            }
-            | MessageAttachment::Audio {
-                ref mut downloading,
-                ..
-            },
-        ) = msg.attachment
-    {
-        *downloading = true;
+}
+
+// Brings all bytes of a file into the memory and then into the blob store.
+fn download_whole(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    message_id: i64,
+) -> Result<(), &'static str> {
+    let target = c
+        .pending_doc_downloads
+        .get(&(chat.stable_key(), message_id))
+        .cloned()
+        .ok_or("the message has no file")?;
+    let size = downloads::file_size(c, chat, message_id);
+    if size.is_some_and(|size| size > MAX_FILE_BYTES as u64) {
+        return Err("it has over 64 MiB");
     }
-    super::discussion::for_message_mut(c, chat, message_id, |msg| {
-        if let Some(
-            MessageAttachment::Document {
-                ref mut downloading,
-                ..
-            }
-            | MessageAttachment::Video {
-                ref mut downloading,
-                ..
-            }
-            | MessageAttachment::Audio {
-                ref mut downloading,
-                ..
-            },
-        ) = msg.attachment
-        {
-            *downloading = true;
-        }
-    });
-    c.media.enqueue_download(cache_key, target);
+    downloads::mark(c, chat, message_id, FileState::Loading);
+    c.media
+        .enqueue_download(message_media_cache_key(chat, message_id), target);
     c.mark_dirty();
+    Ok(())
 }
 
 pub(crate) fn handle_request_export_media(c: &mut TelegramClient, chat: ChatId, message_id: i64) {
-    let message = match chat {
-        ChatId::Secret(id) => c
-            .secret_messages
-            .get(&id)
-            .and_then(|rows| rows.iter().find(|m| m.id == message_id)),
-        other => c
-            .messages
-            .get(&other.stable_key())
-            .and_then(|rows| rows.iter().find(|m| m.id == message_id))
-            .or_else(|| super::discussion::find_message(c, other, message_id)),
-    };
-    // The local media cache can outlive a message or a change to chat permissions.
-    if message.is_none_or(|m| m.protected || m.attachment.is_none())
-        || crate::updates::chat_protected(chat, &c.chats)
-    {
+    let Some(attachment) = downloads::exportable(c, chat, message_id) else {
         return;
-    }
-    let attachment = message.and_then(|m| m.attachment.as_ref());
-    let fallback_name = export_name_for(message_id, attachment).unwrap_or_else(|| {
+    };
+    let file_name = export_name_for(message_id, Some(attachment)).unwrap_or_else(|| {
         if chat.is_secret() {
             format!("secret_{message_id}.bin")
         } else {
@@ -598,30 +552,29 @@ pub(crate) fn handle_request_export_media(c: &mut TelegramClient, chat: ChatId, 
     // A gallery photo has already resolved the original variant. An older
     // message-only cache entry can be a smaller preview or a replaced photo.
     let data = match attachment {
-        Some(MessageAttachment::Photo {
+        MessageAttachment::Photo {
             bytes,
             downloading: false,
             ..
-        }) => Ok(bytes.as_ref().filter(|b| !b.is_empty()).map(|b| b.to_vec())),
-        Some(MessageAttachment::Photo { .. }) => Ok(None),
-        _ => load_media(&message_media_cache_key(chat, message_id)),
+        } => Ok(bytes.clone().filter(|bytes| !bytes.is_empty())),
+        MessageAttachment::Photo { .. } => Ok(None),
+        _ => load_media(&message_media_cache_key(chat, message_id))
+            .map(|bytes| bytes.map(SharedBytes::from)),
     };
     match data {
         Ok(Some(bytes)) => {
-            c.pending_export = Some((fallback_name, bytes));
+            c.pending_export = Some(MediaExport {
+                file_name,
+                content: ExportContent::Bytes(bytes),
+            });
         }
-        // A file that only played is not in the store as a whole.
-        Ok(None)
-            if c.pending_doc_downloads
-                .contains_key(&(chat.stable_key(), message_id)) =>
-        {
-            c.export_after_download = Some((chat, message_id));
-            c.status_banner = Some("Saving after the download".to_owned());
-            handle_download_document(c, chat, message_id);
-        }
-        Ok(None) => {
-            c.status_banner = Some("Media is not downloaded yet".to_owned());
-        }
+        Ok(None) => match downloads::start(c, (chat, message_id), Some(file_name)) {
+            Ok(()) if c.pending_export.is_none() => {
+                c.status_banner = Some("Saving after the download".to_owned());
+            }
+            Ok(()) => {}
+            Err(_) => c.status_banner = Some("Media is not downloaded yet".to_owned()),
+        },
         Err(err) => {
             c.status_banner = Some(err.to_string());
         }

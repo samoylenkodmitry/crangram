@@ -12,13 +12,13 @@ use crangram_tl::{
 use crangram_voip::audio::{
     OPUS_SAMPLE_RATE, VoiceNoteEncoded, decode_voice_note, encode_voice_note,
 };
-use cranpose_services::{fill_random, unix_time_ms};
+use cranpose_services::{ProgressiveMedia, fill_random, unix_time_ms};
 
+pub use crate::stream_queue::PartsFor;
 use crate::{
     audio_bridge::CallAudioBridge,
     cdn::CdnRoute,
     error::ClientError,
-    media_stream::MediaStream,
     model::ChatId,
     storage::{load_media, save_media},
     stream_queue::{Ids, PartSource, StreamQueue},
@@ -595,11 +595,16 @@ impl MediaQueue {
         });
     }
 
-    /// Feeds `stream` with the parts of `target` that its reader needs. The parts of a stream have
-    /// their own share of the requests, so the pictures of a chat still arrive beside a video.
-    /// A stream fails at once when `target` is no cloud document.
-    pub fn open_stream(&mut self, stream: &MediaStream, target: DownloadTarget) {
-        self.streams.open(self.ids.next(), stream, target);
+    /// Brings the parts of `media` from the document `target`. These parts have their own share of
+    /// the requests, so the pictures of a chat still arrive beside a video.
+    /// The file fails at once when `target` is no cloud document.
+    pub fn bring_parts(
+        &mut self,
+        media: &ProgressiveMedia,
+        target: DownloadTarget,
+        reader: PartsFor,
+    ) {
+        self.streams.open(self.ids.next(), media, target, reader);
     }
 
     /// Returns the next stream that waits for a new file reference, with its old target.
