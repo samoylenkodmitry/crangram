@@ -106,6 +106,7 @@ fn profile() -> crangram_client::AppSnapshot {
         loading: false,
         active_tab: SharedMediaTab::Media,
         shared_loading: false,
+        shared_older: None,
         shared_items: vec![SharedMediaItem {
             message_id: 1,
             sender_name: "Alice".into(),
@@ -267,6 +268,7 @@ fn channel_info_drawer_exposes_leave_channel_action() {
         loading: false,
         active_tab: SharedMediaTab::Media,
         shared_loading: false,
+        shared_older: None,
         shared_items: vec![],
         avatar_bytes: None,
         avatar_color: 4,
@@ -317,4 +319,69 @@ fn the_profile_blurs_tracks_under_its_controls_after_scrolling() {
         header_blur::check_header(&mut robot, "info-more", insets.top);
         robot.find_by_text("Track 6").assert_exists();
     }
+}
+
+#[test]
+fn shared_media_offers_an_older_page_and_plays_a_loaded_voice_note() {
+    let mut snapshot = profile();
+    let profile = snapshot.chat_info.as_mut().expect("profile");
+    profile.active_tab = SharedMediaTab::Voice;
+    profile.shared_older = Some(1);
+    profile.shared_items[0].title = "Voice message".into();
+    snapshot.active_messages[0].attachment = Some(MessageAttachment::VoiceNote {
+        duration_secs: 19,
+        waveform: vec![],
+        playing: false,
+        progress: 0.0,
+        ogg_bytes: None,
+    });
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(snapshot, move |c| sink.borrow_mut().push(c));
+    assert!(robot.find_by_tag("shared-more").click());
+    robot.wait_for_motion();
+    assert!(commands.borrow().iter().any(|c| matches!(
+        c,
+        ClientCommand::LoadOlderSharedMedia {
+            chat: CHAT,
+            tab: SharedMediaTab::Voice
+        }
+    )));
+    assert!(robot.find_by_tag("shared-item-1").click());
+    robot.wait_for_motion();
+    assert!(commands.borrow().iter().any(|c| matches!(
+        c,
+        ClientCommand::ToggleVoicePlayback {
+            chat: CHAT,
+            message_id: 1
+        }
+    )));
+}
+
+#[test]
+fn profile_tabs_scroll_to_animated_media_on_a_phone() {
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(profile(), move |c| sink.borrow_mut().push(c));
+    robot.set_viewport(320, 740);
+    robot.wait_for_motion();
+    let y = robot
+        .find_by_tag("shared-tab-media")
+        .center()
+        .expect("tabs")
+        .y;
+    robot.drag(284.0, y, 30.0, y);
+    robot.wait_for_motion();
+    robot.drag(284.0, y, 30.0, y);
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("shared-tab-gifs").click());
+    robot.wait_for_motion();
+    assert!(commands.borrow().iter().any(|c| matches!(
+        c,
+        ClientCommand::LoadSharedMedia {
+            chat: CHAT,
+            tab: SharedMediaTab::Gifs
+        }
+    )));
+    assert!(!robot.find_by_tag("shared-more").exists());
 }

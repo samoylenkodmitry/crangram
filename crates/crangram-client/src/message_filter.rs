@@ -42,6 +42,11 @@ impl From<SharedMediaTab> for SearchKind {
     fn from(tab: SharedMediaTab) -> Self {
         match tab {
             SharedMediaTab::Media => Self::Media,
+            SharedMediaTab::Photos => Self::Photos,
+            SharedMediaTab::Videos => Self::Videos,
+            SharedMediaTab::Gifs => Self::Gifs,
+            SharedMediaTab::Voice => Self::Voice,
+            SharedMediaTab::VideoNotes => Self::VideoNotes,
             SharedMediaTab::Files => Self::Files,
             SharedMediaTab::Links => Self::Links,
             SharedMediaTab::Audio => Self::Music,
