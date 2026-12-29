@@ -4,7 +4,7 @@ use std::{
     sync::Arc,
 };
 
-use crangram_client::model::{DownloadAction, DownloadStatus, FileProgress};
+use crangram_client::model::{DownloadAction, DownloadBatch, DownloadStatus, FileProgress};
 use cranpose::{
     prelude::{
         Column, ColumnSpec, LazyColumn, LazyColumnSpec, LazyItems, LazyListScope,
@@ -34,6 +34,9 @@ pub(super) fn DownloadsDialog(vm: Handle<SettingsViewModel>, palette: CrangramPa
             );
             return;
         }
+        if files.len() > 1 {
+            BatchControls(Arc::clone(&files), vm, palette);
+        }
         let rows = Arc::clone(&files);
         LazyColumn(
             glass_modal_modifier(
@@ -61,6 +64,45 @@ pub(super) fn DownloadsDialog(vm: Handle<SettingsViewModel>, palette: CrangramPa
             },
         );
     });
+}
+
+#[composable]
+fn BatchControls(
+    files: Arc<[FileProgress]>,
+    vm: Handle<SettingsViewModel>,
+    palette: CrangramPalette,
+) {
+    let actions = [
+        (DownloadBatch::Pause, "Pause all"),
+        (DownloadBatch::Resume, "Resume all"),
+    ]
+    .map(|(op, label)| {
+        // A single eligible file already has its own button.
+        files
+            .iter()
+            .filter(|item| op.includes(item.status))
+            .nth(1)
+            .map(|_| (op, label))
+    });
+    if actions.iter().all(Option::is_none) {
+        return;
+    }
+    Row(
+        Modifier::empty().fill_max_width(),
+        RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(8.0)),
+        move || {
+            for (op, label) in actions.into_iter().flatten() {
+                let snapshot = Arc::clone(&files);
+                PillButton(
+                    label.into(),
+                    palette.surface,
+                    palette.text_primary,
+                    Modifier::empty().weight(1.0),
+                    move || vm.get().on_download_batch(Arc::clone(&snapshot), op),
+                );
+            }
+        },
+    );
 }
 
 #[composable]

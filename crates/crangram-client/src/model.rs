@@ -1591,6 +1591,26 @@ pub enum DownloadStatus {
     Failed,
 }
 
+/// An operation on the files visible in a download queue snapshot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DownloadBatch {
+    /// Stop all running transfers.
+    Pause,
+    /// Resume paused transfers. Failed transfers still need an explicit retry.
+    Resume,
+}
+
+impl DownloadBatch {
+    /// Only files in this state qualify, both at display time and at execution.
+    #[must_use]
+    pub const fn includes(self, status: DownloadStatus) -> bool {
+        matches!(
+            (self, status),
+            (Self::Pause, DownloadStatus::Loading) | (Self::Resume, DownloadStatus::Paused)
+        )
+    }
+}
+
 /// An action on a single item in the download queue.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DownloadAction {
@@ -2174,6 +2194,13 @@ pub enum ClientCommand {
         chat: ChatId,
         /// Message ID.
         message_id: i64,
+    },
+    /// Applies one action to the displayed transfers that still match.
+    ManageDownloads {
+        /// Queue at the instant the user selected the action.
+        files: Arc<[FileProgress]>,
+        /// Only running or paused files are eligible.
+        action: DownloadBatch,
     },
     /// Acts on a specific file. The action expires when the message changes documents.
     ManageDownload {

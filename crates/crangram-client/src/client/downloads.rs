@@ -8,8 +8,8 @@ use super::{TelegramClient, discussion};
 use crate::{
     media::{DOWNLOAD_PART_BYTES, DownloadTarget},
     model::{
-        ChatId, ChatMessage, DeliveryState, DirtySlices, DownloadAction, DownloadStatus,
-        ExportContent, FileProgress, MediaExport, MessageAttachment,
+        ChatId, ChatMessage, DeliveryState, DirtySlices, DownloadAction, DownloadBatch,
+        DownloadStatus, ExportContent, FileProgress, MediaExport, MessageAttachment,
     },
     storage::{self, OGG_MIME, media_blob_key, playable_mime},
     stream_queue::PartsFor,
@@ -44,14 +44,18 @@ pub(super) enum FileState {
 }
 
 impl FileDownload {
+    fn status(&self) -> DownloadStatus {
+        match self.transfer {
+            Transfer::Loading(_) => DownloadStatus::Loading,
+            Transfer::Paused => DownloadStatus::Paused,
+            Transfer::Failed => DownloadStatus::Failed,
+        }
+    }
+
     pub(super) fn progress(&self) -> FileProgress {
         FileProgress {
             document_id: self.document.0,
-            status: match self.transfer {
-                Transfer::Loading(_) => DownloadStatus::Loading,
-                Transfer::Paused => DownloadStatus::Paused,
-                Transfer::Failed => DownloadStatus::Failed,
-            },
+            status: self.status(),
             name: Arc::clone(&self.name),
             chat: self.chat,
             message_id: self.message_id,
@@ -202,12 +206,30 @@ pub(super) fn pause(c: &mut TelegramClient, chat: ChatId, message_id: i64) {
     }
 }
 
+pub(super) fn manage_batch(c: &mut TelegramClient, files: &[FileProgress], batch: DownloadBatch) {
+    let action = match batch {
+        DownloadBatch::Pause => DownloadAction::Pause,
+        DownloadBatch::Resume => DownloadAction::Resume,
+    };
+    for file in files.iter().filter(|file| batch.includes(file.status)) {
+        manage(
+            c,
+            file.chat,
+            file.message_id,
+            file.document_id,
+            action,
+            Some(file.status),
+        );
+    }
+}
+
 pub(super) fn manage(
     c: &mut TelegramClient,
     chat: ChatId,
     message_id: i64,
     document_id: i64,
     action: DownloadAction,
+    expected: Option<DownloadStatus>,
 ) {
     let Some(at) = c
         .file_downloads
@@ -217,6 +239,9 @@ pub(super) fn manage(
         return;
     };
     let file = &c.file_downloads[at];
+    if expected.is_some_and(|status| status != file.status()) {
+        return;
+    }
     let current = file.still_attached(c);
     if !current || action == DownloadAction::Cancel {
         c.file_downloads.remove(at);
