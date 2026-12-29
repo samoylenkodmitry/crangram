@@ -397,8 +397,12 @@ fn AuthorizedShell(
         file_scope.get().launch(async move {
             let meta = handle.metadata();
             let (name, mime) = match options.kind {
-                _ if matches!(&dest, AttachmentTarget::ProfileVideo(_)) => {
-                    ("video.mp4", "video/mp4")
+                _ if matches!(
+                    &dest,
+                    AttachmentTarget::ProfileVideo(_) | AttachmentTarget::RoundVideo(_, _)
+                ) =>
+                {
+                    ("video_note.mp4", "video/mp4")
                 }
                 AttachmentKind::Media => ("photo.jpg", "image/jpeg"),
                 AttachmentKind::File => ("attachment", "application/octet-stream"),
@@ -434,6 +438,20 @@ fn AuthorizedShell(
                 }
                 AttachmentKind::File => picker.with_title("Choose file"),
             });
+        }
+        AppEvent::PickRoundVideo(draft_target, reply) => {
+            if attachment.is_in_flight() {
+                return;
+            }
+            pick_target.set(Some((
+                AttachmentTarget::RoundVideo(draft_target, reply),
+                AttachmentOptions::default(),
+            )));
+            attachment.launch(
+                FilePickerOptions::default()
+                    .with_title("Choose round video note")
+                    .with_filter(FileFilter::new("Videos", &["mp4", "mov"])),
+            );
         }
         AppEvent::PickContactPhoto { user_id, action } => {
             if attachment.is_in_flight() {

@@ -86,9 +86,9 @@ use crate::{
     tide::{Splash, local_tide},
     widgets::{
         Avatar, AvatarSpec, Callback, CrangramVerticalScrollbar, FocusRef, GlassHairline,
-        GlassVerticalDivider, IdCallback, InputFieldSpec, PillButton, PulseDot, StyledTextField,
-        day_bucket, format_compact_u32, format_date_divider, format_duration, format_ttl,
-        glass_modal_modifier, single_line_options,
+        GlassVerticalDivider, IdCallback, InputFieldSpec, PillButton, PillButtonEnabled, PulseDot,
+        StyledTextField, day_bucket, format_compact_u32, format_date_divider, format_duration,
+        format_ttl, glass_modal_modifier, single_line_options,
     },
 };
 
@@ -1508,6 +1508,7 @@ pub(crate) fn MessagePane(
             },
         );
 
+        let recording_col = recording.clone();
         Column(
             Modifier::empty()
                 .fill_max_width()
@@ -1574,7 +1575,7 @@ pub(crate) fn MessagePane(
                             on_up_empty: on_up_col.clone(),
                             show_emojis,
                             show_attach,
-                            recording,
+                            recording: recording_col.clone(),
                             input_placeholder: "Message…",
                             input_test_tag: "composer",
                             send_override: None,
@@ -4072,6 +4073,21 @@ pub(crate) fn ComposerArea(
                                         vm.get().on_pick_attachment(chat_id, AttachmentKind::File);
                                     },
                                 );
+                                Box(
+                                    Modifier::empty().test_tag("composer-attach-round-video"),
+                                    BoxSpec::new(),
+                                    move || {
+                                        ActionChip(
+                                            IconKind::Video,
+                                            "Video Note",
+                                            palette.text_primary,
+                                            move || {
+                                                show_attach.set(false);
+                                                vm.get().on_pick_round_video(chat_id);
+                                            },
+                                        );
+                                    },
+                                );
                                 if !chat_id.is_secret() {
                                     Box(
                                         Modifier::empty().test_tag("composer-effects-dice-btn"),
@@ -4197,7 +4213,7 @@ pub(crate) fn ComposerArea(
                     show_attach,
                     send_as: send_as_for_slot,
                     on_open_send_as: Callback::new(move || pick_send_as.set(true)),
-                    recording,
+                    recording: recording.clone(),
                     input_placeholder,
                     input_test_tag,
                 },
@@ -4315,13 +4331,7 @@ fn ComposerInputOrRecordingSlot(
     let recorded = remember(|| Rc::new(Cell::new(false))).with(Rc::clone);
     if slot.recording.recording_voice {
         recorded.set(true);
-        RecordingBar(
-            slot.chat_id,
-            slot.recording.recording_secs,
-            slot.recording.recording_level,
-            palette,
-            vm,
-        );
+        RecordingBar(slot.chat_id, slot.recording, palette, vm);
         return;
     }
 
@@ -4517,69 +4527,206 @@ fn ModeBanner(
 #[composable]
 fn RecordingBar(
     chat_id: ChatId,
-    recording_secs: u32,
-    recording_level: f32,
+    recording: RecordingSlice,
     palette: CrangramPalette,
     vm: Handle<ChatViewModel>,
 ) {
-    let level = recording_level.clamp(0.0, 1.0);
-    Row(
+    let vr = recording.voice_recorder;
+    let phase = vr.phase;
+    let locked = vr.locked;
+    let secs = vr.duration_secs.max(recording.recording_secs);
+    let level = vr.level.max(recording.recording_level).clamp(0.0, 1.0);
+    let progress = vr.preview_progress.clamp(0.0, 1.0);
+    let has_audio = vr.has_audio;
+    let waveform = Rc::new(vr.waveform);
+    let scrubber_size = rememberMutableStateOf(|| Size {
+        width: 160.0,
+        height: 24.0,
+    });
+    let dot_color = match phase {
+        crangram_client::VoiceRecordingPhase::Recording => palette.danger_red,
+        crangram_client::VoiceRecordingPhase::Paused => palette.warning_amber,
+        crangram_client::VoiceRecordingPhase::PreviewPlaying => palette.accent,
+        crangram_client::VoiceRecordingPhase::Idle => palette.text_muted,
+    };
+
+    Column(
         entering(Modifier::empty(), Entrance::Piece(0))
             .fill_max_width()
-            .padding_symmetric(12.0, 8.0),
-        RowSpec::new()
-            .horizontal_arrangement(LinearArrangement::SpacedBy(10.0))
-            .vertical_alignment(VerticalAlignment::CenterVertically),
+            .padding_symmetric(10.0, 6.0)
+            .test_tag("voice-recording-bar"),
+        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(6.0)),
         move || {
-            PulseDot(palette.danger_red, 10.0);
-            Text(
-                format_duration(recording_secs),
-                Modifier::empty(),
-                text_style(13.5, FontWeight::BOLD, palette.danger_red),
-            );
-            Canvas(Modifier::empty().weight(1.0).height(8.0), move |scope| {
-                let size = scope.size();
-                let radii = CornerRadii::uniform(size.height * 0.5);
-                scope.draw_round_rect(Brush::solid(palette.surface), radii);
-                let w = size.width * level;
-                if w > 0.0 {
-                    scope.draw_round_rect_at(
-                        Rect::from_origin_size(
-                            Point { x: 0.0, y: 0.0 },
-                            Size {
-                                width: w,
-                                height: size.height,
-                            },
-                        ),
-                        Brush::solid(palette.danger_red),
-                        radii,
-                    );
-                }
-            });
-            if matches!(chat_id, ChatId::User(_)) {
-                let eph_mode = vm
-                    .get()
-                    .ephemeral_mode()
-                    .collectAsStateWithLifecycle()
-                    .get();
-                crate::ephemeral_media_view::EphemeralVoiceTogglePill(
-                    eph_mode,
-                    palette,
-                    Callback::new(move || vm.get().on_toggle_ephemeral_voice_mode()),
-                );
-            }
-            PillButton(
-                "Cancel".to_string(),
-                palette.surface,
-                palette.text_secondary,
-                Modifier::empty(),
-                move || vm.get().on_cancel_voice_recording(),
-            );
-            AccentIconButton(
-                IconKind::Send,
-                IconButtonSpec::round(palette.accent, palette.text_on_accent, 42.0),
+            let wf_row = Rc::clone(&waveform);
+            Row(
+                Modifier::empty().fill_max_width(),
+                RowSpec::new()
+                    .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
+                    .vertical_alignment(VerticalAlignment::CenterVertically),
                 move || {
-                    vm.get().on_stop_and_send_voice_recording(chat_id);
+                    PulseDot(dot_color, 10.0);
+                    Text(
+                        format_duration(secs),
+                        Modifier::empty().test_tag("voice-record-duration"),
+                        text_style(13.5, FontWeight::BOLD, dot_color),
+                    );
+                    let wf_canvas = Rc::clone(&wf_row);
+                    Box(
+                        Modifier::empty()
+                            .weight(1.0)
+                            .height(24.0)
+                            .report_size_state(scrubber_size)
+                            .test_tag("voice-record-scrubber")
+                            .clickable(move |pt| {
+                                let w = scrubber_size.get_non_reactive().width.max(1.0);
+                                let frac = (pt.x / w).clamp(0.0, 1.0);
+                                vm.get().on_seek_voice_recording_preview(frac);
+                            }),
+                        BoxSpec::new().content_alignment(Alignment::CENTER),
+                        move || {
+                            let wf = Rc::clone(&wf_canvas);
+                            Canvas(Modifier::empty().fill_max_size(), move |scope| {
+                                let size = scope.size();
+                                if wf.is_empty()
+                                    || phase == crangram_client::VoiceRecordingPhase::Recording
+                                {
+                                    let bar_h = 8.0_f32.min(size.height);
+                                    let top = (size.height - bar_h) * 0.5;
+                                    let radii = CornerRadii::uniform(bar_h * 0.5);
+                                    scope.draw_round_rect_at(
+                                        Rect::from_origin_size(
+                                            Point::new(0.0, top),
+                                            Size::new(size.width, bar_h),
+                                        ),
+                                        Brush::solid(palette.surface),
+                                        radii,
+                                    );
+                                    let w = size.width * level;
+                                    if w > 0.0 {
+                                        scope.draw_round_rect_at(
+                                            Rect::from_origin_size(
+                                                Point::new(0.0, top),
+                                                Size::new(w, bar_h),
+                                            ),
+                                            Brush::solid(palette.danger_red),
+                                            radii,
+                                        );
+                                    }
+                                    return;
+                                }
+                                let count = wf.len();
+                                let slot_w = size.width / count as f32;
+                                let bar_w = (slot_w * 0.65).max(2.0);
+                                let played_until = (progress * count as f32).ceil() as usize;
+                                for (idx, &amp) in wf.iter().enumerate() {
+                                    let bar_h = (size.height * amp.clamp(0.15, 1.0)).max(3.0);
+                                    let x = idx as f32 * slot_w;
+                                    let y = (size.height - bar_h) * 0.5;
+                                    let fill = if idx < played_until {
+                                        palette.accent
+                                    } else {
+                                        palette.text_muted
+                                    };
+                                    scope.draw_round_rect_at(
+                                        Rect::from_origin_size(
+                                            Point::new(x, y),
+                                            Size::new(bar_w, bar_h),
+                                        ),
+                                        Brush::solid(fill),
+                                        CornerRadii::uniform(bar_w * 0.5),
+                                    );
+                                }
+                            });
+                        },
+                    );
+                    PillButton(
+                        if locked {
+                            "Locked".to_owned()
+                        } else {
+                            "Lock".to_owned()
+                        },
+                        if locked {
+                            palette.accent_soft
+                        } else {
+                            palette.surface
+                        },
+                        if locked {
+                            palette.accent_text
+                        } else {
+                            palette.text_secondary
+                        },
+                        Modifier::empty().test_tag("voice-record-lock-btn"),
+                        move || vm.get().on_lock_voice_recording(),
+                    );
+                },
+            );
+            FlowRow(
+                Modifier::empty().fill_max_width(),
+                FlowSpec::new()
+                    .main_axis_spacing(6.0)
+                    .cross_axis_spacing(6.0),
+                move || {
+                    if phase == crangram_client::VoiceRecordingPhase::Recording {
+                        PillButton(
+                            "Pause".to_owned(),
+                            palette.surface,
+                            palette.text_primary,
+                            Modifier::empty().test_tag("voice-record-pause-btn"),
+                            move || vm.get().on_pause_voice_recording(),
+                        );
+                    } else {
+                        PillButton(
+                            "Resume".to_owned(),
+                            palette.surface,
+                            palette.text_primary,
+                            Modifier::empty().test_tag("voice-record-resume-btn"),
+                            move || vm.get().on_resume_voice_recording(),
+                        );
+                        PillButtonEnabled(
+                            if phase == crangram_client::VoiceRecordingPhase::PreviewPlaying {
+                                "Stop Preview".to_owned()
+                            } else {
+                                "Preview".to_owned()
+                            },
+                            palette.accent_soft,
+                            palette.accent_text,
+                            has_audio,
+                            Modifier::empty().test_tag("voice-record-preview-btn"),
+                            move || vm.get().on_toggle_voice_recording_preview(),
+                        );
+                    }
+                    if matches!(chat_id, ChatId::User(_)) {
+                        let eph_mode = vm
+                            .get()
+                            .ephemeral_mode()
+                            .collectAsStateWithLifecycle()
+                            .get();
+                        crate::ephemeral_media_view::EphemeralVoiceTogglePill(
+                            eph_mode,
+                            palette,
+                            Callback::new(move || vm.get().on_toggle_ephemeral_voice_mode()),
+                        );
+                    }
+                    PillButton(
+                        "Discard".to_owned(),
+                        palette.danger_soft,
+                        palette.danger_red,
+                        Modifier::empty().test_tag("voice-record-discard-btn"),
+                        move || vm.get().on_cancel_voice_recording(),
+                    );
+                    Box(
+                        Modifier::empty().test_tag("voice-record-send-btn"),
+                        BoxSpec::new(),
+                        move || {
+                            AccentIconButton(
+                                IconKind::Send,
+                                IconButtonSpec::round(palette.accent, palette.text_on_accent, 42.0),
+                                move || {
+                                    vm.get().on_stop_and_send_voice_recording(chat_id);
+                                },
+                            );
+                        },
+                    );
                 },
             );
         },

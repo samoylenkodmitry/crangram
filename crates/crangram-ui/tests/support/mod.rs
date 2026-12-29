@@ -99,6 +99,7 @@ pub(crate) fn conversation() -> AppSnapshot {
         recording_voice: false,
         recording_secs: 0,
         recording_level: 0.0,
+        voice_recorder: crangram_client::VoiceRecorderSnapshot::default(),
         status_banner: None,
         saved_api_id: None,
         auth_busy: false,

@@ -369,7 +369,7 @@ pub(crate) fn enqueue_voice_upload_with_reply(
     }
 }
 
-fn push_optimistic_media(
+pub(super) fn push_optimistic_media(
     c: &mut TelegramClient,
     chat: ChatId,
     random_id: i64,
@@ -448,6 +448,9 @@ pub(crate) fn on_upload_payload_error(c: &mut TelegramClient, payload: UploadPay
         }
         | UploadPayload::CloudVoice {
             chat, random_id, ..
+        }
+        | UploadPayload::RoundVideo {
+            chat, random_id, ..
         } => (chat, random_id),
         UploadPayload::ProfileMedia { .. } => {
             super::profile_media::on_upload_media_failed(c);
@@ -482,7 +485,7 @@ pub(crate) fn on_upload_payload_error(c: &mut TelegramClient, payload: UploadPay
     mark_upload_failed(c, chat, random_id);
 }
 
-fn mark_upload_failed(c: &mut TelegramClient, chat: ChatId, random_id: i64) {
+pub(super) fn mark_upload_failed(c: &mut TelegramClient, chat: ChatId, random_id: i64) {
     match chat {
         ChatId::Secret(sid) => {
             secret::on_secret_send_error(c, sid, random_id);
@@ -1332,6 +1335,30 @@ fn send_uploaded_cloud_media(
             random_id,
             reply_to,
             ttl_seconds.is_some(),
+        ),
+        UploadPayload::RoundVideo {
+            chat,
+            file_name,
+            mime_type,
+            duration_secs,
+            width,
+            height,
+            reply_to,
+            random_id,
+        } => (
+            chat,
+            super::voice_recorder::build_round_video_media(
+                input_file,
+                file_name,
+                mime_type,
+                duration_secs,
+                width,
+                height,
+            ),
+            String::new(),
+            random_id,
+            reply_to,
+            false,
         ),
         UploadPayload::ProfileMedia { visibility, kind } => {
             super::profile_media::send_uploaded_profile_media(c, input_file, visibility, kind);

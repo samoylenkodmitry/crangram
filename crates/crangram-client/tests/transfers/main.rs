@@ -80,6 +80,7 @@ mod topic_actions;
 mod topic_links;
 mod transcribe_translate;
 mod two_step;
+mod voice_recorder;
 
 mod devices;
 mod websites;

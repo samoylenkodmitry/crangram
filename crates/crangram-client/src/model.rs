@@ -1727,6 +1727,8 @@ pub struct AppSnapshot {
     pub recording_secs: u32,
     /// Live mic level while recording (`0.0..=1.0`).
     pub recording_level: f32,
+    /// Full voice recorder state including lock, pause/resume, preview playback, and waveform (`M14`).
+    pub voice_recorder: crate::VoiceRecorderSnapshot,
     /// Transient status / toast message.
     pub status_banner: Option<String>,
     /// Optional configured API ID (hash is never exposed back).
@@ -2130,6 +2132,26 @@ pub enum ClientCommand {
     },
     /// Cancels an active voice-note recording.
     CancelVoiceRecording,
+    /// Locks hands-free voice-note recording (`M14`).
+    LockVoiceRecording,
+    /// Pauses active voice-note capture or preview playback (`M14`).
+    PauseVoiceRecording,
+    /// Resumes microphone capture appending to the paused voice note (`M14`).
+    ResumeVoiceRecording,
+    /// Toggles local playback preview of the staged voice recording (`M14`).
+    ToggleVoiceRecordingPreview,
+    /// Seeks the local voice recording preview to `fraction` (`0.0..=1.0`) (`M14`).
+    SeekVoiceRecordingPreview {
+        /// Normalized playback position (`0.0..=1.0`).
+        fraction: f32,
+    },
+    /// Uploads and sends a circular Telegram round video note (`M14`).
+    SendRoundVideo {
+        /// Destination captured when the user chose the video note.
+        target: crate::client::DraftTarget,
+        /// Round video note bytes and metadata.
+        video: Box<crate::RoundVideoUpload>,
+    },
     /// Toggles playback of a voice note message.
     ToggleVoicePlayback {
         /// Target chat.

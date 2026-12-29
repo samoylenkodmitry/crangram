@@ -148,6 +148,11 @@ mod link_preview;
 pub mod location_contact;
 pub use link_preview::{LinkPreview, PreviewLayout, PreviewSize, preview_links};
 pub mod media;
+mod voice_recorder;
+pub use voice_recorder::{
+    MAX_ROUND_VIDEO_SECS, RECORDING_WAVEFORM_BARS, RoundVideoUpload, VoiceRecorderSnapshot,
+    VoiceRecordingPhase, compute_pcm_waveform,
+};
 mod media_time;
 pub use media_time::{MediaTime, SpoilerVisibility};
 mod media_stream;

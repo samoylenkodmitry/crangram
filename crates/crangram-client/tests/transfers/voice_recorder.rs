@@ -1,0 +1,434 @@
+//! Offline integration tests for voice recording controls (lock, pause/resume, preview,
+//! seek, discard, send) and circular round video note uploads (`M14`).
+
+use std::sync::{Arc, Mutex};
+
+use crangram_client::{
+    ClientCommand, RoundVideoUpload, VoiceRecordingPhase,
+    client::DraftTarget,
+    model::{ChatId, MessageAttachment},
+};
+use crangram_tl::{
+    TlDeserialize, TlSerialize,
+    api::{
+        enums,
+        functions::{
+            messages::{GetDialogs, GetHistory, SendMedia},
+            upload::SaveFilePart,
+        },
+        types,
+    },
+};
+use cranpose_audio::backend::{
+    AudioInputBackend, AudioOutputBackend, AudioSink, AudioSource, InputFormat, InputPreset,
+    Recorder, Renderer, clear_platform_input, clear_platform_output, set_platform_input,
+    set_platform_output,
+};
+use cranpose_services::AudioError;
+
+use super::support::{Reply, SignedIn, blobs::lock};
+
+const PEER_USER_ID: i64 = 7_700_333;
+const PEER_ACCESS_HASH: i64 = 77_333;
+
+struct FakeSource;
+impl AudioSource for FakeSource {
+    fn is_running(&self) -> bool {
+        true
+    }
+}
+
+struct FakeSink;
+impl AudioSink for FakeSink {
+    fn is_running(&self) -> bool {
+        true
+    }
+}
+
+struct FakeMicBackend {
+    amplitude: f32,
+}
+
+impl AudioInputBackend for FakeMicBackend {
+    fn open(
+        &self,
+        mut recorder: Box<dyn Recorder>,
+        _preset: InputPreset,
+    ) -> Result<Box<dyn AudioSource>, AudioError> {
+        // Push 24_000 mono samples (0.5 s at 48 kHz) immediately on open so pause/resume appends cleanly.
+        let samples: Vec<f32> = (0..24_000)
+            .map(|i| ((i as f32 * 0.05).sin()) * self.amplitude)
+            .collect();
+        recorder.record(
+            &samples,
+            InputFormat {
+                sample_rate: 48_000.0,
+                channels: 1,
+            },
+            None,
+        );
+        Ok(Box::new(FakeSource))
+    }
+}
+
+struct FakeSpeakerBackend {
+    rendered_samples: Arc<Mutex<usize>>,
+}
+
+impl AudioOutputBackend for FakeSpeakerBackend {
+    fn open(&self, mut renderer: Box<dyn Renderer>) -> Result<Box<dyn AudioSink>, AudioError> {
+        let mut buf = vec![0.0_f32; 960];
+        let _ = renderer.render(&mut buf);
+        *lock(&self.rendered_samples) += buf.len();
+        Ok(Box::new(FakeSink))
+    }
+}
+
+struct AudioGuard;
+impl Drop for AudioGuard {
+    fn drop(&mut self) {
+        clear_platform_input();
+        clear_platform_output();
+    }
+}
+
+fn peer_user() -> enums::User {
+    enums::User::User(Box::new(types::User {
+        self_: false,
+        contact: true,
+        mutual_contact: true,
+        deleted: false,
+        bot: false,
+        bot_chat_history: false,
+        bot_nochats: false,
+        verified: false,
+        restricted: false,
+        min: false,
+        bot_inline_geo: false,
+        support: false,
+        scam: false,
+        apply_min_photo: false,
+        fake: false,
+        bot_attach_menu: false,
+        premium: false,
+        attach_menu_enabled: false,
+        bot_can_edit: false,
+        close_friend: false,
+        stories_hidden: false,
+        stories_unavailable: false,
+        contact_require_premium: false,
+        bot_business: false,
+        bot_has_main_app: false,
+        bot_forum_view: false,
+        bot_forum_can_manage_topics: false,
+        bot_can_manage_bots: false,
+        bot_guestchat: false,
+        bot_guard: false,
+        bot_forum_sidebar: false,
+        id: PEER_USER_ID,
+        access_hash: Some(PEER_ACCESS_HASH),
+        first_name: Some("Bob".into()),
+        last_name: None,
+        username: Some("bob".into()),
+        phone: None,
+        photo: None,
+        status: None,
+        bot_info_version: None,
+        restriction_reason: None,
+        bot_inline_placeholder: None,
+        lang_code: None,
+        emoji_status: None,
+        usernames: None,
+        stories_max_id: None,
+        color: None,
+        profile_color: None,
+        bot_active_users: None,
+        bot_verification_icon: None,
+        send_paid_messages_stars: None,
+        linked_community_id: None,
+    }))
+}
+
+fn dialogs_reply() -> Reply {
+    Reply::Result(
+        enums::messages::Dialogs::Dialogs(Box::new(types::messages::Dialogs {
+            dialogs: vec![enums::Dialog::Dialog(Box::new(types::Dialog {
+                pinned: false,
+                unread_mark: false,
+                view_forum_as_messages: false,
+                spam: false,
+                peer: enums::Peer::User(types::PeerUser {
+                    user_id: PEER_USER_ID,
+                }),
+                top_message: 1,
+                read_inbox_max_id: 1,
+                read_outbox_max_id: 1,
+                unread_count: 0,
+                unread_mentions_count: 0,
+                unread_reactions_count: 0,
+                unread_poll_votes_count: 0,
+                notify_settings: types::PeerNotifySettings {
+                    show_previews: None,
+                    silent: None,
+                    mute_until: None,
+                    ios_sound: None,
+                    android_sound: None,
+                    other_sound: None,
+                    stories_muted: None,
+                    stories_hide_sender: None,
+                    stories_ios_sound: None,
+                    stories_android_sound: None,
+                    stories_other_sound: None,
+                },
+                pts: None,
+                draft: None,
+                folder_id: None,
+                ttl_period: None,
+            }))],
+            messages: vec![],
+            chats: vec![],
+            users: vec![peer_user()],
+            topics: None,
+        }))
+        .to_bytes(),
+    )
+}
+
+#[test]
+fn voice_recording_supports_lock_pause_resume_preview_seek_discard_and_send() {
+    let rendered = Arc::new(Mutex::new(0usize));
+    set_platform_input(Arc::new(FakeMicBackend { amplitude: 0.4 }));
+    set_platform_output(Arc::new(FakeSpeakerBackend {
+        rendered_samples: Arc::clone(&rendered),
+    }));
+    let _audio_guard = AudioGuard;
+
+    let sent_voice = Arc::new(Mutex::new(Option::<(bool, i32)>::None));
+    let sent_c = Arc::clone(&sent_voice);
+    let mut app = SignedIn::new(move |body| {
+        if let Ok(req) = GetDialogs::from_bytes(body) {
+            if req.folder_id == Some(1) {
+                return Reply::Result(
+                    enums::messages::Dialogs::Dialogs(Box::new(types::messages::Dialogs {
+                        dialogs: vec![],
+                        messages: vec![],
+                        chats: vec![],
+                        users: vec![],
+                        topics: None,
+                    }))
+                    .to_bytes(),
+                );
+            }
+            return dialogs_reply();
+        }
+        if GetHistory::from_bytes(body).is_ok() {
+            return Reply::Result(
+                enums::messages::Messages::Messages(Box::new(types::messages::Messages {
+                    messages: vec![],
+                    topics: vec![],
+                    chats: vec![],
+                    users: vec![peer_user()],
+                }))
+                .to_bytes(),
+            );
+        }
+        if SaveFilePart::from_bytes(body).is_ok() {
+            return Reply::Result(true.to_bytes());
+        }
+        if let Ok(send) = SendMedia::from_bytes(body) {
+            if let enums::InputMedia::UploadedDocument(doc) = send.media {
+                for attr in doc.attributes {
+                    if let enums::DocumentAttribute::Audio(audio) = attr {
+                        *lock(&sent_c) = Some((audio.voice, audio.duration));
+                    }
+                }
+            }
+            return Reply::Result(
+                enums::Updates::Updates(Box::new(types::Updates {
+                    updates: vec![enums::Update::MessageId(types::UpdateMessageId {
+                        id: 700,
+                        random_id: send.random_id,
+                    })],
+                    users: vec![],
+                    chats: vec![],
+                    date: 1_700_000_500,
+                    seq: 1,
+                }))
+                .to_bytes(),
+            );
+        }
+        Reply::Silence
+    });
+
+    let chat = ChatId::User(PEER_USER_ID);
+    assert!(app.tick_until(|c| c.snapshot_ref().dialogs.iter().any(|d| d.id == chat)));
+    app.client.dispatch(ClientCommand::OpenChat(Some(chat)));
+
+    // 1. Start, lock, pause, and check waveform + audio presence.
+    app.client.dispatch(ClientCommand::StartVoiceRecording);
+    app.client.tick();
+    assert_eq!(
+        app.client.snapshot_ref().voice_recorder.phase,
+        VoiceRecordingPhase::Recording
+    );
+    assert!(!app.client.snapshot_ref().voice_recorder.locked);
+
+    app.client.dispatch(ClientCommand::LockVoiceRecording);
+    app.client.tick();
+    assert!(app.client.snapshot_ref().voice_recorder.locked);
+
+    app.client.dispatch(ClientCommand::PauseVoiceRecording);
+    app.client.tick();
+    let paused = app.client.snapshot_ref().voice_recorder.clone();
+    assert_eq!(paused.phase, VoiceRecordingPhase::Paused);
+    assert!(paused.has_audio);
+    assert_eq!(paused.waveform.len(), 32);
+
+    // 2. Preview playback + seek inside preview + pause preview.
+    app.client
+        .dispatch(ClientCommand::ToggleVoiceRecordingPreview);
+    app.client.tick();
+    assert_eq!(
+        app.client.snapshot_ref().voice_recorder.phase,
+        VoiceRecordingPhase::PreviewPlaying
+    );
+    assert!(*lock(&rendered) > 0, "preview must push audio to output");
+
+    app.client
+        .dispatch(ClientCommand::SeekVoiceRecordingPreview { fraction: 0.65 });
+    app.client.tick();
+    assert!((app.client.snapshot_ref().voice_recorder.preview_progress - 0.65).abs() < 0.05);
+
+    // 3. Resume appends a second 0.5 s segment (total ~1.0 s), then discard resets cleanly.
+    app.client.dispatch(ClientCommand::ResumeVoiceRecording);
+    app.client.tick();
+    assert_eq!(
+        app.client.snapshot_ref().voice_recorder.phase,
+        VoiceRecordingPhase::Recording
+    );
+    app.client.dispatch(ClientCommand::CancelVoiceRecording);
+    app.client.tick();
+    assert_eq!(
+        app.client.snapshot_ref().voice_recorder.phase,
+        VoiceRecordingPhase::Idle
+    );
+    assert!(!app.client.snapshot_ref().recording_voice);
+
+    // 4. Record -> pause -> resume -> stop & send directly from Paused state.
+    app.client.dispatch(ClientCommand::StartVoiceRecording);
+    app.client.tick();
+    app.client.dispatch(ClientCommand::PauseVoiceRecording);
+    app.client.tick();
+    app.client.dispatch(ClientCommand::ResumeVoiceRecording);
+    app.client.tick();
+    app.client.dispatch(ClientCommand::PauseVoiceRecording);
+    app.client.tick();
+    app.client
+        .dispatch(ClientCommand::StopAndSendVoiceRecording { chat });
+    assert!(app.tick_until(|_| lock(&sent_voice).is_some()));
+
+    let (is_voice, duration) = lock(&sent_voice).expect("voice note sent");
+    assert!(is_voice);
+    assert!(
+        duration >= 1,
+        "resumed voice note must carry >= 1s duration"
+    );
+    assert_eq!(
+        app.client.snapshot_ref().voice_recorder.phase,
+        VoiceRecordingPhase::Idle
+    );
+}
+
+#[test]
+fn send_round_video_sets_round_message_attribute_and_dimensions() {
+    let observed_video = Arc::new(Mutex::new(Option::<(bool, i32, i32, f64)>::None));
+    let vid_c = Arc::clone(&observed_video);
+
+    let mut app = SignedIn::new(move |body| {
+        if let Ok(req) = GetDialogs::from_bytes(body) {
+            if req.folder_id == Some(1) {
+                return Reply::Result(
+                    enums::messages::Dialogs::Dialogs(Box::new(types::messages::Dialogs {
+                        dialogs: vec![],
+                        messages: vec![],
+                        chats: vec![],
+                        users: vec![],
+                        topics: None,
+                    }))
+                    .to_bytes(),
+                );
+            }
+            return dialogs_reply();
+        }
+        if GetHistory::from_bytes(body).is_ok() {
+            return Reply::Result(
+                enums::messages::Messages::Messages(Box::new(types::messages::Messages {
+                    messages: vec![],
+                    topics: vec![],
+                    chats: vec![],
+                    users: vec![peer_user()],
+                }))
+                .to_bytes(),
+            );
+        }
+        if SaveFilePart::from_bytes(body).is_ok() {
+            return Reply::Result(true.to_bytes());
+        }
+        if let Ok(send) = SendMedia::from_bytes(body) {
+            if let enums::InputMedia::UploadedDocument(doc) = send.media {
+                for attr in doc.attributes {
+                    if let enums::DocumentAttribute::Video(video) = attr {
+                        *lock(&vid_c) =
+                            Some((video.round_message, video.w, video.h, video.duration));
+                    }
+                }
+            }
+            return Reply::Result(
+                enums::Updates::Updates(Box::new(types::Updates {
+                    updates: vec![enums::Update::MessageId(types::UpdateMessageId {
+                        id: 701,
+                        random_id: send.random_id,
+                    })],
+                    users: vec![],
+                    chats: vec![],
+                    date: 1_700_000_501,
+                    seq: 2,
+                }))
+                .to_bytes(),
+            );
+        }
+        Reply::Silence
+    });
+
+    let chat = ChatId::User(PEER_USER_ID);
+    assert!(app.tick_until(|c| c.snapshot_ref().dialogs.iter().any(|d| d.id == chat)));
+    app.client.dispatch(ClientCommand::OpenChat(Some(chat)));
+
+    app.client.dispatch(ClientCommand::SendRoundVideo {
+        target: DraftTarget {
+            chat,
+            topic_id: None,
+        },
+        video: Box::new(RoundVideoUpload {
+            file_name: "note.mp4".to_owned(),
+            mime_type: "video/mp4".to_owned(),
+            bytes: b"\x00\x00\x00\x18ftypmp42round-video-data".to_vec(),
+            duration_secs: 12,
+            width: 384,
+            height: 384,
+            reply: None,
+        }),
+    });
+
+    assert!(app.tick_until(|_| lock(&observed_video).is_some()));
+    let (is_round, w, h, dur) = lock(&observed_video).expect("round video sent");
+    assert!(is_round, "round_message attribute must be true");
+    assert_eq!((w, h), (384, 384));
+    assert!((dur - 12.0).abs() < 0.01);
+
+    let snap = app.client.snapshot_ref();
+    assert!(snap.active_messages.iter().any(|m| matches!(
+        m.attachment,
+        Some(MessageAttachment::Video { is_round: true, .. })
+    )));
+}

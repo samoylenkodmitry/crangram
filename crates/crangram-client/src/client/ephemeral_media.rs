@@ -130,8 +130,9 @@ pub(crate) fn handle_stop_and_send_voice(
     chat: ChatId,
     mode: EphemeralMediaMode,
 ) {
-    c.recording_voice = false;
-    let pcm = std::mem::take(&mut c.recording_pcm);
+    let Some(pcm) = super::voice_recorder::take_recorded_pcm(c) else {
+        return;
+    };
     if !mode.is_ephemeral() {
         c.status_banner = Some("Select view-once mode for one-time voice messages".to_owned());
         c.mark_dirty();
