@@ -20,6 +20,7 @@ mod mutes;
 mod notifications;
 mod scheduled;
 mod scheduled_text;
+mod search_history;
 mod secret;
 mod social;
 mod sync;
@@ -389,6 +390,7 @@ pub struct TelegramClient {
     pub(crate) active_folder_id: i32,
     pub(crate) active_chat: Option<ChatId>,
     pub(crate) search_results: Vec<DialogSummary>,
+    recent_searches: search_history::RecentSearches,
     pub(crate) dialog_search: crate::GlobalSearch,
     pub(crate) contact_search: crate::DirectorySearch,
     pub(crate) secret_chats: Vec<SecretChat>,
@@ -501,6 +503,7 @@ impl TelegramClient {
             unread_count: 0,
         }];
         let mut client = Self {
+            recent_searches: search_history::RecentSearches::restore(&session),
             session,
             link,
             media_links: HashMap::new(),
@@ -681,6 +684,9 @@ impl TelegramClient {
                 global_search::start(self, query, filters);
             }
             ClientCommand::LoadMoreGlobal(cursor) => global_search::more(self, cursor),
+            ClientCommand::OpenSearchChat(chat) => search_history::open(self, chat),
+            ClientCommand::ForgetRecentSearch(chat) => search_history::forget(self, chat),
+            ClientCommand::ClearRecentSearches => search_history::clear(self),
             ClientCommand::OpenGlobalHit { chat, message_id } => {
                 global_search::open(self, chat, message_id);
             }
@@ -1722,6 +1728,7 @@ impl TelegramClient {
             self.cached_snapshot
                 .contact_search
                 .clone_from(&self.contact_search);
+            self.cached_snapshot.recent_searches = self.recent_searches.visible(self);
             self.cached_snapshot.search_results = self.search_results.clone();
             self.cached_snapshot.contact_search_results = self.contact_search_results.clone();
             self.cached_snapshot.has_more_dialogs = if self.active_folder_id == 1 {
@@ -2031,6 +2038,7 @@ fn empty_snapshot() -> AppSnapshot {
         active_call: None,
         contacts: Vec::new(),
         search_results: Vec::new(),
+        recent_searches: Arc::default(),
         dialog_search: crate::GlobalSearch::default(),
         contact_search: crate::DirectorySearch::default(),
         recording_voice: false,

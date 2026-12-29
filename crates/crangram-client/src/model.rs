@@ -222,6 +222,30 @@ impl ChatId {
     }
 }
 
+/// Identity displayed in recent searches. A row carries no message or draft.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecentPeer {
+    /// The conversation to open.
+    pub id: ChatId,
+    /// Current display name.
+    pub title: String,
+    /// Palette entry for the initials.
+    pub avatar_color: u8,
+    /// Profile photo when available.
+    pub avatar_bytes: Option<SharedBytes>,
+}
+
+impl From<&DialogSummary> for RecentPeer {
+    fn from(dialog: &DialogSummary) -> Self {
+        Self {
+            id: dialog.id,
+            title: dialog.title.clone(),
+            avatar_color: dialog.avatar_color,
+            avatar_bytes: dialog.avatar_bytes.clone(),
+        }
+    }
+}
+
 /// Connection phase of the MTProto session pool.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConnectionStatus {
@@ -1310,6 +1334,8 @@ pub struct AppSnapshot {
     pub active_call: Option<VoipCallView>,
     /// Contacts for starting new cloud/secret chats.
     pub contacts: Vec<ContactSummary>,
+    /// Recently opened search results, newest first. Only resolved cloud peers appear.
+    pub recent_searches: Arc<[RecentPeer]>,
     /// Request associated with the dialog results.
     pub dialog_search: crate::GlobalSearch,
     /// Request associated with the remote contact results.
@@ -1466,6 +1492,12 @@ pub enum ClientCommand {
     },
     /// Continue the current result set at its exact server cursor.
     LoadMoreGlobal(crate::GlobalCursor),
+    /// Open a chat picked by name or from recent search history.
+    OpenSearchChat(ChatId),
+    /// Remove one peer from this account's recent searches.
+    ForgetRecentSearch(ChatId),
+    /// Erase this account's recent searches on this device.
+    ClearRecentSearches,
     /// Open one message from the current result set.
     OpenGlobalHit {
         /// Conversation containing the result.

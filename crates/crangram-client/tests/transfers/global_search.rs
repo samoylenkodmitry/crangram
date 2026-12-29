@@ -193,3 +193,103 @@ fn a_repeated_page_ends_search_even_when_the_reported_total_is_larger() {
     assert!(app.tick_until(|c| c.snapshot_ref().dialog_search.next.is_none()));
     assert_eq!(app.client.snapshot_ref().dialog_search.hits.len(), 1);
 }
+
+#[test]
+fn only_chosen_peers_enter_recents_and_the_last_pick_wins() {
+    let mut app = SignedIn::new(|query| {
+        if SearchGlobal::from_bytes(query).is_ok() {
+            return page(&[(77, 9), (88, 9), (77, 10)], None, 3);
+        }
+        Reply::Silence
+    });
+    app.client.dispatch(ClientCommand::Search("Comet".into()));
+    assert!(app.tick_until(|c| c.snapshot_ref().dialog_search.hits.len() == 3));
+    let ids = |app: &SignedIn| {
+        app.client
+            .snapshot_ref()
+            .recent_searches
+            .iter()
+            .map(|p| p.id)
+            .collect::<Vec<_>>()
+    };
+    assert!(ids(&app).is_empty());
+    let other = ChatId::User(88);
+    let open = |chat, message_id| ClientCommand::OpenGlobalHit { chat, message_id };
+    for action in [
+        open(CHAT, 9),
+        open(other, 9),
+        open(CHAT, 10),
+        open(other, 99),
+    ] {
+        app.client.dispatch(action);
+        app.client.tick();
+    }
+    assert_eq!(ids(&app), [CHAT, other]);
+    app.client.dispatch(ClientCommand::Search(String::new()));
+    app.client.dispatch(ClientCommand::OpenSearchChat(other));
+    app.client.tick();
+    assert_eq!(ids(&app), [other, CHAT]);
+    assert_eq!(app.client.snapshot_ref().active_chat, Some(other));
+    app.client
+        .dispatch(ClientCommand::ForgetRecentSearch(other));
+    app.client.dispatch(open(other, 9));
+    app.client.tick();
+    assert_eq!(ids(&app), [CHAT]);
+    app.client.dispatch(ClientCommand::ClearRecentSearches);
+    app.client.tick();
+    assert!(ids(&app).is_empty());
+    assert_eq!(app.client.snapshot_ref().active_chat, Some(other));
+}
+
+#[test]
+fn recent_peers_survive_restart_only_for_the_same_account_until_logout() {
+    use crangram_client::{
+        TelegramClient,
+        storage::{load_session, save_session},
+    };
+    use crangram_tl::api::functions::messages::GetDialogs;
+
+    use crate::{dialogs::forum_dialogs, forum::FORUM};
+    let forum = ChatId::Channel(FORUM);
+    let mut app = SignedIn::new(|query| {
+        if let Ok(req) = GetDialogs::from_bytes(query)
+            && req.folder_id != Some(1)
+        {
+            let mut page = forum_dialogs();
+            if let enums::Dialog::Dialog(dialog) = &mut page.dialogs[0] {
+                dialog.folder_id = None;
+            }
+            return Reply::Result(page.to_bytes());
+        }
+        Reply::Silence
+    });
+    let ready = |app: &mut SignedIn| {
+        assert!(app.tick_until(|c| c.snapshot_ref().dialogs.iter().any(|d| d.id == forum)));
+    };
+    ready(&mut app);
+    app.client.dispatch(ClientCommand::OpenChat(Some(forum)));
+    app.client.tick();
+    assert!(app.client.snapshot_ref().recent_searches.is_empty());
+    app.client.dispatch(ClientCommand::OpenSearchChat(forum));
+    app.client.tick();
+    assert_eq!(app.client.snapshot_ref().recent_searches[0].id, forum);
+    let mut account = load_session().expect("storage").expect("signed in");
+    let owner = account.user_id;
+    account.user_id = owner.map(|id| id + 1);
+    save_session(&account).expect("switch account");
+    app.client = TelegramClient::new();
+    ready(&mut app);
+    assert!(app.client.snapshot_ref().recent_searches.is_empty());
+    account.user_id = owner;
+    save_session(&account).expect("restore account");
+    app.client = TelegramClient::new();
+    ready(&mut app);
+    assert_eq!(app.client.snapshot_ref().recent_searches[0].id, forum);
+    app.client.dispatch(ClientCommand::LogOut);
+    app.client.tick();
+    assert!(app.client.snapshot_ref().recent_searches.is_empty());
+    save_session(&account).expect("sign in again");
+    app.client = TelegramClient::new();
+    ready(&mut app);
+    assert!(app.client.snapshot_ref().recent_searches.is_empty());
+}

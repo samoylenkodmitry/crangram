@@ -133,7 +133,8 @@ pub(crate) fn DialogListPane(
     let top_inset = insets.safe_area.top;
     // The first frame has no measured header. A list at its end would come back in a wrong place
     // when the room over it changes, so the first frame starts from the usual height.
-    let has_tabs = !state.folders.is_empty() && !state.showing_search;
+    let recent = search.open.get() && !state.showing_search && !state.recent_searches.is_empty();
+    let has_tabs = !state.folders.is_empty() && !state.showing_search && !recent;
     let header_size = rememberMutableStateOf(|| {
         let tabs = if has_tabs { TABS_HEIGHT } else { 0.0 };
         Size::new(0.0, top_inset + HEADER_HEIGHT + tabs)
@@ -174,6 +175,8 @@ pub(crate) fn DialogListPane(
             );
         } else if state.showing_search {
             DialogRows(found_chats(&state), rows);
+        } else if recent {
+            crate::recent_searches::RecentSearches(Arc::clone(&state.recent_searches), rows);
         } else {
             FolderPager(state.clone(), turn, rows);
         }
@@ -210,6 +213,9 @@ pub(crate) fn DialogListPane(
                     ) {
                         RetryDirectorySearch(palette, move || vm.get().on_retry_search());
                     }
+                    return;
+                }
+                if recent {
                     return;
                 }
                 if !state.folders.is_empty() {

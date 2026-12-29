@@ -1,5 +1,7 @@
 //! Durable session, Secret Chat, and media cache persistence via `cranpose_services::blob_store`.
 
+pub(crate) mod recent_searches;
+
 use core::fmt;
 use std::collections::{HashMap, HashSet};
 

@@ -85,6 +85,7 @@ pub(crate) fn conversation() -> AppSnapshot {
         active_secret_info: None,
         active_call: None,
         contacts: vec![],
+        recent_searches: std::sync::Arc::default(),
         dialog_search: crangram_client::GlobalSearch::default(),
         contact_search: crangram_client::DirectorySearch::default(),
         search_results: vec![],

@@ -596,6 +596,7 @@ pub(crate) fn on_channel_membership_updated(
 ) {
     sync::handle_updates_bytes(c, body, now_ms);
     if action == ChannelMembershipAction::Leave {
+        super::search_history::forget(c, chat);
         c.dialogs.remove(&chat.stable_key());
         c.messages.remove(&chat.stable_key());
         if c.active_chat == Some(chat) {
