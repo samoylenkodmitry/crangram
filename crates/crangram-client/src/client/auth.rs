@@ -362,6 +362,7 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     c.expression_picker = Default::default();
     c.message_read_by = None;
     c.unread_alerts.clear();
+    super::reactions::clear_state(c);
     c.forum_topics.clear();
     c.active_topic = None;
     c.channel_pts.clear();

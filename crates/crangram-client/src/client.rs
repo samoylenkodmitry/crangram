@@ -43,6 +43,7 @@ mod pinned;
 mod polls;
 mod reporting;
 mod profile_media;
+mod reactions;
 mod scheduled;
 mod scheduled_text;
 mod search_history;
@@ -475,7 +476,22 @@ pub(crate) enum PendingRpc {
     SendReaction {
         chat: ChatId,
         message_id: i64,
-        emoji: String,
+        reaction: crate::ReactionKind,
+        intent: reactions::ReactionToggleIntent,
+    },
+    GetAvailableReactions,
+    GetRecentReactions,
+    GetCustomEmojiDocuments {
+        ids: Vec<i64>,
+    },
+    SetDefaultReaction {
+        reaction: crate::ReactionKind,
+    },
+    GetMessageReactionsList {
+        chat: ChatId,
+        message_id: i64,
+        filter: Option<crate::ReactionKind>,
+        mode: reactions::ReactionListPageMode,
     },
     GetFactCheck {
         chat: ChatId,
@@ -828,6 +844,18 @@ pub struct TelegramClient {
     pub(crate) expression_picker: ExpressionPickerState,
     pub(crate) message_read_by: Option<MessageReadByState>,
     pub(crate) unread_alerts: HashMap<UnreadAlertScope, UnreadAlertBucket>,
+    pub(crate) chat_reactions: HashMap<i64, crate::AllowedReactions>,
+    pub(crate) available_reactions: Vec<crate::ReactionOption>,
+    pub(crate) available_reactions_hash: i32,
+    pub(crate) recent_reactions: Vec<crate::ReactionKind>,
+    pub(crate) recent_reactions_hash: i64,
+    pub(crate) custom_emoji_alts: HashMap<i64, String>,
+    pub(crate) inflight_custom_emojis: HashSet<i64>,
+    pub(crate) default_reaction: crate::ReactionKind,
+    pub(crate) reaction_catalog_loading: bool,
+    pub(crate) reaction_catalog_saving_default: bool,
+    pub(crate) reaction_catalog_error: Option<String>,
+    pub(crate) message_reactions: Option<crate::MessageReactionsListView>,
     pub(crate) forum_topics: HashMap<i64, crate::ForumList>,
     pub(crate) forum_manage: crate::ForumManageState,
     pub(crate) active_topic: Option<crate::TopicHistory>,
@@ -985,6 +1013,12 @@ impl TelegramClient {
         if let Ok(Some(prefs)) = crate::storage::load_translation_prefs() {
             transcribe_translate.load_preferences(prefs);
         }
+        let default_reaction = crate::storage::load_default_reaction()
+            .unwrap_or_else(|err| {
+                log::warn!("failed to load default reaction: {err}");
+                None
+            })
+            .unwrap_or_default();
         let sync_state = SyncState {
             pts: session.pts,
             qts: session.qts,
@@ -1110,6 +1144,18 @@ impl TelegramClient {
             expression_picker: ExpressionPickerState::default(),
             message_read_by: None,
             unread_alerts: HashMap::new(),
+            chat_reactions: HashMap::new(),
+            available_reactions: Vec::new(),
+            available_reactions_hash: 0,
+            recent_reactions: Vec::new(),
+            recent_reactions_hash: 0,
+            custom_emoji_alts: HashMap::new(),
+            inflight_custom_emojis: HashSet::new(),
+            default_reaction,
+            reaction_catalog_loading: false,
+            reaction_catalog_saving_default: false,
+            reaction_catalog_error: None,
+            message_reactions: None,
             forum_topics: HashMap::new(),
             forum_manage: crate::ForumManageState::default(),
             active_topic: None,
@@ -1328,8 +1374,19 @@ impl TelegramClient {
             ClientCommand::ToggleReaction {
                 chat,
                 message_id,
-                emoji,
-            } => messaging::handle_toggle_reaction(self, chat, message_id, emoji),
+                reaction,
+            } => reactions::handle_toggle_reaction(self, chat, message_id, reaction),
+            ClientCommand::LoadReactionCatalog => reactions::handle_load_catalog(self),
+            ClientCommand::SetDefaultReaction(reaction) => {
+                reactions::handle_set_default_reaction(self, reaction);
+            }
+            ClientCommand::LoadMessageReactions {
+                chat,
+                message_id,
+                filter,
+                offset,
+            } => reactions::handle_load_message_reactions(self, chat, message_id, filter, offset),
+            ClientCommand::ClearMessageReactions => reactions::handle_clear_message_reactions(self),
             ClientCommand::SendAttachment {
                 chat,
                 file_name,
@@ -2413,6 +2470,7 @@ impl TelegramClient {
                 profile_media::on_disconnect(self);
                 archive_snooze::on_disconnect(self);
                 member_actions::on_disconnect(self);
+                reactions::on_disconnect(self);
                 bot_interactions::on_disconnect(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
@@ -2707,8 +2765,25 @@ impl TelegramClient {
             PendingRpc::SendReaction {
                 chat,
                 message_id,
-                emoji,
-            } => messaging::apply_local_reaction(self, chat, message_id, emoji),
+                reaction,
+                intent,
+            } => reactions::on_send_reaction_result(
+                self, chat, message_id, reaction, intent, body, now_ms,
+            ),
+            PendingRpc::GetAvailableReactions => reactions::on_available_reactions(self, body),
+            PendingRpc::GetRecentReactions => reactions::on_recent_reactions(self, body),
+            PendingRpc::GetCustomEmojiDocuments { ids } => {
+                reactions::on_custom_emoji_documents(self, &ids, body);
+            }
+            PendingRpc::SetDefaultReaction { reaction } => {
+                reactions::on_default_reaction_saved(self, reaction, body);
+            }
+            PendingRpc::GetMessageReactionsList {
+                chat,
+                message_id,
+                filter,
+                mode,
+            } => reactions::on_message_reactions_list(self, chat, message_id, filter, mode, body),
             PendingRpc::GetFactCheck { chat, requests } => {
                 fact_check::on_fact_check_result(self, chat, &requests, body);
             }
@@ -3638,6 +3713,28 @@ impl TelegramClient {
                 fact_check::on_fact_check_error(self, chat, &requests, &error);
                 return;
             }
+            PendingRpc::SendReaction { .. } => {
+                reactions::on_send_reaction_error(self, &error);
+                return;
+            }
+            PendingRpc::GetAvailableReactions | PendingRpc::GetRecentReactions => {
+                reactions::on_catalog_error(self, &error);
+                return;
+            }
+            PendingRpc::GetCustomEmojiDocuments { ids } => {
+                reactions::on_custom_emoji_documents_error(self, &ids);
+                return;
+            }
+            PendingRpc::SetDefaultReaction { .. } => {
+                reactions::on_default_reaction_error(self, &error);
+                return;
+            }
+            PendingRpc::GetMessageReactionsList {
+                chat, message_id, ..
+            } => {
+                reactions::on_message_reactions_error(self, chat, message_id, &error);
+                return;
+            }
             PendingRpc::RequestCall | PendingRpc::AcceptCall | PendingRpc::ConfirmCall => {
                 voip::on_call_rpc_error(self, format_rpc_error(&error));
                 return;
@@ -4237,6 +4334,22 @@ impl TelegramClient {
             self.cached_snapshot.transcribe_translate =
                 self.transcribe_translate.snapshot(self.active_chat);
         }
+
+        if mask.intersects(
+            DirtySlices::REACTIONS
+                .union(DirtySlices::ACTIVE_CHAT)
+                .union(DirtySlices::MESSAGES),
+        ) {
+            self.cached_snapshot.active_chat_reactions =
+                self.active_chat.map_or_else(Default::default, |chat| {
+                    reactions::allowed_for_chat(self, chat)
+                });
+        }
+
+        if mask.intersects(DirtySlices::REACTIONS) {
+            self.cached_snapshot.reaction_catalog = reactions::snapshot_catalog(self);
+            self.cached_snapshot.message_reactions = self.message_reactions.clone();
+        }
     }
 }
 
@@ -4334,6 +4447,9 @@ fn empty_snapshot() -> AppSnapshot {
         calendar: None,
         downloads: Arc::default(),
         dark_theme_override: None,
+        active_chat_reactions: Default::default(),
+        reaction_catalog: Default::default(),
+        message_reactions: None,
         has_more_dialogs: false,
         dialogs_loading: false,
         top_peers: crate::TopPeersState::default(),

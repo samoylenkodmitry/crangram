@@ -12,6 +12,7 @@ mod notifications;
 mod notify_settings;
 mod photos;
 mod pinned_list;
+mod reactions;
 mod registration;
 mod reporting;
 mod search_dates;
