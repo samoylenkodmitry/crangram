@@ -347,6 +347,9 @@ pub struct ExtractedMessage {
     pub chat: ChatId,
     /// UI message model.
     pub message: ChatMessage,
+    /// Whether this message itself is individually protected (`m.noforwards` or service message),
+    /// independent of the chat-level `noforwards` setting.
+    pub own_protected: bool,
     /// Small/inline media that downloads automatically (photos, voice notes).
     pub auto_download: Option<DownloadTarget>,
     /// Larger generic documents deferred until `ClientCommand::DownloadDocument`.
@@ -1372,6 +1375,7 @@ pub fn extract_chat_message(
             Some(ExtractedMessage {
                 chat,
                 message: chat_msg,
+                own_protected: m.noforwards,
                 auto_download,
                 deferred_download,
             })
@@ -1415,6 +1419,7 @@ pub fn extract_chat_message(
             Some(ExtractedMessage {
                 chat,
                 message: chat_msg,
+                own_protected: true,
                 auto_download: None,
                 deferred_download: None,
             })

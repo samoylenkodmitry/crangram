@@ -16,7 +16,7 @@ use crangram_tl::{
                 UpdateUsername,
             },
             messages::{
-                EditChatAbout, EditChatTitle, GetDialogs, GetFullChat, MigrateChat,
+                EditChatAbout, EditChatTitle, GetDialogs, GetFullChat, GetHistory, MigrateChat,
                 ToggleNoForwards,
             },
         },
@@ -944,4 +944,204 @@ fn chat_settings_readonly_group_blocks_mutations_and_busy_guards_duplicate_write
     );
     assert!(app.client.snapshot_ref().chat_settings.busy);
     assert!(app.client.snapshot_ref().chat_settings.error.is_some());
+}
+
+#[test]
+fn chat_settings_toggle_protection_updates_loaded_messages_and_preserves_per_message_noforwards() {
+    let make_msg = |id: i32, text: &str, noforwards: bool| {
+        enums::Message::Message(Box::new(types::Message {
+            out: false,
+            mentioned: false,
+            media_unread: false,
+            silent: false,
+            post: false,
+            from_scheduled: false,
+            legacy: false,
+            edit_hide: false,
+            pinned: false,
+            noforwards,
+            invert_media: false,
+            offline: false,
+            video_processing_pending: false,
+            paid_suggested_post_stars: false,
+            paid_suggested_post_ton: false,
+            id,
+            from_id: None,
+            from_boosts_applied: None,
+            from_rank: None,
+            peer_id: enums::Peer::Channel(types::PeerChannel { channel_id: 710 }),
+            saved_peer_id: None,
+            fwd_from: None,
+            via_bot_id: None,
+            via_business_bot_id: None,
+            reply_to: None,
+            date: 1_700_000_000 + id,
+            message: text.into(),
+            media: None,
+            reply_markup: None,
+            entities: None,
+            views: None,
+            forwards: None,
+            replies: None,
+            edit_date: None,
+            post_author: None,
+            grouped_id: None,
+            reactions: None,
+            restriction_reason: None,
+            ttl_period: None,
+            quick_reply_shortcut_id: None,
+            effect: None,
+            factcheck: None,
+            report_delivery_until_date: None,
+            paid_message_stars: None,
+            suggested_post: None,
+            schedule_repeat_period: None,
+            summary_from_language: None,
+            guestchat_via_from: None,
+            rich_message: None,
+        }))
+    };
+
+    let mut app = SignedIn::new(move |data| {
+        if let Ok(req) = GetDialogs::from_bytes(data)
+            && req.folder_id != Some(1)
+        {
+            return Reply::Result(
+                enums::messages::Dialogs::Dialogs(Box::new(types::messages::Dialogs {
+                    dialogs: vec![enums::Dialog::Dialog(Box::new(types::Dialog {
+                        pinned: false,
+                        unread_mark: false,
+                        view_forum_as_messages: false,
+                        spam: false,
+                        peer: enums::Peer::Channel(types::PeerChannel { channel_id: 710 }),
+                        top_message: 11,
+                        read_inbox_max_id: 11,
+                        read_outbox_max_id: 11,
+                        unread_count: 0,
+                        unread_mentions_count: 0,
+                        unread_reactions_count: 0,
+                        unread_poll_votes_count: 0,
+                        notify_settings: types::PeerNotifySettings {
+                            show_previews: None,
+                            silent: None,
+                            mute_until: None,
+                            ios_sound: None,
+                            android_sound: None,
+                            other_sound: None,
+                            stories_muted: None,
+                            stories_hide_sender: None,
+                            stories_ios_sound: None,
+                            stories_android_sound: None,
+                            stories_other_sound: None,
+                        },
+                        pts: Some(1),
+                        draft: None,
+                        folder_id: None,
+                        ttl_period: None,
+                    }))],
+                    messages: vec![],
+                    topics: None,
+                    chats: vec![sample_channel(
+                        710,
+                        71_000,
+                        "Protected Test SG",
+                        false,
+                        true,
+                        None,
+                    )],
+                    users: vec![],
+                }))
+                .to_bytes(),
+            );
+        }
+        if GetHistory::from_bytes(data).is_ok() {
+            return Reply::Result(
+                enums::messages::Messages::ChannelMessages(Box::new(
+                    types::messages::ChannelMessages {
+                        inexact: false,
+                        pts: 1,
+                        count: 2,
+                        offset_id_offset: None,
+                        messages: vec![
+                            make_msg(10, "Ordinary message", false),
+                            make_msg(11, "Individually restricted", true),
+                        ],
+                        topics: vec![],
+                        chats: vec![sample_channel(
+                            710,
+                            71_000,
+                            "Protected Test SG",
+                            false,
+                            true,
+                            None,
+                        )],
+                        users: vec![],
+                    },
+                ))
+                .to_bytes(),
+            );
+        }
+        if GetFullChannel::from_bytes(data).is_ok() {
+            return Reply::Result(sample_channel_full_reply(
+                710,
+                71_000,
+                "Protected Test SG",
+                "Bio",
+                false,
+                true,
+                false,
+            ));
+        }
+        if ToggleNoForwards::from_bytes(data).is_ok() {
+            return Reply::Result(empty_updates_bytes());
+        }
+        Reply::Silence
+    });
+
+    assert!(app.tick_until(|c| !c.snapshot_ref().dialogs.is_empty()));
+    let chat = ChatId::Channel(710);
+    app.client.dispatch(ClientCommand::OpenChat(Some(chat)));
+    app.client.tick();
+    assert!(app.tick_until(|c| c.snapshot_ref().active_messages.len() == 2));
+
+    let msg_protected = |c: &crangram_client::TelegramClient, id: i64| -> bool {
+        c.snapshot_ref()
+            .active_messages
+            .iter()
+            .find(|m| m.id == id)
+            .expect("message present")
+            .protected
+    };
+    assert!(!msg_protected(&app.client, 10));
+    assert!(msg_protected(&app.client, 11));
+
+    app.client.dispatch(ClientCommand::OpenChatSettings(chat));
+    app.client.tick();
+    assert!(app.tick_until(|c| c.snapshot_ref().chat_settings.loaded));
+
+    // Enable chat protection -> already-loaded ordinary message becomes protected too.
+    app.client.dispatch(ClientCommand::SetContentProtection {
+        chat,
+        protected: true,
+    });
+    app.client.tick();
+    assert!(app.tick_until(|c| {
+        let s = &c.snapshot_ref().chat_settings;
+        !s.busy && s.no_forwards
+    }));
+    assert!(msg_protected(&app.client, 10));
+    assert!(msg_protected(&app.client, 11));
+
+    // Disable chat protection -> ordinary message unprotects, individually restricted message stays protected!
+    app.client.dispatch(ClientCommand::SetContentProtection {
+        chat,
+        protected: false,
+    });
+    app.client.tick();
+    assert!(app.tick_until(|c| {
+        let s = &c.snapshot_ref().chat_settings;
+        !s.busy && !s.no_forwards
+    }));
+    assert!(!msg_protected(&app.client, 10));
+    assert!(msg_protected(&app.client, 11));
 }

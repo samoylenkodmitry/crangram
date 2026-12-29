@@ -1419,7 +1419,17 @@ pub(crate) fn ingest_users_chats(
             {
                 continue;
             }
+            let prev_protected = c.chats.get(&rec.id).map(|known| known.protected);
+            let new_protected = rec.protected;
             c.chats.insert(rec.id, rec);
+            if prev_protected != Some(new_protected) {
+                let protection = if new_protected {
+                    super::chat_settings::ContentProtection::Protected
+                } else {
+                    super::chat_settings::ContentProtection::Allowed
+                };
+                super::chat_settings::sync_chat_message_protection(c, cid, protection);
+            }
             if c.dialogs.contains_key(&cid.stable_key()) || c.active_chat == Some(cid) {
                 queue_peer_avatar(c, cid);
             }
@@ -1503,6 +1513,12 @@ pub(crate) fn ingest_message(
     let Some(mut extracted) = extract_chat_message(msg, &c.users, &c.chats, now_secs) else {
         return;
     };
+    let msg_key = (extracted.chat.stable_key(), extracted.message.id);
+    if extracted.own_protected {
+        c.individually_protected_messages.insert(msg_key);
+    } else {
+        c.individually_protected_messages.remove(&msg_key);
+    }
     if let enums::Message::Message(m) = msg
         && let Some(wp_id) = pending_webpage_id(m.media.as_ref())
     {

@@ -768,6 +768,7 @@ pub(crate) fn on_toggle_no_forwards_result(
     {
         rec.protected = protected;
     }
+    sync_chat_message_protection(c, chat, protection);
     if c.chat_settings.chat == Some(chat) {
         c.chat_settings.no_forwards = protected;
         c.chat_settings.error = None;
@@ -776,9 +777,33 @@ pub(crate) fn on_toggle_no_forwards_result(
         } else {
             "Content protection disabled".into()
         });
+        c.chat_settings.busy = has_pending_mutations(&c.pending_rpcs, chat);
     }
-    c.chat_settings.busy = has_pending_mutations(&c.pending_rpcs, chat);
     c.mark_dirty_slices(DirtySlices::CHAT_INFO.union(DirtySlices::MESSAGES));
+}
+
+pub(crate) fn sync_chat_message_protection(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    protection: ContentProtection,
+) {
+    let chat_protected = protection == ContentProtection::Protected;
+    let key = chat.stable_key();
+    let mut changed = false;
+    if let Some(rows) = c.messages.get_mut(&key) {
+        for msg in rows {
+            let effective = chat_protected
+                || msg.is_service
+                || c.individually_protected_messages.contains(&(key, msg.id));
+            if msg.protected != effective {
+                msg.protected = effective;
+                changed = true;
+            }
+        }
+    }
+    if changed && c.active_chat == Some(chat) {
+        c.mark_dirty_slices(DirtySlices::MESSAGES);
+    }
 }
 
 pub(crate) fn handle_migrate_chat(c: &mut TelegramClient, chat: ChatId) {

@@ -334,6 +334,7 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     c.archived_offset_id = 0;
     c.archived_offset_peer = enums::InputPeer::Empty(types::InputPeerEmpty);
     c.messages.clear();
+    c.individually_protected_messages.clear();
     c.history_pages.clear();
     c.history_loading = None;
     c.history_error = None;
