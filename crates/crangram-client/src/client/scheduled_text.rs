@@ -52,7 +52,11 @@ pub(super) fn send(
 }
 
 pub(super) fn failed(c: &mut TelegramClient, chat: ChatId, reason: String) {
-    if c.active_chat == Some(chat) {
+    fail_for(c, DraftTarget::active(c, chat), reason);
+}
+
+pub(super) fn fail_for(c: &mut TelegramClient, target: DraftTarget, reason: String) {
+    if target.is_active(c) {
         c.scheduled_send = ScheduledSend::Failed;
         c.mark_dirty_slices(DirtySlices::SCHEDULED);
     }
@@ -69,7 +73,7 @@ pub(super) fn on_result(
 ) {
     let chat = target.chat;
     let receipt = enums::Updates::from_bytes(body).ok().and_then(|updates| {
-        let receipt = crate::schedule_receipt(chat, &updates);
+        let receipt = crate::scheduled::receipt_for(chat, target.topic_id, &updates);
         if let enums::Updates::UpdateShortSentMessage(short) = updates {
             // The short reply lacks a message body. This send has no optimistic bubble.
             c.sync.apply_pts(short.pts);
@@ -81,9 +85,9 @@ pub(super) fn on_result(
         receipt
     });
     let Some(receipt) = receipt else {
-        failed(
+        fail_for(
             c,
-            chat,
+            target,
             "Check scheduled messages before retrying. Telegram did not confirm delivery.".into(),
         );
         return;
@@ -94,7 +98,7 @@ pub(super) fn on_result(
     }) {
         target.clear(c);
     }
-    if c.active_chat == Some(chat) {
+    if target.is_active(c) {
         c.scheduled_send = ScheduledSend::Confirmed;
         c.mark_dirty_slices(DirtySlices::SCHEDULED);
     }

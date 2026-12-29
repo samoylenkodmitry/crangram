@@ -655,6 +655,7 @@ pub(crate) fn handle_clear_chat_history(c: &mut TelegramClient, chat: ChatId) {
             c.pending_random_ids
                 .retain(|_, pending| pending.chat != chat);
             super::pinned::clear_chat(c, key);
+            super::unread_alerts::clear_chat(c, key);
             if let Some(d) = c.dialogs.get_mut(&key) {
                 d.preview.clear();
                 d.unread_count = 0;
@@ -679,6 +680,7 @@ pub(crate) fn handle_clear_chat_history(c: &mut TelegramClient, chat: ChatId) {
             c.pending_random_ids
                 .retain(|_, pending| pending.chat != chat);
             super::pinned::clear_chat(c, key);
+            super::unread_alerts::clear_chat(c, key);
             if let Some(d) = c.dialogs.get_mut(&key) {
                 d.preview.clear();
                 d.unread_count = 0;

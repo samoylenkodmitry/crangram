@@ -203,15 +203,30 @@ fn VideoPlayerModalBody(
     palette: CrangramPalette,
 ) {
     let player = rememberPlayer();
-    PlayMedia(
-        player.clone(),
-        MediaItem::from_source(video.stream.clone(), &*video.mime_type),
-        if video.is_gif {
-            MediaPlayback::Loop
-        } else {
-            MediaPlayback::Once
-        },
-    );
+    let item = MediaItem::from_source(video.stream.clone(), &*video.mime_type);
+    if video.is_gif {
+        PlayMedia(player.clone(), item, MediaPlayback::Loop);
+    } else {
+        let handle = player.clone();
+        let stream = video.stream.clone();
+        let duration = video.duration_secs;
+        let start = video.start;
+        cranpose::DisposableEffect((player.id(), stream.clone()), move |scope| {
+            handle.set_media_items(vec![item], 0, start);
+            handle.prepare();
+            handle.play();
+            scope.on_dispose(move || {
+                let position = if handle.playback_state() == PlayerState::Ended {
+                    Duration::ZERO
+                } else {
+                    handle.current_position()
+                };
+                media_vm
+                    .get()
+                    .on_video_position(&stream, duration, position);
+            })
+        });
+    }
     UnhandledKeyEvents(move |event| {
         let closes = event.type_() == KeyEventType::KeyDown && event.key() == Key::Escape;
         if closes {
