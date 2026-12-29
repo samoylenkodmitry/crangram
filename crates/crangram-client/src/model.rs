@@ -1883,6 +1883,8 @@ pub struct AppSnapshot {
     pub proxy_diagnostics: crate::ProxyDiagnosticsState,
     /// Account data export and Telegram message-history import state (`E10`).
     pub data_portability: crate::DataPortabilityState,
+    /// Extended appearance preferences, per-chat wallpapers, text scale, and reduced motion/transparency (`X02`).
+    pub appearance_prefs: crate::AppearancePrefsState,
 }
 
 /// User actions dispatched from `crangram-ui` into `TelegramClient`.
@@ -3833,4 +3835,22 @@ pub enum ClientCommand {
     ConfirmHistoryImport,
     /// Cancels an active or pending chat history import.
     CancelHistoryImport,
+    /// Updates global accent theme, text scale, reduced motion, or reduced transparency (`X02`).
+    UpdateAppearancePrefs(crate::AppearancePrefsUpdate),
+    /// Loads Telegram's available cloud/gradient wallpaper catalog (`account.getWallPapers`).
+    LoadWallpapersCatalog,
+    /// Applies or reverts a per-chat local or Telegram server wallpaper (`messages.setChatWallPaper`).
+    SetChatWallpaper {
+        /// Target conversation.
+        chat: ChatId,
+        /// Local or cloud wallpaper update or revert action.
+        action: crate::ChatWallpaperAction,
+    },
+    /// Sets or clears a chat's Telegram chat theme emoticon (`messages.setChatTheme`).
+    SetChatThemeEmoticon {
+        /// Target conversation.
+        chat: ChatId,
+        /// Theme emoticon (`None` clears the chat theme).
+        emoticon: Option<String>,
+    },
 }

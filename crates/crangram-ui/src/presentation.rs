@@ -3,6 +3,7 @@
 mod account_lifecycle_view_model;
 mod admin_log_view_model;
 mod app_messages;
+mod appearance_prefs_view_model;
 mod archive_settings_view_model;
 mod auth_view_model;
 mod bot_extensions_view_model;
@@ -52,6 +53,7 @@ pub(crate) use admin_log_view_model::AdminLogViewModel;
 pub(crate) use app_messages::{
     AppEvent, AppMessages, AttachmentKind, AttachmentTarget, NewChatStart,
 };
+pub(crate) use appearance_prefs_view_model::AppearancePrefsViewModel;
 pub(crate) use archive_settings_view_model::ArchiveSettingsViewModel;
 pub(crate) use auth_view_model::{AuthViewModel, AuthViewState};
 pub(crate) use bot_extensions_view_model::BotExtensionsViewModel;

@@ -1,6 +1,7 @@
 // Settings dialog showing account profile, edit profile, connection info, theme, and API credentials.
 
 mod account_lifecycle;
+pub(crate) mod appearance_prefs;
 mod archive;
 mod blocked;
 mod downloads;
@@ -73,6 +74,7 @@ pub(crate) fn SettingsDialog(
     let show_data_usage = rememberMutableStateOf(|| false);
     let show_proxy_diag = rememberMutableStateOf(|| false);
     let show_portability = rememberMutableStateOf(|| false);
+    let show_appearance_prefs = rememberMutableStateOf(|| false);
     let confirm_terminate_others = rememberMutableStateOf(|| false);
     let confirm_clear_cache = rememberMutableStateOf(|| false);
     let confirm_logout = rememberMutableStateOf(|| false);
@@ -155,6 +157,14 @@ pub(crate) fn SettingsDialog(
             services,
             palette,
             Callback::new(move || show_portability.set(false)),
+        );
+        return;
+    }
+    if show_appearance_prefs.get() {
+        appearance_prefs::AppearancePrefsDialog(
+            services,
+            palette,
+            Callback::new(move || show_appearance_prefs.set(false)),
         );
         return;
     }
@@ -329,6 +339,15 @@ pub(crate) fn SettingsDialog(
                                     .fill_max_width()
                                     .test_tag("settings-tune-glass"),
                                 move || tune.call(),
+                            );
+                            PillButton(
+                                "Appearance & Accessibility".to_string(),
+                                palette.surface,
+                                palette.accent_text,
+                                Modifier::empty()
+                                    .fill_max_width()
+                                    .test_tag("settings-appearance-prefs"),
+                                move || show_appearance_prefs.set(true),
                             );
                             ActiveSessionsSection(
                                 Arc::clone(&info.sessions),

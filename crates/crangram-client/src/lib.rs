@@ -10,6 +10,12 @@ pub use account_lifecycle::{
 };
 mod app_lock;
 pub use app_lock::{AppLock, LockAction, LockFailure, LockState};
+mod appearance_prefs;
+pub use appearance_prefs::{
+    AppearanceAccent, AppearancePrefsState, AppearancePrefsUpdate, ChatWallpaperAction,
+    ChatWallpaperOverride, ChatWallpaperScope, TEXT_SCALE_DEFAULT_PERCENT, TEXT_SCALE_MAX_PERCENT,
+    TEXT_SCALE_MIN_PERCENT, TEXT_SCALE_PRESETS, TelegramWallpaperEntry,
+};
 pub mod archive_snooze;
 pub mod audio_bridge;
 mod bot_extensions;
