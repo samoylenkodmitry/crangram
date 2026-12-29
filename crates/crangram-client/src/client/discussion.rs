@@ -463,6 +463,7 @@ fn resolve(
         && let Some(raw) = forwarded_root
         && let Some(mut extracted) = extract_chat_message(raw, &c.users, &c.chats, now)
     {
+        super::chat_settings::record_own_protection(c, &extracted);
         sync::register_extracted_media(c, &mut extracted);
         extracted.message.comments = None;
         Some(extracted.message)
@@ -512,6 +513,7 @@ fn apply_page(c: &mut TelegramClient, body: &[u8], span: PageSpan) -> Option<()>
         let Some(mut extracted) = extract_chat_message(msg, &c.users, &c.chats, now) else {
             continue;
         };
+        super::chat_settings::record_own_protection(c, &extracted);
         let Ok(id) = i32::try_from(extracted.message.id) else {
             continue;
         };
@@ -748,6 +750,54 @@ pub(crate) fn for_message_mut(
         touched = true;
     }
     touched
+}
+
+pub(crate) fn sync_chat_protection(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    protection: super::chat_settings::ContentProtection,
+) {
+    let Some(session) = &mut c.discussion else {
+        return;
+    };
+    let chat_protected = protection == super::chat_settings::ContentProtection::Protected;
+    let key = chat.stable_key();
+    let matches_group = session.view.group_chat == Some(chat);
+    let root_chat = session
+        .view
+        .root_chat
+        .unwrap_or(ChatId::Channel(session.view.target.channel_id));
+    let matches_root = root_chat == chat;
+    if !matches_group && !matches_root {
+        return;
+    }
+    let view = Arc::make_mut(&mut session.view);
+    let mut changed = false;
+    if matches_group {
+        for msg in &mut view.messages {
+            let effective = chat_protected
+                || msg.is_service
+                || c.individually_protected_messages.contains(&(key, msg.id));
+            if msg.protected != effective {
+                msg.protected = effective;
+                changed = true;
+            }
+        }
+    }
+    if matches_root {
+        for msg in &mut view.root_messages {
+            let effective = chat_protected
+                || msg.is_service
+                || c.individually_protected_messages.contains(&(key, msg.id));
+            if msg.protected != effective {
+                msg.protected = effective;
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        c.mark_dirty_slices(DirtySlices::DISCUSSION);
+    }
 }
 
 pub(crate) fn on_message_edited(

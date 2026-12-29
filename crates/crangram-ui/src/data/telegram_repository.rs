@@ -186,6 +186,7 @@ struct TelegramRepositoryInner {
     can_send_when_online: MutableStateFlow<bool>,
     chat_info: MutableStateFlow<Option<ChatInfoView>>,
     report_flow: MutableStateFlow<Option<ReportFlow>>,
+    chat_settings: MutableStateFlow<crangram_client::ChatSettingsState>,
     sessions: MutableStateFlow<SessionsSlice>,
     blocked: MutableStateFlow<Arc<BlockedPeers>>,
     self_extended_profile: MutableStateFlow<crangram_client::SelfExtendedProfileState>,
@@ -223,6 +224,7 @@ impl TelegramRepository {
         let discussion = client.snapshot_ref().discussion.clone();
         let chat_info = client.snapshot_ref().chat_info.clone();
         let report_flow = client.snapshot_ref().report_flow.clone();
+        let chat_settings = client.snapshot_ref().chat_settings.clone();
         let sessions = sessions_slice_from(client.snapshot_ref());
         let blocked = Arc::clone(&client.snapshot_ref().blocked);
         let self_extended_profile = client.snapshot_ref().self_extended_profile.clone();
@@ -249,6 +251,7 @@ impl TelegramRepository {
                 can_send_when_online: MutableStateFlow::new(can_send_when_online),
                 chat_info: MutableStateFlow::new(chat_info),
                 report_flow: MutableStateFlow::new(report_flow),
+                chat_settings: MutableStateFlow::new(chat_settings),
                 sessions: MutableStateFlow::new(sessions),
                 blocked: MutableStateFlow::new(blocked),
                 self_extended_profile: MutableStateFlow::new(self_extended_profile),
@@ -286,6 +289,7 @@ impl TelegramRepository {
                 can_send_when_online: MutableStateFlow::new(initial.can_send_when_online),
                 chat_info: MutableStateFlow::new(initial.chat_info.clone()),
                 report_flow: MutableStateFlow::new(initial.report_flow.clone()),
+                chat_settings: MutableStateFlow::new(initial.chat_settings.clone()),
                 sessions: MutableStateFlow::new(sessions_slice_from(&initial)),
                 blocked: MutableStateFlow::new(Arc::clone(&initial.blocked)),
                 self_extended_profile: MutableStateFlow::new(initial.self_extended_profile.clone()),
@@ -420,6 +424,7 @@ impl TelegramRepository {
         }
         if dirty.intersects(DirtySlices::CHAT_INFO) {
             self.inner.chat_info.set(snap.chat_info.clone());
+            self.inner.chat_settings.set(snap.chat_settings.clone());
         }
         if dirty.intersects(DirtySlices::ACCOUNT_SETTINGS) {
             self.inner.blocked.set(Arc::clone(&snap.blocked));
@@ -508,6 +513,10 @@ impl TelegramRepository {
 
     pub(crate) fn chat_info(&self) -> StateFlow<Option<ChatInfoView>> {
         self.inner.chat_info.as_state_flow()
+    }
+
+    pub(crate) fn chat_settings(&self) -> StateFlow<crangram_client::ChatSettingsState> {
+        self.inner.chat_settings.as_state_flow()
     }
 
     pub(crate) fn blocked(&self) -> StateFlow<Arc<BlockedPeers>> {

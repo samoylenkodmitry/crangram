@@ -3,6 +3,7 @@
 mod auth;
 mod blocked;
 mod chat_info;
+mod chat_settings;
 mod chat_tools;
 mod deep_link_preview;
 mod devices;
@@ -403,6 +404,40 @@ pub(crate) enum PendingRpc {
         request_id: u64,
         mode: polls::VoterLoadMode,
     },
+    GetChatSettings {
+        chat: ChatId,
+    },
+    EditChatTitle {
+        chat: ChatId,
+        title: String,
+    },
+    EditChatAbout {
+        chat: ChatId,
+        about: String,
+    },
+    CheckChatUsername {
+        chat: ChatId,
+        username: String,
+    },
+    UpdateChatUsername {
+        chat: ChatId,
+        username: String,
+    },
+    TogglePreHistoryHidden {
+        chat: ChatId,
+        visibility: chat_settings::PreHistoryVisibility,
+    },
+    ToggleSignatures {
+        chat: ChatId,
+        options: chat_settings::SignatureOptions,
+    },
+    ToggleNoForwards {
+        chat: ChatId,
+        protection: chat_settings::ContentProtection,
+    },
+    MigrateChat {
+        chat: ChatId,
+    },
     SendMedia {
         chat: ChatId,
         random_id: i64,
@@ -527,6 +562,7 @@ pub struct TelegramClient {
     pub(crate) archived_offset_id: i32,
     pub(crate) archived_offset_peer: enums::InputPeer,
     pub(crate) messages: HashMap<i64, Vec<ChatMessage>>,
+    pub(crate) individually_protected_messages: HashSet<(i64, i64)>,
     pub(crate) pinned_messages: HashMap<PinnedScope, PinnedBucket>,
     pub(crate) pinned_loaded: HashSet<PinnedScope>,
     pub(crate) in_chat_search: Option<InChatSearchState>,
@@ -537,6 +573,7 @@ pub struct TelegramClient {
     pub(crate) chat_info: Option<ChatInfoView>,
     pub(crate) report_flow: Option<crate::ReportFlow>,
     pub(crate) report_history: Vec<crate::ReportStep>,
+    pub(crate) chat_settings: crate::ChatSettingsState,
     pub(crate) active_sessions: Vec<ActiveSessionSummary>,
     pub(crate) sessions_loading: bool,
     websites: Arc<crate::WebsiteAccess>,
@@ -761,6 +798,7 @@ impl TelegramClient {
             archived_offset_id: 0,
             archived_offset_peer: enums::InputPeer::Empty(types::InputPeerEmpty),
             messages: HashMap::new(),
+            individually_protected_messages: HashSet::new(),
             pinned_messages: HashMap::new(),
             pinned_loaded: HashSet::new(),
             in_chat_search: None,
@@ -771,6 +809,7 @@ impl TelegramClient {
             chat_info: None,
             report_flow: None,
             report_history: Vec::new(),
+            chat_settings: crate::ChatSettingsState::default(),
             active_sessions: Vec::new(),
             sessions_loading: false,
             websites: Arc::default(),
@@ -1422,6 +1461,52 @@ impl TelegramClient {
             ClientCommand::UpdateAccountEmojiStatus { document_id, until } => {
                 extended_profile::handle_update_emoji_status(self, document_id, until);
             }
+            ClientCommand::OpenChatSettings(chat) => {
+                chat_settings::handle_open_settings(self, chat);
+            }
+            ClientCommand::CloseChatSettings => chat_settings::handle_close_settings(self),
+            ClientCommand::UpdateChatIdentity { chat, title, about } => {
+                chat_settings::handle_update_identity(self, chat, title, about);
+            }
+            ClientCommand::CheckChatUsername { chat, username } => {
+                chat_settings::handle_check_username(self, chat, username);
+            }
+            ClientCommand::UpdateChatUsername { chat, username } => {
+                chat_settings::handle_update_username(self, chat, username);
+            }
+            ClientCommand::SetPreHistoryHidden { chat, hidden } => {
+                let visibility = if hidden {
+                    chat_settings::PreHistoryVisibility::Hidden
+                } else {
+                    chat_settings::PreHistoryVisibility::Visible
+                };
+                chat_settings::handle_set_pre_history_hidden(self, chat, visibility);
+            }
+            ClientCommand::SetChannelSignatures {
+                chat,
+                signatures_enabled,
+                profiles_enabled,
+            } => {
+                chat_settings::handle_set_signatures(
+                    self,
+                    chat,
+                    chat_settings::SignatureOptions {
+                        signatures_enabled,
+                        profiles_enabled,
+                    },
+                );
+            }
+            ClientCommand::SetContentProtection { chat, protected } => {
+                let protection = if protected {
+                    chat_settings::ContentProtection::Protected
+                } else {
+                    chat_settings::ContentProtection::Allowed
+                };
+                chat_settings::handle_set_content_protection(self, chat, protection);
+            }
+            ClientCommand::MigrateGroupToSupergroup { chat } => {
+                chat_settings::handle_migrate_chat(self, chat);
+            }
         }
     }
 
@@ -1572,6 +1657,7 @@ impl TelegramClient {
                 forum_manage::on_disconnect(self);
                 deep_link_preview::on_disconnect(self);
                 extended_profile::on_disconnect(self);
+                chat_settings::on_disconnect(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
                 self.dialogs_loading = false;
@@ -1810,6 +1896,33 @@ impl TelegramClient {
             }
             PendingRpc::GetPollVotes { request_id, mode } => {
                 polls::on_poll_votes(self, request_id, mode, body);
+            }
+            PendingRpc::GetChatSettings { chat } => {
+                chat_settings::on_full_settings_result(self, chat, body);
+            }
+            PendingRpc::EditChatTitle { chat, title } => {
+                chat_settings::on_edit_title_result(self, chat, title, body, now_ms);
+            }
+            PendingRpc::EditChatAbout { chat, about } => {
+                chat_settings::on_edit_about_result(self, chat, about, body);
+            }
+            PendingRpc::CheckChatUsername { chat, username } => {
+                chat_settings::on_check_username_result(self, chat, username, body);
+            }
+            PendingRpc::UpdateChatUsername { chat, username } => {
+                chat_settings::on_update_username_result(self, chat, username, body);
+            }
+            PendingRpc::TogglePreHistoryHidden { chat, visibility } => {
+                chat_settings::on_toggle_pre_history_result(self, chat, visibility, body, now_ms);
+            }
+            PendingRpc::ToggleSignatures { chat, options } => {
+                chat_settings::on_toggle_signatures_result(self, chat, options, body, now_ms);
+            }
+            PendingRpc::ToggleNoForwards { chat, protection } => {
+                chat_settings::on_toggle_no_forwards_result(self, chat, protection, body, now_ms);
+            }
+            PendingRpc::MigrateChat { chat } => {
+                chat_settings::on_migrate_chat_result(self, chat, body, now_ms);
             }
             PendingRpc::DownloadPart { job_id } => match enums::upload::File::from_bytes(body) {
                 Ok(file) => self.media.on_download_result(job_id, file),
@@ -2240,6 +2353,24 @@ impl TelegramClient {
             }
             PendingRpc::GetPollVotes { request_id, .. } => {
                 polls::on_poll_votes_rpc_error(self, request_id, &error);
+                return;
+            }
+            PendingRpc::GetChatSettings { chat } => {
+                chat_settings::on_full_settings_error(self, chat, &error);
+                return;
+            }
+            PendingRpc::CheckChatUsername { chat, username } => {
+                chat_settings::on_check_username_error(self, chat, username, &error);
+                return;
+            }
+            PendingRpc::EditChatTitle { chat, .. }
+            | PendingRpc::EditChatAbout { chat, .. }
+            | PendingRpc::UpdateChatUsername { chat, .. }
+            | PendingRpc::TogglePreHistoryHidden { chat, .. }
+            | PendingRpc::ToggleSignatures { chat, .. }
+            | PendingRpc::ToggleNoForwards { chat, .. }
+            | PendingRpc::MigrateChat { chat } => {
+                chat_settings::on_mutation_error(self, chat, &error);
                 return;
             }
             PendingRpc::GetAllStickers
@@ -2770,6 +2901,9 @@ impl TelegramClient {
 
         if mask.intersects(DirtySlices::CHAT_INFO) {
             self.cached_snapshot.chat_info = self.chat_info.clone();
+            self.cached_snapshot
+                .chat_settings
+                .clone_from(&self.chat_settings);
         }
 
         if mask.intersects(DirtySlices::ACCOUNT_SETTINGS) {
@@ -2868,6 +3002,7 @@ fn empty_snapshot() -> AppSnapshot {
         jump_target_message_id: None,
         chat_info: None,
         report_flow: None,
+        chat_settings: crate::ChatSettingsState::default(),
         active_sessions: Vec::new(),
         sessions_loading: false,
         websites: Arc::default(),

@@ -12,6 +12,7 @@ mod chat_bars;
 mod chat_info_extended;
 mod chat_info_view;
 mod chat_menu;
+mod chat_settings_dialog;
 mod comment_thread_view;
 mod composer_assist;
 mod composer_preview;
