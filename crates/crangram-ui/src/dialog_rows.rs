@@ -240,6 +240,7 @@ pub(crate) fn DialogRows(spec: DialogRowsSpec, ctx: DialogRowsContext) {
                                     ChatRow(
                                         hit.dialog.clone(),
                                         Some(hit.message_id),
+                                        searching,
                                         idx,
                                         order,
                                         ctx,
@@ -247,7 +248,7 @@ pub(crate) fn DialogRows(spec: DialogRowsSpec, ctx: DialogRowsContext) {
                                 });
                             } else {
                                 let chat = chats[idx - above].clone();
-                                key(chat.id, || ChatRow(chat, None, idx, order, ctx));
+                                key(chat.id, || ChatRow(chat, None, searching, idx, order, ctx));
                             }
                             if idx + 1 < end {
                                 GlassHairline(palette, 68.0, 14.0);
@@ -271,6 +272,7 @@ pub(crate) fn DialogRows(spec: DialogRowsSpec, ctx: DialogRowsContext) {
 fn ChatRow(
     chat: DialogSummary,
     message_id: Option<i64>,
+    searching: bool,
     index: usize,
     order: RowOrder,
     ctx: DialogRowsContext,
@@ -295,6 +297,8 @@ fn ChatRow(
         move |chat_id| {
             if let Some(id) = message_id {
                 ctx.vm.get().on_open_hit(chat_id, id);
+            } else if searching {
+                ctx.vm.get().on_open_search_chat(chat_id);
             } else {
                 ctx.vm.get().on_open_chat(chat_id);
             }
@@ -677,6 +681,46 @@ fn DialogRow(
                             } else {
                                 palette.text_on_accent
                             };
+                            if dlg_bot.unread_reactions_count > 0 {
+                                let heart_bg = if selected {
+                                    palette.text_on_accent
+                                } else {
+                                    palette.danger_red
+                                };
+                                let heart_fg = if selected {
+                                    palette.danger_red
+                                } else {
+                                    palette.text_on_accent
+                                };
+                                Box(
+                                    Modifier::empty()
+                                        .size_points(20.0, 20.0)
+                                        .background(heart_bg)
+                                        .rounded_corners(10.0)
+                                        .content_description(format!(
+                                            "{} unread reactions",
+                                            dlg_bot.unread_reactions_count
+                                        ))
+                                        .test_tag("dialog-unread-reactions"),
+                                    BoxSpec::new().content_alignment(Alignment::CENTER),
+                                    move || VectorIcon(IconKind::Heart, heart_fg, 11.0),
+                                );
+                            }
+                            if dlg_bot.unread_mentions_count > 0 {
+                                Box(
+                                    Modifier::empty()
+                                        .size_points(20.0, 20.0)
+                                        .background(badge_bg)
+                                        .rounded_corners(10.0)
+                                        .content_description(format!(
+                                            "{} unread mentions",
+                                            dlg_bot.unread_mentions_count
+                                        ))
+                                        .test_tag("dialog-unread-mentions"),
+                                    BoxSpec::new().content_alignment(Alignment::CENTER),
+                                    move || VectorIcon(IconKind::At, badge_fg, 12.0),
+                                );
+                            }
                             if dlg_bot.unread_mark && dlg_bot.unread_count == 0 {
                                 Box(
                                     Modifier::empty()

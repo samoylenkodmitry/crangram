@@ -193,3 +193,255 @@ fn a_repeated_page_ends_search_even_when_the_reported_total_is_larger() {
     assert!(app.tick_until(|c| c.snapshot_ref().dialog_search.next.is_none()));
     assert_eq!(app.client.snapshot_ref().dialog_search.hits.len(), 1);
 }
+
+#[test]
+fn only_chosen_peers_enter_recents_and_the_last_pick_wins() {
+    let mut app = SignedIn::new(|query| {
+        if SearchGlobal::from_bytes(query).is_ok() {
+            return page(&[(77, 9), (88, 9), (77, 10)], None, 3);
+        }
+        Reply::Silence
+    });
+    app.client.dispatch(ClientCommand::Search("Comet".into()));
+    assert!(app.tick_until(|c| c.snapshot_ref().dialog_search.hits.len() == 3));
+    let ids = |app: &SignedIn| {
+        app.client
+            .snapshot_ref()
+            .recent_searches
+            .iter()
+            .map(|p| p.id)
+            .collect::<Vec<_>>()
+    };
+    assert!(ids(&app).is_empty());
+    let other = ChatId::User(88);
+    let open = |chat, message_id| ClientCommand::OpenGlobalHit { chat, message_id };
+    for action in [
+        open(CHAT, 9),
+        open(other, 9),
+        open(CHAT, 10),
+        open(other, 99),
+    ] {
+        app.client.dispatch(action);
+        app.client.tick();
+    }
+    assert_eq!(ids(&app), [CHAT, other]);
+    app.client.dispatch(ClientCommand::Search(String::new()));
+    app.client.dispatch(ClientCommand::OpenSearchChat(other));
+    app.client.tick();
+    assert_eq!(ids(&app), [other, CHAT]);
+    assert_eq!(app.client.snapshot_ref().active_chat, Some(other));
+    app.client
+        .dispatch(ClientCommand::ForgetRecentSearch(other));
+    app.client.dispatch(open(other, 9));
+    app.client.tick();
+    assert_eq!(ids(&app), [CHAT]);
+    app.client.dispatch(ClientCommand::ClearRecentSearches);
+    app.client.tick();
+    assert!(ids(&app).is_empty());
+    assert_eq!(app.client.snapshot_ref().active_chat, Some(other));
+}
+
+#[test]
+fn recent_peers_survive_restart_only_for_the_same_account_until_logout() {
+    use crangram_client::{
+        TelegramClient,
+        storage::{load_session, save_session},
+    };
+    use crangram_tl::api::functions::messages::GetDialogs;
+
+    use crate::{dialogs::forum_dialogs, forum::FORUM};
+    let forum = ChatId::Channel(FORUM);
+    let mut app = SignedIn::new(|query| {
+        if let Ok(req) = GetDialogs::from_bytes(query)
+            && req.folder_id != Some(1)
+        {
+            let mut page = forum_dialogs();
+            if let enums::Dialog::Dialog(dialog) = &mut page.dialogs[0] {
+                dialog.folder_id = None;
+            }
+            return Reply::Result(page.to_bytes());
+        }
+        Reply::Silence
+    });
+    let ready = |app: &mut SignedIn| {
+        assert!(app.tick_until(|c| c.snapshot_ref().dialogs.iter().any(|d| d.id == forum)));
+    };
+    ready(&mut app);
+    app.client.dispatch(ClientCommand::OpenChat(Some(forum)));
+    app.client.tick();
+    assert!(app.client.snapshot_ref().recent_searches.is_empty());
+    app.client.dispatch(ClientCommand::OpenSearchChat(forum));
+    app.client.tick();
+    assert_eq!(app.client.snapshot_ref().recent_searches[0].id, forum);
+    let mut account = load_session().expect("storage").expect("signed in");
+    let owner = account.user_id;
+    account.user_id = owner.map(|id| id + 1);
+    save_session(&account).expect("switch account");
+    app.client = TelegramClient::new();
+    ready(&mut app);
+    assert!(app.client.snapshot_ref().recent_searches.is_empty());
+    account.user_id = owner;
+    save_session(&account).expect("restore account");
+    app.client = TelegramClient::new();
+    ready(&mut app);
+    assert_eq!(app.client.snapshot_ref().recent_searches[0].id, forum);
+    app.client.dispatch(ClientCommand::LogOut);
+    app.client.tick();
+    assert!(app.client.snapshot_ref().recent_searches.is_empty());
+    save_session(&account).expect("sign in again");
+    app.client = TelegramClient::new();
+    ready(&mut app);
+    assert!(app.client.snapshot_ref().recent_searches.is_empty());
+}
+
+fn posts(query: &str) -> ClientCommand {
+    ClientCommand::SearchScoped {
+        query: query.into(),
+        filters: GlobalFilters::public_posts(),
+    }
+}
+
+fn allowance(free: bool, remaining: i32) -> Reply {
+    Reply::Result(
+        types::SearchPostsFlood {
+            query_is_free: free,
+            total_daily: 3,
+            remains: remaining,
+            wait_till: (remaining == 0).then_some(DATE),
+            stars_amount: 25,
+        }
+        .to_bytes(),
+    )
+}
+
+fn channel_page(id: i32) -> Reply {
+    let mut channel = crate::dialogs::forum_dialogs();
+    let mut post = channel.messages.remove(0);
+    if let enums::Message::Message(m) = &mut post {
+        m.id = id;
+        m.message = format!("Comet post {id}");
+        m.date = DATE;
+    }
+    Reply::Result(
+        types::messages::MessagesSlice {
+            inexact: false,
+            count: 2,
+            next_rate: Some(17),
+            offset_id_offset: None,
+            search_flood: None,
+            messages: vec![post],
+            topics: vec![],
+            chats: channel.chats,
+            users: vec![],
+        }
+        .to_bytes(),
+    )
+}
+
+#[test]
+fn hashtag_search_uses_the_bare_tag_and_opens_the_chosen_channel_post() {
+    use crangram_tl::api::functions::channels::{CheckSearchPostsFlood, SearchPosts};
+    let mut app = SignedIn::new(|query| {
+        assert!(CheckSearchPostsFlood::from_bytes(query).is_err());
+        assert!(SearchGlobal::from_bytes(query).is_err());
+        if let Ok(req) = SearchPosts::from_bytes(query) {
+            assert_eq!(req.hashtag.as_deref(), Some("Комета_1"));
+            assert_eq!(req.query, None);
+            assert_eq!(req.allow_paid_stars, None);
+            if req.offset_id == 0 {
+                assert!(matches!(req.offset_peer, enums::InputPeer::Empty(_)));
+                return channel_page(41);
+            }
+            assert_eq!(req.offset_id, 41);
+            assert_eq!(req.offset_rate, 17);
+            assert!(
+                matches!(req.offset_peer,enums::InputPeer::Channel(peer) if peer.channel_id==crate::forum::FORUM)
+            );
+            return channel_page(40);
+        }
+        Reply::Silence
+    });
+    app.client.dispatch(posts(" #Комета_1 "));
+    assert!(app.tick_until(|c| c.snapshot_ref().dialog_search.next.is_some()));
+    let cursor = app
+        .client
+        .snapshot_ref()
+        .dialog_search
+        .next
+        .expect("page cursor");
+    app.client.dispatch(ClientCommand::LoadMoreGlobal(cursor));
+    assert!(app.tick_until(|c| c.snapshot_ref().dialog_search.hits.len() == 2));
+    assert!(app.client.snapshot_ref().dialog_search.next.is_none());
+    let chat = ChatId::Channel(crate::forum::FORUM);
+    app.client.dispatch(ClientCommand::OpenGlobalHit {
+        chat,
+        message_id: 40,
+    });
+    app.client.tick();
+    assert_eq!(app.client.snapshot_ref().active_chat, Some(chat));
+}
+
+#[test]
+fn paid_requests_are_never_authorized_and_a_free_slot_needs_confirmation() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    use crangram_client::PublicPostPrompt;
+    use crangram_tl::api::functions::channels::{CheckSearchPostsFlood, SearchPosts};
+    let requests = Arc::new(AtomicUsize::new(0));
+    let sent = Arc::clone(&requests);
+    let mut app = SignedIn::new(move |query| {
+        if let Ok(req) = CheckSearchPostsFlood::from_bytes(query) {
+            return match req.query.as_deref() {
+                Some("Comet") => allowance(false, 2),
+                Some("Exhausted") => allowance(false, 0),
+                Some("Cached") => allowance(true, 0),
+                Some("Premium") => Reply::Error(403, "PREMIUM_ACCOUNT_REQUIRED".into()),
+                _ => panic!("unexpected check"),
+            };
+        }
+        if let Ok(req) = SearchPosts::from_bytes(query) {
+            assert!(req.hashtag.is_none());
+            assert!(req.allow_paid_stars.is_none());
+            let n = sent.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(req.query.as_deref(), Some(["Comet", "Cached"][n]));
+            return channel_page(42);
+        }
+        Reply::Silence
+    });
+    app.client.dispatch(posts("Comet"));
+    assert!(
+        app.tick_until(|c| c.snapshot_ref().dialog_search.public_prompt
+            == Some(PublicPostPrompt::UseSlot {
+                remaining: 2,
+                total: 3
+            }))
+    );
+    let confirm = |q: &str| ClientCommand::ConfirmPublicPostSearch(q.into());
+    app.client.dispatch(confirm("Other"));
+    app.client.tick();
+    assert_eq!(requests.load(Ordering::SeqCst), 0);
+    app.client.dispatch(confirm("Comet"));
+    app.client.dispatch(confirm("Comet"));
+    assert!(app.tick_until(|c| c.snapshot_ref().dialog_search.hits.len() == 1));
+    app.client.dispatch(posts("Exhausted"));
+    assert!(
+        app.tick_until(|c| c.snapshot_ref().dialog_search.public_prompt
+            == Some(PublicPostPrompt::Limit {
+                wait_till: Some(DATE)
+            }))
+    );
+    app.client.dispatch(confirm("Exhausted"));
+    app.client.tick();
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+    app.client.dispatch(posts("Premium"));
+    assert!(
+        app.tick_until(|c| c.snapshot_ref().dialog_search.public_prompt
+            == Some(PublicPostPrompt::PremiumRequired))
+    );
+    app.client.dispatch(posts("Cached"));
+    assert!(app.tick_until(|c| c.snapshot_ref().dialog_search.hits.len() == 1));
+    assert_eq!(requests.load(Ordering::SeqCst), 2);
+}

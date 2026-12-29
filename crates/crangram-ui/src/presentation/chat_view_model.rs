@@ -8,14 +8,17 @@ use crangram_client::{
     ScheduledSend, SearchFilters,
     client::DraftTarget,
     model::{
-        ChatId, ClientCommand, DialogSummary, ExpressionPickerState, FileProgress,
-        MessagePinAction, SendDeliveryMode,
+        ChatId, ClientCommand, DialogSummary, ExpressionPickerState, FileProgress, GalleryPhoto,
+        MessagePinAction, PhotoDestination, SendDeliveryMode, SharedBytes,
     },
     parse_markdown, rebase_spans, schedule_now, scheduled_timestamp,
 };
 use crangram_voip::protocol::CallMedia;
 
-use super::app_messages::{AppEvent, AppMessages, AttachmentKind};
+use super::{
+    app_messages::{AppEvent, AppMessages, AttachmentKind},
+    link_editor::{ComposerTarget, LinkEditor},
+};
 use crate::data::{DialogsSlice, MessagesSlice, RecordingSlice, TelegramRepository};
 
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
@@ -79,17 +82,20 @@ impl ChatUiState {
         ))
     }
 
+    // A missing row has not loaded. A loaded row without a draft clears the field.
     pub(crate) fn draft_text(&self, target: DraftTarget) -> Option<&str> {
-        match target.topic_id {
-            Some(id) => self
-                .messages
-                .forum_topics
-                .iter()
-                .find(|t| t.id == id)?
-                .draft
-                .as_deref(),
-            None => self.dialog.as_ref()?.draft.as_deref(),
-        }
+        let draft = match target.topic_id {
+            Some(id) => {
+                &self
+                    .messages
+                    .forum_topics
+                    .iter()
+                    .find(|t| t.id == id)?
+                    .draft
+            }
+            None => &self.dialog.as_ref()?.draft,
+        };
+        Some(draft.as_deref().unwrap_or_default())
     }
 }
 
@@ -118,6 +124,7 @@ pub(crate) struct ChatViewModel {
     messages: Rc<AppMessages>,
     discussion_target: Option<DiscussionTarget>,
     ui_state: StateFlow<ChatUiState>,
+    pub(crate) links: LinkEditor,
     composer_mode: MutableStateFlow<ComposerMode>,
     delivery_mode: MutableStateFlow<SendDeliveryMode>,
     forum_page: MutableStateFlow<ForumPage>,
@@ -241,6 +248,7 @@ impl ChatViewModel {
             discussion_target,
             ui_state,
             composer_mode,
+            links: LinkEditor::new(),
             delivery_mode: MutableStateFlow::new(SendDeliveryMode::Normal),
             forum_page,
             history_calendar: MutableStateFlow::new(None),
@@ -258,6 +266,10 @@ impl ChatViewModel {
 
     pub(crate) fn ui_state(&self) -> StateFlow<ChatUiState> {
         self.ui_state.clone()
+    }
+
+    pub(crate) fn dialogs_slice(&self) -> StateFlow<DialogsSlice> {
+        self.telegram.dialogs()
     }
 
     pub(crate) fn composer_mode(&self) -> StateFlow<ComposerMode> {
@@ -357,6 +369,7 @@ impl ChatViewModel {
     }
 
     pub(crate) fn on_clear_composer_mode(&self) {
+        self.links.cancel_edit();
         self.composer_mode.set(ComposerMode::Normal);
     }
 
@@ -441,9 +454,103 @@ impl ChatViewModel {
         if text != pending {
             return false;
         }
+        self.links.clear(ComposerTarget {
+            draft: target,
+            edit: None,
+        });
         self.on_clear_pasted_rich();
         self.on_clear_composer_mode();
         true
+    }
+
+    fn preview_target(&self, chat: ChatId) -> ComposerTarget {
+        let edit = match self.composer_mode.value() {
+            ComposerMode::Edit { message_id, .. } => Some(message_id),
+            _ => None,
+        };
+        ComposerTarget {
+            draft: self.ui_state.value().draft_target(chat),
+            edit,
+        }
+    }
+
+    fn composed_text(&self, text: String) -> RichText {
+        let pasted_entities = self.pasted_rich.borrow().as_ref().and_then(|rich| {
+            if rich.text.is_empty() || rich.entities.is_empty() {
+                return None;
+            }
+            let start = text.find(&rich.text)?;
+            Some(rebase_spans(&rich.entities, start, text.len()))
+        });
+        if let Some(entities) = pasted_entities {
+            RichText { text, entities }
+        } else {
+            let parsed = parse_markdown(&text);
+            if parsed.text.trim().is_empty() {
+                RichText {
+                    text,
+                    entities: Vec::new(),
+                }
+            } else {
+                parsed
+            }
+        }
+    }
+
+    pub(crate) fn on_preview_input(&self, chat: ChatId, raw: &str) {
+        use crangram_client::{LinkPreview, MessageAttachment, preview_links};
+        let target = self.preview_target(chat);
+        let mut initial = LinkPreview::Automatic;
+        let text = raw.trim();
+        let links = if chat.is_secret()
+            || !text.contains('.')
+                && !text.contains("://")
+                && target.edit.is_none()
+                && !self.has_pasted_rich.value()
+        {
+            Vec::new()
+        } else if let Some(id) = target.edit {
+            let state = self.ui_state.value();
+            let discussion = self.telegram.discussion().value();
+            let message = if let Some(thread) = self.discussion_target {
+                discussion
+                    .as_ref()
+                    .filter(|d| d.target == thread)
+                    .and_then(|d| d.messages.iter().find(|msg| msg.id == id))
+            } else {
+                state
+                    .messages
+                    .active_messages
+                    .iter()
+                    .find(|msg| msg.id == id)
+            };
+            let mut edited = parse_markdown(text);
+            if let Some(msg) = message {
+                edited.preserve_links(&msg.text, &msg.entities);
+                match &msg.attachment {
+                    Some(MessageAttachment::WebPage { url, layout, .. }) => {
+                        initial = LinkPreview::Selected {
+                            url: url.clone(),
+                            layout: *layout,
+                        };
+                    }
+                    None => {
+                        if !preview_links(&msg.text, &msg.entities).is_empty() {
+                            initial = LinkPreview::Hidden;
+                        }
+                    }
+                    Some(_) => {
+                        self.links.on_input(target, Vec::new(), initial);
+                        return;
+                    }
+                }
+            }
+            preview_links(&edited.text, &edited.entities)
+        } else {
+            let body = self.composed_text(text.to_owned());
+            preview_links(&body.text, &body.entities)
+        };
+        self.links.on_input(target, links, initial);
     }
 
     pub(crate) fn on_submit_composer(&self, chat: ChatId, raw_text: &str) -> bool {
@@ -456,9 +563,12 @@ impl ChatViewModel {
         if text.is_empty() {
             return false;
         }
+        let target = self.preview_target(chat);
+        let preview = self.links.choice(target);
         match self.composer_mode.value() {
             ComposerMode::Edit { message_id, .. } => {
                 self.telegram.dispatch(ClientCommand::EditMessage {
+                    preview,
                     chat,
                     message_id,
                     text,
@@ -478,26 +588,14 @@ impl ChatViewModel {
                     ),
                     _ => (None, None),
                 };
-                let pasted_entities = self.pasted_rich.borrow().as_ref().and_then(|rich| {
-                    if rich.text.is_empty() || rich.entities.is_empty() {
-                        return None;
-                    }
-                    let start = text.find(&rich.text)?;
-                    Some(rebase_spans(&rich.entities, start, text.len()))
-                });
-                let (final_text, entities) = if let Some(entities) = pasted_entities {
-                    (text, entities)
-                } else {
-                    let parsed = parse_markdown(&text);
-                    if parsed.text.trim().is_empty() {
-                        (text, Vec::new())
-                    } else {
-                        (parsed.text, parsed.entities)
-                    }
-                };
+                let RichText {
+                    text: final_text,
+                    entities,
+                } = self.composed_text(text);
                 let delivery_mode = self.delivery_mode.value();
                 if let Some(target) = self.discussion_target {
-                    let action = if reply_to_id.is_none()
+                    let action = if preview == crangram_client::LinkPreview::Automatic
+                        && reply_to_id.is_none()
                         && entities.is_empty()
                         && delivery_mode == SendDeliveryMode::Normal
                         && final_text == raw_text.trim()
@@ -505,6 +603,7 @@ impl ChatViewModel {
                         DiscussionAction::Send(final_text)
                     } else {
                         DiscussionAction::SendRich {
+                            preview,
                             text: final_text,
                             entities,
                             reply_to_id,
@@ -520,6 +619,7 @@ impl ChatViewModel {
                     return false;
                 }
                 self.telegram.dispatch(ClientCommand::SendText {
+                    preview,
                     chat,
                     text: final_text,
                     entities,
@@ -544,6 +644,7 @@ impl ChatViewModel {
                 self.delivery_mode.set(SendDeliveryMode::Normal);
             }
         }
+        self.links.clear(target);
         self.composer_mode.set(ComposerMode::Normal);
         true
     }
@@ -629,6 +730,11 @@ impl ChatViewModel {
             .dispatch(ClientCommand::DeleteMessage { chat, message_id });
     }
 
+    pub(crate) fn on_report_messages(&self, chat: ChatId, message_ids: Vec<i32>) {
+        self.telegram
+            .dispatch(ClientCommand::StartMessageReport { chat, message_ids });
+    }
+
     pub(crate) fn on_delete_messages(&self, chat: ChatId, message_ids: Vec<i64>) {
         match message_ids.as_slice() {
             [] => {}
@@ -637,6 +743,11 @@ impl ChatViewModel {
                 .telegram
                 .dispatch(ClientCommand::DeleteMessages { chat, message_ids }),
         }
+    }
+
+    pub(crate) fn on_refresh_fact_check(&self, chat: ChatId, message_id: i64) {
+        self.telegram
+            .dispatch(ClientCommand::RefreshFactCheck { chat, message_id });
     }
 
     pub(crate) fn on_toggle_reaction(&self, chat: ChatId, message_id: i64, emoji: String) {
@@ -657,6 +768,27 @@ impl ChatViewModel {
 
     pub(crate) fn on_create_poll(&self, draft: crangram_client::PollDraft) {
         self.telegram.dispatch(ClientCommand::CreatePoll(draft));
+    }
+
+    pub(crate) fn on_send_contact(&self, draft: crangram_client::ContactShareDraft) {
+        self.telegram.dispatch(ClientCommand::SendContact(draft));
+    }
+
+    pub(crate) fn on_send_location(&self, draft: crangram_client::LocationShareDraft) {
+        self.telegram.dispatch(ClientCommand::SendLocation(draft));
+    }
+
+    pub(crate) fn on_update_live_location(
+        &self,
+        chat: ChatId,
+        message_id: i64,
+        action: crangram_client::LiveLocationAction,
+    ) {
+        self.telegram.dispatch(ClientCommand::UpdateLiveLocation {
+            chat,
+            message_id,
+            action,
+        });
     }
 
     pub(crate) fn on_close_poll(&self, chat: ChatId, message_id: i64) {
@@ -682,6 +814,67 @@ impl ChatViewModel {
         });
     }
 
+    pub(crate) fn on_create_checklist(&self, draft: crangram_client::ChecklistDraft) {
+        self.telegram
+            .dispatch(ClientCommand::CreateChecklist(draft));
+    }
+
+    pub(crate) fn on_complete_checklist_item(&self, chat: ChatId, message_id: i64, item_id: i32) {
+        self.telegram.dispatch(ClientCommand::ToggleChecklistItem {
+            chat,
+            message_id,
+            item_id,
+            completed: true,
+        });
+    }
+
+    pub(crate) fn on_uncomplete_checklist_item(&self, chat: ChatId, message_id: i64, item_id: i32) {
+        self.telegram.dispatch(ClientCommand::ToggleChecklistItem {
+            chat,
+            message_id,
+            item_id,
+            completed: false,
+        });
+    }
+
+    pub(crate) fn on_append_checklist_items(
+        &self,
+        chat: ChatId,
+        message_id: i64,
+        items: Vec<String>,
+    ) {
+        self.telegram.dispatch(ClientCommand::AppendChecklistItems {
+            chat,
+            message_id,
+            items,
+        });
+    }
+
+    pub(crate) fn on_edit_checklist(&self, draft: crangram_client::ChecklistEditDraft) {
+        self.telegram.dispatch(ClientCommand::EditChecklist(draft));
+    }
+
+    pub(crate) fn send_as(&self) -> StateFlow<Option<crangram_client::SendAsState>> {
+        self.telegram.send_as()
+    }
+
+    pub(crate) fn on_select_send_as(&self, chat: ChatId, peer: ChatId) {
+        self.telegram
+            .dispatch(ClientCommand::SelectSendAs { chat, peer });
+    }
+
+    pub(crate) fn on_refresh_send_as(&self, chat: ChatId) {
+        self.telegram.dispatch(ClientCommand::RefreshSendAs(chat));
+    }
+
+    pub(crate) fn on_open_instant_view(&self, url: String, page_id: Option<i64>) {
+        self.telegram.dispatch(ClientCommand::OpenInstantView {
+            url,
+            page_id,
+            anchor: None,
+        });
+    }
+
     pub(crate) fn on_toggle_mute(&self, chat: ChatId) {
         let currently_muted = self
             .ui_state
@@ -693,6 +886,62 @@ impl ChatViewModel {
             chat,
             muted: !currently_muted,
         });
+    }
+
+    pub(crate) fn transcribe_translate(
+        &self,
+    ) -> StateFlow<crangram_client::TranscribeTranslateState> {
+        self.telegram.transcribe_translate()
+    }
+
+    pub(crate) fn on_transcribe_audio(&self, chat: ChatId, message_id: i64) {
+        self.telegram
+            .dispatch(ClientCommand::TranscribeAudio { chat, message_id });
+    }
+
+    pub(crate) fn on_rate_transcription(
+        &self,
+        chat: ChatId,
+        message_id: i64,
+        rating: crangram_client::TranscriptionRating,
+    ) {
+        self.telegram.dispatch(ClientCommand::RateTranscription {
+            chat,
+            message_id,
+            rating,
+        });
+    }
+
+    pub(crate) fn on_dismiss_transcription(&self, chat: ChatId, message_id: i64) {
+        self.telegram
+            .dispatch(ClientCommand::DismissTranscription { chat, message_id });
+    }
+
+    pub(crate) fn on_translate_message(
+        &self,
+        chat: ChatId,
+        message_id: i64,
+        to_lang: Option<String>,
+    ) {
+        self.telegram.dispatch(ClientCommand::TranslateMessage {
+            chat,
+            message_id,
+            to_lang,
+        });
+    }
+
+    pub(crate) fn on_dismiss_translation(&self, chat: ChatId, message_id: i64) {
+        self.telegram
+            .dispatch(ClientCommand::DismissMessageTranslation { chat, message_id });
+    }
+
+    pub(crate) fn on_toggle_peer_translations(
+        &self,
+        chat: ChatId,
+        action: crangram_client::PeerTranslationAction,
+    ) {
+        self.telegram
+            .dispatch(ClientCommand::TogglePeerTranslations { chat, action });
     }
 
     pub(crate) fn on_search_tag(&self, tag: String) {
@@ -868,6 +1117,25 @@ impl ChatViewModel {
         self.forum_page.set(ForumPage::Messages);
     }
 
+    pub(crate) fn topic_link(&self, chat: ChatId, topic_id: i32) -> Option<String> {
+        let state = self.ui_state.value();
+        if state.active_chat != Some(chat)
+            || !state
+                .messages
+                .forum_topics
+                .iter()
+                .any(|topic| topic.id == topic_id)
+        {
+            return None;
+        }
+        let name = state
+            .dialog
+            .as_ref()
+            .filter(|dialog| dialog.id == chat)
+            .and_then(|dialog| dialog.username.as_deref());
+        crangram_client::TelegramDeepLink::forum_topic_url(chat, name, topic_id)
+    }
+
     pub(crate) fn on_topic_action(
         &self,
         chat: ChatId,
@@ -879,6 +1147,46 @@ impl ChatViewModel {
             topic_id,
             action,
         });
+    }
+
+    pub(crate) fn on_create_forum_topic(&self, draft: crangram_client::CreateTopicDraft) {
+        self.telegram
+            .dispatch(ClientCommand::CreateForumTopic(draft));
+    }
+
+    pub(crate) fn on_edit_forum_topic(&self, draft: crangram_client::EditTopicDraft) {
+        self.telegram.dispatch(ClientCommand::EditForumTopic(draft));
+    }
+
+    pub(crate) fn on_pin_forum_topic(
+        &self,
+        chat: ChatId,
+        topic_id: i32,
+        action: crangram_client::TopicPinAction,
+    ) {
+        self.telegram.dispatch(ClientCommand::PinForumTopic {
+            chat,
+            topic_id,
+            action,
+        });
+    }
+
+    pub(crate) fn on_move_pinned_forum_topic(
+        &self,
+        chat: ChatId,
+        topic_id: i32,
+        direction: crangram_client::PinnedTopicMove,
+    ) {
+        self.telegram.dispatch(ClientCommand::MovePinnedForumTopic {
+            chat,
+            topic_id,
+            direction,
+        });
+    }
+
+    pub(crate) fn on_delete_forum_topic(&self, chat: ChatId, topic_id: i32) {
+        self.telegram
+            .dispatch(ClientCommand::DeleteForumTopic { chat, topic_id });
     }
 
     pub(crate) fn on_select_forum_topic(&self, chat: ChatId, topic_id: Option<i32>) {
@@ -943,11 +1251,6 @@ impl ChatViewModel {
         }
         self.telegram
             .dispatch(ClientCommand::StopAndSendVoiceRecording { chat });
-    }
-
-    pub(crate) fn on_toggle_voice_playback(&self, chat: ChatId, message_id: i64) {
-        self.telegram
-            .dispatch(ClientCommand::ToggleVoicePlayback { chat, message_id });
     }
 
     pub(crate) fn on_seek_voice_playback(&self, chat: ChatId, message_id: i64, fraction: f32) {
@@ -1108,6 +1411,24 @@ impl ChatViewModel {
             .dispatch(ClientCommand::JumpToMessage { chat, message_id });
     }
 
+    pub(crate) fn on_jump_next_unread_alert(
+        &self,
+        chat: ChatId,
+        kind: crangram_client::UnreadAlertKind,
+    ) {
+        self.telegram
+            .dispatch(ClientCommand::JumpNextUnreadAlert { chat, kind });
+    }
+
+    pub(crate) fn on_read_all_unread_alerts(
+        &self,
+        chat: ChatId,
+        kind: crangram_client::UnreadAlertKind,
+    ) {
+        self.telegram
+            .dispatch(ClientCommand::ReadAllUnreadAlerts { chat, kind });
+    }
+
     pub(crate) fn on_jump_handled(&self, chat: ChatId, message_id: i64) {
         self.on_highlight_message(message_id);
         self.telegram
@@ -1126,6 +1447,23 @@ impl ChatViewModel {
 
     pub(crate) fn downloads(&self) -> StateFlow<Arc<[FileProgress]>> {
         self.telegram.downloads()
+    }
+
+    pub(crate) fn on_gallery_photo(
+        &self,
+        chat: ChatId,
+        message_id: i64,
+        original: &SharedBytes,
+        destination: PhotoDestination,
+    ) {
+        let photo = GalleryPhoto {
+            chat,
+            message_id,
+            discussion: self.discussion_target,
+            original: original.clone(),
+        };
+        self.telegram
+            .dispatch(ClientCommand::RequestGalleryPhoto(photo, destination));
     }
 
     pub(crate) fn on_export_media(&self, chat: ChatId, message_id: i64) {

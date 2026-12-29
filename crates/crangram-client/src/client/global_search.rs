@@ -1,4 +1,5 @@
 //! Global message search keeps local matches while each remote page loads.
+mod public_posts;
 use std::{collections::HashSet, sync::Arc};
 
 use crangram_tl::{
@@ -6,6 +7,7 @@ use crangram_tl::{
     api::{enums, functions, types},
 };
 use cranpose_services::unix_time_secs;
+pub(super) use public_posts::{allowance, confirm, failed};
 
 use super::{PendingRpc, TelegramClient, chat_tools, expressions, messaging, sync};
 use crate::{
@@ -17,8 +19,12 @@ use crate::{
 const PAGE_SIZE: i32 = 20;
 
 pub(super) fn start(c: &mut TelegramClient, query: String, filters: GlobalFilters) {
-    c.pending_rpcs
-        .retain(|_, rpc| !matches!(rpc, PendingRpc::SearchGlobal));
+    c.pending_rpcs.retain(|_, rpc| {
+        !matches!(
+            rpc,
+            PendingRpc::SearchGlobal | PendingRpc::CheckPublicPostSearch
+        )
+    });
     c.dialog_search = GlobalSearch {
         query: query.trim().to_owned(),
         filters,
@@ -27,6 +33,20 @@ pub(super) fn start(c: &mut TelegramClient, query: String, filters: GlobalFilter
     c.search_results.clear();
     c.mark_dirty_slices(DirtySlices::DIALOGS);
     if c.dialog_search.query.is_empty() {
+        return;
+    }
+    if filters.peers == SearchPeers::PublicPosts {
+        if filters != GlobalFilters::public_posts()
+            || crate::TelegramDeepLink::is_telegram_url(&c.dialog_search.query)
+        {
+            c.dialog_search.phase = SearchPhase::Failed;
+            return;
+        }
+        if public_posts::hashtag(&c.dialog_search.query).is_some() {
+            request(c);
+        } else if online(c) {
+            public_posts::check(c);
+        }
         return;
     }
     if !filters.dates.valid() {
@@ -57,10 +77,17 @@ pub(super) fn more(c: &mut TelegramClient, cursor: GlobalCursor) {
     }
 }
 
-fn request(c: &mut TelegramClient) {
+fn online(c: &mut TelegramClient) -> bool {
     c.mark_dirty_slices(DirtySlices::DIALOGS);
     if !c.link.is_ready() || !matches!(c.auth_stage, AuthStage::Authorized) {
         c.dialog_search.phase = SearchPhase::Offline;
+        return false;
+    }
+    true
+}
+
+fn request(c: &mut TelegramClient) {
+    if !online(c) {
         return;
     }
     let filters = c.dialog_search.filters;
@@ -73,6 +100,10 @@ fn request(c: &mut TelegramClient) {
     } else {
         (0, enums::InputPeer::Empty(types::InputPeerEmpty), 0)
     };
+    if filters.peers == SearchPeers::PublicPosts {
+        public_posts::request_page(c, offset_rate, offset_peer, offset_id);
+        return;
+    }
     let req = functions::messages::SearchGlobal {
         broadcasts_only: filters.peers == SearchPeers::Channels,
         groups_only: filters.peers == SearchPeers::Groups,
@@ -151,6 +182,8 @@ pub(super) fn receive(c: &mut TelegramClient, body: &[u8]) {
                 last_date: chat_msg.date,
                 unread_count: 0,
                 unread_mark: false,
+                unread_mentions_count: 0,
+                unread_reactions_count: 0,
                 pinned: false,
                 muted: false,
                 online: false,
@@ -218,14 +251,16 @@ pub(super) fn receive(c: &mut TelegramClient, body: &[u8]) {
 }
 
 pub(super) fn open(c: &mut TelegramClient, chat: ChatId, message_id: i64) {
-    if !c
+    let Some(hit) = c
         .dialog_search
         .hits
         .iter()
-        .any(|h| h.dialog.id == chat && h.message_id == message_id)
-    {
+        .find(|h| h.dialog.id == chat && h.message_id == message_id)
+    else {
         return;
-    }
+    };
+    let peer = crate::RecentPeer::from(&hit.dialog);
+    super::search_history::record(c, peer);
     c.pending_notification = None;
     if c.active_chat == Some(chat) && c.active_topic.is_some() {
         expressions::show_topic(c, chat, None);

@@ -15,6 +15,8 @@ pub enum SearchPeers {
     Groups,
     /// Broadcast channels.
     Channels,
+    /// Posts from public channels, including channels outside the user's chats.
+    PublicPosts,
 }
 
 /// Telegram storage folders. Custom dialog filters do not have server folder IDs.
@@ -43,6 +45,15 @@ pub struct GlobalFilters {
 }
 
 impl GlobalFilters {
+    /// The public posts endpoint accepts no chat, calendar or media restrictions.
+    #[must_use]
+    pub fn public_posts() -> Self {
+        Self {
+            peers: SearchPeers::PublicPosts,
+            ..Self::default()
+        }
+    }
+
     /// Only chat-level restrictions apply to local chat names.
     #[must_use]
     pub fn includes_dialog(self, dialog: &DialogSummary) -> bool {
@@ -59,6 +70,7 @@ impl GlobalFilters {
                 matches!(dialog.id, ChatId::Group(_) | ChatId::Channel(_)) && !dialog.is_channel
             }
             SearchPeers::Channels => dialog.is_channel,
+            SearchPeers::PublicPosts => false,
         }
     }
 
@@ -91,6 +103,25 @@ pub struct GlobalHit {
     pub message_id: i64,
 }
 
+/// User decision or restriction reported by Telegram before a full text search.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PublicPostPrompt {
+    /// This search would use a daily free slot.
+    UseSlot {
+        /// Free searches still available.
+        remaining: i32,
+        /// Maximum daily free searches.
+        total: i32,
+    },
+    /// The client does not authorize any paid search.
+    Limit {
+        /// Telegram's reset time in Unix seconds, when available.
+        wait_till: Option<i32>,
+    },
+    /// Telegram requires a different account tier.
+    PremiumRequired,
+}
+
 /// Current global message search, independent of the local chat-name results.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GlobalSearch {
@@ -98,6 +129,8 @@ pub struct GlobalSearch {
     pub query: String,
     /// Scope of this result set.
     pub filters: GlobalFilters,
+    /// Public post searches pause here until the user acts.
+    pub public_prompt: Option<PublicPostPrompt>,
     /// Status of the last page request.
     pub phase: SearchPhase,
     /// Unique matches in server order.

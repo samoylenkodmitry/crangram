@@ -48,6 +48,7 @@ fn grouped_photo(id: i64, caption: &str, group: i64) -> ChatMessage {
         views: Some(42),
         post_author: None,
         grouped_id: Some(group),
+        fact_check: None,
     }
 }
 
@@ -122,9 +123,36 @@ fn profile() -> crangram_client::AppSnapshot {
         linked_chat_id: None,
         linked_chat_title: None,
         members: vec![],
+        extended: Default::default(),
     });
 
     snap
+}
+
+#[test]
+fn only_an_uncovered_conversation_marks_visible_messages_read() {
+    for (snapshot, visible) in [(profile(), false), (conversation(), true)] {
+        let time = Rc::new(coroflow::TestScheduler::new());
+        let receipts = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&receipts);
+        let mut robot = support::render_with_scheduler(
+            snapshot,
+            move |cmd| {
+                if let ClientCommand::MarkRead { chat: CHAT, max_id } = cmd {
+                    sink.borrow_mut().push(max_id);
+                }
+            },
+            Some(Rc::clone(&time)),
+        );
+        robot.wait_for_motion();
+        time.advance_until_idle();
+        robot.wait_for_idle();
+        assert_eq!(
+            !receipts.borrow().is_empty(),
+            visible,
+            "receipts: {receipts:?}"
+        );
+    }
 }
 
 #[test]
@@ -278,6 +306,7 @@ fn channel_info_drawer_exposes_leave_channel_action() {
         linked_chat_id: None,
         linked_chat_title: None,
         members: vec![],
+        extended: Default::default(),
     });
 
     let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));

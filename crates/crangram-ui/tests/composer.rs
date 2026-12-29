@@ -58,6 +58,7 @@ fn submitting_an_edit_restores_the_draft() {
             chat: CHAT,
             message_id: 1,
             text,
+            ..
         } => sink.borrow_mut().push(text),
         ClientCommand::SendText { .. } => panic!("an edit must never send a new message"),
         _ => {}
@@ -170,11 +171,14 @@ fn forum() -> crangram_client::AppSnapshot {
     snap.forum_topics = [(42, "First"), (61, "Second")]
         .into_iter()
         .map(|(id, name)| crangram_client::ForumTopicSummary {
+            mute_override: false,
             muted: false,
             id,
             title: name.into(),
             top_message: id,
             unread_count: 0,
+            unread_mentions_count: 0,
+            unread_reactions_count: 0,
             pinned: false,
             closed: false,
             read_max_id: id,
@@ -201,6 +205,65 @@ fn editor_text(robot: &mut Robot) -> String {
         .ime_editor_state()
         .expect("composer focus")
         .text
+}
+
+#[test]
+fn remote_draft_changes_update_a_clean_field_without_typing_or_saving_back() {
+    let snap = conversation();
+    let updates = coroflow::MutableStateFlow::new(snap.clone());
+    let observer = crangram_ui::PreviewCommands::new(move |command| {
+        assert!(!matches!(
+            command,
+            ClientCommand::SendTyping { .. } | ClientCommand::SaveDraft { .. }
+        ));
+    })
+    .with_snapshots(updates.as_state_flow());
+    let time = Rc::new(coroflow::TestScheduler::new());
+    let mut robot = support::render_commands(snap, observer, Some(Rc::clone(&time)));
+    assert_eq!(editor_text(&mut robot), DRAFT);
+    for text in [Some("changed 🦀"), None, Some("restored")] {
+        let mut next = updates.value();
+        next.dialogs[0].draft = text.map(str::to_string);
+        updates.set(next);
+        time.advance_until_idle();
+        robot.wait_for_motion();
+        assert_eq!(editor_text(&mut robot), text.unwrap_or_default());
+    }
+    time.advance_until_idle();
+}
+
+#[test]
+fn a_local_deletion_survives_remote_text_arriving_before_the_save() {
+    let snap = conversation();
+    let updates = coroflow::MutableStateFlow::new(snap.clone());
+    let saves = Rc::new(RefCell::new(Vec::new()));
+    let record = Rc::clone(&saves);
+    let observer = crangram_ui::PreviewCommands::new(move |cmd| {
+        if let ClientCommand::SaveDraft { chat: CHAT, text } = cmd {
+            record.borrow_mut().push(text);
+        }
+    })
+    .with_snapshots(updates.as_state_flow());
+    let time = Rc::new(coroflow::TestScheduler::new());
+    let mut robot = support::render_commands(snap, observer, Some(Rc::clone(&time)));
+    assert_eq!(editor_text(&mut robot), DRAFT);
+    assert!(robot.shell_mut().on_ime_set_selection(0, DRAFT.len()));
+    assert!(
+        robot
+            .shell_mut()
+            .on_key_event(&KeyEvent::key_down(Key::Backspace, ""))
+    );
+    time.run_current();
+    let mut remote = updates.value();
+    remote.dialogs[0].draft = Some("other edit".into());
+    updates.set(remote);
+    time.run_current();
+    robot.wait_for_motion();
+    assert_eq!(editor_text(&mut robot), "");
+    assert!(saves.borrow().is_empty());
+    time.advance_until_idle();
+    robot.wait_for_motion();
+    assert_eq!(saves.borrow().as_slice(), [""]);
 }
 
 #[test]
@@ -303,6 +366,34 @@ fn a_late_topic_draft_fills_an_untouched_editor_and_leaves_local_edits_alone() {
             if typed { "my edit" } else { "First" }
         );
     }
+}
+
+#[test]
+fn removing_a_preview_keeps_the_same_url_visible_in_another_topic() {
+    let mut snap = forum();
+    for topic in &mut snap.forum_topics {
+        topic.draft = Some("https://guide.example/plan".into());
+    }
+    let updates = coroflow::MutableStateFlow::new(snap.clone());
+    let server = updates.clone();
+    let observer = crangram_ui::PreviewCommands::new(move |cmd| {
+        if let ClientCommand::SelectForumTopic { topic_id, .. } = cmd {
+            let mut state = server.value();
+            state.active_forum_topic_id = topic_id;
+            server.set(state);
+        }
+    })
+    .with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(snap, observer, None);
+    assert!(robot.find_by_tag("preview-remove").click());
+    robot.wait_for_motion();
+    robot.find_by_tag("preview-restore").assert_exists();
+    open_topic(&mut robot, "forum-topic-61", || {});
+    robot.wait_for_motion();
+    robot.find_by_tag("preview-remove").assert_exists();
+    open_topic(&mut robot, "forum-topic-42", || {});
+    robot.wait_for_motion();
+    robot.find_by_tag("preview-restore").assert_exists();
 }
 
 #[test]
@@ -563,4 +654,41 @@ fn copying_a_labeled_link_does_not_rewrite_the_message_for_editing() {
     assert!(robot.find_by_text("Edit").click());
     robot.wait_for_motion();
     assert_eq!(editor_text(&mut robot), "Read the map");
+}
+
+#[test]
+fn a_live_protection_change_dismisses_forwarding_and_rechecks_selection() {
+    let mut snap = conversation();
+    let updates = coroflow::MutableStateFlow::new(snap.clone());
+    let observer =
+        crangram_ui::PreviewCommands::new(|_| {}).with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(snap.clone(), observer, None);
+    assert!(robot.find_by_text("12:00").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_text("Forward").click());
+    robot.wait_for_motion();
+    robot.find_by_tag("forward-search").assert_exists();
+    snap.active_messages[0].protected = true;
+    updates.set(snap.clone());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("forward-search").exists());
+    snap.active_messages[0].protected = false;
+    updates.set(snap.clone());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("forward-search").exists());
+    assert!(robot.find_by_text("12:00").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_text("Select").click());
+    robot.wait_for_motion();
+    robot.find_by_tag("selection-copy").assert_exists();
+    robot.find_by_tag("selection-forward").assert_exists();
+    snap.active_messages[0].protected = true;
+    updates.set(snap.clone());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("selection-copy").exists());
+    assert!(!robot.find_by_tag("selection-forward").exists());
+    snap.active_messages.clear();
+    updates.set(snap);
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("selection-bar").exists());
 }

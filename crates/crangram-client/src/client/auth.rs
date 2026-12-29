@@ -49,6 +49,7 @@ pub(crate) fn handle_set_api_credentials(
         c.mark_dirty();
         return;
     }
+    super::search_history::clear(c);
     c.phone_challenge = None;
     c.session.api_id = api_id;
     api_hash.trim().clone_into(&mut c.session.api_hash);
@@ -294,6 +295,7 @@ pub(crate) fn handle_log_out(c: &mut TelegramClient) {
 }
 
 pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
+    super::search_history::clear(c);
     c.phone_challenge = None;
     super::voip::handle_hangup_call(c);
     c.active_call = None;
@@ -319,6 +321,9 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     c.dialogs.clear();
     c.pending_notification = None;
     c.mutes = super::mutes::Mutes::default();
+    super::deep_link_preview::clear_state(c);
+    super::extended_profile::clear_state(c);
+    c.instant_view.reset();
     c.dialog_read_inbox_max_id.clear();
     c.has_more_dialogs = false;
     c.dialogs_loading = false;
@@ -332,6 +337,7 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     c.archived_offset_id = 0;
     c.archived_offset_peer = enums::InputPeer::Empty(types::InputPeerEmpty);
     c.messages.clear();
+    c.individually_protected_messages.clear();
     c.history_pages.clear();
     c.history_loading = None;
     c.history_error = None;
@@ -344,11 +350,16 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     c.calendar = None;
     c.jump_target_message_id = None;
     c.chat_info = None;
+    c.report_flow = None;
+    c.report_history.clear();
+    super::invite_links::clear_state(c);
     c.active_sessions.clear();
+    c.websites = Default::default();
     c.blocked = Default::default();
     c.sessions_loading = false;
     c.expression_picker = Default::default();
     c.message_read_by = None;
+    c.unread_alerts.clear();
     c.forum_topics.clear();
     c.active_topic = None;
     c.channel_pts.clear();
@@ -359,13 +370,16 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     c.avatar_cache.clear();
     c.drafts.clear();
     c.topic_drafts.clear();
+    c.draft_versions.clear();
     c.contacts.clear();
     c.contact_search_results.clear();
     c.dialog_filters.clear();
+    super::top_peers::clear_state(c);
     c.search_results.clear();
     c.dialog_search = crate::GlobalSearch::default();
     c.contact_search = crate::DirectorySearch::default();
     c.pending_export = None;
+    c.transcribe_translate.clear_session();
     c.file_downloads.clear();
     for chat in &mut c.secret_chats {
         chat.discard();
@@ -380,6 +394,11 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     super::discussion::close(c);
     super::scheduled::switch_chat(c, None);
     super::polls::clear_state(c);
+    super::forum_manage::clear_state(c);
+    super::chat_settings::clear_state(c);
+    super::send_as::clear_state(c);
+    super::shared_folders::clear_state(c);
+    super::notify_settings::clear_state(c);
     super::member_actions::clear_state(c);
     c.active_chat = None;
     if let Err(err) = clear_secrets() {
@@ -422,8 +441,16 @@ pub(crate) fn migrate_home_dc(c: &mut TelegramClient, target_dc: DcId) {
     super::expressions::disconnect_forums(c);
     super::dialog_mark::disconnected(c);
     super::devices::disconnected(c);
+    super::websites::failed(c);
     super::blocked::disconnected(c);
     super::polls::on_disconnect(c);
+    super::forum_manage::on_disconnect(c);
+    super::deep_link_preview::on_disconnect(c);
+    super::extended_profile::on_disconnect(c);
+    c.media.reset_uploads();
+    super::send_as::on_disconnect(c);
+    super::transcribe_translate::on_disconnect(c);
+    super::shared_folders::on_disconnect(c);
     c.pending_rpcs.clear();
     c.connection = ConnectionStatus::Connecting;
     if let Err(err) = save_session(&c.session) {
@@ -736,6 +763,7 @@ fn finish_authorization(c: &mut TelegramClient, auth: enums::auth::Authorization
         return;
     };
     c.session.user_id = Some(rec.id);
+    c.recent_searches = super::search_history::RecentSearches::restore(&c.session);
     c.users.insert(rec.id, rec);
     c.phone_challenge = None;
     c.pending_password.zeroize();

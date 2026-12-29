@@ -121,6 +121,13 @@ pub(crate) fn handle_open_chat_info(c: &mut TelegramClient, chat: ChatId) {
         shared_items: initial_shared,
         avatar_bytes,
         avatar_color,
+        extended: crate::ExtendedProfileView {
+            contact_photo_busy: matches!(
+                chat,
+                ChatId::User(uid) if super::extended_profile::is_contact_photo_busy(c, uid)
+            ),
+            ..crate::ExtendedProfileView::default()
+        },
     });
     c.mark_dirty_slices(DirtySlices::CHAT_INFO);
 
@@ -171,6 +178,15 @@ pub(crate) fn on_full_user(c: &mut TelegramClient, chat: ChatId, body: &[u8]) {
         return;
     };
     sync::ingest_users_chats(c, &resp.users, &resp.chats);
+    c.transcribe_translate.set_peer_translations_state(
+        chat,
+        if resp.full_user.translations_disabled {
+            crate::PeerTranslationAction::Disable
+        } else {
+            crate::PeerTranslationAction::Enable
+        },
+    );
+    c.mark_dirty_slices(DirtySlices::TRANSCRIBE_TRANSLATE);
     if let ChatId::User(uid) = chat
         && let Some(rec) = c.users.get_mut(&uid)
     {
@@ -179,6 +195,14 @@ pub(crate) fn on_full_user(c: &mut TelegramClient, chat: ChatId, body: &[u8]) {
             c.mark_dirty_slices(DirtySlices::MESSAGES);
         }
     }
+    let extended = match chat {
+        ChatId::User(uid) => Some(super::extended_profile::populate_user_extended(
+            c,
+            uid,
+            &resp.full_user,
+        )),
+        _ => None,
+    };
     let Some(info) = c.chat_info.as_mut().filter(|i| i.chat == chat) else {
         return;
     };
@@ -187,6 +211,9 @@ pub(crate) fn on_full_user(c: &mut TelegramClient, chat: ChatId, body: &[u8]) {
     info.blocked = resp.full_user.blocked;
     info.common_chats_count =
         (resp.full_user.common_chats_count > 0).then_some(resp.full_user.common_chats_count);
+    if let Some(ext) = extended {
+        info.extended = ext;
+    }
     if let ChatId::User(uid) = chat
         && let Some(rec) = c.users.get(&uid)
     {
@@ -205,6 +232,15 @@ pub(crate) fn on_full_chat(c: &mut TelegramClient, chat: ChatId, body: &[u8]) {
     sync::ingest_users_chats(c, &resp.users, &resp.chats);
     match resp.full_chat {
         enums::ChatFull::ChatFull(full) => {
+            c.transcribe_translate.set_peer_translations_state(
+                chat,
+                if full.translations_disabled {
+                    crate::PeerTranslationAction::Disable
+                } else {
+                    crate::PeerTranslationAction::Enable
+                },
+            );
+            c.mark_dirty_slices(DirtySlices::TRANSCRIBE_TRANSLATE);
             let invite_link = full.exported_invite.and_then(extract_invite_link);
             let (member_count, members) =
                 if let enums::ChatParticipants::ChatParticipants(p) = full.participants {
@@ -258,6 +294,15 @@ pub(crate) fn on_full_channel(c: &mut TelegramClient, chat: ChatId, body: &[u8])
 }
 
 fn apply_channel_full(c: &mut TelegramClient, chat: ChatId, full: types::ChannelFull) {
+    c.transcribe_translate.set_peer_translations_state(
+        chat,
+        if full.translations_disabled {
+            crate::PeerTranslationAction::Disable
+        } else {
+            crate::PeerTranslationAction::Enable
+        },
+    );
+    c.mark_dirty_slices(DirtySlices::TRANSCRIBE_TRANSLATE);
     let linked_id = full.linked_chat_id.filter(|&id| id > 0);
     let linked_title = linked_id.and_then(|id| c.chats.get(&id).map(|r| r.title.clone()));
     let can_view_participants = full.can_view_participants;
@@ -272,6 +317,13 @@ fn apply_channel_full(c: &mut TelegramClient, chat: ChatId, full: types::Channel
             rec.participants_count = full.participants_count;
         }
     }
+    let channel_extended = match chat {
+        ChatId::Channel(cid) => Some(super::extended_profile::populate_channel_extended(c, cid)),
+        _ => None,
+    };
+    if let Some(default_peer) = full.default_send_as.as_ref() {
+        super::send_as::apply_default_send_as(c, chat, default_peer);
+    }
     if let Some(info) = c.chat_info.as_mut().filter(|i| i.chat == chat) {
         info.loading = false;
         info.bio = full.about;
@@ -280,6 +332,9 @@ fn apply_channel_full(c: &mut TelegramClient, chat: ChatId, full: types::Channel
         info.invite_link = full.exported_invite.and_then(extract_invite_link);
         info.linked_chat_id = linked_id.map(ChatId::Channel);
         info.linked_chat_title = linked_title;
+        if let Some(ext) = channel_extended {
+            info.extended = ext;
+        }
     }
     if (can_view_participants || is_megagroup)
         && let ChatId::Channel(cid) = chat
@@ -607,6 +662,7 @@ pub(crate) fn on_channel_membership_updated(
 ) {
     sync::handle_updates_bytes(c, body, now_ms);
     if action == ChannelMembershipAction::Leave {
+        super::search_history::forget(c, chat);
         c.dialogs.remove(&chat.stable_key());
         c.messages.remove(&chat.stable_key());
         if c.active_chat == Some(chat) {
@@ -643,6 +699,7 @@ pub(crate) fn handle_clear_chat_history(c: &mut TelegramClient, chat: ChatId) {
                 .map_or(0, |m| m.id as i32);
             c.messages.insert(key, Vec::new());
             super::pinned::clear_chat(c, key);
+            super::unread_alerts::clear_chat(c, key);
             if let Some(d) = c.dialogs.get_mut(&key) {
                 d.preview.clear();
                 d.unread_count = 0;
@@ -665,6 +722,7 @@ pub(crate) fn handle_clear_chat_history(c: &mut TelegramClient, chat: ChatId) {
             };
             c.messages.insert(key, Vec::new());
             super::pinned::clear_chat(c, key);
+            super::unread_alerts::clear_chat(c, key);
             if let Some(d) = c.dialogs.get_mut(&key) {
                 d.preview.clear();
                 d.unread_count = 0;
