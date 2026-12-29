@@ -45,6 +45,15 @@ impl ChatSettingsViewModel {
             .dispatch(ClientCommand::OpenChatSettings(chat));
     }
 
+    pub(crate) fn on_discussion(
+        &self,
+        chat: ChatId,
+        action: crangram_client::discussion_link::DiscussionSettingAction,
+    ) {
+        self.telegram
+            .dispatch(ClientCommand::ManageDiscussion { chat, action });
+    }
+
     pub(crate) fn on_close(&self) {
         self.telegram.dispatch(ClientCommand::CloseChatSettings);
     }

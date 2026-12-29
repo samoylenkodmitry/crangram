@@ -1,6 +1,8 @@
 //! Group and channel identity, public username, history visibility, signatures,
 //! content protection, and basic-group migration RPC orchestration (`G03`).
 
+pub(super) mod links;
+
 use crangram_mtproto::RpcErrorInfo;
 use crangram_tl::{
     TlDeserialize,
@@ -62,6 +64,7 @@ pub(crate) fn handle_open_settings(c: &mut TelegramClient, chat: ChatId) {
     let signature_profiles_enabled = rec.is_some_and(|r| r.signature_profiles);
     let can_change_info = rec.is_some_and(|r| r.can_change_info);
 
+    links::cancel_reads(c);
     c.chat_settings = ChatSettingsState {
         chat: Some(chat),
         kind,
@@ -82,6 +85,7 @@ pub(crate) fn handle_open_settings(c: &mut TelegramClient, chat: ChatId) {
         can_migrate: kind == EditableChatKind::BasicGroup && can_change_info,
         migrated_to: None,
         username_check: UsernameCheckState::Idle,
+        discussion: None,
     };
 
     if !c.link.is_ready() {
@@ -117,6 +121,7 @@ pub(crate) fn handle_open_settings(c: &mut TelegramClient, chat: ChatId) {
 }
 
 pub(crate) fn handle_close_settings(c: &mut TelegramClient) {
+    links::cancel_reads(c);
     if c.chat_settings.chat.is_some() {
         c.chat_settings = ChatSettingsState::default();
         c.mark_dirty_slices(DirtySlices::CHAT_INFO);
@@ -147,6 +152,13 @@ pub(crate) fn on_full_settings_result(c: &mut TelegramClient, chat: ChatId, body
             c.chat_settings.pre_history_hidden = false;
         }
         enums::ChatFull::ChannelFull(full) => {
+            if chat != ChatId::Channel(full.id) {
+                c.chat_settings.loading = false;
+                c.chat_settings.error = Some("Telegram returned a different chat".into());
+                c.mark_dirty_slices(DirtySlices::CHAT_INFO);
+                return;
+            }
+            c.chat_settings.discussion = links::settings(c, &resp.chats, &full);
             c.chat_settings.kind = if rec.as_ref().is_some_and(|r| r.is_broadcast) {
                 EditableChatKind::Channel
             } else {
@@ -915,6 +927,12 @@ pub(crate) fn on_disconnect(c: &mut TelegramClient) {
         c.chat_settings.error = Some("Disconnected from Telegram".into());
         dirty = true;
     }
+    if let Some(link) = c.chat_settings.discussion.as_mut()
+        && !matches!(link.panel, crate::discussion_link::DiscussionPanel::Closed)
+    {
+        link.panel = crate::discussion_link::DiscussionPanel::Closed;
+        dirty = true;
+    }
     if c.chat_settings.busy {
         c.chat_settings.busy = false;
         c.chat_settings.error = Some("Disconnected from Telegram".into());
@@ -1016,6 +1034,7 @@ fn has_pending_mutations(
                 | PendingRpc::ToggleSignatures { chat: target, .. }
                 | PendingRpc::ToggleNoForwards { chat: target, .. }
                 | PendingRpc::MigrateChat { chat: target }
+                | PendingRpc::DiscussionLink {chat: target, ..}
                 if *target == chat
         )
     })

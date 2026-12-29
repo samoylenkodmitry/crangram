@@ -2764,6 +2764,13 @@ pub enum ClientCommand {
     SetPrivacySetting(crate::PrivacyRuleUpdate),
     /// Opens editable group/channel settings and fetches authoritative `ChatFull` metadata.
     OpenChatSettings(ChatId),
+    /// Manage a broadcast channel's linked comment group from either profile.
+    ManageDiscussion {
+        /// Peer whose settings are being edited.
+        chat: ChatId,
+        /// Action for the current picker or confirmation.
+        action: crate::discussion_link::DiscussionSettingAction,
+    },
     /// Closes the group/channel settings modal.
     CloseChatSettings,
     /// Updates a group or channel's title and/or description (`editTitle`/`editChatTitle`/`editChatAbout`).
