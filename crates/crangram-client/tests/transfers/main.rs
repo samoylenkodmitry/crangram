@@ -23,6 +23,7 @@ mod blocked;
 mod calendar;
 mod dialog_mark;
 mod dialogs;
+mod drafts;
 #[path = "../support/forum.rs"]
 mod forum;
 mod global_search;

@@ -205,6 +205,65 @@ fn editor_text(robot: &mut Robot) -> String {
 }
 
 #[test]
+fn remote_draft_changes_update_a_clean_field_without_typing_or_saving_back() {
+    let snap = conversation();
+    let updates = coroflow::MutableStateFlow::new(snap.clone());
+    let observer = crangram_ui::PreviewCommands::new(move |command| {
+        assert!(!matches!(
+            command,
+            ClientCommand::SendTyping { .. } | ClientCommand::SaveDraft { .. }
+        ));
+    })
+    .with_snapshots(updates.as_state_flow());
+    let time = Rc::new(coroflow::TestScheduler::new());
+    let mut robot = support::render_commands(snap, observer, Some(Rc::clone(&time)));
+    assert_eq!(editor_text(&mut robot), DRAFT);
+    for text in [Some("changed 🦀"), None, Some("restored")] {
+        let mut next = updates.value();
+        next.dialogs[0].draft = text.map(str::to_string);
+        updates.set(next);
+        time.advance_until_idle();
+        robot.wait_for_motion();
+        assert_eq!(editor_text(&mut robot), text.unwrap_or_default());
+    }
+    time.advance_until_idle();
+}
+
+#[test]
+fn a_local_deletion_survives_remote_text_arriving_before_the_save() {
+    let snap = conversation();
+    let updates = coroflow::MutableStateFlow::new(snap.clone());
+    let saves = Rc::new(RefCell::new(Vec::new()));
+    let record = Rc::clone(&saves);
+    let observer = crangram_ui::PreviewCommands::new(move |cmd| {
+        if let ClientCommand::SaveDraft { chat: CHAT, text } = cmd {
+            record.borrow_mut().push(text);
+        }
+    })
+    .with_snapshots(updates.as_state_flow());
+    let time = Rc::new(coroflow::TestScheduler::new());
+    let mut robot = support::render_commands(snap, observer, Some(Rc::clone(&time)));
+    assert_eq!(editor_text(&mut robot), DRAFT);
+    assert!(robot.shell_mut().on_ime_set_selection(0, DRAFT.len()));
+    assert!(
+        robot
+            .shell_mut()
+            .on_key_event(&KeyEvent::key_down(Key::Backspace, ""))
+    );
+    time.run_current();
+    let mut remote = updates.value();
+    remote.dialogs[0].draft = Some("other edit".into());
+    updates.set(remote);
+    time.run_current();
+    robot.wait_for_motion();
+    assert_eq!(editor_text(&mut robot), "");
+    assert!(saves.borrow().is_empty());
+    time.advance_until_idle();
+    robot.wait_for_motion();
+    assert_eq!(saves.borrow().as_slice(), [""]);
+}
+
+#[test]
 fn switching_topics_flushes_the_original_field_and_never_writes_the_parent_draft() {
     let snap = forum();
     let updates = coroflow::MutableStateFlow::new(snap.clone());

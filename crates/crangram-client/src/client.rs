@@ -148,6 +148,7 @@ pub(crate) enum PendingRpc {
     },
     GetPeerDialogs,
     DialogMark(dialog_mark::Request),
+    SaveDraft(draft_target::Write),
     GetDialogFilters,
     GetContacts,
     Saved(saved::Request),
@@ -417,6 +418,7 @@ pub struct TelegramClient {
     pub(crate) avatar_cache: HashMap<i64, SharedBytes>,
     pub(crate) drafts: HashMap<i64, String>,
     pub(crate) topic_drafts: crate::storage::TopicDrafts,
+    draft_versions: HashMap<DraftTarget, draft_target::Version>,
     pub(crate) contacts: Vec<ContactSummary>,
     pub(crate) contact_search_results: Vec<ContactSummary>,
     pub(crate) folders: Vec<FolderTab>,
@@ -608,6 +610,7 @@ impl TelegramClient {
             avatar_cache: HashMap::new(),
             drafts,
             topic_drafts,
+            draft_versions: HashMap::new(),
             contacts: Vec::new(),
             contact_search_results: Vec::new(),
             folders,
@@ -1286,6 +1289,7 @@ impl TelegramClient {
             }
             PendingRpc::GetDialogs { mode } => sync::on_dialogs(self, body, mode),
             PendingRpc::DialogMark(request) => request.on_result(self, body),
+            PendingRpc::SaveDraft(write) => write.on_result(self, body),
             PendingRpc::GetPeerDialogs => sync::on_peer_dialogs(self, body),
             PendingRpc::GetDialogFilters => sync::on_dialog_filters(self, body),
             PendingRpc::GetContacts => sync::on_contacts(self, body),
@@ -1545,6 +1549,10 @@ impl TelegramClient {
                 log::warn!("messages.getDialogs failed: {error}");
                 self.status_banner = Some(format_rpc_error(&error));
                 self.mark_dirty();
+                return;
+            }
+            PendingRpc::SaveDraft(write) => {
+                write.failed(self);
                 return;
             }
             PendingRpc::DialogMark(request) => {
