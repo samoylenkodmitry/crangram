@@ -137,6 +137,8 @@ pub enum OutboxStatus {
 pub struct ScheduledOutbox {
     /// Owner of all entries.
     pub chat: ChatId,
+    /// Topic root, or every topic when the user opens All messages.
+    pub topic_id: Option<i32>,
     /// Current network status.
     pub status: OutboxStatus,
     /// Earliest delivery first.
@@ -146,8 +148,19 @@ pub struct ScheduledOutbox {
 impl ScheduledOutbox {
     /// Starts a queue for a cloud chat.
     pub fn open(chat: ChatId) -> Option<Self> {
-        (!chat.is_secret()).then_some(Self {
+        Self::open_for(chat, None)
+    }
+
+    /// Opens one forum topic, including General, or the full chat queue.
+    pub fn open_for(chat: ChatId, topic_id: Option<i32>) -> Option<Self> {
+        if chat.is_secret()
+            || topic_id.is_some_and(|id| id <= 0 || !matches!(chat, ChatId::Channel(_)))
+        {
+            return None;
+        }
+        Some(Self {
             chat,
+            topic_id,
             status: OutboxStatus::Loading,
             messages: Vec::new(),
         })
@@ -163,6 +176,7 @@ impl ScheduledOutbox {
         };
         self.messages = messages
             .iter()
+            .filter(|m| in_topic(self.topic_id, m))
             .filter_map(|m| ScheduledMessage::from_message(self.chat, m))
             .collect();
         self.messages.sort_by_key(|row| row.id);
@@ -184,6 +198,10 @@ impl ScheduledOutbox {
                     return false;
                 };
                 self.messages.retain(|row| row.id != item.id);
+                // A replacement can move a queued item to another topic, even during a load.
+                if !in_topic(self.topic_id, &u.message) {
+                    return true;
+                }
                 self.messages.push(item);
                 self.sort();
             }
@@ -219,8 +237,20 @@ pub enum ScheduleReceipt {
     Sent,
 }
 
+fn in_topic(topic_id: Option<i32>, message: &enums::Message) -> bool {
+    topic_id.is_none_or(|id| crate::forum::topic_of(message) == id)
+}
+
 /// Identifies the delivery result in the response to a scheduled text RPC.
 pub fn schedule_receipt(chat: ChatId, updates: &enums::Updates) -> Option<ScheduleReceipt> {
+    receipt_for(chat, None, updates)
+}
+
+pub(crate) fn receipt_for(
+    chat: ChatId,
+    topic_id: Option<i32>,
+    updates: &enums::Updates,
+) -> Option<ScheduleReceipt> {
     let entries = match updates {
         enums::Updates::Updates(batch) => batch.updates.as_slice(),
         enums::Updates::Combined(batch) => batch.updates.as_slice(),
@@ -239,6 +269,7 @@ pub fn schedule_receipt(chat: ChatId, updates: &enums::Updates) -> Option<Schedu
         if let enums::Message::Message(m) = msg
             && peer_to_chat_id(&m.peer_id) == chat
             && m.id > 0
+            && in_topic(topic_id, msg)
         {
             if receipt == ScheduleReceipt::Queued {
                 return Some(receipt);

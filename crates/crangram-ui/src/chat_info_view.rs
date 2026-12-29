@@ -26,7 +26,7 @@ use cranpose_coroflow::{Handle, StateFlowCollect, ViewModelStoreOwner, viewModel
 use crate::{
     data::AppServices,
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButtonWithModifier},
-    media_gallery::{MediaGalleryDialog, single_photo_gallery_item},
+    media_gallery::{MediaGalleryDialog, avatar_gallery_item},
     presentation::{
         AppEvent, AppMessages, InfoTabMode, MediaAction, MediaPlayerViewModel, SharedMediaViewModel,
     },
@@ -519,6 +519,29 @@ fn ChatInfoContents(
                                                     },
                                                 );
                                             }
+                                            let is_self_chat = matches!(
+                                                chat,
+                                                ChatId::User(uid)
+                                                    if services
+                                                        .get()
+                                                        .telegram
+                                                        .profile()
+                                                        .value()
+                                                        .is_some_and(|p| p.user_id == uid)
+                                            );
+                                            if !chat.is_secret() && !is_self_chat {
+                                                PillButton(
+                                                    "Report".to_string(),
+                                                    palette.surface,
+                                                    palette.danger_red,
+                                                    Modifier::empty().test_tag("info-report-btn"),
+                                                    move || {
+                                                        services.get().telegram.dispatch(
+                                                            ClientCommand::StartPeerReport(chat),
+                                                        );
+                                                    },
+                                                );
+                                            }
                                             if confirming {
                                                 PillButton(
                                                     "Confirm clear".to_string(),
@@ -992,9 +1015,8 @@ fn ChatInfoContents(
     if show_avatar_gallery.get()
         && let Some(raw) = gallery_avatar_bytes.filter(|b| !b.is_empty())
     {
-        let item = single_photo_gallery_item(
+        let item = avatar_gallery_item(
             chat,
-            0,
             raw,
             gallery_title,
             gallery_username

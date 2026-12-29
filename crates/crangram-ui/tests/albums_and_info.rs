@@ -48,6 +48,7 @@ fn grouped_photo(id: i64, caption: &str, group: i64) -> ChatMessage {
         views: Some(42),
         post_author: None,
         grouped_id: Some(group),
+        fact_check: None,
     }
 }
 
