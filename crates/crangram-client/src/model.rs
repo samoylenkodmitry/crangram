@@ -1491,6 +1491,8 @@ pub struct AppSnapshot {
     pub pinned_list: PinnedListState,
     /// Active in-chat message search state for the open conversation.
     pub in_chat_search: Option<InChatSearchState>,
+    /// Saved Messages browser for the open conversation.
+    pub saved_browser: Option<crate::SavedBrowser>,
     /// Member results scoped to the open sender picker.
     pub member_directory: Option<MemberDirectory>,
     /// Target message ID requested via [`ClientCommand::JumpToMessage`] once loaded.
@@ -1898,6 +1900,8 @@ pub enum ClientCommand {
         /// Query associated with the displayed page.
         query: crate::ChatQuery,
     },
+    /// Browse Saved Messages by their original chat.
+    Saved(crate::SavedAction),
     /// Loads matching group members for the sender filter.
     SearchMembers {
         /// The current group.

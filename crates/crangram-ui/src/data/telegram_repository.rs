@@ -67,6 +67,8 @@ pub(crate) struct MessagesSlice {
     pub(crate) pinned_messages: Arc<[PinnedMessageSummary]>,
     pub(crate) pinned_list: PinnedListState,
     pub(crate) in_chat_search: Option<InChatSearchState>,
+    pub(crate) saved_chat: Option<ChatId>,
+    pub(crate) saved_browser: Option<crangram_client::SavedBrowser>,
     pub(crate) member_directory: Option<crangram_client::MemberDirectory>,
     pub(crate) jump_target_message_id: Option<i64>,
     pub(crate) message_read_by: Option<MessageReadByState>,
@@ -137,6 +139,11 @@ fn messages_slice_from(snap: &AppSnapshot) -> MessagesSlice {
         pinned_messages: Arc::from(snap.pinned_messages.as_slice()),
         pinned_list: snap.pinned_list.clone(),
         in_chat_search: snap.in_chat_search.clone(),
+        saved_chat: snap
+            .profile
+            .as_ref()
+            .map(|profile| ChatId::User(profile.user_id)),
+        saved_browser: snap.saved_browser.clone(),
         member_directory: snap.member_directory.clone(),
         jump_target_message_id: snap.jump_target_message_id,
         message_read_by: snap.message_read_by.clone(),

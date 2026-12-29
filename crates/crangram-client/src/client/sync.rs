@@ -1279,6 +1279,7 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
                 c.mark_dirty();
             }
         }
+        enums::Update::SavedReactionTags(_) => super::saved::refresh_tags(c),
         enums::Update::MessageReactions(u) => {
             let chat = peer_to_chat_id(&u.peer);
             let reactions = extract_reactions(&u.reactions);
