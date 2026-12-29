@@ -26,6 +26,7 @@ mod blocked;
 mod calendar;
 mod deep_link_preview;
 mod chat_settings;
+mod checklists;
 mod dialog_mark;
 mod dialogs;
 mod drafts;

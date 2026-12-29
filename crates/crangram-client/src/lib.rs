@@ -8,6 +8,7 @@ mod calendar;
 pub use calendar::{CalendarPage, CalendarSource, CalendarStatus, CalendarWindow};
 mod cdn;
 pub mod chat_settings;
+pub mod checklists;
 pub mod client;
 pub mod dc_link;
 mod deep_link;
@@ -77,6 +78,11 @@ mod website_access;
 pub use chat_settings::{
     ChatSettingsState, EditableChatKind, MAX_CHAT_ABOUT_LEN, MAX_CHAT_TITLE_LEN,
     UsernameCheckState, validate_public_username,
+};
+pub use checklists::{
+    ChecklistDraft, ChecklistEditDraft, ChecklistItemView, ChecklistValidationError,
+    MAX_CHECKLIST_ITEM_CHARS, MAX_CHECKLIST_ITEMS, MAX_CHECKLIST_TITLE_CHARS,
+    validate_append_items,
 };
 pub use client::TelegramClient;
 pub use deep_link::{BotStartScope, ProxyKind, StickerPackKind};
