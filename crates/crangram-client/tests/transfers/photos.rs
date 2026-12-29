@@ -87,9 +87,7 @@ fn an_export_requires_a_current_source_even_with_a_cached_file() {
     }
 }
 
-#[test]
-fn an_available_photo_can_be_exported_but_a_protected_photo_cannot() {
-    use crangram_client::ClientCommand;
+fn gallery_app() -> SignedIn {
     use crangram_tl::{
         TlDeserialize, TlSerialize,
         api::{enums, types},
@@ -106,6 +104,13 @@ fn an_available_photo_can_be_exported_but_a_protected_photo_cannot() {
         answer(data)
     });
     assert!(app.tick_until(|client| shown_photos(client) == 2));
+    app
+}
+
+#[test]
+fn an_available_photo_can_be_exported_but_a_protected_photo_cannot() {
+    use crangram_client::ClientCommand;
+    let mut app = gallery_app();
     for (id, allowed) in [(2, false), (1, true)] {
         app.client.dispatch(ClientCommand::RequestExportMedia {
             chat: CHAT,
@@ -114,4 +119,77 @@ fn an_available_photo_can_be_exported_but_a_protected_photo_cannot() {
         app.client.tick();
         assert_eq!(app.client.snapshot_ref().pending_export.is_some(), allowed);
     }
+}
+
+#[test]
+fn gallery_requires_the_current_original_and_conversation_at_handoff() {
+    use crangram_client::{
+        ClientCommand, DiscussionTarget,
+        model::{ExportContent, GalleryPhoto, PhotoDestination},
+    };
+    let mut app = gallery_app();
+    let source = GalleryPhoto {
+        chat: CHAT,
+        message_id: 1,
+        discussion: None,
+        original: photo_bytes(1).into(),
+    };
+    let protected = GalleryPhoto {
+        message_id: 2,
+        original: photo_bytes(2).into(),
+        ..source
+    };
+    let stale = GalleryPhoto {
+        original: photo_bytes(3).into(),
+        ..source
+    };
+    let thread = GalleryPhoto {
+        discussion: Some(DiscussionTarget {
+            channel_id: 8,
+            post_id: Some(1),
+        }),
+        ..source.clone()
+    };
+    for destination in [PhotoDestination::Save, PhotoDestination::Share] {
+        for photo in [&protected, &stale, &thread] {
+            app.client.dispatch(ClientCommand::RequestGalleryPhoto(
+                photo.clone(),
+                destination,
+            ));
+            app.client.tick();
+            assert!(app.client.snapshot_ref().pending_export.is_none());
+        }
+        app.client.dispatch(ClientCommand::RequestGalleryPhoto(
+            source.clone(),
+            destination,
+        ));
+        app.client.tick();
+        let export = app
+            .client
+            .snapshot_ref()
+            .pending_export
+            .as_ref()
+            .expect("current photo");
+        assert_eq!(
+            export.content,
+            ExportContent::Gallery(source.clone(), destination)
+        );
+        app.client.dispatch(ClientCommand::ClearPendingExport);
+        app.client.tick();
+    }
+    app.client.dispatch(ClientCommand::SelectForumTopic {
+        chat: CHAT,
+        topic_id: Some(42),
+    });
+    app.client.tick();
+    assert!(!app.client.can_export_photo(&source));
+    app.client.dispatch(ClientCommand::OpenChat(None));
+    app.client.tick();
+    assert!(!app.client.can_export_photo(&source));
+    app.client.dispatch(ClientCommand::RequestGalleryPhoto(
+        source,
+        PhotoDestination::Share,
+    ));
+    app.client.tick();
+    assert!(app.client.snapshot_ref().pending_export.is_none());
 }

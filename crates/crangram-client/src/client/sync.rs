@@ -97,6 +97,7 @@ pub(crate) fn request_initial_sync(c: &mut TelegramClient) {
         &functions::contacts::GetContacts { hash: 0 },
         PendingRpc::GetContacts,
     );
+    super::top_peers::fetch(c);
 }
 
 pub(crate) fn handle_load_more_dialogs(c: &mut TelegramClient) {
@@ -183,6 +184,7 @@ pub(super) fn open_chat(
         compute_first_unread_id(c, chat_id);
         queue_peer_avatar(c, chat_id);
         super::pinned::ensure_loaded(c, chat_id, None);
+        super::send_as::ensure_loaded(c, chat_id);
         super::expressions::fetch_forum_topics(c, chat_id);
         if let Some(topic) = topic {
             super::expressions::show_topic(c, chat_id, Some(topic));
@@ -595,6 +597,12 @@ fn ingest_dialog_entries(
             {
                 summary.unread_mark = existing.unread_mark;
             }
+            super::unread_alerts::sync_dialog_counts(
+                c,
+                chat_id,
+                summary.unread_mentions_count,
+                summary.unread_reactions_count,
+            );
             c.dialogs.insert(key, summary);
             queue_peer_avatar(c, chat_id);
             count += 1;
@@ -659,6 +667,7 @@ pub(crate) fn on_dialog_filters(c: &mut TelegramClient, body: &[u8]) {
         c.send_rpc_tracked(&req, PendingRpc::GetPeerDialogs);
     }
     c.folders = tabs;
+    super::shared_folders::refresh_chatlist_filter_ids(c);
     recompute_folder_unreads(c);
     c.mark_dirty();
 }
@@ -1028,6 +1037,7 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
             );
         }
         enums::Update::PeerBlocked(u) => super::blocked::on_update(c, u),
+        enums::Update::DraftMessage(update) => super::DraftTarget::receive(c, update),
         enums::Update::DialogUnreadMark(u) => super::dialog_mark::on_update(c, u),
         enums::Update::NotifySettings(u) => super::mutes::on_update(c, u, now_secs),
         enums::Update::MessageId(u) => {
@@ -1049,20 +1059,49 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
             ingest_message(c, &u.message, now_secs, MessageOrigin::Live);
         }
         enums::Update::EditMessage(u) => {
+            if let enums::Message::Message(ref m) = u.message {
+                let chat = peer_to_chat_id(&m.peer_id);
+                if c.transcribe_translate
+                    .evict_translation(chat, i64::from(m.id))
+                {
+                    c.mark_dirty_slices(DirtySlices::TRANSCRIBE_TRANSLATE);
+                }
+            }
             ingest_message(c, &u.message, now_secs, MessageOrigin::History);
             c.sync.apply_pts(u.pts);
         }
         enums::Update::EditChannelMessage(u) => {
-            if let enums::Message::Message(ref m) = u.message
-                && let enums::Peer::Channel(ref ch) = m.peer_id
-            {
-                record_channel_pts(c, ch.channel_id, u.pts);
+            if let enums::Message::Message(ref m) = u.message {
+                let chat = peer_to_chat_id(&m.peer_id);
+                if let enums::Peer::Channel(ref ch) = m.peer_id {
+                    record_channel_pts(c, ch.channel_id, u.pts);
+                }
+                if c.transcribe_translate
+                    .evict_translation(chat, i64::from(m.id))
+                {
+                    c.mark_dirty_slices(DirtySlices::TRANSCRIBE_TRANSLATE);
+                }
             }
             ingest_message(c, &u.message, now_secs, MessageOrigin::History);
         }
+        enums::Update::TranscribedAudio(u) => {
+            super::transcribe_translate::on_update_transcribed_audio(c, u);
+        }
         enums::Update::DeleteMessages(u) => {
-            for list in c.messages.values_mut() {
+            let mut evicted = false;
+            for (&chat_key, list) in &mut c.messages {
                 list.retain(|msg| !u.messages.contains(&(msg.id as i32)));
+                let _ = chat_key;
+            }
+            for &mid in &u.messages {
+                if let Some(active) = c.active_chat
+                    && c.transcribe_translate.evict_message(active, i64::from(mid))
+                {
+                    evicted = true;
+                }
+            }
+            if evicted {
+                c.mark_dirty_slices(DirtySlices::TRANSCRIBE_TRANSLATE);
             }
             c.sync.apply_pts(u.pts);
             c.mark_dirty();
@@ -1070,9 +1109,19 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
         enums::Update::DeleteChannelMessages(u) => {
             super::discussion::on_delete(c, u.channel_id, &u.messages);
             record_channel_pts(c, u.channel_id, u.pts);
-            let key = ChatId::Channel(u.channel_id).stable_key();
+            let chat = ChatId::Channel(u.channel_id);
+            let key = chat.stable_key();
             if let Some(list) = c.messages.get_mut(&key) {
                 list.retain(|msg| !u.messages.contains(&(msg.id as i32)));
+            }
+            let mut evicted = false;
+            for &mid in &u.messages {
+                if c.transcribe_translate.evict_message(chat, i64::from(mid)) {
+                    evicted = true;
+                }
+            }
+            if evicted {
+                c.mark_dirty_slices(DirtySlices::TRANSCRIBE_TRANSLATE);
             }
             c.mark_dirty();
         }
@@ -1109,7 +1158,16 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
             );
         }
         enums::Update::ReadMessagesContents(u) => {
+            super::unread_alerts::on_read_messages_contents(c, &u.messages);
             c.sync.apply_pts(u.pts);
+        }
+        enums::Update::ChannelReadMessagesContents(u) => {
+            super::unread_alerts::on_channel_read_messages_contents(
+                c,
+                u.channel_id,
+                u.top_msg_id,
+                &u.messages,
+            );
         }
         enums::Update::PinnedMessages(u) => {
             let chat = peer_to_chat_id(&u.peer);
@@ -1147,6 +1205,9 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
                     c.mark_dirty();
                 }
             }
+        }
+        enums::Update::PendingJoinRequests(u) => {
+            super::invite_links::on_update_pending_join_requests(c, u);
         }
         enums::Update::PinnedDialogs(u) => {
             let folder_id = u.folder_id.unwrap_or(0);
@@ -1294,6 +1355,13 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
                 msg.reactions.clone_from(&reactions);
                 c.mark_dirty();
             }
+            super::unread_alerts::observe_reactions_update(
+                c,
+                chat,
+                u.top_msg_id,
+                u.msg_id,
+                &u.reactions,
+            );
             super::discussion::on_remote_reactions(c, chat, i64::from(u.msg_id), &reactions);
         }
         enums::Update::WebPage(u) => {
@@ -1314,6 +1382,9 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
         enums::Update::PhoneCallSignalingData(u) => {
             voip::handle_signaling_data(c, u.phone_call_id, &u.data, now_ms);
         }
+        enums::Update::EditForumTopic(u) => super::forum_manage::on_update_edit_topic(c, u),
+        enums::Update::PinnedForumTopic(u) => super::forum_manage::on_update_pinned_topic(c, u),
+        enums::Update::PinnedForumTopics(u) => super::forum_manage::on_update_pinned_topics(c, u),
         _ => {}
     }
 }
@@ -1423,7 +1494,17 @@ pub(crate) fn ingest_users_chats(
             {
                 continue;
             }
+            let prev_protected = c.chats.get(&rec.id).map(|known| known.protected);
+            let new_protected = rec.protected;
             c.chats.insert(rec.id, rec);
+            if prev_protected != Some(new_protected) {
+                let protection = if new_protected {
+                    super::chat_settings::ContentProtection::Protected
+                } else {
+                    super::chat_settings::ContentProtection::Allowed
+                };
+                super::chat_settings::sync_chat_message_protection(c, cid, protection);
+            }
             if c.dialogs.contains_key(&cid.stable_key()) || c.active_chat == Some(cid) {
                 queue_peer_avatar(c, cid);
             }
@@ -1486,13 +1567,20 @@ pub(crate) fn register_extracted_media(
     }
     if let Some(target) = extracted.deferred_download.take() {
         let doc_key = (extracted.chat.stable_key(), extracted.message.id);
-        let is_whole = messaging::mark_media_downloaded_from_cache(
-            c,
-            &cache_key,
-            &mut extracted.message.attachment,
-        );
-        if !is_whole {
+        if c.media_cache.is_some()
+            && extracted
+                .message
+                .attachment
+                .as_ref()
+                .is_some_and(downloads::loads_by_parts)
+        {
             downloads::mark_known(c, &target, extracted.chat, &mut extracted.message);
+        } else {
+            messaging::mark_media_downloaded_from_cache(
+                c,
+                &cache_key,
+                &mut extracted.message.attachment,
+            );
         }
         c.pending_doc_downloads.insert(doc_key, target);
     }
@@ -1507,6 +1595,7 @@ pub(crate) fn ingest_message(
     let Some(mut extracted) = extract_chat_message(msg, &c.users, &c.chats, now_secs) else {
         return;
     };
+    super::chat_settings::record_own_protection(c, &extracted);
     if let enums::Message::Message(m) = msg
         && let Some(wp_id) = pending_webpage_id(m.media.as_ref())
     {
@@ -1521,6 +1610,13 @@ pub(crate) fn ingest_message(
     register_extracted_media(c, &mut extracted);
     super::discussion::on_message(c, msg, &extracted.message, origin);
     if origin == MessageOrigin::Live {
+        let live_topic = match extracted.chat {
+            ChatId::Channel(cid) if c.chats.get(&cid).is_some_and(|record| record.is_forum) => {
+                Some(crate::forum::topic_of(msg))
+            }
+            _ => None,
+        };
+        super::unread_alerts::observe_live_message(c, msg, extracted.chat, live_topic);
         super::expressions::observe_topic_message(c, msg, extracted.chat, &extracted.message);
     }
     let origin = match extracted.chat {
