@@ -524,13 +524,18 @@ fn apply_page(c: &mut TelegramClient, body: &[u8], span: PageSpan) -> Option<()>
         if extracted.chat != endpoint.group_chat() || Some(id) == endpoint.root || id <= 0 {
             continue;
         }
-        if let enums::Message::Message(m) = msg
-            && let Some(wp_id) = pending_webpage_id(m.media.as_ref())
-        {
-            c.pending_webpages
-                .entry(wp_id)
-                .or_default()
-                .push((extracted.chat, extracted.message.id));
+        if let enums::Message::Message(m) = msg {
+            if let Some(wp_id) = pending_webpage_id(m.media.as_ref()) {
+                c.pending_webpages
+                    .entry(wp_id)
+                    .or_default()
+                    .push((extracted.chat, extracted.message.id));
+            }
+            if let Some(enums::MessageMedia::WebPage(wp)) = m.media.as_ref()
+                && let enums::WebPage::WebPage(page) = &wp.webpage
+            {
+                super::instant_view::cache_webpage(c, page);
+            }
         }
         sync::register_extracted_media(c, &mut extracted);
         if let Some(prev) = c

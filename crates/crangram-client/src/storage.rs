@@ -60,6 +60,10 @@ const SEND_AS_VERSION: u8 = 1;
 /// Blob key for persisted client UI preferences (`CGPR` v1).
 pub const PREFS_KEY: &str = "prefs";
 
+const TRANSLATION_PREFS_KEY: &str = "translation_prefs";
+const TRANSLATION_PREFS_MAGIC: [u8; 4] = *b"CGTR";
+const TRANSLATION_PREFS_VERSION: u8 = 1;
+
 /// Blob key for the glass that the user tuned, as UTF-8 text. Version 0.1.13 kept numbers with
 /// another meaning under `glass`. That record stays where it is.
 pub const GLASS_KEY: &str = "glass_optics";
@@ -642,6 +646,53 @@ pub fn save_send_as_defaults(defaults: &HashMap<i64, ChatId>) -> Result<(), Clie
 /// Clears persisted default posting identities on logout.
 pub fn clear_send_as_defaults() -> Result<(), ClientError> {
     remove_and_flush(SEND_AS_KEY)
+}
+
+/// Loads persisted translation language and exclusion preferences (`CGTR` v1).
+pub fn load_translation_prefs() -> Result<Option<crate::TranslationPreferences>, ClientError> {
+    let Some(bytes) = blob_store().read(STORE_NAMESPACE, TRANSLATION_PREFS_KEY)? else {
+        return Ok(None);
+    };
+    let mut r = SliceReader::new(&bytes);
+    if r.fixed::<4>()? != TRANSLATION_PREFS_MAGIC || r.u8()? != TRANSLATION_PREFS_VERSION {
+        return Err(ClientError::InvalidState(
+            "invalid translation prefs record",
+        ));
+    }
+    let show_translate_button = r.u8()? != 0;
+    let raw_target = r.string()?;
+    let target_lang =
+        crate::normalize_language_code(&raw_target).unwrap_or_else(|| "en".to_owned());
+    let count = usize::from(r.u8()?);
+    let mut excluded_langs = Vec::with_capacity(count.min(32));
+    for _ in 0..count.min(32) {
+        let code = r.string()?;
+        if let Some(norm) = crate::normalize_language_code(&code)
+            && !excluded_langs.iter().any(|l| l == &norm)
+        {
+            excluded_langs.push(norm);
+        }
+    }
+    Ok(Some(crate::TranslationPreferences {
+        target_lang,
+        excluded_langs,
+        show_translate_button,
+    }))
+}
+
+/// Persists translation language and exclusion preferences (`CGTR` v1) and flushes storage.
+pub fn save_translation_prefs(prefs: &crate::TranslationPreferences) -> Result<(), ClientError> {
+    let mut out = Vec::with_capacity(64);
+    out.extend_from_slice(&TRANSLATION_PREFS_MAGIC);
+    out.push(TRANSLATION_PREFS_VERSION);
+    out.push(u8::from(prefs.show_translate_button));
+    write_string(&mut out, &prefs.target_lang);
+    let count = prefs.excluded_langs.len().min(32);
+    out.push(count as u8);
+    for lang in prefs.excluded_langs.iter().take(count) {
+        write_string(&mut out, lang);
+    }
+    write_and_flush(TRANSLATION_PREFS_KEY, &out)
 }
 
 /// Flushes pending writes to durable storage.

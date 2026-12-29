@@ -188,8 +188,8 @@ fn send_sign_in_rpc(c: &mut TelegramClient, phone: String, phone_code_hash: Stri
     c.mark_dirty();
 }
 
-pub(crate) fn handle_submit_password(c: &mut TelegramClient, password: String) {
-    c.pending_password = Some(password);
+pub(crate) fn handle_submit_password(c: &mut TelegramClient, password: crate::SensitiveText) {
+    c.pending_password = Some(password.as_str().to_owned());
     request_password_info(c);
 }
 
@@ -323,6 +323,7 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     c.mutes = super::mutes::Mutes::default();
     super::deep_link_preview::clear_state(c);
     super::extended_profile::clear_state(c);
+    c.instant_view.reset();
     c.dialog_read_inbox_max_id.clear();
     c.has_more_dialogs = false;
     c.dialogs_loading = false;
@@ -383,6 +384,7 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     c.dialog_search = crate::GlobalSearch::default();
     c.contact_search = crate::DirectorySearch::default();
     c.pending_export = None;
+    c.transcribe_translate.clear_session();
     c.file_downloads.clear();
     for chat in &mut c.secret_chats {
         chat.discard();
@@ -401,6 +403,9 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     super::dialog_batch::clear_state(c);
     super::chat_settings::clear_state(c);
     super::send_as::clear_state(c);
+    super::shared_folders::clear_state(c);
+    super::notify_settings::clear_state(c);
+    super::two_step::clear_state(c);
     c.active_chat = None;
     if let Err(err) = clear_secrets() {
         log::warn!("failed to clear secret chats: {err}");
@@ -453,6 +458,9 @@ pub(crate) fn migrate_home_dc(c: &mut TelegramClient, target_dc: DcId) {
     super::dialog_batch::on_disconnect(c);
     super::history_cleanup::on_disconnect(c);
     super::send_as::on_disconnect(c);
+    super::transcribe_translate::on_disconnect(c);
+    super::shared_folders::on_disconnect(c);
+    super::two_step::on_disconnect(c);
     c.pending_rpcs.clear();
     c.connection = ConnectionStatus::Connecting;
     if let Err(err) = save_session(&c.session) {
@@ -572,11 +580,12 @@ pub(crate) fn on_get_password(c: &mut TelegramClient, body: &[u8]) {
         return;
     };
     let hint = pwd.hint.unwrap_or_default();
+    let has_recovery = pwd.has_recovery;
     let Some(mut password) = c.pending_password.take() else {
         c.auth_busy = false;
         c.auth_error = None;
         c.phone_challenge = None;
-        c.auth_stage = AuthStage::EnterPassword { hint };
+        c.auth_stage = AuthStage::EnterPassword { hint, has_recovery };
         c.mark_dirty();
         return;
     };
@@ -630,7 +639,7 @@ pub(crate) fn on_get_password(c: &mut TelegramClient, body: &[u8]) {
         Err(err) => {
             c.auth_busy = false;
             c.phone_challenge = None;
-            c.auth_stage = AuthStage::EnterPassword { hint };
+            c.auth_stage = AuthStage::EnterPassword { hint, has_recovery };
             c.auth_error = Some(err.to_string());
             c.mark_dirty();
         }
@@ -751,6 +760,13 @@ pub(super) fn register(
     c.auth_error = None;
     send_auth_rpc(c, &req, PendingRpc::SignUp);
     c.mark_dirty();
+}
+
+pub(crate) fn finish_recovered_authorization(
+    c: &mut TelegramClient,
+    auth: enums::auth::Authorization,
+) {
+    finish_authorization(c, auth);
 }
 
 fn finish_authorization(c: &mut TelegramClient, auth: enums::auth::Authorization) {

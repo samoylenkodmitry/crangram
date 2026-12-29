@@ -59,6 +59,7 @@ pub use history_page::HistoryExtent;
 mod inactivity;
 pub use inactivity::{AccountInactivity, InactivityDays};
 pub mod invite_links;
+pub mod instant_view;
 mod link_preview;
 pub mod location_contact;
 pub use link_preview::{LinkPreview, PreviewLayout, PreviewSize, preview_links};
@@ -74,6 +75,7 @@ pub use message_quote::MessageQuote;
 pub mod model;
 mod notification_link;
 pub use notification_link::NotificationLink;
+pub mod notify_settings;
 mod pinned;
 pub use pinned::PinnedListState;
 pub mod polls;
@@ -86,6 +88,12 @@ pub mod rich_text;
 pub mod scheduled;
 mod search;
 pub mod send_as;
+pub mod shared_folders;
+pub use shared_folders::{
+    ExportedFolderInvite, FolderInvitePreview, FolderUpdatePeers, LeaveFolderSuggestions,
+    MAX_SHARED_FOLDER_INVITE_TITLE_CHARS, SharedFolderPeerSummary, SharedFoldersState,
+    extract_chatlist_slug, slug_from_invite_url, validate_invite_title,
+};
 pub mod storage;
 mod stream_queue;
 mod topic_history;
@@ -94,6 +102,14 @@ mod unread_alerts;
 pub use unread_alerts::{UnreadAlertKind, UnreadAlertsState};
 mod top_peers;
 pub use top_peers::{TopPeerCategoryKind, TopPeerEntry, TopPeersState};
+pub mod transcribe_translate;
+pub use transcribe_translate::{
+    ExcludedLanguageAction, PeerTranslationAction, TRANSLATION_LANGUAGES, TranscribeTranslateState,
+    TranscriptionQuota, TranscriptionRating, TranscriptionStatus, TranslationPreferences,
+    TranslationStatus, attachment_supports_transcription, detect_language_hint,
+    language_display_name, normalize_language_code,
+};
+pub mod two_step;
 pub mod updates;
 mod website_access;
 
@@ -136,7 +152,16 @@ pub use location_contact::{
     MAX_LIVE_LOCATION_SECS, MIN_LIVE_LOCATION_SECS, is_live_location_active,
     live_location_deadline, validate_coordinates,
 };
+pub use instant_view::{
+    InstantViewBlock, InstantViewButton, InstantViewCaption, InstantViewLink,
+    InstantViewLinkTarget, InstantViewListItem, InstantViewNavEntry, InstantViewPage,
+    InstantViewRelatedArticle, InstantViewState, InstantViewTableCell, InstantViewText,
+};
 pub use model::*;
+pub use notify_settings::{
+    NotifyCategory, NotifyExceptionEntry, NotifyMutePreset, NotifySettingsPatch,
+    NotifySettingsSlot, NotifySettingsState, NotifySound, NotifyTarget, PeerNotifyConfig,
+};
 pub use polls::{
     MAX_POLL_OPTION_CHARS, MAX_POLL_OPTIONS, MAX_POLL_QUESTION_CHARS, MAX_POLL_SOLUTION_CHARS,
     MIN_POLL_OPTIONS, PollDraft, PollValidationError, PollVoterEntry, PollVotersState,
@@ -151,5 +176,9 @@ pub use rich_text::{
 };
 pub use scheduled::*;
 pub use send_as::{SendAsOption, SendAsState};
+pub use two_step::{
+    MAX_TWO_STEP_HINT_CHARS, MIN_TWO_STEP_PASSWORD_CHARS, SensitiveText, TwoStepPasswordDraft,
+    TwoStepState, validate_new_password, validate_recovery_email,
+};
 pub use updates::base64url_encode;
 pub use website_access::{Website, WebsiteAccess, WebsiteId, WebsiteRevocation, WebsiteStatus};

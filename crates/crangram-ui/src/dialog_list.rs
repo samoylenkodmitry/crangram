@@ -35,10 +35,11 @@ use crate::{
         NewChatViewModel, SearchLink,
     },
     search_header::{DialogListHeader, HEADER_HEIGHT, SearchField},
+    shared_folders_dialog::{SharedFoldersDialog, SharedFoldersDialogModel},
     theme::{CrangramPalette, text_style},
     widgets::{
-        Avatar, AvatarSpec, Callback, CrangramVerticalScrollbar, InputFieldSpec, PillButton,
-        StyledSearchField, StyledTextField, glass_modal_modifier, single_line_options,
+        Avatar, AvatarSpec, Callback, CrangramVerticalScrollbar, IdCallback, InputFieldSpec,
+        PillButton, StyledSearchField, StyledTextField, glass_modal_modifier, single_line_options,
     },
 };
 
@@ -71,6 +72,7 @@ pub(crate) fn DialogListPane(
     let top_peers = vm.get().top_peers().collectAsStateWithLifecycle().get();
     let quick_actions = rememberMutableStateOf(|| None::<DialogSummary>);
     let selected_chats = rememberMutableStateOf(BTreeSet::<ChatId>::new);
+    let shared_folder_modal = rememberMutableStateOf(|| None::<Option<i32>>);
     let search = remember(|| SearchField::new(&vm.get().query())).with(Clone::clone);
 
     let search_text = search.text;
@@ -167,6 +169,9 @@ pub(crate) fn DialogListPane(
     };
     let modal_folder_id = state.active_folder_id;
     let modal_dialogs = Arc::clone(&state.visible_dialogs);
+    let shared_folders_state = Arc::clone(&state.shared_folders);
+    let shared_folders_tabs = Arc::clone(&state.folders);
+    let shared_folders_dialogs = Arc::clone(&state.visible_dialogs);
     Box(modifier.fill_max_height(), BoxSpec::new(), move || {
         // The rows run under the header and to the edges of the screen, as the chat does.
         Box(
@@ -243,12 +248,57 @@ pub(crate) fn DialogListPane(
                     return;
                 }
                 if !state.folders.is_empty() {
-                    FolderTabsRow(Arc::clone(&state.folders), turn, palette, vm);
+                    FolderTabsRow(
+                        Arc::clone(&state.folders),
+                        turn,
+                        palette,
+                        vm,
+                        IdCallback::new(move |id| {
+                            let filter_id = i32::try_from(id).ok().filter(|&f| f > 1);
+                            if let Some(fid) = filter_id {
+                                vm.get().on_load_folder_invites(fid);
+                            }
+                            shared_folder_modal.set(Some(filter_id));
+                        }),
+                    );
                 }
                 if state.active_folder_id == ARCHIVE {
                     ArchivedFolderBanner(palette, vm);
                 } else {
                     crate::top_peers_strip::TopPeersStrip(top_peers.clone(), palette, vm);
+                } else if state.active_folder_id > ARCHIVE
+                    && state
+                        .shared_folders
+                        .chatlist_filter_ids
+                        .contains(&state.active_folder_id)
+                {
+                    let active_fid = state.active_folder_id;
+                    Row(
+                        Modifier::empty()
+                            .fill_max_width()
+                            .padding_symmetric(12.0, 4.0)
+                            .test_tag("shared-folder-banner"),
+                        RowSpec::new()
+                            .horizontal_arrangement(LinearArrangement::SpaceBetween)
+                            .vertical_alignment(VerticalAlignment::CenterVertically),
+                        move || {
+                            Text(
+                                "Shared folder",
+                                Modifier::empty(),
+                                text_style(12.5, FontWeight::SEMI_BOLD, palette.accent_text),
+                            );
+                            PillButton(
+                                "Share / Updates".into(),
+                                palette.accent_soft,
+                                palette.accent_text,
+                                Modifier::empty().test_tag("shared-folder-banner-open"),
+                                move || {
+                                    vm.get().on_load_folder_invites(active_fid);
+                                    shared_folder_modal.set(Some(Some(active_fid)));
+                                },
+                            );
+                        },
+                    );
                 }
                 DialogBatchBar(
                     selected_chats,
@@ -277,6 +327,21 @@ pub(crate) fn DialogListPane(
             palette,
             Callback::new(move || quick_actions.set(None)),
             vm,
+        );
+    }
+
+    if shared_folder_modal.get().is_some() || shared_folders_state.invite_preview.is_some() {
+        let initial_filter_id = shared_folder_modal.get().flatten();
+        SharedFoldersDialog(
+            SharedFoldersDialogModel {
+                initial_filter_id,
+                folders: Arc::clone(&shared_folders_tabs),
+                dialogs: Arc::clone(&shared_folders_dialogs),
+                state: Arc::clone(&shared_folders_state),
+            },
+            palette,
+            vm,
+            Callback::new(move || shared_folder_modal.set(None)),
         );
     }
 }

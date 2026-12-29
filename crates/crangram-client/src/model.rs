@@ -185,8 +185,12 @@ impl DirtySlices {
     pub const CALENDAR: Self = Self(1 << 16);
     /// Deep-link or private-invitation preview modal state changed.
     pub const DEEP_LINK: Self = Self(1 << 17);
+    /// Instant View reader state changed.
+    pub const INSTANT_VIEW: Self = Self(1 << 17);
     /// A file loaded more of its parts, began or ended.
     pub const DOWNLOADS: Self = Self(1 << 15);
+    /// Voice/video transcription, message/caption translation, or translation preferences changed.
+    pub const TRANSCRIBE_TRANSLATE: Self = Self(1 << 17);
     /// Every snapshot domain changed.
     pub const ALL: Self = Self(u32::MAX);
 
@@ -349,6 +353,15 @@ pub enum AuthStage {
     EnterPassword {
         /// Optional password hint configured by the user.
         hint: String,
+        /// Whether a recovery email is linked for forgotten-password recovery.
+        has_recovery: bool,
+    },
+    /// Forgotten two-step password recovery via emailed code (`auth.recoverPassword`, `A03`).
+    RecoverPassword {
+        /// Optional password hint preserved if the user returns to password entry.
+        hint: String,
+        /// Masked email address pattern where Telegram sent the recovery code.
+        email_pattern: String,
     },
     /// QR login token active; render `token_url` as a QR matrix.
     QrLogin {
@@ -675,6 +688,8 @@ pub enum MessageAttachment {
         description: Option<String>,
         /// Optional preview thumbnail bytes.
         photo_bytes: Option<SharedBytes>,
+        /// Whether Telegram attached an Instant View `cached_page` to this preview.
+        has_instant_view: bool,
     },
     /// Interactive Telegram poll or quiz.
     Poll {
@@ -1584,6 +1599,8 @@ pub struct AppSnapshot {
     pub folder_rules: Vec<crate::FolderRule>,
     /// Async status for folder creation, edits, deletion, and reordering.
     pub folder_editor: crate::FolderEditorState,
+    /// Shared folder invitations, incoming invite previews, updates, and leave suggestions (`D02`).
+    pub shared_folders: crate::SharedFoldersState,
     /// Active folder ID.
     pub active_folder_id: i32,
     /// The chats of the active folder, sorted.
@@ -1676,6 +1693,10 @@ pub struct AppSnapshot {
     pub default_history_ttl: crate::DefaultHistoryTtlState,
     /// Account privacy rules and per-peer exceptions (`A06`).
     pub privacy_settings: crate::PrivacySettingsState,
+    /// Notification category defaults, per-chat override, and custom exceptions (`C09`).
+    pub notify_settings: crate::NotifySettingsState,
+    /// Two-step verification password and recovery email state (`A03`).
+    pub two_step: crate::TwoStepState,
     /// Installed sticker sets and saved GIFs for the composer picker.
     pub expression_picker: ExpressionPickerState,
     /// Group read-by receipts for the currently inspected outgoing message.
@@ -1688,6 +1709,8 @@ pub struct AppSnapshot {
     pub deep_link_preview: crate::DeepLinkPreviewState,
     /// Active chat's posting identity options and selected default (`channels.getSendAs`).
     pub send_as: Option<crate::SendAsState>,
+    /// Active Instant View article reader state (`B09`).
+    pub instant_view: crate::InstantViewState,
     /// Forum topics loaded for the active forum supergroup, if any.
     pub forum_topics: Vec<ForumTopicSummary>,
     /// Availability of the next page for the active forum.
@@ -1714,6 +1737,8 @@ pub struct AppSnapshot {
     pub contacts_sync: crate::ContactsSyncState,
     /// Synchronized frequent peers and opt-out state (`contacts.getTopPeers`).
     pub top_peers: crate::TopPeersState,
+    /// Voice/video transcription and message/caption translation state (`C06`).
+    pub transcribe_translate: crate::TranscribeTranslateState,
 }
 
 /// User actions dispatched from `crangram-ui` into `TelegramClient`.
@@ -1771,7 +1796,7 @@ pub enum ClientCommand {
     /// Submits the 2FA cloud password for SRP-6a verification.
     SubmitPassword {
         /// Cloud password string.
-        password: String,
+        password: crate::SensitiveText,
     },
     /// Starts or refreshes QR code login (`auth.exportLoginToken`).
     StartQrLogin,
@@ -2775,4 +2800,192 @@ pub enum ClientCommand {
     },
     /// Reloads eligible posting identities from Telegram (`channels.getSendAs`).
     RefreshSendAs(ChatId),
+    /// Requests speech transcription for a voice message or round video note (`messages.transcribeAudio`).
+    TranscribeAudio {
+        /// Owning cloud chat.
+        chat: ChatId,
+        /// Target voice or round video message ID.
+        message_id: i64,
+    },
+    /// Submits accuracy feedback for a completed transcription (`messages.rateTranscribedAudio`).
+    RateTranscription {
+        /// Owning cloud chat.
+        chat: ChatId,
+        /// Target message ID.
+        message_id: i64,
+        /// Positive or negative feedback.
+        rating: crate::TranscriptionRating,
+    },
+    /// Hides the inline transcription card for a message.
+    DismissTranscription {
+        /// Owning chat.
+        chat: ChatId,
+        /// Target message ID.
+        message_id: i64,
+    },
+    /// Translates a cloud message body or media caption (`messages.translateText`).
+    TranslateMessage {
+        /// Owning cloud chat.
+        chat: ChatId,
+        /// Target message ID.
+        message_id: i64,
+        /// Optional explicit target ISO language code (defaults to preference).
+        to_lang: Option<String>,
+    },
+    /// Dismisses an active translation to restore the original message text or caption.
+    DismissMessageTranslation {
+        /// Owning chat.
+        chat: ChatId,
+        /// Target message ID.
+        message_id: i64,
+    },
+    /// Sets the default target language code for translations.
+    SetTranslationTargetLanguage(String),
+    /// Adds or removes a language code from the "Do Not Translate" exclusion list.
+    UpdateExcludedLanguage {
+        /// ISO-639 language code (e.g. `"en"`, `"ru"`).
+        lang: String,
+        /// Exclude or include this language.
+        action: crate::ExcludedLanguageAction,
+    },
+    /// Toggles whether translation actions appear in message context menus.
+    SetShowTranslateButton(bool),
+    /// Enables or disables translations for a specific peer (`messages.togglePeerTranslations`).
+    TogglePeerTranslations {
+        /// Target cloud chat.
+        chat: ChatId,
+        /// Enable or disable translations for this chat.
+        action: crate::PeerTranslationAction,
+    },
+    /// Loads exported invite links for a shareable folder (`chatlists.getExportedInvites`).
+    LoadFolderInvites(i32),
+    /// Creates a new shared invite link for a folder (`chatlists.exportChatlistInvite`).
+    ExportFolderInvite {
+        /// Target folder filter ID.
+        filter_id: i32,
+        /// Optional invite label (`<= 32` characters).
+        title: String,
+        /// Shareable chats included in the link.
+        peers: Vec<ChatId>,
+    },
+    /// Edits an existing shared folder invite link (`chatlists.editExportedInvite`).
+    EditFolderInvite {
+        /// Target folder filter ID.
+        filter_id: i32,
+        /// Invite slug.
+        slug: String,
+        /// Optional replacement invite label.
+        title: Option<String>,
+        /// Optional replacement included chats.
+        peers: Option<Vec<ChatId>>,
+    },
+    /// Revokes an exported folder invite link (`chatlists.deleteExportedInvite`).
+    DeleteFolderInvite {
+        /// Target folder filter ID.
+        filter_id: i32,
+        /// Invite slug to revoke.
+        slug: String,
+    },
+    /// Previews an incoming shared folder link or slug (`chatlists.checkChatlistInvite`).
+    PreviewFolderInvite(String),
+    /// Joins selected chats from a previewed shared folder invite (`chatlists.joinChatlistInvite`).
+    JoinFolderInvite {
+        /// Invite slug.
+        slug: String,
+        /// Chats selected by the user to join.
+        peers: Vec<ChatId>,
+    },
+    /// Dismisses the active shared folder invite preview modal.
+    DismissFolderInvitePreview,
+    /// Checks for new chats added to a joined shared folder (`chatlists.getChatlistUpdates`).
+    CheckFolderUpdates(i32),
+    /// Joins selected newly added chats from a shared folder update (`chatlists.joinChatlistUpdates`).
+    JoinFolderUpdates {
+        /// Joined shared folder filter ID.
+        filter_id: i32,
+        /// New chats chosen by the user to join.
+        peers: Vec<ChatId>,
+    },
+    /// Dismisses pending updates for a joined shared folder (`chatlists.hideChatlistUpdates`).
+    HideFolderUpdates(i32),
+    /// Loads suggested chats to leave when leaving a shared folder (`chatlists.getLeaveChatlistSuggestions`).
+    LoadLeaveFolderSuggestions(i32),
+    /// Leaves a joined shared folder and optionally the selected chats (`chatlists.leaveChatlist`).
+    LeaveSharedFolder {
+        /// Joined shared folder filter ID.
+        filter_id: i32,
+        /// Selected chats to also leave.
+        peers: Vec<ChatId>,
+    },
+    /// Loads all three account-wide notification category defaults (`Users`, `Chats`, `Broadcasts`).
+    LoadAllNotifyCategories,
+    /// Loads one account-wide notification category default (`account.getNotifySettings`).
+    LoadNotifyCategory(crate::NotifyCategory),
+    /// Opens and loads per-chat notification settings (`account.getNotifySettings`).
+    LoadPeerNotifySettings(ChatId),
+    /// Closes the per-chat notification settings modal.
+    ClosePeerNotifySettings,
+    /// Updates a loaded category default or per-chat notification override (`account.updateNotifySettings`).
+    UpdateNotifySettings {
+        /// Category default or specific chat.
+        target: crate::NotifyTarget,
+        /// Partial patch preserving untouched server fields.
+        patch: crate::NotifySettingsPatch,
+    },
+    /// Loads custom per-chat notification exceptions for `category` (`account.getNotifyExceptions`).
+    LoadNotifyExceptions(crate::NotifyCategory),
+    /// Resets all notification settings and custom exceptions back to Telegram defaults (`account.resetNotifySettings`).
+    ResetAllNotifySettings,
+    /// Opens an Instant View article from cache or via `messages.getWebPage` (`B09`).
+    OpenInstantView {
+        /// Target article URL (may contain a `#anchor` fragment).
+        url: String,
+        /// Optional Telegram `WebPage.id` hint for instant cache lookup.
+        page_id: Option<i64>,
+        /// Optional explicit in-page anchor target to jump to.
+        anchor: Option<String>,
+    },
+    /// Navigates back to the previous article in the Instant View reader stack.
+    InstantViewBack,
+    /// Jumps to an in-page anchor target inside the open Instant View article.
+    InstantViewJumpAnchor {
+        /// Anchor name without leading `#`.
+        anchor: String,
+    },
+    /// Closes the Instant View reader modal and clears navigation history.
+    CloseInstantView,
+    /// Requests a forgotten two-step password recovery email (`auth.requestPasswordRecovery`, `A03`).
+    RequestPasswordRecovery,
+    /// Submits a forgotten two-step password recovery code (`auth.recoverPassword`, `A03`).
+    SubmitPasswordRecoveryCode {
+        /// Recovery code emailed by Telegram.
+        code: crate::SensitiveText,
+    },
+    /// Cancels forgotten password recovery and returns to password entry (`A03`).
+    CancelPasswordRecovery,
+    /// Loads current two-step verification settings (`account.getPassword`, `A03`).
+    LoadTwoStepSettings,
+    /// Creates or changes the account's two-step verification password (`A03`).
+    SaveTwoStepPassword(crate::TwoStepPasswordDraft),
+    /// Disables the account's two-step verification password (`A03`).
+    DisableTwoStepPassword {
+        /// Current two-step password required to turn off 2FA.
+        current_password: crate::SensitiveText,
+    },
+    /// Sets or updates the two-step verification recovery email (`A03`).
+    UpdateTwoStepRecoveryEmail {
+        /// Current two-step password when a password is already enabled.
+        current_password: Option<crate::SensitiveText>,
+        /// New recovery email address.
+        email: String,
+    },
+    /// Confirms a pending two-step recovery email (`account.confirmPasswordEmail`, `A03`).
+    ConfirmTwoStepEmail {
+        /// Verification code sent to the pending recovery email.
+        code: crate::SensitiveText,
+    },
+    /// Resends the confirmation code for a pending recovery email (`account.resendPasswordEmail`, `A03`).
+    ResendTwoStepEmail,
+    /// Cancels a pending unconfirmed recovery email (`account.cancelPasswordEmail`, `A03`).
+    CancelTwoStepEmail,
 }

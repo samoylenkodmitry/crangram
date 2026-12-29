@@ -14,6 +14,7 @@ mod extended_profile_view_model;
 mod forward_view_model;
 mod glass_view_model;
 mod inactivity_editor;
+mod instant_view_view_model;
 mod link_editor;
 mod lock_view_model;
 pub(crate) use lock_view_model::{LockPrompt, LockViewModel};
@@ -21,6 +22,7 @@ mod media_player_view_model;
 mod media_target;
 pub(crate) use media_target::MediaTarget;
 mod new_chat_view_model;
+mod notify_settings_view_model;
 mod outbox_view_model;
 mod search_author;
 mod search_link;
@@ -29,6 +31,8 @@ mod secret_sheet_view_model;
 mod settings_page;
 mod settings_view_model;
 mod shared_media_view_model;
+mod translation_settings_view_model;
+mod two_step_view_model;
 
 pub(crate) use app_messages::{
     AppEvent, AppMessages, AttachmentKind, AttachmentTarget, NewChatStart,
@@ -50,11 +54,13 @@ pub(crate) use extended_profile_view_model::ExtendedProfileViewModel;
 pub(crate) use forward_view_model::ForwardViewModel;
 pub(crate) use glass_view_model::{GlassPanel, GlassPanelState, GlassShown, GlassViewModel};
 pub(crate) use inactivity_editor::InactivityEditor;
+pub(crate) use instant_view_view_model::InstantViewViewModel;
 pub(crate) use media_player_view_model::{
     ActiveAudio, ActiveRoundVideo, ActiveVideo, AudioPlayRequest, MediaPlayerViewModel,
     VideoPlayRequest,
 };
 pub(crate) use new_chat_view_model::NewChatViewModel;
+pub(crate) use notify_settings_view_model::NotifySettingsViewModel;
 pub(crate) use outbox_view_model::{OutboxViewModel, Selection, repeat_label};
 pub(crate) use search_author::SearchAuthor;
 pub(crate) use search_link::SearchLink;
@@ -63,3 +69,5 @@ pub(crate) use secret_sheet_view_model::SecretSheetViewModel;
 pub(crate) use settings_page::SettingsPage;
 pub(crate) use settings_view_model::{SettingsViewData, SettingsViewModel};
 pub(crate) use shared_media_view_model::{InfoTabMode, MediaAction, SharedMediaViewModel};
+pub(crate) use translation_settings_view_model::TranslationSettingsViewModel;
+pub(crate) use two_step_view_model::TwoStepViewModel;

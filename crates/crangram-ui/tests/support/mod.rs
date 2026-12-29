@@ -27,6 +27,7 @@ pub(crate) fn conversation() -> AppSnapshot {
         folders: vec![],
         folder_rules: vec![],
         folder_editor: crangram_client::FolderEditorState::default(),
+        shared_folders: Default::default(),
         active_folder_id: 0,
         dialogs: vec![DialogSummary {
             id: CHAT,
@@ -131,11 +132,14 @@ pub(crate) fn conversation() -> AppSnapshot {
         self_extended_profile: Default::default(),
         default_history_ttl: Default::default(),
         privacy_settings: crangram_client::PrivacySettingsState::default(),
+        notify_settings: crangram_client::NotifySettingsState::default(),
+        two_step: Default::default(),
         expression_picker: Default::default(),
         message_read_by: None,
         poll_voters: None,
         unread_alerts: crangram_client::UnreadAlertsState::default(),
         send_as: None,
+        instant_view: Default::default(),
         forum_topics: vec![],
         forum_paging: crangram_client::ForumPaging::Complete,
         forum_manage: Default::default(),
@@ -150,6 +154,7 @@ pub(crate) fn conversation() -> AppSnapshot {
         deep_link_preview: Default::default(),
         contacts_sync: crangram_client::ContactsSyncState::default(),
         top_peers: crangram_client::TopPeersState::default(),
+        transcribe_translate: Default::default(),
     }
 }
 

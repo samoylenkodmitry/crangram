@@ -28,7 +28,8 @@ use crate::{
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButtonWithModifier},
     media_gallery::{MediaGalleryDialog, avatar_gallery_item},
     presentation::{
-        AppEvent, AppMessages, InfoTabMode, MediaAction, MediaPlayerViewModel, SharedMediaViewModel,
+        AppEvent, AppMessages, InfoTabMode, MediaAction, MediaPlayerViewModel,
+        NotifySettingsViewModel, SharedMediaViewModel,
     },
     theme::{CrangramPalette, text_style},
     widgets::{
@@ -153,6 +154,8 @@ fn ChatInfoContents(
     let invites_vm = viewModel(info.chat, move |scope| {
         crate::presentation::ChatInvitesViewModel::new(scope, services.get().telegram.clone())
     });
+    let notify_vm = viewModel(("peer-notify", info.chat), move |scope| {
+        NotifySettingsViewModel::new(scope, services.get().telegram.clone())
     let tab_mode = profile.get().mode().collectAsStateWithLifecycle();
     let chat = info.chat;
     let is_open = services
@@ -498,6 +501,16 @@ fn ChatInfoContents(
 
                                             if !expanded {
                                                 return;
+                                            }
+                                            if !chat.is_secret() {
+                                                PillButton(
+                                                    "Notifications".to_string(),
+                                                    palette.surface,
+                                                    palette.accent_text,
+                                                    Modifier::empty()
+                                                        .test_tag("info-notify-settings"),
+                                                    move || notify_vm.get().on_open_peer(chat),
+                                                );
                                             }
                                             if is_channel {
                                                 let action = if is_member {
@@ -1113,6 +1126,7 @@ fn ChatInfoContents(
             None,
         );
     }
+    crate::peer_notify_dialog::PeerNotifyDialog(notify_vm, palette);
 }
 
 #[composable]

@@ -900,6 +900,14 @@ impl ChatViewModel {
         self.telegram.dispatch(ClientCommand::RefreshSendAs(chat));
     }
 
+    pub(crate) fn on_open_instant_view(&self, url: String, page_id: Option<i64>) {
+        self.telegram.dispatch(ClientCommand::OpenInstantView {
+            url,
+            page_id,
+            anchor: None,
+        });
+    }
+
     pub(crate) fn on_toggle_mute(&self, chat: ChatId) {
         let currently_muted = self
             .ui_state
@@ -911,6 +919,62 @@ impl ChatViewModel {
             chat,
             muted: !currently_muted,
         });
+    }
+
+    pub(crate) fn transcribe_translate(
+        &self,
+    ) -> StateFlow<crangram_client::TranscribeTranslateState> {
+        self.telegram.transcribe_translate()
+    }
+
+    pub(crate) fn on_transcribe_audio(&self, chat: ChatId, message_id: i64) {
+        self.telegram
+            .dispatch(ClientCommand::TranscribeAudio { chat, message_id });
+    }
+
+    pub(crate) fn on_rate_transcription(
+        &self,
+        chat: ChatId,
+        message_id: i64,
+        rating: crangram_client::TranscriptionRating,
+    ) {
+        self.telegram.dispatch(ClientCommand::RateTranscription {
+            chat,
+            message_id,
+            rating,
+        });
+    }
+
+    pub(crate) fn on_dismiss_transcription(&self, chat: ChatId, message_id: i64) {
+        self.telegram
+            .dispatch(ClientCommand::DismissTranscription { chat, message_id });
+    }
+
+    pub(crate) fn on_translate_message(
+        &self,
+        chat: ChatId,
+        message_id: i64,
+        to_lang: Option<String>,
+    ) {
+        self.telegram.dispatch(ClientCommand::TranslateMessage {
+            chat,
+            message_id,
+            to_lang,
+        });
+    }
+
+    pub(crate) fn on_dismiss_translation(&self, chat: ChatId, message_id: i64) {
+        self.telegram
+            .dispatch(ClientCommand::DismissMessageTranslation { chat, message_id });
+    }
+
+    pub(crate) fn on_toggle_peer_translations(
+        &self,
+        chat: ChatId,
+        action: crangram_client::PeerTranslationAction,
+    ) {
+        self.telegram
+            .dispatch(ClientCommand::TogglePeerTranslations { chat, action });
     }
 
     pub(crate) fn on_search_tag(&self, tag: String) {

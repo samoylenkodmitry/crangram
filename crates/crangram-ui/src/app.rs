@@ -38,6 +38,7 @@ use crate::{
     glass::soft_indication,
     glass_panel::GlassPanelSlot,
     icons::{IconButtonSpec, IconKind, VectorIconButton},
+    instant_view_sheet::InstantViewSlot,
     live_glass::{LiveGlass, provide_live_glass},
     media_player::{GlobalAudioBar, VideoPlayerSlot},
     message_view::{
@@ -605,6 +606,7 @@ fn AuthorizedShell(
             PollVotersSlot(services, colors);
             ReportSlot(services, colors);
             DeepLinkSlot(services, colors);
+            InstantViewSlot(services, colors);
             CallOverlaySlot(call_vm, CallPresentation::FullScreen, colors);
             if show_settings.get() {
                 ViewModelStoreOwner(move || {
