@@ -5,6 +5,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
+use crangram_client::ChatWallpaperOverride;
 use cranpose::{
     prelude::*,
     widgets::{AnimatedVisibility, fade_in, fade_out},
@@ -120,12 +121,63 @@ fn LiveMaterial(backdrop: Backdrop, palette: CrangramPalette) {
     );
     Box(
         Modifier::empty().fill_max_size().graphics_layer(move || {
-            let frame = tide.as_ref().map(|tide| tide.frame());
-            painted(backdrop, palette.silk, day.get(), frame.unwrap_or_default())
+            let frame = if crate::motion::is_motion_reduced() {
+                TideFrame::still(POSE)
+            } else {
+                tide.as_ref().map(|tide| tide.frame()).unwrap_or_default()
+            };
+            painted(backdrop, palette.silk, day.get(), frame)
         }),
         BoxSpec::new(),
         move || Sheet(backdrop),
     );
+}
+
+#[composable]
+pub(crate) fn ChatWallpaperBackdrop(
+    override_entry: &ChatWallpaperOverride,
+    palette: CrangramPalette,
+) {
+    if let Some(backdrop_key) = override_entry.local_backdrop.as_deref()
+        && let Some(backdrop) = Backdrop::ALL
+            .into_iter()
+            .find(|known| known.key() == backdrop_key)
+    {
+        let current = local_appearance().current();
+        let chat_look = Appearance {
+            backdrop,
+            ..current
+        };
+        CompositionLocalProvider([local_appearance().provides(chat_look)], move || {
+            Wallpaper(palette);
+        });
+        return;
+    }
+    if let Some(wp) = &override_entry.telegram_wallpaper {
+        let top = crate::settings_view::appearance_prefs::rgb24_to_color(
+            wp.background_color.unwrap_or(0x102840),
+        );
+        let bottom = crate::settings_view::appearance_prefs::rgb24_to_color(
+            wp.second_background_color
+                .or(wp.background_color)
+                .unwrap_or(0x0A1828),
+        );
+        let scrim = if palette.is_dark {
+            Color(0.0, 0.0, 0.0, 0.22)
+        } else {
+            Color(1.0, 1.0, 1.0, 0.12)
+        };
+        Canvas(
+            Modifier::empty()
+                .fill_max_size()
+                .test_tag("chat-custom-wallpaper"),
+            move |scope| {
+                let Size { height, .. } = scope.size();
+                scope.draw_rect(Brush::vertical_gradient(vec![top, bottom], 0.0, height));
+                scope.draw_rect(Brush::solid(scrim));
+            },
+        );
+    }
 }
 
 /// The pictures that the shader of the painted tiles lays on the wall. The other materials need

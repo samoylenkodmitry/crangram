@@ -4,8 +4,9 @@ use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
 use coroflow::{FlowExt, MainScope, MutableStateFlow, SharingStarted, StateFlow, combine4};
 use crangram_client::{
-    ChatQuery, ConnectionStatus, DiscussionAction, DiscussionTarget, Posting, RichText,
-    ScheduledAction, ScheduledSend, SearchFilters,
+    ChatQuery, ConnectionStatus, DiscussionAction, DiscussionTarget, EffectsDiceEmojiState,
+    EphemeralMediaMode, EphemeralMediaSend, EphemeralMediaViewer, EphemeralVideoShape, Posting,
+    RichText, ScheduledAction, ScheduledSend, SearchFilters,
     client::{DispatchFeedback, DraftTarget},
     model::{
         ChatId, ClientCommand, DialogSummary, ExpressionPickerState, FileProgress, GalleryPhoto,
@@ -137,6 +138,7 @@ pub(crate) struct ChatViewModel {
     has_pasted_rich: MutableStateFlow<bool>,
     last_typing_sent: RefCell<Option<(ChatId, i64)>>,
     pasted_rich: RefCell<Option<RichText>>,
+    ephemeral_mode: MutableStateFlow<EphemeralMediaMode>,
     _scope: MainScope,
 }
 
@@ -260,6 +262,7 @@ impl ChatViewModel {
             has_pasted_rich: MutableStateFlow::new(false),
             last_typing_sent: RefCell::new(None),
             pasted_rich: RefCell::new(None),
+            ephemeral_mode: MutableStateFlow::new(EphemeralMediaMode::Standard),
             _scope: scope,
         }
     }
@@ -807,6 +810,24 @@ impl ChatViewModel {
         mime_type: String,
         bytes: Vec<u8>,
     ) {
+        let mode = self.ephemeral_mode.value();
+        if self.discussion_target.is_none()
+            && mode.is_ephemeral()
+            && matches!(chat, ChatId::User(_))
+        {
+            self.ephemeral_mode.set(EphemeralMediaMode::Standard);
+            self.telegram
+                .dispatch(ClientCommand::SendEphemeralMedia(EphemeralMediaSend {
+                    chat,
+                    file_name,
+                    mime_type,
+                    bytes,
+                    caption: String::new(),
+                    mode,
+                    video_shape: EphemeralVideoShape::Standard,
+                }));
+            return;
+        }
         let (target, options) = self.attachment(chat, AttachmentKind::Media);
         self.telegram
             .dispatch(target.send(options, file_name, mime_type, bytes));
@@ -1090,8 +1111,48 @@ impl ChatViewModel {
         self.messages.open_link(&self.telegram, link);
     }
 
+    pub(crate) fn on_prompt_mini_app(&self, request: crangram_client::MiniAppLaunchRequest) {
+        self.telegram
+            .dispatch(ClientCommand::PromptMiniAppLaunch(request));
+    }
+
     pub(crate) fn expression_picker(&self) -> StateFlow<Arc<ExpressionPickerState>> {
         self.telegram.expression_picker()
+    }
+
+    pub(crate) fn emoji_suggestions(
+        &self,
+    ) -> StateFlow<Arc<crangram_client::EmojiSuggestionsState>> {
+        self.telegram.emoji_suggestions()
+    }
+
+    pub(crate) fn on_load_emoji_suggestions_catalog(&self, lang_codes: Vec<String>) {
+        self.telegram
+            .dispatch(ClientCommand::LoadEmojiSuggestionsCatalog { lang_codes });
+    }
+
+    pub(crate) fn on_select_emoji_suggestion_language(&self, lang_code: String) {
+        self.telegram
+            .dispatch(ClientCommand::SelectEmojiSuggestionLanguage { lang_code });
+    }
+
+    pub(crate) fn on_search_emoji_and_stickers(&self, query: String) {
+        self.telegram
+            .dispatch(ClientCommand::SearchEmojiAndStickers { query });
+    }
+
+    pub(crate) fn on_select_emoji_category(
+        &self,
+        kind: crangram_client::EmojiSuggestionCategoryKind,
+        title: String,
+    ) {
+        self.telegram
+            .dispatch(ClientCommand::SelectEmojiCategory { kind, title });
+    }
+
+    pub(crate) fn on_clear_emoji_suggestions_filter(&self) {
+        self.telegram
+            .dispatch(ClientCommand::ClearEmojiSuggestionsFilter);
     }
 
     pub(crate) fn bot_chat(&self) -> StateFlow<Arc<crangram_client::BotChatState>> {
@@ -1129,12 +1190,21 @@ impl ChatViewModel {
     }
 
     pub(crate) fn on_invoke_inline_game(&self, chat: ChatId, message_id: i64) {
-        self.telegram.dispatch(ClientCommand::InvokeInlineCallback {
-            chat,
-            message_id,
-            data: Vec::new(),
-            is_game: true,
-        });
+        self.telegram
+            .dispatch(ClientCommand::OpenBotGame { chat, message_id });
+    }
+
+    pub(crate) fn on_request_bot_url_auth(&self, target: crangram_client::UrlAuthTarget) {
+        self.telegram
+            .dispatch(ClientCommand::RequestBotUrlAuth(target));
+    }
+
+    pub(crate) fn on_open_bot_requested_peer_picker(
+        &self,
+        request: crangram_client::RequestedPeerRequest,
+    ) {
+        self.telegram
+            .dispatch(ClientCommand::OpenBotRequestedPeerPicker(request));
     }
 
     pub(crate) fn on_dismiss_bot_callback_feedback(&self) {
@@ -1559,6 +1629,13 @@ impl ChatViewModel {
             ));
             return;
         }
+        let mode = self.ephemeral_mode.value();
+        if mode.is_ephemeral() && matches!(chat, ChatId::User(_)) {
+            self.ephemeral_mode.set(EphemeralMediaMode::Standard);
+            self.telegram
+                .dispatch(ClientCommand::StopAndSendEphemeralVoiceRecording { chat, mode });
+            return;
+        }
         self.telegram
             .dispatch(ClientCommand::StopAndSendVoiceRecording { chat });
     }
@@ -1822,5 +1899,110 @@ impl ChatViewModel {
 
     pub(crate) fn on_back(&self) {
         self.messages.send(AppEvent::CloseActiveChat);
+    }
+
+    pub(crate) fn ephemeral_viewer(&self) -> StateFlow<Option<EphemeralMediaViewer>> {
+        self.telegram.ephemeral_viewer()
+    }
+
+    pub(crate) fn ephemeral_mode(&self) -> StateFlow<EphemeralMediaMode> {
+        self.ephemeral_mode.as_state_flow()
+    }
+
+    pub(crate) fn on_cycle_ephemeral_mode(&self) {
+        let next = match self.ephemeral_mode.value() {
+            EphemeralMediaMode::Standard => EphemeralMediaMode::ViewOnce,
+            EphemeralMediaMode::ViewOnce => EphemeralMediaMode::TimedSecs(10),
+            EphemeralMediaMode::TimedSecs(_) => EphemeralMediaMode::Standard,
+        };
+        self.ephemeral_mode.set(next);
+    }
+
+    pub(crate) fn on_toggle_ephemeral_voice_mode(&self) {
+        let next = if self.ephemeral_mode.value().is_ephemeral() {
+            EphemeralMediaMode::Standard
+        } else {
+            EphemeralMediaMode::ViewOnce
+        };
+        self.ephemeral_mode.set(next);
+    }
+
+    pub(crate) fn on_open_ephemeral_media(&self, chat: ChatId, message_id: i64) {
+        self.telegram
+            .dispatch(ClientCommand::OpenEphemeralMedia { chat, message_id });
+    }
+
+    pub(crate) fn on_close_ephemeral_media(&self) {
+        self.telegram.dispatch(ClientCommand::CloseEphemeralMedia);
+    }
+
+    pub(crate) fn on_finish_ephemeral_playback(&self, chat: ChatId, message_id: i64) {
+        self.telegram
+            .dispatch(ClientCommand::FinishEphemeralPlayback { chat, message_id });
+    }
+
+    pub(crate) fn effects_dice_emoji(&self) -> StateFlow<Arc<EffectsDiceEmojiState>> {
+        self.telegram.effects_dice_emoji()
+    }
+
+    pub(crate) fn on_load_message_effects(&self) {
+        self.telegram.dispatch(ClientCommand::LoadMessageEffects);
+    }
+
+    pub(crate) fn on_select_message_effect(&self, effect_id: Option<i64>) {
+        self.telegram
+            .dispatch(ClientCommand::SelectMessageEffect(effect_id));
+    }
+
+    pub(crate) fn on_replay_message_effect(&self, chat: ChatId, message_id: i64, effect_id: i64) {
+        self.telegram.dispatch(ClientCommand::ReplayMessageEffect {
+            chat,
+            message_id,
+            effect_id,
+        });
+    }
+
+    pub(crate) fn on_send_dice(&self, chat: ChatId, emoticon: String, reply_to_id: Option<i64>) {
+        self.telegram.dispatch(ClientCommand::SendDice {
+            chat,
+            emoticon,
+            reply_to_id,
+        });
+    }
+
+    pub(crate) fn on_load_custom_emoji_packs(&self) {
+        self.telegram.dispatch(ClientCommand::LoadCustomEmojiPacks);
+    }
+
+    pub(crate) fn on_search_custom_emoji_packs(&self, query: String) {
+        self.telegram
+            .dispatch(ClientCommand::SearchCustomEmojiPacks { query });
+    }
+
+    pub(crate) fn on_search_custom_emoji_by_emoticon(&self, emoticon: String) {
+        self.telegram
+            .dispatch(ClientCommand::SearchCustomEmojiByEmoticon { emoticon });
+    }
+
+    pub(crate) fn on_install_custom_emoji_pack(
+        &self,
+        set_id: i64,
+        access_hash: i64,
+        short_name: String,
+    ) {
+        self.telegram
+            .dispatch(ClientCommand::InstallCustomEmojiPack {
+                set_id,
+                access_hash,
+                short_name,
+            });
+    }
+
+    pub(crate) fn on_uninstall_custom_emoji_pack(&self, set_id: i64, access_hash: i64) {
+        self.telegram
+            .dispatch(ClientCommand::UninstallCustomEmojiPack {
+                set_id,
+                access_hash,
+            });
     }
 }

@@ -1,12 +1,18 @@
 // Settings dialog showing account profile, edit profile, connection info, theme, and API credentials.
 
+mod account_lifecycle;
+pub(crate) mod appearance_prefs;
 mod archive;
 mod blocked;
+mod data_portability;
+mod data_usage;
 mod downloads;
 mod extended_profile;
 mod inactivity;
+mod localization;
 pub(crate) mod notifications;
 mod profile_media;
+mod proxy_diagnostics;
 mod storage_usage;
 mod translation;
 mod two_step;
@@ -60,10 +66,18 @@ pub(crate) fn SettingsDialog(
     let show_profile_editor = rememberMutableStateOf(|| false);
     let show_extended_profile = rememberMutableStateOf(|| false);
     let show_two_step = rememberMutableStateOf(|| false);
+    let show_change_phone = rememberMutableStateOf(|| false);
+    let show_delete_account = rememberMutableStateOf(|| false);
     let show_profile_media = rememberMutableStateOf(|| false);
     let reveal_api_id = rememberMutableStateOf(|| false);
     let show_sessions = rememberMutableStateOf(|| false);
     let show_translation = rememberMutableStateOf(|| false);
+    let show_data_usage = rememberMutableStateOf(|| false);
+    let show_proxy_diag = rememberMutableStateOf(|| false);
+    let show_portability = rememberMutableStateOf(|| false);
+    let show_appearance_prefs = rememberMutableStateOf(|| false);
+    let show_localization = rememberMutableStateOf(|| false);
+    let show_mini_apps = rememberMutableStateOf(|| false);
     let confirm_terminate_others = rememberMutableStateOf(|| false);
     let confirm_clear_cache = rememberMutableStateOf(|| false);
     let confirm_logout = rememberMutableStateOf(|| false);
@@ -125,11 +139,79 @@ pub(crate) fn SettingsDialog(
         );
         return;
     }
+    if show_data_usage.get() {
+        data_usage::DataUsageDialog(
+            services,
+            palette,
+            Callback::new(move || show_data_usage.set(false)),
+        );
+        return;
+    }
+    if show_proxy_diag.get() {
+        proxy_diagnostics::ProxyDiagnosticsDialog(
+            services,
+            palette,
+            Callback::new(move || show_proxy_diag.set(false)),
+        );
+        return;
+    }
+    if show_portability.get() {
+        data_portability::DataPortabilityDialog(
+            services,
+            palette,
+            Callback::new(move || show_portability.set(false)),
+        );
+        return;
+    }
+    if show_appearance_prefs.get() {
+        appearance_prefs::AppearancePrefsDialog(
+            services,
+            palette,
+            Callback::new(move || show_appearance_prefs.set(false)),
+        );
+        return;
+    }
+    if show_localization.get() {
+        localization::LocalizationDialog(
+            services,
+            palette,
+            Callback::new(move || show_localization.set(false)),
+        );
+        return;
+    }
+    if show_mini_apps.get() {
+        let active_chat = services.get().telegram.active_chat().value();
+        crate::mini_apps_ui::AttachMenuBotsDialog(
+            services,
+            active_chat,
+            palette,
+            Callback::new(move || show_mini_apps.set(false)),
+        );
+        return;
+    }
     if show_two_step.get() {
         two_step::TwoStepDialog(
             services,
             palette,
             Callback::new(move || show_two_step.set(false)),
+        );
+        return;
+    }
+    if show_change_phone.get() {
+        let current_phone = data.profile.as_ref().and_then(|p| p.phone.clone());
+        account_lifecycle::ChangePhoneDialog(
+            services,
+            current_phone,
+            palette,
+            Callback::new(move || show_change_phone.set(false)),
+        );
+        return;
+    }
+    if show_delete_account.get() {
+        account_lifecycle::DeleteAccountDialog(
+            services,
+            palette,
+            Callback::new(move || show_delete_account.set(false)),
         );
         return;
     }
@@ -249,6 +331,15 @@ pub(crate) fn SettingsDialog(
                             crate::device_lock::LockSettings(palette);
                             if info.profile.is_some() {
                                 PillButton(
+                                    "Change phone number".into(),
+                                    palette.surface,
+                                    palette.accent_text,
+                                    Modifier::empty()
+                                        .fill_max_width()
+                                        .test_tag("settings-change-phone"),
+                                    move || show_change_phone.set(true),
+                                );
+                                PillButton(
                                     "Account inactivity".into(),
                                     palette.surface,
                                     palette.accent_text,
@@ -269,6 +360,15 @@ pub(crate) fn SettingsDialog(
                                     .fill_max_width()
                                     .test_tag("settings-tune-glass"),
                                 move || tune.call(),
+                            );
+                            PillButton(
+                                "Appearance & Accessibility".to_string(),
+                                palette.surface,
+                                palette.accent_text,
+                                Modifier::empty()
+                                    .fill_max_width()
+                                    .test_tag("settings-appearance-prefs"),
+                                move || show_appearance_prefs.set(true),
                             );
                             ActiveSessionsSection(
                                 Arc::clone(&info.sessions),
@@ -372,6 +472,51 @@ pub(crate) fn SettingsDialog(
                                     .test_tag("settings-translation"),
                                 move || show_translation.set(true),
                             );
+                            PillButton(
+                                "Data & Auto-Download".into(),
+                                palette.surface,
+                                palette.accent_text,
+                                Modifier::empty()
+                                    .fill_max_width()
+                                    .test_tag("settings-data-usage"),
+                                move || show_data_usage.set(true),
+                            );
+                            PillButton(
+                                "Proxy & Diagnostics".into(),
+                                palette.surface,
+                                palette.accent_text,
+                                Modifier::empty()
+                                    .fill_max_width()
+                                    .test_tag("settings-proxy-diagnostics"),
+                                move || show_proxy_diag.set(true),
+                            );
+                            PillButton(
+                                "Export & History Import".into(),
+                                palette.surface,
+                                palette.accent_text,
+                                Modifier::empty()
+                                    .fill_max_width()
+                                    .test_tag("settings-data-portability"),
+                                move || show_portability.set(true),
+                            );
+                            PillButton(
+                                "App Language & Region".into(),
+                                palette.surface,
+                                palette.accent_text,
+                                Modifier::empty()
+                                    .fill_max_width()
+                                    .test_tag("settings-localization"),
+                                move || show_localization.set(true),
+                            );
+                            PillButton(
+                                "Mini Apps & Attachment Menu".into(),
+                                palette.surface,
+                                palette.accent_text,
+                                Modifier::empty()
+                                    .fill_max_width()
+                                    .test_tag("settings-mini-apps"),
+                                move || show_mini_apps.set(true),
+                            );
                             notifications::NotificationDefaultsSection(services, palette);
                             archive::ArchiveBehaviorSection(services, palette);
                             crate::reaction_picker::DefaultQuickReactionCard(vm, palette);
@@ -406,8 +551,21 @@ pub(crate) fn SettingsDialog(
                                     "Log Out".to_string(),
                                     palette.danger_red,
                                     palette.text_on_accent,
-                                    Modifier::empty().fill_max_width(),
+                                    Modifier::empty()
+                                        .fill_max_width()
+                                        .test_tag("settings-logout"),
                                     move || confirm_logout.set(true),
+                                );
+                            }
+                            if info.profile.is_some() {
+                                PillButton(
+                                    "Delete Account…".to_string(),
+                                    palette.surface,
+                                    palette.danger_red,
+                                    Modifier::empty()
+                                        .fill_max_width()
+                                        .test_tag("settings-delete-account"),
+                                    move || show_delete_account.set(true),
                                 );
                             }
                             Row(

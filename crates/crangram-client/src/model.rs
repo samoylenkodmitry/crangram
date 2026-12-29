@@ -193,6 +193,26 @@ impl DirtySlices {
     pub const TRANSCRIBE_TRANSLATE: Self = Self(1 << 17);
     /// Reaction catalog, chat reaction policy, or participant list changed.
     pub const REACTIONS: Self = Self(1 << 17);
+    /// Active one-time / self-destructing media viewer state changed (`M21`).
+    pub const EPHEMERAL_MEDIA: Self = Self(1 << 22);
+    /// Custom emoji pack search, message effects, or animated effect/reaction bursts changed (`C08`).
+    pub const EFFECTS_DICE_EMOJI: Self = Self(1 << 23);
+    /// Channel or supergroup statistics and post public forwards modal state changed (`G10`).
+    pub const CHAT_STATS: Self = Self(1 << 24);
+    /// Similar channel recommendations, joined communities, and linked community state changed (`G11`).
+    pub const COMMUNITY_DISCOVERY: Self = Self(1 << 25);
+    /// Phone number change or immediate account deletion state changed (`A10`).
+    pub const ACCOUNT_LIFECYCLE: Self = Self(1 << 26);
+    /// Telegram Stories tray, viewer, composer, archive, highlights, or viewers list changed (`B04`/`B05`).
+    pub const STORIES: Self = Self(1 << 27);
+    /// Bot URL login confirmation, requested-peer picker, or Telegram Games state changed (`B03`).
+    pub const BOT_EXTENSIONS: Self = Self(1 << 28);
+    /// Extended emoji/sticker suggestions, keyword dictionaries, or categories changed (`B08`).
+    pub const EMOJI_SUGGESTIONS: Self = Self(1 << 29);
+    /// Auto-download rules per network or local data usage totals changed (`M13`).
+    pub const DATA_USAGE: Self = Self(1 << 30);
+    /// Proxy configuration, connection diagnostics, or stale access recovery changed (`X05`).
+    pub const PROXY_DIAGNOSTICS: Self = Self(1 << 31);
     /// Every snapshot domain changed.
     pub const ALL: Self = Self(u32::MAX);
 
@@ -790,6 +810,15 @@ pub enum MessageAttachment {
         title: String,
         /// Optional supporting detail text.
         subtitle: String,
+    },
+    /// View-once photo, one-time voice/video message, or self-destructing cloud media (`M21`).
+    EphemeralMedia(crate::EphemeralMediaSummary),
+    /// Interactive Telegram dice (`messageMediaDice`, `C08`).
+    Dice {
+        /// Dice game emoticon (`🎲`, `🎯`, `🏀`, `⚽`, `🎳`, `🎰`).
+        emoticon: String,
+        /// Server-rolled result (`0` while pending/rolling).
+        value: i32,
     },
 }
 
@@ -1742,12 +1771,20 @@ pub struct AppSnapshot {
     pub report_flow: Option<ReportFlow>,
     /// Account lifetime after inactivity on every device.
     pub inactivity: crate::AccountInactivity,
+    /// Phone number change and immediate account deletion state (`A10`).
+    pub account_lifecycle: crate::AccountLifecycleState,
     /// Open group/channel editable settings dialog state.
     pub chat_settings: crate::ChatSettingsState,
     /// Open group/channel invite links and pending join requests state (`G06`).
     pub chat_invites: Option<crate::ChatInvitesState>,
     /// Open supergroup/channel admin event log and antispam dialog state (`G07`).
     pub admin_log: crate::AdminLogState,
+    /// Open channel/supergroup statistics and post public forwards modal state (`G10`).
+    pub chat_stats: crate::ChatStatsState,
+    /// Similar channel recommendations, joined communities, and linked community modal state (`G11`).
+    pub community_discovery: crate::CommunityDiscoveryState,
+    /// Telegram Stories tray, viewer, composer, archive, highlights, and viewers list (`B04`/`B05`).
+    pub stories: crate::StoriesState,
     /// Open group/channel moderation & permissions dialog state.
     pub group_moderation: crate::GroupModerationState,
     /// Open group/channel member search, invite, and removal dialog state (`G04`).
@@ -1816,6 +1853,10 @@ pub struct AppSnapshot {
     pub active_chat_reactions: crate::AllowedReactions,
     /// Synchronized reaction catalog (default quick reaction, recent, and available emojis).
     pub reaction_catalog: crate::ReactionCatalogView,
+    /// Active transient RAM-only viewer for an open one-time photo, voice, or video message (`M21`).
+    pub ephemeral_viewer: Option<crate::EphemeralMediaViewer>,
+    /// Custom emoji pack discovery/search, message effects, and animated bursts (`C08`).
+    pub effects_dice_emoji: crate::EffectsDiceEmojiState,
     /// Loaded participant list for the inspected message's reactions, if open.
     pub message_reactions: Option<crate::MessageReactionsListView>,
     /// Whether more dialogs are available on the server past the loaded slice.
@@ -1832,6 +1873,22 @@ pub struct AppSnapshot {
     pub bot_chat: crate::BotChatState,
     /// Inline button grids keyed by message ID for the active conversation (`B01`).
     pub bot_inline_keyboards: Vec<(i64, crate::MessageInlineKeyboard)>,
+    /// Bot login confirmation, requested-peer picker, and Telegram Games state (`B03`).
+    pub bot_extensions: crate::BotExtensionsState,
+    /// Extended emoji and sticker suggestions by keyword, language, and category (`B08`).
+    pub emoji_suggestions: crate::EmojiSuggestionsState,
+    /// Automatic download rules per network and local data usage totals (`M13`).
+    pub data_usage: crate::DataUsageSettingsState,
+    /// Proxy configuration, per-network policy, connection diagnostics, and stale access recovery (`X05`).
+    pub proxy_diagnostics: crate::ProxyDiagnosticsState,
+    /// Account data export and Telegram message-history import state (`E10`).
+    pub data_portability: crate::DataPortabilityState,
+    /// Extended appearance preferences, per-chat wallpapers, text scale, and reduced motion/transparency (`X02`).
+    pub appearance_prefs: crate::AppearancePrefsState,
+    /// Application localization, Telegram language packs, pluralization, and RTL state (`X01`).
+    pub localization: crate::LocalizationState,
+    /// Telegram Mini Apps, permission prompts, close confirmation, and attach-menu bots (`B02`).
+    pub mini_apps: crate::MiniAppsState,
 }
 
 /// User actions dispatched from `crangram-ui` into `TelegramClient`.
@@ -3130,6 +3187,29 @@ pub enum ClientCommand {
     ResendTwoStepEmail,
     /// Cancels a pending unconfirmed recovery email (`account.cancelPasswordEmail`, `A03`).
     CancelTwoStepEmail,
+    /// Requests a verification code to move the account to a new phone number (`account.sendChangePhoneCode`, `A10`).
+    SendChangePhoneCode {
+        /// New phone number in international format.
+        phone_number: String,
+    },
+    /// Resends the active phone-change verification code (`auth.resendCode`, `A10`).
+    ResendChangePhoneCode,
+    /// Cancels an active phone-change challenge (`auth.cancelCode`, `A10`).
+    CancelChangePhoneCode,
+    /// Confirms the phone number change with the delivered code (`account.changePhone`, `A10`).
+    ConfirmChangePhone {
+        /// Verification code entered by the user (redacted & zeroized).
+        code: crate::SensitiveText,
+    },
+    /// Permanently deletes the Telegram account after explicit confirmation (`account.deleteAccount`, `A10`).
+    DeleteAccount {
+        /// Explicit confirmation phrase (`DELETE`).
+        confirmation_phrase: String,
+        /// Optional deletion reason sent to Telegram.
+        reason: String,
+        /// Optional two-step verification password (redacted & zeroized).
+        password: Option<crate::SensitiveText>,
+    },
     /// Opens or filters the channel/supergroup admin event log (`channels.getAdminLog`).
     OpenAdminLog {
         /// Target supergroup or broadcast channel.
@@ -3148,6 +3228,161 @@ pub enum ClientCommand {
     },
     /// Closes the admin event log modal.
     CloseAdminLog,
+    /// Opens channel or supergroup statistics (`stats.getBroadcastStats` / `stats.getMegagroupStats`, `G10`).
+    OpenChatStats {
+        /// Target broadcast channel or supergroup.
+        chat: ChatId,
+    },
+    /// Closes the channel/supergroup statistics modal.
+    CloseChatStats,
+    /// Resolves a deferred statistics graph token (`stats.loadAsyncGraph`, `G10`).
+    LoadStatsAsyncGraph {
+        /// Target chart slot to populate.
+        slot: crate::StatsGraphSlot,
+        /// Opaque async graph token returned by Telegram.
+        token: String,
+    },
+    /// Opens per-post statistics and public forwards (`stats.getMessageStats` + `stats.getMessagePublicForwards`, `G10`).
+    OpenMessageStats {
+        /// Broadcast channel containing the post.
+        chat: ChatId,
+        /// Server message ID of the post.
+        message_id: i32,
+    },
+    /// Loads the next paginated slice of public forwards for the currently inspected post (`G10`).
+    LoadMorePublicForwards {
+        /// Broadcast channel containing the post.
+        chat: ChatId,
+        /// Server message ID of the post.
+        message_id: i32,
+    },
+    /// Closes the post statistics drill-down while keeping the channel overview open.
+    CloseMessageStats,
+    /// Opens similar channel recommendations for a broadcast channel, or global recommended channels (`G11`).
+    OpenSimilarChannels {
+        /// Broadcast channel to find similar channels for, or `None` for account recommendations.
+        channel: Option<ChatId>,
+    },
+    /// Opens the user's joined Telegram communities list (`communities.getJoinedCommunities`, `G11`).
+    OpenJoinedCommunities,
+    /// Opens a community detail panel and loads its linked channels, groups, and bots (`G11`).
+    OpenCommunity {
+        /// Target Telegram community ID.
+        community_id: i64,
+    },
+    /// Joins or leaves a recommended channel, linked community peer, or community (`G11`).
+    ToggleCommunityMembership {
+        /// Target channel or community ID.
+        channel_id: i64,
+        /// Desired membership action (`Join` or `Leave`).
+        action: ChannelMembershipAction,
+    },
+    /// Collapses or expands a joined community in the main dialog list (`G11`).
+    SetCommunityCollapsed {
+        /// Target community ID.
+        community_id: i64,
+        /// Desired collapse state (`Collapsed` or `Expanded`).
+        state: crate::CommunityCollapseState,
+    },
+    /// Closes the community detail view while keeping the discovery modal open (`G11`).
+    CloseCommunityDetail,
+    /// Closes the similar channels & communities discovery modal (`G11`).
+    CloseCommunityDiscovery,
+    /// Loads or refreshes the active Telegram Stories tray (`stories.getAllStories`, `B04`).
+    LoadStoriesTray {
+        /// Whether to fetch hidden/muted stories instead of active tray stories.
+        hidden: bool,
+        /// Whether to paginate the next page using the cached state token.
+        next_page: bool,
+    },
+    /// Opens the full-screen Story Viewer on a peer's stories, marking the active story read and viewed (`B04`).
+    OpenStoryViewer {
+        /// Peer whose stories should be opened.
+        peer: ChatId,
+        /// Specific story ID to focus, or `None` for the first unread story.
+        story_id: Option<i32>,
+    },
+    /// Steps forward or backward inside the open Story Viewer (`B04`).
+    StepStoryViewer {
+        /// Step direction (`Previous` or `Next`).
+        direction: crate::StoryStepDirection,
+    },
+    /// Closes the Story Viewer overlay (`B04`).
+    CloseStoryViewer,
+    /// Sends or clears an emoji reaction on a story (`stories.sendReaction`, `B04`).
+    ReactToStory {
+        /// Story owner peer.
+        peer: ChatId,
+        /// Story ID.
+        story_id: i32,
+        /// Emoji reaction to apply, or `None` to remove reaction.
+        emoji: Option<String>,
+    },
+    /// Replies directly to a story (`messages.sendMessage` with `InputReplyTo::Story`, `B04`).
+    ReplyToStory {
+        /// Story owner peer.
+        peer: ChatId,
+        /// Story ID.
+        story_id: i32,
+        /// Reply message text.
+        text: String,
+    },
+    /// Mutes or unmutes a peer's stories (`stories.togglePeerStoriesHidden`, `B04`).
+    SetPeerStoriesMuted {
+        /// Target peer.
+        peer: ChatId,
+        /// Desired mute action (`Mute` or `Unmute`).
+        action: crate::StoryMuteAction,
+    },
+    /// Reports a story to Telegram (`stories.report`, `B04`).
+    ReportStory {
+        /// Story owner peer.
+        peer: ChatId,
+        /// Story ID.
+        story_id: i32,
+        /// User-provided reason details.
+        message: String,
+    },
+    /// Opens the Publish Story composer modal (`B05`).
+    OpenStoryComposer,
+    /// Closes the Publish Story composer modal (`B05`).
+    CloseStoryComposer,
+    /// Uploads story media and publishes a new story (`stories.sendStory`, `B05`).
+    PublishStory(crate::StoryDraft),
+    /// Edits an existing story's caption and audience privacy rules (`stories.editStory`, `B05`).
+    EditStory(crate::StoryEditDraft),
+    /// Deletes an outgoing story (`stories.deleteStories`, `B05`).
+    DeleteStory {
+        /// Story owner peer.
+        peer: ChatId,
+        /// Story ID to delete.
+        story_id: i32,
+    },
+    /// Pins or unpins a story in profile highlights (`stories.togglePinned`, `B05`).
+    ToggleStoryHighlight {
+        /// Story owner peer.
+        peer: ChatId,
+        /// Story ID.
+        story_id: i32,
+        /// Desired pin action (`Pin` or `Unpin`).
+        action: crate::StoryPinAction,
+    },
+    /// Opens the personal Stories Archive or Profile Highlights browser (`B05`).
+    OpenStoryCollection {
+        /// Which collection to load (`Archive` or `Highlights`).
+        kind: crate::StoryCollectionKind,
+    },
+    /// Closes the Stories Archive / Highlights browser (`B05`).
+    CloseStoryCollection,
+    /// Loads the first or next page of viewers for an outgoing story (`stories.getStoryViewsList`, `B05`).
+    LoadStoryViewers {
+        /// Story owner peer.
+        peer: ChatId,
+        /// Story ID.
+        story_id: i32,
+        /// Whether to load the initial page or append the next page.
+        page: crate::StoryViewersPage,
+    },
     /// Toggles Telegram Aggressive Anti-Spam (`channels.toggleAntiSpam`).
     SetChannelAntiSpam {
         /// Target supergroup.
@@ -3427,4 +3662,235 @@ pub enum ClientCommand {
         /// Optional replied message ID.
         reply_to_id: Option<i64>,
     },
+    /// Sends a view-once photo, one-time voice/video message, or timed self-destructing media (`M21`).
+    SendEphemeralMedia(crate::EphemeralMediaSend),
+    /// Stops voice recording and sends it as a one-time voice message without disk caching (`M21`).
+    StopAndSendEphemeralVoiceRecording {
+        /// Target private cloud chat.
+        chat: ChatId,
+        /// Expiry mode (`ViewOnce`).
+        mode: crate::EphemeralMediaMode,
+    },
+    /// Opens an incoming view-once photo, voice, or video into the RAM-only viewer (`M21`).
+    OpenEphemeralMedia {
+        /// Owning chat.
+        chat: ChatId,
+        /// Server message ID.
+        message_id: i64,
+    },
+    /// Closes the active ephemeral media viewer and expires it if already viewed (`M21`).
+    CloseEphemeralMedia,
+    /// Marks one-time voice or video playback finished, expiring and purging RAM bytes (`M21`).
+    FinishEphemeralPlayback {
+        /// Owning chat.
+        chat: ChatId,
+        /// Server message ID.
+        message_id: i64,
+    },
+    /// Updates playback progress (`0.0..=1.0`) for an active one-time voice or video message (`M21`).
+    UpdateEphemeralPlaybackProgress {
+        /// Owning chat.
+        chat: ChatId,
+        /// Server message ID.
+        message_id: i64,
+        /// Normalized playback progress (`0.0..=1.0`).
+        progress: f32,
+    },
+    /// Loads available message effects from Telegram (`messages.getAvailableEffects`, `C08`).
+    LoadMessageEffects,
+    /// Arms or clears a free message effect for the next outgoing message in a private chat (`C08`).
+    SelectMessageEffect(Option<i64>),
+    /// Replays the animated effect burst on a message bubble (`C08`).
+    ReplayMessageEffect {
+        /// Owning chat.
+        chat: ChatId,
+        /// Message ID carrying the effect.
+        message_id: i64,
+        /// Server effect ID.
+        effect_id: i64,
+    },
+    /// Sends an interactive Telegram dice message (`InputMediaDice`, `C08`).
+    SendDice {
+        /// Target cloud chat.
+        chat: ChatId,
+        /// Dice emoticon (`🎲`, `🎯`, `🏀`, `⚽`, `🎳`, `🎰`).
+        emoticon: String,
+        /// Optional replied message ID.
+        reply_to_id: Option<i64>,
+    },
+    /// Loads installed and featured custom emoji packs (`C08`).
+    LoadCustomEmojiPacks,
+    /// Searches custom emoji packs by query (`messages.searchEmojiStickerSets`, `C08`).
+    SearchCustomEmojiPacks {
+        /// Search query text.
+        query: String,
+    },
+    /// Searches custom emojis matching a base emoticon (`messages.searchCustomEmoji`, `C08`).
+    SearchCustomEmojiByEmoticon {
+        /// Base emoticon (e.g. `"🔥"`).
+        emoticon: String,
+    },
+    /// Installs a discovered custom emoji pack (`messages.installStickerSet`, `C08`).
+    InstallCustomEmojiPack {
+        /// Sticker set ID (`0` to install by `short_name`).
+        set_id: i64,
+        /// Sticker set access hash.
+        access_hash: i64,
+        /// Public pack short name.
+        short_name: String,
+    },
+    /// Removes an installed custom emoji pack (`messages.uninstallStickerSet`, `C08`).
+    UninstallCustomEmojiPack {
+        /// Sticker set ID.
+        set_id: i64,
+        /// Sticker set access hash.
+        access_hash: i64,
+    },
+    /// Requests Telegram Website/Bot Login confirmation metadata (`messages.requestUrlAuth`).
+    RequestBotUrlAuth(crate::UrlAuthTarget),
+    /// Confirms and accepts an active bot login prompt (`messages.acceptUrlAuth`).
+    AcceptBotUrlAuth(crate::UrlAuthDecision),
+    /// Cancels and closes an active bot login prompt.
+    CancelBotUrlAuth,
+    /// Opens the requested-peer selection dialog for a bot keyboard button (`B03`).
+    OpenBotRequestedPeerPicker(crate::RequestedPeerRequest),
+    /// Submits explicitly confirmed peers to a bot (`messages.sendBotRequestedPeer`).
+    SubmitBotRequestedPeers(Vec<ChatId>),
+    /// Closes the requested-peer selection dialog without sharing any peer.
+    CloseBotRequestedPeerPicker,
+    /// Opens a Telegram Game modal, loading its high scores and launch URL (`B03`).
+    OpenBotGame {
+        /// Chat hosting the game message.
+        chat: ChatId,
+        /// Game message ID.
+        message_id: i64,
+    },
+    /// Refreshes high scores for the currently open Telegram Game (`messages.getGameHighScores`).
+    RefreshBotGameScores,
+    /// Submits a score update for the currently open Telegram Game (`messages.setGameScore`).
+    SubmitBotGameScore(crate::GameScoreUpdate),
+    /// Shares the current Telegram Game score summary into `target_chat`.
+    ShareBotGameScore {
+        /// Destination chat to receive the shared score message.
+        target_chat: ChatId,
+    },
+    /// Closes the active Telegram Game modal.
+    CloseBotGame,
+    /// Loads emoji keyword languages, emoji/sticker categories, and active language dictionary (`B08`).
+    LoadEmojiSuggestionsCatalog {
+        /// Preferred BCP-47 / Telegram language codes (e.g. `["en", "ru"]`).
+        lang_codes: Vec<String>,
+    },
+    /// Switches the active emoji keyword dictionary language (`messages.getEmojiKeywords`).
+    SelectEmojiSuggestionLanguage {
+        /// Language code to activate.
+        lang_code: String,
+    },
+    /// Searches emojis and matching stickers by keyword (`B08`).
+    SearchEmojiAndStickers {
+        /// Keyword or emoji query.
+        query: String,
+    },
+    /// Selects a free emoji or sticker category and loads matching stickers (`B08`).
+    SelectEmojiCategory {
+        /// Whether this category comes from emoji or sticker groups.
+        kind: crate::EmojiSuggestionCategoryKind,
+        /// Category display title.
+        title: String,
+    },
+    /// Clears active emoji/sticker suggestion filters.
+    ClearEmojiSuggestionsFilter,
+    /// Loads per-network automatic media download rules from Telegram (`account.getAutoDownloadSettings`).
+    LoadAutoDownloadSettings,
+    /// Selects the active network profile (`Wi-Fi`, `Cellular`, or `Roaming`) for auto-download gating.
+    SetActiveNetwork(crate::NetworkKind),
+    /// Saves automatic download rules for one network profile (`account.saveAutoDownloadSettings`).
+    SaveAutoDownloadRules {
+        /// Target network profile.
+        network: crate::NetworkKind,
+        /// Updated size limits and preload toggles.
+        rules: crate::AutoDownloadRuleSet,
+    },
+    /// Resets all persisted local data usage totals to zero.
+    ResetDataUsage,
+    /// Adds a validated MTProto or SOCKS5 proxy configuration (`X05`).
+    AddProxy(crate::ProxyDraft),
+    /// Removes a saved proxy configuration by local ID.
+    RemoveProxy(u64),
+    /// Selects a saved proxy as active.
+    SelectProxy(u64),
+    /// Enables or disables proxy routing globally.
+    SetUseProxy(crate::ProxyEnableAction),
+    /// Switches the active network profile (`Wi-Fi` / `Cellular` / `Roaming`) for per-network proxy rules.
+    SetProxyNetworkProfile(crate::ProxyNetworkProfile),
+    /// Runs a cooperative non-blocking TCP connectivity probe against a saved proxy.
+    ProbeProxy(u64),
+    /// Runs live connection diagnostics (`help.getNearestDc` RTT and DC info).
+    RunConnectionDiagnostics,
+    /// Resets stale DC authorization key and salt, reconnecting visibly via a fresh handshake.
+    RecoverStaleAccess,
+    /// Starts a cooperative local account data export (`JSON` or `HTML`, `E10`).
+    StartAccountDataExport(crate::AccountExportOptions),
+    /// Cancels an active local account data export job.
+    CancelAccountDataExport,
+    /// Checks a chat transcript and destination peer for Telegram history import (`E10`).
+    CheckHistoryImport(crate::HistoryImportDraft),
+    /// Confirms and uploads a checked chat transcript to initialize and start import.
+    ConfirmHistoryImport,
+    /// Cancels an active or pending chat history import.
+    CancelHistoryImport,
+    /// Updates global accent theme, text scale, reduced motion, or reduced transparency (`X02`).
+    UpdateAppearancePrefs(crate::AppearancePrefsUpdate),
+    /// Loads Telegram's available cloud/gradient wallpaper catalog (`account.getWallPapers`).
+    LoadWallpapersCatalog,
+    /// Applies or reverts a per-chat local or Telegram server wallpaper (`messages.setChatWallPaper`).
+    SetChatWallpaper {
+        /// Target conversation.
+        chat: ChatId,
+        /// Local or cloud wallpaper update or revert action.
+        action: crate::ChatWallpaperAction,
+    },
+    /// Sets or clears a chat's Telegram chat theme emoticon (`messages.setChatTheme`).
+    SetChatThemeEmoticon {
+        /// Target conversation.
+        chat: ChatId,
+        /// Theme emoticon (`None` clears the chat theme).
+        emoticon: Option<String>,
+    },
+    /// Loads Telegram's available UI language list (`langpack.getLanguages`).
+    LoadLanguages,
+    /// Switches the active interface language and downloads its langpack (`langpack.getLangPack`).
+    SelectLanguage {
+        /// Telegram / BCP-47 language code (e.g. `"en"`, `"ru"`, `"ar"`).
+        lang_code: String,
+    },
+    /// Refreshes the active language pack incrementally (`langpack.getDifference`).
+    RefreshLangPack,
+    /// Sets the preferred 24-hour or 12-hour clock format.
+    SetClockFormat(crate::ClockFormat),
+    /// Loads attachment-menu Mini App bots (`messages.getAttachMenuBots`).
+    LoadAttachMenuBots,
+    /// Installs or removes a bot in the chat attachment menu (`messages.toggleBotInAttachMenu`).
+    ToggleAttachMenuBot {
+        /// Target bot user ID.
+        bot_id: i64,
+        /// Install (with write-access consent) or remove action.
+        action: crate::AttachMenuToggleAction,
+    },
+    /// Opens the explicit Mini App launch permission prompt (validating URL & free-only rules).
+    PromptMiniAppLaunch(crate::MiniAppLaunchRequest),
+    /// Confirms the active permission prompt and launches the Mini App via Telegram RPC.
+    ConfirmMiniAppLaunch(crate::WriteAccessConsent),
+    /// Cancels the active Mini App permission prompt without launching.
+    CancelMiniAppPrompt,
+    /// Requests closing the active Mini App (prompts for confirmation when close guard is enabled).
+    RequestCloseMiniApp,
+    /// Confirms closing the active Mini App and discards session state.
+    ConfirmCloseMiniApp,
+    /// Cancels a pending Mini App close confirmation prompt.
+    CancelCloseMiniApp,
+    /// Updates the close confirmation guard on the active Mini App session.
+    SetMiniAppCloseGuard(crate::MiniAppCloseGuard),
+    /// Extends the active Mini App session (`messages.prolongWebView`).
+    ProlongMiniAppSession,
 }

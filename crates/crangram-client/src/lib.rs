@@ -3,10 +3,41 @@
 #![deny(unsafe_code)]
 #![deny(missing_docs)]
 
+mod account_lifecycle;
+pub use account_lifecycle::{
+    AccountLifecycleState, DELETE_CONFIRMATION_PHRASE, PhoneChangeStage,
+    is_delete_confirmation_valid, validate_change_phone_number,
+};
 mod app_lock;
 pub use app_lock::{AppLock, LockAction, LockFailure, LockState};
+mod appearance_prefs;
+pub use appearance_prefs::{
+    AppearanceAccent, AppearancePrefsState, AppearancePrefsUpdate, ChatWallpaperAction,
+    ChatWallpaperOverride, ChatWallpaperScope, TEXT_SCALE_DEFAULT_PERCENT, TEXT_SCALE_MAX_PERCENT,
+    TEXT_SCALE_MIN_PERCENT, TEXT_SCALE_PRESETS, TelegramWallpaperEntry,
+};
+mod localization;
+pub use localization::{
+    ClockFormat, DEFAULT_LANG_PACK, LangPackEntry, LangPackLanguageEntry, LocalizationState,
+    PluralCategory, PluralizedString, TextDirection, builtin_languages, cldr_plural_category,
+    detect_text_direction, format_localized_date_divider, format_localized_time, is_rtl_language,
+    isolate_bidi_span, sanitize_display_text,
+};
+mod mini_apps;
+pub use mini_apps::{
+    ActiveMiniAppSession, AttachMenuBotEntry, AttachMenuPeerScope, AttachMenuToggleAction,
+    MiniAppCloseGuard, MiniAppLaunchRequest, MiniAppLaunchSource, MiniAppPermissionPrompt,
+    MiniAppsState, WriteAccessConsent, mini_app_display_host, validate_mini_app_url,
+};
 pub mod archive_snooze;
 pub mod audio_bridge;
+mod bot_extensions;
+pub use bot_extensions::{
+    ActiveGameSession, BotExtensionsState, GameHighScoreRow, GameScoreUpdate,
+    MAX_REQUESTED_PEERS_LIMIT, RequestedPeerCandidate, RequestedPeerFilter, RequestedPeerRequest,
+    UrlAuthDecision, UrlAuthPrompt, UrlAuthTarget, filter_requested_peer_candidates,
+    format_game_score_share,
+};
 mod bot_interactions;
 pub use bot_interactions::{
     BotCallbackFeedback, BotChatState, BotCommandItem, BotMenuAction, InlineBotResultItem,
@@ -18,15 +49,58 @@ mod calendar;
 pub use calendar::{CalendarPage, CalendarSource, CalendarStatus, CalendarWindow};
 mod cdn;
 pub mod chat_settings;
+mod chat_stats;
+pub use chat_stats::{
+    BroadcastStatsSummary, ChatStatsPayload, ChatStatsState, MegagroupStatsSummary,
+    MessageStatsSummary, PUBLIC_FORWARDS_PAGE_LIMIT, PostInteractionRow, PublicForwardEntry,
+    StatsDateRange, StatsGraphCard, StatsGraphSeries, StatsGraphSlot, StatsGraphState,
+    StatsMetricValue, StatsPercentMetric, TopGroupAdmin, TopGroupInviter, TopGroupPoster,
+    parse_stats_graph_json,
+};
 pub mod checklists;
 pub mod client;
+mod community_discovery;
+pub use community_discovery::{
+    CommunityCollapseState, CommunityDetailView, CommunityDiscoveryState, CommunityDiscoveryTab,
+    CommunityLinkedPeer, CommunitySummary, LinkedCommunityRef, RecommendedChannelSummary,
+};
 pub mod contacts_manage;
+mod data_usage;
+pub use data_usage::{
+    AutoDownloadRuleSet, DataUsageCounters, DataUsageSettingsState, DataUsageTotals,
+    FILE_LIMIT_PRESETS, MediaUsageKind, NetworkKind, PHOTO_LIMIT_PRESETS, TransferDirection,
+    VIDEO_LIMIT_PRESETS, format_byte_size,
+};
+mod data_portability;
+pub use data_portability::{
+    AccountExportFormat, AccountExportOptions, DataPortabilityState, ExportJobPhase,
+    HISTORY_IMPORT_HEAD_LINES, HistoryImportDraft, HistoryImportPhase, HistoryImportPreview,
+    MAX_HISTORY_IMPORT_BYTES, extract_import_head, html_escape, json_escape,
+};
 pub mod dc_link;
 mod deep_link;
 pub mod deep_link_preview;
 pub mod dialog_batch;
 pub mod discussion;
 pub mod discussion_link;
+mod ephemeral_media;
+pub use ephemeral_media::{
+    EPHEMERAL_TIMED_PRESETS, EphemeralMediaKind, EphemeralMediaLifecycle, EphemeralMediaMode,
+    EphemeralMediaSend, EphemeralMediaSummary, EphemeralMediaViewer, EphemeralVideoShape,
+    MAX_EPHEMERAL_TIMED_SECS, MIN_EPHEMERAL_TIMED_SECS, VIEW_ONCE_TTL_SECONDS,
+};
+mod effects_dice_emoji;
+pub use effects_dice_emoji::{
+    ActiveEffectBurst, AnimatedReactionBurst, CustomEmojiMatch, CustomEmojiPackSummary,
+    DiceOutcome, EFFECT_BURST_DURATION_MS, EffectsDiceEmojiState, INTERACTIVE_DICE_EMOTICONS,
+    MessageEffectItem, decode_dice_outcome, is_supported_dice_emoticon,
+};
+mod emoji_suggestions;
+pub use emoji_suggestions::{
+    BUILTIN_EMOJI_KEYWORDS, EmojiCategoryGroup, EmojiKeywordEntry, EmojiSuggestionCategoryKind,
+    EmojiSuggestionsState, MAX_EMOJI_QUERY_BYTES, MAX_EMOJI_SUGGESTIONS, apply_emoji_keyword_diff,
+    match_emoji_keywords,
+};
 pub mod error;
 pub mod extended_profile;
 mod fact_check;
@@ -100,6 +174,12 @@ pub use pinned::PinnedListState;
 pub mod polls;
 pub mod privacy;
 pub mod profile_media;
+mod proxy_diagnostics;
+pub use proxy_diagnostics::{
+    ConnectionDiagnostics, MAX_SAVED_PROXIES, MIN_MTPROTO_SECRET_LEN, ProxyDiagnosticsState,
+    ProxyDraft, ProxyEnableAction, ProxyEndpoint, ProxyNetworkProfile, StaleAccessState,
+    decode_proxies, encode_proxies, validate_proxy_draft,
+};
 pub mod qr;
 mod reporting;
 pub use reporting::{PeerReportReason, ReportFlow, ReportOption, ReportStep, ReportTarget};
@@ -127,6 +207,14 @@ pub use stickers_gifs::{
     move_sticker_set_order, validate_sticker_pack_draft,
 };
 pub mod storage;
+mod stories;
+pub use stories::{
+    ActiveStoryViewer, DEFAULT_STORY_PERIOD_SECS, MAX_STORY_MEDIA_BYTES, PeerStoriesTrayItem,
+    STORY_COLLECTION_PAGE_LIMIT, STORY_EXPIRATION_PRESETS, STORY_VIEWS_PAGE_LIMIT, StoriesState,
+    StoryAudience, StoryCollectionKind, StoryDraft, StoryEditDraft, StoryEntry, StoryMediaKind,
+    StoryMuteAction, StoryPinAction, StoryPublishUpload, StoryStepDirection, StoryViewerRow,
+    StoryViewersPage, StoryViewersState, validate_story_draft,
+};
 mod stream_queue;
 mod topic_history;
 pub use topic_history::TopicHistory;

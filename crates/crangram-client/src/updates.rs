@@ -90,6 +90,8 @@ pub struct UserRecord {
     pub verified: bool,
     /// Whether this record describes the logged-in user.
     pub is_self: bool,
+    /// Whether this account has an active Telegram Premium entitlement.
+    pub premium: bool,
     /// Whether the user is a bot.
     pub is_bot: bool,
     /// Whether the user is in the logged-in user's contacts list.
@@ -108,6 +110,8 @@ pub struct UserRecord {
     pub profile_color: Option<crate::PeerColorSummary>,
     /// Custom emoji status (`User.emoji_status`).
     pub emoji_status: Option<crate::EmojiStatusSummary>,
+    /// Linked community ID (`User.linked_community_id`), if any.
+    pub linked_community_id: Option<i64>,
 }
 
 pub(crate) fn visible_offline(status: Option<&enums::UserStatus>) -> bool {
@@ -163,6 +167,14 @@ pub struct ChatRecord {
     pub is_broadcast: bool,
     /// Whether this channel is a megagroup.
     pub is_megagroup: bool,
+    /// Whether this record represents a Telegram community (`Chat::Community`).
+    pub is_community: bool,
+    /// Whether the logged-in user has left this chat, channel, or community.
+    pub left: bool,
+    /// Whether this community is collapsed in the main dialog list.
+    pub collapsed_in_dialogs: bool,
+    /// Linked community ID (`Channel.linked_community_id`), if any.
+    pub linked_community_id: Option<i64>,
     /// Whether this megagroup has Telegram Forum Topics enabled.
     pub is_forum: bool,
     /// Whether the logged-in user can post messages into this group or channel.
@@ -388,6 +400,8 @@ pub struct ExtractedMessage {
     pub auto_download: Option<DownloadTarget>,
     /// Larger generic documents deferred until `ClientCommand::DownloadDocument`.
     pub deferred_download: Option<DownloadTarget>,
+    /// Restricted RAM-only download target for unopened view-once / timed media (`M21`).
+    pub ephemeral_download: Option<DownloadTarget>,
 }
 
 /// Converts a TL `InputPeer` into [`ChatId`], returning `None` for empty/self placeholders.
@@ -601,6 +615,7 @@ pub fn extract_user_record(user: &enums::User, now_secs: i32) -> Option<UserReco
         verified: u.verified,
         visible_offline: visible_offline(u.status.as_ref()),
         is_self: u.self_,
+        premium: u.premium,
         is_bot: u.bot,
         is_contact: u.contact || u.mutual_contact,
         can_pin: true,
@@ -610,6 +625,7 @@ pub fn extract_user_record(user: &enums::User, now_secs: i32) -> Option<UserReco
         name_color: crate::extended_profile::extract_peer_color(u.color.as_ref()),
         profile_color: crate::extended_profile::extract_peer_color(u.profile_color.as_ref()),
         emoji_status: crate::extended_profile::extract_emoji_status(u.emoji_status.as_ref()),
+        linked_community_id: u.linked_community_id,
     })
 }
 
@@ -665,6 +681,10 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 is_channel: false,
                 is_broadcast: false,
                 is_megagroup: false,
+                is_community: false,
+                left: c.left,
+                collapsed_in_dialogs: false,
+                linked_community_id: None,
                 is_forum: false,
                 can_post: !c.left && !c.deactivated,
                 can_pin,
@@ -774,6 +794,10 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 is_channel: true,
                 is_broadcast: c.broadcast,
                 is_megagroup: c.megagroup,
+                is_community: false,
+                left: c.left,
+                collapsed_in_dialogs: false,
+                linked_community_id: c.linked_community_id,
                 is_forum: c.forum,
                 can_post,
                 can_pin,
@@ -823,6 +847,10 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             is_channel: false,
             is_broadcast: false,
             is_megagroup: false,
+            is_community: false,
+            left: true,
+            collapsed_in_dialogs: false,
+            linked_community_id: None,
             is_forum: false,
             can_post: false,
             can_pin: false,
@@ -858,6 +886,10 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             is_channel: true,
             is_broadcast: c.broadcast,
             is_megagroup: c.megagroup,
+            is_community: false,
+            left: true,
+            collapsed_in_dialogs: false,
+            linked_community_id: None,
             is_forum: false,
             can_post: false,
             can_pin: false,
@@ -883,9 +915,97 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             profile_color: None,
             emoji_status: None,
         }),
-        enums::Chat::Empty(_) | enums::Chat::CommunityForbidden(_) | enums::Chat::Community(_) => {
-            None
+        enums::Chat::Community(c) => {
+            let (photo_id, photo_dc_id, stripped_thumb) = extract_chat_photo(&c.photo);
+            Some(ChatRecord {
+                protected: false,
+                has_discussion: false,
+                id: c.id,
+                access_hash: c.access_hash.filter(|_| !c.min).unwrap_or(0),
+                title: c.title.clone(),
+                username: None,
+                is_channel: false,
+                is_broadcast: false,
+                is_megagroup: false,
+                is_community: true,
+                left: c.left,
+                collapsed_in_dialogs: c.collapsed_in_dialogs,
+                linked_community_id: None,
+                is_forum: false,
+                can_post: false,
+                can_pin: false,
+                can_delete_for_everyone: false,
+                can_set_ttl: false,
+                can_change_info: !c.min
+                    && !c.left
+                    && (c.creator || c.admin_rights.as_ref().is_some_and(|r| r.change_info)),
+                signatures: false,
+                signature_profiles: false,
+                can_manage_antispam: false,
+                is_creator: !c.min && !c.left && c.creator,
+                can_invite_users: false,
+                can_remove_members: false,
+                verified: false,
+                default_banned_rights: c
+                    .default_banned_rights
+                    .as_ref()
+                    .map(crate::MemberRestrictions::from_tl),
+                can_ban_users: !c.min
+                    && !c.left
+                    && (c.creator || c.admin_rights.as_ref().is_some_and(|r| r.ban_users)),
+                can_add_admins: !c.min
+                    && !c.left
+                    && (c.creator || c.admin_rights.as_ref().is_some_and(|r| r.add_admins)),
+                can_manage_ranks: false,
+                participants_count: None,
+                photo_id,
+                photo_dc_id,
+                stripped_thumb,
+                name_color: None,
+                profile_color: None,
+                emoji_status: None,
+            })
         }
+        enums::Chat::CommunityForbidden(c) => Some(ChatRecord {
+            protected: true,
+            has_discussion: false,
+            id: c.id,
+            access_hash: c.access_hash.unwrap_or(0),
+            title: c.title.clone(),
+            username: None,
+            is_channel: false,
+            is_broadcast: false,
+            is_megagroup: false,
+            is_community: true,
+            left: true,
+            collapsed_in_dialogs: false,
+            linked_community_id: None,
+            is_forum: false,
+            can_post: false,
+            can_pin: false,
+            can_delete_for_everyone: false,
+            can_set_ttl: false,
+            can_change_info: false,
+            signatures: false,
+            signature_profiles: false,
+            can_manage_antispam: false,
+            is_creator: false,
+            can_invite_users: false,
+            can_remove_members: false,
+            verified: false,
+            default_banned_rights: None,
+            can_ban_users: false,
+            can_add_admins: false,
+            can_manage_ranks: false,
+            participants_count: None,
+            photo_id: None,
+            photo_dc_id: None,
+            stripped_thumb: None,
+            name_color: None,
+            profile_color: None,
+            emoji_status: None,
+        }),
+        enums::Chat::Empty(_) => None,
     }
 }
 
@@ -1459,10 +1579,17 @@ pub fn extract_chat_message(
                 .entities
                 .as_deref()
                 .map_or_else(Vec::new, |list| parse_entities(&text, list));
-            let (mut attachment, mut auto_download, mut deferred_download) =
-                m.media.as_ref().map_or((None, None, None), |media| {
-                    extract_media(chat, i64::from(m.id), media, users, chats)
-                });
+            let (mut attachment, mut auto_download, mut deferred_download, ephemeral_download) =
+                if let Some((eph_att, eph_dl)) = extract_ephemeral_media(chat, m, &text) {
+                    text.clear();
+                    entities.clear();
+                    (Some(eph_att), None, None, eph_dl)
+                } else {
+                    let (att, auto, def) = m.media.as_ref().map_or((None, None, None), |media| {
+                        extract_media(chat, i64::from(m.id), media, users, chats)
+                    });
+                    (att, auto, def, None)
+                };
             if let Some(rich) = m.rich_message.as_ref() {
                 if text.trim().is_empty() {
                     let (rich_text, rich_entities) =
@@ -1554,8 +1681,9 @@ pub fn extract_chat_message(
             } else {
                 DeliveryState::Read
             };
+            let is_ephemeral = matches!(attachment, Some(MessageAttachment::EphemeralMedia(_)));
             let chat_msg = ChatMessage {
-                protected: m.noforwards || chat_protected(chat, chats),
+                protected: m.noforwards || is_ephemeral || chat_protected(chat, chats),
                 comments: m
                     .replies
                     .as_ref()
@@ -1591,9 +1719,10 @@ pub fn extract_chat_message(
             Some(ExtractedMessage {
                 chat,
                 message: chat_msg,
-                own_protected: m.noforwards,
+                own_protected: m.noforwards || is_ephemeral,
                 auto_download,
                 deferred_download,
+                ephemeral_download,
             })
         }
         enums::Message::Service(s) => {
@@ -1638,6 +1767,7 @@ pub fn extract_chat_message(
                 own_protected: true,
                 auto_download: None,
                 deferred_download: None,
+                ephemeral_download: None,
             })
         }
         enums::Message::Empty(_) => None,
@@ -1848,6 +1978,13 @@ pub(crate) fn attachment_preview(attachment: &Option<MessageAttachment>) -> Stri
                 format!("{badge}: {title}")
             }
         }
+        Some(MessageAttachment::EphemeralMedia(summary)) => {
+            summary.kind.title(summary.mode).to_owned()
+        }
+        Some(MessageAttachment::Dice { emoticon, value }) => {
+            let outcome = crate::decode_dice_outcome(emoticon, *value);
+            format!("{emoticon} {}", outcome.label)
+        }
         None => String::new(),
     }
 }
@@ -2049,6 +2186,183 @@ fn format_message_action(
     }
 }
 
+pub(crate) fn extract_ephemeral_media(
+    chat: ChatId,
+    m: &types::Message,
+    caption: &str,
+) -> Option<(MessageAttachment, Option<DownloadTarget>)> {
+    let message_id = i64::from(m.id);
+    let outgoing = m.out;
+    let media_unread = m.media_unread;
+    let media = m.media.as_ref()?;
+    match media {
+        enums::MessageMedia::Photo(p) => {
+            let mode = p
+                .ttl_seconds
+                .and_then(crate::EphemeralMediaMode::from_ttl_seconds)?;
+            if let Some(enums::Photo::Photo(photo)) = p.photo.as_ref() {
+                let (_, download, _, _) = photo_source(chat, message_id, photo);
+                let opened_by_recipient = outgoing && !media_unread;
+                let lifecycle = if opened_by_recipient {
+                    crate::EphemeralMediaLifecycle::Expired
+                } else {
+                    crate::EphemeralMediaLifecycle::Unopened
+                };
+                let eph_dl = if !outgoing && lifecycle == crate::EphemeralMediaLifecycle::Unopened {
+                    download
+                } else {
+                    None
+                };
+                let summary = crate::EphemeralMediaSummary {
+                    kind: crate::EphemeralMediaKind::Photo,
+                    mode,
+                    lifecycle,
+                    duration_secs: 0,
+                    waveform: Vec::new(),
+                    mime_type: "image/jpeg".to_owned(),
+                    opened_by_recipient,
+                    caption: caption.to_owned(),
+                };
+                Some((MessageAttachment::EphemeralMedia(summary), eph_dl))
+            } else {
+                let summary = crate::EphemeralMediaSummary {
+                    kind: crate::EphemeralMediaKind::Photo,
+                    mode,
+                    lifecycle: crate::EphemeralMediaLifecycle::Expired,
+                    duration_secs: 0,
+                    waveform: Vec::new(),
+                    mime_type: "image/jpeg".to_owned(),
+                    opened_by_recipient: outgoing,
+                    caption: String::new(),
+                };
+                Some((MessageAttachment::EphemeralMedia(summary), None))
+            }
+        }
+        enums::MessageMedia::Document(d) => {
+            let mode = d
+                .ttl_seconds
+                .and_then(crate::EphemeralMediaMode::from_ttl_seconds)?;
+            if let Some(enums::Document::Document(doc)) = d.document.as_ref() {
+                let mut file_name = String::new();
+                let mut voice_info: Option<(i32, Vec<f32>)> = None;
+                let mut video_info: Option<(i32, bool)> = None;
+                for attr in &doc.attributes {
+                    match attr {
+                        enums::DocumentAttribute::Filename(f) => {
+                            file_name.clone_from(&f.file_name);
+                        }
+                        enums::DocumentAttribute::Audio(a) if a.voice || d.voice => {
+                            let bars = a.waveform.as_deref().map_or_else(
+                                || vec![0.2; 32],
+                                |raw| extract_waveform_bars(raw, 32),
+                            );
+                            voice_info = Some((a.duration, bars));
+                        }
+                        enums::DocumentAttribute::Video(v) => {
+                            #[expect(
+                                clippy::cast_possible_truncation,
+                                reason = "video duration in seconds fits cleanly in i32"
+                            )]
+                            let dur = v.duration.max(0.0).round() as i32;
+                            video_info = Some((dur, v.round_message || d.round));
+                        }
+                        _ => {}
+                    }
+                }
+                let (kind, duration_secs, waveform, doc_kind, default_name) =
+                    if let Some((dur, bars)) = voice_info {
+                        (
+                            crate::EphemeralMediaKind::VoiceNote,
+                            dur,
+                            bars,
+                            CloudDocKind::Voice,
+                            "voice.ogg",
+                        )
+                    } else if d.voice {
+                        (
+                            crate::EphemeralMediaKind::VoiceNote,
+                            0,
+                            vec![0.2; 32],
+                            CloudDocKind::Voice,
+                            "voice.ogg",
+                        )
+                    } else {
+                        let (dur, is_round) = video_info.unwrap_or((0, d.round));
+                        (
+                            crate::EphemeralMediaKind::Video { is_round },
+                            dur,
+                            Vec::new(),
+                            CloudDocKind::Video,
+                            if is_round {
+                                "video_note.mp4"
+                            } else {
+                                "video.mp4"
+                            },
+                        )
+                    };
+                let opened_by_recipient = outgoing && !media_unread;
+                let lifecycle = if opened_by_recipient {
+                    crate::EphemeralMediaLifecycle::Expired
+                } else {
+                    crate::EphemeralMediaLifecycle::Unopened
+                };
+                let eph_dl = if !outgoing && lifecycle == crate::EphemeralMediaLifecycle::Unopened {
+                    Some(DownloadTarget::CloudDocument {
+                        chat,
+                        message_id,
+                        doc_id: doc.id,
+                        access_hash: doc.access_hash,
+                        file_reference: doc.file_reference.clone(),
+                        dc_id: doc.dc_id as i16,
+                        kind: doc_kind,
+                        file_name: if file_name.is_empty() {
+                            default_name.to_owned()
+                        } else {
+                            file_name
+                        },
+                        mime_type: doc.mime_type.clone(),
+                    })
+                } else {
+                    None
+                };
+                let summary = crate::EphemeralMediaSummary {
+                    kind,
+                    mode,
+                    lifecycle,
+                    duration_secs,
+                    waveform,
+                    mime_type: doc.mime_type.clone(),
+                    opened_by_recipient,
+                    caption: caption.to_owned(),
+                };
+                Some((MessageAttachment::EphemeralMedia(summary), eph_dl))
+            } else {
+                let kind = if d.voice {
+                    crate::EphemeralMediaKind::VoiceNote
+                } else {
+                    crate::EphemeralMediaKind::Video { is_round: d.round }
+                };
+                let summary = crate::EphemeralMediaSummary {
+                    kind,
+                    mode,
+                    lifecycle: crate::EphemeralMediaLifecycle::Expired,
+                    duration_secs: 0,
+                    waveform: Vec::new(),
+                    mime_type: if d.voice {
+                        "audio/ogg".to_owned()
+                    } else {
+                        "video/mp4".to_owned()
+                    },
+                    opened_by_recipient: outgoing,
+                    caption: String::new(),
+                };
+                Some((MessageAttachment::EphemeralMedia(summary), None))
+            }
+        }
+        _ => None,
+    }
+}
+
 pub(crate) fn extract_media(
     chat: ChatId,
     message_id: i64,
@@ -2114,10 +2428,9 @@ pub(crate) fn extract_media(
             )
         }
         enums::MessageMedia::Dice(dice) => (
-            Some(MessageAttachment::Sticker {
-                alt: format!("{} {}", dice.emoticon, dice.value),
-                animated: false,
-                bytes: None,
+            Some(MessageAttachment::Dice {
+                emoticon: dice.emoticon.clone(),
+                value: dice.value,
             }),
             None,
             None,

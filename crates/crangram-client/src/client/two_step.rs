@@ -712,7 +712,7 @@ fn build_update_request(
     }
 }
 
-fn build_current_password_check(
+pub(super) fn build_current_password_check(
     pwd: &types::account::Password,
     current_password: Option<&str>,
 ) -> Result<enums::InputCheckPasswordSrp, String> {

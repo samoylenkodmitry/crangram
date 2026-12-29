@@ -1,0 +1,684 @@
+// Liquid Glass UI for Telegram Mini App permission prompts, active Mini App sessions with
+// close confirmation guards, and attachment-menu bot management (B02).
+
+use crangram_client::{
+    ActiveMiniAppSession, AttachMenuBotEntry, AttachMenuToggleAction, ChatId, MiniAppCloseGuard,
+    MiniAppLaunchRequest, MiniAppLaunchSource, MiniAppPermissionPrompt, WriteAccessConsent,
+    mini_app_display_host,
+};
+use cranpose::{
+    prelude::{
+        Alignment, Box, BoxSpec, Column, ColumnSpec, LinearArrangement, Modifier, Row, RowSpec,
+        ScrollState, Text, VerticalAlignment, composable, key, local_uri_handler, remember,
+        rememberMutableStateOf,
+    },
+    text::FontWeight,
+    widgets::{CircularProgressIndicator, DialogSpec},
+};
+use cranpose_coroflow::{Handle, StateFlowCollect, ViewModelStoreOwner, viewModel};
+
+use crate::{
+    data::AppServices,
+    icons::{IconButtonSpec, IconKind, VectorIconButton},
+    presentation::MiniAppsViewModel,
+    theme::{CrangramPalette, text_style},
+    widgets::{
+        Callback, CrangramVerticalScrollbar, PillButton, PillButtonEnabled, glass_modal_modifier,
+    },
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LaunchActivity {
+    Idle,
+    Launching,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ToggleActivity {
+    Idle,
+    Updating,
+}
+
+#[composable]
+pub(crate) fn MiniAppsSlot(services: Handle<AppServices>, palette: CrangramPalette) {
+    ViewModelStoreOwner(move || {
+        let vm = viewModel("mini-apps-slot", move |scope| {
+            MiniAppsViewModel::new(scope, services.get().telegram.clone())
+        });
+        let state = vm.get().state().collectAsStateWithLifecycle().get();
+
+        if let Some(prompt) = state.permission_prompt {
+            let activity = if state.launching {
+                LaunchActivity::Launching
+            } else {
+                LaunchActivity::Idle
+            };
+            MiniAppPermissionDialog(prompt, activity, vm, palette);
+        } else if let Some(session) = state.active_session {
+            ActiveMiniAppDialog(session, state.status_message, state.error, vm, palette);
+        }
+    });
+}
+
+#[composable]
+fn MiniAppPermissionDialog(
+    prompt: MiniAppPermissionPrompt,
+    activity: LaunchActivity,
+    vm: Handle<MiniAppsViewModel>,
+    palette: CrangramPalette,
+) {
+    let launching = activity == LaunchActivity::Launching;
+    let write_consent = rememberMutableStateOf(|| WriteAccessConsent::Declined);
+    let host_label = prompt
+        .url
+        .as_deref()
+        .map(mini_app_display_host)
+        .unwrap_or_else(|| "Telegram Mini App".to_owned());
+
+    crate::glass::GlassDialog(
+        DialogSpec::default().with_alignment(Alignment::CENTER),
+        move |_| vm.get().on_cancel_prompt(),
+        move || {
+            let prompt = prompt.clone();
+            let host_label = host_label.clone();
+            Box(
+                glass_modal_modifier(
+                    Modifier::empty()
+                        .padding_symmetric(8.0, 0.0)
+                        .test_tag("mini-app-permission-dialog")
+                        .width_in(0.0, 420.0),
+                    20.0,
+                    palette,
+                )
+                .clip_to_bounds(),
+                BoxSpec::new(),
+                move || {
+                    let title = prompt.title.clone();
+                    let bot_name = prompt.bot_name.clone();
+                    let host = host_label.clone();
+                    let req_write = prompt.requests_write_access;
+                    let needs_install = prompt.needs_attach_install;
+                    let side_disclaimer = prompt.side_menu_disclaimer;
+                    let consent = write_consent.get();
+                    Column(
+                        Modifier::empty().fill_max_width().padding(20.0),
+                        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
+                        move || {
+                            Text(
+                                format!("Open Mini App · {title}"),
+                                Modifier::empty(),
+                                text_style(17.0, FontWeight::BOLD, palette.text_primary),
+                            );
+                            Text(
+                                format!("Bot: {bot_name} · Origin: {host}"),
+                                Modifier::empty().test_tag("mini-app-permission-origin"),
+                                text_style(12.5, FontWeight::MEDIUM, palette.accent_text),
+                            );
+                            Text(
+                                "This Mini App will receive your public Telegram display name, language, and theme colors. Paid Telegram Stars and wallet payments are never authorized.",
+                                Modifier::empty(),
+                                text_style(12.0, FontWeight::NORMAL, palette.text_secondary),
+                            );
+                            if needs_install {
+                                Text(
+                                    "Launching will also add this bot to your attachment menu.",
+                                    Modifier::empty(),
+                                    text_style(12.0, FontWeight::MEDIUM, palette.text_primary),
+                                );
+                            }
+                            if side_disclaimer {
+                                Text(
+                                    "This bot is provided by a third-party developer outside Telegram.",
+                                    Modifier::empty(),
+                                    text_style(11.5, FontWeight::NORMAL, palette.warning_amber),
+                                );
+                            }
+                            if req_write {
+                                let granted = consent == WriteAccessConsent::Granted;
+                                PillButton(
+                                    if granted {
+                                        "Allow bot to send messages: Granted"
+                                    } else {
+                                        "Allow bot to send messages: Declined"
+                                    }
+                                    .to_owned(),
+                                    if granted {
+                                        palette.accent_soft
+                                    } else {
+                                        palette.surface
+                                    },
+                                    palette.accent_text,
+                                    Modifier::empty()
+                                        .fill_max_width()
+                                        .semantics(move |cfg| cfg.selected = Some(granted))
+                                        .test_tag("mini-app-write-toggle"),
+                                    move || {
+                                        write_consent.set(if granted {
+                                            WriteAccessConsent::Declined
+                                        } else {
+                                            WriteAccessConsent::Granted
+                                        });
+                                    },
+                                );
+                            }
+                            Row(
+                                Modifier::empty().fill_max_width(),
+                                RowSpec::new()
+                                    .horizontal_arrangement(LinearArrangement::SpacedBy(8.0)),
+                                move || {
+                                    PillButton(
+                                        "Cancel".to_owned(),
+                                        palette.surface,
+                                        palette.text_primary,
+                                        Modifier::empty()
+                                            .weight(1.0)
+                                            .test_tag("mini-app-permission-cancel"),
+                                        move || vm.get().on_cancel_prompt(),
+                                    );
+                                    PillButtonEnabled(
+                                        if launching {
+                                            "Launching..."
+                                        } else {
+                                            "Launch Mini App"
+                                        }
+                                        .to_owned(),
+                                        palette.accent,
+                                        palette.text_on_accent,
+                                        !launching,
+                                        Modifier::empty()
+                                            .weight(1.0)
+                                            .test_tag("mini-app-permission-confirm"),
+                                        move || vm.get().on_confirm_launch(consent),
+                                    );
+                                },
+                            );
+                        },
+                    );
+                },
+            );
+        },
+    );
+}
+
+#[composable]
+fn ActiveMiniAppDialog(
+    session: ActiveMiniAppSession,
+    status_message: Option<String>,
+    error: Option<String>,
+    vm: Handle<MiniAppsViewModel>,
+    palette: CrangramPalette,
+) {
+    let host = mini_app_display_host(&session.url);
+    crate::glass::GlassDialog(
+        DialogSpec::default().with_alignment(Alignment::CENTER),
+        move |_| vm.get().on_request_close(),
+        move || {
+            let session = session.clone();
+            let status_message = status_message.clone();
+            let error = error.clone();
+            let host = host.clone();
+            Box(
+                glass_modal_modifier(
+                    Modifier::empty()
+                        .padding_symmetric(8.0, 0.0)
+                        .test_tag("mini-app-session-dialog")
+                        .width_in(0.0, 460.0),
+                    20.0,
+                    palette,
+                )
+                .clip_to_bounds(),
+                BoxSpec::new(),
+                move || {
+                    let title = session.title.clone();
+                    let bot_name = session.bot_name.clone();
+                    let url = session.url.clone();
+                    let host = host.clone();
+                    let query_id = session.query_id;
+                    let guard = session.close_guard;
+                    let pending_close = session.close_confirmation_pending;
+                    let status_message = status_message.clone();
+                    let error = error.clone();
+                    Column(
+                        Modifier::empty().fill_max_width().padding(20.0),
+                        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
+                        move || {
+                            let hdr_title = title.clone();
+                            Row(
+                                Modifier::empty().fill_max_width(),
+                                RowSpec::new()
+                                    .horizontal_arrangement(LinearArrangement::SpaceBetween)
+                                    .vertical_alignment(VerticalAlignment::CenterVertically),
+                                move || {
+                                    Text(
+                                        hdr_title.clone(),
+                                        Modifier::empty().weight(1.0),
+                                        text_style(17.0, FontWeight::BOLD, palette.text_primary),
+                                    );
+                                    VectorIconButton(
+                                        IconKind::Close,
+                                        IconButtonSpec::round(
+                                            palette.surface,
+                                            palette.text_secondary,
+                                            34.0,
+                                        ),
+                                        move || vm.get().on_request_close(),
+                                    );
+                                },
+                            );
+                            Text(
+                                format!("{bot_name} · HTTPS · {host}"),
+                                Modifier::empty().test_tag("mini-app-session-host"),
+                                text_style(12.5, FontWeight::MEDIUM, palette.accent_text),
+                            );
+                            if let Some(err) = error.clone() {
+                                Text(
+                                    err,
+                                    Modifier::empty(),
+                                    text_style(12.0, FontWeight::MEDIUM, palette.danger_red),
+                                );
+                            } else if let Some(msg) = status_message.clone() {
+                                Text(
+                                    msg,
+                                    Modifier::empty(),
+                                    text_style(12.0, FontWeight::MEDIUM, palette.accent_text),
+                                );
+                            }
+                            let url_box = url.clone();
+                            Box(
+                                Modifier::empty()
+                                    .fill_max_width()
+                                    .background(palette.surface)
+                                    .rounded_corners(12.0)
+                                    .padding(12.0),
+                                BoxSpec::new(),
+                                move || {
+                                    let url_display = url_box.clone();
+                                    let url_open = url_box.clone();
+                                    Column(
+                                        Modifier::empty().fill_max_width(),
+                                        ColumnSpec::new()
+                                            .vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
+                                        move || {
+                                            Text(
+                                                url_display.clone(),
+                                                Modifier::empty(),
+                                                text_style(
+                                                    11.5,
+                                                    FontWeight::NORMAL,
+                                                    palette.text_secondary,
+                                                ),
+                                            );
+                                            let open_target = url_open.clone();
+                                            let uri = local_uri_handler().current();
+                                            PillButton(
+                                                "Open Verified Mini App in Browser".to_owned(),
+                                                palette.accent,
+                                                palette.text_on_accent,
+                                                Modifier::empty()
+                                                    .fill_max_width()
+                                                    .test_tag("mini-app-open-browser"),
+                                                move || {
+                                                    if let Err(err) = uri.open_uri(&open_target) {
+                                                        log::warn!(
+                                                            "failed to open Mini App URL: {err}"
+                                                        );
+                                                    }
+                                                },
+                                            );
+                                        },
+                                    );
+                                },
+                            );
+                            let require_confirm = guard == MiniAppCloseGuard::RequireConfirm;
+                            Row(
+                                Modifier::empty().fill_max_width(),
+                                RowSpec::new()
+                                    .horizontal_arrangement(LinearArrangement::SpacedBy(8.0)),
+                                move || {
+                                    PillButton(
+                                        if require_confirm {
+                                            "Close Guard: On"
+                                        } else {
+                                            "Close Guard: Off"
+                                        }
+                                        .to_owned(),
+                                        if require_confirm {
+                                            palette.accent_soft
+                                        } else {
+                                            palette.surface
+                                        },
+                                        palette.accent_text,
+                                        Modifier::empty()
+                                            .weight(1.0)
+                                            .test_tag("mini-app-close-guard-toggle"),
+                                        move || {
+                                            vm.get().on_set_close_guard(if require_confirm {
+                                                MiniAppCloseGuard::AllowImmediate
+                                            } else {
+                                                MiniAppCloseGuard::RequireConfirm
+                                            });
+                                        },
+                                    );
+                                    if query_id.is_some() {
+                                        PillButton(
+                                            "Keep Alive".to_owned(),
+                                            palette.surface,
+                                            palette.accent_text,
+                                            Modifier::empty().test_tag("mini-app-prolong-btn"),
+                                            move || vm.get().on_prolong(),
+                                        );
+                                    }
+                                    PillButton(
+                                        "Close".to_owned(),
+                                        palette.danger_soft,
+                                        palette.danger_red,
+                                        Modifier::empty().test_tag("mini-app-close-btn"),
+                                        move || vm.get().on_request_close(),
+                                    );
+                                },
+                            );
+                            if pending_close {
+                                Column(
+                                    Modifier::empty()
+                                        .fill_max_width()
+                                        .background(palette.danger_soft)
+                                        .rounded_corners(12.0)
+                                        .padding(12.0)
+                                        .test_tag("mini-app-close-confirm-card"),
+                                    ColumnSpec::new()
+                                        .vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
+                                    move || {
+                                        Text(
+                                            "Close this Mini App? Unsaved changes inside the Mini App may be lost.",
+                                            Modifier::empty(),
+                                            text_style(
+                                                12.5,
+                                                FontWeight::MEDIUM,
+                                                palette.text_primary,
+                                            ),
+                                        );
+                                        Row(
+                                            Modifier::empty().fill_max_width(),
+                                            RowSpec::new().horizontal_arrangement(
+                                                LinearArrangement::SpacedBy(8.0),
+                                            ),
+                                            move || {
+                                                PillButton(
+                                                    "Keep Open".to_owned(),
+                                                    palette.surface,
+                                                    palette.text_primary,
+                                                    Modifier::empty()
+                                                        .weight(1.0)
+                                                        .test_tag("mini-app-close-cancel-btn"),
+                                                    move || vm.get().on_cancel_close(),
+                                                );
+                                                PillButton(
+                                                    "Close Mini App".to_owned(),
+                                                    palette.danger_red,
+                                                    palette.text_on_accent,
+                                                    Modifier::empty()
+                                                        .weight(1.0)
+                                                        .test_tag("mini-app-close-confirm-btn"),
+                                                    move || vm.get().on_confirm_close(),
+                                                );
+                                            },
+                                        );
+                                    },
+                                );
+                            }
+                        },
+                    );
+                },
+            );
+        },
+    );
+}
+
+#[composable]
+pub(crate) fn AttachMenuBotsDialog(
+    services: Handle<AppServices>,
+    active_chat: Option<ChatId>,
+    palette: CrangramPalette,
+    on_dismiss: Callback,
+) {
+    let vm = viewModel("attach-menu-bots", move |scope| {
+        MiniAppsViewModel::new(scope, services.get().telegram.clone())
+    });
+    let state = vm.get().state().collectAsStateWithLifecycle().get();
+    let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
+    let dismiss_bg = on_dismiss.clone();
+
+    crate::glass::GlassDialog(
+        DialogSpec::default().with_alignment(Alignment::CENTER),
+        move |_| dismiss_bg.call(),
+        move || {
+            let state = state.clone();
+            let close = on_dismiss.clone();
+            Box(
+                glass_modal_modifier(
+                    Modifier::empty()
+                        .padding_symmetric(8.0, 0.0)
+                        .test_tag("attach-menu-bots-dialog")
+                        .width_in(0.0, 440.0)
+                        .height_in(0.0, 620.0),
+                    20.0,
+                    palette,
+                )
+                .clip_to_bounds(),
+                BoxSpec::new(),
+                move || {
+                    let state = state.clone();
+                    let close_hdr = close.clone();
+                    Column(
+                        Modifier::empty()
+                            .fill_max_width()
+                            .vertical_scroll(scroll, false)
+                            .padding(20.0),
+                        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
+                        move || {
+                            let close_row = close_hdr.clone();
+                            Row(
+                                Modifier::empty().fill_max_width(),
+                                RowSpec::new()
+                                    .horizontal_arrangement(LinearArrangement::SpaceBetween)
+                                    .vertical_alignment(VerticalAlignment::CenterVertically),
+                                move || {
+                                    Text(
+                                        "Mini Apps & Attachment Menu",
+                                        Modifier::empty().weight(1.0),
+                                        text_style(17.0, FontWeight::BOLD, palette.text_primary),
+                                    );
+                                    let close = close_row.clone();
+                                    VectorIconButton(
+                                        IconKind::Close,
+                                        IconButtonSpec::round(
+                                            palette.surface,
+                                            palette.text_secondary,
+                                            34.0,
+                                        ),
+                                        move || close.call(),
+                                    );
+                                },
+                            );
+                            if let Some(err) = state.error.clone() {
+                                Text(
+                                    err,
+                                    Modifier::empty().test_tag("attach-menu-error"),
+                                    text_style(12.0, FontWeight::MEDIUM, palette.danger_red),
+                                );
+                            } else if let Some(msg) = state.status_message.clone() {
+                                Text(
+                                    msg,
+                                    Modifier::empty().test_tag("attach-menu-status"),
+                                    text_style(12.0, FontWeight::MEDIUM, palette.accent_text),
+                                );
+                            }
+                            Row(
+                                Modifier::empty().fill_max_width(),
+                                RowSpec::new()
+                                    .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
+                                    .vertical_alignment(VerticalAlignment::CenterVertically),
+                                move || {
+                                    if state.loading_attach_menu {
+                                        CircularProgressIndicator(
+                                            Modifier::empty().size_points(16.0, 16.0),
+                                            palette.accent,
+                                            2.0,
+                                        );
+                                    }
+                                    PillButton(
+                                        if state.loading_attach_menu {
+                                            "Loading Mini Apps..."
+                                        } else {
+                                            "Refresh Attachment-Menu Bots"
+                                        }
+                                        .to_owned(),
+                                        palette.accent_soft,
+                                        palette.accent_text,
+                                        Modifier::empty()
+                                            .weight(1.0)
+                                            .test_tag("attach-menu-refresh-btn"),
+                                        move || vm.get().on_load_attach_menu(),
+                                    );
+                                },
+                            );
+                            if state.attach_menu_bots.is_empty() {
+                                Text(
+                                    "No attachment-menu Mini Apps loaded yet. Tap Refresh to sync bots available for your account.",
+                                    Modifier::empty(),
+                                    text_style(12.0, FontWeight::NORMAL, palette.text_secondary),
+                                );
+                            } else {
+                                for bot in &state.attach_menu_bots {
+                                    let entry = bot.clone();
+                                    let activity = if state.toggling_bot_id == Some(entry.bot_id) {
+                                        ToggleActivity::Updating
+                                    } else {
+                                        ToggleActivity::Idle
+                                    };
+                                    key(entry.bot_id, move || {
+                                        AttachMenuBotRow(
+                                            entry.clone(),
+                                            active_chat,
+                                            activity,
+                                            vm,
+                                            palette,
+                                        );
+                                    });
+                                }
+                            }
+                        },
+                    );
+                    CrangramVerticalScrollbar(
+                        scroll,
+                        palette,
+                        Modifier::empty().align(Alignment::CENTER_END),
+                    );
+                },
+            );
+        },
+    );
+}
+
+#[composable]
+fn AttachMenuBotRow(
+    bot: AttachMenuBotEntry,
+    active_chat: Option<ChatId>,
+    activity: ToggleActivity,
+    vm: Handle<MiniAppsViewModel>,
+    palette: CrangramPalette,
+) {
+    let toggling = activity == ToggleActivity::Updating;
+    let bot_id = bot.bot_id;
+    let launch_chat = active_chat.unwrap_or(ChatId::User(bot_id));
+    let compatible = bot.supports_chat(launch_chat);
+    let installed = !bot.inactive;
+    let title = bot.short_name.clone();
+    let subtitle = match &bot.username {
+        Some(u) => format!("{} · @{u}", bot.display_name),
+        None => bot.display_name.clone(),
+    };
+    let display_name = bot.display_name;
+    let short_name = bot.short_name;
+
+    Column(
+        Modifier::empty()
+            .fill_max_width()
+            .background(palette.surface)
+            .rounded_corners(12.0)
+            .padding(12.0),
+        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(6.0)),
+        move || {
+            Text(
+                title.clone(),
+                Modifier::empty(),
+                text_style(13.5, FontWeight::SEMI_BOLD, palette.text_primary),
+            );
+            Text(
+                subtitle.clone(),
+                Modifier::empty(),
+                text_style(11.5, FontWeight::NORMAL, palette.text_secondary),
+            );
+            let launch_bot_name = display_name.clone();
+            let launch_title = short_name.clone();
+            Row(
+                Modifier::empty().fill_max_width(),
+                RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(8.0)),
+                move || {
+                    PillButtonEnabled(
+                        if toggling {
+                            "Updating..."
+                        } else if installed {
+                            "Remove from Menu"
+                        } else {
+                            "Add to Attach Menu"
+                        }
+                        .to_owned(),
+                        if installed {
+                            palette.danger_soft
+                        } else {
+                            palette.surface_elevated
+                        },
+                        if installed {
+                            palette.danger_red
+                        } else {
+                            palette.accent_text
+                        },
+                        !toggling,
+                        Modifier::empty()
+                            .weight(1.0)
+                            .test_tag(format!("attach-bot-toggle-{bot_id}")),
+                        move || {
+                            let action = if installed {
+                                AttachMenuToggleAction::Remove
+                            } else {
+                                AttachMenuToggleAction::Install(WriteAccessConsent::Declined)
+                            };
+                            vm.get().on_toggle_attach_bot(bot_id, action);
+                        },
+                    );
+                    let req_bot_name = launch_bot_name.clone();
+                    let req_title = launch_title.clone();
+                    PillButtonEnabled(
+                        "Launch".to_owned(),
+                        palette.accent,
+                        palette.text_on_accent,
+                        compatible,
+                        Modifier::empty().test_tag(format!("attach-bot-launch-{bot_id}")),
+                        move || {
+                            vm.get().on_prompt_launch(MiniAppLaunchRequest {
+                                chat: launch_chat,
+                                bot_id,
+                                bot_name: req_bot_name.clone(),
+                                title: req_title.clone(),
+                                url: None,
+                                start_param: None,
+                                source: MiniAppLaunchSource::AttachMenu,
+                            });
+                        },
+                    );
+                },
+            );
+        },
+    );
+}

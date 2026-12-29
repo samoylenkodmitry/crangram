@@ -1,0 +1,704 @@
+// Liquid Glass interactive dice cards, message effect badges/bursts, animated reaction
+// bursts, and unified Dice / Effects / Custom Emoji Packs picker sheet (`C08`).
+
+use std::sync::Arc;
+
+use crangram_client::{
+    ChatId, CustomEmojiPackSummary, EffectsDiceEmojiState, INTERACTIVE_DICE_EMOTICONS,
+    decode_dice_outcome,
+};
+use cranpose::{
+    prelude::{
+        Alignment, Box, BoxSpec, Column, ColumnSpec, LinearArrangement, Modifier, Point,
+        RoundedCornerShape, Row, RowSpec, Text, TextFieldState, TextWithOptions, VerticalAlignment,
+        composable, rememberMutableStateOf,
+    },
+    text::FontWeight,
+    widgets::CircularProgressIndicator,
+};
+use cranpose_coroflow::Handle;
+
+use crate::{
+    icons::{IconButtonSpec, IconKind, VectorIconButton},
+    presentation::ChatViewModel,
+    theme::{CrangramPalette, text_style},
+    widgets::{
+        Callback, GlassHairline, PillButton, PillButtonEnabled, glass_modal_modifier,
+        single_line_options,
+    },
+};
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct DiceBubbleData {
+    pub(crate) chat: ChatId,
+    pub(crate) message_id: i64,
+    pub(crate) emoticon: String,
+    pub(crate) value: i32,
+    pub(crate) outgoing: bool,
+}
+
+#[composable]
+pub(crate) fn DiceBubbleCard(
+    data: DiceBubbleData,
+    palette: CrangramPalette,
+    vm: Handle<ChatViewModel>,
+) {
+    let outcome = decode_dice_outcome(&data.emoticon, data.value);
+    let chat = data.chat;
+    let message_id = data.message_id;
+    let emoticon = outcome.emoticon.clone();
+    let label = outcome.label.clone();
+    let is_win = outcome.is_win;
+    let slot_reels = outcome.slot_reels;
+    let card_bg = if is_win {
+        palette.accent_soft
+    } else if data.outgoing {
+        palette.bubble_out_reply_bg
+    } else {
+        palette.surface.with_alpha(0.55)
+    };
+    let border_color = if is_win {
+        palette.accent.with_alpha(0.65)
+    } else {
+        palette.divider.with_alpha(0.45)
+    };
+
+    Column(
+        Modifier::empty()
+            .fill_max_width()
+            .rounded_corners(14.0)
+            .background(card_bg)
+            .border(1.0, border_color, RoundedCornerShape::uniform(14.0))
+            .padding_symmetric(12.0, 10.0)
+            .test_tag(format!("dice-card-{message_id}")),
+        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
+        move || {
+            let emoji_row = emoticon.clone();
+            let label_row = label.clone();
+            Row(
+                Modifier::empty().fill_max_width(),
+                RowSpec::new()
+                    .horizontal_arrangement(LinearArrangement::SpacedBy(10.0))
+                    .vertical_alignment(VerticalAlignment::CenterVertically),
+                move || {
+                    let emoji_col = emoji_row.clone();
+                    let label_col = label_row.clone();
+                    Box(
+                        Modifier::empty()
+                            .size_points(44.0, 44.0)
+                            .rounded_corners(12.0)
+                            .background(palette.surface_elevated),
+                        BoxSpec::new().content_alignment(Alignment::CENTER),
+                        move || {
+                            Text(
+                                emoji_col.clone(),
+                                Modifier::empty(),
+                                text_style(24.0, FontWeight::BOLD, palette.text_primary),
+                            );
+                        },
+                    );
+                    Column(
+                        Modifier::empty().weight(1.0),
+                        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(2.0)),
+                        move || {
+                            TextWithOptions(
+                                label_col.clone(),
+                                Modifier::empty(),
+                                text_style(
+                                    14.5,
+                                    FontWeight::BOLD,
+                                    if is_win {
+                                        palette.accent_text
+                                    } else {
+                                        palette.text_primary
+                                    },
+                                ),
+                                single_line_options(),
+                            );
+                            if let Some(reels) = slot_reels {
+                                Row(
+                                    Modifier::empty().test_tag(format!("dice-slots-{message_id}")),
+                                    RowSpec::new()
+                                        .horizontal_arrangement(LinearArrangement::SpacedBy(4.0)),
+                                    move || {
+                                        for symbol in reels {
+                                            Box(
+                                                Modifier::empty()
+                                                    .rounded_corners(6.0)
+                                                    .background(palette.surface_elevated)
+                                                    .padding_symmetric(6.0, 2.0),
+                                                BoxSpec::new().content_alignment(Alignment::CENTER),
+                                                move || {
+                                                    Text(
+                                                        symbol,
+                                                        Modifier::empty(),
+                                                        text_style(
+                                                            12.0,
+                                                            FontWeight::BOLD,
+                                                            palette.text_primary,
+                                                        ),
+                                                    );
+                                                },
+                                            );
+                                        }
+                                    },
+                                );
+                            }
+                        },
+                    );
+                },
+            );
+
+            if !chat.is_secret() {
+                let reroll_emoji = emoticon.clone();
+                PillButton(
+                    "Roll again".to_owned(),
+                    palette.surface_elevated,
+                    palette.accent_text,
+                    Modifier::empty().test_tag(format!("dice-reroll-{message_id}")),
+                    move || {
+                        vm.get().on_send_dice(chat, reroll_emoji.clone(), None);
+                    },
+                );
+            }
+        },
+    );
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct MessageEffectBadgeData {
+    pub(crate) chat: ChatId,
+    pub(crate) message_id: i64,
+    pub(crate) effect_id: i64,
+    pub(crate) emoticon: String,
+    pub(crate) playing: bool,
+}
+
+#[composable]
+pub(crate) fn MessageEffectBadge(
+    data: MessageEffectBadgeData,
+    palette: CrangramPalette,
+    vm: Handle<ChatViewModel>,
+) {
+    let chat = data.chat;
+    let message_id = data.message_id;
+    let effect_id = data.effect_id;
+    let bg = if data.playing {
+        palette.accent
+    } else {
+        palette.accent_soft
+    };
+    let fg = if data.playing {
+        palette.text_on_accent
+    } else {
+        palette.accent_text
+    };
+    let label = if data.playing {
+        format!("{} Playing effect", data.emoticon)
+    } else {
+        format!("{} Effect", data.emoticon)
+    };
+    PillButton(
+        label,
+        bg,
+        fg,
+        Modifier::empty().test_tag(format!("msg-effect-{message_id}")),
+        move || {
+            vm.get()
+                .on_replay_message_effect(chat, message_id, effect_id);
+        },
+    );
+}
+
+#[composable]
+pub(crate) fn ReactionBurstBadge(message_id: i64, emoji: String, palette: CrangramPalette) {
+    Box(
+        Modifier::empty()
+            .rounded_corners(10.0)
+            .background(palette.accent)
+            .padding_symmetric(8.0, 2.0)
+            .test_tag(format!("reaction-burst-{message_id}")),
+        BoxSpec::new().content_alignment(Alignment::CENTER),
+        move || {
+            Text(
+                format!("{emoji} ✨"),
+                Modifier::empty(),
+                text_style(11.5, FontWeight::BOLD, palette.text_on_accent),
+            );
+        },
+    );
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum C08Tab {
+    Dice,
+    Effects,
+    EmojiPacks,
+}
+
+#[composable]
+pub(crate) fn EffectsDiceEmojiSheet(
+    chat: ChatId,
+    state: Arc<EffectsDiceEmojiState>,
+    palette: CrangramPalette,
+    vm: Handle<ChatViewModel>,
+    on_close: Callback,
+) {
+    let active_tab = rememberMutableStateOf(|| C08Tab::Dice);
+    let search_field = rememberMutableStateOf(|| TextFieldState::new(""));
+    let tab = active_tab.get();
+    let state_modal = Arc::clone(&state);
+
+    crate::list_actions::ActionDialog(on_close.clone(), move |place| {
+        let state_col = Arc::clone(&state_modal);
+        let close_hdr = on_close.clone();
+        let close_body = on_close.clone();
+        Column(
+            glass_modal_modifier(
+                place.width_in(300.0, 480.0).test_tag("c08-picker-sheet"),
+                22.0,
+                palette,
+            )
+            .padding(16.0),
+            ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
+            move || {
+                let close_btn = close_hdr.clone();
+                Row(
+                    Modifier::empty().fill_max_width(),
+                    RowSpec::new()
+                        .horizontal_arrangement(LinearArrangement::SpaceBetween)
+                        .vertical_alignment(VerticalAlignment::CenterVertically),
+                    move || {
+                        Text(
+                            "Dice, Effects & Emoji Packs",
+                            Modifier::empty(),
+                            text_style(15.5, FontWeight::BOLD, palette.text_primary),
+                        );
+                        let close_click = close_btn.clone();
+                        Box(
+                            Modifier::empty().test_tag("c08-picker-close"),
+                            BoxSpec::new(),
+                            move || {
+                                let c = close_click.clone();
+                                VectorIconButton(
+                                    IconKind::Close,
+                                    IconButtonSpec::round(
+                                        palette.surface_elevated,
+                                        palette.text_primary,
+                                        32.0,
+                                    ),
+                                    move || c.call(),
+                                );
+                            },
+                        );
+                    },
+                );
+
+                Row(
+                    Modifier::empty().fill_max_width(),
+                    RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(6.0)),
+                    move || {
+                        for (kind, label, tag) in [
+                            (C08Tab::Dice, "Dice", "c08-tab-dice"),
+                            (C08Tab::Effects, "Effects", "c08-tab-effects"),
+                            (C08Tab::EmojiPacks, "Emoji Packs", "c08-tab-emoji-packs"),
+                        ] {
+                            let selected = tab == kind;
+                            PillButton(
+                                label.to_owned(),
+                                if selected {
+                                    palette.accent
+                                } else {
+                                    palette.surface_elevated
+                                },
+                                if selected {
+                                    palette.text_on_accent
+                                } else {
+                                    palette.text_primary
+                                },
+                                Modifier::empty().test_tag(tag),
+                                move || {
+                                    active_tab.set(kind);
+                                    if kind == C08Tab::Effects {
+                                        vm.get().on_load_message_effects();
+                                    } else if kind == C08Tab::EmojiPacks {
+                                        vm.get().on_load_custom_emoji_packs();
+                                    }
+                                },
+                            );
+                        }
+                    },
+                );
+
+                GlassHairline(palette, 0.0, 0.0);
+
+                if let Some(err) = state_col.error.as_ref() {
+                    Text(
+                        err.clone(),
+                        Modifier::empty().test_tag("c08-error-banner"),
+                        text_style(12.5, FontWeight::MEDIUM, palette.danger_red),
+                    );
+                }
+
+                match tab {
+                    C08Tab::Dice => DicePickerTab(chat, palette, vm, close_body.clone()),
+                    C08Tab::Effects => EffectsPickerTab(chat, Arc::clone(&state_col), palette, vm),
+                    C08Tab::EmojiPacks => {
+                        EmojiPacksTab(Arc::clone(&state_col), search_field.get(), palette, vm);
+                    }
+                }
+            },
+        );
+    });
+}
+
+#[composable]
+fn DicePickerTab(
+    chat: ChatId,
+    palette: CrangramPalette,
+    vm: Handle<ChatViewModel>,
+    on_close: Callback,
+) {
+    Column(
+        Modifier::empty().fill_max_width(),
+        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
+        move || {
+            for (idx, &(emoticon, title)) in INTERACTIVE_DICE_EMOTICONS.iter().enumerate() {
+                let close = on_close.clone();
+                Row(
+                    Modifier::empty()
+                        .fill_max_width()
+                        .rounded_corners(12.0)
+                        .background(palette.surface)
+                        .padding_symmetric(12.0, 8.0)
+                        .test_tag(format!("c08-dice-{idx}"))
+                        .clickable(move |_: Point| {
+                            vm.get().on_send_dice(chat, emoticon.to_owned(), None);
+                            close.call();
+                        }),
+                    RowSpec::new()
+                        .horizontal_arrangement(LinearArrangement::SpacedBy(10.0))
+                        .vertical_alignment(VerticalAlignment::CenterVertically),
+                    move || {
+                        Text(
+                            emoticon,
+                            Modifier::empty(),
+                            text_style(20.0, FontWeight::BOLD, palette.text_primary),
+                        );
+                        Text(
+                            title,
+                            Modifier::empty().weight(1.0),
+                            text_style(14.0, FontWeight::MEDIUM, palette.text_primary),
+                        );
+                        Text(
+                            "Send",
+                            Modifier::empty(),
+                            text_style(12.5, FontWeight::SEMI_BOLD, palette.accent_text),
+                        );
+                    },
+                );
+            }
+        },
+    );
+}
+
+#[composable]
+fn EffectsPickerTab(
+    chat: ChatId,
+    state: Arc<EffectsDiceEmojiState>,
+    palette: CrangramPalette,
+    vm: Handle<ChatViewModel>,
+) {
+    let is_private = matches!(chat, ChatId::User(_));
+    let selected = state.selected_effect_id;
+    let loading = state.effects_loading;
+    let effects = state.available_effects.clone();
+
+    Column(
+        Modifier::empty().fill_max_width(),
+        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
+        move || {
+            if !is_private {
+                Text(
+                    "Message effects are available in private 1-to-1 chats",
+                    Modifier::empty(),
+                    text_style(12.5, FontWeight::MEDIUM, palette.text_secondary),
+                );
+            }
+            if selected.is_some() {
+                PillButton(
+                    "Clear armed effect".to_owned(),
+                    palette.surface_elevated,
+                    palette.text_primary,
+                    Modifier::empty().test_tag("c08-effect-clear"),
+                    move || vm.get().on_select_message_effect(None),
+                );
+            }
+            if loading && effects.is_empty() {
+                Row(
+                    Modifier::empty().fill_max_width().padding_vertical(12.0),
+                    RowSpec::new()
+                        .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
+                        .vertical_alignment(VerticalAlignment::CenterVertically),
+                    move || {
+                        CircularProgressIndicator(
+                            Modifier::empty().size_points(18.0, 18.0),
+                            palette.accent,
+                            2.0,
+                        );
+                        Text(
+                            "Loading message effects…",
+                            Modifier::empty(),
+                            text_style(13.0, FontWeight::MEDIUM, palette.text_secondary),
+                        );
+                    },
+                );
+                return;
+            }
+            if effects.is_empty() {
+                Text(
+                    "No message effects loaded yet",
+                    Modifier::empty(),
+                    text_style(13.0, FontWeight::MEDIUM, palette.text_secondary),
+                );
+                return;
+            }
+            for item in effects.iter().take(10) {
+                let id = item.id;
+                let emoji = item.emoticon.clone();
+                let is_selected = selected == Some(id);
+                let premium = item.premium_required;
+                let status_label = if is_selected {
+                    "Armed"
+                } else if premium {
+                    "Premium"
+                } else {
+                    "Free"
+                };
+                Row(
+                    Modifier::empty()
+                        .fill_max_width()
+                        .rounded_corners(12.0)
+                        .background(if is_selected {
+                            palette.accent_soft
+                        } else {
+                            palette.surface
+                        })
+                        .padding_symmetric(12.0, 8.0)
+                        .test_tag(format!("c08-effect-{id}"))
+                        .clickable(move |_: Point| {
+                            if is_selected {
+                                vm.get().on_select_message_effect(None);
+                            } else {
+                                vm.get().on_select_message_effect(Some(id));
+                            }
+                        }),
+                    RowSpec::new()
+                        .horizontal_arrangement(LinearArrangement::SpacedBy(10.0))
+                        .vertical_alignment(VerticalAlignment::CenterVertically),
+                    move || {
+                        Text(
+                            emoji.clone(),
+                            Modifier::empty(),
+                            text_style(18.0, FontWeight::BOLD, palette.text_primary),
+                        );
+                        Text(
+                            format!("Effect #{id}"),
+                            Modifier::empty().weight(1.0),
+                            text_style(13.5, FontWeight::MEDIUM, palette.text_primary),
+                        );
+                        Text(
+                            status_label,
+                            Modifier::empty(),
+                            text_style(
+                                12.0,
+                                FontWeight::SEMI_BOLD,
+                                if premium {
+                                    palette.text_secondary
+                                } else {
+                                    palette.accent_text
+                                },
+                            ),
+                        );
+                    },
+                );
+            }
+        },
+    );
+}
+
+#[composable]
+fn EmojiPacksTab(
+    state: Arc<EffectsDiceEmojiState>,
+    search_state: TextFieldState,
+    palette: CrangramPalette,
+    vm: Handle<ChatViewModel>,
+) {
+    let packs: Vec<CustomEmojiPackSummary> = if !state.emoji_pack_search_query.is_empty() {
+        state.searched_emoji_packs.clone()
+    } else if !state.featured_emoji_packs.is_empty() {
+        state.featured_emoji_packs.clone()
+    } else {
+        state.installed_emoji_packs.clone()
+    };
+    let matches = state.matched_custom_emojis.clone();
+    let loading = state.emoji_packs_loading;
+
+    Column(
+        Modifier::empty().fill_max_width(),
+        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
+        move || {
+            Row(
+                Modifier::empty().fill_max_width(),
+                RowSpec::new()
+                    .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
+                    .vertical_alignment(VerticalAlignment::CenterVertically),
+                move || {
+                    cranpose::prelude::BasicTextField(
+                        search_state,
+                        Modifier::empty()
+                            .weight(1.0)
+                            .rounded_corners(10.0)
+                            .background(palette.surface)
+                            .padding_symmetric(10.0, 8.0)
+                            .test_tag("c08-emoji-pack-search"),
+                        text_style(13.5, FontWeight::NORMAL, palette.text_primary),
+                    );
+                    PillButtonEnabled(
+                        "Search".to_owned(),
+                        palette.accent,
+                        palette.text_on_accent,
+                        true,
+                        Modifier::empty().test_tag("c08-emoji-pack-search-btn"),
+                        move || {
+                            vm.get().on_search_custom_emoji_packs(search_state.text());
+                        },
+                    );
+                },
+            );
+
+            Row(
+                Modifier::empty().fill_max_width(),
+                RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(6.0)),
+                move || {
+                    for (idx, emoticon) in ["🔥", "❤️", "✨"].iter().enumerate() {
+                        let e = (*emoticon).to_owned();
+                        PillButton(
+                            format!("Match {emoticon}"),
+                            palette.surface_elevated,
+                            palette.text_primary,
+                            Modifier::empty().test_tag(format!("c08-emoticon-search-{idx}")),
+                            move || vm.get().on_search_custom_emoji_by_emoticon(e.clone()),
+                        );
+                    }
+                },
+            );
+
+            if !matches.is_empty() {
+                let preview: String = matches
+                    .iter()
+                    .take(8)
+                    .map(|m| m.alt.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                Text(
+                    format!("Custom emojis: {preview}"),
+                    Modifier::empty().test_tag("c08-custom-emoji-matches"),
+                    text_style(13.0, FontWeight::MEDIUM, palette.accent_text),
+                );
+            }
+
+            if loading && packs.is_empty() {
+                Text(
+                    "Searching custom emoji packs…",
+                    Modifier::empty(),
+                    text_style(12.5, FontWeight::MEDIUM, palette.text_secondary),
+                );
+                return;
+            }
+
+            if packs.is_empty() {
+                Text(
+                    "No custom emoji packs found",
+                    Modifier::empty(),
+                    text_style(12.5, FontWeight::MEDIUM, palette.text_secondary),
+                );
+                return;
+            }
+
+            for pack in packs.iter().take(6) {
+                let id = pack.id;
+                let access_hash = pack.access_hash;
+                let short_name = pack.short_name.clone();
+                let title = pack.title.clone();
+                let count = pack.count;
+                let installed = pack.installed;
+                let samples = pack.sample_emojis.join(" ");
+                Row(
+                    Modifier::empty()
+                        .fill_max_width()
+                        .rounded_corners(12.0)
+                        .background(palette.surface)
+                        .padding_symmetric(12.0, 8.0)
+                        .test_tag(format!("c08-emoji-pack-{id}")),
+                    RowSpec::new()
+                        .horizontal_arrangement(LinearArrangement::SpaceBetween)
+                        .vertical_alignment(VerticalAlignment::CenterVertically),
+                    move || {
+                        let title_col = title.clone();
+                        let samples_col = samples.clone();
+                        Column(
+                            Modifier::empty().weight(1.0),
+                            ColumnSpec::new()
+                                .vertical_arrangement(LinearArrangement::SpacedBy(2.0)),
+                            move || {
+                                TextWithOptions(
+                                    title_col.clone(),
+                                    Modifier::empty(),
+                                    text_style(13.5, FontWeight::SEMI_BOLD, palette.text_primary),
+                                    single_line_options(),
+                                );
+                                TextWithOptions(
+                                    if samples_col.is_empty() {
+                                        format!("{count} custom emojis")
+                                    } else {
+                                        format!("{samples_col} · {count} emojis")
+                                    },
+                                    Modifier::empty(),
+                                    text_style(12.0, FontWeight::NORMAL, palette.text_secondary),
+                                    single_line_options(),
+                                );
+                            },
+                        );
+                        if installed {
+                            PillButton(
+                                "Remove".to_owned(),
+                                palette.surface_elevated,
+                                palette.danger_red,
+                                Modifier::empty().test_tag(format!("c08-emoji-pack-remove-{id}")),
+                                move || {
+                                    vm.get().on_uninstall_custom_emoji_pack(id, access_hash);
+                                },
+                            );
+                        } else {
+                            let sn = short_name.clone();
+                            PillButton(
+                                "Install".to_owned(),
+                                palette.accent,
+                                palette.text_on_accent,
+                                Modifier::empty().test_tag(format!("c08-emoji-pack-install-{id}")),
+                                move || {
+                                    vm.get().on_install_custom_emoji_pack(
+                                        id,
+                                        access_hash,
+                                        sn.clone(),
+                                    );
+                                },
+                            );
+                        }
+                    },
+                );
+            }
+        },
+    );
+}

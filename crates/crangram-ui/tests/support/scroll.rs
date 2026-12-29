@@ -4,7 +4,7 @@ const STEP: f32 = 80.0;
 
 /// Turns the wheel over the open page until the middle of `tag` is in the upper `height` points.
 pub(crate) fn scroll_to(robot: &mut Robot, tag: &str, height: f32) {
-    for _ in 0..30 {
+    for _ in 0..80 {
         let middle = robot.find_by_tag(tag).center();
         let middle = middle.unwrap_or_else(|| panic!("no {tag} on screen"));
         if middle.y < height {

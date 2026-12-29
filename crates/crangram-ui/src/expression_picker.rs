@@ -4,7 +4,8 @@
 use std::sync::Arc;
 
 use crangram_client::{
-    GifSaveAction, GifSearchResultItem, StickerFavoriteAction, StickerGifCatalogState,
+    EmojiSuggestionCategoryKind, GifSaveAction, GifSearchResultItem, StickerFavoriteAction,
+    StickerGifCatalogState,
     model::{ChatId, ExpressionPickerState, SavedGifItem, StickerItem},
 };
 use cranpose::{
@@ -18,7 +19,7 @@ use cranpose::{
     text::FontWeight,
     widgets::{CircularProgressIndicator, FlowRow, FlowSpec},
 };
-use cranpose_coroflow::Handle;
+use cranpose_coroflow::{Handle, StateFlowCollect};
 
 use crate::{
     motion::rememberTouch,
@@ -64,6 +65,21 @@ pub(crate) fn ExpressionPickerPanel(
     let shelf = rememberMutableStateOf(|| StickerShelf::Pack);
     let show_packs = rememberMutableStateOf(|| false);
     let gif_query_state = remember(|| TextFieldState::new("")).with(|s| *s);
+    let suggest_query_state = remember(|| TextFieldState::new("")).with(|s| *s);
+    let suggestions = vm
+        .get()
+        .emoji_suggestions()
+        .collectAsStateWithLifecycle()
+        .get();
+    let catalog_requested = rememberMutableStateOf(|| false);
+    if !catalog_requested.get()
+        && suggestions.emoji_categories.is_empty()
+        && !suggestions.loading_catalog
+    {
+        catalog_requested.set(true);
+        vm.get()
+            .on_load_emoji_suggestions_catalog(suggestions.available_languages.clone());
+    }
     let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
     let sets_list_state = rememberLazyListState();
     let active_tab = tab.get();
@@ -149,6 +165,7 @@ pub(crate) fn ExpressionPickerPanel(
 
             let picker_body = Arc::clone(&picker);
             let catalog_body = Arc::clone(&catalog);
+            let suggestions_body = Arc::clone(&suggestions);
             Box(
                 Modifier::empty()
                     .fill_max_width()
@@ -158,6 +175,7 @@ pub(crate) fn ExpressionPickerPanel(
                 move || {
                     let picker_col = Arc::clone(&picker_body);
                     let catalog_col = Arc::clone(&catalog_body);
+                    let suggestions_col = Arc::clone(&suggestions_body);
                     Column(
                         Modifier::empty()
                             .fill_max_width()
@@ -166,9 +184,27 @@ pub(crate) fn ExpressionPickerPanel(
                         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(6.0)),
                         move || match active_tab {
                             ExpressionTab::Emoji => {
+                                crate::emoji_suggestions_ui::EmojiSuggestionsControls(
+                                    chat_id,
+                                    EmojiSuggestionCategoryKind::Emoji,
+                                    suggest_query_state,
+                                    composer_state,
+                                    Arc::clone(&suggestions_col),
+                                    palette,
+                                    vm,
+                                );
                                 EmojiGrid(composer_state, palette);
                             }
                             ExpressionTab::Stickers => {
+                                crate::emoji_suggestions_ui::EmojiSuggestionsControls(
+                                    chat_id,
+                                    EmojiSuggestionCategoryKind::Stickers,
+                                    suggest_query_state,
+                                    composer_state,
+                                    Arc::clone(&suggestions_col),
+                                    palette,
+                                    vm,
+                                );
                                 StickersGrid(
                                     chat_id,
                                     Arc::clone(&picker_col),

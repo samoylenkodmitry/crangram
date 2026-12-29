@@ -895,6 +895,31 @@ pub(crate) fn AttachmentView(
             },
             palette,
         ),
+        MessageAttachment::EphemeralMedia(summary) => {
+            crate::ephemeral_media_view::EphemeralMediaBubbleCard(
+                crate::ephemeral_media_view::EphemeralBubbleData {
+                    chat: ctx.chat,
+                    message_id: ctx.message_id,
+                    outgoing: ctx.outgoing,
+                    summary,
+                },
+                palette,
+                vm,
+            );
+        }
+        MessageAttachment::Dice { emoticon, value } => {
+            crate::effects_dice_emoji_ui::DiceBubbleCard(
+                crate::effects_dice_emoji_ui::DiceBubbleData {
+                    chat: ctx.chat,
+                    message_id: ctx.message_id,
+                    emoticon,
+                    value,
+                    outgoing: ctx.outgoing,
+                },
+                palette,
+                vm,
+            );
+        }
     }
 }
 

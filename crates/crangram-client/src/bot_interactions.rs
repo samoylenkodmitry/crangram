@@ -46,10 +46,14 @@ pub enum ReplyKeyboardButtonKind {
         /// Whether Telegram requested a quiz specifically.
         quiz: Option<bool>,
     },
-    /// Requests picking a peer.
+    /// Requests picking one or more peers matching a bot filter (`messages.sendBotRequestedPeer`).
     RequestPeer {
         /// Button identifier.
         button_id: i32,
+        /// Eligibility filter advertised by the bot.
+        filter: crate::RequestedPeerFilter,
+        /// Maximum number of peers the user may select (`1..=10`).
+        max_quantity: usize,
     },
     /// Opens a simple web view URL.
     WebView {
@@ -96,6 +100,15 @@ pub enum InlineButtonAction {
     },
     /// Opens an external or Telegram URL.
     Url(String),
+    /// Requests Telegram Website/Bot Login confirmation before opening the URL (`B03`).
+    UrlAuth {
+        /// Target website URL.
+        url: String,
+        /// Inline button identifier (`InlineButtonTypeUrlAuth.button_id`), if present.
+        button_id: Option<i32>,
+        /// Optional replacement label shown when forwarded.
+        fwd_text: Option<String>,
+    },
     /// Switches the composer to an inline query (`@bot <query>`).
     SwitchInline {
         /// Prefilled inline query text.

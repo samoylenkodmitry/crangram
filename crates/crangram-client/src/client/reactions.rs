@@ -175,6 +175,14 @@ pub(crate) fn handle_toggle_reaction(
     } else {
         Some(vec![reaction.to_tl()])
     };
+    let label = match &reaction {
+        ReactionKind::Emoji(e) => e.clone(),
+        ReactionKind::CustomEmoji(id) => c
+            .custom_emoji_alts
+            .get(id)
+            .cloned()
+            .unwrap_or_else(|| "✨".to_owned()),
+    };
     let req = functions::messages::SendReaction {
         big: false,
         add_to_recent: !already_chosen,
@@ -195,6 +203,15 @@ pub(crate) fn handle_toggle_reaction(
             },
         },
     );
+    if !already_chosen {
+        super::effects_dice_emoji::trigger_reaction_burst(
+            c,
+            chat,
+            message_id,
+            label,
+            cranpose_services::unix_time_ms(),
+        );
+    }
 }
 
 pub(crate) fn on_send_reaction_result(

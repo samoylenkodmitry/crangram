@@ -117,11 +117,20 @@ pub(crate) fn handle_send_text(
     }
     let mut req = text_request(peer, body, tl_entities, reply_to, random_id, delivery_mode);
     req.send_as = super::send_as::input_peer_for(c, chat);
+    let armed_effect = super::effects_dice_emoji::armed_effect_for_chat(c, chat);
+    req.effect = armed_effect;
     let layout = preview.layout();
     let req = super::text_request::TextRequest::new(req, preview);
     if let Some(date) = schedule {
         super::scheduled_text::send(c, chat, date, req);
         return if c.scheduled_send == crate::ScheduledSend::Pending {
+            super::effects_dice_emoji::consume_selected_effect(
+                c,
+                chat,
+                random_id,
+                armed_effect,
+                unix_time_ms(),
+            );
             DispatchFeedback::Handled
         } else {
             DispatchFeedback::KeepDraft
@@ -131,6 +140,13 @@ pub(crate) fn handle_send_text(
         Ok(sent) => sent,
         Err(reason) => return DispatchFeedback::rejected(c, reason),
     };
+    super::effects_dice_emoji::consume_selected_effect(
+        c,
+        chat,
+        random_id,
+        armed_effect,
+        unix_time_ms(),
+    );
     target.clear(c);
     let local_msg = ChatMessage {
         protected: crate::updates::chat_protected(chat, &c.chats),
@@ -1425,7 +1441,9 @@ fn export_name_for(msg_id: i64, attachment: Option<&MessageAttachment>) -> Optio
         | MessageAttachment::GeoPoint { .. }
         | MessageAttachment::Venue { .. }
         | MessageAttachment::GeoLive { .. }
-        | MessageAttachment::InfoCard { .. } => None,
+        | MessageAttachment::InfoCard { .. }
+        | MessageAttachment::EphemeralMedia(_)
+        | MessageAttachment::Dice { .. } => None,
     }
 }
 
