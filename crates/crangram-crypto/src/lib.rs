@@ -40,4 +40,4 @@ pub use rsa::{
     PRODUCTION_RSA_KEYS, RsaPublicKey, TEST_RSA_KEYS, find_rsa_key, rsa_encrypt_raw,
     rsa_legacy_sha1_encrypt, rsa_pad_encrypt, rsa_public_key_fingerprint,
 };
-pub use srp::{SrpParams, SrpProof, compute_srp_proof};
+pub use srp::{SrpParams, SrpProof, compute_new_password_hash, compute_srp_proof};

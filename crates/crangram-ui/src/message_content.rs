@@ -35,7 +35,7 @@ use crate::{
     motion::{Entrance, colour_shift, entering, popping, rememberTouch},
     presentation::{ChatViewModel, MediaPlayerViewModel, MediaTarget},
     theme::{CrangramPalette, text_style},
-    widgets::{format_bytes, format_compact_u32, format_duration, single_line_options},
+    widgets::{Callback, format_bytes, format_compact_u32, format_duration, single_line_options},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -145,6 +145,7 @@ fn build_rich_text(
     enum InteractiveSpan<'a> {
         Url(&'a str),
         TelegramLink(&'a str),
+        MentionUser(i64),
         SearchTag(&'a str),
         Timestamp(MediaTarget, std::time::Duration),
         Spoiler,
@@ -168,6 +169,9 @@ fn build_rich_text(
                 }
                 TextStyleKind::Mention => {
                     Some((start, end, InteractiveSpan::TelegramLink(&text[start..end])))
+                }
+                TextStyleKind::MentionName(uid) if *uid > 0 => {
+                    Some((start, end, InteractiveSpan::MentionUser(*uid)))
                 }
                 TextStyleKind::Hashtag | TextStyleKind::Cashtag => {
                     Some((start, end, InteractiveSpan::SearchTag(&text[start..end])))
@@ -214,6 +218,12 @@ fn build_rich_text(
                     }),
                 }
             }
+            InteractiveSpan::MentionUser(uid) => LinkAnnotation::Clickable {
+                tag: format!("mention-user-{message_id}-{uid}"),
+                handler: Rc::new(move || {
+                    vm.get().on_open_chat_info(ChatId::User(uid));
+                }),
+            },
             InteractiveSpan::SearchTag(tag) => {
                 let tag_owned = tag.to_string();
                 LinkAnnotation::Clickable {
@@ -336,7 +346,10 @@ fn entity_style(
             text_decoration: Some(TextDecoration::UNDERLINE),
             ..SpanStyle::default()
         },
-        TextStyleKind::Mention | TextStyleKind::Hashtag | TextStyleKind::Cashtag => SpanStyle {
+        TextStyleKind::Mention
+        | TextStyleKind::MentionName(_)
+        | TextStyleKind::Hashtag
+        | TextStyleKind::Cashtag => SpanStyle {
             color: Some(link_color),
             ..SpanStyle::default()
         },
@@ -732,27 +745,39 @@ pub(crate) fn AttachmentView(
             StickerAttachment(ctx.chat, ctx.message_id, alt, animated, bytes, palette);
         }
         MessageAttachment::WebPage {
+            page_id,
             layout,
             url,
             site_name,
             title,
             description,
             photo_bytes,
-            ..
-        } => WebPageAttachment(
-            WebPageViewData {
-                size: layout.size,
-                chat: ctx.chat,
-                message_id: ctx.message_id,
-                url,
-                site_name,
-                title,
-                description,
-                photo_bytes,
-                outgoing: ctx.outgoing,
-            },
-            palette,
-        ),
+            has_instant_view,
+        } => {
+            let iv_url = url.clone();
+            let on_instant_view = has_instant_view.then(|| {
+                Callback::new(move || {
+                    vm.get()
+                        .on_open_instant_view(iv_url.clone(), (page_id != 0).then_some(page_id));
+                })
+            });
+            WebPageAttachment(
+                WebPageViewData {
+                    size: layout.size,
+                    chat: ctx.chat,
+                    message_id: ctx.message_id,
+                    url,
+                    site_name,
+                    title,
+                    description,
+                    photo_bytes,
+                    outgoing: ctx.outgoing,
+                    has_instant_view,
+                    on_instant_view,
+                },
+                palette,
+            );
+        }
         MessageAttachment::Poll {
             question,
             question_entities,
@@ -1372,7 +1397,7 @@ pub(crate) fn rememberFirstReactions(reactions: &[MessageReaction]) -> Rc<[Strin
     remember(|| {
         reactions
             .iter()
-            .map(|reaction| reaction.emoji.clone())
+            .map(|reaction| reaction.reaction_kind().stable_key())
             .collect::<Rc<[String]>>()
     })
     .with(Rc::clone)
@@ -1397,11 +1422,12 @@ pub(crate) fn ReactionsStrip(
             .cross_axis_spacing(4.0),
         move || {
             for reaction in &reactions {
-                let emoji = reaction.emoji.clone();
-                let is_new = !present_before.contains(&emoji);
-                key(reaction.emoji.clone(), || {
+                let kind = reaction.reaction_kind();
+                let stable = kind.stable_key();
+                let is_new = !present_before.contains(&stable);
+                key(stable, || {
                     ReactionChip(reaction.clone(), is_new, palette, move || {
-                        vm.get().on_toggle_reaction(chat, message_id, emoji.clone());
+                        vm.get().on_toggle_reaction(chat, message_id, kind.clone());
                     });
                 });
             }
@@ -1419,6 +1445,7 @@ fn ReactionChip(
     let touch = rememberTouch();
     let MessageReaction {
         emoji,
+        custom_emoji_id: _,
         count,
         chosen,
     } = reaction;

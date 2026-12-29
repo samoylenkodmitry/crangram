@@ -76,6 +76,8 @@ pub struct UserRecord {
     pub last_name: String,
     /// Username without `@`.
     pub username: Option<String>,
+    /// All public/editable usernames attached to this user, in Telegram display order.
+    pub usernames: Vec<crate::PublicUsername>,
     /// Phone number if visible.
     pub phone: Option<String>,
     /// Whether the user is currently online.
@@ -173,8 +175,24 @@ pub struct ChatRecord {
     pub signatures: bool,
     /// Whether broadcast channel post signatures link to author profiles.
     pub signature_profiles: bool,
+    /// Whether the logged-in user has permission to manage Aggressive Anti-Spam (`G07`).
+    pub can_manage_antispam: bool,
+    /// Whether the logged-in user is the creator/owner of this group or channel.
+    pub is_creator: bool,
+    /// Whether the logged-in user can invite new members to this group or channel.
+    pub can_invite_users: bool,
+    /// Whether the logged-in user can remove/ban members from this group or channel.
+    pub can_remove_members: bool,
     /// Whether Telegram marked this channel/group as verified.
     pub verified: bool,
+    /// Default member restrictions advertised on the chat/channel record, if any.
+    pub default_banned_rights: Option<crate::MemberRestrictions>,
+    /// Whether the logged-in user can restrict/ban members and edit default permissions.
+    pub can_ban_users: bool,
+    /// Whether the logged-in user can promote/edit/demote administrators.
+    pub can_add_admins: bool,
+    /// Whether the logged-in user can edit member tags/ranks.
+    pub can_manage_ranks: bool,
     /// Member or subscriber count, if advertised by Telegram.
     pub participants_count: Option<i32>,
     /// Group/channel photo ID if set.
@@ -534,12 +552,42 @@ pub fn extract_user_record(user: &enums::User, now_secs: i32) -> Option<UserReco
         ),
         _ => (None, None, None),
     };
+    let usernames = u.usernames.as_deref().map_or_else(
+        || {
+            u.username
+                .as_ref()
+                .filter(|name| !name.is_empty())
+                .map_or_default(|name| {
+                    vec![crate::PublicUsername {
+                        username: name.clone(),
+                        editable: true,
+                        active: true,
+                    }]
+                })
+        },
+        |list| {
+            list.iter()
+                .map(|entry| crate::PublicUsername {
+                    username: entry.username.clone(),
+                    editable: entry.editable,
+                    active: entry.active,
+                })
+                .collect::<Vec<_>>()
+        },
+    );
+    let primary_username = u.username.clone().or_else(|| {
+        usernames
+            .iter()
+            .find(|entry| entry.active)
+            .map(|entry| entry.username.clone())
+    });
     Some(UserRecord {
         id: u.id,
         access_hash: u.access_hash.unwrap_or(0),
         first_name: u.first_name.clone().unwrap_or_default(),
         last_name: u.last_name.clone().unwrap_or_default(),
-        username: u.username.clone(),
+        username: primary_username,
+        usernames,
         phone: u.phone.clone(),
         online,
         status_label,
@@ -580,6 +628,17 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                         .default_banned_rights
                         .as_ref()
                         .is_some_and(|r| r.change_info));
+            let can_invite_users = !c.left
+                && !c.deactivated
+                && (c.creator
+                    || c.admin_rights.as_ref().is_some_and(|r| r.invite_users)
+                    || !c
+                        .default_banned_rights
+                        .as_ref()
+                        .is_some_and(|r| r.invite_users));
+            let can_remove_members = !c.left
+                && !c.deactivated
+                && (c.creator || c.admin_rights.as_ref().is_some_and(|r| r.ban_users));
             Some(ChatRecord {
                 protected: c.noforwards,
                 has_discussion: false,
@@ -596,7 +655,24 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 can_change_info,
                 signatures: false,
                 signature_profiles: false,
+                can_manage_antispam: false,
+                is_creator: !c.left && !c.deactivated && c.creator,
+                can_invite_users,
+                can_remove_members,
                 verified: false,
+                default_banned_rights: c
+                    .default_banned_rights
+                    .as_ref()
+                    .map(crate::MemberRestrictions::from_tl),
+                can_ban_users: !c.left
+                    && !c.deactivated
+                    && (c.creator || c.admin_rights.as_ref().is_some_and(|r| r.ban_users)),
+                can_add_admins: !c.left
+                    && !c.deactivated
+                    && (c.creator || c.admin_rights.as_ref().is_some_and(|r| r.add_admins)),
+                can_manage_ranks: !c.left
+                    && !c.deactivated
+                    && (c.creator || c.admin_rights.as_ref().is_some_and(|r| r.manage_ranks)),
                 participants_count: Some(c.participants_count),
                 photo_id,
                 photo_dc_id,
@@ -635,6 +711,31 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             } else {
                 !c.left && (c.creator || c.admin_rights.as_ref().is_some_and(|r| r.change_info))
             };
+            let can_manage_antispam = if c.min {
+                false
+            } else {
+                !c.left
+                    && (c.creator
+                        || c.admin_rights
+                            .as_ref()
+                            .is_some_and(|r| r.ban_users || r.change_info))
+            };
+            let can_invite_users = if c.min || c.left {
+                false
+            } else if c.broadcast {
+                c.creator || c.admin_rights.as_ref().is_some_and(|r| r.invite_users)
+            } else {
+                c.creator
+                    || c.admin_rights.as_ref().is_some_and(|r| r.invite_users)
+                    || (!c.banned_rights.as_ref().is_some_and(|r| r.invite_users)
+                        && !c
+                            .default_banned_rights
+                            .as_ref()
+                            .is_some_and(|r| r.invite_users))
+            };
+            let can_remove_members = !c.min
+                && !c.left
+                && (c.creator || c.admin_rights.as_ref().is_some_and(|r| r.ban_users));
             Some(ChatRecord {
                 protected: c.noforwards,
                 has_discussion: c.broadcast && c.has_link,
@@ -652,7 +753,24 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 can_change_info,
                 signatures: c.signatures,
                 signature_profiles: c.signature_profiles,
+                can_manage_antispam,
+                is_creator: !c.min && !c.left && c.creator,
+                can_invite_users,
+                can_remove_members,
                 verified: c.verified,
+                default_banned_rights: c
+                    .default_banned_rights
+                    .as_ref()
+                    .map(crate::MemberRestrictions::from_tl),
+                can_ban_users: !c.min
+                    && !c.left
+                    && (c.creator || c.admin_rights.as_ref().is_some_and(|r| r.ban_users)),
+                can_add_admins: !c.min
+                    && !c.left
+                    && (c.creator || c.admin_rights.as_ref().is_some_and(|r| r.add_admins)),
+                can_manage_ranks: !c.min
+                    && !c.left
+                    && (c.creator || c.admin_rights.as_ref().is_some_and(|r| r.manage_ranks)),
                 participants_count: c.participants_count,
                 photo_id,
                 photo_dc_id,
@@ -682,7 +800,15 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             can_change_info: false,
             signatures: false,
             signature_profiles: false,
+            can_manage_antispam: false,
+            is_creator: false,
+            can_invite_users: false,
+            can_remove_members: false,
             verified: false,
+            default_banned_rights: None,
+            can_ban_users: false,
+            can_add_admins: false,
+            can_manage_ranks: false,
             participants_count: None,
             photo_id: None,
             photo_dc_id: None,
@@ -707,7 +833,15 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             can_change_info: false,
             signatures: false,
             signature_profiles: false,
+            can_manage_antispam: false,
+            is_creator: false,
+            can_invite_users: false,
+            can_remove_members: false,
             verified: false,
+            default_banned_rights: None,
+            can_ban_users: false,
+            can_add_admins: false,
+            can_manage_ranks: false,
             participants_count: None,
             photo_id: None,
             photo_dc_id: None,
@@ -981,6 +1115,15 @@ pub fn parse_entities(text: &str, entities: &[enums::MessageEntity]) -> Vec<Text
                 continue;
             }
             enums::MessageEntity::Mention(e) => (e.offset, e.length, TextStyleKind::Mention),
+            enums::MessageEntity::MentionName(e) => {
+                (e.offset, e.length, TextStyleKind::MentionName(e.user_id))
+            }
+            enums::MessageEntity::InputMessageEntityMentionName(e) => {
+                let enums::InputUser::InputUser(user) = &e.user_id else {
+                    continue;
+                };
+                (e.offset, e.length, TextStyleKind::MentionName(user.user_id))
+            }
             enums::MessageEntity::Hashtag(e) => (e.offset, e.length, TextStyleKind::Hashtag),
             enums::MessageEntity::Cashtag(e) => (e.offset, e.length, TextStyleKind::Cashtag),
             enums::MessageEntity::Blockquote(e) => (
@@ -1033,6 +1176,12 @@ pub fn format_time_label(date: i32, now: i32) -> String {
 pub(crate) fn draft_text(draft: Option<&enums::DraftMessage>) -> Option<String> {
     match draft {
         Some(enums::DraftMessage::DraftMessage(dm)) if !dm.message.is_empty() => {
+            if let Some(raw_entities) = dm.entities.as_deref()
+                && !raw_entities.is_empty()
+            {
+                let spans = parse_entities(&dm.message, raw_entities);
+                return Some(crate::format_mentions_as_markdown(&dm.message, &spans));
+            }
             Some(dm.message.clone())
         }
         _ => None,
@@ -1348,6 +1497,7 @@ pub fn extract_chat_message(
                         title: None,
                         description: None,
                         photo_bytes: None,
+                        has_instant_view: false,
                     });
                 }
             }
@@ -1702,14 +1852,43 @@ pub fn base64url_encode(data: &[u8]) -> String {
 /// Converts a TL `MessageReactions` payload into UI reaction pills.
 #[must_use]
 pub fn extract_reactions(reactions: &types::MessageReactions) -> Vec<MessageReaction> {
+    extract_reactions_with_alts(reactions, &HashMap::new())
+}
+
+pub(crate) fn extract_reactions_with_alts(
+    reactions: &types::MessageReactions,
+    custom_alts: &HashMap<i64, String>,
+) -> Vec<MessageReaction> {
     let mut out = Vec::with_capacity(reactions.results.len());
     for item in &reactions.results {
-        if let enums::Reaction::Emoji(e) = &item.reaction {
-            out.push(MessageReaction {
-                emoji: e.emoticon.clone(),
-                count: u32::try_from(item.count.max(0)).unwrap_or(0),
-                chosen: item.chosen_order.is_some(),
-            });
+        let count = u32::try_from(item.count.max(0)).unwrap_or(0);
+        let chosen = item.chosen_order.is_some();
+        match &item.reaction {
+            enums::Reaction::Emoji(e) if !e.emoticon.is_empty() => {
+                out.push(MessageReaction {
+                    emoji: e.emoticon.clone(),
+                    custom_emoji_id: None,
+                    count,
+                    chosen,
+                });
+            }
+            enums::Reaction::CustomEmoji(c) if c.document_id != 0 => {
+                let emoji = custom_alts
+                    .get(&c.document_id)
+                    .filter(|alt| !alt.is_empty())
+                    .cloned()
+                    .unwrap_or_else(|| crate::CUSTOM_EMOJI_FALLBACK.to_owned());
+                out.push(MessageReaction {
+                    emoji,
+                    custom_emoji_id: Some(c.document_id),
+                    count,
+                    chosen,
+                });
+            }
+            enums::Reaction::Empty(_)
+            | enums::Reaction::Emoji(_)
+            | enums::Reaction::CustomEmoji(_)
+            | enums::Reaction::Paid(_) => {}
         }
     }
     out
@@ -2109,6 +2288,7 @@ pub fn extract_webpage_from_page(
         title: page.title.clone().filter(|s| !s.is_empty()),
         description: page.description.clone().filter(|s| !s.is_empty()),
         photo_bytes,
+        has_instant_view: page.cached_page.is_some(),
     };
     (attachment, auto_dl)
 }
@@ -2133,6 +2313,7 @@ fn extract_webpage_media(
                 title: None,
                 description: None,
                 photo_bytes: None,
+                has_instant_view: false,
             },
             None,
         ),

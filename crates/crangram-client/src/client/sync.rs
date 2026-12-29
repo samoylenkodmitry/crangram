@@ -20,9 +20,9 @@ use crate::{
     updates::{
         AccountKind, SyncState, build_poll_attachment, extract_chat_message, extract_chat_record,
         extract_contact_summary, extract_dialog_filter_rule, extract_dialog_summary,
-        extract_peer_avatar_target, extract_reactions, extract_typing_label, extract_user_record,
-        extract_webpage_from_page, format_user_status, message_date, peer_to_chat_id,
-        pending_webpage_id,
+        extract_peer_avatar_target, extract_reactions_with_alts, extract_typing_label,
+        extract_user_record, extract_webpage_from_page, format_user_status, message_date,
+        peer_to_chat_id, pending_webpage_id,
     },
 };
 
@@ -195,6 +195,7 @@ pub(super) fn open_chat(
             fetch_history(c, chat_id, 0);
         }
     }
+    super::bot_interactions::on_open_chat(c, chat);
     c.mark_dirty_slices(DirtySlices::ACTIVE_CHAT.union(DirtySlices::MESSAGES));
 }
 
@@ -550,6 +551,12 @@ fn ingest_dialog_entries(
         let key = chat_id.stable_key();
         c.dialog_read_inbox_max_id
             .insert(key, raw.read_inbox_max_id);
+        let unread_mentions = u32::try_from(raw.unread_mentions_count).unwrap_or(0);
+        if unread_mentions > 0 {
+            c.dialog_unread_mentions.insert(key, unread_mentions);
+        } else {
+            c.dialog_unread_mentions.remove(&key);
+        }
         if let ChatId::Channel(cid) = chat_id
             && let Some(pts) = raw.pts
         {
@@ -585,7 +592,12 @@ fn ingest_dialog_entries(
                 }
                 last_any = Some(cursor);
             }
-            c.mutes.set(chat_id, None, raw.notify_settings.mute_until);
+            super::notify_settings::observe_dialog_settings(
+                c,
+                chat_id,
+                raw.notify_settings.clone(),
+            );
+            summary.muted = super::notify_settings::effective_muted(c, chat_id, None, now_secs);
             if let Some(existing) = c.dialogs.get(&key)
                 && summary.unread_mark != existing.unread_mark
                 && super::dialog_mark::pending(c, chat_id)
@@ -662,6 +674,7 @@ pub(crate) fn on_dialog_filters(c: &mut TelegramClient, body: &[u8]) {
         c.send_rpc_tracked(&req, PendingRpc::GetPeerDialogs);
     }
     c.folders = tabs;
+    super::shared_folders::refresh_chatlist_filter_ids(c);
     recompute_folder_unreads(c);
     c.mark_dirty();
 }
@@ -893,7 +906,7 @@ pub(crate) fn handle_pin_dialog(c: &mut TelegramClient, chat: ChatId, state: Pin
 pub(crate) fn handle_mute_dialog(c: &mut TelegramClient, chat: ChatId, state: MuteState) {
     let muted = state == MuteState::Muted;
     let until = if muted { i32::MAX } else { 0 };
-    c.mutes.set(chat, None, Some(until));
+    super::notify_settings::record_quick_mute(c, chat, until);
     if let Some(dialog) = c.dialogs.get_mut(&chat.stable_key()) {
         dialog.muted = muted;
     }
@@ -1122,8 +1135,12 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
         enums::Update::ReadHistoryInbox(u) => {
             let key = peer_to_chat_id(&u.peer).stable_key();
             c.dialog_read_inbox_max_id.insert(key, u.max_id);
+            let still = u32::try_from(u.still_unread_count.max(0)).unwrap_or(0);
             if let Some(d) = c.dialogs.get_mut(&key) {
-                d.unread_count = u32::try_from(u.still_unread_count.max(0)).unwrap_or(0);
+                d.unread_count = still;
+            }
+            if still == 0 {
+                c.dialog_unread_mentions.remove(&key);
             }
             c.sync.apply_pts(u.pts);
             recompute_folder_unreads(c);
@@ -1137,8 +1154,12 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
         enums::Update::ReadChannelInbox(u) => {
             let key = ChatId::Channel(u.channel_id).stable_key();
             c.dialog_read_inbox_max_id.insert(key, u.max_id);
+            let still = u32::try_from(u.still_unread_count.max(0)).unwrap_or(0);
             if let Some(d) = c.dialogs.get_mut(&key) {
-                d.unread_count = u32::try_from(u.still_unread_count.max(0)).unwrap_or(0);
+                d.unread_count = still;
+            }
+            if still == 0 {
+                c.dialog_unread_mentions.remove(&key);
             }
             record_channel_pts(c, u.channel_id, u.pts);
             recompute_folder_unreads(c);
@@ -1342,7 +1363,8 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
         enums::Update::SavedReactionTags(_) => super::saved::refresh_tags(c),
         enums::Update::MessageReactions(u) => {
             let chat = peer_to_chat_id(&u.peer);
-            let reactions = extract_reactions(&u.reactions);
+            let reactions = extract_reactions_with_alts(&u.reactions, &c.custom_emoji_alts);
+            let custom_ids: Vec<i64> = reactions.iter().filter_map(|r| r.custom_emoji_id).collect();
             if let Some(list) = c.messages.get_mut(&chat.stable_key())
                 && let Some(msg) = list.iter_mut().find(|m| m.id == i64::from(u.msg_id))
             {
@@ -1357,6 +1379,7 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
                 &u.reactions,
             );
             super::discussion::on_remote_reactions(c, chat, i64::from(u.msg_id), &reactions);
+            super::reactions::request_missing_custom_emojis(c, custom_ids);
         }
         enums::Update::WebPage(u) => {
             c.sync.apply_pts(u.pts);
@@ -1395,7 +1418,10 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
 fn apply_webpage_update(c: &mut TelegramClient, update: &enums::WebPage) {
     use crate::MessageAttachment::WebPage;
     let (id, page) = match update {
-        enums::WebPage::WebPage(page) => (page.id, Some(page)),
+        enums::WebPage::WebPage(page) => {
+            super::instant_view::cache_webpage(c, page);
+            (page.id, Some(page))
+        }
         enums::WebPage::Empty(empty) => (empty.id, None),
         enums::WebPage::Pending(_) | enums::WebPage::NotModified(_) => return,
     };
@@ -1598,20 +1624,50 @@ pub(crate) fn ingest_message(
     let Some(mut extracted) = extract_chat_message(msg, &c.users, &c.chats, now_secs) else {
         return;
     };
+    let mut missing_custom = Vec::new();
+    for rx in &mut extracted.message.reactions {
+        if let Some(id) = rx.custom_emoji_id {
+            if let Some(alt) = c.custom_emoji_alts.get(&id)
+                && !alt.is_empty()
+            {
+                rx.emoji.clone_from(alt);
+            } else if !missing_custom.contains(&id) {
+                missing_custom.push(id);
+            }
+        }
+    }
+    if !missing_custom.is_empty() {
+        super::reactions::request_missing_custom_emojis(c, missing_custom);
+    }
     super::chat_settings::record_own_protection(c, &extracted);
-    if let enums::Message::Message(m) = msg
-        && let Some(wp_id) = pending_webpage_id(m.media.as_ref())
-    {
-        c.pending_webpages
-            .entry(wp_id)
-            .or_default()
-            .push((extracted.chat, extracted.message.id));
+    if let enums::Message::Message(m) = msg {
+        super::bot_interactions::ingest_message_markup(
+            c,
+            extracted.chat,
+            extracted.message.id,
+            m.reply_markup.as_ref(),
+        );
+        if let Some(wp_id) = pending_webpage_id(m.media.as_ref()) {
+            c.pending_webpages
+                .entry(wp_id)
+                .or_default()
+                .push((extracted.chat, extracted.message.id));
+        }
+        if let Some(enums::MessageMedia::WebPage(wp)) = m.media.as_ref()
+            && let enums::WebPage::WebPage(page) = &wp.webpage
+        {
+            super::instant_view::cache_webpage(c, page);
+        }
     }
     if let Some(topic) = &mut c.active_topic {
         topic.observe(msg);
     }
     register_extracted_media(c, &mut extracted);
     super::discussion::on_message(c, msg, &extracted.message, origin);
+    let mentioned_incoming = matches!(
+        msg,
+        enums::Message::Message(m) if m.mentioned && !m.out
+    );
     if origin == MessageOrigin::Live {
         let live_topic = match extracted.chat {
             ChatId::Channel(cid) if c.chats.get(&cid).is_some_and(|record| record.is_forum) => {
@@ -1631,7 +1687,15 @@ pub(crate) fn ingest_message(
         }
         _ => origin,
     };
-    messaging::append_message(c, extracted.chat, extracted.message, origin);
+    let bumped_unread = messaging::append_message(c, extracted.chat, extracted.message, origin);
+    if bumped_unread && mentioned_incoming {
+        let count = c
+            .dialog_unread_mentions
+            .entry(extracted.chat.stable_key())
+            .or_insert(0);
+        *count = count.saturating_add(1);
+        c.mark_dirty_slices(DirtySlices::DIALOGS);
+    }
 }
 
 pub(crate) fn maybe_register_push(c: &mut TelegramClient) {

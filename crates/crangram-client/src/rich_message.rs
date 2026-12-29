@@ -344,7 +344,12 @@ fn append_rich_text(rich: &enums::RichText, out: &mut String, entities: &mut Vec
         enums::RichText::TextAutoPhone(t) => append_rich_text(&t.text, out, entities),
         enums::RichText::TextBankCard(t) => append_rich_text(&t.text, out, entities),
         enums::RichText::TextMentionName(t) => {
-            append_styled(&t.text, TextStyleKind::Mention, out, entities);
+            append_styled(
+                &t.text,
+                TextStyleKind::MentionName(t.user_id),
+                out,
+                entities,
+            );
         }
         enums::RichText::TextDate(t) => append_rich_text(&t.text, out, entities),
         enums::RichText::TextDiff(t) => append_rich_text(&t.text, out, entities),

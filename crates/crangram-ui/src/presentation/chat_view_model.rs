@@ -294,35 +294,89 @@ impl ChatViewModel {
         self.delivery_mode.set(mode);
     }
 
+    pub(crate) fn on_load_mention_candidates(&self, chat: ChatId, query: String) {
+        if matches!(chat, ChatId::Group(_) | ChatId::Channel(_)) {
+            self.telegram
+                .dispatch(ClientCommand::LoadMentionCandidates { chat, query });
+        }
+    }
+
+    pub(crate) fn active_chat(&self) -> Option<ChatId> {
+        self.telegram.active_chat().value()
+    }
+
     pub(crate) fn mention_candidates(&self, query: &str) -> Vec<(String, String)> {
-        let state = self.telegram.dialogs().value();
-        let contacts = state
-            .contacts
-            .iter()
-            .filter_map(|c| Some((c.username.as_deref()?, c.name.as_str())));
-        let dialogs = state
-            .dialogs
-            .iter()
-            .filter(|d| matches!(d.id, ChatId::User(_) | ChatId::Channel(_)))
-            .filter_map(|d| Some((d.username.as_deref()?, d.title.as_str())));
-        let mut seen = std::collections::HashSet::new();
-        // A display name is not a Telegram address. Only server usernames are safe to insert as text.
-        contacts
-            .chain(dialogs)
-            .filter_map(|(username, label)| {
-                if username.is_empty() {
-                    return None;
+        let dialogs_state = self.telegram.dialogs().value();
+        let messages_state = self.telegram.messages().value();
+        let mut seen_users = std::collections::HashSet::new();
+        let mut seen_handles = std::collections::HashSet::new();
+        let mut out = Vec::new();
+
+        let mut push_candidate = |user_id: i64, username: Option<&str>, label: &str| -> bool {
+            if out.len() >= 8 {
+                return true;
+            }
+            let username = username.filter(|u| !u.is_empty());
+            let label = label.trim();
+            if username.is_none() && (user_id <= 0 || label.is_empty()) {
+                return false;
+            }
+            let handle_match = username.is_some_and(|u| u.to_ascii_lowercase().contains(query));
+            let name_match = label.to_lowercase().contains(query);
+            if !query.is_empty() && !handle_match && !name_match {
+                return false;
+            }
+            if user_id > 0 && !seen_users.insert(user_id) {
+                return false;
+            }
+            if let Some(u) = username {
+                if !seen_handles.insert(u.to_ascii_lowercase()) {
+                    return false;
                 }
-                let name = username.to_ascii_lowercase();
-                if !(name.contains(query) || label.to_lowercase().contains(query))
-                    || !seen.insert(name)
-                {
-                    return None;
+                let handle = format!("@{u}");
+                let display = if label.is_empty() || label.eq_ignore_ascii_case(u) {
+                    handle.clone()
+                } else {
+                    format!("{handle} · {label}")
+                };
+                out.push((display, handle));
+            } else {
+                let insertion = crangram_client::format_mention_markdown(label, user_id);
+                out.push((format!("{label} · mention"), insertion));
+            }
+            out.len() >= 8
+        };
+
+        // 1. Current chat participants outside the contact list first.
+        for participant in messages_state.active_chat_participants.iter() {
+            if push_candidate(
+                participant.user_id,
+                participant.username.as_deref(),
+                &participant.display_name,
+            ) {
+                return out;
+            }
+        }
+        // 2. Account contacts (both with and without public usernames).
+        for contact in dialogs_state.contacts.iter() {
+            if push_candidate(contact.user_id, contact.username.as_deref(), &contact.name) {
+                return out;
+            }
+        }
+        // 3. Recent user and public channel dialogs.
+        for dialog in dialogs_state.dialogs.iter() {
+            let full = match dialog.id {
+                ChatId::User(uid) => push_candidate(uid, dialog.username.as_deref(), &dialog.title),
+                ChatId::Channel(_) if dialog.username.is_some() => {
+                    push_candidate(0, dialog.username.as_deref(), &dialog.title)
                 }
-                Some((format!("@{username}"), label.into()))
-            })
-            .take(6)
-            .collect()
+                _ => false,
+            };
+            if full {
+                return out;
+            }
+        }
+        out
     }
 
     pub(crate) fn highlighted_msg_id(&self) -> StateFlow<Option<i64>> {
@@ -750,12 +804,44 @@ impl ChatViewModel {
             .dispatch(ClientCommand::RefreshFactCheck { chat, message_id });
     }
 
-    pub(crate) fn on_toggle_reaction(&self, chat: ChatId, message_id: i64, emoji: String) {
+    pub(crate) fn reactions(&self) -> StateFlow<crate::data::ReactionsSlice> {
+        self.telegram.reactions()
+    }
+
+    pub(crate) fn on_toggle_reaction(
+        &self,
+        chat: ChatId,
+        message_id: i64,
+        reaction: crangram_client::ReactionKind,
+    ) {
         self.telegram.dispatch(ClientCommand::ToggleReaction {
             chat,
             message_id,
-            emoji,
+            reaction,
         });
+    }
+
+    pub(crate) fn on_load_reaction_catalog(&self) {
+        self.telegram.dispatch(ClientCommand::LoadReactionCatalog);
+    }
+
+    pub(crate) fn on_load_message_reactions(
+        &self,
+        chat: ChatId,
+        message_id: i64,
+        filter: Option<crangram_client::ReactionKind>,
+        offset: Option<String>,
+    ) {
+        self.telegram.dispatch(ClientCommand::LoadMessageReactions {
+            chat,
+            message_id,
+            filter,
+            offset,
+        });
+    }
+
+    pub(crate) fn on_clear_message_reactions(&self) {
+        self.telegram.dispatch(ClientCommand::ClearMessageReactions);
     }
 
     pub(crate) fn on_vote_poll(&self, chat: ChatId, message_id: i64, options: Vec<Vec<u8>>) {
@@ -867,6 +953,14 @@ impl ChatViewModel {
         self.telegram.dispatch(ClientCommand::RefreshSendAs(chat));
     }
 
+    pub(crate) fn on_open_instant_view(&self, url: String, page_id: Option<i64>) {
+        self.telegram.dispatch(ClientCommand::OpenInstantView {
+            url,
+            page_id,
+            anchor: None,
+        });
+    }
+
     pub(crate) fn on_toggle_mute(&self, chat: ChatId) {
         let currently_muted = self
             .ui_state
@@ -966,6 +1060,94 @@ impl ChatViewModel {
 
     pub(crate) fn expression_picker(&self) -> StateFlow<Arc<ExpressionPickerState>> {
         self.telegram.expression_picker()
+    }
+
+    pub(crate) fn bot_chat(&self) -> StateFlow<Arc<crangram_client::BotChatState>> {
+        self.telegram.bot_chat()
+    }
+
+    pub(crate) fn bot_inline_keyboards(
+        &self,
+    ) -> StateFlow<Arc<[(i64, crangram_client::MessageInlineKeyboard)]>> {
+        self.telegram.bot_inline_keyboards()
+    }
+
+    pub(crate) fn on_start_bot(
+        &self,
+        bot_user_id: i64,
+        bot_access_hash: i64,
+        chat: ChatId,
+        start_param: String,
+    ) {
+        self.telegram.dispatch(ClientCommand::StartBot {
+            bot_user_id,
+            bot_access_hash,
+            chat,
+            start_param,
+        });
+    }
+
+    pub(crate) fn on_invoke_inline_callback(&self, chat: ChatId, message_id: i64, data: Vec<u8>) {
+        self.telegram.dispatch(ClientCommand::InvokeInlineCallback {
+            chat,
+            message_id,
+            data,
+            is_game: false,
+        });
+    }
+
+    pub(crate) fn on_invoke_inline_game(&self, chat: ChatId, message_id: i64) {
+        self.telegram.dispatch(ClientCommand::InvokeInlineCallback {
+            chat,
+            message_id,
+            data: Vec::new(),
+            is_game: true,
+        });
+    }
+
+    pub(crate) fn on_dismiss_bot_callback_feedback(&self) {
+        self.telegram
+            .dispatch(ClientCommand::DismissBotCallbackFeedback);
+    }
+
+    pub(crate) fn on_dismiss_reply_keyboard(&self, chat: ChatId) {
+        self.telegram
+            .dispatch(ClientCommand::DismissReplyKeyboard { chat });
+    }
+
+    pub(crate) fn on_query_inline_bot(
+        &self,
+        chat: ChatId,
+        bot_username: String,
+        query: String,
+        offset: String,
+    ) {
+        self.telegram.dispatch(ClientCommand::QueryInlineBot {
+            chat,
+            bot_username,
+            query,
+            offset,
+        });
+    }
+
+    pub(crate) fn on_send_inline_bot_result(&self, chat: ChatId, query_id: i64, result_id: String) {
+        let reply_to_id = match self.composer_mode.value() {
+            ComposerMode::Reply { message_id, .. } => Some(message_id),
+            _ => None,
+        };
+        if reply_to_id.is_some() {
+            self.composer_mode.set(ComposerMode::Normal);
+        }
+        self.telegram.dispatch(ClientCommand::SendInlineBotResult {
+            chat,
+            query_id,
+            result_id,
+            reply_to_id,
+        });
+    }
+
+    pub(crate) fn on_clear_inline_bot_query(&self) {
+        self.telegram.dispatch(ClientCommand::ClearInlineBotQuery);
     }
 
     pub(crate) fn sticker_gif_catalog(

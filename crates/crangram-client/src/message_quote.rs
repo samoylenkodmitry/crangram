@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use crangram_tl::api::enums;
 
-use crate::{TextSpan, TextStyleKind, rich_text::encode_entities};
+use crate::{TextSpan, TextStyleKind};
 
 /// An exact excerpt and its position in the original message.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -79,9 +79,14 @@ impl MessageQuote {
         self.offset
     }
 
-    pub(crate) fn apply(self, header: &mut Option<enums::InputReplyTo>) {
+    pub(crate) fn apply_with_users(
+        self,
+        header: &mut Option<enums::InputReplyTo>,
+        resolve_user: impl Fn(i64) -> Option<enums::InputUser>,
+    ) {
         if let Some(enums::InputReplyTo::Message(reply)) = header {
-            let entities = encode_entities(&self.text, &self.spans);
+            let entities =
+                crate::rich_text::encode_entities_with_users(&self.text, &self.spans, resolve_user);
             reply.quote_text = Some(self.text);
             reply.quote_offset = Some(self.offset);
             reply.quote_entities = (!entities.is_empty()).then_some(entities);

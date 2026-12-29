@@ -422,6 +422,10 @@ pub(crate) fn on_upload_payload_error(c: &mut TelegramClient, payload: UploadPay
         | UploadPayload::CloudVoice {
             chat, random_id, ..
         } => (chat, random_id),
+        UploadPayload::ProfileMedia { .. } => {
+            super::profile_media::on_upload_media_failed(c);
+            return;
+        }
         UploadPayload::SecretPhoto {
             chat_id, random_id, ..
         }
@@ -1251,6 +1255,10 @@ fn send_uploaded_cloud_media(
             top_msg_id,
             clear_draft,
         ),
+        UploadPayload::ProfileMedia { visibility, kind } => {
+            super::profile_media::send_uploaded_profile_media(c, input_file, visibility, kind);
+            return;
+        }
         _ => return,
     };
     let Some(peer) = c.input_peer_for(chat) else {
@@ -1259,6 +1267,12 @@ fn send_uploaded_cloud_media(
     let reply_to = messaging::reply_header(
         reply_to_id.and_then(|id| i32::try_from(id).ok().filter(|&n| n > 0)),
         top_msg_id,
+    );
+    let parsed_caption = crate::parse_markdown(&caption);
+    let caption_entities = crate::rich_text::encode_entities_with_users(
+        &parsed_caption.text,
+        &parsed_caption.entities,
+        |uid| c.input_user_for(uid),
     );
     let req = functions::messages::SendMedia {
         silent: false,
@@ -1271,10 +1285,10 @@ fn send_uploaded_cloud_media(
         peer,
         reply_to,
         media,
-        message: caption,
+        message: parsed_caption.text,
         random_id,
         reply_markup: None,
-        entities: None,
+        entities: (!caption_entities.is_empty()).then_some(caption_entities),
         schedule_date: None,
         schedule_repeat_period: None,
         send_as: super::send_as::input_peer_for(c, chat),

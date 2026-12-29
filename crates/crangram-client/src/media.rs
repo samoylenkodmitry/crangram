@@ -326,6 +326,13 @@ pub enum UploadPayload {
         /// Whether to save as personal photo or suggest to the contact.
         action: crate::ContactPhotoAction,
     },
+    /// Account profile photo or profile video (`photos.uploadProfilePhoto`, `D06`).
+    ProfileMedia {
+        /// Whether this media is the primary photo or public fallback photo.
+        visibility: crate::ProfilePhotoVisibility,
+        /// Still photo vs profile video payload details.
+        kind: crate::ProfileMediaKind,
+    },
     /// Secret Chat encrypted photo.
     SecretPhoto {
         /// Target secret chat ID.
@@ -1221,6 +1228,7 @@ impl MediaQueue {
             | UploadPayload::CloudDocument { .. }
             | UploadPayload::CloudVoice { .. }
             | UploadPayload::ContactProfilePhoto { .. }
+            | UploadPayload::ProfileMedia { .. }
             | UploadPayload::CreateStickerPack { .. } => {
                 let input_file = if finished.is_big {
                     enums::InputFile::Big(types::InputFileBig {

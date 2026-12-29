@@ -91,7 +91,6 @@ use crate::{
     },
 };
 
-const QUICK_REACTIONS: [&str; 6] = ["👍", "❤️", "😂", "🔥", "🎉", "🙏"];
 const GROUP_WINDOW_SECS: i32 = 300;
 const DRAFT_SAVE_DEBOUNCE: Duration = Duration::from_secs(1);
 const READ_RECEIPT_DEBOUNCE: Duration = Duration::from_millis(450);
@@ -973,7 +972,10 @@ pub(crate) fn MessagePane(
         if let Some(target) = find_last_editable_outgoing(&messages_for_up, chat_id) {
             vm.get().on_set_composer_mode(ComposerMode::Edit {
                 message_id: target.id,
-                original: target.text,
+                original: crangram_client::format_mentions_as_markdown(
+                    &target.text,
+                    &target.entities,
+                ),
             });
         }
     });
@@ -2702,6 +2704,27 @@ pub(crate) fn MessageItemRow(
                                 palette,
                                 vm,
                             );
+                            let bot_keyboards = vm
+                                .get()
+                                .bot_inline_keyboards()
+                                .collectAsStateWithLifecycle()
+                                .get();
+                            if let Some((_, kb)) =
+                                bot_keyboards.iter().find(|(id, _)| *id == msg_id)
+                            {
+                                let bot_state =
+                                    vm.get().bot_chat().collectAsStateWithLifecycle().get();
+                                let in_flight =
+                                    bot_state.callback_in_flight == Some((chat_id, msg_id));
+                                crate::bot_interactions_ui::MessageInlineKeyboardView(
+                                    chat_id,
+                                    msg_id,
+                                    kb.clone(),
+                                    in_flight,
+                                    palette,
+                                    vm,
+                                );
+                            }
                             if msg_body.text.trim().is_empty() && msg_body.attachment.is_none() {
                                 Text(
                                     "Message unavailable",
@@ -2899,6 +2922,19 @@ pub(crate) fn MessageActionsDialog(
 
     let scroll = remember(|| cranpose::prelude::ScrollState::new(0.0)).with(|s| *s);
     let reactions = remember(|| cranpose::prelude::ScrollState::new(0.0)).with(|s| *s);
+    let show_all_reactions = rememberMutableStateOf(|| false);
+    let reactions_slice = vm.get().reactions().collectAsStateWithLifecycle().get();
+    let allowed_reactions = if is_secret {
+        crangram_client::AllowedReactions::None
+    } else {
+        reactions_slice.active_chat_reactions.clone()
+    };
+    let reaction_catalog = reactions_slice.catalog.clone();
+    let quick_options = reaction_catalog.quick_bar_for(&allowed_reactions, 6);
+    let participants_view = reactions_slice
+        .message_reactions
+        .filter(|v| v.chat == chat_id && v.message_id == msg.id);
+    let can_view_reactions = !is_secret && !msg.reactions.is_empty() && msg_id > 0;
     let safe = window_insets().safe_area;
     let can_copy = !msg.protected;
     let preview = Rc::new(msg);
@@ -2909,12 +2945,17 @@ pub(crate) fn MessageActionsDialog(
         move || shown.get(),
         move |_| {
             vm.get().on_clear_message_read_by();
+            vm.get().on_clear_message_reactions();
             selected_msg.set(None);
         },
         move || {
             let preview_reply = preview_reply.clone();
             let read_by = read_by.clone();
             let preview = Rc::clone(&preview);
+            let allowed_reactions = allowed_reactions.clone();
+            let reaction_catalog = reaction_catalog.clone();
+            let quick_options = quick_options.clone();
+            let participants_view = participants_view.clone();
             Box(
                 crate::list_actions::action_backdrop(),
                 BoxSpec::new().content_alignment(Alignment::CENTER),
@@ -2922,6 +2963,7 @@ pub(crate) fn MessageActionsDialog(
                     Box(
                         Modifier::empty().fill_max_size().clickable(move |_| {
                             vm.get().on_clear_message_read_by();
+                            vm.get().on_clear_message_reactions();
                             selected_msg.set(None);
                         }),
                         BoxSpec::new(),
@@ -2930,6 +2972,10 @@ pub(crate) fn MessageActionsDialog(
                     let preview = Rc::clone(&preview);
                     let pr = preview_reply.clone();
                     let rb_panel = read_by.clone();
+                    let allowed_col = allowed_reactions.clone();
+                    let catalog_col = reaction_catalog.clone();
+                    let quick_col = quick_options.clone();
+                    let participants_col = participants_view.clone();
                     Column(
                         Modifier::empty()
                             .padding_each(
@@ -2943,42 +2989,72 @@ pub(crate) fn MessageActionsDialog(
                             .vertical_scroll(scroll, false),
                         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(9.0)),
                         move || {
-                            Row(
-                                glass_modal_modifier(
-                                    entering(Modifier::empty(), Entrance::Piece(0)),
-                                    24.0,
+                            if !quick_col.is_empty() {
+                                let quick_row = quick_col.clone();
+                                Row(
+                                    glass_modal_modifier(
+                                        entering(Modifier::empty(), Entrance::Piece(0)),
+                                        24.0,
+                                        palette,
+                                    )
+                                    .horizontal_scroll(reactions, false)
+                                    .padding_symmetric(6.0, 4.0)
+                                    .test_tag("reaction-quick-bar"),
+                                    RowSpec::new()
+                                        .horizontal_arrangement(LinearArrangement::SpacedBy(4.0))
+                                        .vertical_alignment(VerticalAlignment::CenterVertically),
+                                    move || {
+                                        for (order, opt) in quick_row.iter().enumerate() {
+                                            let kind = opt.reaction.clone();
+                                            let label = opt.label.clone();
+                                            QuickReaction(label, order as u8, palette, move || {
+                                                vm.get().on_toggle_reaction(
+                                                    chat_id,
+                                                    msg_id,
+                                                    kind.clone(),
+                                                );
+                                                selected_msg.set(None);
+                                            });
+                                        }
+                                        GlassVerticalDivider(palette, 22.0);
+                                        Box(
+                                            Modifier::empty()
+                                                .size_points(30.0, 36.0)
+                                                .test_tag("reaction-expand-btn")
+                                                .clickable(move |_: Point| {
+                                                    let next =
+                                                        !show_all_reactions.get_non_reactive();
+                                                    show_all_reactions.set(next);
+                                                    if next {
+                                                        vm.get().on_load_reaction_catalog();
+                                                    }
+                                                }),
+                                            BoxSpec::new().content_alignment(Alignment::CENTER),
+                                            move || {
+                                                VectorIcon(
+                                                    IconKind::ChevronDown,
+                                                    palette.text_secondary,
+                                                    16.0,
+                                                );
+                                            },
+                                        );
+                                    },
+                                );
+                            }
+                            if show_all_reactions.get() && !allowed_col.is_disabled() {
+                                crate::reaction_picker::ExpandedReactionPicker(
+                                    chat_id,
+                                    msg_id,
+                                    allowed_col.clone(),
+                                    catalog_col.clone(),
                                     palette,
-                                )
-                                .horizontal_scroll(reactions, false)
-                                .padding_symmetric(6.0, 4.0),
-                                RowSpec::new()
-                                    .horizontal_arrangement(LinearArrangement::SpacedBy(4.0))
-                                    .vertical_alignment(VerticalAlignment::CenterVertically),
-                                move || {
-                                    for (order, emoji) in QUICK_REACTIONS.into_iter().enumerate() {
-                                        QuickReaction(emoji, order as u8, palette, move || {
-                                            vm.get().on_toggle_reaction(
-                                                chat_id,
-                                                msg_id,
-                                                emoji.to_string(),
-                                            );
-                                            selected_msg.set(None);
-                                        });
-                                    }
-                                    GlassVerticalDivider(palette, 22.0);
-                                    Box(
-                                        Modifier::empty().size_points(30.0, 36.0),
-                                        BoxSpec::new().content_alignment(Alignment::CENTER),
-                                        move || {
-                                            VectorIcon(
-                                                IconKind::ChevronDown,
-                                                palette.text_secondary,
-                                                16.0,
-                                            );
-                                        },
-                                    );
-                                },
-                            );
+                                    vm,
+                                    move || {
+                                        show_all_reactions.set(false);
+                                        selected_msg.set(None);
+                                    },
+                                );
+                            }
                             ActionPreview(Rc::clone(&preview), palette);
                             let pr_inner = pr.clone();
                             let source = Rc::clone(&preview);
@@ -3154,7 +3230,10 @@ pub(crate) fn MessageActionsDialog(
                                             GlassHairline(palette, 10.0, 10.0);
                                         }
                                         shown = true;
-                                        let orig = source.text.clone();
+                                        let orig = crangram_client::format_mentions_as_markdown(
+                                            &source.text,
+                                            &source.entities,
+                                        );
                                         ActionChip(
                                             IconKind::Edit,
                                             "Edit",
@@ -3180,6 +3259,25 @@ pub(crate) fn MessageActionsDialog(
                                             selected_msg.set(None);
                                         },
                                     );
+                                    if can_view_reactions {
+                                        GlassHairline(palette, 10.0, 10.0);
+                                        Box(
+                                            Modifier::empty().test_tag("msg-action-reactions"),
+                                            BoxSpec::new(),
+                                            move || {
+                                                ActionChip(
+                                                    IconKind::Emoji,
+                                                    "Reactions",
+                                                    palette.accent_text,
+                                                    move || {
+                                                        vm.get().on_load_message_reactions(
+                                                            chat_id, msg_id, None, None,
+                                                        );
+                                                    },
+                                                );
+                                            },
+                                        );
+                                    }
                                     if can_check_read_by {
                                         GlassHairline(palette, 10.0, 10.0);
                                         Box(
@@ -3238,6 +3336,20 @@ pub(crate) fn MessageActionsDialog(
                                     }
                                 },
                             );
+                            if let Some(view) = participants_col.clone() {
+                                crate::reaction_picker::ReactionParticipantsPanel(
+                                    chat_id,
+                                    msg_id,
+                                    preview.reactions.clone(),
+                                    view,
+                                    palette,
+                                    vm,
+                                    move || {
+                                        vm.get().on_clear_message_reactions();
+                                        selected_msg.set(None);
+                                    },
+                                );
+                            }
                             if let Some(rb) = rb_panel.clone() {
                                 Column(
                                     Modifier::empty()
@@ -3445,7 +3557,7 @@ fn outgoing_group_read_by_supported(chat_id: ChatId, msg: &ChatMessage) -> bool 
 /// One emoji of the quick strip. It hops in after the one before it and grows under the finger.
 #[composable]
 fn QuickReaction(
-    emoji: &'static str,
+    emoji: String,
     order: u8,
     palette: CrangramPalette,
     on_click: impl Fn() + 'static,
@@ -3457,13 +3569,14 @@ fn QuickReaction(
             touch
                 .lift(hop, 0.34)
                 .size_points(42.0, 42.0)
-                .content_description(emoji),
+                .test_tag(format!("quick-reaction-{order}"))
+                .content_description(emoji.clone()),
             move |_: Point| on_click(),
         ),
         BoxSpec::new().content_alignment(Alignment::CENTER),
         move || {
             Text(
-                emoji,
+                emoji.clone(),
                 Modifier::empty(),
                 text_style(22.0, FontWeight::NORMAL, palette.text_primary),
             );
@@ -3655,6 +3768,15 @@ pub(crate) fn ComposerArea(
         .expression_picker()
         .collectAsStateWithLifecycle()
         .get();
+    let bot_chat = vm.get().bot_chat().collectAsStateWithLifecycle().get();
+    let has_messages = !vm
+        .get()
+        .ui_state()
+        .collectAsStateWithLifecycle()
+        .get()
+        .messages
+        .active_messages
+        .is_empty();
     let sticker_gif_catalog = vm
         .get()
         .sticker_gif_catalog()
@@ -3677,6 +3799,14 @@ pub(crate) fn ComposerArea(
             .padding_each(2.0, 2.0, 2.0, bottom_pad),
         ColumnSpec::new(),
         move || {
+            crate::bot_interactions_ui::BotComposerPanel(
+                chat_id,
+                composer_state,
+                Arc::clone(&bot_chat),
+                has_messages,
+                palette,
+                vm,
+            );
             ComposerAutocompleteBar(composer_state, vm, palette);
             if !chat_id.is_secret() {
                 crate::composer_preview::PreviewBar(

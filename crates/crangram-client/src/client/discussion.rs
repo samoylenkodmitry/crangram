@@ -131,7 +131,18 @@ pub(super) fn dispatch(c: &mut TelegramClient, target: DiscussionTarget, action:
         }
         DiscussionAction::Newer if session.view.has_newer => refresh(c, endpoint),
         DiscussionAction::Send(text) => {
-            if let Some(mut rpc) = endpoint.send_text(&text, random_i64()) {
+            let parsed = crate::parse_markdown(&text);
+            if let Some(mut rpc) = endpoint.send_comment(
+                super::discussion_peer::CommentSubmission {
+                    text: &parsed.text,
+                    entities: parsed.entities,
+                    reply_to_id: None,
+                    quote: None,
+                    delivery_mode: crate::SendDeliveryMode::Normal,
+                    random_id: random_i64(),
+                },
+                |uid| c.input_user_for(uid),
+            ) {
                 rpc.send_as = super::send_as::input_peer_for(c, ChatId::Channel(endpoint.group_id));
                 request(c, &rpc, Request::Send);
             }
@@ -145,13 +156,16 @@ pub(super) fn dispatch(c: &mut TelegramClient, target: DiscussionTarget, action:
             delivery_mode,
         } => {
             let preview = preview.checked(&text, &entities);
-            if let Some(mut rpc) = endpoint.send_reply(
-                &text,
-                entities,
-                reply_to_id,
-                quote,
-                delivery_mode,
-                random_i64(),
+            if let Some(mut rpc) = endpoint.send_comment(
+                super::discussion_peer::CommentSubmission {
+                    text: &text,
+                    entities,
+                    reply_to_id,
+                    quote,
+                    delivery_mode,
+                    random_id: random_i64(),
+                },
+                |uid| c.input_user_for(uid),
             ) {
                 rpc.send_as = super::send_as::input_peer_for(c, ChatId::Channel(endpoint.group_id));
                 use super::text_request::TextRequest;
@@ -522,13 +536,18 @@ fn apply_page(c: &mut TelegramClient, body: &[u8], span: PageSpan) -> Option<()>
         if extracted.chat != endpoint.group_chat() || Some(id) == endpoint.root || id <= 0 {
             continue;
         }
-        if let enums::Message::Message(m) = msg
-            && let Some(wp_id) = pending_webpage_id(m.media.as_ref())
-        {
-            c.pending_webpages
-                .entry(wp_id)
-                .or_default()
-                .push((extracted.chat, extracted.message.id));
+        if let enums::Message::Message(m) = msg {
+            if let Some(wp_id) = pending_webpage_id(m.media.as_ref()) {
+                c.pending_webpages
+                    .entry(wp_id)
+                    .or_default()
+                    .push((extracted.chat, extracted.message.id));
+            }
+            if let Some(enums::MessageMedia::WebPage(wp)) = m.media.as_ref()
+                && let enums::WebPage::WebPage(page) = &wp.webpage
+            {
+                super::instant_view::cache_webpage(c, page);
+            }
         }
         sync::register_extracted_media(c, &mut extracted);
         if let Some(prev) = c
@@ -822,27 +841,11 @@ pub(crate) fn on_local_reaction(
     c: &mut TelegramClient,
     chat: ChatId,
     message_id: i64,
-    emoji: &str,
+    reaction: &crate::ReactionKind,
+    label: &str,
 ) {
     if for_message_mut(c, chat, message_id, |msg| {
-        if let Some(pos) = msg.reactions.iter().position(|r| r.emoji == emoji) {
-            if msg.reactions[pos].chosen {
-                msg.reactions[pos].chosen = false;
-                msg.reactions[pos].count = msg.reactions[pos].count.saturating_sub(1);
-                if msg.reactions[pos].count == 0 {
-                    msg.reactions.remove(pos);
-                }
-            } else {
-                msg.reactions[pos].chosen = true;
-                msg.reactions[pos].count += 1;
-            }
-        } else {
-            msg.reactions.push(MessageReaction {
-                emoji: emoji.to_owned(),
-                count: 1,
-                chosen: true,
-            });
-        }
+        super::reactions::toggle_reaction_list(&mut msg.reactions, reaction, label);
     }) {
         c.mark_dirty_slices(DirtySlices::DISCUSSION);
     }

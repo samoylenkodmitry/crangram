@@ -37,6 +37,7 @@ use crate::{
     glass::soft_indication,
     glass_panel::GlassPanelSlot,
     icons::{IconButtonSpec, IconKind, VectorIconButton},
+    instant_view_sheet::InstantViewSlot,
     live_glass::{LiveGlass, provide_live_glass},
     media_player::{GlobalAudioBar, VideoPlayerSlot},
     message_view::{
@@ -362,6 +363,8 @@ fn AuthorizedShell(
             user_id: i64,
             action: crangram_client::ContactPhotoAction,
         },
+        ProfilePhoto(crangram_client::ProfilePhotoVisibility),
+        ProfileVideo(crangram_client::ProfilePhotoVisibility),
     }
     let pick_target = rememberMutableStateOf(|| None::<(PickDestination, AttachmentKind)>);
     let attachment = rememberOpenFileLauncher("crangram.attach-file", move |picked| {
@@ -411,6 +414,28 @@ fn AuthorizedShell(
                             action,
                             file_name: Some(file_name),
                             bytes: Some(bytes),
+                        });
+                    }
+                    PickDestination::ProfilePhoto(visibility) => {
+                        repo.dispatch(ClientCommand::UploadProfileMedia {
+                            file_name,
+                            mime_type,
+                            bytes,
+                            visibility,
+                            video_start_ts: None,
+                        });
+                    }
+                    PickDestination::ProfileVideo(visibility) => {
+                        repo.dispatch(ClientCommand::UploadProfileMedia {
+                            file_name,
+                            mime_type: if mime_type.starts_with("video/") {
+                                mime_type
+                            } else {
+                                "video/mp4".to_owned()
+                            },
+                            bytes,
+                            visibility,
+                            video_start_ts: Some(0.0),
                         });
                     }
                 },
@@ -480,6 +505,34 @@ fn AuthorizedShell(
                         "Images",
                         &["jpg", "jpeg", "png", "webp", "bmp"],
                     )),
+            );
+        }
+        AppEvent::PickProfilePhoto { visibility } => {
+            if attachment.is_in_flight() {
+                return;
+            }
+            pick_target.set(Some((
+                PickDestination::ProfilePhoto(visibility),
+                AttachmentKind::Photo,
+            )));
+            attachment.launch(
+                FilePickerOptions::default()
+                    .with_title("Choose profile photo")
+                    .with_filter(FileFilter::new("Images", &["jpg", "jpeg", "png", "webp"])),
+            );
+        }
+        AppEvent::PickProfileVideo { visibility } => {
+            if attachment.is_in_flight() {
+                return;
+            }
+            pick_target.set(Some((
+                PickDestination::ProfileVideo(visibility),
+                AttachmentKind::File,
+            )));
+            attachment.launch(
+                FilePickerOptions::default()
+                    .with_title("Choose profile video")
+                    .with_filter(FileFilter::new("Videos", &["mp4", "mov"])),
             );
         }
         AppEvent::OpenSettings => show_settings.set(true),
@@ -664,11 +717,13 @@ fn AuthorizedShell(
             PollVotersSlot(services, colors);
             ReportSlot(services, colors);
             DeepLinkSlot(services, colors);
+            InstantViewSlot(services, colors);
             CallOverlaySlot(call_vm, CallPresentation::FullScreen, colors);
             if show_settings.get() {
                 ViewModelStoreOwner(move || {
                     SettingsDialog(
                         services,
+                        messages,
                         colors,
                         Callback::new(move || show_settings.set(false)),
                         Callback::new(move || {

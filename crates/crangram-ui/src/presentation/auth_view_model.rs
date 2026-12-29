@@ -163,9 +163,29 @@ impl AuthViewModel {
 
     pub(crate) fn on_submit_password(&self, password: String) {
         if self.telegram.connection().value() == ConnectionStatus::Connected {
-            self.telegram
-                .dispatch(ClientCommand::SubmitPassword { password });
+            self.telegram.dispatch(ClientCommand::SubmitPassword {
+                password: password.into(),
+            });
         }
+    }
+
+    pub(crate) fn on_request_password_recovery(&self) {
+        if self.telegram.connection().value() == ConnectionStatus::Connected {
+            self.telegram
+                .dispatch(ClientCommand::RequestPasswordRecovery);
+        }
+    }
+
+    pub(crate) fn on_submit_recovery_code(&self, code: String) {
+        if self.telegram.connection().value() == ConnectionStatus::Connected {
+            self.telegram
+                .dispatch(ClientCommand::SubmitPasswordRecoveryCode { code: code.into() });
+        }
+    }
+
+    pub(crate) fn on_cancel_password_recovery(&self) {
+        self.telegram
+            .dispatch(ClientCommand::CancelPasswordRecovery);
     }
 
     pub(crate) fn on_start_qr(&self) {

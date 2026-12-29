@@ -22,9 +22,9 @@ use crate::{
     media::{MAX_FILE_BYTES, PartsFor, encode_ogg_voice},
     model::{
         ChatId, ChatMessage, DeliveryState, DialogSummary, DirtySlices, ExportContent, MediaExport,
-        MessageAttachment, MessageReaction, SendDeliveryMode, SharedBytes, TextSpan,
+        MessageAttachment, SendDeliveryMode, SharedBytes, TextSpan,
     },
-    rich_text::{encode_entities, parse_markdown},
+    rich_text::parse_markdown,
     storage::{
         load_cached_message_media, load_media, media_blob_key, message_media_cache_key,
         save_secrets,
@@ -92,7 +92,10 @@ pub(crate) fn handle_send_text(
         return;
     };
     let preview = preview.checked(&body, &adjusted_entities);
-    let tl_entities = encode_entities(&body, &adjusted_entities);
+    let tl_entities =
+        crate::rich_text::encode_entities_with_users(&body, &adjusted_entities, |uid| {
+            c.input_user_for(uid)
+        });
     if schedule.is_none() {
         let reply_preview = quote
             .as_ref()
@@ -131,7 +134,7 @@ pub(crate) fn handle_send_text(
     }
     let mut reply_to = super::DraftTarget::active(c, chat).reply_header(reply_to_id);
     if let Some(quote) = quote {
-        quote.apply(&mut reply_to);
+        quote.apply_with_users(&mut reply_to, |uid| c.input_user_for(uid));
     }
     let mut req = text_request(peer, body, tl_entities, reply_to, random_id, delivery_mode);
     req.send_as = super::send_as::input_peer_for(c, chat);
@@ -240,10 +243,14 @@ pub(crate) fn handle_edit_message(
     {
         parsed.preserve_quotes(&original.text, &original.entities);
         parsed.preserve_links(&original.text, &original.entities);
+        parsed.preserve_mentions(&original.text, &original.entities);
     }
     let body = parsed.text;
-    let tl_entities = encode_entities(&body, &parsed.entities);
     let preview = preview.checked(&body, &parsed.entities);
+    let tl_entities =
+        crate::rich_text::encode_entities_with_users(&body, &parsed.entities, |uid| {
+            c.input_user_for(uid)
+        });
     let req = functions::messages::EditMessage {
         no_webpage: preview == crate::LinkPreview::Hidden,
         invert_media: preview.above(),
@@ -344,52 +351,6 @@ pub(crate) fn handle_delete_messages(
         }
         ChatId::Secret(_) => {}
     }
-}
-
-pub(crate) fn handle_toggle_reaction(
-    c: &mut TelegramClient,
-    chat: ChatId,
-    message_id: i64,
-    emoji: String,
-) {
-    if chat.is_secret() {
-        return;
-    }
-    let Some(peer) = c.input_peer_for(chat) else {
-        return;
-    };
-    if matches!(chat,ChatId::User(uid) if Some(uid)==c.session.user_id) {
-        super::saved::toggle_tag(c, message_id, emoji);
-        return;
-    }
-    let already_chosen = c
-        .messages
-        .get(&chat.stable_key())
-        .and_then(|list| list.iter().find(|msg| msg.id == message_id))
-        .or_else(|| super::discussion::find_message(c, chat, message_id))
-        .is_some_and(|msg| msg.reactions.iter().any(|r| r.emoji == emoji && r.chosen));
-    let reaction = if already_chosen {
-        Some(Vec::new())
-    } else {
-        Some(vec![enums::Reaction::Emoji(types::ReactionEmoji {
-            emoticon: emoji.clone(),
-        })])
-    };
-    let req = functions::messages::SendReaction {
-        big: false,
-        add_to_recent: true,
-        peer,
-        msg_id: message_id as i32,
-        reaction,
-    };
-    c.send_rpc_tracked(
-        &req,
-        PendingRpc::SendReaction {
-            chat,
-            message_id,
-            emoji,
-        },
-    );
 }
 
 pub(crate) fn handle_vote_poll(
@@ -1093,7 +1054,7 @@ pub(crate) fn append_message(
     chat: ChatId,
     mut msg: ChatMessage,
     origin: MessageOrigin,
-) {
+) -> bool {
     let key = chat.stable_key();
     if let Some(reply_id) = msg.reply_to_id
         && msg.reply_preview.is_none()
@@ -1127,7 +1088,7 @@ pub(crate) fn append_message(
         *existing = msg;
         false
     } else {
-        if unread && !c.mutes.muted(chat, topic, now) {
+        if unread && !super::notify_settings::effective_muted(c, chat, topic, now) {
             super::notifications::message(c, chat, msg.id, topic, &msg.sender_name, &preview);
         }
         let list = c.messages.entry(key).or_default();
@@ -1135,8 +1096,9 @@ pub(crate) fn append_message(
         list.sort_by_key(|m| (m.date, m.id));
         unread
     };
+    let dialog_muted = super::notify_settings::effective_muted(c, chat, None, now);
     if let Some(dialog) = c.dialogs.get_mut(&key) {
-        dialog.muted = c.mutes.muted(chat, None, now);
+        dialog.muted = dialog_muted;
         if date >= dialog.last_date {
             dialog.preview = preview;
             dialog.last_date = date;
@@ -1163,7 +1125,7 @@ pub(crate) fn append_message(
                 unread_mentions_count: 0,
                 unread_reactions_count: 0,
                 pinned: false,
-                muted: c.mutes.muted(chat, None, now),
+                muted: super::notify_settings::effective_muted(c, chat, None, now),
                 online: false,
                 activity_label: None,
                 is_secret: false,
@@ -1210,6 +1172,7 @@ pub(crate) fn append_message(
         DirtySlices::DIALOGS
     };
     c.mark_dirty_slices(dirty);
+    should_bump_unread
 }
 
 pub(crate) fn remove_cloud_messages(c: &mut TelegramClient, chat: ChatId, message_ids: &[i64]) {
@@ -1220,38 +1183,6 @@ pub(crate) fn remove_cloud_messages(c: &mut TelegramClient, chat: ChatId, messag
     super::discussion::on_local_delete(c, chat, message_ids);
     if let Some(list) = c.messages.get_mut(&chat.stable_key()) {
         list.retain(|m| !message_ids.contains(&m.id));
-        c.mark_dirty();
-    }
-}
-
-pub(crate) fn apply_local_reaction(
-    c: &mut TelegramClient,
-    chat: ChatId,
-    message_id: i64,
-    emoji: String,
-) {
-    super::discussion::on_local_reaction(c, chat, message_id, &emoji);
-    if let Some(list) = c.messages.get_mut(&chat.stable_key())
-        && let Some(msg) = list.iter_mut().find(|m| m.id == message_id)
-    {
-        if let Some(pos) = msg.reactions.iter().position(|r| r.emoji == emoji) {
-            if msg.reactions[pos].chosen {
-                msg.reactions[pos].chosen = false;
-                msg.reactions[pos].count = msg.reactions[pos].count.saturating_sub(1);
-                if msg.reactions[pos].count == 0 {
-                    msg.reactions.remove(pos);
-                }
-            } else {
-                msg.reactions[pos].chosen = true;
-                msg.reactions[pos].count += 1;
-            }
-        } else {
-            msg.reactions.push(MessageReaction {
-                emoji,
-                count: 1,
-                chosen: true,
-            });
-        }
         c.mark_dirty();
     }
 }
