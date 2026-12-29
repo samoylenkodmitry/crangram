@@ -134,11 +134,9 @@ fn a_new_login_needs_explicit_review_before_permissions_appear() {
 
     assert!(robot.find_by_tag("open-settings-btn").click());
     robot.wait_for_motion();
-    assert!(robot.find_by_tag("settings-sessions-toggle").click());
-    robot.wait_for_motion();
+    tap_setting(&mut robot, "settings-sessions-toggle");
 
-    assert!(robot.find_by_tag("session-manage-99887").click());
-    robot.wait_for_motion();
+    tap_setting(&mut robot, "session-manage-99887");
     robot
         .find_by_text("Do you recognize this login?")
         .assert_exists();
@@ -179,10 +177,8 @@ fn settings_active_sessions_loads_and_terminates_remote_device() {
             .iter()
             .any(|cmd| matches!(cmd, ClientCommand::LoadActiveSessions))
     );
-    robot.find_by_text("Current").assert_exists();
     assert!(!robot.find_by_tag("session-manage-0").exists());
-    assert!(robot.find_by_tag("session-manage-99887").click());
-    robot.wait_for_motion();
+    tap_setting(&mut robot, "session-manage-99887");
     assert!(robot.find_by_tag("device-calls").click());
     assert!(robot.find_by_tag("device-secret-chats").click());
     robot.wait_for_motion();
@@ -195,6 +191,7 @@ fn settings_active_sessions_loads_and_terminates_remote_device() {
         ));
     }
     assert!(!robot.find_by_tag("device-confirm-login").exists());
+    robot.find_by_text("Current").assert_exists();
     assert!(robot.find_by_tag("session-terminate-99887").click());
     robot.wait_for_motion();
     assert!(

@@ -142,3 +142,47 @@ fn only_confirmed_remote_revocations_remove_rows() {
     assert!(app.tick_until(|c| c.snapshot_ref().active_sessions.len() == 1));
     assert!(app.client.snapshot_ref().active_sessions[0].current);
 }
+
+#[test]
+fn new_login_updates_prompt_review_without_approving_any_device() {
+    use crangram_tl::api::{enums, functions::messages::ToggleDialogPin};
+
+    let mut app = SignedIn::new(|query| {
+        assert!(!calls::<account::ChangeAuthorizationSettings>(query));
+        if calls::<ToggleDialogPin>(query) {
+            return Reply::Update(
+                types::UpdateShort {
+                    update: enums::Update::NewAuthorization(Box::new(
+                        types::UpdateNewAuthorization {
+                            unconfirmed: true,
+                            hash: OTHER,
+                            date: Some(2),
+                            device: Some("Desk".into()),
+                            location: Some("Test".into()),
+                        },
+                    )),
+                    date: 2,
+                }
+                .to_bytes(),
+            );
+        }
+        if calls::<account::GetAuthorizations>(query) {
+            return list(true);
+        }
+        Reply::Silence
+    });
+    super::dialogs::deliver(&mut app);
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .active_sessions
+            .iter()
+            .any(|d| d.unconfirmed && d.hash == OTHER)
+    }));
+    assert!(
+        app.client
+            .snapshot_ref()
+            .status_banner
+            .as_deref()
+            .is_some_and(|label| label.contains("Review a new login"))
+    );
+}
