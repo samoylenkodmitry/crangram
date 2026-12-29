@@ -268,6 +268,10 @@ impl ChatViewModel {
         self.ui_state.clone()
     }
 
+    pub(crate) fn dialogs_slice(&self) -> StateFlow<DialogsSlice> {
+        self.telegram.dialogs()
+    }
+
     pub(crate) fn composer_mode(&self) -> StateFlow<ComposerMode> {
         self.composer_mode.as_state_flow()
     }
@@ -764,6 +768,27 @@ impl ChatViewModel {
 
     pub(crate) fn on_create_poll(&self, draft: crangram_client::PollDraft) {
         self.telegram.dispatch(ClientCommand::CreatePoll(draft));
+    }
+
+    pub(crate) fn on_send_contact(&self, draft: crangram_client::ContactShareDraft) {
+        self.telegram.dispatch(ClientCommand::SendContact(draft));
+    }
+
+    pub(crate) fn on_send_location(&self, draft: crangram_client::LocationShareDraft) {
+        self.telegram.dispatch(ClientCommand::SendLocation(draft));
+    }
+
+    pub(crate) fn on_update_live_location(
+        &self,
+        chat: ChatId,
+        message_id: i64,
+        action: crangram_client::LiveLocationAction,
+    ) {
+        self.telegram.dispatch(ClientCommand::UpdateLiveLocation {
+            chat,
+            message_id,
+            action,
+        });
     }
 
     pub(crate) fn on_close_poll(&self, chat: ChatId, message_id: i64) {

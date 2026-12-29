@@ -21,6 +21,7 @@ mod file_reference;
 mod forwarding;
 mod global_search;
 mod jump_date;
+mod location_contact;
 mod messaging;
 mod mutes;
 mod notifications;
@@ -308,6 +309,7 @@ pub(crate) enum PendingRpc {
         chat: ChatId,
         random_id: i64,
     },
+    EditLiveLocation(Box<location_contact::EditLiveLocationPending>),
     DownloadPart {
         job_id: u64,
     },
@@ -1169,6 +1171,15 @@ impl TelegramClient {
             } => polls::handle_open_poll_voters(self, chat, message_id, option),
             ClientCommand::LoadMorePollVoters => polls::handle_load_more_poll_voters(self),
             ClientCommand::ClosePollVoters => polls::handle_close_poll_voters(self),
+            ClientCommand::SendContact(draft) => location_contact::handle_send_contact(self, draft),
+            ClientCommand::SendLocation(draft) => {
+                location_contact::handle_send_location(self, draft);
+            }
+            ClientCommand::UpdateLiveLocation {
+                chat,
+                message_id,
+                action,
+            } => location_contact::handle_update_live_location(self, chat, message_id, action),
         }
     }
 
@@ -1482,6 +1493,9 @@ impl TelegramClient {
             PendingRpc::SendMedia { chat, random_id } => {
                 messaging::on_sent_message(self, chat, random_id, body, now_ms, None);
                 discussion::on_media_sent(self, chat);
+            }
+            PendingRpc::EditLiveLocation(pending) => {
+                location_contact::on_edit_live_location_result(self, *pending, body, now_ms);
             }
             PendingRpc::EditMessage {
                 chat,
@@ -1869,6 +1883,10 @@ impl TelegramClient {
                 voip::on_call_rpc_error(self, format_rpc_error(&error));
                 return;
             }
+            PendingRpc::EditLiveLocation(_) => {
+                location_contact::on_edit_live_location_error(self, &error);
+                return;
+            }
             _ => {}
         }
         if error.is_password_needed() {
@@ -1903,6 +1921,10 @@ impl TelegramClient {
                 {
                     msg.delivery = DeliveryState::Failed;
                 }
+            }
+            PendingRpc::EditLiveLocation(_) => {
+                location_contact::on_edit_live_location_error(self, &error);
+                return;
             }
             _ => {}
         }

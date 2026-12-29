@@ -2663,6 +2663,7 @@ pub(crate) fn MessageItemRow(
                                     AttachmentContext {
                                         chat: chat_id,
                                         message_id: msg_id,
+                                        sent_date: i64::from(msg_body.date),
                                         outgoing,
                                         max_width: effective_max_w,
                                         lightbox: lightbox_photo,
@@ -3497,6 +3498,8 @@ pub(crate) fn ComposerArea(
         );
     }
     let show_poll_composer = rememberMutableStateOf(|| false);
+    let show_location_picker = rememberMutableStateOf(|| false);
+    let show_contact_picker = rememberMutableStateOf(|| false);
     let can_create_poll = schedule_enabled && !chat_id.is_secret();
     let active_topic_id = vm
         .get()
@@ -3505,6 +3508,10 @@ pub(crate) fn ComposerArea(
         .get()
         .messages
         .active_forum_topic_id;
+    let reply_to_id = match composer_mode {
+        ComposerMode::Reply { message_id, .. } => Some(message_id),
+        _ => None,
+    };
     if show_poll_composer.get() && can_create_poll {
         crate::poll_dialogs::PollComposerDialog(
             chat_id,
@@ -3512,6 +3519,28 @@ pub(crate) fn ComposerArea(
             vm,
             palette,
             Callback::new(move || show_poll_composer.set(false)),
+        );
+    }
+    if show_location_picker.get() && can_create_poll {
+        crate::location_contact_dialog::LocationPickerDialog(
+            chat_id,
+            crate::location_contact_dialog::LocationTarget::Send {
+                reply_to_id,
+                topic_id: active_topic_id,
+            },
+            vm,
+            palette,
+            Callback::new(move || show_location_picker.set(false)),
+        );
+    }
+    if show_contact_picker.get() && can_create_poll {
+        crate::location_contact_dialog::ContactShareDialog(
+            chat_id,
+            reply_to_id,
+            active_topic_id,
+            vm,
+            palette,
+            Callback::new(move || show_contact_picker.set(false)),
         );
     }
     let expression_picker = vm
@@ -3699,6 +3728,36 @@ pub(crate) fn ComposerArea(
                                                 move || {
                                                     show_attach.set(false);
                                                     show_poll_composer.set(true);
+                                                },
+                                            );
+                                        },
+                                    );
+                                    Box(
+                                        Modifier::empty().test_tag("composer-attach-location"),
+                                        BoxSpec::new(),
+                                        move || {
+                                            ActionChip(
+                                                IconKind::Location,
+                                                "Location",
+                                                palette.text_primary,
+                                                move || {
+                                                    show_attach.set(false);
+                                                    show_location_picker.set(true);
+                                                },
+                                            );
+                                        },
+                                    );
+                                    Box(
+                                        Modifier::empty().test_tag("composer-attach-contact"),
+                                        BoxSpec::new(),
+                                        move || {
+                                            ActionChip(
+                                                IconKind::Phone,
+                                                "Contact",
+                                                palette.text_primary,
+                                                move || {
+                                                    show_attach.set(false);
+                                                    show_contact_picker.set(true);
                                                 },
                                             );
                                         },

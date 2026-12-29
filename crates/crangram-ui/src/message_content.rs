@@ -27,10 +27,10 @@ use crate::{
     glass::mix,
     icons::{IconKind, MorphingIcon, PlayButton, VectorIcon},
     media_cards::{
-        AudioAttachment, AudioViewData, ContactAttachment, GeoLiveAttachment, GeoPointAttachment,
-        InfoCardAttachment, InfoCardViewData, PollAttachment, PollViewData, StickerAttachment,
-        VenueAttachment, VenueViewData, VideoAttachment, VideoViewData, WebPageAttachment,
-        WebPageViewData,
+        AudioAttachment, AudioViewData, ContactAttachment, GeoLiveAttachment, GeoLiveViewData,
+        GeoPointAttachment, InfoCardAttachment, InfoCardViewData, PollAttachment, PollViewData,
+        StickerAttachment, VenueAttachment, VenueViewData, VideoAttachment, VideoViewData,
+        WebPageAttachment, WebPageViewData,
     },
     motion::{Entrance, colour_shift, entering, popping, rememberTouch},
     presentation::{ChatViewModel, MediaPlayerViewModel, MediaTarget},
@@ -589,6 +589,7 @@ fn MessagePart(
 pub(crate) struct AttachmentContext {
     pub(crate) chat: ChatId,
     pub(crate) message_id: i64,
+    pub(crate) sent_date: i64,
     pub(crate) outgoing: bool,
     pub(crate) max_width: f32,
     pub(crate) lightbox: MutableState<Option<LightboxPhoto>>,
@@ -811,7 +812,19 @@ pub(crate) fn AttachmentView(
             lat,
             lon,
             period_secs,
-        } => GeoLiveAttachment(lat, lon, period_secs, palette),
+        } => GeoLiveAttachment(
+            GeoLiveViewData {
+                chat: ctx.chat,
+                message_id: ctx.message_id,
+                sent_date: ctx.sent_date,
+                lat,
+                lon,
+                period_secs,
+                outgoing: ctx.outgoing,
+            },
+            palette,
+            vm,
+        ),
         MessageAttachment::InfoCard {
             badge,
             title,

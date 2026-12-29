@@ -30,6 +30,7 @@ mod drafts;
 #[path = "../support/forum.rs"]
 mod forum;
 mod global_search;
+mod location_contact;
 mod polls;
 mod saved_sources;
 mod topic_actions;
