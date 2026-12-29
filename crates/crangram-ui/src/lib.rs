@@ -15,6 +15,7 @@ mod chat_info_extended;
 mod chat_info_view;
 mod chat_menu;
 mod chat_settings_dialog;
+mod chat_stats_dialog;
 mod checklist_card;
 mod checklist_dialogs;
 mod comment_thread_view;
