@@ -193,11 +193,14 @@ struct TelegramRepositoryInner {
     report_flow: MutableStateFlow<Option<ReportFlow>>,
     chat_settings: MutableStateFlow<crangram_client::ChatSettingsState>,
     chat_invites: MutableStateFlow<Option<crangram_client::ChatInvitesState>>,
+    admin_log: MutableStateFlow<crangram_client::AdminLogState>,
+    group_moderation: MutableStateFlow<crangram_client::GroupModerationState>,
     member_actions: MutableStateFlow<crangram_client::MemberActionsState>,
     sessions: MutableStateFlow<SessionsSlice>,
     blocked: MutableStateFlow<Arc<BlockedPeers>>,
     self_extended_profile: MutableStateFlow<crangram_client::SelfExtendedProfileState>,
     notify_settings: MutableStateFlow<NotifySettingsState>,
+    two_step: MutableStateFlow<crangram_client::TwoStepState>,
     expression_picker: MutableStateFlow<Arc<ExpressionPickerState>>,
     messages: MutableStateFlow<MessagesSlice>,
     call: MutableStateFlow<Option<VoipCallView>>,
@@ -238,11 +241,14 @@ impl TelegramRepository {
         let report_flow = client.snapshot_ref().report_flow.clone();
         let chat_settings = client.snapshot_ref().chat_settings.clone();
         let chat_invites = client.snapshot_ref().chat_invites.clone();
+        let admin_log = client.snapshot_ref().admin_log.clone();
+        let group_moderation = client.snapshot_ref().group_moderation.clone();
         let member_actions = client.snapshot_ref().member_actions.clone();
         let sessions = sessions_slice_from(client.snapshot_ref());
         let blocked = Arc::clone(&client.snapshot_ref().blocked);
         let self_extended_profile = client.snapshot_ref().self_extended_profile.clone();
         let notify_settings = client.snapshot_ref().notify_settings.clone();
+        let two_step = client.snapshot_ref().two_step.clone();
         let expression_picker = Arc::new(client.snapshot_ref().expression_picker.clone());
         let messages = messages_slice_from(client.snapshot_ref());
         let call = client.snapshot_ref().active_call.clone();
@@ -272,11 +278,14 @@ impl TelegramRepository {
                 report_flow: MutableStateFlow::new(report_flow),
                 chat_settings: MutableStateFlow::new(chat_settings),
                 chat_invites: MutableStateFlow::new(chat_invites),
+                admin_log: MutableStateFlow::new(admin_log),
+                group_moderation: MutableStateFlow::new(group_moderation),
                 member_actions: MutableStateFlow::new(member_actions),
                 sessions: MutableStateFlow::new(sessions),
                 blocked: MutableStateFlow::new(blocked),
                 self_extended_profile: MutableStateFlow::new(self_extended_profile),
                 notify_settings: MutableStateFlow::new(notify_settings),
+                two_step: MutableStateFlow::new(two_step),
                 expression_picker: MutableStateFlow::new(expression_picker),
                 messages: MutableStateFlow::new(messages),
                 call: MutableStateFlow::new(call),
@@ -317,11 +326,14 @@ impl TelegramRepository {
                 report_flow: MutableStateFlow::new(initial.report_flow.clone()),
                 chat_settings: MutableStateFlow::new(initial.chat_settings.clone()),
                 chat_invites: MutableStateFlow::new(initial.chat_invites.clone()),
+                admin_log: MutableStateFlow::new(initial.admin_log.clone()),
+                group_moderation: MutableStateFlow::new(initial.group_moderation.clone()),
                 member_actions: MutableStateFlow::new(initial.member_actions.clone()),
                 sessions: MutableStateFlow::new(sessions_slice_from(&initial)),
                 blocked: MutableStateFlow::new(Arc::clone(&initial.blocked)),
                 self_extended_profile: MutableStateFlow::new(initial.self_extended_profile.clone()),
                 notify_settings: MutableStateFlow::new(initial.notify_settings.clone()),
+                two_step: MutableStateFlow::new(initial.two_step.clone()),
                 expression_picker: MutableStateFlow::new(Arc::new(
                     initial.expression_picker.clone(),
                 )),
@@ -458,10 +470,15 @@ impl TelegramRepository {
             self.inner.chat_info.set(snap.chat_info.clone());
             self.inner.chat_settings.set(snap.chat_settings.clone());
             self.inner.chat_invites.set(snap.chat_invites.clone());
+            self.inner.admin_log.set(snap.admin_log.clone());
+            self.inner
+                .group_moderation
+                .set(snap.group_moderation.clone());
             self.inner.member_actions.set(snap.member_actions.clone());
         }
         if dirty.intersects(DirtySlices::ACCOUNT_SETTINGS) {
             self.inner.blocked.set(Arc::clone(&snap.blocked));
+            self.inner.two_step.set(snap.two_step.clone());
             self.inner.sessions.set(sessions_slice_from(snap));
             self.inner
                 .self_extended_profile
@@ -578,6 +595,14 @@ impl TelegramRepository {
         self.inner.chat_invites.as_state_flow()
     }
 
+    pub(crate) fn admin_log(&self) -> StateFlow<crangram_client::AdminLogState> {
+        self.inner.admin_log.as_state_flow()
+    }
+
+    pub(crate) fn group_moderation(&self) -> StateFlow<crangram_client::GroupModerationState> {
+        self.inner.group_moderation.as_state_flow()
+    }
+
     pub(crate) fn member_actions(&self) -> StateFlow<crangram_client::MemberActionsState> {
         self.inner.member_actions.as_state_flow()
     }
@@ -591,6 +616,10 @@ impl TelegramRepository {
     }
     pub(crate) fn notify_settings(&self) -> StateFlow<NotifySettingsState> {
         self.inner.notify_settings.as_state_flow()
+    }
+
+    pub(crate) fn two_step(&self) -> StateFlow<crangram_client::TwoStepState> {
+        self.inner.two_step.as_state_flow()
     }
 
     pub(crate) fn sessions(&self) -> StateFlow<SessionsSlice> {

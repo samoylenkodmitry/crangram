@@ -37,6 +37,7 @@ pub use global_search::{
     GlobalCursor, GlobalFilters, GlobalHit, GlobalSearch, PublicPostPrompt, SearchFolder,
     SearchPeers,
 };
+pub mod group_moderation;
 mod history_day;
 pub use history_day::{HistoryDay, SearchDates};
 mod history_page;
@@ -56,6 +57,10 @@ mod message_filter;
 pub use message_filter::{ChatQuery, SearchFilters, SearchKind};
 mod message_quote;
 pub use message_quote::MessageQuote;
+pub mod admin_log;
+pub use admin_log::{
+    AdminLogActor, AdminLogCategory, AdminLogEntry, AdminLogFilter, AdminLogState,
+};
 pub mod model;
 mod notification_link;
 pub use notification_link::NotificationLink;
@@ -92,6 +97,7 @@ pub use transcribe_translate::{
     TranslationStatus, attachment_supports_transcription, detect_language_hint,
     language_display_name, normalize_language_code,
 };
+pub mod two_step;
 pub mod updates;
 mod website_access;
 
@@ -131,6 +137,11 @@ pub use instant_view::{
     InstantViewLinkTarget, InstantViewListItem, InstantViewNavEntry, InstantViewPage,
     InstantViewRelatedArticle, InstantViewState, InstantViewTableCell, InstantViewText,
 };
+pub use group_moderation::{
+    AdminMemberEntry, AdminPermissions, GroupModerationState, MAX_CUSTOM_TITLE_LEN,
+    MemberRestrictions, ModerationParticipantKind, RestrictedMemberEntry, SLOW_MODE_PRESETS,
+    validate_custom_title, validate_slow_mode_seconds,
+};
 pub use member_actions::{
     GroupMemberEntry, GroupMemberRole, InvitePrivacyRestriction, MemberActionsState,
     MemberSearchFilter,
@@ -150,5 +161,9 @@ pub use rich_text::{
 };
 pub use scheduled::*;
 pub use send_as::{SendAsOption, SendAsState};
+pub use two_step::{
+    MAX_TWO_STEP_HINT_CHARS, MIN_TWO_STEP_PASSWORD_CHARS, SensitiveText, TwoStepPasswordDraft,
+    TwoStepState, validate_new_password, validate_recovery_email,
+};
 pub use updates::base64url_encode;
 pub use website_access::{Website, WebsiteAccess, WebsiteId, WebsiteRevocation, WebsiteStatus};
