@@ -116,6 +116,7 @@ pub(crate) enum PendingRpc {
         phone_code_hash: String,
         code: String,
     },
+    SignUp,
     GetPasswordForLogin,
     CheckPassword,
     ExportLoginToken,
@@ -330,6 +331,7 @@ pub struct TelegramClient {
     pub(crate) recording_started_ms: u64,
     pub(crate) sync: SyncState,
     pub(crate) auth_stage: AuthStage,
+    phone_challenge: Option<auth::PhoneChallenge>,
     pub(crate) auth_busy: bool,
     pub(crate) auth_error: Option<String>,
     pub(crate) connection: ConnectionStatus,
@@ -511,6 +513,7 @@ impl TelegramClient {
             recording_started_ms: 0,
             sync: sync_state,
             auth_stage,
+            phone_challenge: None,
             auth_busy: false,
             auth_error: None,
             connection,
@@ -616,6 +619,18 @@ impl TelegramClient {
                 env,
             } => auth::handle_set_api_credentials(self, api_id, api_hash, env),
             ClientCommand::SubmitPhone { phone } => auth::handle_submit_phone(self, phone),
+            ClientCommand::RegisterAccount {
+                first_name,
+                last_name,
+                notify_contacts,
+                accepted_terms,
+            } => auth::register(
+                self,
+                first_name,
+                last_name,
+                notify_contacts,
+                accepted_terms.as_deref(),
+            ),
             ClientCommand::SubmitCode { code } => auth::handle_submit_code(self, code),
             ClientCommand::SubmitPassword { password } => {
                 auth::handle_submit_password(self, password);
@@ -1145,7 +1160,9 @@ impl TelegramClient {
             }
             PendingRpc::Discussion(request) => discussion::on_result(self, request, body, now_ms),
             PendingRpc::SendCode { phone } => auth::on_send_code(self, phone, body),
-            PendingRpc::SignIn { .. } | PendingRpc::CheckPassword => auth::on_sign_in(self, body),
+            PendingRpc::SignIn { .. } | PendingRpc::CheckPassword | PendingRpc::SignUp => {
+                auth::on_sign_in(self, body);
+            }
             PendingRpc::GetPasswordForLogin => auth::on_get_password(self, body),
             PendingRpc::ExportLoginToken | PendingRpc::ImportLoginToken => {
                 auth::on_login_token(self, body);
@@ -1524,6 +1541,7 @@ impl TelegramClient {
         match pending {
             PendingRpc::SendCode { .. }
             | PendingRpc::SignIn { .. }
+            | PendingRpc::SignUp
             | PendingRpc::GetPasswordForLogin
             | PendingRpc::CheckPassword
             | PendingRpc::ExportLoginToken

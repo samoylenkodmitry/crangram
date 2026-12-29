@@ -366,6 +366,8 @@ pub fn format_rpc_error(error: &RpcErrorInfo) -> String {
     match error.message.as_str() {
         "CHANNEL_INVALID" | "CHANNEL_PRIVATE" => "Channel unavailable".to_owned(),
         "PHONE_NUMBER_INVALID" => "Invalid phone number".to_owned(),
+        "FIRSTNAME_INVALID" => "Enter a valid first name.".to_owned(),
+        "LASTNAME_INVALID" => "Enter a valid last name.".to_owned(),
         "PHONE_CODE_INVALID" => "Invalid verification code".to_owned(),
         "PHONE_CODE_EXPIRED" => "Verification code expired — request a new one".to_owned(),
         "PASSWORD_HASH_INVALID" => "Incorrect 2FA password".to_owned(),

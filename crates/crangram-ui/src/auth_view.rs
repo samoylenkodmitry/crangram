@@ -47,7 +47,10 @@ pub(crate) fn AuthView(services: Handle<AppServices>, palette: CrangramPalette) 
         false
     });
     let phone_input = remember(|| TextFieldState::new("")).with(|s| *s);
-    let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
+    let scroll = key(
+        (std::mem::discriminant(&state.auth), state.editing_api),
+        || remember(|| ScrollState::new(0.0)).with(|s| *s),
+    );
     let insets = window_insets();
     let bottom_inset = insets.safe_area.bottom.max(insets.ime.bottom);
 
@@ -73,7 +76,9 @@ pub(crate) fn AuthView(services: Handle<AppServices>, palette: CrangramPalette) 
                     .vertical_arrangement(LinearArrangement::SpacedBy(14.0))
                     .horizontal_alignment(HorizontalAlignment::CenterHorizontally),
                 move || {
-                    AuthHeader(s.connection.clone(), conn_label, palette);
+                    if !matches!(s.auth, AuthStage::Register { .. }) && insets.ime.bottom == 0.0 {
+                        AuthHeader(s.connection.clone(), conn_label, palette);
+                    }
                     if let Some(banner) = &s.status_banner {
                         StatusStrip(banner.clone(), palette, vm);
                     }
@@ -109,6 +114,17 @@ pub(crate) fn AuthView(services: Handle<AppServices>, palette: CrangramPalette) 
                         }
                         AuthStage::EnterCode { phone, .. } => {
                             CodeForm(phone, s.auth_busy, s.can_go_back(), palette, vm);
+                        }
+                        AuthStage::Register { terms } => {
+                            key(terms.as_ref().map(|t| (&t.id, t.min_age, &t.text)), || {
+                                crate::registration_form::RegistrationForm(
+                                    terms.clone(),
+                                    s.auth_busy,
+                                    s.connection == ConnectionStatus::Connected,
+                                    palette,
+                                    vm,
+                                );
+                            });
                         }
                         AuthStage::EnterPassword { hint } => {
                             PasswordForm(
