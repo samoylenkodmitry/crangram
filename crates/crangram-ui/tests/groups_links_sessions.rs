@@ -262,3 +262,95 @@ fn tapped_rich_links_keep_the_full_post_address_and_review_invites() {
         }
     }
 }
+
+fn tap_setting(robot: &mut support::Robot, tag: &str) {
+    let viewport = robot.find_by_tag("settings-sheet").bounds().expect("sheet");
+    let row = robot.find_by_tag(tag).bounds().expect("setting");
+    if row.y < viewport.y || row.y + row.height > viewport.y + viewport.height {
+        let middle = viewport.y + viewport.height * 0.5;
+        robot.mouse_move(viewport.x + viewport.width * 0.5, middle);
+        robot
+            .shell_mut()
+            .pointer_scrolled(0.0, middle - row.y - row.height * 0.5);
+        robot.wait_for_motion();
+    }
+    assert!(robot.find_by_tag(tag).click(), "{tag}");
+    robot.wait_for_motion();
+}
+
+fn open_blocked(robot: &mut support::Robot) {
+    assert!(robot.find_by_tag("open-settings-btn").click());
+    robot.wait_for_motion();
+    tap_setting(robot, "settings-blocked");
+}
+
+fn blocked_settings(status: crangram_client::model::BlockStatus) -> crangram_client::AppSnapshot {
+    use crangram_client::model::{BlockedPeer, BlockedPeers};
+    let mut snap = conversation();
+    snap.active_chat = None;
+    snap.blocked = std::sync::Arc::new(BlockedPeers {
+        peers: vec![BlockedPeer {
+            chat: support::CHAT,
+            name: "Demo Contact".into(),
+        }],
+        next: Some(1),
+        status,
+    });
+    snap
+}
+
+#[test]
+fn blocked_accounts_open_from_settings_and_offer_unblock_and_paging() {
+    use crangram_client::model::{BlockAction, BlockStatus};
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(blocked_settings(BlockStatus::Ready), move |cmd| {
+        sink.borrow_mut().push(cmd);
+    });
+    robot.set_viewport(390, 844);
+    open_blocked(&mut robot);
+    robot.find_by_text("Demo Contact").assert_exists();
+    for tag in ["unblock-1", "blocked-page", "blocked-back"] {
+        assert!(robot.find_by_tag(tag).click(), "{tag}");
+        robot.wait_for_motion();
+    }
+    robot.find_by_tag("settings-blocked").assert_exists();
+    let commands = commands.borrow();
+    assert!(
+        commands
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::LoadBlocked))
+    );
+    assert!(commands.iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::UpdateUserBlock {
+            chat: support::CHAT,
+            action: BlockAction::Unblock
+        }
+    )));
+    assert!(
+        commands
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::LoadMoreBlocked))
+    );
+}
+
+#[test]
+fn blocked_users_keep_the_pending_row_visible_and_disable_duplicate_taps() {
+    use crangram_client::model::BlockStatus;
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(
+        blocked_settings(BlockStatus::Updating(support::CHAT)),
+        move |cmd| sink.borrow_mut().push(cmd),
+    );
+    open_blocked(&mut robot);
+    robot.find_by_text("Unblocking…").assert_exists();
+    let _ = robot.find_by_tag("unblock-1").click();
+    let _ = robot.find_by_tag("blocked-page").click();
+    robot.wait_for_idle();
+    assert!(!commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::UpdateUserBlock { .. } | ClientCommand::LoadMoreBlocked
+    )));
+}

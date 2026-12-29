@@ -114,6 +114,7 @@ pub(crate) fn conversation() -> AppSnapshot {
         chat_info: None,
         active_sessions: vec![],
         sessions_loading: false,
+        blocked: Default::default(),
         expression_picker: Default::default(),
         message_read_by: None,
         forum_topics: vec![],
