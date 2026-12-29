@@ -234,6 +234,29 @@ pub(crate) fn handle_open(
     open_target(c, key, page_id, target_anchor);
 }
 
+pub(crate) fn handle_retry(c: &mut TelegramClient, url: &str) {
+    let reader = &mut c.instant_view;
+    let current = reader
+        .active_page
+        .as_ref()
+        .map(|page| page.url.as_str())
+        .or(reader.requested_url.as_deref());
+    if reader.error.is_none() || reader.loading_url.is_some() || current != Some(url) {
+        return;
+    }
+    let target = normalize_url_key(url);
+    if target.is_empty() {
+        return;
+    }
+    // Keep any partial page and anchor on screen while Telegram renews the article.
+    reader.seq = reader.seq.wrapping_add(1);
+    reader.error = None;
+    reader.loading_url = Some(target.clone());
+    let seq = reader.seq;
+    send_get_webpage(c, seq, target);
+    c.mark_dirty_slices(DirtySlices::INSTANT_VIEW);
+}
+
 pub(crate) fn handle_back(c: &mut TelegramClient) {
     let Some(prev) = c.instant_view.history.pop() else {
         handle_close(c);
@@ -324,7 +347,7 @@ pub(crate) fn on_webpage_response(
     c: &mut TelegramClient,
     seq: u64,
     requested_url: &str,
-    result: Result<&[u8], String>,
+    result: Result<&[u8], &crangram_mtproto::RpcErrorInfo>,
 ) {
     if c.instant_view.seq != seq {
         return;
@@ -333,7 +356,11 @@ pub(crate) fn on_webpage_response(
     let payload = match result {
         Ok(bytes) => bytes,
         Err(err) => {
-            c.instant_view.error = Some(err);
+            c.instant_view.error = Some(if err.flood_wait_secs().is_some() {
+                crate::updates::format_rpc_error(err)
+            } else {
+                "Telegram could not load this article. Try again or open it in your browser.".into()
+            });
             c.mark_dirty_slices(DirtySlices::INSTANT_VIEW);
             return;
         }

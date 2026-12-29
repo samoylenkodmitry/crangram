@@ -30,6 +30,11 @@ impl InstantViewViewModel {
         });
     }
 
+    pub(crate) fn on_retry(&self, url: String) {
+        self.telegram
+            .dispatch(ClientCommand::RetryInstantView { url });
+    }
+
     pub(crate) fn on_back(&self) {
         self.telegram.dispatch(ClientCommand::InstantViewBack);
     }
