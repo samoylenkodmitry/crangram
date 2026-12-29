@@ -238,14 +238,9 @@ pub(crate) fn on_update_result(c: &mut TelegramClient, pending: NotifyUpdatePend
         .insert(pending.target, pending.next_raw.clone());
 
     if let NotifyTarget::Peer(chat) = pending.target {
-        let now_secs = unix_time_secs() as i32;
         c.mutes.set(chat, None, pending.next_raw.mute_until);
-        if let Some(dialog) = c.dialogs.get_mut(&chat.stable_key()) {
-            dialog.muted = c.mutes.muted(chat, None, now_secs);
-            sync::recompute_folder_unreads(c);
-            c.mark_dirty_slices(DirtySlices::DIALOGS);
-        }
     }
+    sync_dialog_muted_states(c, unix_time_secs() as i32);
 
     if !stale_peer {
         if let Some(slot) = slot_mut(&mut c.notify_settings, pending.target) {
@@ -333,6 +328,9 @@ pub(crate) fn on_exceptions_result(
             && let enums::NotifyPeer::NotifyPeer(np) = u.peer
         {
             let chat = peer_to_chat_id(&np.peer);
+            c.raw_notify_settings
+                .insert(NotifyTarget::Peer(chat), u.notify_settings.clone());
+            c.mutes.set(chat, None, u.notify_settings.mute_until);
             let title = peer_title(c, chat);
             entries.push(NotifyExceptionEntry {
                 chat,
@@ -341,6 +339,7 @@ pub(crate) fn on_exceptions_result(
             });
         }
     }
+    sync_dialog_muted_states(c, unix_time_secs() as i32);
     c.notify_settings.exceptions = entries;
     c.notify_settings.error = None;
     c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
@@ -402,9 +401,7 @@ pub(crate) fn on_reset_all_result(c: &mut TelegramClient, body: &[u8]) {
         slot.busy = false;
         slot.config = PeerNotifyConfig::default();
     }
-    if let Some(chat) = c.notify_settings.peer_target {
-        c.raw_notify_settings
-            .insert(NotifyTarget::Peer(chat), default_raw);
+    if c.notify_settings.peer_target.is_some() {
         c.notify_settings.peer.loaded = true;
         c.notify_settings.peer.loading = false;
         c.notify_settings.peer.busy = false;
@@ -426,7 +423,11 @@ pub(crate) fn on_reset_all_error(c: &mut TelegramClient, err: &RpcErrorInfo) {
     c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
 }
 
-pub(crate) fn on_live_notify_update(c: &mut TelegramClient, update: &types::UpdateNotifySettings) {
+pub(crate) fn on_live_notify_update(
+    c: &mut TelegramClient,
+    update: &types::UpdateNotifySettings,
+    now_secs: i32,
+) {
     let target = match &update.peer {
         enums::NotifyPeer::NotifyUsers(_) => NotifyTarget::Category(NotifyCategory::Users),
         enums::NotifyPeer::NotifyChats(_) => NotifyTarget::Category(NotifyCategory::Chats),
@@ -444,6 +445,110 @@ pub(crate) fn on_live_notify_update(c: &mut TelegramClient, update: &types::Upda
         slot.config = decode_config(&raw);
         c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
     }
+    sync_dialog_muted_states(c, now_secs);
+}
+
+pub(crate) fn observe_dialog_settings(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    raw: types::PeerNotifySettings,
+) {
+    c.mutes.set(chat, None, raw.mute_until);
+    c.raw_notify_settings.insert(NotifyTarget::Peer(chat), raw);
+}
+
+pub(crate) fn record_quick_mute(c: &mut TelegramClient, chat: ChatId, until: i32) {
+    c.mutes.set(chat, None, Some(until));
+    c.raw_notify_settings
+        .entry(NotifyTarget::Peer(chat))
+        .and_modify(|raw| {
+            raw.mute_until = Some(until);
+            if until == 0 && raw.silent == Some(true) {
+                raw.silent = Some(false);
+            }
+        });
+}
+
+pub(crate) fn category_for_chat(c: &TelegramClient, chat: ChatId) -> NotifyCategory {
+    match chat {
+        ChatId::User(_) | ChatId::Secret(_) => NotifyCategory::Users,
+        ChatId::Group(_) => NotifyCategory::Chats,
+        ChatId::Channel(cid) => {
+            if c.chats.get(&cid).is_some_and(|ch| ch.is_broadcast) {
+                NotifyCategory::Broadcasts
+            } else {
+                NotifyCategory::Chats
+            }
+        }
+    }
+}
+
+pub(crate) fn effective_muted(
+    c: &TelegramClient,
+    chat: ChatId,
+    topic: Option<i32>,
+    now_secs: i32,
+) -> bool {
+    if let Some(tid) = topic
+        && let Some(until) = c.mutes.topic_deadline(chat, tid)
+    {
+        return until > now_secs;
+    }
+    let peer_raw = c.raw_notify_settings.get(&NotifyTarget::Peer(chat));
+    if peer_raw.and_then(|r| r.silent) == Some(true) {
+        return true;
+    }
+    if let Some(until) = c
+        .mutes
+        .dialog_deadline(chat)
+        .or_else(|| peer_raw.and_then(|r| r.mute_until))
+    {
+        return until > now_secs;
+    }
+    if peer_raw.and_then(|r| r.silent) == Some(false) {
+        return false;
+    }
+    let category = category_for_chat(c, chat);
+    let Some(cat_raw) = c.raw_notify_settings.get(&NotifyTarget::Category(category)) else {
+        return false;
+    };
+    cat_raw.silent == Some(true) || cat_raw.mute_until.is_some_and(|until| until > now_secs)
+}
+
+pub(crate) fn effective_show_previews(c: &TelegramClient, chat: ChatId) -> bool {
+    if let Some(show) = c
+        .raw_notify_settings
+        .get(&NotifyTarget::Peer(chat))
+        .and_then(|r| r.show_previews)
+    {
+        return show;
+    }
+    let category = category_for_chat(c, chat);
+    c.raw_notify_settings
+        .get(&NotifyTarget::Category(category))
+        .and_then(|r| r.show_previews)
+        .unwrap_or(true)
+}
+
+pub(crate) fn sync_dialog_muted_states(c: &mut TelegramClient, now_secs: i32) {
+    let updates: Vec<(i64, bool)> = c
+        .dialogs
+        .iter()
+        .filter_map(|(&key, dialog)| {
+            let muted = effective_muted(c, dialog.id, None, now_secs);
+            (dialog.muted != muted).then_some((key, muted))
+        })
+        .collect();
+    if updates.is_empty() {
+        return;
+    }
+    for (key, muted) in updates {
+        if let Some(dialog) = c.dialogs.get_mut(&key) {
+            dialog.muted = muted;
+        }
+    }
+    sync::recompute_folder_unreads(c);
+    c.mark_dirty_slices(DirtySlices::DIALOGS.union(DirtySlices::MESSAGES));
 }
 
 pub(crate) fn on_disconnect(c: &mut TelegramClient) {
@@ -485,6 +590,9 @@ fn apply_loaded_settings(
     raw: types::PeerNotifySettings,
 ) {
     let config = decode_config(&raw);
+    if let NotifyTarget::Peer(chat) = target {
+        c.mutes.set(chat, None, raw.mute_until);
+    }
     c.raw_notify_settings.insert(target, raw);
     if let Some(slot) = slot_mut(&mut c.notify_settings, target) {
         slot.loaded = true;
@@ -492,6 +600,7 @@ fn apply_loaded_settings(
         slot.busy = false;
         slot.config = config;
     }
+    sync_dialog_muted_states(c, unix_time_secs() as i32);
     c.notify_settings.error = None;
     c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
 }

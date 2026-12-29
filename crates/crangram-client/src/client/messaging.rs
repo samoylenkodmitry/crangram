@@ -1098,7 +1098,7 @@ pub(crate) fn append_message(
         *existing = msg;
         false
     } else {
-        if unread && !c.mutes.muted(chat, topic, now) {
+        if unread && !super::notify_settings::effective_muted(c, chat, topic, now) {
             super::notifications::message(c, chat, msg.id, topic, &msg.sender_name, &preview);
         }
         let list = c.messages.entry(key).or_default();
@@ -1106,8 +1106,9 @@ pub(crate) fn append_message(
         list.sort_by_key(|m| (m.date, m.id));
         unread
     };
+    let dialog_muted = super::notify_settings::effective_muted(c, chat, None, now);
     if let Some(dialog) = c.dialogs.get_mut(&key) {
-        dialog.muted = c.mutes.muted(chat, None, now);
+        dialog.muted = dialog_muted;
         if date >= dialog.last_date {
             dialog.preview = preview;
             dialog.last_date = date;
@@ -1132,7 +1133,7 @@ pub(crate) fn append_message(
                 unread_count: u32::from(should_bump_unread),
                 unread_mark: false,
                 pinned: false,
-                muted: c.mutes.muted(chat, None, now),
+                muted: super::notify_settings::effective_muted(c, chat, None, now),
                 online: false,
                 activity_label: None,
                 is_secret: false,

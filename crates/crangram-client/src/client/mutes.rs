@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use crangram_tl::api::{enums, functions, types};
 
-use super::{TelegramClient, sync};
+use super::TelegramClient;
 use crate::{ChatId, DirtySlices, updates::peer_to_chat_id};
 
 #[derive(Default)]
@@ -36,6 +36,14 @@ impl Mutes {
         }
     }
 
+    pub(super) fn topic_deadline(&self, chat: ChatId, topic_id: i32) -> Option<i32> {
+        self.deadlines.get(&(chat, Some(topic_id))).copied()
+    }
+
+    pub(super) fn dialog_deadline(&self, chat: ChatId) -> Option<i32> {
+        self.deadlines.get(&(chat, None)).copied()
+    }
+
     pub(super) fn muted(&self, chat: ChatId, topic: Option<i32>, now: i32) -> bool {
         topic
             .and_then(|id| self.deadlines.get(&(chat, Some(id))))
@@ -45,17 +53,11 @@ impl Mutes {
 }
 
 pub(super) fn on_update(c: &mut TelegramClient, update: &types::UpdateNotifySettings, now: i32) {
-    super::notify_settings::on_live_notify_update(c, update);
     let until = update.notify_settings.mute_until;
     match &update.peer {
         enums::NotifyPeer::NotifyPeer(peer) => {
             let chat = peer_to_chat_id(&peer.peer);
             c.mutes.set(chat, None, until);
-            if let Some(dialog) = c.dialogs.get_mut(&chat.stable_key()) {
-                dialog.muted = c.mutes.muted(chat, None, now);
-                sync::recompute_folder_unreads(c);
-                c.mark_dirty_slices(DirtySlices::DIALOGS.union(DirtySlices::MESSAGES));
-            }
         }
         enums::NotifyPeer::NotifyForumTopic(peer) => {
             c.mutes
@@ -64,6 +66,7 @@ pub(super) fn on_update(c: &mut TelegramClient, update: &types::UpdateNotifySett
         }
         _ => {}
     }
+    super::notify_settings::on_live_notify_update(c, update, now);
 }
 
 pub(super) fn request(
