@@ -1,6 +1,7 @@
 // Settings dialog showing account profile, edit profile, connection info, theme, and API credentials.
 
 mod blocked;
+mod extended_profile;
 
 use std::{rc::Rc, sync::Arc};
 
@@ -44,6 +45,7 @@ pub(crate) fn SettingsDialog(
     let data = vm.get().ui_state().collectAsStateWithLifecycle().get();
     let show_api_editor = rememberMutableStateOf(|| false);
     let show_profile_editor = rememberMutableStateOf(|| false);
+    let show_extended_profile = rememberMutableStateOf(|| false);
     let reveal_api_id = rememberMutableStateOf(|| false);
     let show_sessions = rememberMutableStateOf(|| false);
     let confirm_terminate_others = rememberMutableStateOf(|| false);
@@ -58,6 +60,14 @@ pub(crate) fn SettingsDialog(
         .get()
     {
         blocked::BlockedDialog(vm, palette);
+        return;
+    }
+    if show_extended_profile.get() {
+        extended_profile::ExtendedProfileDialog(
+            services,
+            palette,
+            Callback::new(move || show_extended_profile.set(false)),
+        );
         return;
     }
     let dismiss_bg = on_dismiss.clone();
@@ -176,6 +186,15 @@ pub(crate) fn SettingsDialog(
                                     .fill_max_width()
                                     .test_tag("settings-blocked"),
                                 move || vm.get().on_open_blocked(),
+                            );
+                            PillButton(
+                                "Extended Profile".into(),
+                                palette.surface,
+                                palette.accent_text,
+                                Modifier::empty()
+                                    .fill_max_width()
+                                    .test_tag("settings-extended-profile"),
+                                move || show_extended_profile.set(true),
                             );
                             if show_api_editor.get() {
                                 ApiReconfigCard(info.saved_api_id, palette, vm, move || {

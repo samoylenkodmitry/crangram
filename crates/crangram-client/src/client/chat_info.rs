@@ -121,6 +121,7 @@ pub(crate) fn handle_open_chat_info(c: &mut TelegramClient, chat: ChatId) {
         shared_items: initial_shared,
         avatar_bytes,
         avatar_color,
+        extended: crate::ExtendedProfileView::default(),
     });
     c.mark_dirty_slices(DirtySlices::CHAT_INFO);
 
@@ -179,6 +180,14 @@ pub(crate) fn on_full_user(c: &mut TelegramClient, chat: ChatId, body: &[u8]) {
             c.mark_dirty_slices(DirtySlices::MESSAGES);
         }
     }
+    let extended = match chat {
+        ChatId::User(uid) => Some(super::extended_profile::populate_user_extended(
+            c,
+            uid,
+            &resp.full_user,
+        )),
+        _ => None,
+    };
     let Some(info) = c.chat_info.as_mut().filter(|i| i.chat == chat) else {
         return;
     };
@@ -187,6 +196,9 @@ pub(crate) fn on_full_user(c: &mut TelegramClient, chat: ChatId, body: &[u8]) {
     info.blocked = resp.full_user.blocked;
     info.common_chats_count =
         (resp.full_user.common_chats_count > 0).then_some(resp.full_user.common_chats_count);
+    if let Some(ext) = extended {
+        info.extended = ext;
+    }
     if let ChatId::User(uid) = chat
         && let Some(rec) = c.users.get(&uid)
     {
@@ -272,6 +284,10 @@ fn apply_channel_full(c: &mut TelegramClient, chat: ChatId, full: types::Channel
             rec.participants_count = full.participants_count;
         }
     }
+    let channel_extended = match chat {
+        ChatId::Channel(cid) => Some(super::extended_profile::populate_channel_extended(c, cid)),
+        _ => None,
+    };
     if let Some(info) = c.chat_info.as_mut().filter(|i| i.chat == chat) {
         info.loading = false;
         info.bio = full.about;
@@ -280,6 +296,9 @@ fn apply_channel_full(c: &mut TelegramClient, chat: ChatId, full: types::Channel
         info.invite_link = full.exported_invite.and_then(extract_invite_link);
         info.linked_chat_id = linked_id.map(ChatId::Channel);
         info.linked_chat_title = linked_title;
+        if let Some(ext) = channel_extended {
+            info.extended = ext;
+        }
     }
     if (can_view_participants || is_megagroup)
         && let ChatId::Channel(cid) = chat

@@ -12,6 +12,7 @@ pub mod dc_link;
 mod deep_link;
 pub mod discussion;
 pub mod error;
+pub mod extended_profile;
 mod fact_check;
 pub use fact_check::MessageFactCheck;
 pub mod forum;
@@ -62,6 +63,11 @@ pub use discussion::{
     Posting,
 };
 pub use error::ClientError;
+pub use extended_profile::{
+    CommonChatSummary, CommonChatsPage, ContactPhotoAction, EmojiStatusSummary,
+    ExtendedProfileView, PeerColorSummary, PeerColorTarget, PersonalChannelSummary,
+    ProfileBirthday, ProfileMusicAction, ProfileMusicTrack, SelfExtendedProfileState,
+};
 pub use model::*;
 pub use polls::{
     MAX_POLL_OPTION_CHARS, MAX_POLL_OPTIONS, MAX_POLL_QUESTION_CHARS, MAX_POLL_SOLUTION_CHARS,

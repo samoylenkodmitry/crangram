@@ -25,6 +25,7 @@ mod calendar;
 mod dialog_mark;
 mod dialogs;
 mod drafts;
+mod extended_profile;
 #[path = "../support/forum.rs"]
 mod forum;
 mod global_search;

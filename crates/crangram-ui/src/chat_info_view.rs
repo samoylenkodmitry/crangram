@@ -819,6 +819,18 @@ fn ChatInfoContents(
                                     );
                                 }
 
+                                crate::chat_info_extended::ExtendedProfileSection(
+                                    Arc::clone(&info),
+                                    if expanded {
+                                        crate::chat_info_extended::ExtendedProfileMode::Expanded
+                                    } else {
+                                        crate::chat_info_extended::ExtendedProfileMode::Compact
+                                    },
+                                    services,
+                                    messages,
+                                    palette,
+                                );
+
                                 SharedTabs(
                                     profile,
                                     info.active_tab,

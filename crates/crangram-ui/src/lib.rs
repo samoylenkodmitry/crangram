@@ -9,6 +9,7 @@ mod auth_view;
 mod calendar_days;
 mod call_view;
 mod chat_bars;
+mod chat_info_extended;
 mod chat_info_view;
 mod chat_menu;
 mod comment_thread_view;

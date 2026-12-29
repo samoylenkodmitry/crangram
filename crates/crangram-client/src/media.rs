@@ -317,6 +317,15 @@ pub enum UploadPayload {
         /// Client random correlation ID.
         random_id: i64,
     },
+    /// Contact-specific profile photo upload (`photos.uploadContactProfilePhoto`, `D07`).
+    ContactProfilePhoto {
+        /// Target contact Telegram user ID.
+        user_id: i64,
+        /// Target contact access hash.
+        access_hash: i64,
+        /// Whether to save as personal photo or suggest to the contact.
+        action: crate::ContactPhotoAction,
+    },
     /// Secret Chat encrypted photo.
     SecretPhoto {
         /// Target secret chat ID.
@@ -1199,7 +1208,8 @@ impl MediaQueue {
             }
             UploadPayload::CloudPhoto { .. }
             | UploadPayload::CloudDocument { .. }
-            | UploadPayload::CloudVoice { .. } => {
+            | UploadPayload::CloudVoice { .. }
+            | UploadPayload::ContactProfilePhoto { .. } => {
                 let input_file = if finished.is_big {
                     enums::InputFile::Big(types::InputFileBig {
                         id: finished.file_id,

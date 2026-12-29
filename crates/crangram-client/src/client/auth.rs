@@ -321,6 +321,7 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     c.dialogs.clear();
     c.pending_notification = None;
     c.mutes = super::mutes::Mutes::default();
+    super::extended_profile::clear_state(c);
     c.dialog_read_inbox_max_id.clear();
     c.has_more_dialogs = false;
     c.dialogs_loading = false;
