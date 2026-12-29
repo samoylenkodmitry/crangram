@@ -2,9 +2,10 @@
 
 use std::{sync::Arc, time::Duration};
 
-use coroflow::{FlowExt, MainScope, SharingStarted, StateFlow, combine4};
+use coroflow::{FlowExt, MainScope, MutableStateFlow, SharingStarted, StateFlow, combine4};
 use crangram_client::model::{
-    AccountProfile, ActiveSessionSummary, ChatId, ClientCommand, ConnectionStatus,
+    AccountProfile, ActiveSessionSummary, BlockAction, BlockedPeers, ChatId, ClientCommand,
+    ConnectionStatus,
 };
 use crangram_mtproto::Environment;
 
@@ -45,6 +46,7 @@ fn build_settings_state(
 pub(crate) struct SettingsViewModel {
     telegram: TelegramRepository,
     ui_state: StateFlow<SettingsViewData>,
+    showing_blocked: MutableStateFlow<bool>,
     _scope: MainScope,
 }
 
@@ -70,6 +72,7 @@ impl SettingsViewModel {
         );
 
         Self {
+            showing_blocked: MutableStateFlow::new(false),
             telegram,
             ui_state,
             _scope: scope,
@@ -104,6 +107,41 @@ impl SettingsViewModel {
     pub(crate) fn on_open_saved_messages(&self, user_id: i64) {
         self.telegram
             .dispatch(ClientCommand::OpenChat(Some(ChatId::User(user_id))));
+    }
+
+    pub(crate) fn showing_blocked(&self) -> StateFlow<bool> {
+        self.showing_blocked.as_state_flow()
+    }
+
+    pub(crate) fn blocked(&self) -> StateFlow<Arc<BlockedPeers>> {
+        self.telegram.blocked()
+    }
+
+    pub(crate) fn on_open_blocked(&self) {
+        self.showing_blocked.set(true);
+        self.on_refresh_blocked();
+    }
+
+    pub(crate) fn on_close_blocked(&self) {
+        self.showing_blocked.set(false);
+    }
+
+    pub(crate) fn on_refresh_blocked(&self) {
+        self.telegram.dispatch(ClientCommand::LoadBlocked);
+    }
+
+    pub(crate) fn on_more_blocked(&self) {
+        self.telegram.dispatch(ClientCommand::LoadMoreBlocked);
+    }
+
+    pub(crate) fn on_unblock(&self, chat: ChatId) {
+        let list = self.blocked().value();
+        if !list.status.busy() && list.peers.iter().any(|p| p.chat == chat) {
+            self.telegram.dispatch(ClientCommand::UpdateUserBlock {
+                chat,
+                action: BlockAction::Unblock,
+            });
+        }
     }
 
     pub(crate) fn on_load_sessions(&self) {

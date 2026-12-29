@@ -13,6 +13,7 @@ mod streams;
 mod support;
 mod verification;
 
+mod blocked;
 mod dialog_mark;
 mod dialogs;
 #[path = "../support/forum.rs"]
