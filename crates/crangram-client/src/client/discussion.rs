@@ -322,7 +322,7 @@ impl GroupCard {
             .cloned()
             .or_else(|| expand_stripped_jpeg(record?.stripped_thumb.as_deref()?));
         Self {
-            title: record.map(|group| group.title.clone()).unwrap_or_default(),
+            title: record.map_or_else(String::new, |group| group.title.clone()),
             avatar,
         }
     }
