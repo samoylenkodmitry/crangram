@@ -5,6 +5,7 @@ mod admin_log_view_model;
 mod app_messages;
 mod archive_settings_view_model;
 mod auth_view_model;
+mod bot_extensions_view_model;
 mod calendar_view_model;
 mod call_view_model;
 mod chat_invites_view_model;
@@ -50,6 +51,7 @@ pub(crate) use app_messages::{
 };
 pub(crate) use archive_settings_view_model::ArchiveSettingsViewModel;
 pub(crate) use auth_view_model::{AuthViewModel, AuthViewState};
+pub(crate) use bot_extensions_view_model::BotExtensionsViewModel;
 pub(crate) use calendar_view_model::CalendarViewModel;
 pub(crate) use call_view_model::{CallPresentation, CallViewModel};
 pub(crate) use chat_invites_view_model::ChatInvitesViewModel;

@@ -5,6 +5,7 @@ mod admin_log;
 mod archive_snooze;
 mod auth;
 mod blocked;
+mod bot_extensions;
 mod bot_interactions;
 mod chat_info;
 mod chat_settings;
@@ -1007,6 +1008,29 @@ pub(crate) enum PendingRpc {
     UninstallCustomEmojiPack {
         set_id: i64,
     },
+    RequestUrlAuth {
+        seq: u64,
+        target: crate::UrlAuthTarget,
+    },
+    AcceptUrlAuth {
+        seq: u64,
+        fallback_url: String,
+    },
+    SendBotRequestedPeer {
+        seq: u64,
+        count: usize,
+    },
+    GetGameHighScores {
+        seq: u64,
+    },
+    LaunchGameCallback {
+        seq: u64,
+    },
+    SetGameScore {
+        seq: u64,
+        score: i32,
+    },
+    ShareGameScore,
 }
 
 pub(crate) struct ActiveCall {
@@ -1231,6 +1255,7 @@ pub struct TelegramClient {
     pub(crate) active_ephemeral: Option<ephemeral_media::ActiveEphemeralSession>,
     pub(crate) ephemeral_downloads: HashMap<(i64, i64), DownloadTarget>,
     pub(crate) effects_dice_emoji: effects_dice_emoji::EffectsDiceEmojiStore,
+    pub(crate) bot_ext: bot_extensions::BotExtensionsRuntime,
     dirty_rebuild: DirtySlices,
     dirty_publish: DirtySlices,
     cached_snapshot: AppSnapshot,
@@ -1596,6 +1621,7 @@ impl TelegramClient {
             active_ephemeral: None,
             ephemeral_downloads: HashMap::new(),
             effects_dice_emoji: effects_dice_emoji::EffectsDiceEmojiStore::default(),
+            bot_ext: bot_extensions::BotExtensionsRuntime::default(),
             dirty_rebuild: DirtySlices::ALL,
             dirty_publish: DirtySlices::ALL,
             cached_snapshot: empty_snapshot(),
@@ -2895,6 +2921,39 @@ impl TelegramClient {
             ClientCommand::ClearInlineBotQuery => {
                 bot_interactions::handle_clear_inline_query(self);
             }
+            ClientCommand::RequestBotUrlAuth(target) => {
+                bot_extensions::handle_request_url_auth(self, target);
+            }
+            ClientCommand::AcceptBotUrlAuth(decision) => {
+                bot_extensions::handle_accept_url_auth(self, decision);
+            }
+            ClientCommand::CancelBotUrlAuth => {
+                bot_extensions::handle_cancel_url_auth(self);
+            }
+            ClientCommand::OpenBotRequestedPeerPicker(request) => {
+                bot_extensions::handle_open_requested_peer_picker(self, request);
+            }
+            ClientCommand::SubmitBotRequestedPeers(selected) => {
+                bot_extensions::handle_submit_requested_peers(self, selected);
+            }
+            ClientCommand::CloseBotRequestedPeerPicker => {
+                bot_extensions::handle_close_requested_peer_picker(self);
+            }
+            ClientCommand::OpenBotGame { chat, message_id } => {
+                bot_extensions::handle_open_game(self, chat, message_id);
+            }
+            ClientCommand::RefreshBotGameScores => {
+                bot_extensions::handle_refresh_game_scores(self);
+            }
+            ClientCommand::SubmitBotGameScore(update) => {
+                bot_extensions::handle_submit_game_score(self, update);
+            }
+            ClientCommand::ShareBotGameScore { target_chat } => {
+                bot_extensions::handle_share_game_score(self, target_chat);
+            }
+            ClientCommand::CloseBotGame => {
+                bot_extensions::handle_close_game(self);
+            }
             ClientCommand::LoadFavedAndRecentStickers => {
                 stickers_gifs::handle_load_faved_and_recent_stickers(self);
             }
@@ -3216,6 +3275,7 @@ impl TelegramClient {
                 member_actions::on_disconnect(self);
                 reactions::on_disconnect(self);
                 bot_interactions::on_disconnect(self);
+                bot_extensions::on_disconnect(self);
                 stickers_gifs::on_disconnect(self);
                 chat_stats::on_disconnect(self);
                 community_discovery::on_disconnect(self);
@@ -4176,6 +4236,27 @@ impl TelegramClient {
             PendingRpc::UninstallCustomEmojiPack { set_id } => {
                 effects_dice_emoji::on_uninstall_custom_emoji_pack(self, set_id);
             }
+            PendingRpc::RequestUrlAuth { seq, target } => {
+                bot_extensions::on_request_url_auth(self, seq, target, body);
+            }
+            PendingRpc::AcceptUrlAuth { seq, fallback_url } => {
+                bot_extensions::on_accept_url_auth(self, seq, fallback_url, body);
+            }
+            PendingRpc::SendBotRequestedPeer { seq, count } => {
+                bot_extensions::on_requested_peers_sent(self, seq, count, body, now_ms);
+            }
+            PendingRpc::GetGameHighScores { seq } => {
+                bot_extensions::on_game_high_scores(self, seq, body);
+            }
+            PendingRpc::LaunchGameCallback { seq } => {
+                bot_extensions::on_launch_game_callback(self, seq, body);
+            }
+            PendingRpc::SetGameScore { seq, score } => {
+                bot_extensions::on_game_score_updated(self, seq, score, body, now_ms);
+            }
+            PendingRpc::ShareGameScore => {
+                bot_extensions::on_game_score_shared(self, body, now_ms);
+            }
         }
     }
 
@@ -5042,6 +5123,18 @@ impl TelegramClient {
                 effects_dice_emoji::on_rpc_error(self, &error);
                 return;
             }
+            PendingRpc::RequestUrlAuth { .. }
+            | PendingRpc::AcceptUrlAuth { .. }
+            | PendingRpc::SendBotRequestedPeer { .. }
+            | PendingRpc::GetGameHighScores { .. }
+            | PendingRpc::LaunchGameCallback { .. }
+            | PendingRpc::SetGameScore { .. }
+            | PendingRpc::ShareGameScore
+                if error.migrate_dc().is_none() =>
+            {
+                bot_extensions::on_rpc_error(self, &error);
+                return;
+            }
             _ => {}
         }
         if error.is_password_needed() {
@@ -5675,6 +5768,9 @@ impl TelegramClient {
         if mask.intersects(DirtySlices::STORIES) {
             self.cached_snapshot.stories = self.stories.state.clone();
         }
+        if mask.intersects(DirtySlices::BOT_EXTENSIONS) {
+            self.cached_snapshot.bot_extensions = self.bot_ext.state.clone();
+        }
     }
 }
 
@@ -5795,6 +5891,7 @@ fn empty_snapshot() -> AppSnapshot {
         transcribe_translate: crate::TranscribeTranslateState::default(),
         bot_chat: crate::BotChatState::default(),
         bot_inline_keyboards: Vec::new(),
+        bot_extensions: crate::BotExtensionsState::default(),
     }
 }
 
