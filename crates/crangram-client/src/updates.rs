@@ -100,6 +100,12 @@ pub struct UserRecord {
     pub photo_dc_id: Option<i16>,
     /// Stripped inline JPEG thumbnail bytes from Telegram.
     pub stripped_thumb: Option<Vec<u8>>,
+    /// Message/name accent color (`User.color`).
+    pub name_color: Option<crate::PeerColorSummary>,
+    /// Profile header color (`User.profile_color`).
+    pub profile_color: Option<crate::PeerColorSummary>,
+    /// Custom emoji status (`User.emoji_status`).
+    pub emoji_status: Option<crate::EmojiStatusSummary>,
 }
 
 pub(crate) fn visible_offline(status: Option<&enums::UserStatus>) -> bool {
@@ -161,6 +167,12 @@ pub struct ChatRecord {
     pub can_post: bool,
     /// Whether the logged-in user has permission to pin or unpin messages here.
     pub can_pin: bool,
+    /// Whether the logged-in user has permission to change group/channel title & settings.
+    pub can_change_info: bool,
+    /// Whether broadcast channel posts show author signatures.
+    pub signatures: bool,
+    /// Whether broadcast channel post signatures link to author profiles.
+    pub signature_profiles: bool,
     /// Whether Telegram marked this channel/group as verified.
     pub verified: bool,
     /// Member or subscriber count, if advertised by Telegram.
@@ -171,6 +183,12 @@ pub struct ChatRecord {
     pub photo_dc_id: Option<i16>,
     /// Stripped inline JPEG thumbnail bytes from Telegram.
     pub stripped_thumb: Option<Vec<u8>>,
+    /// Channel name/reply accent color (`Channel.color`).
+    pub name_color: Option<crate::PeerColorSummary>,
+    /// Channel profile header color (`Channel.profile_color`).
+    pub profile_color: Option<crate::PeerColorSummary>,
+    /// Channel custom emoji status (`Channel.emoji_status`).
+    pub emoji_status: Option<crate::EmojiStatusSummary>,
 }
 
 /// Parsed Telegram folder filter rule used to classify dialogs into custom tabs.
@@ -341,6 +359,9 @@ pub struct ExtractedMessage {
     pub chat: ChatId,
     /// UI message model.
     pub message: ChatMessage,
+    /// Whether this message itself is individually protected (`m.noforwards` or service message),
+    /// independent of the chat-level `noforwards` setting.
+    pub own_protected: bool,
     /// Small/inline media that downloads automatically (photos, voice notes).
     pub auto_download: Option<DownloadTarget>,
     /// Larger generic documents deferred until `ClientCommand::DownloadDocument`.
@@ -531,6 +552,9 @@ pub fn extract_user_record(user: &enums::User, now_secs: i32) -> Option<UserReco
         photo_id,
         photo_dc_id,
         stripped_thumb,
+        name_color: crate::extended_profile::extract_peer_color(u.color.as_ref()),
+        profile_color: crate::extended_profile::extract_peer_color(u.profile_color.as_ref()),
+        emoji_status: crate::extended_profile::extract_emoji_status(u.emoji_status.as_ref()),
     })
 }
 
@@ -548,6 +572,14 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                         .default_banned_rights
                         .as_ref()
                         .is_some_and(|r| r.pin_messages));
+            let can_change_info = !c.left
+                && !c.deactivated
+                && (c.creator
+                    || c.admin_rights.as_ref().is_some_and(|r| r.change_info)
+                    || !c
+                        .default_banned_rights
+                        .as_ref()
+                        .is_some_and(|r| r.change_info));
             Some(ChatRecord {
                 protected: c.noforwards,
                 has_discussion: false,
@@ -561,11 +593,17 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 is_forum: false,
                 can_post: !c.left && !c.deactivated,
                 can_pin,
+                can_change_info,
+                signatures: false,
+                signature_profiles: false,
                 verified: false,
                 participants_count: Some(c.participants_count),
                 photo_id,
                 photo_dc_id,
                 stripped_thumb,
+                name_color: None,
+                profile_color: None,
+                emoji_status: None,
             })
         }
         enums::Chat::Channel(c) => {
@@ -592,6 +630,11 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                                 .as_ref()
                                 .is_some_and(|r| r.pin_messages)))
             };
+            let can_change_info = if c.min {
+                false
+            } else {
+                !c.left && (c.creator || c.admin_rights.as_ref().is_some_and(|r| r.change_info))
+            };
             Some(ChatRecord {
                 protected: c.noforwards,
                 has_discussion: c.broadcast && c.has_link,
@@ -606,11 +649,21 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 is_forum: c.forum,
                 can_post,
                 can_pin,
+                can_change_info,
+                signatures: c.signatures,
+                signature_profiles: c.signature_profiles,
                 verified: c.verified,
                 participants_count: c.participants_count,
                 photo_id,
                 photo_dc_id,
                 stripped_thumb,
+                name_color: crate::extended_profile::extract_peer_color(c.color.as_ref()),
+                profile_color: crate::extended_profile::extract_peer_color(
+                    c.profile_color.as_ref(),
+                ),
+                emoji_status: crate::extended_profile::extract_emoji_status(
+                    c.emoji_status.as_ref(),
+                ),
             })
         }
         enums::Chat::Forbidden(c) => Some(ChatRecord {
@@ -626,11 +679,17 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             is_forum: false,
             can_post: false,
             can_pin: false,
+            can_change_info: false,
+            signatures: false,
+            signature_profiles: false,
             verified: false,
             participants_count: None,
             photo_id: None,
             photo_dc_id: None,
             stripped_thumb: None,
+            name_color: None,
+            profile_color: None,
+            emoji_status: None,
         }),
         enums::Chat::ChannelForbidden(c) => Some(ChatRecord {
             protected: true,
@@ -645,11 +704,17 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             is_forum: false,
             can_post: false,
             can_pin: false,
+            can_change_info: false,
+            signatures: false,
+            signature_profiles: false,
             verified: false,
             participants_count: None,
             photo_id: None,
             photo_dc_id: None,
             stripped_thumb: None,
+            name_color: None,
+            profile_color: None,
+            emoji_status: None,
         }),
         enums::Chat::Empty(_) | enums::Chat::CommunityForbidden(_) | enums::Chat::Community(_) => {
             None
@@ -1113,6 +1178,8 @@ pub fn extract_dialog_summary(
         last_date,
         unread_count: u32::try_from(d.unread_count.max(0)).unwrap_or(0),
         unread_mark: d.unread_mark,
+        unread_mentions_count: u32::try_from(d.unread_mentions_count.max(0)).unwrap_or(0),
+        unread_reactions_count: u32::try_from(d.unread_reactions_count.max(0)).unwrap_or(0),
         pinned: d.pinned,
         muted,
         online,
@@ -1333,10 +1400,15 @@ pub fn extract_chat_message(
                 views: m.views,
                 post_author: m.post_author.clone(),
                 grouped_id: m.grouped_id,
+                fact_check: m
+                    .factcheck
+                    .as_ref()
+                    .and_then(crate::fact_check::extract_fact_check),
             };
             Some(ExtractedMessage {
                 chat,
                 message: chat_msg,
+                own_protected: m.noforwards,
                 auto_download,
                 deferred_download,
             })
@@ -1375,10 +1447,12 @@ pub fn extract_chat_message(
                 views: None,
                 post_author: None,
                 grouped_id: None,
+                fact_check: None,
             };
             Some(ExtractedMessage {
                 chat,
                 message: chat_msg,
+                own_protected: true,
                 auto_download: None,
                 deferred_download: None,
             })

@@ -39,6 +39,7 @@ fn sample_msg(id: i64, text: &str) -> ChatMessage {
         views: None,
         post_author: None,
         grouped_id: None,
+        fact_check: None,
     }
 }
 

@@ -53,6 +53,8 @@ pub enum DiscussionAction {
     Open,
     /// Dismiss the discussion without leaving the channel.
     Close,
+    /// Return to the original broadcast post instead of the group's forwarded copy.
+    ShowOriginalPost,
     /// Fetch the page before the loaded messages.
     Older,
     /// Fetch the page after the loaded messages.
