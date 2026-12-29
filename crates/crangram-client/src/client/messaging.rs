@@ -1093,7 +1093,7 @@ pub(crate) fn append_message(
         MessageOrigin::ForumTopic(id) => Some(id),
         MessageOrigin::Live | MessageOrigin::History => None,
     };
-    let viewing = c.viewing(chat) && (c.topic_id().is_none() || c.topic_id() == topic);
+    let viewing = c.viewing_message(chat, topic, msg.id);
     let now = unix_time_secs() as i32;
     let unread = !msg.outgoing && origin != MessageOrigin::History && !viewing;
     let existing = c
