@@ -11,6 +11,7 @@ mod extended_profile;
 mod inactivity;
 mod localization;
 pub(crate) mod notifications;
+mod passkeys;
 mod profile_media;
 mod proxy_diagnostics;
 mod storage_usage;
@@ -66,6 +67,7 @@ pub(crate) fn SettingsDialog(
     let show_profile_editor = rememberMutableStateOf(|| false);
     let show_extended_profile = rememberMutableStateOf(|| false);
     let show_two_step = rememberMutableStateOf(|| false);
+    let show_passkeys = rememberMutableStateOf(|| false);
     let show_change_phone = rememberMutableStateOf(|| false);
     let show_delete_account = rememberMutableStateOf(|| false);
     let show_profile_media = rememberMutableStateOf(|| false);
@@ -203,6 +205,14 @@ pub(crate) fn SettingsDialog(
             services,
             palette,
             Callback::new(move || show_two_step.set(false)),
+        );
+        return;
+    }
+    if show_passkeys.get() {
+        passkeys::PasskeysDialog(
+            services,
+            palette,
+            Callback::new(move || show_passkeys.set(false)),
         );
         return;
     }
@@ -413,6 +423,15 @@ pub(crate) fn SettingsDialog(
                                     .fill_max_width()
                                     .test_tag("settings-two-step"),
                                 move || show_two_step.set(true),
+                            );
+                            PillButton(
+                                "Passkeys".into(),
+                                palette.surface,
+                                palette.accent_text,
+                                Modifier::empty()
+                                    .fill_max_width()
+                                    .test_tag("settings-passkeys"),
+                                move || show_passkeys.set(true),
                             );
                             PillButton(
                                 "Downloads".into(),

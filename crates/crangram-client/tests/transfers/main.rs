@@ -67,6 +67,7 @@ mod localization;
 mod location_contact;
 mod member_actions;
 mod mini_apps;
+mod passkeys;
 mod peer_mentions;
 mod polls;
 mod privacy;

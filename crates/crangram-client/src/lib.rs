@@ -29,6 +29,11 @@ pub use mini_apps::{
     MiniAppCloseGuard, MiniAppLaunchRequest, MiniAppLaunchSource, MiniAppPermissionPrompt,
     MiniAppsState, WriteAccessConsent, mini_app_display_host, validate_mini_app_url,
 };
+mod passkeys;
+pub use passkeys::{
+    PasskeyChallengeView, PasskeyEntry, PasskeyLoginAssertion, PasskeyRegistrationCredential,
+    PasskeysState, parse_passkey_challenge,
+};
 pub mod archive_snooze;
 pub mod audio_bridge;
 mod bot_extensions;
