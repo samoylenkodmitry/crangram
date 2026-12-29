@@ -83,6 +83,7 @@ pub(crate) fn HistoryCleanupDialog(
         if let Some(initial) = initial_day.or_else(|| HistoryDay::from_unix_seconds(schedule_now()))
         {
             DayPicker(
+                None,
                 initial,
                 palette,
                 picker_title,

@@ -8,7 +8,10 @@ use crangram_tl::{
     api::{enums, functions, types},
 };
 
-use super::{PendingRpc, TelegramClient, format_rpc_error, sync, sync::PinState, tracked_rpc};
+use super::{
+    PendingRpc, TelegramClient, format_rpc_error, history_cleanup, sync, sync::PinState,
+    tracked_rpc,
+};
 use crate::{
     ChatId, DialogBatchAction, DialogBatchFailure, DialogBatchSummary, DirtySlices,
     MAX_ARCHIVE_BATCH_CHUNK,
@@ -467,7 +470,7 @@ pub(crate) fn handle_batch_dialogs(
         DialogBatchAction::ClearHistory => {
             for chat in targets {
                 if chat.is_secret() {
-                    apply_local_clear_history(c, chat, None, None);
+                    history_cleanup::handle_clear_chat_history(c, chat);
                     batch.succeeded += 1;
                     continue;
                 }
@@ -625,7 +628,9 @@ pub(crate) fn on_batch_item_result(
                 let _ = c.link.send_rpc(&clear_mark);
             }
         }
-        DialogBatchAction::ClearHistory => apply_local_clear_history(c, chat, None, None),
+        DialogBatchAction::ClearHistory => {
+            history_cleanup::apply_local_prune(c, chat, crate::HistoryDeleteScope::All, 0, None)
+        }
         DialogBatchAction::Archive | DialogBatchAction::Unarchive => {}
     }
 
@@ -697,8 +702,13 @@ pub(crate) fn on_batch_clear_result(
 }
 
 fn finish_batch_clear(c: &mut TelegramClient, pending: BatchClearPending) {
-    let max_id_bound = (pending.max_id > 0).then_some(i64::from(pending.max_id));
-    apply_local_clear_history(c, pending.chat, max_id_bound, pending.max_date);
+    history_cleanup::apply_local_prune(
+        c,
+        pending.chat,
+        crate::HistoryDeleteScope::All,
+        pending.max_id,
+        pending.max_date,
+    );
     sync::recompute_folder_unreads(c);
     if let Some(batch) = c.dialog_batch.as_mut()
         && batch.id == pending.batch_id
@@ -795,11 +805,7 @@ fn dispatch_batch_mark_read(
         .dialogs
         .get(&key)
         .map_or((0, false), |d| (d.unread_count, d.unread_mark));
-    let max_id = c
-        .messages
-        .get(&key)
-        .and_then(|list| list.last())
-        .map_or(0, |m| m.id as i32);
+    let max_id = history_cleanup::latest_message_id(c, chat);
 
     if unread_count == 0 && unread_mark {
         let Some(peer) = c.input_peer_for(chat) else {
@@ -874,11 +880,7 @@ fn dispatch_batch_clear_history(
         return;
     }
 
-    let max_msg_id = c
-        .messages
-        .get(&key)
-        .and_then(|list| list.iter().filter_map(|m| i32::try_from(m.id).ok()).max())
-        .unwrap_or(0)
+    let max_msg_id = history_cleanup::latest_message_id(c, chat)
         .max(c.dialog_read_inbox_max_id.get(&key).copied().unwrap_or(0));
     let max_date = (max_msg_id == 0).then(|| {
         let now_secs = cranpose_services::unix_time_secs() as i32;
@@ -1005,49 +1007,10 @@ fn apply_local_mark_read(c: &mut TelegramClient, chat: ChatId) {
         dialog.unread_count = 0;
         dialog.unread_mark = false;
     }
-    if let Some(list) = c.messages.get(&key)
-        && let Some(last) = list.last()
-        && let Ok(max_id) = i32::try_from(last.id)
-    {
-        c.dialog_read_inbox_max_id.insert(key, max_id);
-    }
-}
-
-fn apply_local_clear_history(
-    c: &mut TelegramClient,
-    chat: ChatId,
-    max_id_bound: Option<i64>,
-    max_date_bound: Option<i32>,
-) {
-    let key = chat.stable_key();
-    let retained_preview: Option<(String, i32)> = match (max_id_bound, max_date_bound) {
-        (Some(max_id), _) => {
-            let list = c.messages.entry(key).or_default();
-            list.retain(|msg| msg.id > max_id);
-            list.last().map(|m| (m.text.clone(), m.date))
-        }
-        (None, Some(max_date)) => {
-            let list = c.messages.entry(key).or_default();
-            list.retain(|msg| msg.date > max_date);
-            list.last().map(|m| (m.text.clone(), m.date))
-        }
-        (None, None) => {
-            c.messages.insert(key, Vec::new());
-            None
-        }
-    };
-    if retained_preview.is_none() {
-        super::pinned::clear_chat(c, key);
-    }
-    if let Some(dialog) = c.dialogs.get_mut(&key) {
-        if let Some((preview, date)) = retained_preview {
-            dialog.preview = preview;
-            dialog.last_date = date;
-        } else {
-            dialog.preview.clear();
-            dialog.unread_count = 0;
-            dialog.unread_mark = false;
-        }
+    let max_id = history_cleanup::latest_message_id(c, chat);
+    if max_id > 0 {
+        let bound = c.dialog_read_inbox_max_id.entry(key).or_default();
+        *bound = (*bound).max(max_id);
     }
 }
 

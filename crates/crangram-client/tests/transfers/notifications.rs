@@ -263,12 +263,7 @@ fn a_locked_conversation_stays_unread_and_alerts_omit_the_sender_and_message() {
             finish_device_auth(request, DeviceAuthOutcome::Unlocked);
         }
     }
-    let mut app = SignedIn::new(|query| {
-        if calls::<functions::messages::ToggleDialogPin>(query) {
-            return Reply::Update(message(11));
-        }
-        Reply::Silence
-    });
+    let mut app = SignedIn::new(|_| Reply::Silence);
     let alerts = Arc::new(Alerts::default());
     set_platform_notifier(Arc::<Alerts>::clone(&alerts));
     let _guard = NotificationHost;
@@ -284,7 +279,7 @@ fn a_locked_conversation_stays_unread_and_alerts_omit_the_sender_and_message() {
     dispatch_lifecycle_state(prior);
     set_platform_device_authenticator(None);
     assert_eq!(gate.state().value(), LockState::Locked);
-    deliver(&mut app);
+    app.deliver(message(11));
     assert_eq!(app.client.snapshot().dialogs[0].unread_count, 1);
     let request = lock(&alerts.0).pop().expect("a private alert");
     assert_eq!(request.title, "CranGram");

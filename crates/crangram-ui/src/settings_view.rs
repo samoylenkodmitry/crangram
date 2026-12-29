@@ -1,9 +1,9 @@
 // Settings dialog showing account profile, edit profile, connection info, theme, and API credentials.
 
 mod blocked;
+mod extended_profile;
 mod inactivity;
 mod websites;
-mod extended_profile;
 
 use std::{rc::Rc, sync::Arc};
 

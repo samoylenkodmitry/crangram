@@ -107,26 +107,21 @@ pub use checklists::{
     validate_append_items,
 };
 pub use client::TelegramClient;
+pub use contacts_manage::{
+    AddressBookContact, ContactsSyncState, SavedPhoneContact, normalize_phone, parse_contacts_file,
+    parse_csv_contacts, parse_vcard_contacts,
+};
 pub use deep_link::{BotStartScope, ProxyKind, StickerPackKind};
 pub use deep_link_preview::{DeepLinkPreview, DeepLinkPreviewState, FolderInvitePeer};
 pub use dialog_batch::{
     DEFAULT_ARCHIVED_PIN_LIMIT, DEFAULT_MAIN_PIN_LIMIT, DialogBatchAction, DialogBatchFailure,
     DialogBatchSummary, MAX_ARCHIVE_BATCH_CHUNK,
 };
-pub use contacts_manage::{
-    AddressBookContact, ContactsSyncState, SavedPhoneContact, normalize_phone, parse_contacts_file,
-    parse_csv_contacts, parse_vcard_contacts,
-};
 pub use discussion::{
     Discussion, DiscussionAction, DiscussionStatus, DiscussionTarget, PageSpan, PostComments,
     Posting,
 };
 pub use error::ClientError;
-pub use location_contact::{
-    ContactShareDraft, LiveLocationAction, LocationShareDraft, LocationShareMode,
-    MAX_LIVE_LOCATION_SECS, MIN_LIVE_LOCATION_SECS, is_live_location_active,
-    live_location_deadline, validate_coordinates,
-};
 pub use extended_profile::{
     CommonChatSummary, CommonChatsPage, ContactPhotoAction, EmojiStatusSummary,
     ExtendedProfileView, PeerColorSummary, PeerColorTarget, PersonalChannelSummary,
@@ -135,6 +130,11 @@ pub use extended_profile::{
 pub use invite_links::{
     ChatInviteLinkView, ChatInvitesState, CreateInviteLinkSpec, EditInviteLinkSpec,
     JoinRequestDecision, PendingJoinRequestView,
+};
+pub use location_contact::{
+    ContactShareDraft, LiveLocationAction, LocationShareDraft, LocationShareMode,
+    MAX_LIVE_LOCATION_SECS, MIN_LIVE_LOCATION_SECS, is_live_location_active,
+    live_location_deadline, validate_coordinates,
 };
 pub use model::*;
 pub use polls::{

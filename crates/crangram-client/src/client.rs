@@ -5,9 +5,9 @@ mod blocked;
 mod chat_info;
 mod chat_settings;
 mod chat_tools;
-mod deep_link_preview;
-mod contacts_manage;
 mod checklists;
+mod contacts_manage;
+mod deep_link_preview;
 mod devices;
 mod dialog_batch;
 mod dialog_mark;
@@ -24,8 +24,8 @@ mod expressions;
 mod extended_profile;
 mod fact_check;
 mod file_reference;
-mod forum_manage;
 mod folders;
+mod forum_manage;
 mod forwarding;
 mod global_search;
 mod history_cleanup;
@@ -2422,6 +2422,7 @@ impl TelegramClient {
             }
             PendingRpc::ChecklistMutation { action, .. } => {
                 checklists::on_mutation_result(self, action, body, now_ms);
+            }
             PendingRpc::GetSendAs { chat } => send_as::on_send_as_peers(self, chat, body),
             PendingRpc::SaveDefaultSendAs {
                 chat,

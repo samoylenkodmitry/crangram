@@ -409,3 +409,61 @@ fn lost_receipt_dismissal_only_removes_the_local_copy_and_invalidates_retry() {
     assert!(dialog.preview.is_empty());
     assert_eq!(dialog.draft.as_deref(), Some("Keep this draft"));
 }
+
+#[test]
+fn clearing_cloud_history_preserves_a_retry_whose_receipt_was_lost() {
+    use crangram_tl::api::functions::messages::DeleteHistory;
+
+    let mut first = true;
+    let mut app = SignedIn::new(move |query| {
+        if calls::<SendMessage>(query) {
+            if std::mem::take(&mut first) {
+                return Reply::Disconnect;
+            }
+            return accepted();
+        }
+        if let Ok(req) = DeleteHistory::from_bytes(query) {
+            assert_eq!(req.max_id, 0, "local random IDs never bound cloud history");
+            return Reply::Result(
+                types::messages::AffectedHistory {
+                    pts: 1,
+                    pts_count: 1,
+                    offset: 0,
+                }
+                .to_bytes(),
+            );
+        }
+        Reply::Silence
+    });
+    app.client.dispatch(submit_reply());
+    assert!(app.tick_until(|client| matches!(
+        client.snapshot_ref().connection,
+        ConnectionStatus::Error(_)
+    )));
+    let random_id = app.client.snapshot_ref().active_messages[0].id;
+    let _clock = AfterReconnect::advance();
+    assert!(app.tick_until(|client| client.snapshot_ref().connection.can_submit_message()));
+    app.client.dispatch(ClientCommand::ClearChatHistory(CHAT));
+    assert!(app.tick_until(
+        |client| client.snapshot_ref().status_banner.as_deref() == Some("Chat history cleared")
+    ));
+    let state = app.client.snapshot_ref();
+    assert_eq!(state.active_messages.len(), 1);
+    assert_eq!(state.active_messages[0].id, random_id);
+    assert_eq!(
+        state.active_messages[0].delivery,
+        DeliveryState::Unconfirmed
+    );
+    app.client.dispatch(ClientCommand::RecoverMessage {
+        action: MessageRecovery::Retry,
+        chat: CHAT,
+        random_id,
+    });
+    assert!(app.tick_until(|client| {
+        client
+            .snapshot_ref()
+            .active_messages
+            .iter()
+            .any(|row| row.id == 91 && row.delivery == DeliveryState::Sent)
+    }));
+}

@@ -185,7 +185,7 @@ pub(super) fn send_batch(c: &mut TelegramClient, batch: ForwardBatch) {
         },
     );
 
-    for (_dest, to_peer) in targets {
+    for (destination, to_peer) in targets {
         if let Some(rich) = &parsed_comment {
             let comment_req = functions::messages::SendMessage {
                 no_webpage: false,
@@ -204,7 +204,7 @@ pub(super) fn send_batch(c: &mut TelegramClient, batch: ForwardBatch) {
                 entities: comment_entities.clone(),
                 schedule_date: None,
                 schedule_repeat_period: None,
-                send_as: None,
+                send_as: super::send_as::input_peer_for(c, destination),
                 quick_reply_shortcut: None,
                 effect: None,
                 allow_paid_stars: None,

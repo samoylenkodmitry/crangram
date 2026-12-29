@@ -370,7 +370,11 @@ fn send_as_loads_persists_applies_to_text_and_media_and_guards_premium() {
     assert_eq!(*sent_text_identities.lock().expect("lock"), vec![Some(600)]);
 
     app.client.dispatch(ClientCommand::SendAttachment {
-        chat: GROUP,
+        target: crangram_client::client::DraftTarget {
+            chat: GROUP,
+            topic_id: None,
+        },
+        options: Default::default(),
         file_name: "notes.txt".into(),
         mime_type: "text/plain".into(),
         bytes: b"hello".to_vec(),

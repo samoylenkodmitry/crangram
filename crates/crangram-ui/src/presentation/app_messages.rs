@@ -3,8 +3,8 @@
 use coroflow::{MutableSharedFlow, SharedFlow};
 pub(crate) use crangram_client::AttachmentKind;
 use crangram_client::{
-    AttachmentOptions, ContactPhotoAction, ChatId, ClientCommand, DiscussionAction, DiscussionTarget, NotificationLink,
-    client::DraftTarget,
+    AttachmentOptions, ChatId, ClientCommand, ContactPhotoAction, DiscussionAction,
+    DiscussionTarget, NotificationLink, client::DraftTarget,
 };
 
 use super::CallViewModel;
@@ -23,7 +23,10 @@ const EVENT_BUFFER: usize = 16;
 pub(crate) enum AttachmentTarget {
     Chat(DraftTarget),
     Discussion(DiscussionTarget),
-    ContactPhoto { user_id: i64, action: ContactPhotoAction },
+    ContactPhoto {
+        user_id: i64,
+        action: ContactPhotoAction,
+    },
 }
 
 impl AttachmentTarget {
@@ -37,7 +40,10 @@ impl AttachmentTarget {
         let caption = String::new();
         match self {
             Self::ContactPhoto { user_id, action } => ClientCommand::SetContactProfilePhoto {
-                user_id, action, file_name: Some(file_name), bytes: Some(bytes)
+                user_id,
+                action,
+                file_name: Some(file_name),
+                bytes: Some(bytes),
             },
             Self::Chat(target) => ClientCommand::SendAttachment {
                 target,
