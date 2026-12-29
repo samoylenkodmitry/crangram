@@ -518,3 +518,115 @@ fn blocked_users_keep_the_pending_row_visible_and_disable_duplicate_taps() {
         ClientCommand::UpdateUserBlock { .. } | ClientCommand::LoadMoreBlocked
     )));
 }
+
+fn connected_sites(status: crangram_client::WebsiteStatus) -> crangram_client::AppSnapshot {
+    use crangram_client::{Website, WebsiteAccess, WebsiteId};
+    let mut snap = conversation();
+    snap.active_chat = None;
+    snap.websites = std::sync::Arc::new(WebsiteAccess {
+        sites: vec![Website {
+            id: WebsiteId(12),
+            domain: "calendar.example".into(),
+            bot: Some("Calendar bot".into()),
+            browser: "Browser".into(),
+            platform: "Desktop".into(),
+            region: "Example".into(),
+            ip: "192.0.2.10".into(),
+            created: 1_750_000_000,
+            active: 1_755_000_000,
+        }],
+        status,
+    });
+    snap
+}
+
+fn open_websites(robot: &mut support::Robot) {
+    assert!(robot.find_by_tag("open-settings-btn").click());
+    robot.wait_for_motion();
+    tap_setting(robot, "settings-websites");
+}
+
+#[test]
+fn website_access_requires_separate_confirmation_for_one_login_and_all_logins() {
+    use crangram_client::{WebsiteId, WebsiteRevocation, WebsiteStatus};
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(connected_sites(WebsiteStatus::Ready), move |cmd| {
+        sink.borrow_mut().push(cmd);
+    });
+    robot.set_viewport(320, 640);
+    open_websites(&mut robot);
+    robot.find_by_text("calendar.example").assert_exists();
+    robot.find_by_text("Calendar bot").assert_exists();
+    assert!(
+        commands
+            .borrow()
+            .iter()
+            .any(|c| matches!(c, ClientCommand::LoadWebsites))
+    );
+    let revoked = || {
+        commands
+            .borrow()
+            .iter()
+            .filter_map(|c| match c {
+                ClientCommand::RevokeWebsite(target) => Some(*target),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    for tag in ["website-row-0", "website-cancel", "website-row-0"] {
+        assert!(robot.find_by_tag(tag).click(), "{tag}");
+        robot.wait_for_motion();
+        assert!(revoked().is_empty());
+    }
+    robot.find_by_text("Browser").assert_exists();
+    for tag in [
+        "website-confirm",
+        "websites-disconnect-all",
+        "website-confirm",
+        "websites-back",
+    ] {
+        assert!(robot.find_by_tag(tag).click(), "{tag}");
+        robot.wait_for_motion();
+    }
+    robot.find_by_tag("settings-websites").assert_exists();
+    assert_eq!(
+        revoked(),
+        [
+            WebsiteRevocation::One(WebsiteId(12)),
+            WebsiteRevocation::All
+        ]
+    );
+    assert!(!commands.borrow().iter().any(|c| matches!(
+        c,
+        ClientCommand::TerminateOtherSessions | ClientCommand::TerminateSession(_)
+    )));
+}
+
+#[test]
+fn website_disconnect_keeps_rows_visible_and_blocks_repeat_actions_until_acknowledged() {
+    use crangram_client::{WebsiteRevocation, WebsiteStatus};
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(
+        connected_sites(WebsiteStatus::Revoking(WebsiteRevocation::All)),
+        move |cmd| sink.borrow_mut().push(cmd),
+    );
+    open_websites(&mut robot);
+    robot.find_by_text("Disconnecting…").assert_exists();
+    robot.find_by_text("calendar.example").assert_exists();
+    commands.borrow_mut().clear();
+    for tag in [
+        "website-row-0",
+        "websites-disconnect-all",
+        "websites-refresh",
+    ] {
+        let _ = robot.find_by_tag(tag).click();
+        robot.wait_for_idle();
+        assert!(robot.find_by_tag("website-confirm").bounds().is_none());
+    }
+    assert!(!commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::LoadWebsites | ClientCommand::RevokeWebsite(_)
+    )));
+}

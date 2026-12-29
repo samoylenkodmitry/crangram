@@ -26,6 +26,7 @@ pub(crate) struct SettingsViewData {
     pub(crate) dark_theme_override: Option<bool>,
     pub(crate) sessions: Arc<[ActiveSessionSummary]>,
     pub(crate) sessions_loading: bool,
+    pub(crate) websites: Arc<crangram_client::WebsiteAccess>,
 }
 
 fn build_settings_state(
@@ -43,6 +44,7 @@ fn build_settings_state(
         dark_theme_override: auth.dark_theme_override,
         sessions: Arc::clone(&sessions.sessions),
         sessions_loading: sessions.loading,
+        websites: Arc::clone(&sessions.websites),
     }
 }
 
@@ -53,7 +55,7 @@ pub(crate) struct SettingsViewModel {
     telegram: TelegramRepository,
     appearance: AppearanceRepository,
     ui_state: StateFlow<SettingsViewData>,
-    showing_blocked: MutableStateFlow<bool>,
+    page: MutableStateFlow<super::SettingsPage>,
     _scope: MainScope,
 }
 
@@ -80,7 +82,7 @@ impl SettingsViewModel {
         );
 
         Self {
-            showing_blocked: MutableStateFlow::new(false),
+            page: MutableStateFlow::new(super::SettingsPage::Overview),
             telegram,
             appearance: services.appearance.clone(),
             inactivity_editor: MutableStateFlow::new(InactivityEditor::Closed),
@@ -133,8 +135,26 @@ impl SettingsViewModel {
             .dispatch(ClientCommand::OpenChat(Some(ChatId::User(user_id))));
     }
 
-    pub(crate) fn showing_blocked(&self) -> StateFlow<bool> {
-        self.showing_blocked.as_state_flow()
+    pub(crate) fn page(&self) -> StateFlow<super::SettingsPage> {
+        self.page.as_state_flow()
+    }
+
+    pub(crate) fn on_open_websites(&self) {
+        self.page.set(super::SettingsPage::Websites);
+        self.on_refresh_websites();
+    }
+
+    pub(crate) fn on_refresh_websites(&self) {
+        if !self.telegram.sessions().value().websites.status.busy() {
+            self.telegram.dispatch(ClientCommand::LoadWebsites);
+        }
+    }
+
+    pub(crate) fn on_revoke_website(&self, target: crangram_client::WebsiteRevocation) {
+        let current = self.telegram.sessions().value();
+        if self.page.value() == super::SettingsPage::Websites && !current.websites.status.busy() {
+            self.telegram.dispatch(ClientCommand::RevokeWebsite(target));
+        }
     }
 
     pub(crate) fn blocked(&self) -> StateFlow<Arc<BlockedPeers>> {
@@ -142,12 +162,12 @@ impl SettingsViewModel {
     }
 
     pub(crate) fn on_open_blocked(&self) {
-        self.showing_blocked.set(true);
+        self.page.set(super::SettingsPage::Blocked);
         self.on_refresh_blocked();
     }
 
-    pub(crate) fn on_close_blocked(&self) {
-        self.showing_blocked.set(false);
+    pub(crate) fn on_overview(&self) {
+        self.page.set(super::SettingsPage::Overview);
     }
 
     pub(crate) fn on_refresh_blocked(&self) {
