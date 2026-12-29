@@ -26,7 +26,7 @@ use crate::{
     },
 };
 
-const INITIAL_HISTORY_LIMIT: i32 = 40;
+pub(super) const INITIAL_HISTORY_LIMIT: i32 = 40;
 const DIALOGS_LIMIT: i32 = 60;
 const CHANNEL_DIFF_LIMIT: i32 = 100;
 
@@ -1282,6 +1282,7 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
                 c.mark_dirty();
             }
         }
+        enums::Update::SavedReactionTags(_) => super::saved::refresh_tags(c),
         enums::Update::MessageReactions(u) => {
             let chat = peer_to_chat_id(&u.peer);
             let reactions = extract_reactions(&u.reactions);

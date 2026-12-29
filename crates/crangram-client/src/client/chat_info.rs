@@ -20,6 +20,7 @@ use crate::{
 const SHARED_MEDIA_LIMIT: i32 = 36;
 
 pub(crate) fn handle_open_chat_info(c: &mut TelegramClient, chat: ChatId) {
+    super::calendar::close_profile(c);
     let key = chat.stable_key();
     let dialog = c.dialogs.get(&key);
     let (title, username, phone, member_count, is_channel, verified, avatar_bytes, avatar_color) =
@@ -158,6 +159,7 @@ pub(crate) fn handle_open_chat_info(c: &mut TelegramClient, chat: ChatId) {
 }
 
 pub(crate) fn handle_close_chat_info(c: &mut TelegramClient) {
+    super::calendar::close_profile(c);
     if c.chat_info.take().is_some() {
         c.mark_dirty_slices(DirtySlices::CHAT_INFO);
     }
@@ -413,6 +415,7 @@ fn reload(
     tab: SharedMediaTab,
     day: Option<crate::HistoryDay>,
 ) {
+    super::calendar::close_profile(c);
     let Some(info) = c.chat_info.as_mut() else {
         return;
     };
