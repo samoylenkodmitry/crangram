@@ -11,8 +11,8 @@ use cranpose_services::unix_time_secs;
 use super::{PendingRpc, TelegramClient, secret, sync};
 use crate::{
     model::{
-        BlockAction, ChannelMembershipAction, ChatId, ChatInfoView, ChatMemberSummary, ChatMessage,
-        DirtySlices, MessageAttachment, SharedMediaItem, SharedMediaTab,
+        ChannelMembershipAction, ChatId, ChatInfoView, ChatMemberSummary, ChatMessage, DirtySlices,
+        MessageAttachment, SharedMediaItem, SharedMediaTab,
     },
     updates::{expand_stripped_jpeg, extract_chat_message, message_preview},
 };
@@ -469,35 +469,6 @@ pub(crate) fn finish_shared_loading(c: &mut TelegramClient, chat: ChatId, tab: S
         info.shared_loading = false;
         c.mark_dirty_slices(DirtySlices::CHAT_INFO);
     }
-}
-
-pub(crate) fn handle_update_user_block(c: &mut TelegramClient, chat: ChatId, action: BlockAction) {
-    let ChatId::User(_) = chat else {
-        return;
-    };
-    let Some(peer) = c.input_peer_for(chat) else {
-        return;
-    };
-    if let Some(info) = c.chat_info.as_mut().filter(|i| i.chat == chat) {
-        info.blocked = action == BlockAction::Block;
-    }
-    match action {
-        BlockAction::Block => {
-            let req = functions::contacts::Block {
-                my_stories_from: false,
-                id: peer,
-            };
-            c.send_rpc_tracked(&req, PendingRpc::UpdateUserBlock);
-        }
-        BlockAction::Unblock => {
-            let req = functions::contacts::Unblock {
-                my_stories_from: false,
-                id: peer,
-            };
-            c.send_rpc_tracked(&req, PendingRpc::UpdateUserBlock);
-        }
-    }
-    c.mark_dirty_slices(DirtySlices::CHAT_INFO);
 }
 
 pub(crate) fn handle_update_channel_membership(

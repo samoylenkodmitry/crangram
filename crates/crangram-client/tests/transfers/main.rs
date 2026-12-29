@@ -9,6 +9,7 @@ mod search_filters;
 mod streams;
 mod support;
 
+mod blocked;
 mod dialog_mark;
 mod dialogs;
 #[path = "../support/forum.rs"]
