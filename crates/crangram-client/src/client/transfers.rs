@@ -1252,6 +1252,12 @@ fn send_uploaded_cloud_media(
         reply_to_id.and_then(|id| i32::try_from(id).ok().filter(|&n| n > 0)),
         top_msg_id,
     );
+    let parsed_caption = crate::parse_markdown(&caption);
+    let caption_entities = crate::rich_text::encode_entities_with_users(
+        &parsed_caption.text,
+        &parsed_caption.entities,
+        |uid| c.input_user_for(uid),
+    );
     let req = functions::messages::SendMedia {
         silent: false,
         background: false,
@@ -1263,10 +1269,10 @@ fn send_uploaded_cloud_media(
         peer,
         reply_to,
         media,
-        message: caption,
+        message: parsed_caption.text,
         random_id,
         reply_markup: None,
-        entities: None,
+        entities: (!caption_entities.is_empty()).then_some(caption_entities),
         schedule_date: None,
         schedule_repeat_period: None,
         send_as: super::send_as::input_peer_for(c, chat),

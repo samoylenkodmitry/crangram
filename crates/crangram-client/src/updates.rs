@@ -1070,6 +1070,15 @@ pub fn parse_entities(text: &str, entities: &[enums::MessageEntity]) -> Vec<Text
                 continue;
             }
             enums::MessageEntity::Mention(e) => (e.offset, e.length, TextStyleKind::Mention),
+            enums::MessageEntity::MentionName(e) => {
+                (e.offset, e.length, TextStyleKind::MentionName(e.user_id))
+            }
+            enums::MessageEntity::InputMessageEntityMentionName(e) => {
+                let enums::InputUser::InputUser(user) = &e.user_id else {
+                    continue;
+                };
+                (e.offset, e.length, TextStyleKind::MentionName(user.user_id))
+            }
             enums::MessageEntity::Hashtag(e) => (e.offset, e.length, TextStyleKind::Hashtag),
             enums::MessageEntity::Cashtag(e) => (e.offset, e.length, TextStyleKind::Cashtag),
             enums::MessageEntity::Blockquote(e) => (
@@ -1122,6 +1131,12 @@ pub fn format_time_label(date: i32, now: i32) -> String {
 pub(crate) fn draft_text(draft: Option<&enums::DraftMessage>) -> Option<String> {
     match draft {
         Some(enums::DraftMessage::DraftMessage(dm)) if !dm.message.is_empty() => {
+            if let Some(raw_entities) = dm.entities.as_deref()
+                && !raw_entities.is_empty()
+            {
+                let spans = parse_entities(&dm.message, raw_entities);
+                return Some(crate::format_mentions_as_markdown(&dm.message, &spans));
+            }
             Some(dm.message.clone())
         }
         _ => None,

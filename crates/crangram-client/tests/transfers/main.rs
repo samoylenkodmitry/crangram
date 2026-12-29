@@ -42,6 +42,7 @@ mod location_contact;
 mod invite_links;
 mod instant_view;
 mod group_moderation;
+mod peer_mentions;
 mod polls;
 mod profile_media;
 mod saved_sources;

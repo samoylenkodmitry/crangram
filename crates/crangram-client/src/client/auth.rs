@@ -344,6 +344,7 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     c.first_unread_id = None;
     c.pinned_messages.clear();
     c.pinned_loaded.clear();
+    super::mentions::clear_state(c);
     c.in_chat_search = None;
     c.saved_browser = None;
     super::admin_log::clear_state(c);

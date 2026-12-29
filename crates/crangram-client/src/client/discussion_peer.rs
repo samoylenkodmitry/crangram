@@ -4,8 +4,7 @@ use crangram_tl::api::{enums, functions, types};
 
 use super::messaging;
 use crate::{
-    ChatId, PageSpan, PostComments, Posting, SendDeliveryMode, TextSpan,
-    rich_text::{encode_entities, parse_markdown},
+    ChatId, PageSpan, PostComments, Posting, SendDeliveryMode, TextSpan, rich_text::parse_markdown,
     updates::peer_to_chat_id,
 };
 
@@ -200,17 +199,36 @@ impl DiscussionPeer {
         delivery_mode: SendDeliveryMode,
         random_id: i64,
     ) -> Option<functions::messages::SendMessage> {
+        self.send_comment(
+            CommentSubmission {
+                text,
+                entities,
+                reply_to_id,
+                quote,
+                delivery_mode,
+                random_id,
+            },
+            |_| None,
+        )
+    }
+
+    pub(crate) fn send_comment(
+        self,
+        submission: CommentSubmission<'_>,
+        resolve_user: impl Fn(i64) -> Option<enums::InputUser>,
+    ) -> Option<functions::messages::SendMessage> {
         if self.posting != Posting::Allowed {
             return None;
         }
-        let trimmed_start = text.trim_start();
-        let lead = text.len() - trimmed_start.len();
+        let trimmed_start = submission.text.trim_start();
+        let lead = submission.text.len() - trimmed_start.len();
         let body = trimmed_start.trim_end().to_owned();
         if body.is_empty() {
             return None;
         }
         let body_len = body.len();
-        let adjusted: Vec<TextSpan> = entities
+        let adjusted: Vec<TextSpan> = submission
+            .entities
             .into_iter()
             .filter_map(|span| {
                 let start = span.start.saturating_sub(lead).min(body_len);
@@ -223,19 +241,29 @@ impl DiscussionPeer {
                     })
             })
             .collect();
-        let tl_entities = encode_entities(&body, &adjusted);
+        let tl_entities =
+            crate::rich_text::encode_entities_with_users(&body, &adjusted, &resolve_user);
         let mut rpc = messaging::text_request(
             self.peer(),
             body,
             tl_entities,
-            self.reply_header(reply_to_id),
-            random_id,
-            delivery_mode,
+            self.reply_header(submission.reply_to_id),
+            submission.random_id,
+            submission.delivery_mode,
         );
-        if let Some(quote) = quote {
-            quote.apply(&mut rpc.reply_to);
+        if let Some(quote) = submission.quote {
+            quote.apply_with_users(&mut rpc.reply_to, &resolve_user);
         }
         rpc.clear_draft = false;
         Some(rpc)
     }
+}
+
+pub(crate) struct CommentSubmission<'a> {
+    pub(crate) text: &'a str,
+    pub(crate) entities: Vec<TextSpan>,
+    pub(crate) reply_to_id: Option<i64>,
+    pub(crate) quote: Option<crate::MessageQuote>,
+    pub(crate) delivery_mode: SendDeliveryMode,
+    pub(crate) random_id: i64,
 }
