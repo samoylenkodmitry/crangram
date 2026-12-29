@@ -679,6 +679,7 @@ fn AuthorizedShell(
             crate::community_discovery_dialog::CommunityDiscoverySlot(services, colors);
             crate::stories_ui::StoriesSlot(services, colors);
             crate::bot_extensions_ui::BotExtensionsSlot(services, colors);
+            crate::group_call_dialog::GroupCallSlot(services, colors);
             ScheduledSlot(services, colors);
             PollVotersSlot(services, colors);
             ReportSlot(services, colors);

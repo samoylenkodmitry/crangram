@@ -43,6 +43,7 @@ mod folders;
 mod forum_manage;
 mod forwarding;
 mod global_search;
+mod group_calls;
 mod group_moderation;
 mod history_cleanup;
 mod inactivity;
@@ -995,6 +996,60 @@ pub(crate) enum PendingRpc {
     SaveCallDebug {
         call_id: i64,
     },
+    CreateGroupCall {
+        chat: ChatId,
+        kind: crate::GroupCallKind,
+    },
+    GetGroupCall {
+        seq: u64,
+        chat: ChatId,
+    },
+    JoinGroupCall {
+        call_id: i64,
+        mode: crate::GroupCallJoinMode,
+        self_source: i32,
+        muted: crate::JoinMutedPolicy,
+    },
+    LeaveGroupCall {
+        call_id: i64,
+    },
+    DiscardGroupCall {
+        chat: ChatId,
+        call_id: i64,
+    },
+    GetGroupCallParticipants {
+        call_id: i64,
+    },
+    EditGroupCallParticipant {
+        call_id: i64,
+        peer: ChatId,
+        action: crate::GroupCallParticipantAction,
+    },
+    ToggleGroupCallRecord {
+        call_id: i64,
+        action: crate::GroupCallRecordAction,
+    },
+    ToggleGroupCallScreenShare {
+        call_id: i64,
+        action: crate::GroupCallScreenShareAction,
+    },
+    ExportGroupCallInvite {
+        call_id: i64,
+    },
+    ToggleGroupCallSettings {
+        call_id: i64,
+        action: crate::GroupCallSettingsAction,
+    },
+    StartScheduledGroupCall {
+        call_id: i64,
+    },
+    ToggleGroupCallStartSubscription {
+        call_id: i64,
+        action: crate::ScheduledReminderAction,
+    },
+    GetGroupCallStreamChannels {
+        call_id: i64,
+    },
     RegisterDevice {
         token: String,
     },
@@ -1307,6 +1362,9 @@ pub struct TelegramClient {
     pub(crate) active_call: Option<ActiveCall>,
     pub(crate) call_history: crate::CallHistoryState,
     pub(crate) call_history_seq: u64,
+    pub(crate) chat_group_calls: HashMap<i64, crate::GroupCallRef>,
+    pub(crate) group_call: crate::GroupCallState,
+    pub(crate) group_call_seq: u64,
     pub(crate) call_ended_at_ms: Option<u64>,
     pub(crate) last_call_ui_tick_ms: u64,
     pub(crate) pending_rpcs: HashMap<i64, PendingRpc>,
@@ -1695,6 +1753,9 @@ impl TelegramClient {
             active_call: None,
             call_history: crate::CallHistoryState::default(),
             call_history_seq: 0,
+            chat_group_calls: HashMap::new(),
+            group_call: crate::GroupCallState::default(),
+            group_call_seq: 0,
             call_ended_at_ms: None,
             last_call_ui_tick_ms: 0,
             pending_rpcs: HashMap::new(),
@@ -1812,6 +1873,7 @@ impl TelegramClient {
             ClientCommand::OpenChat(chat) => {
                 self.pending_notification = None;
                 sync::handle_open_chat(self, chat);
+                group_calls::refresh_active_chat_call(self);
             }
             ClientCommand::OpenNotification(link) => notifications::open(self, link),
             ClientCommand::RefreshDialogs => sync::request_initial_sync(self),
@@ -2303,6 +2365,50 @@ impl TelegramClient {
             }
             ClientCommand::DismissCallFeedback => {
                 call_history::handle_dismiss_feedback(self);
+            }
+            ClientCommand::OpenGroupCallSheet(chat) => group_calls::handle_open_sheet(self, chat),
+            ClientCommand::CloseGroupCallSheet => group_calls::handle_close_sheet(self),
+            ClientCommand::CreateGroupCall {
+                chat,
+                title,
+                schedule_date,
+                kind,
+            } => group_calls::handle_create_room(self, chat, title, schedule_date, kind),
+            ClientCommand::LoadGroupCall { chat, call_ref } => {
+                group_calls::handle_load_room(self, chat, call_ref);
+            }
+            ClientCommand::JoinGroupCall { mode, invite_hash } => {
+                group_calls::handle_join_room(self, mode, invite_hash);
+            }
+            ClientCommand::LeaveGroupCall => group_calls::handle_leave_room(self),
+            ClientCommand::DiscardGroupCall => group_calls::handle_discard_room(self),
+            ClientCommand::LoadMoreGroupCallParticipants => {
+                group_calls::handle_load_more_participants(self);
+            }
+            ClientCommand::EditGroupCallParticipant { peer, action } => {
+                group_calls::handle_edit_participant(self, peer, action);
+            }
+            ClientCommand::ToggleGroupCallRecord(action) => {
+                group_calls::handle_toggle_record(self, action);
+            }
+            ClientCommand::ToggleGroupCallScreenShare(action) => {
+                group_calls::handle_toggle_screen_share(self, action);
+            }
+            ClientCommand::ExportGroupCallInvite(scope) => {
+                group_calls::handle_export_invite(self, scope);
+            }
+            ClientCommand::UpdateGroupCallSettings(action) => {
+                group_calls::handle_update_settings(self, action);
+            }
+            ClientCommand::StartScheduledGroupCall => group_calls::handle_start_scheduled(self),
+            ClientCommand::ToggleScheduledGroupCallReminder(action) => {
+                group_calls::handle_toggle_scheduled_reminder(self, action);
+            }
+            ClientCommand::LoadGroupCallStreamChannels => {
+                group_calls::handle_load_stream_channels(self);
+            }
+            ClientCommand::SeekGroupCallReplay(ts) => {
+                group_calls::handle_seek_replay(self, ts);
             }
             ClientCommand::UpdateProfile {
                 first_name,
@@ -3565,6 +3671,7 @@ impl TelegramClient {
                 transcribe_translate::on_disconnect(self);
                 notify_settings::on_disconnect(self);
                 call_history::on_disconnect(self);
+                group_calls::on_disconnect(self);
                 instant_view::on_disconnect(self);
                 two_step::on_disconnect(self);
                 admin_log::on_disconnect(self);
@@ -4451,6 +4558,67 @@ impl TelegramClient {
             PendingRpc::SaveCallDebug { call_id } => {
                 call_history::on_save_call_debug_result(self, call_id, body);
             }
+            PendingRpc::CreateGroupCall { chat, kind } => {
+                group_calls::on_create_room_result(self, chat, kind, body, now_ms);
+            }
+            PendingRpc::GetGroupCall { seq, chat } => {
+                group_calls::on_load_room_result(self, seq, chat, body);
+            }
+            PendingRpc::JoinGroupCall {
+                call_id,
+                mode,
+                self_source,
+                muted,
+            } => {
+                group_calls::on_join_room_result(
+                    self,
+                    call_id,
+                    mode,
+                    self_source,
+                    muted,
+                    body,
+                    now_ms,
+                );
+            }
+            PendingRpc::LeaveGroupCall { call_id } => {
+                group_calls::on_leave_room_result(self, call_id, body, now_ms);
+            }
+            PendingRpc::DiscardGroupCall { chat, call_id } => {
+                group_calls::on_discard_room_result(self, chat, call_id, body, now_ms);
+            }
+            PendingRpc::GetGroupCallParticipants { call_id } => {
+                group_calls::on_load_more_participants_result(self, call_id, body);
+            }
+            PendingRpc::EditGroupCallParticipant {
+                call_id,
+                peer,
+                action,
+            } => {
+                group_calls::on_edit_participant_result(self, call_id, peer, action, body, now_ms);
+            }
+            PendingRpc::ToggleGroupCallRecord { call_id, action } => {
+                group_calls::on_toggle_record_result(self, call_id, action, body, now_ms);
+            }
+            PendingRpc::ToggleGroupCallScreenShare { call_id, action } => {
+                group_calls::on_toggle_screen_share_result(self, call_id, action, body, now_ms);
+            }
+            PendingRpc::ExportGroupCallInvite { call_id } => {
+                group_calls::on_export_invite_result(self, call_id, body);
+            }
+            PendingRpc::ToggleGroupCallSettings { call_id, action } => {
+                group_calls::on_update_settings_result(self, call_id, action, body, now_ms);
+            }
+            PendingRpc::StartScheduledGroupCall { call_id } => {
+                group_calls::on_start_scheduled_result(self, call_id, body, now_ms);
+            }
+            PendingRpc::ToggleGroupCallStartSubscription { call_id, action } => {
+                group_calls::on_toggle_scheduled_reminder_result(
+                    self, call_id, action, body, now_ms,
+                );
+            }
+            PendingRpc::GetGroupCallStreamChannels { call_id } => {
+                group_calls::on_load_stream_channels_result(self, call_id, body);
+            }
             PendingRpc::RegisterDevice { token } => {
                 if bool::from_bytes(body).unwrap_or(false) {
                     self.registered_push_token = Some(token);
@@ -5149,6 +5317,23 @@ impl TelegramClient {
             }
             PendingRpc::SaveCallDebug { call_id } => {
                 call_history::on_save_call_debug_error(self, call_id, &error);
+                return;
+            }
+            PendingRpc::CreateGroupCall { .. }
+            | PendingRpc::GetGroupCall { .. }
+            | PendingRpc::JoinGroupCall { .. }
+            | PendingRpc::LeaveGroupCall { .. }
+            | PendingRpc::DiscardGroupCall { .. }
+            | PendingRpc::GetGroupCallParticipants { .. }
+            | PendingRpc::EditGroupCallParticipant { .. }
+            | PendingRpc::ToggleGroupCallRecord { .. }
+            | PendingRpc::ToggleGroupCallScreenShare { .. }
+            | PendingRpc::ExportGroupCallInvite { .. }
+            | PendingRpc::ToggleGroupCallSettings { .. }
+            | PendingRpc::StartScheduledGroupCall { .. }
+            | PendingRpc::ToggleGroupCallStartSubscription { .. }
+            | PendingRpc::GetGroupCallStreamChannels { .. } => {
+                group_calls::on_group_call_error(self, &error);
                 return;
             }
             PendingRpc::GetWebPage { seq, requested_url } => {
@@ -6099,6 +6284,7 @@ impl TelegramClient {
                 }
             });
             self.cached_snapshot.call_history = self.call_history.clone();
+            self.cached_snapshot.group_call = self.group_call.clone();
         }
 
         if mask.intersects(DirtySlices::PROFILE) {
@@ -6317,6 +6503,7 @@ fn empty_snapshot() -> AppSnapshot {
         active_secret_info: None,
         active_call: None,
         call_history: crate::CallHistoryState::default(),
+        group_call: crate::GroupCallState::default(),
         contacts: Vec::new(),
         search_results: Vec::new(),
         recent_searches: Arc::default(),

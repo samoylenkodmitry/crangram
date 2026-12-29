@@ -1,0 +1,123 @@
+//! Store-scoped ViewModel for group calls, scheduled rooms, raise hand, host moderation (`C01`),
+//! and live broadcasts with viewer mode, screen sharing, recording indicators, and stream replay (`C02`).
+
+use coroflow::{MainScope, StateFlow};
+use crangram_client::{
+    ChatId, ClientCommand, GroupCallInviteScope, GroupCallJoinMode, GroupCallKind,
+    GroupCallParticipantAction, GroupCallRecordAction, GroupCallRef, GroupCallScreenShareAction,
+    GroupCallSettingsAction, GroupCallState, ScheduledReminderAction,
+};
+
+use crate::data::TelegramRepository;
+
+pub(crate) struct GroupCallViewModel {
+    telegram: TelegramRepository,
+    _scope: MainScope,
+}
+
+impl GroupCallViewModel {
+    pub(crate) fn new(scope: MainScope, telegram: TelegramRepository) -> Self {
+        Self {
+            telegram,
+            _scope: scope,
+        }
+    }
+
+    pub(crate) fn state(&self) -> StateFlow<GroupCallState> {
+        self.telegram.group_call()
+    }
+
+    pub(crate) fn self_user_id(&self) -> Option<ChatId> {
+        self.telegram
+            .profile()
+            .value()
+            .map(|p| ChatId::User(p.user_id))
+    }
+
+    pub(crate) fn on_close_sheet(&self) {
+        self.telegram.dispatch(ClientCommand::CloseGroupCallSheet);
+    }
+
+    pub(crate) fn on_create_room(
+        &self,
+        chat: ChatId,
+        title: String,
+        schedule_date: Option<i32>,
+        kind: GroupCallKind,
+    ) {
+        self.telegram.dispatch(ClientCommand::CreateGroupCall {
+            chat,
+            title,
+            schedule_date,
+            kind,
+        });
+    }
+
+    pub(crate) fn on_reload_room(&self, chat: ChatId, call_ref: GroupCallRef) {
+        self.telegram
+            .dispatch(ClientCommand::LoadGroupCall { chat, call_ref });
+    }
+
+    pub(crate) fn on_join(&self, mode: GroupCallJoinMode, invite_hash: Option<String>) {
+        self.telegram
+            .dispatch(ClientCommand::JoinGroupCall { mode, invite_hash });
+    }
+
+    pub(crate) fn on_leave(&self) {
+        self.telegram.dispatch(ClientCommand::LeaveGroupCall);
+    }
+
+    pub(crate) fn on_discard(&self) {
+        self.telegram.dispatch(ClientCommand::DiscardGroupCall);
+    }
+
+    pub(crate) fn on_load_more_participants(&self) {
+        self.telegram
+            .dispatch(ClientCommand::LoadMoreGroupCallParticipants);
+    }
+
+    pub(crate) fn on_edit_participant(&self, peer: ChatId, action: GroupCallParticipantAction) {
+        self.telegram
+            .dispatch(ClientCommand::EditGroupCallParticipant { peer, action });
+    }
+
+    pub(crate) fn on_toggle_record(&self, action: GroupCallRecordAction) {
+        self.telegram
+            .dispatch(ClientCommand::ToggleGroupCallRecord(action));
+    }
+
+    pub(crate) fn on_toggle_screen_share(&self, action: GroupCallScreenShareAction) {
+        self.telegram
+            .dispatch(ClientCommand::ToggleGroupCallScreenShare(action));
+    }
+
+    pub(crate) fn on_export_invite(&self, scope: GroupCallInviteScope) {
+        self.telegram
+            .dispatch(ClientCommand::ExportGroupCallInvite(scope));
+    }
+
+    pub(crate) fn on_update_settings(&self, action: GroupCallSettingsAction) {
+        self.telegram
+            .dispatch(ClientCommand::UpdateGroupCallSettings(action));
+    }
+
+    pub(crate) fn on_start_scheduled(&self) {
+        self.telegram
+            .dispatch(ClientCommand::StartScheduledGroupCall);
+    }
+
+    pub(crate) fn on_toggle_reminder(&self, action: ScheduledReminderAction) {
+        self.telegram
+            .dispatch(ClientCommand::ToggleScheduledGroupCallReminder(action));
+    }
+
+    pub(crate) fn on_load_stream_channels(&self) {
+        self.telegram
+            .dispatch(ClientCommand::LoadGroupCallStreamChannels);
+    }
+
+    pub(crate) fn on_seek_replay(&self, timestamp_ms: Option<i64>) {
+        self.telegram
+            .dispatch(ClientCommand::SeekGroupCallReplay(timestamp_ms));
+    }
+}

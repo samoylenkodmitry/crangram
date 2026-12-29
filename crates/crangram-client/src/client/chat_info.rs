@@ -283,6 +283,7 @@ pub(crate) fn on_full_chat(c: &mut TelegramClient, chat: ChatId, body: &[u8]) {
     sync::ingest_users_chats(c, &resp.users, &resp.chats);
     match resp.full_chat {
         enums::ChatFull::ChatFull(full) => {
+            super::group_calls::record_chat_call(c, chat, full.call.as_ref());
             super::history_cleanup::record_peer_ttl(c, chat, full.ttl_period);
             c.transcribe_translate.set_peer_translations_state(
                 chat,
@@ -362,6 +363,7 @@ pub(crate) fn on_full_channel(c: &mut TelegramClient, chat: ChatId, body: &[u8])
 }
 
 fn apply_channel_full(c: &mut TelegramClient, chat: ChatId, full: types::ChannelFull) {
+    super::group_calls::record_chat_call(c, chat, full.call.as_ref());
     super::history_cleanup::record_peer_ttl(c, chat, full.ttl_period);
     c.transcribe_translate.set_peer_translations_state(
         chat,

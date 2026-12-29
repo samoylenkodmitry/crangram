@@ -92,6 +92,7 @@ pub(crate) fn conversation() -> AppSnapshot {
         active_secret_info: None,
         active_call: None,
         call_history: Default::default(),
+        group_call: Default::default(),
         contacts: vec![],
         recent_searches: std::sync::Arc::default(),
         dialog_search: crangram_client::GlobalSearch::default(),

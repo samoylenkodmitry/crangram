@@ -53,6 +53,14 @@ pub use call_history::{
     CallHistoryPage, CallHistoryState, CallNetworkHandoffState, MAX_CALL_FEEDBACK_COMMENT_CHARS,
     PendingCallFeedback,
 };
+mod group_calls;
+pub use group_calls::{
+    ActiveGroupCall, GroupCallInviteScope, GroupCallJoinMode, GroupCallKind,
+    GroupCallParticipantAction, GroupCallParticipantView, GroupCallRecordAction, GroupCallRef,
+    GroupCallScreenShareAction, GroupCallSettingsAction, GroupCallState,
+    GroupCallStreamChannelView, JoinMutedPolicy, RoomMessagesPolicy, ScheduledReminderAction,
+    VideoOrientation,
+};
 mod cdn;
 pub mod chat_settings;
 mod chat_stats;

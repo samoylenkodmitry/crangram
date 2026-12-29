@@ -49,6 +49,7 @@ mod forward_dialog;
 mod glass;
 mod glass_panel;
 mod global_filters;
+mod group_call_dialog;
 mod group_moderation_dialog;
 mod header_blur;
 mod history_cleanup_dialog;

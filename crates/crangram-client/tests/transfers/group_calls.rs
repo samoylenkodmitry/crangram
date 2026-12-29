@@ -1,0 +1,727 @@
+//! Group calls, invitation links, scheduled rooms, participants, raise hand, host moderation (`C01`),
+//! and live broadcasts with viewer mode, screen sharing, recording indicators, and replay (`C02`).
+
+use std::sync::{Arc, Mutex};
+
+use crangram_client::{
+    ChatId, ClientCommand, GroupCallInviteScope, GroupCallJoinMode, GroupCallKind,
+    GroupCallParticipantAction, GroupCallRecordAction, GroupCallRef, GroupCallScreenShareAction,
+    GroupCallSettingsAction, JoinMutedPolicy, ScheduledReminderAction, VideoOrientation,
+};
+use crangram_tl::{
+    TlDeserialize, TlSerialize,
+    api::{
+        enums,
+        functions::{
+            messages::GetDialogs,
+            phone::{
+                CreateGroupCall, DiscardGroupCall, EditGroupCallParticipant, ExportGroupCallInvite,
+                GetGroupCall, GetGroupCallStreamChannels, GetGroupParticipants, JoinGroupCall,
+                JoinGroupCallPresentation, LeaveGroupCall, LeaveGroupCallPresentation,
+                StartScheduledGroupCall, ToggleGroupCallRecord, ToggleGroupCallSettings,
+                ToggleGroupCallStartSubscription,
+            },
+        },
+        types,
+    },
+};
+
+use super::support::{Reply, SignedIn, blobs::lock};
+
+const GROUP_ID: i64 = 9_100;
+const CHANNEL_ID: i64 = 9_200;
+const CALL_ID: i64 = 808_001;
+const CALL_HASH: i64 = 909_002;
+
+fn sample_group_dialog() -> enums::messages::Dialogs {
+    let channel = enums::Chat::Channel(Box::new(types::Channel {
+        creator: true,
+        left: false,
+        broadcast: true,
+        verified: false,
+        megagroup: false,
+        restricted: false,
+        signatures: false,
+        min: false,
+        scam: false,
+        has_link: false,
+        has_geo: false,
+        slowmode_enabled: false,
+        call_active: true,
+        call_not_empty: true,
+        fake: false,
+        gigagroup: false,
+        noforwards: false,
+        join_to_send: false,
+        join_request: false,
+        forum: false,
+        stories_hidden: false,
+        stories_hidden_min: false,
+        stories_unavailable: false,
+        signature_profiles: false,
+        autotranslation: false,
+        broadcast_messages_allowed: false,
+        monoforum: false,
+        forum_tabs: false,
+        in_news: false,
+        forum_sidebar: false,
+        id: CHANNEL_ID,
+        access_hash: Some(44_556),
+        title: "Rust Live Broadcast".into(),
+        username: Some("rust_live".into()),
+        photo: enums::ChatPhoto::Empty(types::ChatPhotoEmpty),
+        date: 1_700_000_000,
+        restriction_reason: None,
+        admin_rights: None,
+        banned_rights: None,
+        default_banned_rights: None,
+        participants_count: Some(500),
+        usernames: None,
+        stories_max_id: None,
+        color: None,
+        profile_color: None,
+        emoji_status: None,
+        level: None,
+        subscription_until_date: None,
+        bot_verification_icon: None,
+        send_paid_messages_stars: None,
+        linked_monoforum_id: None,
+        linked_community_id: None,
+        pinned_msg_id: None,
+    }));
+    let group = enums::Chat::Chat(Box::new(types::Chat {
+        creator: true,
+        left: false,
+        deactivated: false,
+        call_active: false,
+        call_not_empty: false,
+        noforwards: false,
+        id: GROUP_ID,
+        title: "Core Team".into(),
+        photo: enums::ChatPhoto::Empty(types::ChatPhotoEmpty),
+        participants_count: 12,
+        date: 1_700_000_000,
+        version: 1,
+        migrated_to: None,
+        admin_rights: None,
+        default_banned_rights: None,
+    }));
+    let make_dialog = |peer| {
+        enums::Dialog::Dialog(Box::new(types::Dialog {
+            pinned: false,
+            unread_mark: false,
+            view_forum_as_messages: false,
+            spam: false,
+            peer,
+            top_message: 1,
+            read_inbox_max_id: 1,
+            read_outbox_max_id: 1,
+            unread_count: 0,
+            unread_mentions_count: 0,
+            unread_reactions_count: 0,
+            unread_poll_votes_count: 0,
+            notify_settings: types::PeerNotifySettings {
+                show_previews: None,
+                silent: None,
+                mute_until: None,
+                ios_sound: None,
+                android_sound: None,
+                other_sound: None,
+                stories_muted: None,
+                stories_hide_sender: None,
+                stories_ios_sound: None,
+                stories_android_sound: None,
+                stories_other_sound: None,
+            },
+            pts: None,
+            draft: None,
+            folder_id: None,
+            ttl_period: None,
+        }))
+    };
+    enums::messages::Dialogs::Dialogs(Box::new(types::messages::Dialogs {
+        dialogs: vec![
+            make_dialog(enums::Peer::Chat(types::PeerChat { chat_id: GROUP_ID })),
+            make_dialog(enums::Peer::Channel(types::PeerChannel {
+                channel_id: CHANNEL_ID,
+            })),
+        ],
+        messages: vec![],
+        topics: None,
+        chats: vec![group, channel],
+        users: vec![sample_user(55, "Nadia"), sample_user(56, "Sam")],
+    }))
+}
+
+fn sample_user(id: i64, first: &str) -> enums::User {
+    enums::User::User(Box::new(types::User {
+        self_: false,
+        contact: true,
+        mutual_contact: true,
+        deleted: false,
+        bot: false,
+        bot_chat_history: false,
+        bot_nochats: false,
+        verified: false,
+        restricted: false,
+        min: false,
+        bot_inline_geo: false,
+        support: false,
+        scam: false,
+        apply_min_photo: false,
+        fake: false,
+        bot_attach_menu: false,
+        premium: false,
+        attach_menu_enabled: false,
+        bot_can_edit: false,
+        close_friend: false,
+        stories_hidden: false,
+        stories_unavailable: false,
+        contact_require_premium: false,
+        bot_business: false,
+        bot_has_main_app: false,
+        bot_forum_view: false,
+        bot_forum_can_manage_topics: false,
+        bot_can_manage_bots: false,
+        bot_guestchat: false,
+        bot_guard: false,
+        bot_forum_sidebar: false,
+        id,
+        access_hash: Some(id * 99),
+        first_name: Some(first.into()),
+        last_name: None,
+        username: None,
+        phone: None,
+        photo: None,
+        status: None,
+        bot_info_version: None,
+        restriction_reason: None,
+        bot_inline_placeholder: None,
+        lang_code: None,
+        emoji_status: None,
+        usernames: None,
+        stories_max_id: None,
+        color: None,
+        profile_color: None,
+        bot_active_users: None,
+        bot_verification_icon: None,
+        send_paid_messages_stars: None,
+        linked_community_id: None,
+    }))
+}
+
+fn sample_group_call(
+    schedule_date: Option<i32>,
+    rtmp: bool,
+    record_start_date: Option<i32>,
+) -> enums::GroupCall {
+    enums::GroupCall::GroupCall(Box::new(types::GroupCall {
+        join_muted: true,
+        can_change_join_muted: true,
+        join_date_asc: false,
+        schedule_start_subscribed: false,
+        can_start_video: true,
+        record_video_active: record_start_date.is_some(),
+        rtmp_stream: rtmp,
+        listeners_hidden: rtmp,
+        conference: false,
+        creator: true,
+        messages_enabled: true,
+        can_change_messages_enabled: true,
+        min: false,
+        id: CALL_ID,
+        access_hash: CALL_HASH,
+        participants_count: 14,
+        title: Some("Weekly Sync".into()),
+        stream_dc_id: Some(2),
+        record_start_date,
+        schedule_date,
+        unmuted_video_count: Some(1),
+        unmuted_video_limit: 30,
+        version: 3,
+        invite_link: None,
+        send_paid_messages_stars: None,
+        default_send_as: None,
+    }))
+}
+
+fn sample_participant(user_id: i64, muted: bool, hand: Option<i64>) -> types::GroupCallParticipant {
+    types::GroupCallParticipant {
+        muted,
+        left: false,
+        can_self_unmute: !muted,
+        just_joined: false,
+        versioned: true,
+        min: false,
+        muted_by_you: false,
+        volume_by_admin: false,
+        self_: user_id == 5,
+        video_joined: false,
+        peer: enums::Peer::User(types::PeerUser { user_id }),
+        date: 1_700_000_010,
+        active_date: None,
+        source: user_id as i32 * 10,
+        volume: Some(10_000),
+        about: None,
+        raise_hand_rating: hand,
+        video: None,
+        presentation: None,
+        paid_stars_total: None,
+    }
+}
+
+fn empty_updates() -> Vec<u8> {
+    enums::Updates::Updates(Box::new(types::Updates {
+        updates: vec![],
+        users: vec![],
+        chats: vec![],
+        date: 1_700_000_500,
+        seq: 1,
+    }))
+    .to_bytes()
+}
+
+#[test]
+fn group_call_scheduled_room_participants_raise_hand_moderation_and_invites() {
+    let created = Arc::new(Mutex::new(Vec::<(Option<String>, Option<i32>, bool)>::new()));
+    let moderated = Arc::new(Mutex::new(Vec::<(Option<bool>, Option<bool>)>::new()));
+    let started = Arc::new(Mutex::new(false));
+    let reminded = Arc::new(Mutex::new(Vec::<bool>::new()));
+    let joined_flags = Arc::new(Mutex::new(Vec::<bool>::new()));
+    let settings_muted = Arc::new(Mutex::new(Vec::<Option<bool>>::new()));
+    let discarded = Arc::new(Mutex::new(false));
+
+    let created_dc = Arc::clone(&created);
+    let mod_dc = Arc::clone(&moderated);
+    let start_dc = Arc::clone(&started);
+    let rem_dc = Arc::clone(&reminded);
+    let join_dc = Arc::clone(&joined_flags);
+    let set_dc = Arc::clone(&settings_muted);
+    let disc_dc = Arc::clone(&discarded);
+
+    let mut app = SignedIn::new(move |data| {
+        if let Ok(req) = GetDialogs::from_bytes(data) {
+            if req.folder_id == Some(1) {
+                return Reply::Result(
+                    enums::messages::Dialogs::Dialogs(Box::new(types::messages::Dialogs {
+                        dialogs: vec![],
+                        messages: vec![],
+                        topics: None,
+                        chats: vec![],
+                        users: vec![],
+                    }))
+                    .to_bytes(),
+                );
+            }
+            return Reply::Result(sample_group_dialog().to_bytes());
+        }
+        if let Ok(req) = CreateGroupCall::from_bytes(data) {
+            lock(&created_dc).push((req.title.clone(), req.schedule_date, req.rtmp_stream));
+            return Reply::Result(
+                enums::Updates::Updates(Box::new(types::Updates {
+                    updates: vec![enums::Update::GroupCall(types::UpdateGroupCall {
+                        live_story: false,
+                        peer: Some(enums::Peer::Chat(types::PeerChat { chat_id: GROUP_ID })),
+                        call: sample_group_call(req.schedule_date, req.rtmp_stream, None),
+                    })],
+                    users: vec![],
+                    chats: vec![],
+                    date: 1_700_000_050,
+                    seq: 2,
+                }))
+                .to_bytes(),
+            );
+        }
+        if ToggleGroupCallStartSubscription::from_bytes(data).is_ok() {
+            let req = ToggleGroupCallStartSubscription::from_bytes(data).expect("sub");
+            lock(&rem_dc).push(req.subscribed);
+            return Reply::Result(empty_updates());
+        }
+        if StartScheduledGroupCall::from_bytes(data).is_ok() {
+            *lock(&start_dc) = true;
+            return Reply::Result(empty_updates());
+        }
+        if GetGroupCall::from_bytes(data).is_ok() {
+            return Reply::Result(
+                types::phone::GroupCall {
+                    call: sample_group_call(None, false, None),
+                    participants: vec![sample_participant(55, true, Some(999))],
+                    participants_next_offset: "next-p".into(),
+                    chats: vec![],
+                    users: vec![sample_user(55, "Nadia")],
+                }
+                .to_bytes(),
+            );
+        }
+        if GetGroupParticipants::from_bytes(data).is_ok() {
+            return Reply::Result(
+                types::phone::GroupParticipants {
+                    count: 15,
+                    participants: vec![sample_participant(56, false, None)],
+                    next_offset: String::new(),
+                    chats: vec![],
+                    users: vec![sample_user(56, "Sam")],
+                    version: 4,
+                }
+                .to_bytes(),
+            );
+        }
+        if let Ok(req) = JoinGroupCall::from_bytes(data) {
+            lock(&join_dc).push(req.muted);
+            return Reply::Result(empty_updates());
+        }
+        if let Ok(req) = EditGroupCallParticipant::from_bytes(data) {
+            lock(&mod_dc).push((req.muted, req.raise_hand));
+            return Reply::Result(empty_updates());
+        }
+        if ExportGroupCallInvite::from_bytes(data).is_ok() {
+            return Reply::Result(
+                types::phone::ExportedGroupCallInvite {
+                    link: "https://t.me/coreteam?voicechat=abc123".into(),
+                }
+                .to_bytes(),
+            );
+        }
+        if let Ok(req) = ToggleGroupCallSettings::from_bytes(data) {
+            lock(&set_dc).push(req.join_muted);
+            return Reply::Result(empty_updates());
+        }
+        if LeaveGroupCall::from_bytes(data).is_ok() {
+            return Reply::Result(empty_updates());
+        }
+        if DiscardGroupCall::from_bytes(data).is_ok() {
+            *lock(&disc_dc) = true;
+            return Reply::Result(empty_updates());
+        }
+        Reply::Silence
+    });
+
+    assert!(app.tick_until(|c| c.snapshot_ref().dialogs.len() >= 2));
+
+    // 1. Schedule a room in Core Team, subscribe to reminder, then start immediately.
+    let group = ChatId::Group(GROUP_ID);
+    app.client.dispatch(ClientCommand::CreateGroupCall {
+        chat: group,
+        title: "Weekly Sync".into(),
+        schedule_date: Some(1_700_003_600),
+        kind: GroupCallKind::VoiceChat,
+    });
+    app.client.tick();
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .group_call
+            .room
+            .as_ref()
+            .is_some_and(|r| r.schedule_date == Some(1_700_003_600))
+    }));
+    assert_eq!(
+        *lock(&created),
+        vec![(Some("Weekly Sync".to_owned()), Some(1_700_003_600), false)]
+    );
+
+    app.client
+        .dispatch(ClientCommand::ToggleScheduledGroupCallReminder(
+            ScheduledReminderAction::Subscribe,
+        ));
+    app.client.tick();
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .group_call
+            .room
+            .as_ref()
+            .is_some_and(|r| r.schedule_subscribed)
+    }));
+
+    app.client.dispatch(ClientCommand::StartScheduledGroupCall);
+    app.client.tick();
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .group_call
+            .room
+            .as_ref()
+            .is_some_and(|r| r.schedule_date.is_none())
+    }));
+    assert!(*lock(&started));
+
+    // 2. Load room + paginate participants.
+    app.client.dispatch(ClientCommand::LoadGroupCall {
+        chat: group,
+        call_ref: GroupCallRef {
+            id: CALL_ID,
+            access_hash: CALL_HASH,
+        },
+    });
+    app.client.tick();
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .group_call
+            .room
+            .as_ref()
+            .is_some_and(|r| r.participants.len() == 1)
+    }));
+
+    app.client
+        .dispatch(ClientCommand::LoadMoreGroupCallParticipants);
+    app.client.tick();
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .group_call
+            .room
+            .as_ref()
+            .is_some_and(|r| r.participants.len() == 2)
+    }));
+
+    // 3. Join, raise hand, host allows Nadia to speak, export invite, update settings, leave & discard.
+    app.client.dispatch(ClientCommand::JoinGroupCall {
+        mode: GroupCallJoinMode::Speaker,
+        invite_hash: None,
+    });
+    app.client.tick();
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .group_call
+            .room
+            .as_ref()
+            .is_some_and(|r| r.joined)
+    }));
+
+    app.client
+        .dispatch(ClientCommand::EditGroupCallParticipant {
+            peer: ChatId::User(5),
+            action: GroupCallParticipantAction::RaiseHand,
+        });
+    app.client.tick();
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .group_call
+            .room
+            .as_ref()
+            .is_some_and(|r| r.self_hand_raised)
+    }));
+
+    app.client
+        .dispatch(ClientCommand::EditGroupCallParticipant {
+            peer: ChatId::User(55),
+            action: GroupCallParticipantAction::AllowSelfUnmute,
+        });
+    app.client.tick();
+    assert!(app.tick_until(|c| !c.snapshot_ref().group_call.busy));
+    assert_eq!(
+        *lock(&moderated),
+        vec![(None, Some(true)), (Some(false), None)]
+    );
+
+    app.client.dispatch(ClientCommand::ExportGroupCallInvite(
+        GroupCallInviteScope::Speakers,
+    ));
+    app.client.tick();
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .group_call
+            .room
+            .as_ref()
+            .and_then(|r| r.invite_link.as_deref())
+            == Some("https://t.me/coreteam?voicechat=abc123")
+    }));
+
+    app.client.dispatch(ClientCommand::UpdateGroupCallSettings(
+        GroupCallSettingsAction::SetJoinMuted(JoinMutedPolicy::SpeakFreely),
+    ));
+    app.client.tick();
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .group_call
+            .room
+            .as_ref()
+            .is_some_and(|r| !r.join_muted)
+    }));
+    assert_eq!(*lock(&settings_muted), vec![Some(false)]);
+
+    app.client.dispatch(ClientCommand::LeaveGroupCall);
+    app.client.tick();
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .group_call
+            .room
+            .as_ref()
+            .is_some_and(|r| !r.joined)
+    }));
+
+    app.client.dispatch(ClientCommand::DiscardGroupCall);
+    app.client.tick();
+    assert!(app.tick_until(|c| c.snapshot_ref().group_call.room.is_none()));
+    assert!(*lock(&discarded));
+}
+
+#[test]
+fn live_broadcast_viewer_mode_screen_sharing_recording_and_stream_replay() {
+    let screen_events = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+    let record_events = Arc::new(Mutex::new(Vec::<(bool, bool)>::new()));
+    let scr_dc = Arc::clone(&screen_events);
+    let rec_dc = Arc::clone(&record_events);
+
+    let mut app = SignedIn::new(move |data| {
+        if let Ok(req) = GetDialogs::from_bytes(data) {
+            if req.folder_id == Some(1) {
+                return Reply::Result(
+                    enums::messages::Dialogs::Dialogs(Box::new(types::messages::Dialogs {
+                        dialogs: vec![],
+                        messages: vec![],
+                        topics: None,
+                        chats: vec![],
+                        users: vec![],
+                    }))
+                    .to_bytes(),
+                );
+            }
+            return Reply::Result(sample_group_dialog().to_bytes());
+        }
+        if GetGroupCall::from_bytes(data).is_ok() {
+            return Reply::Result(
+                types::phone::GroupCall {
+                    call: sample_group_call(None, true, None),
+                    participants: vec![sample_participant(55, false, None)],
+                    participants_next_offset: String::new(),
+                    chats: vec![],
+                    users: vec![sample_user(55, "Nadia")],
+                }
+                .to_bytes(),
+            );
+        }
+        if GetGroupCallStreamChannels::from_bytes(data).is_ok() {
+            return Reply::Result(
+                types::phone::GroupCallStreamChannels {
+                    channels: vec![types::GroupCallStreamChannel {
+                        channel: 1,
+                        scale: 1,
+                        last_timestamp_ms: 120_000,
+                    }],
+                }
+                .to_bytes(),
+            );
+        }
+        if JoinGroupCall::from_bytes(data).is_ok() {
+            return Reply::Result(empty_updates());
+        }
+        if JoinGroupCallPresentation::from_bytes(data).is_ok() {
+            lock(&scr_dc).push("start");
+            return Reply::Result(empty_updates());
+        }
+        if LeaveGroupCallPresentation::from_bytes(data).is_ok() {
+            lock(&scr_dc).push("stop");
+            return Reply::Result(empty_updates());
+        }
+        if let Ok(req) = ToggleGroupCallRecord::from_bytes(data) {
+            lock(&rec_dc).push((req.start, req.video));
+            return Reply::Result(empty_updates());
+        }
+        Reply::Silence
+    });
+
+    assert!(app.tick_until(|c| c.snapshot_ref().dialogs.len() >= 2));
+
+    // 1. Load live broadcast channel -> auto-loads stream channels for viewer replay.
+    let chan = ChatId::Channel(CHANNEL_ID);
+    app.client.dispatch(ClientCommand::LoadGroupCall {
+        chat: chan,
+        call_ref: GroupCallRef {
+            id: CALL_ID,
+            access_hash: CALL_HASH,
+        },
+    });
+    app.client.tick();
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .group_call
+            .room
+            .as_ref()
+            .is_some_and(|r| r.kind == GroupCallKind::LiveStream && !r.stream_channels.is_empty())
+    }));
+
+    // 2. Join as viewer (muted listener mode) and seek replay timestamp.
+    app.client.dispatch(ClientCommand::JoinGroupCall {
+        mode: GroupCallJoinMode::ListenerViewer,
+        invite_hash: None,
+    });
+    app.client.tick();
+    assert!(
+        app.tick_until(|c| c
+            .snapshot_ref()
+            .group_call
+            .room
+            .as_ref()
+            .is_some_and(|r| r.joined
+                && r.join_mode == GroupCallJoinMode::ListenerViewer
+                && r.self_muted))
+    );
+
+    app.client
+        .dispatch(ClientCommand::SeekGroupCallReplay(Some(90_000)));
+    app.client.tick();
+    assert_eq!(
+        app.client
+            .snapshot_ref()
+            .group_call
+            .room
+            .as_ref()
+            .and_then(|r| r.replay_timestamp_ms),
+        Some(90_000)
+    );
+
+    // 3. Start and stop screen sharing presentation.
+    app.client
+        .dispatch(ClientCommand::ToggleGroupCallScreenShare(
+            GroupCallScreenShareAction::Start,
+        ));
+    app.client.tick();
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .group_call
+            .room
+            .as_ref()
+            .is_some_and(|r| r.screen_sharing_active)
+    }));
+
+    app.client
+        .dispatch(ClientCommand::ToggleGroupCallScreenShare(
+            GroupCallScreenShareAction::Stop,
+        ));
+    app.client.tick();
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .group_call
+            .room
+            .as_ref()
+            .is_some_and(|r| !r.screen_sharing_active)
+    }));
+    assert_eq!(*lock(&screen_events), vec!["start", "stop"]);
+
+    // 4. Start and stop video recording -> updates recording indicator.
+    app.client.dispatch(ClientCommand::ToggleGroupCallRecord(
+        GroupCallRecordAction::StartVideo {
+            title: Some("Release Keynote".into()),
+            orientation: VideoOrientation::Landscape,
+        },
+    ));
+    app.client.tick();
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .group_call
+            .room
+            .as_ref()
+            .is_some_and(|r| r.record_start_date.is_some() && r.record_video_active)
+    }));
+
+    app.client.dispatch(ClientCommand::ToggleGroupCallRecord(
+        GroupCallRecordAction::Stop,
+    ));
+    app.client.tick();
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .group_call
+            .room
+            .as_ref()
+            .is_some_and(|r| r.record_start_date.is_none())
+    }));
+    assert_eq!(*lock(&record_events), vec![(true, true), (false, false)]);
+}
