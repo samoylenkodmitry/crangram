@@ -160,67 +160,73 @@ impl FolderRule {
     pub(crate) fn to_tl(
         &self,
         resolve_peer: impl Fn(ChatId) -> Option<enums::InputPeer>,
-    ) -> enums::DialogFilter {
-        let pinned_peers: Vec<enums::InputPeer> = self
-            .pinned_peers
-            .iter()
-            .filter_map(|&id| resolve_peer(id))
-            .collect();
-        let include_peers: Vec<enums::InputPeer> = self
-            .include_peers
-            .iter()
-            .filter_map(|&id| resolve_peer(id))
-            .collect();
+    ) -> Result<enums::DialogFilter, ChatId> {
+        let pinned_peers = resolve_peer_list(&self.pinned_peers, &resolve_peer)?;
+        let include_peers = resolve_peer_list(&self.include_peers, &resolve_peer)?;
         let title = types::TextWithEntities {
             text: self.title.clone(),
             entities: Vec::new(),
         };
         if self.is_chatlist {
-            enums::DialogFilter::Chatlist(Box::new(types::DialogFilterChatlist {
-                has_my_invites: false,
-                title_noanimate: false,
-                id: self.id,
-                title,
-                emoticon: None,
-                color: None,
-                pinned_peers,
-                include_peers,
-            }))
+            Ok(enums::DialogFilter::Chatlist(Box::new(
+                types::DialogFilterChatlist {
+                    has_my_invites: false,
+                    title_noanimate: false,
+                    id: self.id,
+                    title,
+                    emoticon: None,
+                    color: None,
+                    pinned_peers,
+                    include_peers,
+                },
+            )))
         } else {
-            let exclude_peers: Vec<enums::InputPeer> = self
-                .exclude_peers
-                .iter()
-                .filter_map(|&id| resolve_peer(id))
-                .collect();
-            enums::DialogFilter::DialogFilter(Box::new(types::DialogFilter {
-                contacts: self.contacts,
-                non_contacts: self.non_contacts,
-                groups: self.groups,
-                broadcasts: self.broadcasts,
-                bots: self.bots,
-                exclude_muted: self.exclude_muted,
-                exclude_read: self.exclude_read,
-                exclude_archived: self.exclude_archived,
-                title_noanimate: false,
-                id: self.id,
-                title,
-                emoticon: None,
-                color: None,
-                pinned_peers,
-                include_peers,
-                exclude_peers,
-            }))
+            let exclude_peers = resolve_peer_list(&self.exclude_peers, &resolve_peer)?;
+            Ok(enums::DialogFilter::DialogFilter(Box::new(
+                types::DialogFilter {
+                    contacts: self.contacts,
+                    non_contacts: self.non_contacts,
+                    groups: self.groups,
+                    broadcasts: self.broadcasts,
+                    bots: self.bots,
+                    exclude_muted: self.exclude_muted,
+                    exclude_read: self.exclude_read,
+                    exclude_archived: self.exclude_archived,
+                    title_noanimate: false,
+                    id: self.id,
+                    title,
+                    emoticon: None,
+                    color: None,
+                    pinned_peers,
+                    include_peers,
+                    exclude_peers,
+                },
+            )))
         }
     }
 }
 
 /// Async status of folder create/edit/delete/reorder requests.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct FolderManagerState {
+pub struct FolderEditorState {
     /// Whether a folder mutation or reorder RPC is currently in flight.
     pub busy: bool,
     /// Latest validation or Telegram RPC error message.
     pub error: Option<String>,
+}
+
+fn resolve_peer_list(
+    ids: &[ChatId],
+    resolve_peer: &impl Fn(ChatId) -> Option<enums::InputPeer>,
+) -> Result<Vec<enums::InputPeer>, ChatId> {
+    let mut out = Vec::with_capacity(ids.len());
+    for &id in ids {
+        let Some(peer) = resolve_peer(id) else {
+            return Err(id);
+        };
+        out.push(peer);
+    }
+    Ok(out)
 }
 
 fn dedup_cloud_peers(peers: &mut Vec<ChatId>) {

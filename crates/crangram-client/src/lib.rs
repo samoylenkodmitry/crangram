@@ -11,7 +11,7 @@ mod deep_link;
 pub mod discussion;
 pub mod error;
 mod folders;
-pub use folders::{FolderManagerState, FolderRule, MAX_FOLDER_TITLE_CHARS};
+pub use folders::{FolderEditorState, FolderRule, MAX_FOLDER_TITLE_CHARS};
 pub mod forum;
 mod forum_list;
 pub use forum_list::{ForumList, ForumPaging, ForumRequest};

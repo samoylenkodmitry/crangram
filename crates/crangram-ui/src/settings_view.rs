@@ -66,7 +66,7 @@ pub(crate) fn SettingsDialog(
         .collectAsStateWithLifecycle()
         .get()
     {
-        crate::folder_manager_dialog::FolderManagerDialog(vm, palette);
+        crate::folder_editor_dialog::FolderEditorDialog(vm, palette);
         return;
     }
     let dismiss_bg = on_dismiss.clone();

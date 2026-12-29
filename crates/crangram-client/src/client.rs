@@ -412,7 +412,8 @@ pub struct TelegramClient {
     pub(crate) contact_search_results: Vec<ContactSummary>,
     pub(crate) folders: Vec<FolderTab>,
     pub(crate) dialog_filters: Vec<DialogFilterRule>,
-    pub(crate) folder_manager: crate::FolderManagerState,
+    pub(crate) folder_peer_cache: HashMap<i64, enums::InputPeer>,
+    pub(crate) folder_editor: crate::FolderEditorState,
     pub(crate) active_folder_id: i32,
     pub(crate) active_chat: Option<ChatId>,
     pub(crate) search_results: Vec<DialogSummary>,
@@ -600,7 +601,8 @@ impl TelegramClient {
             contact_search_results: Vec::new(),
             folders,
             dialog_filters: Vec::new(),
-            folder_manager: crate::FolderManagerState::default(),
+            folder_peer_cache: HashMap::new(),
+            folder_editor: crate::FolderEditorState::default(),
             active_folder_id: 0,
             active_chat: None,
             search_results: Vec::new(),
@@ -1847,7 +1849,7 @@ impl TelegramClient {
             self.cached_snapshot.folders = self.folders.clone();
             self.cached_snapshot.active_folder_id = self.active_folder_id;
             self.cached_snapshot.folder_rules = folders::snapshot_folder_rules(self);
-            self.cached_snapshot.folder_manager = self.folder_manager.clone();
+            self.cached_snapshot.folder_editor = self.folder_editor.clone();
             self.cached_snapshot.dialogs = dialogs;
             self.cached_snapshot.contacts = self.contacts.clone();
             self.cached_snapshot
@@ -2162,7 +2164,7 @@ fn empty_snapshot() -> AppSnapshot {
         profile: None,
         folders: Vec::new(),
         folder_rules: Vec::new(),
-        folder_manager: crate::FolderManagerState::default(),
+        folder_editor: crate::FolderEditorState::default(),
         active_folder_id: 0,
         dialogs: Vec::new(),
         folder_pages: Vec::new(),

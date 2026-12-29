@@ -1,5 +1,6 @@
 //! Exercises creating, editing, deleting, and reordering chat folders,
-//! inclusion/exclusion/pinned peer rules, server rejection safety, and live updates (`D01`).
+//! inclusion/exclusion/pinned peer rules, missing-peer safety, server peer preservation,
+//! server rejection safety, and live updates (`D01`).
 
 use std::sync::{Arc, Mutex};
 
@@ -11,7 +12,12 @@ use crangram_tl::{
 
 use super::support::{CHAT, Reply, SignedIn};
 
-fn dialog_filter_tl(id: i32, title: &str, groups: bool) -> enums::DialogFilter {
+fn dialog_filter_tl(
+    id: i32,
+    title: &str,
+    groups: bool,
+    include_peers: Vec<enums::InputPeer>,
+) -> enums::DialogFilter {
     enums::DialogFilter::DialogFilter(Box::new(types::DialogFilter {
         contacts: !groups,
         non_contacts: false,
@@ -30,7 +36,7 @@ fn dialog_filter_tl(id: i32, title: &str, groups: bool) -> enums::DialogFilter {
         emoticon: None,
         color: None,
         pinned_peers: Vec::new(),
-        include_peers: Vec::new(),
+        include_peers,
         exclude_peers: Vec::new(),
     }))
 }
@@ -46,6 +52,19 @@ fn folders_create_edit_reorder_delete_and_sync_live_updates() {
     let remote_order_pending = Arc::new(Mutex::new(false));
     let rem_dc = Arc::clone(&remote_order_pending);
 
+    // Peer 555 is ONLY present inside Telegram's DialogFilter (not in loaded users/chats):
+    // renaming folder 2 must preserve its InputPeer (access_hash 99_555) rather than dropping it.
+    let unloaded_peer = enums::InputPeer::User(types::InputPeerUser {
+        user_id: 555,
+        access_hash: 99_555,
+    });
+    let unloaded_peer_dc = unloaded_peer.clone();
+    let known_chat_peer = enums::InputPeer::User(types::InputPeerUser {
+        user_id: 77,
+        access_hash: 77_001,
+    });
+    let known_chat_peer_dc = known_chat_peer.clone();
+
     let mut app = SignedIn::new(move |body| {
         if functions::messages::GetDialogFilters::from_bytes(body).is_ok() {
             return Reply::Result(
@@ -53,7 +72,12 @@ fn folders_create_edit_reorder_delete_and_sync_live_updates() {
                     tags_enabled: false,
                     filters: vec![
                         enums::DialogFilter::Default(types::DialogFilterDefault),
-                        dialog_filter_tl(2, "Work", true),
+                        dialog_filter_tl(
+                            2,
+                            "Work",
+                            true,
+                            vec![unloaded_peer_dc.clone(), known_chat_peer_dc.clone()],
+                        ),
                     ],
                 }
                 .to_bytes(),
@@ -81,7 +105,7 @@ fn folders_create_edit_reorder_delete_and_sync_live_updates() {
                     updates: vec![
                         enums::Update::DialogFilter(types::UpdateDialogFilter {
                             id: 5,
-                            filter: Some(dialog_filter_tl(5, "News", false)),
+                            filter: Some(dialog_filter_tl(5, "News", false, Vec::new())),
                         }),
                         enums::Update::DialogFilterOrder(types::UpdateDialogFilterOrder {
                             order: vec![5, 3, 2],
@@ -101,8 +125,12 @@ fn folders_create_edit_reorder_delete_and_sync_live_updates() {
     assert!(app.tick_until(|c| c.snapshot().folder_rules.len() == 1));
     assert_eq!(app.client.snapshot().folder_rules[0].id, 2);
     assert_eq!(app.client.snapshot().folder_rules[0].title, "Work");
+    assert_eq!(
+        app.client.snapshot().folder_rules[0].include_peers,
+        vec![ChatId::User(555), CHAT]
+    );
 
-    // 1. Validation rejects empty title or empty inclusion without sending an RPC.
+    // 1. Validation rejects empty title without sending an RPC.
     app.client.dispatch(ClientCommand::SaveFolder(FolderRule {
         id: 0,
         title: "   ".into(),
@@ -111,17 +139,58 @@ fn folders_create_edit_reorder_delete_and_sync_live_updates() {
     }));
     app.client.tick();
     assert!(updated_filters.lock().expect("lock").is_empty());
-    assert!(app.client.snapshot().folder_manager.error.is_some());
+    assert!(app.client.snapshot().folder_editor.error.is_some());
 
-    // 2. Creating a new folder allocates id=3, normalizes disjoint pinned/include/exclude peers.
+    // 2. Unknown peer with no cached access_hash blocks the write cleanly (zero RPC sent).
+    app.client.dispatch(ClientCommand::SaveFolder(FolderRule {
+        id: 0,
+        title: "MissingPeer".into(),
+        contacts: true,
+        include_peers: vec![ChatId::User(999_999)],
+        ..FolderRule::default()
+    }));
+    app.client.tick();
+    assert!(updated_filters.lock().expect("lock").is_empty());
+    assert!(
+        app.client
+            .snapshot()
+            .folder_editor
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("not loaded yet"))
+    );
+
+    // 3. Renaming existing folder 2 preserves the unloaded peer's InputPeer via folder_peer_cache.
+    let mut renamed = app.client.snapshot().folder_rules[0].clone();
+    renamed.title = "Office".into();
+    app.client.dispatch(ClientCommand::SaveFolder(renamed));
+    assert!(app.tick_until(|c| {
+        c.snapshot()
+            .folder_rules
+            .first()
+            .is_some_and(|f| f.title == "Office")
+    }));
+    {
+        let sent = updated_filters.lock().expect("lock");
+        let (sent_id, sent_filter) = sent.last().expect("rename RPC sent");
+        assert_eq!(*sent_id, 2);
+        match sent_filter.as_ref().expect("filter payload") {
+            enums::DialogFilter::DialogFilter(f) => {
+                assert_eq!(f.include_peers, vec![unloaded_peer, known_chat_peer]);
+            }
+            other => panic!("expected DialogFilter, got {other:?}"),
+        }
+    }
+
+    // 4. Creating a new folder allocates id=3 and normalizes disjoint pinned/include/exclude peers.
     app.client.dispatch(ClientCommand::SaveFolder(FolderRule {
         id: 0,
         title: " Friends ".into(),
         contacts: true,
         exclude_muted: true,
         pinned_peers: vec![CHAT],
-        include_peers: vec![CHAT, ChatId::User(88)],
-        exclude_peers: vec![CHAT, ChatId::User(99)],
+        include_peers: vec![CHAT, ChatId::User(555)],
+        exclude_peers: vec![CHAT],
         ..FolderRule::default()
     }));
     assert!(app.tick_until(|c| c.snapshot().folder_rules.len() == 2));
@@ -129,15 +198,15 @@ fn folders_create_edit_reorder_delete_and_sync_live_updates() {
     assert_eq!(created.id, 3);
     assert_eq!(created.title, "Friends");
     assert_eq!(created.pinned_peers, vec![CHAT]);
-    assert_eq!(created.include_peers, vec![ChatId::User(88)]);
-    assert_eq!(created.exclude_peers, vec![ChatId::User(99)]);
+    assert_eq!(created.include_peers, vec![ChatId::User(555)]);
+    assert!(created.exclude_peers.is_empty());
 
-    // 3. Reorder error keeps [2, 3] intact; retry commits [3, 2].
+    // 5. Reorder error keeps [2, 3] intact; retry commits [3, 2].
     app.client
         .dispatch(ClientCommand::ReorderFolders(vec![3, 2]));
     assert!(app.tick_until(|c| {
-        let m = &c.snapshot().folder_manager;
-        !m.busy && m.error.is_some()
+        let e = &c.snapshot().folder_editor;
+        !e.busy && e.error.is_some()
     }));
     let ids_before: Vec<i32> = app
         .client
@@ -160,7 +229,7 @@ fn folders_create_edit_reorder_delete_and_sync_live_updates() {
     }));
     assert_eq!(reorder_calls.lock().expect("lock").len(), 2);
 
-    // 4. Live UpdateDialogFilter + UpdateDialogFilterOrder syncs remote changes immediately.
+    // 6. Live UpdateDialogFilter + UpdateDialogFilterOrder syncs remote changes immediately.
     *remote_order_pending.lock().expect("lock") = true;
     app.client.dispatch(ClientCommand::SendText {
         chat: CHAT,
@@ -179,7 +248,7 @@ fn folders_create_edit_reorder_delete_and_sync_live_updates() {
             == vec![5, 3, 2]
     }));
 
-    // 5. Deleting active folder resets active_folder_id back to 0 (All Chats).
+    // 7. Deleting active folder resets active_folder_id back to 0 (All Chats).
     app.client.dispatch(ClientCommand::SelectFolder(3));
     app.client.tick();
     assert_eq!(app.client.snapshot().active_folder_id, 3);

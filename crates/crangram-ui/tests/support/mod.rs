@@ -26,7 +26,7 @@ pub(crate) fn conversation() -> AppSnapshot {
         profile: None,
         folders: vec![],
         folder_rules: vec![],
-        folder_manager: crangram_client::FolderManagerState::default(),
+        folder_editor: crangram_client::FolderEditorState::default(),
         active_folder_id: 0,
         dialogs: vec![DialogSummary {
             id: CHAT,

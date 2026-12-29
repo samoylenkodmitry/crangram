@@ -9,7 +9,7 @@ mod support;
 
 use std::{cell::RefCell, rc::Rc};
 
-use crangram_client::{ClientCommand, FolderRule, FolderTab};
+use crangram_client::{ChatId, ClientCommand, FolderRule, FolderTab};
 use scroll::scroll_to;
 use support::{CHAT, conversation, render};
 
@@ -20,6 +20,16 @@ fn settings_chat_folders_create_reorder_and_delete_flow() {
 
     let mut snap = conversation();
     snap.active_chat = None;
+    let base_dialog = snap.dialogs[0].clone();
+    // Populate 25 cloud chats so the 25th peer is verified reachable without a 24-chat cap.
+    for idx in 2_i64..=25 {
+        let mut extra = base_dialog.clone();
+        extra.id = ChatId::User(idx);
+        extra.title = format!("Peer {idx}");
+        extra.draft = None;
+        snap.dialogs.push(extra);
+    }
+    let peer_25 = ChatId::User(25);
     snap.folders = vec![
         FolderTab {
             id: 0,
@@ -105,6 +115,10 @@ fn settings_chat_folders_create_reorder_and_delete_flow() {
             .click()
     );
     robot.wait_for_motion();
+    let tag_25 = format!("folder-peer-{}", peer_25.stable_key());
+    scroll_to(&mut robot, &tag_25, 680.0);
+    assert!(robot.find_by_tag(&tag_25).click());
+    robot.wait_for_motion();
     scroll_to(&mut robot, "folder-editor-save", 700.0);
     assert!(robot.find_by_tag("folder-editor-save").click());
     robot.wait_for_motion();
@@ -116,6 +130,6 @@ fn settings_chat_folders_create_reorder_and_delete_flow() {
                 && rule.title == "VIP"
                 && rule.contacts
                 && rule.exclude_muted
-                && rule.pinned_peers == vec![CHAT]
+                && rule.pinned_peers == vec![CHAT, peer_25]
     )));
 }

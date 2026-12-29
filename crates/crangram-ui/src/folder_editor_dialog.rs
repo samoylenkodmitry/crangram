@@ -33,10 +33,10 @@ enum PeerBucket {
 }
 
 #[composable]
-pub(crate) fn FolderManagerDialog(vm: Handle<SettingsViewModel>, palette: CrangramPalette) {
+pub(crate) fn FolderEditorDialog(vm: Handle<SettingsViewModel>, palette: CrangramPalette) {
     let dialogs_slice = vm.get().dialogs().collectAsStateWithLifecycle().get();
     let rules = dialogs_slice.folder_rules;
-    let manager = dialogs_slice.folder_manager;
+    let editor = dialogs_slice.folder_editor;
     let all_dialogs = dialogs_slice.dialogs;
     let editing = rememberMutableStateOf(|| None::<FolderRule>);
     let confirm_delete_id = rememberMutableStateOf(|| None::<i32>);
@@ -47,7 +47,7 @@ pub(crate) fn FolderManagerDialog(vm: Handle<SettingsViewModel>, palette: Crangr
         move |_| vm.get().on_close_folders(),
         move || {
             let rules_box = Arc::clone(&rules);
-            let manager_box = manager.clone();
+            let editor_box = editor.clone();
             let dialogs_box = Arc::clone(&all_dialogs);
             Box(
                 glass_modal_modifier(
@@ -62,7 +62,7 @@ pub(crate) fn FolderManagerDialog(vm: Handle<SettingsViewModel>, palette: Crangr
                 BoxSpec::new(),
                 move || {
                     let rules_col = Arc::clone(&rules_box);
-                    let manager_col = manager_box.clone();
+                    let editor_col = editor_box.clone();
                     let dialogs_col = Arc::clone(&dialogs_box);
                     Column(
                         Modifier::empty()
@@ -106,7 +106,7 @@ pub(crate) fn FolderManagerDialog(vm: Handle<SettingsViewModel>, palette: Crangr
                                 },
                             );
 
-                            if let Some(err) = manager_col.error.clone() {
+                            if let Some(err) = editor_col.error.clone() {
                                 Text(
                                     err,
                                     Modifier::empty().test_tag("folder-manager-error"),
@@ -114,7 +114,7 @@ pub(crate) fn FolderManagerDialog(vm: Handle<SettingsViewModel>, palette: Crangr
                                 );
                             }
 
-                            if manager_col.busy {
+                            if editor_col.busy {
                                 Row(
                                     Modifier::empty().fill_max_width(),
                                     RowSpec::new()
@@ -143,7 +143,7 @@ pub(crate) fn FolderManagerDialog(vm: Handle<SettingsViewModel>, palette: Crangr
                                 FolderEditorForm(
                                     draft,
                                     Arc::clone(&dialogs_col),
-                                    manager_col.busy,
+                                    editor_col.busy,
                                     palette,
                                     move || editing.set(None),
                                     move |saved| {
@@ -154,7 +154,7 @@ pub(crate) fn FolderManagerDialog(vm: Handle<SettingsViewModel>, palette: Crangr
                             } else {
                                 FolderListSection(
                                     Arc::clone(&rules_col),
-                                    manager_col.busy,
+                                    editor_col.busy,
                                     confirm_delete_id,
                                     palette,
                                     vm,
@@ -550,7 +550,6 @@ fn FolderEditorForm(
     let cloud_dialogs: Vec<DialogSummary> = dialogs
         .iter()
         .filter(|d| !d.id.is_secret())
-        .take(24)
         .cloned()
         .collect();
     if cloud_dialogs.is_empty() {

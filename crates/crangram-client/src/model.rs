@@ -1434,7 +1434,7 @@ pub struct AppSnapshot {
     /// Editable custom folder filter rules in account display order.
     pub folder_rules: Vec<crate::FolderRule>,
     /// Async status for folder creation, edits, deletion, and reordering.
-    pub folder_manager: crate::FolderManagerState,
+    pub folder_editor: crate::FolderEditorState,
     /// Active folder ID.
     pub active_folder_id: i32,
     /// The chats of the active folder, sorted.
