@@ -47,6 +47,7 @@ mod dialogs;
 mod drafts;
 mod ephemeral_media;
 mod effects_dice_emoji;
+mod emoji_suggestions;
 mod extended_profile;
 mod folders;
 #[path = "../support/forum.rs"]

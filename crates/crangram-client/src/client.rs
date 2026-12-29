@@ -23,6 +23,7 @@ mod discussion_peer;
 mod downloads;
 mod ephemeral_media;
 mod effects_dice_emoji;
+mod emoji_suggestions;
 mod member_directory;
 mod saved;
 pub mod storage_usage;
@@ -1031,6 +1032,20 @@ pub(crate) enum PendingRpc {
         score: i32,
     },
     ShareGameScore,
+    GetEmojiKeywordsLanguages {
+        seq: u64,
+    },
+    GetEmojiKeywords {
+        seq: u64,
+    },
+    GetEmojiGroups {
+        seq: u64,
+        kind: crate::EmojiSuggestionCategoryKind,
+    },
+    GetStickersByEmoticon {
+        seq: u64,
+        emoticon: String,
+    },
 }
 
 pub(crate) struct ActiveCall {
@@ -1256,6 +1271,7 @@ pub struct TelegramClient {
     pub(crate) ephemeral_downloads: HashMap<(i64, i64), DownloadTarget>,
     pub(crate) effects_dice_emoji: effects_dice_emoji::EffectsDiceEmojiStore,
     pub(crate) bot_ext: bot_extensions::BotExtensionsRuntime,
+    pub(crate) emoji_suggestions: emoji_suggestions::EmojiSuggestionsRuntime,
     dirty_rebuild: DirtySlices,
     dirty_publish: DirtySlices,
     cached_snapshot: AppSnapshot,
@@ -1622,6 +1638,7 @@ impl TelegramClient {
             ephemeral_downloads: HashMap::new(),
             effects_dice_emoji: effects_dice_emoji::EffectsDiceEmojiStore::default(),
             bot_ext: bot_extensions::BotExtensionsRuntime::default(),
+            emoji_suggestions: emoji_suggestions::EmojiSuggestionsRuntime::default(),
             dirty_rebuild: DirtySlices::ALL,
             dirty_publish: DirtySlices::ALL,
             cached_snapshot: empty_snapshot(),
@@ -2954,6 +2971,21 @@ impl TelegramClient {
             ClientCommand::CloseBotGame => {
                 bot_extensions::handle_close_game(self);
             }
+            ClientCommand::LoadEmojiSuggestionsCatalog { lang_codes } => {
+                emoji_suggestions::handle_load_catalog(self, lang_codes);
+            }
+            ClientCommand::SelectEmojiSuggestionLanguage { lang_code } => {
+                emoji_suggestions::handle_select_language(self, lang_code);
+            }
+            ClientCommand::SearchEmojiAndStickers { query } => {
+                emoji_suggestions::handle_search_keyword(self, query);
+            }
+            ClientCommand::SelectEmojiCategory { kind, title } => {
+                emoji_suggestions::handle_select_category(self, kind, title);
+            }
+            ClientCommand::ClearEmojiSuggestionsFilter => {
+                emoji_suggestions::handle_clear_filter(self);
+            }
             ClientCommand::LoadFavedAndRecentStickers => {
                 stickers_gifs::handle_load_faved_and_recent_stickers(self);
             }
@@ -3276,6 +3308,7 @@ impl TelegramClient {
                 reactions::on_disconnect(self);
                 bot_interactions::on_disconnect(self);
                 bot_extensions::on_disconnect(self);
+                emoji_suggestions::on_disconnect(self);
                 stickers_gifs::on_disconnect(self);
                 chat_stats::on_disconnect(self);
                 community_discovery::on_disconnect(self);
@@ -4257,6 +4290,18 @@ impl TelegramClient {
             PendingRpc::ShareGameScore => {
                 bot_extensions::on_game_score_shared(self, body, now_ms);
             }
+            PendingRpc::GetEmojiKeywordsLanguages { seq } => {
+                emoji_suggestions::on_keywords_languages(self, seq, body);
+            }
+            PendingRpc::GetEmojiKeywords { seq } => {
+                emoji_suggestions::on_keywords_difference(self, seq, body);
+            }
+            PendingRpc::GetEmojiGroups { seq, kind } => {
+                emoji_suggestions::on_emoji_groups(self, seq, kind, body);
+            }
+            PendingRpc::GetStickersByEmoticon { seq, emoticon } => {
+                emoji_suggestions::on_stickers_by_emoticon(self, seq, &emoticon, body);
+            }
         }
     }
 
@@ -5135,6 +5180,15 @@ impl TelegramClient {
                 bot_extensions::on_rpc_error(self, &error);
                 return;
             }
+            PendingRpc::GetEmojiKeywordsLanguages { .. }
+            | PendingRpc::GetEmojiKeywords { .. }
+            | PendingRpc::GetEmojiGroups { .. }
+            | PendingRpc::GetStickersByEmoticon { .. }
+                if error.migrate_dc().is_none() =>
+            {
+                emoji_suggestions::on_rpc_error(self, &error);
+                return;
+            }
             _ => {}
         }
         if error.is_password_needed() {
@@ -5771,6 +5825,9 @@ impl TelegramClient {
         if mask.intersects(DirtySlices::BOT_EXTENSIONS) {
             self.cached_snapshot.bot_extensions = self.bot_ext.state.clone();
         }
+        if mask.intersects(DirtySlices::EMOJI_SUGGESTIONS) {
+            self.cached_snapshot.emoji_suggestions = self.emoji_suggestions.state.clone();
+        }
     }
 }
 
@@ -5892,6 +5949,7 @@ fn empty_snapshot() -> AppSnapshot {
         bot_chat: crate::BotChatState::default(),
         bot_inline_keyboards: Vec::new(),
         bot_extensions: crate::BotExtensionsState::default(),
+        emoji_suggestions: crate::EmojiSuggestionsState::default(),
     }
 }
 

@@ -247,6 +247,7 @@ struct TelegramRepositoryInner {
     bot_inline_keyboards: MutableStateFlow<Arc<[(i64, crangram_client::MessageInlineKeyboard)]>>,
     bot_extensions: MutableStateFlow<Arc<crangram_client::BotExtensionsState>>,
     sticker_gif_catalog: MutableStateFlow<Arc<crangram_client::StickerGifCatalogState>>,
+    emoji_suggestions: MutableStateFlow<Arc<crangram_client::EmojiSuggestionsState>>,
     messages: MutableStateFlow<MessagesSlice>,
     reactions: MutableStateFlow<ReactionsSlice>,
     call: MutableStateFlow<Option<VoipCallView>>,
@@ -311,6 +312,7 @@ impl TelegramRepository {
             Arc::from(client.snapshot_ref().bot_inline_keyboards.clone());
         let bot_extensions = Arc::new(client.snapshot_ref().bot_extensions.clone());
         let sticker_gif_catalog = Arc::new(client.snapshot_ref().sticker_gif_catalog.clone());
+        let emoji_suggestions = Arc::new(client.snapshot_ref().emoji_suggestions.clone());
         let messages = messages_slice_from(client.snapshot_ref());
         let reactions = reactions_slice_from(client.snapshot_ref());
         let call = client.snapshot_ref().active_call.clone();
@@ -363,6 +365,7 @@ impl TelegramRepository {
                 bot_inline_keyboards: MutableStateFlow::new(bot_inline_keyboards),
                 bot_extensions: MutableStateFlow::new(bot_extensions),
                 sticker_gif_catalog: MutableStateFlow::new(sticker_gif_catalog),
+                emoji_suggestions: MutableStateFlow::new(emoji_suggestions),
                 messages: MutableStateFlow::new(messages),
                 reactions: MutableStateFlow::new(reactions),
                 call: MutableStateFlow::new(call),
@@ -437,6 +440,9 @@ impl TelegramRepository {
                 bot_extensions: MutableStateFlow::new(Arc::new(initial.bot_extensions.clone())),
                 sticker_gif_catalog: MutableStateFlow::new(Arc::new(
                     initial.sticker_gif_catalog.clone(),
+                )),
+                emoji_suggestions: MutableStateFlow::new(Arc::new(
+                    initial.emoji_suggestions.clone(),
                 )),
                 messages: MutableStateFlow::new(messages_slice_from(&initial)),
                 reactions: MutableStateFlow::new(reactions_slice_from(&initial)),
@@ -687,6 +693,11 @@ impl TelegramRepository {
                 .bot_extensions
                 .set(Arc::new(snap.bot_extensions.clone()));
         }
+        if dirty.intersects(DirtySlices::EMOJI_SUGGESTIONS) {
+            self.inner
+                .emoji_suggestions
+                .set(Arc::new(snap.emoji_suggestions.clone()));
+        }
         if dirty.intersects(DirtySlices::EXPORT) {
             snap.pending_export.clone()
         } else {
@@ -877,6 +888,12 @@ impl TelegramRepository {
         &self,
     ) -> StateFlow<Arc<crangram_client::StickerGifCatalogState>> {
         self.inner.sticker_gif_catalog.as_state_flow()
+    }
+
+    pub(crate) fn emoji_suggestions(
+        &self,
+    ) -> StateFlow<Arc<crangram_client::EmojiSuggestionsState>> {
+        self.inner.emoji_suggestions.as_state_flow()
     }
 
     pub(crate) fn messages(&self) -> StateFlow<MessagesSlice> {

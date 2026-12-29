@@ -207,6 +207,8 @@ impl DirtySlices {
     pub const STORIES: Self = Self(1 << 27);
     /// Bot URL login confirmation, requested-peer picker, or Telegram Games state changed (`B03`).
     pub const BOT_EXTENSIONS: Self = Self(1 << 28);
+    /// Extended emoji/sticker suggestions, keyword dictionaries, or categories changed (`B08`).
+    pub const EMOJI_SUGGESTIONS: Self = Self(1 << 29);
     /// Every snapshot domain changed.
     pub const ALL: Self = Self(u32::MAX);
 
@@ -1869,6 +1871,8 @@ pub struct AppSnapshot {
     pub bot_inline_keyboards: Vec<(i64, crate::MessageInlineKeyboard)>,
     /// Bot login confirmation, requested-peer picker, and Telegram Games state (`B03`).
     pub bot_extensions: crate::BotExtensionsState,
+    /// Extended emoji and sticker suggestions by keyword, language, and category (`B08`).
+    pub emoji_suggestions: crate::EmojiSuggestionsState,
 }
 
 /// User actions dispatched from `crangram-ui` into `TelegramClient`.
@@ -3756,4 +3760,28 @@ pub enum ClientCommand {
     },
     /// Closes the active Telegram Game modal.
     CloseBotGame,
+    /// Loads emoji keyword languages, emoji/sticker categories, and active language dictionary (`B08`).
+    LoadEmojiSuggestionsCatalog {
+        /// Preferred BCP-47 / Telegram language codes (e.g. `["en", "ru"]`).
+        lang_codes: Vec<String>,
+    },
+    /// Switches the active emoji keyword dictionary language (`messages.getEmojiKeywords`).
+    SelectEmojiSuggestionLanguage {
+        /// Language code to activate.
+        lang_code: String,
+    },
+    /// Searches emojis and matching stickers by keyword (`B08`).
+    SearchEmojiAndStickers {
+        /// Keyword or emoji query.
+        query: String,
+    },
+    /// Selects a free emoji or sticker category and loads matching stickers (`B08`).
+    SelectEmojiCategory {
+        /// Whether this category comes from emoji or sticker groups.
+        kind: crate::EmojiSuggestionCategoryKind,
+        /// Category display title.
+        title: String,
+    },
+    /// Clears active emoji/sticker suggestion filters.
+    ClearEmojiSuggestionsFilter,
 }

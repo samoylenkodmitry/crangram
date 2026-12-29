@@ -36,6 +36,7 @@ mod drop_handler;
 mod dye;
 mod ephemeral_media_view;
 mod effects_dice_emoji_ui;
+mod emoji_suggestions_ui;
 mod expression_picker;
 mod fact_check_card;
 mod file_progress;
