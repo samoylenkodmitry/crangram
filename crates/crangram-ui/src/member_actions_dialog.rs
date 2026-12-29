@@ -296,30 +296,40 @@ fn LoadedMembersBody(
                 },
             );
 
-            Row(
-                Modifier::empty().fill_max_width(),
-                RowSpec::new()
-                    .horizontal_arrangement(LinearArrangement::SpaceBetween)
-                    .vertical_alignment(VerticalAlignment::CenterVertically),
-                move || {
-                    PillButtonEnabled(
-                        if invite_open {
-                            "Hide Invite Picker"
-                        } else {
-                            "Invite from Contacts"
-                        }
-                        .to_owned(),
-                        palette.accent_soft,
-                        palette.accent_text,
-                        !state.busy,
-                        Modifier::empty().test_tag("members-invite-toggle"),
-                        move || show_invite_picker.set(!invite_open),
-                    );
-                },
-            );
+            if !state.can_invite_members && !state.can_remove_members {
+                Text(
+                    "Read-only view: you do not have permission to invite or remove members.",
+                    Modifier::empty().test_tag("members-readonly-notice"),
+                    text_style(12.0, FontWeight::MEDIUM, palette.text_muted),
+                );
+            }
 
-            if invite_open {
-                InvitePickerCard(chat, &invitable_list, state.busy, vm, palette);
+            if state.can_invite_members {
+                Row(
+                    Modifier::empty().fill_max_width(),
+                    RowSpec::new()
+                        .horizontal_arrangement(LinearArrangement::SpaceBetween)
+                        .vertical_alignment(VerticalAlignment::CenterVertically),
+                    move || {
+                        PillButtonEnabled(
+                            if invite_open {
+                                "Hide Invite Picker"
+                            } else {
+                                "Invite from Contacts"
+                            }
+                            .to_owned(),
+                            palette.accent_soft,
+                            palette.accent_text,
+                            !state.busy,
+                            Modifier::empty().test_tag("members-invite-toggle"),
+                            move || show_invite_picker.set(!invite_open),
+                        );
+                    },
+                );
+
+                if invite_open {
+                    InvitePickerCard(chat, &invitable_list, state.busy, vm, palette);
+                }
             }
 
             if !state.privacy_restrictions.is_empty() {
@@ -362,9 +372,20 @@ fn LoadedMembersBody(
                     text_style(13.0, FontWeight::NORMAL, palette.text_muted),
                 );
             } else {
+                let can_remove_any = state.can_remove_members;
                 for entry in state.members.iter().cloned() {
                     key(entry.user_id, move || {
-                        MemberRow(chat, entry.clone(), state.busy, confirm_remove, vm, palette);
+                        MemberRow(
+                            chat,
+                            entry.clone(),
+                            RowRemovalAccess {
+                                can_remove: can_remove_any && entry.removable,
+                                busy: state.busy,
+                            },
+                            confirm_remove,
+                            vm,
+                            palette,
+                        );
                     });
                 }
             }
@@ -450,11 +471,17 @@ fn InvitePickerCard(
     );
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct RowRemovalAccess {
+    can_remove: bool,
+    busy: bool,
+}
+
 #[composable]
 fn MemberRow(
     chat: ChatId,
     entry: GroupMemberEntry,
-    busy: bool,
+    access: RowRemovalAccess,
     confirm_remove: cranpose::prelude::MutableState<Option<i64>>,
     vm: Handle<MemberActionsViewModel>,
     palette: CrangramPalette,
@@ -527,7 +554,7 @@ fn MemberRow(
                 },
             );
 
-            if entry.role != GroupMemberRole::Creator {
+            if access.can_remove {
                 Row(
                     Modifier::empty().fill_max_width(),
                     RowSpec::new()
@@ -570,7 +597,7 @@ fn MemberRow(
                                 "Remove".to_owned(),
                                 palette.surface,
                                 palette.danger_red,
-                                !busy,
+                                !access.busy,
                                 Modifier::empty().test_tag(format!("members-remove-{uid}")),
                                 move || confirm_remove.set(Some(uid)),
                             );

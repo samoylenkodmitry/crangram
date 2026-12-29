@@ -645,3 +645,538 @@ fn members_search_pagination_invites_privacy_restrictions_and_removal() {
     assert_eq!(*lock(&removed_basic_users), vec![(502, true)]);
     assert_eq!(app.client.snapshot_ref().member_actions.members.len(), 1);
 }
+
+#[test]
+fn members_enforce_invite_and_remove_rights_protect_creator_and_self_and_ignore_stale_search_replies()
+ {
+    let invite_rpcs = Arc::new(Mutex::new(Vec::<Vec<i64>>::new()));
+    let remove_rpcs = Arc::new(Mutex::new(Vec::<i64>::new()));
+    let stale_same_query_hits = Arc::new(Mutex::new(0u32));
+
+    let inv_dc = Arc::clone(&invite_rpcs);
+    let rem_dc = Arc::clone(&remove_rpcs);
+    let same_dc = Arc::clone(&stale_same_query_hits);
+
+    let restricted_rights = types::ChatBannedRights {
+        view_messages: false,
+        send_messages: false,
+        send_media: false,
+        send_stickers: false,
+        send_gifs: false,
+        send_games: false,
+        send_inline: false,
+        embed_links: false,
+        send_polls: false,
+        change_info: true,
+        invite_users: true,
+        pin_messages: true,
+        manage_topics: true,
+        send_photos: false,
+        send_videos: false,
+        send_roundvideos: false,
+        send_audios: false,
+        send_voices: false,
+        send_docs: false,
+        send_plain: false,
+        edit_rank: true,
+        send_reactions: false,
+        manage_linked_peers: false,
+        until_date: 0,
+    };
+
+    let readonly_channel = {
+        let enums::Chat::Channel(mut ch) = sample_channel(960, 96_000, "Readonly Group") else {
+            unreachable!();
+        };
+        ch.creator = false;
+        ch.default_banned_rights = Some(restricted_rights.clone());
+        enums::Chat::Channel(ch)
+    };
+
+    let mod_channel = {
+        let enums::Chat::Channel(mut ch) = sample_channel(961, 96_100, "Mod Group") else {
+            unreachable!();
+        };
+        ch.creator = false;
+        ch.default_banned_rights = Some(restricted_rights);
+        ch.admin_rights = Some(types::ChatAdminRights {
+            change_info: false,
+            post_messages: false,
+            edit_messages: false,
+            delete_messages: true,
+            ban_users: true,
+            invite_users: false,
+            pin_messages: false,
+            add_admins: false,
+            anonymous: false,
+            manage_call: false,
+            other: false,
+            manage_topics: false,
+            post_stories: false,
+            edit_stories: false,
+            delete_stories: false,
+            manage_direct_messages: false,
+            manage_ranks: false,
+            manage_linked_peers: false,
+            manage_welcome_messages: false,
+        });
+        enums::Chat::Channel(ch)
+    };
+
+    let mut app = SignedIn::new(move |data| {
+        if let Ok(req) = GetDialogs::from_bytes(data)
+            && req.folder_id != Some(1)
+        {
+            return Reply::Result(
+                enums::messages::Dialogs::Dialogs(Box::new(types::messages::Dialogs {
+                    dialogs: vec![
+                        enums::Dialog::Dialog(Box::new(types::Dialog {
+                            pinned: false,
+                            unread_mark: false,
+                            view_forum_as_messages: false,
+                            spam: false,
+                            peer: enums::Peer::Channel(types::PeerChannel { channel_id: 960 }),
+                            top_message: 1,
+                            read_inbox_max_id: 1,
+                            read_outbox_max_id: 1,
+                            unread_count: 0,
+                            unread_mentions_count: 0,
+                            unread_reactions_count: 0,
+                            unread_poll_votes_count: 0,
+                            notify_settings: types::PeerNotifySettings {
+                                show_previews: None,
+                                silent: None,
+                                mute_until: None,
+                                ios_sound: None,
+                                android_sound: None,
+                                other_sound: None,
+                                stories_muted: None,
+                                stories_hide_sender: None,
+                                stories_ios_sound: None,
+                                stories_android_sound: None,
+                                stories_other_sound: None,
+                            },
+                            pts: Some(1),
+                            draft: None,
+                            folder_id: None,
+                            ttl_period: None,
+                        })),
+                        enums::Dialog::Dialog(Box::new(types::Dialog {
+                            pinned: false,
+                            unread_mark: false,
+                            view_forum_as_messages: false,
+                            spam: false,
+                            peer: enums::Peer::Channel(types::PeerChannel { channel_id: 961 }),
+                            top_message: 1,
+                            read_inbox_max_id: 1,
+                            read_outbox_max_id: 1,
+                            unread_count: 0,
+                            unread_mentions_count: 0,
+                            unread_reactions_count: 0,
+                            unread_poll_votes_count: 0,
+                            notify_settings: types::PeerNotifySettings {
+                                show_previews: None,
+                                silent: None,
+                                mute_until: None,
+                                ios_sound: None,
+                                android_sound: None,
+                                other_sound: None,
+                                stories_muted: None,
+                                stories_hide_sender: None,
+                                stories_ios_sound: None,
+                                stories_android_sound: None,
+                                stories_other_sound: None,
+                            },
+                            pts: Some(1),
+                            draft: None,
+                            folder_id: None,
+                            ttl_period: None,
+                        })),
+                    ],
+                    messages: vec![],
+                    topics: None,
+                    chats: vec![readonly_channel.clone(), mod_channel.clone()],
+                    users: vec![
+                        sample_user(5, 5_000, "Self User", Some("selfuser")),
+                        sample_user(501, 50_100, "Owner Alice", Some("alice")),
+                        sample_user(502, 50_200, "Member Bob", Some("bob")),
+                        sample_user(503, 50_300, "Admin Carol", Some("carol")),
+                        sample_user(504, 50_400, "Contact Dave", Some("dave")),
+                    ],
+                }))
+                .to_bytes(),
+            );
+        }
+
+        if let Ok(req) = GetParticipants::from_bytes(data) {
+            let enums::ChannelParticipantsFilter::ChannelParticipantsSearch(s) = req.filter else {
+                return Reply::Silence;
+            };
+            match s.q.as_str() {
+                "old_err" => return Reply::Error(400, "STALE_QUERY_ERROR".into()),
+                "old_ok" => {
+                    return Reply::Result(
+                        enums::channels::ChannelParticipants::ChannelParticipants(Box::new(
+                            types::channels::ChannelParticipants {
+                                count: 1,
+                                participants: vec![enums::ChannelParticipant::ChannelParticipant(
+                                    Box::new(types::ChannelParticipant {
+                                        user_id: 504,
+                                        date: 1_700_000_000,
+                                        subscription_until_date: None,
+                                        rank: None,
+                                    }),
+                                )],
+                                chats: vec![],
+                                users: vec![sample_user(504, 50_400, "Contact Dave", Some("dave"))],
+                            },
+                        ))
+                        .to_bytes(),
+                    );
+                }
+                "pending_new" => return Reply::Silence,
+                "same_race" => {
+                    let mut hits = lock(&same_dc);
+                    *hits += 1;
+                    if *hits == 1 {
+                        return Reply::Result(
+                            enums::channels::ChannelParticipants::ChannelParticipants(Box::new(
+                                types::channels::ChannelParticipants {
+                                    count: 1,
+                                    participants: vec![
+                                        enums::ChannelParticipant::ChannelParticipant(Box::new(
+                                            types::ChannelParticipant {
+                                                user_id: 504,
+                                                date: 1_700_000_000,
+                                                subscription_until_date: None,
+                                                rank: None,
+                                            },
+                                        )),
+                                    ],
+                                    chats: vec![],
+                                    users: vec![sample_user(
+                                        504,
+                                        50_400,
+                                        "Contact Dave",
+                                        Some("dave"),
+                                    )],
+                                },
+                            ))
+                            .to_bytes(),
+                        );
+                    }
+                    return Reply::Silence;
+                }
+                "fresh" => {
+                    return Reply::Result(
+                        enums::channels::ChannelParticipants::ChannelParticipants(Box::new(
+                            types::channels::ChannelParticipants {
+                                count: 1,
+                                participants: vec![enums::ChannelParticipant::ChannelParticipant(
+                                    Box::new(types::ChannelParticipant {
+                                        user_id: 502,
+                                        date: 1_700_000_001,
+                                        subscription_until_date: None,
+                                        rank: None,
+                                    }),
+                                )],
+                                chats: vec![],
+                                users: vec![sample_user(502, 50_200, "Member Bob", Some("bob"))],
+                            },
+                        ))
+                        .to_bytes(),
+                    );
+                }
+                _ => {
+                    let admin_rights = types::ChatAdminRights {
+                        change_info: false,
+                        post_messages: false,
+                        edit_messages: false,
+                        delete_messages: true,
+                        ban_users: true,
+                        invite_users: true,
+                        pin_messages: false,
+                        add_admins: false,
+                        anonymous: false,
+                        manage_call: false,
+                        other: false,
+                        manage_topics: false,
+                        post_stories: false,
+                        edit_stories: false,
+                        delete_stories: false,
+                        manage_direct_messages: false,
+                        manage_ranks: false,
+                        manage_linked_peers: false,
+                        manage_welcome_messages: false,
+                    };
+                    return Reply::Result(
+                        enums::channels::ChannelParticipants::ChannelParticipants(Box::new(
+                            types::channels::ChannelParticipants {
+                                count: 4,
+                                participants: vec![
+                                    enums::ChannelParticipant::Creator(
+                                        types::ChannelParticipantCreator {
+                                            user_id: 501,
+                                            admin_rights: admin_rights.clone(),
+                                            rank: Some("Founder".into()),
+                                        },
+                                    ),
+                                    enums::ChannelParticipant::Admin(Box::new(
+                                        types::ChannelParticipantAdmin {
+                                            can_edit: false,
+                                            self_: false,
+                                            user_id: 503,
+                                            inviter_id: Some(501),
+                                            promoted_by: 501,
+                                            date: 1_700_000_000,
+                                            admin_rights,
+                                            rank: Some("Mod".into()),
+                                        },
+                                    )),
+                                    enums::ChannelParticipant::Self_(Box::new(
+                                        types::ChannelParticipantSelf {
+                                            via_request: false,
+                                            user_id: 5,
+                                            inviter_id: 501,
+                                            date: 1_700_000_001,
+                                            subscription_until_date: None,
+                                            rank: None,
+                                        },
+                                    )),
+                                    enums::ChannelParticipant::ChannelParticipant(Box::new(
+                                        types::ChannelParticipant {
+                                            user_id: 502,
+                                            date: 1_700_000_002,
+                                            subscription_until_date: None,
+                                            rank: None,
+                                        },
+                                    )),
+                                ],
+                                chats: vec![],
+                                users: vec![
+                                    sample_user(5, 5_000, "Self User", Some("selfuser")),
+                                    sample_user(501, 50_100, "Owner Alice", Some("alice")),
+                                    sample_user(502, 50_200, "Member Bob", Some("bob")),
+                                    sample_user(503, 50_300, "Admin Carol", Some("carol")),
+                                ],
+                            },
+                        ))
+                        .to_bytes(),
+                    );
+                }
+            }
+        }
+
+        if let Ok(req) = InviteToChannel::from_bytes(data) {
+            let ids: Vec<i64> = req
+                .users
+                .iter()
+                .filter_map(|u| match u {
+                    enums::InputUser::InputUser(iu) => Some(iu.user_id),
+                    _ => None,
+                })
+                .collect();
+            lock(&inv_dc).push(ids);
+            return Reply::Result(
+                types::messages::InvitedUsers {
+                    updates: empty_updates(),
+                    missing_invitees: vec![],
+                }
+                .to_bytes(),
+            );
+        }
+
+        if let Ok(req) = EditBanned::from_bytes(data) {
+            if let enums::InputPeer::User(u) = req.participant {
+                lock(&rem_dc).push(u.user_id);
+            }
+            return Reply::Result(empty_updates().to_bytes());
+        }
+
+        Reply::Silence
+    });
+
+    assert!(app.tick_until(|c| c.snapshot_ref().dialogs.len() >= 2));
+
+    // 1. Read-only regular member: neither invite nor remove rights -> zero RPCs on both.
+    let readonly = ChatId::Channel(960);
+    app.client.dispatch(ClientCommand::SearchGroupMembers {
+        chat: readonly,
+        filter: MemberSearchFilter::AllMembers,
+        query: String::new(),
+    });
+    app.client.tick();
+    assert!(app.tick_until(|c| c.snapshot_ref().member_actions.loaded));
+    {
+        let s = &app.client.snapshot_ref().member_actions;
+        assert!(!s.can_invite_members);
+        assert!(!s.can_remove_members);
+        assert!(s.members.iter().all(|m| !m.removable));
+    }
+
+    app.client.dispatch(ClientCommand::InviteGroupMembers {
+        chat: readonly,
+        user_ids: vec![504],
+    });
+    app.client.tick();
+    assert!(app.client.snapshot_ref().member_actions.error.is_some());
+    assert!(lock(&invite_rpcs).is_empty());
+
+    app.client.dispatch(ClientCommand::RemoveGroupMember {
+        chat: readonly,
+        user_id: 502,
+        revoke_history: false,
+    });
+    app.client.tick();
+    assert!(app.client.snapshot_ref().member_actions.error.is_some());
+    assert!(lock(&remove_rpcs).is_empty());
+
+    // 2. Moderator with ban_users=true, invite_users=false:
+    //    - Invite refused locally (0 RPCs).
+    //    - Removing creator (501), signed-in user (5), or non-editable admin (503) refused locally (0 RPCs).
+    //    - Removing regular member (502) succeeds.
+    let mod_group = ChatId::Channel(961);
+    app.client.dispatch(ClientCommand::SearchGroupMembers {
+        chat: mod_group,
+        filter: MemberSearchFilter::AllMembers,
+        query: String::new(),
+    });
+    app.client.tick();
+    assert!(app.tick_until(|c| {
+        let s = &c.snapshot_ref().member_actions;
+        s.chat == Some(mod_group) && s.loaded
+    }));
+    {
+        let s = &app.client.snapshot_ref().member_actions;
+        assert!(!s.can_invite_members);
+        assert!(s.can_remove_members);
+        let find_rem = |uid: i64| {
+            s.members
+                .iter()
+                .find(|m| m.user_id == uid)
+                .unwrap()
+                .removable
+        };
+        assert!(!find_rem(501), "creator must not be removable");
+        assert!(!find_rem(5), "signed-in user must not be removable");
+        assert!(!find_rem(503), "non-editable admin must not be removable");
+        assert!(find_rem(502), "regular member must be removable");
+    }
+
+    app.client.dispatch(ClientCommand::InviteGroupMembers {
+        chat: mod_group,
+        user_ids: vec![504],
+    });
+    app.client.tick();
+    assert!(lock(&invite_rpcs).is_empty());
+
+    for protected_uid in [501, 5, 503] {
+        app.client.dispatch(ClientCommand::RemoveGroupMember {
+            chat: mod_group,
+            user_id: protected_uid,
+            revoke_history: false,
+        });
+        app.client.tick();
+        assert!(app.client.snapshot_ref().member_actions.error.is_some());
+        assert!(
+            lock(&remove_rpcs).is_empty(),
+            "protected user {protected_uid} must not trigger EditBanned"
+        );
+    }
+
+    app.client.dispatch(ClientCommand::RemoveGroupMember {
+        chat: mod_group,
+        user_id: 502,
+        revoke_history: false,
+    });
+    app.client.tick();
+    assert!(app.tick_until(|c| !c.snapshot_ref().member_actions.busy));
+    assert_eq!(*lock(&remove_rpcs), vec![502]);
+
+    // 3. Stale search reply & error from older queries are ignored:
+    //    (a) "old_ok" returns [504] while "pending_new" stays in flight -> must NOT populate [504] or clear loading.
+    app.client.dispatch(ClientCommand::SearchGroupMembers {
+        chat: mod_group,
+        filter: MemberSearchFilter::AllMembers,
+        query: "old_ok".into(),
+    });
+    app.client.dispatch(ClientCommand::SearchGroupMembers {
+        chat: mod_group,
+        filter: MemberSearchFilter::AllMembers,
+        query: "pending_new".into(),
+    });
+    for _ in 0..8 {
+        app.client.tick();
+    }
+    {
+        let s = &app.client.snapshot_ref().member_actions;
+        assert_eq!(s.query, "pending_new");
+        assert!(s.loading);
+        assert!(!s.loaded);
+        assert!(s.members.is_empty());
+        assert!(s.error.is_none());
+    }
+
+    //    (b) "old_err" returns an RPC error while "pending_new" stays in flight -> must NOT clobber error/loading.
+    app.client.dispatch(ClientCommand::SearchGroupMembers {
+        chat: mod_group,
+        filter: MemberSearchFilter::AllMembers,
+        query: "old_err".into(),
+    });
+    app.client.dispatch(ClientCommand::SearchGroupMembers {
+        chat: mod_group,
+        filter: MemberSearchFilter::AllMembers,
+        query: "pending_new".into(),
+    });
+    for _ in 0..8 {
+        app.client.tick();
+    }
+    {
+        let s = &app.client.snapshot_ref().member_actions;
+        assert_eq!(s.query, "pending_new");
+        assert!(s.loading);
+        assert!(s.error.is_none());
+    }
+
+    //    (c) Identical query string re-issued ("same_race" seq1 returns [504], seq2 stays pending) -> seq guard ignores seq1!
+    app.client.dispatch(ClientCommand::SearchGroupMembers {
+        chat: mod_group,
+        filter: MemberSearchFilter::AllMembers,
+        query: "same_race".into(),
+    });
+    app.client.dispatch(ClientCommand::SearchGroupMembers {
+        chat: mod_group,
+        filter: MemberSearchFilter::AllMembers,
+        query: "same_race".into(),
+    });
+    for _ in 0..8 {
+        app.client.tick();
+    }
+    {
+        let s = &app.client.snapshot_ref().member_actions;
+        assert_eq!(s.query, "same_race");
+        assert!(s.loading);
+        assert!(!s.loaded);
+        assert!(s.members.is_empty());
+    }
+
+    //    (d) "old_ok" followed by "fresh" -> final state has ONLY "fresh" results (Bob 502, not Dave 504).
+    app.client.dispatch(ClientCommand::SearchGroupMembers {
+        chat: mod_group,
+        filter: MemberSearchFilter::AllMembers,
+        query: "old_ok".into(),
+    });
+    app.client.dispatch(ClientCommand::SearchGroupMembers {
+        chat: mod_group,
+        filter: MemberSearchFilter::AllMembers,
+        query: "fresh".into(),
+    });
+    app.client.tick();
+    assert!(app.tick_until(|c| c.snapshot_ref().member_actions.loaded));
+    {
+        let s = &app.client.snapshot_ref().member_actions;
+        assert_eq!(s.query, "fresh");
+        assert_eq!(s.members.len(), 1);
+        assert_eq!(s.members[0].user_id, 502);
+    }
+}

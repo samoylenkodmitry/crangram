@@ -37,6 +37,8 @@ pub struct GroupMemberEntry {
     pub role: GroupMemberRole,
     /// Optional custom title / rank.
     pub rank: String,
+    /// Whether the signed-in user may remove this member (never true for the owner or self).
+    pub removable: bool,
 }
 
 /// Structured invite privacy restriction reported by Telegram (`MissingInvitee` or `USER_PRIVACY_RESTRICTED`).
@@ -71,6 +73,10 @@ pub struct MemberActionsState {
     pub loading_more: bool,
     /// Whether an invite or removal RPC is awaiting confirmation.
     pub busy: bool,
+    /// Whether the signed-in user has permission to invite members into this chat.
+    pub can_invite_members: bool,
+    /// Whether the signed-in user has permission to remove members from this chat.
+    pub can_remove_members: bool,
     /// Latest validation or RPC error message.
     pub error: Option<String>,
     /// Latest confirmed success message.

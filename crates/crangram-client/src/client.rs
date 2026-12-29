@@ -406,6 +406,8 @@ pub struct TelegramClient {
     pub(crate) chat_info: Option<ChatInfoView>,
     pub(crate) member_actions: crate::MemberActionsState,
     pub(crate) member_actions_user_cache: HashMap<i64, i64>,
+    pub(crate) member_actions_search_seq: u64,
+    pub(crate) member_actions_creator_id: Option<i64>,
     pub(crate) active_sessions: Vec<ActiveSessionSummary>,
     pub(crate) sessions_loading: bool,
     pub(crate) blocked: Arc<crate::model::BlockedPeers>,
@@ -594,6 +596,8 @@ impl TelegramClient {
             chat_info: None,
             member_actions: crate::MemberActionsState::default(),
             member_actions_user_cache: HashMap::new(),
+            member_actions_search_seq: 0,
+            member_actions_creator_id: None,
             active_sessions: Vec::new(),
             sessions_loading: false,
             blocked: Default::default(),
@@ -1691,7 +1695,7 @@ impl TelegramClient {
                 return;
             }
             PendingRpc::SearchGroupMembers(pending) => {
-                member_actions::on_search_error(self, pending.chat, &error);
+                member_actions::on_search_error(self, *pending, &error);
                 return;
             }
             PendingRpc::InviteMembers { chat, user_ids } => {

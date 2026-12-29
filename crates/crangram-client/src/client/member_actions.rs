@@ -30,8 +30,16 @@ pub(crate) enum RemoveHistoryMode {
     RevokeHistory,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MemberRights {
+    can_invite: bool,
+    can_remove: bool,
+    is_creator: bool,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct MemberQueryPending {
+    pub(crate) seq: u64,
     pub(crate) chat: ChatId,
     pub(crate) filter: MemberSearchFilter,
     pub(crate) query: String,
@@ -51,7 +59,11 @@ pub(crate) fn handle_open_or_search(
     let switching_chat = c.member_actions.chat != Some(chat);
     if switching_chat {
         c.member_actions_user_cache.clear();
+        c.member_actions_creator_id = None;
     }
+    c.member_actions_search_seq = c.member_actions_search_seq.wrapping_add(1);
+    let seq = c.member_actions_search_seq;
+    let rights = member_rights(c, chat);
     c.member_actions = MemberActionsState {
         chat: Some(chat),
         filter,
@@ -60,6 +72,8 @@ pub(crate) fn handle_open_or_search(
         loading: true,
         loading_more: false,
         busy: false,
+        can_invite_members: rights.can_invite,
+        can_remove_members: rights.can_remove,
         error: None,
         status_message: None,
         total_count: 0,
@@ -76,6 +90,7 @@ pub(crate) fn handle_open_or_search(
     }
 
     let pending = MemberQueryPending {
+        seq,
         chat,
         filter,
         query: query.clone(),
@@ -128,8 +143,10 @@ pub(crate) fn handle_open_or_search(
 
 pub(crate) fn handle_close(c: &mut TelegramClient) {
     if c.member_actions.chat.is_some() {
+        c.member_actions_search_seq = c.member_actions_search_seq.wrapping_add(1);
         c.member_actions = MemberActionsState::default();
         c.member_actions_user_cache.clear();
+        c.member_actions_creator_id = None;
         c.mark_dirty_slices(DirtySlices::CHAT_INFO);
     }
 }
@@ -141,7 +158,8 @@ pub(crate) fn handle_load_more(c: &mut TelegramClient, chat: ChatId) {
     let ChatId::Channel(cid) = chat else {
         return;
     };
-    if !c.member_actions.has_more || has_pending_loads(&c.pending_rpcs, chat) {
+    let seq = c.member_actions_search_seq;
+    if !c.member_actions.has_more || has_pending_loads(&c.pending_rpcs, chat, seq) {
         return;
     }
     if !c.link.is_ready() {
@@ -171,6 +189,7 @@ pub(crate) fn handle_load_more(c: &mut TelegramClient, chat: ChatId) {
     c.member_actions.loading_more = true;
     c.member_actions.error = None;
     let pending = MemberQueryPending {
+        seq,
         chat,
         filter,
         query,
@@ -195,7 +214,8 @@ pub(crate) fn handle_load_more(c: &mut TelegramClient, chat: ChatId) {
 }
 
 pub(crate) fn on_search_result(c: &mut TelegramClient, pending: MemberQueryPending, body: &[u8]) {
-    if c.member_actions.chat != Some(pending.chat)
+    if pending.seq != c.member_actions_search_seq
+        || c.member_actions.chat != Some(pending.chat)
         || c.member_actions.filter != pending.filter
         || c.member_actions.query != pending.query
     {
@@ -210,6 +230,9 @@ pub(crate) fn on_search_result(c: &mut TelegramClient, pending: MemberQueryPendi
             };
             cache_users(c, &resp.users);
             sync::ingest_users_chats(c, &resp.users, &resp.chats);
+            let rights = member_rights(c, pending.chat);
+            c.member_actions.can_invite_members = rights.can_invite;
+            c.member_actions.can_remove_members = rights.can_remove;
             let mut entries = Vec::new();
             if let enums::ChatFull::ChatFull(full) = resp.full_chat
                 && let enums::ChatParticipants::ChatParticipants(p) = full.participants
@@ -217,6 +240,7 @@ pub(crate) fn on_search_result(c: &mut TelegramClient, pending: MemberQueryPendi
                 for part in &p.participants {
                     let (uid, role) = match part {
                         enums::ChatParticipant::Creator(cr) => {
+                            c.member_actions_creator_id = Some(cr.user_id);
                             (cr.user_id, GroupMemberRole::Creator)
                         }
                         enums::ChatParticipant::Admin(ad) => (ad.user_id, GroupMemberRole::Admin),
@@ -233,12 +257,20 @@ pub(crate) fn on_search_result(c: &mut TelegramClient, pending: MemberQueryPendi
                     if !matches_query(&pending.query, &name, username.as_deref()) {
                         continue;
                     }
+                    let removable = rights.can_remove
+                        && c.session.user_id != Some(uid)
+                        && match role {
+                            GroupMemberRole::Creator => false,
+                            GroupMemberRole::Admin => rights.is_creator,
+                            GroupMemberRole::Member => true,
+                        };
                     entries.push(GroupMemberEntry {
                         user_id: uid,
                         name,
                         username,
                         role,
                         rank: String::new(),
+                        removable,
                     });
                 }
             }
@@ -264,11 +296,17 @@ pub(crate) fn on_search_result(c: &mut TelegramClient, pending: MemberQueryPendi
             };
             cache_users(c, &data.users);
             sync::ingest_users_chats(c, &data.users, &data.chats);
+            let rights = member_rights(c, pending.chat);
+            c.member_actions.can_invite_members = rights.can_invite;
+            c.member_actions.can_remove_members = rights.can_remove;
 
             let page_raw_count = data.participants.len();
             let mut parsed = Vec::with_capacity(page_raw_count);
             for part in &data.participants {
-                if let Some(entry) = decode_channel_participant(c, part) {
+                if let enums::ChannelParticipant::Creator(cr) = part {
+                    c.member_actions_creator_id = Some(cr.user_id);
+                }
+                if let Some(entry) = decode_channel_participant(c, part, rights) {
                     if pending.filter == MemberSearchFilter::Administrators
                         && !matches_query(&pending.query, &entry.name, entry.username.as_deref())
                     {
@@ -312,8 +350,12 @@ pub(crate) fn on_search_result(c: &mut TelegramClient, pending: MemberQueryPendi
     c.mark_dirty_slices(DirtySlices::CHAT_INFO);
 }
 
-pub(crate) fn on_search_error(c: &mut TelegramClient, chat: ChatId, err: &RpcErrorInfo) {
-    if c.member_actions.chat != Some(chat) {
+pub(crate) fn on_search_error(
+    c: &mut TelegramClient,
+    pending: MemberQueryPending,
+    err: &RpcErrorInfo,
+) {
+    if pending.seq != c.member_actions_search_seq || c.member_actions.chat != Some(pending.chat) {
         return;
     }
     finish_load_error(c, format_rpc_error(err));
@@ -321,6 +363,10 @@ pub(crate) fn on_search_error(c: &mut TelegramClient, chat: ChatId, err: &RpcErr
 
 pub(crate) fn handle_invite_members(c: &mut TelegramClient, chat: ChatId, user_ids: Vec<i64>) {
     if !require_mutation_target(c, chat) {
+        return;
+    }
+    if !member_rights(c, chat).can_invite {
+        set_error(c, "You do not have permission to invite members");
         return;
     }
     if user_ids.is_empty() {
@@ -455,12 +501,15 @@ pub(crate) fn on_invite_members_result(
             added_count += 1;
             if !c.member_actions.members.iter().any(|m| m.user_id == *uid) {
                 let (name, username) = user_display(c, *uid);
+                let removable =
+                    c.member_actions.can_remove_members && c.session.user_id != Some(*uid);
                 c.member_actions.members.push(GroupMemberEntry {
                     user_id: *uid,
                     name,
                     username,
                     role: GroupMemberRole::Member,
                     rank: String::new(),
+                    removable,
                 });
                 c.member_actions.total_count += 1;
             }
@@ -540,6 +589,31 @@ pub(crate) fn handle_remove_member(
     history_mode: RemoveHistoryMode,
 ) {
     if !require_mutation_target(c, chat) {
+        return;
+    }
+    if !member_rights(c, chat).can_remove {
+        set_error(c, "You do not have permission to remove members");
+        return;
+    }
+    if c.session.user_id == Some(user_id) {
+        set_error(c, "You cannot remove yourself from the member list");
+        return;
+    }
+    if c.member_actions_creator_id == Some(user_id)
+        || c.member_actions
+            .members
+            .iter()
+            .any(|m| m.user_id == user_id && m.role == GroupMemberRole::Creator)
+    {
+        set_error(c, "The group owner cannot be removed");
+        return;
+    }
+    if c.member_actions
+        .members
+        .iter()
+        .any(|m| m.user_id == user_id && m.role == GroupMemberRole::Admin && !m.removable)
+    {
+        set_error(c, "You do not have permission to remove this administrator");
         return;
     }
     if !c.link.is_ready() {
@@ -660,8 +734,10 @@ pub(crate) fn on_disconnect(c: &mut TelegramClient) {
 }
 
 pub(crate) fn clear_state(c: &mut TelegramClient) {
+    c.member_actions_search_seq = c.member_actions_search_seq.wrapping_add(1);
     c.member_actions = MemberActionsState::default();
     c.member_actions_user_cache.clear();
+    c.member_actions_creator_id = None;
 }
 
 fn finish_load_error(c: &mut TelegramClient, message: String) {
@@ -703,30 +779,66 @@ fn set_error(c: &mut TelegramClient, message: &str) {
     c.mark_dirty_slices(DirtySlices::CHAT_INFO);
 }
 
+fn member_rights(c: &TelegramClient, chat: ChatId) -> MemberRights {
+    let (ChatId::Group(cid) | ChatId::Channel(cid)) = chat else {
+        return MemberRights {
+            can_invite: false,
+            can_remove: false,
+            is_creator: false,
+        };
+    };
+    c.chats.get(&cid).map_or(
+        MemberRights {
+            can_invite: false,
+            can_remove: false,
+            is_creator: false,
+        },
+        |r| MemberRights {
+            can_invite: r.can_invite_users,
+            can_remove: r.can_remove_members,
+            is_creator: r.is_creator,
+        },
+    )
+}
+
 fn decode_channel_participant(
     c: &TelegramClient,
     part: &enums::ChannelParticipant,
+    rights: MemberRights,
 ) -> Option<GroupMemberEntry> {
-    let (uid, role, rank) = match part {
+    let (uid, role, rank, admin_can_edit) = match part {
         enums::ChannelParticipant::Creator(cr) => {
-            (cr.user_id, GroupMemberRole::Creator, cr.rank.clone())
+            (cr.user_id, GroupMemberRole::Creator, cr.rank.clone(), false)
         }
-        enums::ChannelParticipant::Admin(ad) => {
-            (ad.user_id, GroupMemberRole::Admin, ad.rank.clone())
-        }
+        enums::ChannelParticipant::Admin(ad) => (
+            ad.user_id,
+            GroupMemberRole::Admin,
+            ad.rank.clone(),
+            ad.can_edit,
+        ),
         enums::ChannelParticipant::ChannelParticipant(m) => {
-            (m.user_id, GroupMemberRole::Member, m.rank.clone())
+            (m.user_id, GroupMemberRole::Member, m.rank.clone(), false)
         }
-        enums::ChannelParticipant::Self_(s) => (s.user_id, GroupMemberRole::Member, s.rank.clone()),
+        enums::ChannelParticipant::Self_(s) => {
+            (s.user_id, GroupMemberRole::Member, s.rank.clone(), false)
+        }
         _ => return None,
     };
     let (name, username) = user_display(c, uid);
+    let removable = rights.can_remove
+        && c.session.user_id != Some(uid)
+        && match role {
+            GroupMemberRole::Creator => false,
+            GroupMemberRole::Admin => rights.is_creator || admin_can_edit,
+            GroupMemberRole::Member => true,
+        };
     Some(GroupMemberEntry {
         user_id: uid,
         name,
         username,
         role,
         rank: rank.unwrap_or_default(),
+        removable,
     })
 }
 
@@ -823,10 +935,10 @@ fn user_display(c: &TelegramClient, user_id: i64) -> (String, Option<String>) {
     (format!("User {user_id}"), None)
 }
 
-fn has_pending_loads(pending: &HashMap<i64, PendingRpc>, chat: ChatId) -> bool {
+fn has_pending_loads(pending: &HashMap<i64, PendingRpc>, chat: ChatId, seq: u64) -> bool {
     pending
         .values()
-        .any(|p| matches!(p, PendingRpc::SearchGroupMembers(q) if q.chat == chat))
+        .any(|p| matches!(p, PendingRpc::SearchGroupMembers(q) if q.chat == chat && q.seq == seq))
 }
 
 fn has_pending_mutations(pending: &HashMap<i64, PendingRpc>, chat: ChatId) -> bool {

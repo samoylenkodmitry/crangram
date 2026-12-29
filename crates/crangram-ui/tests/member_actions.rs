@@ -76,6 +76,8 @@ fn member_actions_modal_guards_unloaded_and_dispatches_search_invite_pagination_
         filter: MemberSearchFilter::AllMembers,
         query: String::new(),
         loaded: true,
+        can_invite_members: true,
+        can_remove_members: true,
         total_count: 10,
         has_more: true,
         members: vec![
@@ -85,6 +87,7 @@ fn member_actions_modal_guards_unloaded_and_dispatches_search_invite_pagination_
                 username: Some("alice".into()),
                 role: GroupMemberRole::Creator,
                 rank: "Founder".into(),
+                removable: false,
             },
             GroupMemberEntry {
                 user_id: 502,
@@ -92,6 +95,7 @@ fn member_actions_modal_guards_unloaded_and_dispatches_search_invite_pagination_
                 username: Some("bob".into()),
                 role: GroupMemberRole::Member,
                 rank: String::new(),
+                removable: true,
             },
         ],
         privacy_restrictions: vec![InvitePrivacyRestriction {
@@ -166,4 +170,45 @@ fn member_actions_modal_guards_unloaded_and_dispatches_search_invite_pagination_
             revoke_history: false,
         } if *chat == group
     )));
+}
+
+#[test]
+fn readonly_member_actions_hides_invite_and_remove_controls() {
+    let group = ChatId::Channel(960);
+    let mut readonly = conversation();
+    readonly.chat_info = Some(group_info(group));
+    readonly.member_actions = MemberActionsState {
+        chat: Some(group),
+        filter: MemberSearchFilter::AllMembers,
+        query: String::new(),
+        loaded: true,
+        can_invite_members: false,
+        can_remove_members: false,
+        total_count: 2,
+        members: vec![
+            GroupMemberEntry {
+                user_id: 501,
+                name: "Alice".into(),
+                username: Some("alice".into()),
+                role: GroupMemberRole::Creator,
+                rank: "Founder".into(),
+                removable: false,
+            },
+            GroupMemberEntry {
+                user_id: 502,
+                name: "Bob".into(),
+                username: Some("bob".into()),
+                role: GroupMemberRole::Member,
+                rank: String::new(),
+                removable: false,
+            },
+        ],
+        ..MemberActionsState::default()
+    };
+
+    let mut robot = render(readonly, |_| {});
+    robot.find_by_tag("members-readonly-notice").assert_exists();
+    assert!(!robot.find_by_tag("members-invite-toggle").exists());
+    assert!(!robot.find_by_tag("members-remove-501").exists());
+    assert!(!robot.find_by_tag("members-remove-502").exists());
 }

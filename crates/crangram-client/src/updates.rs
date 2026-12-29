@@ -161,6 +161,12 @@ pub struct ChatRecord {
     pub can_post: bool,
     /// Whether the logged-in user has permission to pin or unpin messages here.
     pub can_pin: bool,
+    /// Whether the logged-in user is the creator/owner of this group or channel.
+    pub is_creator: bool,
+    /// Whether the logged-in user can invite new members to this group or channel.
+    pub can_invite_users: bool,
+    /// Whether the logged-in user can remove/ban members from this group or channel.
+    pub can_remove_members: bool,
     /// Whether Telegram marked this channel/group as verified.
     pub verified: bool,
     /// Member or subscriber count, if advertised by Telegram.
@@ -548,6 +554,17 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                         .default_banned_rights
                         .as_ref()
                         .is_some_and(|r| r.pin_messages));
+            let can_invite_users = !c.left
+                && !c.deactivated
+                && (c.creator
+                    || c.admin_rights.as_ref().is_some_and(|r| r.invite_users)
+                    || !c
+                        .default_banned_rights
+                        .as_ref()
+                        .is_some_and(|r| r.invite_users));
+            let can_remove_members = !c.left
+                && !c.deactivated
+                && (c.creator || c.admin_rights.as_ref().is_some_and(|r| r.ban_users));
             Some(ChatRecord {
                 protected: c.noforwards,
                 has_discussion: false,
@@ -561,6 +578,9 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 is_forum: false,
                 can_post: !c.left && !c.deactivated,
                 can_pin,
+                is_creator: !c.left && !c.deactivated && c.creator,
+                can_invite_users,
+                can_remove_members,
                 verified: false,
                 participants_count: Some(c.participants_count),
                 photo_id,
@@ -592,6 +612,22 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                                 .as_ref()
                                 .is_some_and(|r| r.pin_messages)))
             };
+            let can_invite_users = if c.min || c.left {
+                false
+            } else if c.broadcast {
+                c.creator || c.admin_rights.as_ref().is_some_and(|r| r.invite_users)
+            } else {
+                c.creator
+                    || c.admin_rights.as_ref().is_some_and(|r| r.invite_users)
+                    || (!c.banned_rights.as_ref().is_some_and(|r| r.invite_users)
+                        && !c
+                            .default_banned_rights
+                            .as_ref()
+                            .is_some_and(|r| r.invite_users))
+            };
+            let can_remove_members = !c.min
+                && !c.left
+                && (c.creator || c.admin_rights.as_ref().is_some_and(|r| r.ban_users));
             Some(ChatRecord {
                 protected: c.noforwards,
                 has_discussion: c.broadcast && c.has_link,
@@ -606,6 +642,9 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 is_forum: c.forum,
                 can_post,
                 can_pin,
+                is_creator: !c.min && !c.left && c.creator,
+                can_invite_users,
+                can_remove_members,
                 verified: c.verified,
                 participants_count: c.participants_count,
                 photo_id,
@@ -626,6 +665,9 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             is_forum: false,
             can_post: false,
             can_pin: false,
+            is_creator: false,
+            can_invite_users: false,
+            can_remove_members: false,
             verified: false,
             participants_count: None,
             photo_id: None,
@@ -645,6 +687,9 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             is_forum: false,
             can_post: false,
             can_pin: false,
+            is_creator: false,
+            can_invite_users: false,
+            can_remove_members: false,
             verified: false,
             participants_count: None,
             photo_id: None,
