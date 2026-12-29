@@ -366,7 +366,16 @@ pub fn format_rpc_error(error: &RpcErrorInfo) -> String {
     match error.message.as_str() {
         "CHANNEL_INVALID" | "CHANNEL_PRIVATE" => "Channel unavailable".to_owned(),
         "PHONE_NUMBER_INVALID" => "Invalid phone number".to_owned(),
-        "PHONE_CODE_INVALID" => "Invalid verification code".to_owned(),
+        "FIRSTNAME_INVALID" => "Enter a valid first name.".to_owned(),
+        "LASTNAME_INVALID" => "Enter a valid last name.".to_owned(),
+        "EMAIL_INVALID" => "Check your email address".to_owned(),
+        "EMAIL_NOT_ALLOWED" => "Please use a different email address".to_owned(),
+        "EMAIL_VERIFY_EXPIRED" | "CODE_EXPIRED" => {
+            "The email code has expired. Request another code.".to_owned()
+        }
+        "EMAIL_VERIFY_INVALID" | "CODE_INVALID" | "PHONE_CODE_INVALID" => {
+            "Invalid verification code".to_owned()
+        }
         "PHONE_CODE_EXPIRED" => "Verification code expired — request a new one".to_owned(),
         "PASSWORD_HASH_INVALID" => "Incorrect 2FA password".to_owned(),
         "AUTH_TOKEN_EXPIRED" => "QR code expired — refreshing…".to_owned(),
@@ -874,7 +883,15 @@ pub fn parse_entities(text: &str, entities: &[enums::MessageEntity]) -> Vec<Text
             }
             enums::MessageEntity::Mention(e) => (e.offset, e.length, TextStyleKind::Mention),
             enums::MessageEntity::Hashtag(e) => (e.offset, e.length, TextStyleKind::Hashtag),
-            enums::MessageEntity::Blockquote(e) => (e.offset, e.length, TextStyleKind::Blockquote),
+            enums::MessageEntity::Blockquote(e) => (
+                e.offset,
+                e.length,
+                if e.collapsed {
+                    TextStyleKind::ExpandableBlockquote
+                } else {
+                    TextStyleKind::Blockquote
+                },
+            ),
             _ => continue,
         };
         let start = map_offset(offset);

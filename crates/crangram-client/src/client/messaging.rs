@@ -216,7 +216,15 @@ pub(crate) fn handle_edit_message(
     let Some(peer) = c.input_peer_for(chat) else {
         return;
     };
-    let parsed = parse_markdown(&text);
+    let mut parsed = parse_markdown(&text);
+    if let Some(original) = c
+        .messages
+        .get(&chat.stable_key())
+        .and_then(|items| items.iter().find(|m| m.id == message_id))
+        .or_else(|| super::discussion::find_message(c, chat, message_id))
+    {
+        parsed.preserve_quotes(&original.text, &original.entities);
+    }
     let body = parsed.text;
     let tl_entities = encode_entities(&body, &parsed.entities);
     let req = functions::messages::EditMessage {

@@ -219,6 +219,29 @@ fn build_rich_text(
         builder = builder.append(&text[cursor..]);
     }
 
+    for span in entities {
+        let end = span.end.min(text.len());
+        let start = span.start.min(end);
+        if start >= end || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+            continue;
+        }
+        let range = start..end;
+        let style = entity_style(&span.kind, outgoing, revealed, palette);
+        builder = builder.add_style(style, range);
+    }
+    builder.to_annotated_string()
+}
+
+pub(crate) fn document_entity_style(kind: &TextStyleKind, palette: CrangramPalette) -> SpanStyle {
+    entity_style(kind, false, true, palette)
+}
+
+fn entity_style(
+    kind: &TextStyleKind,
+    outgoing: bool,
+    revealed: bool,
+    palette: CrangramPalette,
+) -> SpanStyle {
     let link_color = if outgoing {
         palette.bubble_out_link
     } else {
@@ -240,63 +263,53 @@ fn build_rich_text(
         palette.accent_soft
     };
 
-    for span in entities {
-        let end = span.end.min(text.len());
-        let start = span.start.min(end);
-        if start >= end || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
-            continue;
-        }
-        let range = start..end;
-        let style = match &span.kind {
-            TextStyleKind::Bold => SpanStyle {
-                font_weight: Some(FontWeight::BOLD),
-                ..SpanStyle::default()
-            },
-            TextStyleKind::Italic => SpanStyle {
-                font_style: Some(FontStyle::Italic),
-                ..SpanStyle::default()
-            },
-            TextStyleKind::Underline => SpanStyle {
-                text_decoration: Some(TextDecoration::UNDERLINE),
-                ..SpanStyle::default()
-            },
-            TextStyleKind::Strike => SpanStyle {
-                text_decoration: Some(TextDecoration::LINE_THROUGH),
-                ..SpanStyle::default()
-            },
-            TextStyleKind::Code | TextStyleKind::Pre { .. } => SpanStyle {
-                font_family: Some(FontFamily::Monospace),
-                background: Some(code_bg),
-                ..SpanStyle::default()
-            },
-            TextStyleKind::Spoiler if !revealed => SpanStyle {
-                color: Some(spoiler_bg),
-                background: Some(spoiler_bg),
-                ..SpanStyle::default()
-            },
-            TextStyleKind::Spoiler => SpanStyle {
-                background: Some(spoiler_open_bg),
-                ..SpanStyle::default()
-            },
-            TextStyleKind::Link(_) => SpanStyle {
-                color: Some(link_color),
-                text_decoration: Some(TextDecoration::UNDERLINE),
-                ..SpanStyle::default()
-            },
-            TextStyleKind::Mention | TextStyleKind::Hashtag => SpanStyle {
-                color: Some(link_color),
-                ..SpanStyle::default()
-            },
-            // The background of a run ends with each line of it, so a long quote would look torn.
-            TextStyleKind::Blockquote => SpanStyle {
-                font_style: Some(FontStyle::Italic),
-                color: Some(link_color),
-                ..SpanStyle::default()
-            },
-        };
-        builder = builder.add_style(style, range);
+    match kind {
+        TextStyleKind::Bold => SpanStyle {
+            font_weight: Some(FontWeight::BOLD),
+            ..SpanStyle::default()
+        },
+        TextStyleKind::Italic => SpanStyle {
+            font_style: Some(FontStyle::Italic),
+            ..SpanStyle::default()
+        },
+        TextStyleKind::Underline => SpanStyle {
+            text_decoration: Some(TextDecoration::UNDERLINE),
+            ..SpanStyle::default()
+        },
+        TextStyleKind::Strike => SpanStyle {
+            text_decoration: Some(TextDecoration::LINE_THROUGH),
+            ..SpanStyle::default()
+        },
+        TextStyleKind::Code | TextStyleKind::Pre { .. } => SpanStyle {
+            font_family: Some(FontFamily::Monospace),
+            background: Some(code_bg),
+            ..SpanStyle::default()
+        },
+        TextStyleKind::Spoiler if !revealed => SpanStyle {
+            color: Some(spoiler_bg),
+            background: Some(spoiler_bg),
+            ..SpanStyle::default()
+        },
+        TextStyleKind::Spoiler => SpanStyle {
+            background: Some(spoiler_open_bg),
+            ..SpanStyle::default()
+        },
+        TextStyleKind::Link(_) => SpanStyle {
+            color: Some(link_color),
+            text_decoration: Some(TextDecoration::UNDERLINE),
+            ..SpanStyle::default()
+        },
+        TextStyleKind::Mention | TextStyleKind::Hashtag => SpanStyle {
+            color: Some(link_color),
+            ..SpanStyle::default()
+        },
+        // The background of a run ends with each line of it, so a long quote would look torn.
+        TextStyleKind::Blockquote | TextStyleKind::ExpandableBlockquote => SpanStyle {
+            font_style: Some(FontStyle::Italic),
+            color: Some(link_color),
+            ..SpanStyle::default()
+        },
     }
-    builder.to_annotated_string()
 }
 
 #[composable]
@@ -307,26 +320,150 @@ pub(crate) fn RichMessageBody(
     palette: CrangramPalette,
     vm: Handle<ChatViewModel>,
 ) {
-    let message_id = message.id;
-    let outgoing = message.outgoing;
-    let text = &message.text;
-    let entities = &message.entities;
-    let has_spoiler = entities
+    let mut cursor = 0;
+    let mut blocks = message
+        .entities
         .iter()
-        .any(|span| matches!(span.kind, TextStyleKind::Spoiler));
-    let is_revealed = has_spoiler && revealed_spoilers.get().contains(&message_id);
-    let uri = local_uri_handler().current();
+        .filter(|span| matches!(span.kind, TextStyleKind::ExpandableBlockquote))
+        .peekable();
+    if blocks.peek().is_none() {
+        MessagePart(
+            chat,
+            message,
+            0..message.text.len(),
+            PartMode::Body,
+            revealed_spoilers,
+            palette,
+            vm,
+        );
+        return;
+    }
+    for block in blocks {
+        if block.start < cursor
+            || block.start >= block.end
+            || message.text.get(block.start..block.end).is_none()
+        {
+            continue;
+        }
+        let end = message.text[cursor..block.start]
+            .strip_suffix('\n')
+            .map_or(block.start, |text| cursor + text.len());
+        if cursor < end {
+            MessagePart(
+                chat,
+                message,
+                cursor..end,
+                PartMode::Body,
+                revealed_spoilers,
+                palette,
+                vm,
+            );
+        }
+        key((chat, message.id, block.start, block.end), || {
+            let expanded = cranpose::prelude::rememberMutableStateOf(|| false);
+            let shown = expanded.get();
+            let mode = if shown {
+                PartMode::Expanded
+            } else {
+                PartMode::Preview
+            };
+            MessagePart(
+                chat,
+                message,
+                block.start..block.end,
+                mode,
+                revealed_spoilers,
+                palette,
+                vm,
+            );
+            crate::widgets::PillButton(
+                if shown {
+                    "Collapse quote"
+                } else {
+                    "Expand quote"
+                }
+                .into(),
+                palette.surface,
+                palette.accent_text,
+                Modifier::empty().test_tag(format!("toggle-quote-{}-{}", message.id, block.start)),
+                move || expanded.set(!shown),
+            );
+        });
+        cursor = block.end + usize::from(message.text[block.end..].starts_with('\n'));
+    }
+    if cursor < message.text.len() {
+        MessagePart(
+            chat,
+            message,
+            cursor..message.text.len(),
+            PartMode::Body,
+            revealed_spoilers,
+            palette,
+            vm,
+        );
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PartMode {
+    Body,
+    Preview,
+    Expanded,
+}
+
+#[composable]
+fn MessagePart(
+    chat: ChatId,
+    message: &crangram_client::ChatMessage,
+    range: std::ops::Range<usize>,
+    mode: PartMode,
+    revealed_spoilers: MutableState<BTreeSet<i64>>,
+    palette: CrangramPalette,
+    vm: Handle<ChatViewModel>,
+) {
+    let message_id = message.id;
+    let full = range.start == 0 && range.end == message.text.len();
+    let spans: std::borrow::Cow<'_, [TextSpan]> = if full {
+        std::borrow::Cow::Borrowed(&message.entities)
+    } else {
+        std::borrow::Cow::Owned(
+            message
+                .entities
+                .iter()
+                .filter_map(|span| span.clipped_to(&range, &message.text))
+                .collect(),
+        )
+    };
+    let is_revealed = spans
+        .iter()
+        .any(|span| matches!(span.kind, TextStyleKind::Spoiler))
+        && revealed_spoilers.get().contains(&message_id);
     let annotated = build_rich_text(
-        text,
-        entities,
+        &message.text[range.clone()],
+        &spans,
         message_id,
         is_revealed,
-        outgoing,
+        message.outgoing,
         revealed_spoilers,
         palette,
         vm,
     );
     let style = text_style(14.0, FontWeight::NORMAL, palette.text_primary);
+    if mode == PartMode::Preview {
+        TextWithOptions(
+            annotated,
+            Modifier::empty(),
+            style,
+            TextOptions {
+                overflow: TextOverflow::Ellipsis,
+                soft_wrap: true,
+                max_lines: Some(3),
+                min_lines: 1,
+            },
+        );
+        return;
+    }
+    let uri = local_uri_handler().current();
     let body = move || {
         let ann = annotated.clone();
         let st = style.clone();
@@ -341,17 +478,23 @@ pub(crate) fn RichMessageBody(
         body();
         return;
     }
-    let text = message.text.clone();
-    let entities = message.entities.clone();
+    let prefix_units = message.text[..range.start].encode_utf16().count();
+    let text = message.text[range.clone()].to_owned();
+    let entities = spans.into_owned();
     SelectionContainerWithActions(
-        Modifier::empty().test_tag(format!("message-text-{message_id}")),
+        Modifier::empty().test_tag(if full {
+            format!("message-text-{message_id}")
+        } else {
+            format!("message-text-{message_id}-{}", range.start)
+        }),
         move |selection| {
             let Some(id) = vm.get().quote_target(chat, message_id) else {
                 return Vec::new();
             };
-            let Some(quote) = crangram_client::MessageQuote::selected(
+            let Some(quote) = crangram_client::MessageQuote::selected_in(
                 &text,
                 &entities,
+                prefix_units,
                 selection.anchor.offset,
                 selection.focus.offset,
             ) else {

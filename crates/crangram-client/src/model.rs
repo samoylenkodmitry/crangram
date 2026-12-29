@@ -1,11 +1,13 @@
 //! Shared reactive view-model types and commands between `crangram-client` and `crangram-ui`.
 
+mod verification;
 use core::{fmt, ops::Deref};
 use std::sync::Arc;
 
 use crangram_mtproto::Environment;
 use crangram_voip::protocol::{CallEndReason, CallId, CallMedia, CallState, EndpointKind};
 use cranpose_services::DecodedFrames;
+pub use verification::{CodeDelivery, ResendMethod, ResendOption};
 
 use crate::{
     Discussion, DiscussionAction, DiscussionTarget, MediaStream, PostComments, ScheduledAction,
@@ -235,6 +237,30 @@ pub enum ConnectionStatus {
     Error(String),
 }
 
+/// Contact notification preference for new accounts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JoinNotification {
+    /// Suppress the joined Telegram notification.
+    Silent,
+    /// Allow Telegram to notify contacts about this account.
+    Notify,
+}
+
+/// The exact terms supplied by Telegram for this registration request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RegistrationTerms {
+    /// Revision supplied by Telegram.
+    pub id: String,
+    /// Whether to open the prompt as soon as registration begins.
+    pub popup: bool,
+    /// The complete server-provided text.
+    pub text: String,
+    /// Text formatting and links in UTF-8 byte coordinates.
+    pub entities: Vec<TextSpan>,
+    /// Minimum age requiring an explicit confirmation, when present.
+    pub min_age: Option<i32>,
+}
+
 /// Authentication state shown by the onboarding flow.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AuthStage {
@@ -248,12 +274,21 @@ pub enum AuthStage {
         /// Active environment.
         env: Environment,
     },
-    /// Verification code was sent to Telegram app or SMS.
+    /// Verification steps for this sign-in attempt.
     EnterCode {
-        /// Phone number the code was sent to.
+        /// Phone number for this request.
         phone: String,
-        /// `phone_code_hash` returned by `auth.sendCode`.
-        phone_code_hash: String,
+        /// Current delivery method or email configuration step.
+        delivery: CodeDelivery,
+        /// Optional next method and availability time.
+        resend: Option<ResendOption>,
+        /// Local revision to discard old input even when the method stays the same.
+        revision: u64,
+    },
+    /// Telegram verified the phone but found no account.
+    Register {
+        /// Terms displayed before the user can request account creation.
+        terms: Option<Arc<RegistrationTerms>>,
     },
     /// Two-step verification cloud password required (SRP-6a).
     EnterPassword {
@@ -399,6 +434,8 @@ pub enum TextStyleKind {
     Hashtag,
     /// Block quote.
     Blockquote,
+    /// An expandable block quotation folded by default.
+    ExpandableBlockquote,
 }
 
 /// Styled range within a message body (byte offsets in UTF-8 `text`).
@@ -1370,10 +1407,30 @@ pub enum ClientCommand {
         /// International phone number (e.g. `+15551234567`).
         phone: String,
     },
+    /// Requests Telegram's next delivery method after the server deadline.
+    ResendCode,
+    /// Requests confirmation for a new login email.
+    SubmitLoginEmail {
+        /// Address entered for this phone challenge.
+        email: String,
+    },
+    /// Returns to email entry to correct an address.
+    ChangeLoginEmail,
     /// Submits the login verification code.
     SubmitCode {
-        /// Verification code digits.
+        /// Code, word or phrase.
         code: String,
+    },
+    /// Creates a new account after the user explicitly confirms the registration form.
+    RegisterAccount {
+        /// Required display name.
+        first_name: String,
+        /// Optional family name.
+        last_name: String,
+        /// Whether contacts may receive a join notification.
+        notify_contacts: JoinNotification,
+        /// The exact terms and age prompt that the user accepted.
+        accepted_terms: Option<Arc<RegistrationTerms>>,
     },
     /// Submits the 2FA cloud password for SRP-6a verification.
     SubmitPassword {

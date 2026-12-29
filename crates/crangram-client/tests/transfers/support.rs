@@ -292,6 +292,16 @@ static ALONE: Mutex<()> = Mutex::new(());
 
 impl SignedIn {
     pub(crate) fn new(answer: impl FnMut(&[u8]) -> Reply + Send + 'static) -> Self {
+        let mut app = Self::connect(Some(5), answer);
+        app.client.dispatch(ClientCommand::OpenChat(Some(CHAT)));
+        app
+    }
+
+    pub(crate) fn onboarding(answer: impl FnMut(&[u8]) -> Reply + Send + 'static) -> Self {
+        Self::connect(None, answer)
+    }
+
+    fn connect(user_id: Option<i64>, answer: impl FnMut(&[u8]) -> Reply + Send + 'static) -> Self {
         let alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
         let blobs = Arc::new(Blobs::default());
         set_platform_blob_store(Arc::<Blobs>::clone(&blobs));
@@ -300,14 +310,13 @@ impl SignedIn {
             api_id: 1,
             api_hash: "hash".to_owned(),
             auth_key: Some(AUTH_KEY),
-            user_id: Some(5),
+            user_id,
             ..SessionRecord::default()
         })
         .expect("a session");
         let mut client = TelegramClient::new();
         client.tick();
         client.tick();
-        client.dispatch(ClientCommand::OpenChat(Some(CHAT)));
         Self {
             client,
             blobs,

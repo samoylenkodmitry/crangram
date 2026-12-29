@@ -4,11 +4,14 @@ mod comments;
 mod member_directory;
 mod notifications;
 mod photos;
+mod quotes;
+mod registration;
 mod search_dates;
 mod search_filters;
 mod shared_media;
 mod streams;
 mod support;
+mod verification;
 
 mod dialog_mark;
 mod dialogs;
