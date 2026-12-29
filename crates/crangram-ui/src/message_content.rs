@@ -220,6 +220,29 @@ fn build_rich_text(
         builder = builder.append(&text[cursor..]);
     }
 
+    for span in entities {
+        let end = span.end.min(text.len());
+        let start = span.start.min(end);
+        if start >= end || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+            continue;
+        }
+        let range = start..end;
+        let style = entity_style(&span.kind, outgoing, revealed, palette);
+        builder = builder.add_style(style, range);
+    }
+    builder.to_annotated_string()
+}
+
+pub(crate) fn document_entity_style(kind: &TextStyleKind, palette: CrangramPalette) -> SpanStyle {
+    entity_style(kind, false, true, palette)
+}
+
+fn entity_style(
+    kind: &TextStyleKind,
+    outgoing: bool,
+    revealed: bool,
+    palette: CrangramPalette,
+) -> SpanStyle {
     let link_color = if outgoing {
         palette.bubble_out_link
     } else {
@@ -241,63 +264,53 @@ fn build_rich_text(
         palette.accent_soft
     };
 
-    for span in entities {
-        let end = span.end.min(text.len());
-        let start = span.start.min(end);
-        if start >= end || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
-            continue;
-        }
-        let range = start..end;
-        let style = match &span.kind {
-            TextStyleKind::Bold => SpanStyle {
-                font_weight: Some(FontWeight::BOLD),
-                ..SpanStyle::default()
-            },
-            TextStyleKind::Italic => SpanStyle {
-                font_style: Some(FontStyle::Italic),
-                ..SpanStyle::default()
-            },
-            TextStyleKind::Underline => SpanStyle {
-                text_decoration: Some(TextDecoration::UNDERLINE),
-                ..SpanStyle::default()
-            },
-            TextStyleKind::Strike => SpanStyle {
-                text_decoration: Some(TextDecoration::LINE_THROUGH),
-                ..SpanStyle::default()
-            },
-            TextStyleKind::Code | TextStyleKind::Pre { .. } => SpanStyle {
-                font_family: Some(FontFamily::Monospace),
-                background: Some(code_bg),
-                ..SpanStyle::default()
-            },
-            TextStyleKind::Spoiler if !revealed => SpanStyle {
-                color: Some(spoiler_bg),
-                background: Some(spoiler_bg),
-                ..SpanStyle::default()
-            },
-            TextStyleKind::Spoiler => SpanStyle {
-                background: Some(spoiler_open_bg),
-                ..SpanStyle::default()
-            },
-            TextStyleKind::Link(_) => SpanStyle {
-                color: Some(link_color),
-                text_decoration: Some(TextDecoration::UNDERLINE),
-                ..SpanStyle::default()
-            },
-            TextStyleKind::Mention | TextStyleKind::Hashtag => SpanStyle {
-                color: Some(link_color),
-                ..SpanStyle::default()
-            },
-            // The background of a run ends with each line of it, so a long quote would look torn.
-            TextStyleKind::Blockquote => SpanStyle {
-                font_style: Some(FontStyle::Italic),
-                color: Some(link_color),
-                ..SpanStyle::default()
-            },
-        };
-        builder = builder.add_style(style, range);
+    match kind {
+        TextStyleKind::Bold => SpanStyle {
+            font_weight: Some(FontWeight::BOLD),
+            ..SpanStyle::default()
+        },
+        TextStyleKind::Italic => SpanStyle {
+            font_style: Some(FontStyle::Italic),
+            ..SpanStyle::default()
+        },
+        TextStyleKind::Underline => SpanStyle {
+            text_decoration: Some(TextDecoration::UNDERLINE),
+            ..SpanStyle::default()
+        },
+        TextStyleKind::Strike => SpanStyle {
+            text_decoration: Some(TextDecoration::LINE_THROUGH),
+            ..SpanStyle::default()
+        },
+        TextStyleKind::Code | TextStyleKind::Pre { .. } => SpanStyle {
+            font_family: Some(FontFamily::Monospace),
+            background: Some(code_bg),
+            ..SpanStyle::default()
+        },
+        TextStyleKind::Spoiler if !revealed => SpanStyle {
+            color: Some(spoiler_bg),
+            background: Some(spoiler_bg),
+            ..SpanStyle::default()
+        },
+        TextStyleKind::Spoiler => SpanStyle {
+            background: Some(spoiler_open_bg),
+            ..SpanStyle::default()
+        },
+        TextStyleKind::Link(_) => SpanStyle {
+            color: Some(link_color),
+            text_decoration: Some(TextDecoration::UNDERLINE),
+            ..SpanStyle::default()
+        },
+        TextStyleKind::Mention | TextStyleKind::Hashtag => SpanStyle {
+            color: Some(link_color),
+            ..SpanStyle::default()
+        },
+        // The background of a run ends with each line of it, so a long quote would look torn.
+        TextStyleKind::Blockquote => SpanStyle {
+            font_style: Some(FontStyle::Italic),
+            color: Some(link_color),
+            ..SpanStyle::default()
+        },
     }
-    builder.to_annotated_string()
 }
 
 #[composable]

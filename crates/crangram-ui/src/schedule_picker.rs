@@ -7,17 +7,16 @@ use cranpose::{
         rememberLiquidDatePickerState, rememberLiquidTimePickerState,
     },
     prelude::{
-        Alignment, Column, ColumnSpec, LinearArrangement, Modifier, Row, RowSpec, ScrollState,
-        Text, composable, remember, rememberMutableStateOf,
+        Column, ColumnSpec, LinearArrangement, Modifier, Row, RowSpec, ScrollState, Text,
+        composable, remember, rememberMutableStateOf,
     },
     text::FontWeight,
-    widgets::DialogSpec,
 };
 use cranpose_coroflow::ViewModelStoreOwner;
 
 use crate::{
     theme::{CrangramPalette, text_style},
-    widgets::PillButton,
+    widgets::{Callback, PillButton, glass_modal_modifier},
 };
 
 const MINUTE: i64 = 60;
@@ -52,8 +51,8 @@ pub(crate) fn SchedulePicker(
     on_cancel: impl Fn() + Copy + 'static,
     on_pick: impl Fn(i32) + Copy + 'static,
 ) {
-    PickerDialog(palette, on_cancel, move || {
-        PickerBody(initial, palette, on_cancel, on_pick);
+    PickerDialog(palette, on_cancel, move |panel| {
+        PickerBody(panel, initial, palette, on_cancel, on_pick);
     });
 }
 
@@ -64,23 +63,12 @@ pub(crate) fn HistoryCalendar(
     on_cancel: impl Fn() + Copy + 'static,
     on_pick: impl Fn(HistoryDay) + Copy + 'static,
 ) {
-    PickerDialog(palette, on_cancel, move || {
+    PickerDialog(palette, on_cancel, move |panel| {
         let today = remember(|| parts(schedule_now()).0).with(|d| *d);
         let start = CalendarDate::from_unix_days(initial.unix_days());
         let calendar = rememberLiquidDatePickerState(Some(start), today);
-        let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
         Column(
-            crate::widgets::glass_modal_modifier(
-                Modifier::empty()
-                    .padding(10.0)
-                    .width_in(0.0, 400.0)
-                    .fill_max_width(),
-                22.0,
-                palette,
-            )
-            .vertical_scroll(scroll, false)
-            .padding(12.0)
-            .test_tag("history-calendar"),
+            panel.padding(12.0).test_tag("history-calendar"),
             ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
             move || {
                 let chosen = calendar
@@ -137,23 +125,26 @@ pub(crate) fn HistoryCalendar(
 fn PickerDialog(
     palette: CrangramPalette,
     on_cancel: impl Fn() + Copy + 'static,
-    content: impl Fn() + Copy + 'static,
+    content: impl Fn(Modifier) + Copy + 'static,
 ) {
     ViewModelStoreOwner(move || {
-        crate::glass::GlassDialog(
-            DialogSpec::default().with_alignment(Alignment::CENTER),
-            move |_| on_cancel(),
-            move || {
-                LiquidTheme(palette.liquid_theme(), move || {
-                    content();
-                });
-            },
-        );
+        crate::list_actions::ActionDialog(Callback::new(on_cancel), move |place| {
+            LiquidTheme(palette.liquid_theme(), move || {
+                let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
+                let panel = glass_modal_modifier(
+                    place.padding(10.0).width_in(0.0, 400.0).fill_max_width(),
+                    22.0,
+                    palette,
+                );
+                content(panel.vertical_scroll(scroll, false));
+            });
+        });
     });
 }
 
 #[composable]
 fn PickerBody(
+    panel: Modifier,
     initial: Option<i32>,
     palette: CrangramPalette,
     on_cancel: impl Fn() + Copy + 'static,
@@ -170,16 +161,8 @@ fn PickerBody(
     let time = rememberLiquidTimePickerState(hour, minute, None);
     let clock = rememberMutableStateOf(|| false);
     let invalid = rememberMutableStateOf(|| false);
-    let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
     Column(
-        Modifier::empty()
-            .width_in(0.0, 400.0)
-            .fill_max_width()
-            .background(palette.sidebar_bg)
-            .rounded_corners(18.0)
-            .vertical_scroll(scroll, false)
-            .padding(14.0)
-            .test_tag("schedule-picker"),
+        panel.padding(14.0).test_tag("schedule-picker"),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
         move || {
             let selected = calendar.selected();

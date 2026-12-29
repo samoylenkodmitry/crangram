@@ -304,6 +304,20 @@ impl SignedIn {
         blobs: Blobs,
         answer: impl FnMut(&[u8]) -> Reply + Send + 'static,
     ) -> Self {
+        let mut app = Self::connect(Some(5), blobs, answer);
+        app.client.dispatch(ClientCommand::OpenChat(Some(CHAT)));
+        app
+    }
+
+    pub(crate) fn onboarding(answer: impl FnMut(&[u8]) -> Reply + Send + 'static) -> Self {
+        Self::connect(None, Blobs::default(), answer)
+    }
+
+    fn connect(
+        user_id: Option<i64>,
+        blobs: Blobs,
+        answer: impl FnMut(&[u8]) -> Reply + Send + 'static,
+    ) -> Self {
         let alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
         let blobs = Arc::new(blobs);
         let folder = TempDir::new().expect("a folder");
@@ -314,14 +328,13 @@ impl SignedIn {
             api_id: 1,
             api_hash: "hash".to_owned(),
             auth_key: Some(AUTH_KEY),
-            user_id: Some(5),
+            user_id,
             ..SessionRecord::default()
         })
         .expect("a session");
         let mut client = TelegramClient::new();
         client.tick();
         client.tick();
-        client.dispatch(ClientCommand::OpenChat(Some(CHAT)));
         Self {
             client,
             blobs,

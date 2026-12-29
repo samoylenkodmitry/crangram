@@ -1,5 +1,6 @@
 //! Authentication, QR login migration, DC redirection retry, and logout lifecycle.
 
+mod verification;
 use crangram_crypto::{SrpParams, compute_srp_proof};
 use crangram_mtproto::{DcId, Environment, RpcErrorInfo};
 use crangram_tl::{
@@ -7,14 +8,23 @@ use crangram_tl::{
     api::{enums, functions, types},
 };
 use cranpose_services::{fill_random, unix_time_ms, unix_time_secs};
+pub(super) use verification::{
+    VerificationRpc, change_email, on_verification, resend, submit_email,
+};
 use zeroize::Zeroize;
 
 use super::{PendingRpc, TelegramClient, sync, transfers};
 use crate::{
-    model::{AuthStage, ConnectionStatus},
+    model::{AuthStage, CodeDelivery, ConnectionStatus, JoinNotification, RegistrationTerms},
     storage::{clear_all_secret_messages, clear_drafts, clear_secrets, save_session},
     updates::{SyncState, base64url_encode, extract_user_record, format_rpc_error},
 };
+
+// Keep the challenge out of UI snapshots. Only the client completes a verified login.
+pub(super) struct PhoneChallenge {
+    phone: String,
+    hash: zeroize::Zeroizing<String>,
+}
 
 pub(crate) enum PendingAuthRetry {
     SendCode {
@@ -39,6 +49,7 @@ pub(crate) fn handle_set_api_credentials(
         c.mark_dirty();
         return;
     }
+    c.phone_challenge = None;
     c.session.api_id = api_id;
     api_hash.trim().clone_into(&mut c.session.api_hash);
     c.session.env = env;
@@ -62,6 +73,9 @@ pub(crate) fn handle_set_api_credentials(
 }
 
 pub(crate) fn handle_submit_phone(c: &mut TelegramClient, phone: String) {
+    if c.auth_busy || !matches!(c.auth_stage, AuthStage::EnterPhone { .. }) {
+        return;
+    }
     let trimmed = phone.trim().to_owned();
     if trimmed.is_empty() {
         return;
@@ -103,15 +117,21 @@ fn send_code_rpc(c: &mut TelegramClient, phone: String) {
 }
 
 pub(crate) fn handle_submit_code(c: &mut TelegramClient, code: String) {
-    let AuthStage::EnterCode {
-        ref phone,
-        ref phone_code_hash,
-    } = c.auth_stage
+    if c.auth_busy {
+        return;
+    }
+    let (AuthStage::EnterCode { delivery, .. }, Some(challenge)) =
+        (&c.auth_stage, &c.phone_challenge)
     else {
         return;
     };
-    let phone = phone.clone();
-    let phone_code_hash = phone_code_hash.clone();
+    match delivery {
+        CodeDelivery::SetUpEmail | CodeDelivery::Firebase => return,
+        CodeDelivery::ConfirmEmail(..) => return verification::confirm_email(c, code),
+        _ => {}
+    }
+    let phone = challenge.phone.clone();
+    let phone_code_hash = challenge.hash.to_string();
     let code = code.trim().to_owned();
     if code.is_empty() {
         return;
@@ -138,11 +158,22 @@ fn send_sign_in_rpc(c: &mut TelegramClient, phone: String, phone_code_hash: Stri
         phone_code_hash: phone_code_hash.clone(),
         code: code.clone(),
     });
+    let (phone_code, email_verification) = if matches!(
+        c.auth_stage,
+        AuthStage::EnterCode {
+            delivery: CodeDelivery::Email(..),
+            ..
+        }
+    ) {
+        (None, Some(verification::email_code(code.clone())))
+    } else {
+        (Some(code.clone()), None)
+    };
     let req = functions::auth::SignIn {
         phone_number: phone.clone(),
         phone_code_hash: phone_code_hash.clone(),
-        phone_code: Some(code.clone()),
-        email_verification: None,
+        phone_code,
+        email_verification,
     };
     send_auth_rpc(
         c,
@@ -197,18 +228,26 @@ pub(crate) fn request_qr_token(c: &mut TelegramClient) {
 }
 
 pub(crate) fn back_to_phone(c: &mut TelegramClient) {
+    if matches!(c.auth_stage, AuthStage::Register { .. }) && c.auth_busy {
+        return;
+    }
     if !matches!(
         c.auth_stage,
-        AuthStage::EnterPhone { .. } | AuthStage::EnterCode { .. } | AuthStage::QrLogin { .. }
+        AuthStage::Register { .. }
+            | AuthStage::EnterPhone { .. }
+            | AuthStage::EnterCode { .. }
+            | AuthStage::QrLogin { .. }
     ) {
         return;
     }
+    c.phone_challenge = None;
     // Ignore results from the abandoned screen, including an in-flight refresh.
     c.pending_rpcs.retain(|_, rpc| {
         !is_qr_request(rpc)
             && !matches!(
                 rpc,
                 PendingRpc::GetPasswordForLogin
+                    | PendingRpc::Verification(_)
                     | PendingRpc::SendCode { .. }
                     | PendingRpc::SignIn { .. }
             )
@@ -255,6 +294,7 @@ pub(crate) fn handle_log_out(c: &mut TelegramClient) {
 }
 
 pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
+    c.phone_challenge = None;
     super::voip::handle_hangup_call(c);
     c.active_call = None;
     c.call_ended_at_ms = None;
@@ -412,13 +452,25 @@ pub(crate) fn handle_migration_error(
             c.pending_auth_retry = Some(PendingAuthRetry::ExportLoginToken);
             c.auth_busy = true;
         }
-        PendingRpc::GetPasswordForLogin | PendingRpc::CheckPassword => disconnected(c),
+        PendingRpc::Verification(_)
+        | PendingRpc::SignUp
+        | PendingRpc::GetPasswordForLogin
+        | PendingRpc::CheckPassword => {
+            disconnected(c);
+        }
         _ => {}
     }
     migrate_home_dc(c, target_dc);
 }
 
 pub(crate) fn on_auth_error(c: &mut TelegramClient, error: &RpcErrorInfo) {
+    if matches!(
+        error.message.as_str(),
+        "PHONE_CODE_EXPIRED" | "PHONE_CODE_HASH_EMPTY"
+    ) {
+        c.auth_busy = false;
+        back_to_phone(c);
+    }
     fail_request(c, format_rpc_error(error));
 }
 
@@ -457,35 +509,16 @@ pub(crate) fn on_send_code(c: &mut TelegramClient, phone: String, body: &[u8]) {
     c.auth_busy = false;
     c.pending_auth_retry = None;
     match enums::auth::SentCode::from_bytes(body) {
-        Ok(enums::auth::SentCode::SentCode(sent)) => {
-            c.auth_error = None;
-            c.auth_stage = AuthStage::EnterCode {
-                phone,
-                phone_code_hash: sent.phone_code_hash,
-            };
-        }
-        Ok(enums::auth::SentCode::Success(success)) => {
-            finish_authorization(c, success.authorization);
-            return;
-        }
-        _ => {
-            c.auth_error = Some("Unexpected sendCode response".to_owned());
-        }
+        Ok(sent) => verification::apply(c, phone, sent),
+        Err(_) => fail_request(c, "Unexpected verification response".into()),
     }
-    c.mark_dirty();
 }
 
 pub(crate) fn on_sign_in(c: &mut TelegramClient, body: &[u8]) {
     c.auth_busy = false;
     c.pending_auth_retry = None;
     match enums::auth::Authorization::from_bytes(body) {
-        Ok(enums::auth::Authorization::Authorization(auth)) => {
-            finish_authorization(c, enums::auth::Authorization::Authorization(auth));
-        }
-        Ok(enums::auth::Authorization::SignUpRequired(_)) => {
-            c.auth_error = Some("This phone number is not registered on Telegram yet".to_owned());
-            c.mark_dirty();
-        }
+        Ok(auth) => finish_authorization(c, auth),
         Err(err) => {
             c.auth_error = Some(err.to_string());
             c.mark_dirty();
@@ -505,6 +538,7 @@ pub(crate) fn on_get_password(c: &mut TelegramClient, body: &[u8]) {
     let Some(mut password) = c.pending_password.take() else {
         c.auth_busy = false;
         c.auth_error = None;
+        c.phone_challenge = None;
         c.auth_stage = AuthStage::EnterPassword { hint };
         c.mark_dirty();
         return;
@@ -558,6 +592,7 @@ pub(crate) fn on_get_password(c: &mut TelegramClient, body: &[u8]) {
         }
         Err(err) => {
             c.auth_busy = false;
+            c.phone_challenge = None;
             c.auth_stage = AuthStage::EnterPassword { hint };
             c.auth_error = Some(err.to_string());
             c.mark_dirty();
@@ -610,13 +645,91 @@ pub(crate) fn on_login_token(c: &mut TelegramClient, body: &[u8]) {
     }
 }
 
-pub(crate) fn finish_authorization(c: &mut TelegramClient, auth: enums::auth::Authorization) {
-    if let enums::auth::Authorization::Authorization(inner) = auth
-        && let Some(rec) = extract_user_record(&inner.user, unix_time_secs() as i32)
+fn request_registration(c: &mut TelegramClient, terms: Option<types::help::TermsOfService>) {
+    if c.phone_challenge.is_none()
+        || !matches!(
+            c.auth_stage,
+            AuthStage::EnterCode { .. } | AuthStage::Register { .. }
+        )
     {
-        c.session.user_id = Some(rec.id);
-        c.users.insert(rec.id, rec);
+        fail_request(
+            c,
+            "Please verify your phone number before creating an account.".into(),
+        );
+        return;
     }
+    let terms = terms.map(|terms| {
+        std::sync::Arc::new(RegistrationTerms {
+            id: terms.id.data,
+            popup: terms.popup,
+            entities: crate::updates::parse_entities(&terms.text, &terms.entities),
+            text: terms.text,
+            min_age: terms.min_age_confirm,
+        })
+    });
+    c.auth_stage = AuthStage::Register { terms };
+    c.auth_error = None;
+    c.auth_busy = false;
+    c.pending_auth_retry = None;
+    c.mark_dirty();
+}
+
+pub(super) fn register(
+    c: &mut TelegramClient,
+    first_name: String,
+    last_name: String,
+    notify_contacts: JoinNotification,
+    accepted: Option<&RegistrationTerms>,
+) {
+    let (AuthStage::Register { terms }, Some(verified)) = (&c.auth_stage, &c.phone_challenge)
+    else {
+        return;
+    };
+    if c.auth_busy {
+        return;
+    }
+    if terms.as_deref() != accepted {
+        fail_request(
+            c,
+            "Review the current terms before creating your account.".into(),
+        );
+        return;
+    }
+    if first_name.trim().is_empty() {
+        fail_request(c, "Enter your first name.".into());
+        return;
+    }
+    if !c.link.is_ready() {
+        fail_request(c, "Reconnect before creating your account.".into());
+        return;
+    }
+    let req = functions::auth::SignUp {
+        phone_number: verified.phone.clone(),
+        phone_code_hash: verified.hash.to_string(),
+        first_name: first_name.trim().to_owned(),
+        last_name: last_name.trim().to_owned(),
+        no_joined_notifications: notify_contacts == JoinNotification::Silent,
+    };
+    c.auth_busy = true;
+    c.auth_error = None;
+    send_auth_rpc(c, &req, PendingRpc::SignUp);
+    c.mark_dirty();
+}
+
+fn finish_authorization(c: &mut TelegramClient, auth: enums::auth::Authorization) {
+    let inner = match auth {
+        enums::auth::Authorization::Authorization(inner) => inner,
+        enums::auth::Authorization::SignUpRequired(required) => {
+            return request_registration(c, required.terms_of_service);
+        }
+    };
+    let Some(rec) = extract_user_record(&inner.user, unix_time_secs() as i32) else {
+        fail_request(c, "Telegram returned no account details.".into());
+        return;
+    };
+    c.session.user_id = Some(rec.id);
+    c.users.insert(rec.id, rec);
+    c.phone_challenge = None;
     c.pending_password.zeroize();
     c.pending_auth_retry = None;
     c.pending_import_login_token = None;

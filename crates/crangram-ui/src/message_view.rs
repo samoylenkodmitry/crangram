@@ -417,6 +417,33 @@ fn DraftEffects(target: DraftTarget, draft: TextFieldState, vm: Handle<ChatViewM
     );
 }
 
+// The timeline draws behind both glass overlays. Only a press in its exposed area
+// should dismiss a focused field in the header or composer.
+pub(crate) fn timeline_surface(chat: Option<ChatId>, top: f32, bottom: f32) -> Modifier {
+    let surface = Modifier::empty().fill_max_size().clip_to_bounds();
+    let Some(chat) = chat else {
+        return surface;
+    };
+    let focus = local_focus_manager().current();
+    surface.pointer_input(
+        (chat, top.to_bits(), bottom.to_bits()),
+        move |pointer| async move {
+            pointer
+                .await_pointer_event_scope(|events| async move {
+                    loop {
+                        let event = events.await_pointer_event().await;
+                        if event.kind == PointerEventKind::Down
+                            && (top..events.size().height - bottom).contains(&event.position.y)
+                        {
+                            let _ = focus.clear_focus();
+                        }
+                    }
+                })
+                .await;
+        },
+    )
+}
+
 #[composable]
 pub(crate) fn MessagePane(
     chat_id: ChatId,
@@ -503,7 +530,16 @@ pub(crate) fn MessagePane(
         list_state.scroll_to_item(0, 0.0);
     }
 
-    let auto_focus = layout.auto_focus_composer && dialog.as_ref().is_none_or(|d| d.can_post);
+    let discussion_open = services
+        .get()
+        .telegram
+        .discussion()
+        .collectAsStateWithLifecycle()
+        .get()
+        .is_some();
+    let auto_focus = layout.auto_focus_composer
+        && !discussion_open
+        && dialog.as_ref().is_none_or(|d| d.can_post);
     let cf_launch = composer_focus.clone();
     CollectFlow(
         (chat_id, auto_focus, composer_state.id()),
@@ -789,7 +825,7 @@ pub(crate) fn MessagePane(
     // Viewport-based debounced read receipts: only advance read_inbox_max_id for messages
     // actually visible in the viewport after a brief dwell.
     let timeline_read = Rc::clone(&timeline);
-    let is_reading = is_active && !topics_open;
+    let is_reading = is_active && !topics_open && !discussion_open;
     CollectFlow(
         (
             target,
@@ -886,26 +922,6 @@ pub(crate) fn MessagePane(
             {
                 last_older_total.set(Some((target, total_items)));
                 vm.get().on_load_older();
-            }
-        },
-    );
-
-    let focus_manager = local_focus_manager().current();
-    let mut prev_chat_scroll: Option<(usize, i32)> = None;
-    CollectFlow(
-        chat_id,
-        snapshotFlow(move || {
-            (
-                list_state.first_visible_item_index(),
-                list_state.first_visible_item_scroll_offset().round() as i32,
-            )
-        })
-        .distinct_until_changed(),
-        move |pos| {
-            if let Some((prev_idx, prev_off)) = prev_chat_scroll.replace(pos)
-                && (prev_idx != pos.0 || (prev_off - pos.1).abs() >= 6)
-            {
-                let _ = focus_manager.clear_focus();
             }
         },
     );
@@ -1076,21 +1092,11 @@ pub(crate) fn MessagePane(
         let arrivals_box = Rc::clone(&arrivals);
 
         Box(
-            Modifier::empty()
-                .fill_max_size()
-                .clip_to_bounds()
-                .pointer_input(chat_id, move |pointer_scope| async move {
-                    pointer_scope
-                        .await_pointer_event_scope(|await_scope| async move {
-                            loop {
-                                let ev = await_scope.await_pointer_event().await;
-                                if ev.kind == PointerEventKind::Down {
-                                    let _ = focus_manager.clear_focus();
-                                }
-                            }
-                        })
-                        .await;
-                }),
+            timeline_surface(
+                (!discussion_open).then_some(chat_id),
+                top_chrome_h,
+                bottom_chrome_h,
+            ),
             BoxSpec::new(),
             move || {
                 if topics_open {

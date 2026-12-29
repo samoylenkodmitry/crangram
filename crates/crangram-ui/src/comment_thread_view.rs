@@ -19,11 +19,10 @@ use cranpose::{
         Alignment, AnimateScroll, AnimatedVisibility, Box, BoxSpec, CollectEvents, Column,
         ColumnSpec, DragAndDropTarget, DragHover, DroppedData, Key, KeyEventType, LazyColumn,
         LazyColumnSpec, LazyItems, LazyListScope, LinearArrangement, Modifier, PaddingValues,
-        Point, PointerEventKind, Row, RowSpec, Text, TextFieldState, TextWithOptions,
-        UnhandledKeyEvents, VerticalAlignment, composable, fade_in, fade_out, key,
-        local_focus_manager, remember, rememberClipboardPastes, rememberDragAndDropHover,
-        rememberLazyListState, rememberMutableStateOf, slide_in_horizontally,
-        slide_out_horizontally, unix_time_secs, window_insets,
+        Point, Row, RowSpec, Text, TextFieldState, TextWithOptions, UnhandledKeyEvents,
+        VerticalAlignment, composable, fade_in, fade_out, key, remember, rememberClipboardPastes,
+        rememberDragAndDropHover, rememberLazyListState, rememberMutableStateOf,
+        slide_in_horizontally, slide_out_horizontally, unix_time_secs, window_insets,
     },
     text::FontWeight,
     widgets::CircularProgressIndicator,
@@ -52,7 +51,7 @@ use crate::{
         HistoryAvailability, MessageActionsContext, MessageActionsDialog, MessageItemRow,
         MessagePaneDeps, MessagePaneDrop, MessageRowData, MessageSelection, ScrollToBottomOverlay,
         TimelineItem, build_timeline, find_last_editable_outgoing, format_selected_copy_text,
-        rememberEntrance, toggle_selected_id,
+        rememberEntrance, timeline_surface, toggle_selected_id,
     },
     motion::{arriving, rememberLatest, screen_fade},
     paste_handler::{
@@ -484,26 +483,6 @@ fn DiscussionPane(
         },
     );
 
-    let focus_manager = local_focus_manager().current();
-    let mut prev_disc_scroll: Option<(usize, i32)> = None;
-    CollectFlow(
-        view.target,
-        snapshotFlow(move || {
-            (
-                list_state.first_visible_item_index(),
-                list_state.first_visible_item_scroll_offset().round() as i32,
-            )
-        })
-        .distinct_until_changed(),
-        move |pos| {
-            if let Some((prev_idx, prev_off)) = prev_disc_scroll.replace(pos)
-                && (prev_idx != pos.0 || (prev_off - pos.1).abs() >= 6)
-            {
-                let _ = focus_manager.clear_focus();
-            }
-        },
-    );
-
     let bubble_max_w = (max_width_dp * 0.78).clamp(220.0, 520.0);
     let entries_jump = Rc::clone(&entries);
     let msgs_jump = Arc::clone(&messages_arc);
@@ -665,21 +644,7 @@ fn DiscussionPane(
         let newest_c = Rc::clone(&on_newest);
 
         Box(
-            Modifier::empty()
-                .fill_max_size()
-                .clip_to_bounds()
-                .pointer_input(group_chat, move |pointer_scope| async move {
-                    pointer_scope
-                        .await_pointer_event_scope(|await_scope| async move {
-                            loop {
-                                let ev = await_scope.await_pointer_event().await;
-                                if ev.kind == PointerEventKind::Down {
-                                    let _ = focus_manager.clear_focus();
-                                }
-                            }
-                        })
-                        .await;
-                }),
+            timeline_surface(Some(group_chat), top_chrome_h, bottom_chrome_h),
             BoxSpec::new(),
             move || {
                 let entries_lazy = Rc::clone(&entries_list);

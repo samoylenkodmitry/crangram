@@ -47,7 +47,10 @@ pub(crate) fn AuthView(services: Handle<AppServices>, palette: CrangramPalette) 
         false
     });
     let phone_input = remember(|| TextFieldState::new("")).with(|s| *s);
-    let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
+    let scroll = key(
+        (std::mem::discriminant(&state.auth), state.editing_api),
+        || remember(|| ScrollState::new(0.0)).with(|s| *s),
+    );
     let insets = window_insets();
     let bottom_inset = insets.safe_area.bottom.max(insets.ime.bottom);
 
@@ -73,7 +76,9 @@ pub(crate) fn AuthView(services: Handle<AppServices>, palette: CrangramPalette) 
                     .vertical_arrangement(LinearArrangement::SpacedBy(14.0))
                     .horizontal_alignment(HorizontalAlignment::CenterHorizontally),
                 move || {
-                    AuthHeader(s.connection.clone(), conn_label, palette);
+                    if !matches!(s.auth, AuthStage::Register { .. }) && insets.ime.bottom == 0.0 {
+                        AuthHeader(s.connection.clone(), conn_label, palette);
+                    }
                     if let Some(banner) = &s.status_banner {
                         StatusStrip(banner.clone(), palette, vm);
                     }
@@ -107,8 +112,21 @@ pub(crate) fn AuthView(services: Handle<AppServices>, palette: CrangramPalette) 
                                 PhoneForm(env, phone_input, s.auth_busy, s.waiting(), palette, vm);
                             }
                         }
-                        AuthStage::EnterCode { phone, .. } => {
-                            CodeForm(phone, s.auth_busy, s.can_go_back(), palette, vm);
+                        AuthStage::EnterCode { revision, .. } => {
+                            key(revision, || {
+                                crate::verification_form::CodeForm(s.clone(), palette, vm);
+                            });
+                        }
+                        AuthStage::Register { terms } => {
+                            key(terms.as_ref().map(|t| (&t.id, t.min_age, &t.text)), || {
+                                crate::registration_form::RegistrationForm(
+                                    terms.clone(),
+                                    s.auth_busy,
+                                    s.connection == ConnectionStatus::Connected,
+                                    palette,
+                                    vm,
+                                );
+                            });
                         }
                         AuthStage::EnterPassword { hint } => {
                             PasswordForm(
@@ -537,84 +555,6 @@ fn PhoneForm(
 }
 
 #[composable]
-fn CodeForm(
-    phone: String,
-    busy: bool,
-    can_go_back: bool,
-    palette: CrangramPalette,
-    vm: Handle<AuthViewModel>,
-) {
-    let code_state = remember(|| TextFieldState::new("")).with(|s| *s);
-    let error_msg = rememberMutableStateOf(|| None::<String>);
-
-    let submit = Callback::new(move || {
-        if busy {
-            return;
-        }
-        let code = code_state.text().trim().to_string();
-        if code.is_empty() || !code.chars().all(|ch| ch.is_ascii_digit() || ch == '-') {
-            error_msg.set(Some("Enter the numeric verification code.".to_string()));
-            return;
-        }
-        error_msg.set(None);
-        vm.get().on_submit_code(code);
-    });
-
-    Column(
-        Modifier::empty().fill_max_width(),
-        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
-        move || {
-            Text(
-                format!("Enter the code sent to {phone}."),
-                Modifier::empty(),
-                text_style(13.0, FontWeight::NORMAL, palette.text_secondary),
-            );
-            StyledTextField(
-                code_state,
-                InputFieldSpec::single_line("Verification code")
-                    .with_keyboard(KeyboardOptions {
-                        keyboard_type: KeyboardType::Number,
-                        ime_action: ImeAction::Done,
-                        auto_correct: false,
-                        ..KeyboardOptions::default()
-                    })
-                    .with_submit(submit.clone()),
-                Modifier::empty().fill_max_width(),
-                palette,
-            );
-            if let Some(err) = error_msg.get() {
-                Text(
-                    err,
-                    Modifier::empty(),
-                    text_style(12.0, FontWeight::MEDIUM, palette.danger_red),
-                );
-            }
-            let submit_btn = submit.clone();
-            PillButtonEnabled(
-                if busy {
-                    "Verifying…".to_string()
-                } else {
-                    "Verify".to_string()
-                },
-                palette.accent,
-                palette.text_on_accent,
-                !busy,
-                Modifier::empty().fill_max_width(),
-                move || submit_btn.call(),
-            );
-            PillButtonEnabled(
-                "Back to phone".to_string(),
-                palette.surface,
-                palette.text_secondary,
-                can_go_back,
-                Modifier::empty().fill_max_width(),
-                move || vm.get().on_back(),
-            );
-        },
-    );
-}
-
-#[composable]
 fn PasswordForm(
     hint: String,
     busy: bool,
@@ -714,7 +654,7 @@ fn QrLoginForm(
     vm: Handle<AuthViewModel>,
 ) {
     let expired = key(expires_at, || {
-        rememberMutableStateOf(|| remaining_time(expires_at).is_zero())
+        rememberMutableStateOf(|| remaining_time(qr_deadline(expires_at)).is_zero())
     });
     let matrix = if expired.get() {
         None
@@ -790,12 +730,48 @@ fn QrLoginForm(
     );
 }
 
-fn remaining_time(expires_at: i32) -> Duration {
-    let deadline = Duration::from_secs(u64::try_from(expires_at).unwrap_or_default());
-    deadline.saturating_sub(Duration::from_millis(cranpose_services::unix_time_ms()))
+fn qr_deadline(expires_at: i32) -> u64 {
+    u64::try_from(expires_at).unwrap_or_default() * 1000
 }
 
-// Only the label subscribes to the countdown. Each emission targets a whole second before expiry.
+fn remaining_time(deadline_ms: u64) -> Duration {
+    Duration::from_millis(deadline_ms.saturating_sub(cranpose_services::unix_time_ms()))
+}
+
+// Schedule each change at the server deadline's second boundary. Recompute the
+// remaining interval on resume so a suspended app skips elapsed seconds.
+#[composable]
+pub(crate) fn rememberCountdown(deadline_ms: u64, on_expire: impl Fn() + 'static) -> u64 {
+    let seconds = key(deadline_ms, || {
+        rememberMutableStateOf(|| {
+            deadline_ms
+                .saturating_sub(cranpose_services::unix_time_ms())
+                .div_ceil(1000)
+        })
+    });
+    CollectFlow(
+        deadline_ms,
+        coroflow::flow(async move |emitter| {
+            loop {
+                let left = remaining_time(deadline_ms);
+                let display = left.as_secs() + u64::from(left.subsec_nanos() != 0);
+                emitter.emit(display).await;
+                if display == 0 {
+                    break;
+                }
+                coroflow::delay(left.saturating_sub(Duration::from_secs(display - 1))).await;
+            }
+        }),
+        move |remaining| {
+            seconds.set(remaining);
+            if remaining == 0 {
+                on_expire();
+            }
+        },
+    );
+    seconds.get()
+}
+
 #[composable]
 fn QrCountdownText(
     expires_at: i32,
@@ -803,31 +779,10 @@ fn QrCountdownText(
     palette: CrangramPalette,
     on_expire: impl Fn() + 'static,
 ) {
-    let seconds = key(expires_at, || rememberMutableStateOf(|| None::<u64>));
-    CollectFlow(
-        (expires_at, connected),
-        coroflow::flow(async move |emitter| {
-            let remaining = remaining_time(expires_at);
-            let initial = remaining.as_secs() + u64::from(remaining.subsec_nanos() != 0);
-            emitter.emit(initial).await;
-            for next in (0..initial).rev() {
-                let until = remaining_time(expires_at).saturating_sub(Duration::from_secs(next));
-                coroflow::delay(until).await;
-                if remaining_time(expires_at).is_zero() {
-                    emitter.emit(0).await;
-                    break;
-                }
-                emitter.emit(next).await;
-            }
-        }),
-        move |remaining| {
-            seconds.set(Some(remaining));
-            if remaining == 0 {
-                on_expire();
-            }
-        },
-    );
-    if let Some(remaining) = seconds.get().filter(|&s| s > 0) {
+    let remaining = key(connected, || {
+        rememberCountdown(qr_deadline(expires_at), on_expire)
+    });
+    if remaining > 0 {
         Text(
             format!("Expires in {remaining}s"),
             Modifier::empty(),

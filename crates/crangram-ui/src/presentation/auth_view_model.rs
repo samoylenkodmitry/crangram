@@ -1,9 +1,11 @@
 // ViewModel for onboarding and authentication forms.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use coroflow::{FlowExt, MainScope, MutableStateFlow, SharingStarted, StateFlow, combine4};
-use crangram_client::model::{AuthStage, ClientCommand, ConnectionStatus};
+use crangram_client::model::{
+    AuthStage, ClientCommand, CodeDelivery, ConnectionStatus, JoinNotification, RegistrationTerms,
+};
 use crangram_mtproto::Environment;
 
 use crate::data::{AuthSlice, TelegramRepository};
@@ -30,6 +32,7 @@ impl AuthViewState {
         self.editing_api
             || matches!(self.auth, AuthStage::QrLogin { .. })
             || (matches!(self.auth, AuthStage::EnterPhone { .. }) && self.waiting())
+            || (matches!(self.auth, AuthStage::Register { .. }) && !self.auth_busy)
             || (matches!(self.auth, AuthStage::EnterCode { .. })
                 && (!self.auth_busy || self.waiting()))
     }
@@ -111,7 +114,51 @@ impl AuthViewModel {
     }
 
     pub(crate) fn on_submit_code(&self, code: String) {
-        self.telegram.dispatch(ClientCommand::SubmitCode { code });
+        let state = self.telegram.auth().value();
+        if state.auth_busy {
+            return;
+        }
+        let AuthStage::EnterCode { delivery, .. } = &state.auth else {
+            return;
+        };
+        match delivery {
+            CodeDelivery::Firebase => {}
+            CodeDelivery::SetUpEmail => self
+                .telegram
+                .dispatch(ClientCommand::SubmitLoginEmail { email: code }),
+            _ => self.telegram.dispatch(ClientCommand::SubmitCode { code }),
+        }
+    }
+
+    pub(crate) fn on_resend_code(&self) {
+        self.telegram.dispatch(ClientCommand::ResendCode);
+    }
+
+    pub(crate) fn on_change_email(&self) {
+        self.telegram.dispatch(ClientCommand::ChangeLoginEmail);
+    }
+
+    pub(crate) fn on_register(
+        &self,
+        first_name: String,
+        last_name: String,
+        notify_contacts: JoinNotification,
+        accepted_terms: Option<Arc<RegistrationTerms>>,
+    ) {
+        let state = self.telegram.auth().value();
+        if let AuthStage::Register { terms } = state.auth
+            && terms == accepted_terms
+            && !state.auth_busy
+            && !first_name.trim().is_empty()
+            && self.telegram.connection().value() == ConnectionStatus::Connected
+        {
+            self.telegram.dispatch(ClientCommand::RegisterAccount {
+                first_name,
+                last_name,
+                notify_contacts,
+                accepted_terms,
+            });
+        }
     }
 
     pub(crate) fn on_submit_password(&self, password: String) {

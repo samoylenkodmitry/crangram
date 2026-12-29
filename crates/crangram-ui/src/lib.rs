@@ -42,6 +42,7 @@ mod presentation;
 #[cfg(feature = "preview")]
 mod preview;
 mod reading_order;
+mod registration_form;
 mod save_files;
 mod schedule_picker;
 mod scheduled_view;
@@ -52,6 +53,7 @@ mod settings_view;
 mod tab_lens;
 mod theme;
 mod tide;
+mod verification_form;
 mod wallpaper;
 mod widgets;
 
