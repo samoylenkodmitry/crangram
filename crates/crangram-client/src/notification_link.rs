@@ -1,0 +1,121 @@
+//! Account-scoped destinations for local notifications.
+
+use std::fmt;
+
+use crangram_mtproto::Environment;
+use crangram_voip::protocol::CallId;
+
+use crate::{AccountProfile, ChatId, deep_link::positive};
+
+const PREFIX: &str = "crangram://notification/";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Target {
+    Message {
+        chat: ChatId,
+        id: i32,
+        topic: Option<i32>,
+    },
+    Secret(i32),
+    Call(CallId),
+}
+
+/// The destination of a local alert. The link contains no message text or access hash.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NotificationLink {
+    pub(crate) owner: i64,
+    pub(crate) environment: Environment,
+    pub(crate) target: Target,
+}
+
+impl NotificationLink {
+    /// Resolves a tap for this signed-in account. A link cannot issue a Telegram action.
+    #[must_use]
+    pub fn for_profile(input: &str, profile: &AccountProfile) -> Option<Self> {
+        let mut path = input.strip_prefix(PREFIX)?.split('/');
+        let environment = match path.next()? {
+            "test" => Environment::Test,
+            "production" => Environment::Production,
+            _ => return None,
+        };
+        let owner = positive(path.next()?)?;
+        if owner != profile.user_id || environment_name(environment) != profile.environment {
+            return None;
+        }
+        let kind = path.next()?;
+        let peer = path.next()?;
+        let target = match kind {
+            "call" => Target::Call(CallId(peer.parse().ok()?)),
+            "secret" => Target::Secret(peer.parse().ok()?),
+            _ => {
+                let peer: i64 = positive(peer)?;
+                let chat = match kind {
+                    "user" => ChatId::User(peer),
+                    "group" => ChatId::Group(peer),
+                    "channel" if peer.checked_add(ChatId::CHANNEL_OFFSET).is_some() => {
+                        ChatId::Channel(peer)
+                    }
+                    _ => return None,
+                };
+                let id = positive(path.next()?)?;
+                let topic = match (chat, path.next()) {
+                    (_, None) => None,
+                    (ChatId::Channel(_), Some(topic)) => Some(positive(topic)?),
+                    _ => return None,
+                };
+                Target::Message { chat, id, topic }
+            }
+        };
+        if path.next().is_some() {
+            return None;
+        }
+        Some(Self {
+            owner,
+            environment,
+            target,
+        })
+    }
+
+    /// The incoming call to expand, if this notification is for a call.
+    #[must_use]
+    pub fn call_id(self) -> Option<CallId> {
+        if let Target::Call(id) = self.target {
+            Some(id)
+        } else {
+            None
+        }
+    }
+}
+
+pub(crate) fn environment_name(env: Environment) -> &'static str {
+    match env {
+        Environment::Production => "Production",
+        Environment::Test => "Test",
+    }
+}
+
+impl fmt::Display for NotificationLink {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let env = match self.environment {
+            Environment::Production => "production",
+            Environment::Test => "test",
+        };
+        write!(f, "{PREFIX}{env}/{}/", self.owner)?;
+        match self.target {
+            Target::Call(CallId(id)) => write!(f, "call/{id}"),
+            Target::Secret(id) => write!(f, "secret/{id}"),
+            Target::Message { chat, id, topic } => {
+                match chat {
+                    ChatId::User(user) => write!(f, "user/{user}/{id}")?,
+                    ChatId::Group(group) => write!(f, "group/{group}/{id}")?,
+                    ChatId::Channel(channel) => write!(f, "channel/{channel}/{id}")?,
+                    ChatId::Secret(secret) => return write!(f, "secret/{secret}"),
+                }
+                if let Some(topic) = topic {
+                    write!(f, "/{topic}")?;
+                }
+                Ok(())
+            }
+        }
+    }
+}

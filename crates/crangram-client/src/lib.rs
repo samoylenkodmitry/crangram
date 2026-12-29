@@ -21,6 +21,8 @@ pub use media_stream::MediaStream;
 mod message_quote;
 pub use message_quote::MessageQuote;
 pub mod model;
+mod notification_link;
+pub use notification_link::NotificationLink;
 pub mod qr;
 mod rich_message;
 pub mod rich_text;

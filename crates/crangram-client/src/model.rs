@@ -202,6 +202,8 @@ pub enum ChatId {
 }
 
 impl ChatId {
+    pub(crate) const CHANNEL_OFFSET: i64 = 1_000_000_000_000;
+
     /// Whether this chat uses client-client end-to-end encryption.
     pub const fn is_secret(self) -> bool {
         matches!(self, Self::Secret(_))
@@ -212,7 +214,7 @@ impl ChatId {
         match self {
             Self::User(id) => id,
             Self::Group(id) => -id,
-            Self::Channel(id) => -(1_000_000_000_000 + id),
+            Self::Channel(id) => -(Self::CHANNEL_OFFSET + id),
             Self::Secret(id) => (1_i64 << 50) + id as i64,
         }
     }
@@ -1636,6 +1638,8 @@ pub enum ClientCommand {
     },
     /// Resolves and opens a `@username`, `t.me/` link, or `t.me/+invite` link in-app.
     OpenTelegramLink(String),
+    /// Navigate to the local notification after verifying the active account.
+    OpenNotification(crate::NotificationLink),
     /// Fetches all active Telegram device sessions (`account.getAuthorizations`).
     LoadActiveSessions,
     /// Terminates one remote Telegram session by its authorization hash.

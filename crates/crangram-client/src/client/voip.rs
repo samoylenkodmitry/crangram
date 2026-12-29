@@ -561,7 +561,7 @@ fn begin_incoming_call(c: &mut TelegramClient, req: types::PhoneCallRequested, p
         || format!("User {}", req.admin_id),
         UserRecord::display_name,
     );
-    c.maybe_notify(&peer_name, "Incoming call", ChatId::User(req.admin_id));
+    super::notifications::incoming_call(c, req.id, &peer_name);
     c.call_ended_at_ms = None;
     c.active_call = Some(ActiveCall {
         session,

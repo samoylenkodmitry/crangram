@@ -369,6 +369,7 @@ pub(crate) fn on_forum_topics(c: &mut TelegramClient, chat: ChatId, body: &[u8])
     let Some(list) = c.forum_topics.get_mut(&key) else {
         return;
     };
+    c.mutes.observe_topics(&response.topics);
     list.apply_page(
         response,
         &c.users,
@@ -522,13 +523,7 @@ pub(crate) fn on_forum_topic_messages(
     sync::ingest_users_chats(c, &users, &chats);
     let now_secs = unix_time_secs() as i32;
     for msg in raw_msgs.iter().rev() {
-        sync::ingest_message(
-            c,
-            msg,
-            now_secs,
-            sync::SyncNotify::Silent,
-            messaging::MessageOrigin::History,
-        );
+        sync::ingest_message(c, msg, now_secs, messaging::MessageOrigin::History);
     }
     if let Some(target) = target {
         let target = i64::from(target);

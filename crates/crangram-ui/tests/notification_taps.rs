@@ -1,0 +1,179 @@
+//! Notification delivery before the first route and while a call is minimized.
+
+#![cfg(feature = "preview")]
+
+#[path = "support/call.rs"]
+mod call;
+mod support;
+
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+use coroflow::{MutableStateFlow, TestScheduler};
+use crangram_client::{AccountProfile, AuthStage, ClientCommand};
+use crangram_mtproto::Environment;
+use crangram_ui::PreviewCommands;
+use crangram_voip::protocol::CallState;
+use cranpose_services::{
+    Notifier, NotifyRequest, clear_opened_links, clear_platform_notifier,
+    publish_notification_permission, publish_opened_link, set_platform_notifier,
+};
+use support::{CHAT, SENT, conversation, render_commands};
+
+// Both roots subscribe to the platform's process-wide inbox.
+static HOST: Mutex<()> = Mutex::new(());
+fn profile() -> AccountProfile {
+    AccountProfile {
+        user_id: 7,
+        first_name: "Test".into(),
+        last_name: String::new(),
+        username: None,
+        phone: None,
+        dc_id: 2,
+        environment: "Production".into(),
+        secret_chat_count: 0,
+        cached_blobs: 0,
+        push_status: "Local only".into(),
+        avatar_bytes: None,
+    }
+}
+
+const MESSAGE: &str = "crangram://notification/production/7/user/1/1";
+
+#[test]
+fn launch_waits_for_sign_in_and_live_taps_respect_the_account_and_call() {
+    let _guard = HOST.lock().unwrap_or_else(PoisonError::into_inner);
+    clear_opened_links();
+    publish_opened_link(MESSAGE);
+    let mut snap = conversation();
+    snap.auth = AuthStage::EnterPhone {
+        env: Environment::Production,
+    };
+    snap.active_chat = None;
+    let updates = MutableStateFlow::new(snap.clone());
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let captured = Rc::clone(&commands);
+    let feed = updates.clone();
+    let observer = PreviewCommands::new(move |cmd| {
+        if let ClientCommand::OpenNotification(link) = cmd {
+            captured.borrow_mut().push(link.to_string());
+            let mut next = feed.value();
+            next.active_chat = Some(CHAT);
+            feed.set(next);
+        }
+        assert!(!matches!(
+            cmd,
+            ClientCommand::AcceptCall | ClientCommand::HangupCall
+        ));
+    })
+    .with_snapshots(updates.as_state_flow());
+    let time = Rc::new(TestScheduler::new());
+    let mut robot = render_commands(snap.clone(), observer, Some(Rc::clone(&time)));
+    robot.set_viewport(320, 640);
+    time.run_current();
+    robot.wait_for_motion();
+    robot.find_by_text("Change API Credentials").assert_exists();
+    assert!(commands.borrow().is_empty());
+    snap.auth = AuthStage::Authorized;
+    updates.set(snap.clone());
+    time.run_current();
+    robot.wait_for_motion();
+    assert!(commands.borrow().is_empty());
+    snap.profile = Some(profile());
+    updates.set(snap);
+    time.run_current();
+    robot.wait_for_motion();
+    assert_eq!(*commands.borrow(), [MESSAGE]);
+    assert_eq!(updates.value().active_chat, Some(CHAT));
+    time.run_current();
+    robot.wait_for_motion();
+    robot.find_by_text(SENT).assert_exists();
+    publish_opened_link("crangram://notification/production/8/user/1/1");
+    publish_opened_link("crangram://notification/test/7/user/1/1");
+    let topic = "crangram://notification/production/7/channel/8/41/9";
+    publish_opened_link(topic);
+    time.run_current();
+    robot.wait_for_motion();
+    assert_eq!(*commands.borrow(), [MESSAGE, topic]);
+
+    let mut snap = updates.value();
+    let mut call = call::incoming();
+    call.state = CallState::Active;
+    snap.active_call = Some(call);
+    updates.set(snap);
+    time.run_current();
+    robot.wait_for_motion();
+    assert!(robot.find_by_text("Minimize").click());
+    time.run_current();
+    robot.wait_for_motion();
+    publish_opened_link("crangram://notification/production/7/call/2");
+    time.run_current();
+    robot.wait_for_motion();
+    robot.find_by_text("Expand").assert_exists();
+    publish_opened_link("crangram://notification/production/7/call/1");
+    robot.advance_time(0);
+    time.run_current();
+    robot.wait_for_motion();
+    robot.find_by_text("Minimize").assert_exists();
+    assert_eq!(*commands.borrow(), [MESSAGE, topic]);
+}
+
+#[derive(Default)]
+struct Alerts {
+    requested: AtomicBool,
+    granted: AtomicBool,
+}
+
+impl Notifier for Alerts {
+    fn request_permission(&self) {
+        self.requested.store(true, Ordering::Relaxed);
+    }
+
+    fn allowed(&self) -> bool {
+        self.granted.load(Ordering::Relaxed)
+    }
+
+    fn notify(&self, _: NotifyRequest) {}
+    fn cancel(&self, _: &str) {}
+}
+
+struct Restore;
+impl Drop for Restore {
+    fn drop(&mut self) {
+        clear_platform_notifier();
+    }
+}
+
+#[test]
+fn settings_request_is_explicit_and_tracks_the_platform_answer() {
+    let _guard = HOST.lock().unwrap_or_else(PoisonError::into_inner);
+    let alerts = Arc::new(Alerts::default());
+    set_platform_notifier(Arc::<Alerts>::clone(&alerts));
+    let _restore = Restore;
+    let mut snapshot = conversation();
+    snapshot.active_chat = None;
+    snapshot.profile = Some(profile());
+    let mut robot = support::render(snapshot, |_| {});
+    assert!(robot.find_by_tag("open-settings-btn").click());
+    robot.wait_for_motion();
+    assert!(!alerts.requested.load(Ordering::Relaxed));
+    assert!(robot.find_by_text("Allow notifications").click());
+    robot.wait_for_motion();
+    assert!(alerts.requested.load(Ordering::Relaxed));
+    assert!(!robot.find_by_text("Local only").exists());
+    alerts.granted.store(true, Ordering::Relaxed);
+    publish_notification_permission();
+    robot.wait_for_motion();
+    robot.find_by_text("Local only").assert_exists();
+    assert!(!robot.find_by_text("Allow notifications").exists());
+    alerts.granted.store(false, Ordering::Relaxed);
+    publish_notification_permission();
+    robot.wait_for_motion();
+    robot.find_by_text("Allow notifications").assert_exists();
+}

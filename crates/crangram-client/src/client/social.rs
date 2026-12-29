@@ -186,7 +186,8 @@ pub(super) fn on_resolved_username(c: &mut TelegramClient, destination: Destinat
     open_destination(c, peer_to_chat_id(&resolved.peer), destination);
 }
 
-fn open_destination(c: &mut TelegramClient, chat: ChatId, destination: Destination) {
+pub(super) fn open_destination(c: &mut TelegramClient, chat: ChatId, destination: Destination) {
+    c.pending_notification = None;
     ensure_dialog_exists(c, chat);
     c.mark_dirty_slices(DirtySlices::DIALOGS);
     super::discussion::close(c);

@@ -8,11 +8,7 @@ use crangram_tl::{
 };
 use cranpose_services::unix_time_secs;
 
-use super::{
-    PendingRpc, TelegramClient,
-    messaging::MessageOrigin,
-    sync::{self, SyncNotify},
-};
+use super::{PendingRpc, TelegramClient, messaging::MessageOrigin, sync};
 use crate::{
     model::{
         ChatId, ChatSearchHit, DirtySlices, InChatSearchState, MessagePinAction,
@@ -410,7 +406,7 @@ pub(crate) fn on_jump_history(c: &mut TelegramClient, chat: ChatId, target_id: i
     sync::ingest_users_chats(c, &users, &chats);
     let now_secs = unix_time_secs() as i32;
     for raw in &messages {
-        sync::ingest_message(c, raw, now_secs, SyncNotify::Silent, MessageOrigin::History);
+        sync::ingest_message(c, raw, now_secs, MessageOrigin::History);
     }
     if c.active_chat == Some(chat) {
         if c.messages

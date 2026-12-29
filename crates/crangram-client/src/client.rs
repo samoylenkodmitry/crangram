@@ -12,6 +12,8 @@ mod expressions;
 mod file_reference;
 mod forwarding;
 mod messaging;
+mod mutes;
+mod notifications;
 mod scheduled;
 mod scheduled_text;
 mod secret;
@@ -41,8 +43,8 @@ use crangram_voip::{
     tgcalls::TgCallsSession,
 };
 use cranpose_services::{
-    BackgroundWorkLease, InboxObserver, NotifyRequest, UdpSocketHandle, default_notifier,
-    fill_random, observe_push_payloads, push_token, request_push_registration, unix_time_ms,
+    BackgroundWorkLease, InboxObserver, UdpSocketHandle, fill_random, observe_push_payloads,
+    push_token, request_push_registration, unix_time_ms,
 };
 use sync::{ArchiveState, DialogPageMode, MuteState, PinState};
 use transfers::MediaDcLink;
@@ -398,7 +400,8 @@ pub struct TelegramClient {
     pub(crate) status_banner: Option<String>,
     pub(crate) dark_theme_override: Option<bool>,
     last_ttl_tick_ms: u64,
-    notify_counter: u64,
+    mutes: mutes::Mutes,
+    pending_notification: Option<crate::NotificationLink>,
     dirty_rebuild: DirtySlices,
     dirty_publish: DirtySlices,
     cached_snapshot: AppSnapshot,
@@ -579,7 +582,8 @@ impl TelegramClient {
             status_banner: None,
             dark_theme_override,
             last_ttl_tick_ms: 0,
-            notify_counter: 0,
+            mutes: mutes::Mutes::default(),
+            pending_notification: None,
             dirty_rebuild: DirtySlices::ALL,
             dirty_publish: DirtySlices::ALL,
             cached_snapshot: empty_snapshot(),
@@ -613,7 +617,11 @@ impl TelegramClient {
             }
             ClientCommand::Scheduled(chat, action) => scheduled::dispatch(self, chat, action),
             ClientCommand::Discussion(target, action) => discussion::dispatch(self, target, action),
-            ClientCommand::OpenChat(chat) => sync::handle_open_chat(self, chat),
+            ClientCommand::OpenChat(chat) => {
+                self.pending_notification = None;
+                sync::handle_open_chat(self, chat);
+            }
+            ClientCommand::OpenNotification(link) => notifications::open(self, link),
             ClientCommand::RefreshDialogs => sync::request_initial_sync(self),
             ClientCommand::LoadMoreDialogs => sync::handle_load_more_dialogs(self),
             ClientCommand::RetryHistory => {
@@ -756,6 +764,7 @@ impl TelegramClient {
                 social::handle_create_channel(self, title, about, kind);
             }
             ClientCommand::OpenTelegramLink(link) => {
+                self.pending_notification = None;
                 social::handle_open_telegram_link(self, link);
             }
             ClientCommand::LoadActiveSessions => social::handle_load_active_sessions(self),
@@ -789,6 +798,7 @@ impl TelegramClient {
                 self.mark_dirty_slices(DirtySlices::MESSAGES);
             }
             ClientCommand::SelectForumTopic { chat, topic_id } => {
+                self.pending_notification = None;
                 expressions::handle_select_forum_topic(self, chat, topic_id);
             }
             ClientCommand::RefreshForumTopics(chat) => {
@@ -1327,6 +1337,7 @@ impl TelegramClient {
                 } else {
                     self.dialogs_loading = false;
                 }
+                notifications::resume(self);
                 log::warn!("messages.getDialogs failed: {error}");
                 self.status_banner = Some(format_rpc_error(&error));
                 self.mark_dirty();
@@ -1532,15 +1543,6 @@ impl TelegramClient {
             self.status_banner = Some(reason);
             self.mark_dirty();
         }
-    }
-
-    pub(crate) fn maybe_notify(&mut self, title: &str, body: &str, chat: ChatId) {
-        if self.active_chat == Some(chat) {
-            return;
-        }
-        self.notify_counter = self.notify_counter.wrapping_add(1);
-        let req = NotifyRequest::new(format!("cg_{}", self.notify_counter), title, body);
-        default_notifier().notify(req);
     }
 
     pub(crate) fn persist_sync(&mut self) {

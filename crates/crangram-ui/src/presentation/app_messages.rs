@@ -1,7 +1,10 @@
 // Root one-shot event bus coordinating overlays, chat dismissal, and search focus across ViewModels.
 
 use coroflow::{MutableSharedFlow, SharedFlow};
-use crangram_client::{ChatId, DiscussionTarget};
+use crangram_client::{ChatId, DiscussionTarget, NotificationLink};
+
+use super::CallViewModel;
+use crate::data::TelegramRepository;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AttachmentKind {
@@ -52,7 +55,7 @@ impl AppMessages {
         self.events.as_shared_flow()
     }
 
-    pub(crate) fn open_link(&self, telegram: &crate::data::TelegramRepository, input: String) {
+    pub(crate) fn open_link(&self, telegram: &TelegramRepository, input: String) {
         use crangram_client::{ClientCommand, TelegramDeepLink, parse_telegram_link};
         match parse_telegram_link(&input) {
             Some(TelegramDeepLink::Invite { .. }) => {
@@ -61,6 +64,28 @@ impl AppMessages {
             Some(_) => telegram.dispatch(ClientCommand::OpenTelegramLink(input)),
             None => {}
         }
+    }
+
+    pub(crate) fn open_notification(
+        telegram: &TelegramRepository,
+        calls: &CallViewModel,
+        input: &str,
+    ) -> bool {
+        let Some(link) = telegram
+            .profile()
+            .value()
+            .and_then(|profile| NotificationLink::for_profile(input, &profile))
+        else {
+            return false;
+        };
+        if let Some(id) = link.call_id() {
+            return calls.on_notification(id);
+        }
+        if calls.call().value().is_some() {
+            calls.on_set_minimized(true);
+        }
+        telegram.dispatch(crangram_client::ClientCommand::OpenNotification(link));
+        true
     }
 
     pub(crate) fn send(&self, event: AppEvent) {
