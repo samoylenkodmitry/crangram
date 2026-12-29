@@ -62,6 +62,7 @@ pub(crate) type Answer = dyn FnMut(&[u8]) -> Reply + Send;
 
 /// The sockets of a process with one data center behind each address.
 pub(crate) struct FakeDc {
+    update: Arc<Mutex<Option<Vec<u8>>>>,
     answer: Arc<Mutex<Box<Answer>>>,
 }
 
@@ -69,6 +70,7 @@ impl FakeDc {
     pub(crate) fn new(answer: impl FnMut(&[u8]) -> Reply + Send + 'static) -> Self {
         Self {
             answer: Arc::new(Mutex::new(Box::new(answer))),
+            update: Arc::default(),
         }
     }
 }
@@ -81,6 +83,8 @@ impl SocketProvider for FakeDc {
     fn connect_tcp(&self, _: SocketAddr) -> Result<TcpStreamHandle, SocketError> {
         Ok(TcpStreamHandle::new(Connection {
             answer: Arc::clone(&self.answer),
+            update: Arc::clone(&self.update),
+            destination: None,
             received: Vec::new(),
             ciphers: None,
             replies: VecDeque::new(),
@@ -120,6 +124,8 @@ fn cipher(key_and_iv: &[u8]) -> Aes256Ctr {
 }
 
 struct Connection {
+    update: Arc<Mutex<Option<Vec<u8>>>>,
+    destination: Option<(i64, i64)>,
     answer: Arc<Mutex<Box<Answer>>>,
     received: Vec<u8>,
     ciphers: Option<Ciphers>,
@@ -166,6 +172,7 @@ impl Connection {
         let mut head = TlReader::new(&plain);
         let salt = head.read_i64().expect("a salt");
         let session = head.read_i64().expect("a session");
+        self.destination = Some((salt, session));
         let request = head.read_i64().expect("a message id");
         head.read_i32().expect("a sequence number");
         let len = head.read_i32().expect("a length");
@@ -243,6 +250,12 @@ impl TcpConnection for Connection {
     }
 
     fn try_read(&mut self, buf: &mut [u8]) -> Result<usize, SocketError> {
+        if let Some((salt, session)) = self.destination {
+            let update = self.update.lock().expect("server update").take();
+            if let Some(body) = update {
+                self.reply(salt, session, &body);
+            }
+        }
         if self.replies.is_empty() {
             return Err(SocketError::WouldBlock);
         }
@@ -291,6 +304,7 @@ pub(crate) const CHAT: ChatId = ChatId::User(77);
 
 /// A client that is signed in to a data center in memory and shows [`CHAT`].
 pub(crate) struct SignedIn {
+    update: Arc<Mutex<Option<Vec<u8>>>>,
     pub(crate) client: TelegramClient,
     pub(crate) blobs: Arc<Blobs>,
     _folder: TempDir,
@@ -329,7 +343,9 @@ impl SignedIn {
         let folder = TempDir::new().expect("a folder");
         folders::install(folder.path());
         set_platform_blob_store(Arc::<Blobs>::clone(&blobs));
-        set_platform_sockets(Arc::new(FakeDc::new(answer)));
+        let server = FakeDc::new(answer);
+        let update = Arc::clone(&server.update);
+        set_platform_sockets(Arc::new(server));
         save_session(&SessionRecord {
             api_id: 1,
             api_hash: "hash".to_owned(),
@@ -344,9 +360,20 @@ impl SignedIn {
         Self {
             client,
             blobs,
+            update,
             _folder: folder,
             _alone: alone,
         }
+    }
+
+    /// Pushes a live event through the in-memory connection without an outgoing RPC.
+    pub(crate) fn deliver(&mut self, update: Vec<u8>) {
+        *self.update.lock().expect("server update") = Some(update);
+        self.client.tick();
+        assert!(
+            self.update.lock().expect("server update").is_none(),
+            "client missed update"
+        );
     }
 
     /// Runs the client until `done` or until half a minute is over.

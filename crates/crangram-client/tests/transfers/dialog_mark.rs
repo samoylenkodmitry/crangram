@@ -8,7 +8,7 @@ use crangram_tl::{
 };
 
 use super::{
-    dialogs::{deliver, forum_dialogs, forum_peer},
+    dialogs::{forum_dialogs, forum_peer},
     forum::FORUM,
     support::{Reply, SignedIn, blobs::lock, calls},
 };
@@ -167,27 +167,20 @@ fn a_rejected_clear_restores_the_downloaded_mark_and_folder_badge() {
 #[test]
 fn other_devices_update_the_dialog_but_saved_message_marks_are_separate() {
     let mut changes = [(true, None), (false, Some(forum_peer())), (false, None)].into_iter();
-    let mut app = open(false, move |query| {
-        if calls::<functions::messages::ToggleDialogPin>(query) {
-            let (unread, saved_peer_id) = changes.next().expect("device event");
-            return Reply::Update(
-                types::UpdateShort {
-                    update: enums::Update::DialogUnreadMark(types::UpdateDialogUnreadMark {
-                        unread,
-                        saved_peer_id,
-                        peer: enums::DialogPeer::DialogPeer(types::DialogPeer {
-                            peer: forum_peer(),
-                        }),
-                    }),
-                    date: 1,
-                }
-                .to_bytes(),
-            );
-        }
-        Reply::Silence
-    });
+    let mut app = open(false, |_| Reply::Silence);
     for expected in [true, true, false] {
-        deliver(&mut app);
+        let (unread, saved_peer_id) = changes.next().expect("device event");
+        app.deliver(
+            types::UpdateShort {
+                update: enums::Update::DialogUnreadMark(types::UpdateDialogUnreadMark {
+                    unread,
+                    saved_peer_id,
+                    peer: enums::DialogPeer::DialogPeer(types::DialogPeer { peer: forum_peer() }),
+                }),
+                date: 1,
+            }
+            .to_bytes(),
+        );
         check(&app, expected);
     }
 }

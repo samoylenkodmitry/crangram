@@ -14,18 +14,15 @@ use crangram_tl::{
 use cranpose_services::{BlobStore, MediaByteSource, MediaCache, ProgressiveMedia};
 use tempfile::TempDir;
 
-use crate::{
-    dialogs::deliver,
-    support::{
-        CHAT, Reply, SignedIn,
-        blobs::{Blobs, lock},
-        calls,
-        cinema::{
-            Asked, FILM, PART, cinema, film, film_message, film_message_of, play, read, settle,
-            stream, wait_for_film, wait_for_whole_film,
-        },
-        file, file_part, history,
+use crate::support::{
+    CHAT, Reply, SignedIn,
+    blobs::{Blobs, lock},
+    calls,
+    cinema::{
+        Asked, FILM, PART, cinema, film, film_message, film_message_of, play, read, settle, stream,
+        wait_for_film, wait_for_whole_film,
     },
+    file, file_part, history,
 };
 
 const COPY: i32 = 42;
@@ -141,24 +138,19 @@ fn a_file_over_64_mebibytes_goes_to_the_save_dialog() {
 // Asks for the file of the film and sends `change` to the client while the file loads.
 fn save_while_the_message_changes(change: enums::Update, changed: impl Fn(&[ChatMessage]) -> bool) {
     let size = (16 << 20) + 5;
-    let (asked, mut film_answer) = cinema(size, |_| None);
+    let (asked, film_answer) = cinema(size, |_| None);
     let update = types::UpdateShort {
         update: change,
         date: 1,
     };
-    let mut app = SignedIn::new(move |query: &[u8]| {
-        if calls::<functions::messages::ToggleDialogPin>(query) {
-            return Reply::Update(update.to_bytes());
-        }
-        film_answer(query)
-    });
+    let mut app = SignedIn::new(film_answer);
     wait_for_film(&mut app);
 
     app.client.dispatch(ClientCommand::RequestExportMedia {
         chat: CHAT,
         message_id: i64::from(FILM),
     });
-    deliver(&mut app);
+    app.deliver(update.to_bytes());
     assert!(app.tick_until(|client| changed(&client.snapshot_ref().active_messages)));
     let state = app.client.snapshot_ref();
     assert_eq!(state.downloads.len(), 1, "the file still loads");

@@ -10,9 +10,9 @@ use crangram_tl::{
 use cranpose_services::{Notifier, NotifyRequest, clear_platform_notifier, set_platform_notifier};
 
 use super::{
-    dialogs::{deliver, forum_dialogs, forum_peer, settings},
+    dialogs::{forum_dialogs, forum_peer, settings},
     forum::{self, FORUM},
-    support::{CHAT, Reply, SignedIn, blobs::lock, calls},
+    support::{CHAT, Reply, SignedIn, blobs::lock},
 };
 
 #[derive(Default)]
@@ -76,6 +76,22 @@ fn remote_mute(until: i32) -> Vec<u8> {
 }
 
 #[test]
+fn a_live_message_and_its_replay_while_history_loads_make_one_row() {
+    let mut app = SignedIn::new(|query| {
+        if functions::messages::GetHistory::from_bytes(query).is_ok() {
+            return Reply::Update(message(11));
+        }
+        Reply::Silence
+    });
+    app.client.tick();
+    assert_eq!(app.client.snapshot_ref().active_messages.len(), 1);
+    app.deliver(message(11));
+    let rows = &app.client.snapshot_ref().active_messages;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, 11);
+}
+
+#[test]
 fn muted_and_replayed_messages_still_reach_history_without_an_alert() {
     let mut incoming = [
         message(11),
@@ -88,17 +104,12 @@ fn muted_and_replayed_messages_still_reach_history_without_an_alert() {
         message(15),
     ]
     .into_iter();
-    let mut app = SignedIn::new(move |query| {
-        if calls::<functions::messages::ToggleDialogPin>(query) {
-            return Reply::Update(incoming.next().expect("one live update"));
-        }
-        Reply::Silence
-    });
+    let mut app = SignedIn::new(|_| Reply::Silence);
     let alerts = Arc::new(Alerts::default());
     set_platform_notifier(Arc::<Alerts>::clone(&alerts));
     let _guard = NotificationHost;
 
-    deliver(&mut app);
+    app.deliver(incoming.next().expect("server event"));
     assert_eq!(app.client.snapshot().active_messages.len(), 1);
     assert!(lock(&alerts.0).is_empty());
     app.client.dispatch(ClientCommand::OpenChat(None));
@@ -106,7 +117,7 @@ fn muted_and_replayed_messages_still_reach_history_without_an_alert() {
         chat: CHAT,
         muted: true,
     });
-    deliver(&mut app);
+    app.deliver(incoming.next().expect("server event"));
     let snapshot = app.client.snapshot();
     assert!(snapshot.dialogs[0].muted);
     assert_eq!(snapshot.dialogs[0].unread_count, 1);
@@ -115,8 +126,8 @@ fn muted_and_replayed_messages_still_reach_history_without_an_alert() {
         chat: CHAT,
         muted: false,
     });
-    deliver(&mut app);
-    deliver(&mut app);
+    app.deliver(incoming.next().expect("server event"));
+    app.deliver(incoming.next().expect("server event"));
     assert_eq!(lock(&alerts.0).len(), 1);
     let alert = lock(&alerts.0).pop().expect("a single alert");
     assert_eq!(alert.body, "Example 13");
@@ -128,13 +139,13 @@ fn muted_and_replayed_messages_still_reach_history_without_an_alert() {
     profile.user_id += 1;
     assert!(NotificationLink::for_profile(&uri, &profile).is_none());
 
-    deliver(&mut app);
+    app.deliver(incoming.next().expect("server event"));
     assert!(app.client.snapshot().dialogs[0].muted);
-    deliver(&mut app);
+    app.deliver(incoming.next().expect("server event"));
     assert!(lock(&alerts.0).is_empty());
-    deliver(&mut app);
+    app.deliver(incoming.next().expect("server event"));
     assert!(!app.client.snapshot().dialogs[0].muted);
-    deliver(&mut app);
+    app.deliver(incoming.next().expect("server event"));
     assert_eq!(lock(&alerts.0).len(), 1);
     assert_ne!(lock(&alerts.0)[0].id, uri);
     app.client.dispatch(ClientCommand::OpenNotification(link));
@@ -196,9 +207,6 @@ fn cold_tap_waits_for_archived_forum_and_live_tap_opens_general() {
                 .to_bytes()
             });
         }
-        if calls::<functions::messages::ToggleDialogPin>(query) {
-            return Reply::Update(incoming.next().expect("a forum event"));
-        }
         Reply::Silence
     });
     let alerts = Arc::new(Alerts::default());
@@ -221,15 +229,15 @@ fn cold_tap_waits_for_archived_forum_and_live_tap_opens_general() {
     assert_eq!(opened.active_chat, Some(ChatId::Channel(FORUM)));
     assert_eq!(opened.active_forum_topic_id, Some(9));
     assert!(opened.status_banner.is_none());
-    deliver(&mut app);
-    deliver(&mut app);
-    deliver(&mut app);
+    app.deliver(incoming.next().expect("server event"));
+    app.deliver(incoming.next().expect("server event"));
+    app.deliver(incoming.next().expect("server event"));
     assert!(
         lock(&alerts.0).is_empty(),
         "history, visible topic, muted General"
     );
-    deliver(&mut app);
-    deliver(&mut app);
+    app.deliver(incoming.next().expect("server event"));
+    app.deliver(incoming.next().expect("server event"));
     let alert = lock(&alerts.0).pop().expect("unmuted General");
     assert_eq!(alert.id, format!("{base}/43/1"));
     let link = NotificationLink::for_profile(&alert.id, &profile).expect("General");
