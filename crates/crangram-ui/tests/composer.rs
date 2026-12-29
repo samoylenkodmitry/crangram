@@ -497,3 +497,70 @@ fn an_expanded_quote_keeps_the_selection_offset_in_the_whole_message() {
     assert_eq!(selection.text(), "цитата");
     assert_eq!(selection.offset(), 6);
 }
+
+#[test]
+fn a_read_only_post_still_offers_copy_link_for_a_selected_label() {
+    use crangram_client::{TextSpan, TextStyleKind};
+    let mut snap = conversation();
+    snap.dialogs[0].can_post = false;
+    let msg = &mut snap.active_messages[0];
+    msg.outgoing = false;
+    msg.text = "Roadmap".into();
+    msg.entities = vec![TextSpan {
+        start: 0,
+        end: msg.text.len(),
+        kind: TextStyleKind::Link("https://example.org/plan?lang=en".into()),
+    }];
+    let mut robot = render(snap, |_| {});
+    selection::hold_message(&mut robot, "Roadmap");
+    robot.find_by_text("Copy link").assert_exists();
+    assert!(robot.find_by_text("Copy link").click());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_text("Copy link").exists());
+    assert_eq!(
+        robot
+            .shell_mut()
+            .app_context()
+            .enter(cranpose::clipboard_session::clipboard_read_text)
+            .as_deref(),
+        Some("https://example.org/plan?lang=en")
+    );
+}
+
+#[test]
+fn copying_a_labeled_link_does_not_rewrite_the_message_for_editing() {
+    use crangram_client::{TextSpan, TextStyleKind};
+    let mut snapshot = conversation();
+    let m = &mut snapshot.active_messages[0];
+    m.text = "Read the map".into();
+    m.entities = vec![TextSpan {
+        start: 9,
+        end: 12,
+        kind: TextStyleKind::Link("https://example.org/map".into()),
+    }];
+    assert_eq!(
+        m.clipboard_text().as_deref(),
+        Some("Read the map (https://example.org/map)")
+    );
+    m.protected = true;
+    assert!(m.clipboard_text().is_none());
+    m.protected = false;
+    let mut robot = render(snapshot, |_| {});
+    assert!(robot.find_by_text("12:00").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_text("Copy").click());
+    robot.wait_for_motion();
+    assert_eq!(
+        robot
+            .shell_mut()
+            .app_context()
+            .enter(cranpose::clipboard_session::clipboard_read_text)
+            .as_deref(),
+        Some("Read the map (https://example.org/map)")
+    );
+    assert!(robot.find_by_text("12:00").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_text("Edit").click());
+    robot.wait_for_motion();
+    assert_eq!(editor_text(&mut robot), "Read the map");
+}

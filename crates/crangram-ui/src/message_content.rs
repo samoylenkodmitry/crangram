@@ -7,6 +7,7 @@ use crangram_client::model::{
 };
 use cranpose::{
     AsyncImage, MutableState,
+    clipboard_session::clipboard_write_text,
     prelude::{
         Alignment, Box, BoxSpec, Brush, Canvas, Color, Column, ColumnSpec, ContentScale,
         CornerRadii, LinearArrangement, LinkAnnotation, LinkedText, Modifier, Point, Rect, Row,
@@ -488,9 +489,6 @@ fn MessagePart(
             format!("message-text-{message_id}-{}", range.start)
         }),
         move |selection| {
-            let Some(id) = vm.get().quote_target(chat, message_id) else {
-                return Vec::new();
-            };
             let Some(quote) = crangram_client::MessageQuote::selected_in(
                 &text,
                 &entities,
@@ -500,9 +498,26 @@ fn MessagePart(
             ) else {
                 return Vec::new();
             };
-            vec![TextMenuItem::new("Quote", move || {
-                vm.get().on_quote(id, quote.clone());
-            })]
+            let mut actions = Vec::new();
+            if let Some(url) = quote.link_target() {
+                let target = url.to_owned();
+                actions.push(TextMenuItem::new("Copy link", move || {
+                    clipboard_write_text(&target);
+                }));
+            } else {
+                let expanded = quote.text_with_links();
+                if expanded != quote.text() {
+                    actions.push(TextMenuItem::new("Copy with links", move || {
+                        clipboard_write_text(&expanded);
+                    }));
+                }
+            }
+            if let Some(id) = vm.get().quote_target(chat, message_id) {
+                actions.push(TextMenuItem::new("Quote", move || {
+                    vm.get().on_quote(id, quote.clone());
+                }));
+            }
+            actions
         },
         body,
     );
