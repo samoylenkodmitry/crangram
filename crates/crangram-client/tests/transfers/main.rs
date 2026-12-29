@@ -74,6 +74,7 @@ mod privacy;
 mod profile_media;
 mod proxy_diagnostics;
 mod ringtones_and_actions;
+mod rich_documents;
 mod saved_sources;
 mod send_as;
 mod shared_folders;

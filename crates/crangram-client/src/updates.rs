@@ -1288,6 +1288,21 @@ pub fn parse_entities(text: &str, entities: &[enums::MessageEntity]) -> Vec<Text
                     TextStyleKind::Blockquote
                 },
             ),
+            enums::MessageEntity::FormattedDate(e) => (
+                e.offset,
+                e.length,
+                TextStyleKind::FormattedDate {
+                    date: e.date,
+                    format: crate::model::FormattedDateFormat {
+                        relative: e.relative,
+                        short_time: e.short_time,
+                        long_time: e.long_time,
+                        short_date: e.short_date,
+                        long_date: e.long_date,
+                        day_of_week: e.day_of_week,
+                    },
+                },
+            ),
             _ => continue,
         };
         let start = map_offset(offset);

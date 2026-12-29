@@ -573,6 +573,56 @@ pub enum TextStyleKind {
     Blockquote,
     /// An expandable block quotation folded by default.
     ExpandableBlockquote,
+    /// Telegram formatted date entity (`messageEntityFormattedDate` / `RichText::TextDate`).
+    FormattedDate {
+        /// Unix timestamp in seconds.
+        date: i32,
+        /// Display format flags.
+        format: FormattedDateFormat,
+    },
+}
+
+/// Display format flags for [`TextStyleKind::FormattedDate`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FormattedDateFormat {
+    /// Render as relative duration (e.g. `"in 2h"`, `"3d ago"`).
+    pub relative: bool,
+    /// Include short time (`HH:MM`).
+    pub short_time: bool,
+    /// Include long time (`HH:MM:SS`).
+    pub long_time: bool,
+    /// Include short date (`YYYY-MM-DD`).
+    pub short_date: bool,
+    /// Include long date (`Oct 10, 2026`).
+    pub long_date: bool,
+    /// Include day of week (`Mon`).
+    pub day_of_week: bool,
+}
+
+impl FormattedDateFormat {
+    /// Encodes the six format flags into a compact bitmask for persistence.
+    #[must_use]
+    pub const fn to_mask(self) -> u8 {
+        (self.relative as u8)
+            | ((self.short_time as u8) << 1)
+            | ((self.long_time as u8) << 2)
+            | ((self.short_date as u8) << 3)
+            | ((self.long_date as u8) << 4)
+            | ((self.day_of_week as u8) << 5)
+    }
+
+    /// Decodes a compact bitmask produced by [`to_mask`](Self::to_mask).
+    #[must_use]
+    pub const fn from_mask(mask: u8) -> Self {
+        Self {
+            relative: (mask & 1) != 0,
+            short_time: (mask & (1 << 1)) != 0,
+            long_time: (mask & (1 << 2)) != 0,
+            short_date: (mask & (1 << 3)) != 0,
+            long_date: (mask & (1 << 4)) != 0,
+            day_of_week: (mask & (1 << 5)) != 0,
+        }
+    }
 }
 
 /// Styled range within a message body (byte offsets in UTF-8 `text`).
@@ -1948,6 +1998,8 @@ pub struct AppSnapshot {
     pub mini_apps: crate::MiniAppsState,
     /// Telegram Passkey sign-in and account passkey management state (`A04`).
     pub passkeys: crate::PasskeysState,
+    /// Inline rich documents, rich document editor, and editable message buttons (`B07`).
+    pub rich_documents: crate::RichDocumentsState,
 }
 
 /// User actions dispatched from `crangram-ui` into `TelegramClient`.
@@ -4094,4 +4146,33 @@ pub enum ClientCommand {
     FinishPasskeyLogin(crate::PasskeyLoginAssertion),
     /// Cancels an active pre-auth passkey sign-in challenge.
     CancelPasskeyLogin,
+    /// Opens an inline rich document reader and fetches the full body via `messages.getRichMessage` if partial.
+    OpenRichDocument {
+        /// Chat containing the message.
+        chat: ChatId,
+        /// Target message ID.
+        message_id: i64,
+    },
+    /// Closes the active inline rich document reader.
+    CloseRichDocument,
+    /// Opens the rich document & editable message buttons composer (for new or existing message).
+    OpenRichComposer {
+        /// Target cloud chat.
+        chat: ChatId,
+        /// Existing outgoing message ID to edit, or `None` to send a new rich document.
+        edit_message_id: Option<i64>,
+    },
+    /// Closes the rich document composer without sending.
+    CloseRichComposer,
+    /// Sends a new Markdown rich document with plain-text fallback and optional inline buttons.
+    SendRichDocument(crate::RichDocumentDraft),
+    /// Edits an existing outgoing message's rich document content, entities, and inline buttons.
+    EditRichDocument {
+        /// Target cloud chat.
+        chat: ChatId,
+        /// Existing outgoing message ID to update.
+        message_id: i64,
+        /// Updated rich document & inline buttons draft.
+        draft: crate::RichDocumentDraft,
+    },
 }

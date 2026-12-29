@@ -1715,6 +1715,12 @@ pub(crate) fn ingest_message(
             extracted.message.id,
             m.reply_markup.as_ref(),
         );
+        super::rich_documents::ingest_message_rich_doc(
+            c,
+            extracted.chat,
+            extracted.message.id,
+            m.rich_message.as_ref(),
+        );
         if let Some(wp_id) = pending_webpage_id(m.media.as_ref()) {
             c.pending_webpages
                 .entry(wp_id)

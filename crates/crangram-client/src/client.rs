@@ -69,6 +69,7 @@ mod proxy_diagnostics;
 mod reactions;
 mod reporting;
 mod ringtones;
+mod rich_documents;
 mod scheduled;
 mod scheduled_text;
 mod search_history;
@@ -580,6 +581,15 @@ pub(crate) enum PendingRpc {
     InitPasskeyLogin,
     FinishPasskeyLogin {
         assertion: Box<crate::PasskeyLoginAssertion>,
+    },
+    GetRichMessage {
+        chat: ChatId,
+        message_id: i64,
+    },
+    SendRichDocument,
+    EditRichDocument {
+        chat: ChatId,
+        message_id: i64,
     },
     GetMessageReadBy {
         chat: ChatId,
@@ -1392,6 +1402,7 @@ pub struct TelegramClient {
     pub(crate) localization: crate::LocalizationState,
     pub(crate) mini_apps: crate::MiniAppsState,
     pub(crate) passkeys: crate::PasskeysState,
+    pub(crate) rich_docs: rich_documents::RichDocumentsStore,
     last_ttl_tick_ms: u64,
     mutes: mutes::Mutes,
     pending_notification: Option<crate::NotificationLink>,
@@ -1785,6 +1796,7 @@ impl TelegramClient {
             localization,
             mini_apps: crate::MiniAppsState::default(),
             passkeys: crate::PasskeysState::default(),
+            rich_docs: rich_documents::RichDocumentsStore::default(),
             last_ttl_tick_ms: 0,
             mutes: mutes::Mutes::default(),
             pending_notification: None,
@@ -3533,6 +3545,31 @@ impl TelegramClient {
             ClientCommand::CancelPasskeyLogin => {
                 passkeys::cancel_login(self);
             }
+            ClientCommand::OpenRichDocument { chat, message_id } => {
+                rich_documents::open_reader(self, chat, message_id);
+            }
+            ClientCommand::CloseRichDocument => {
+                rich_documents::close_reader(self);
+            }
+            ClientCommand::OpenRichComposer {
+                chat,
+                edit_message_id,
+            } => {
+                rich_documents::open_composer(self, chat, edit_message_id);
+            }
+            ClientCommand::CloseRichComposer => {
+                rich_documents::close_composer(self);
+            }
+            ClientCommand::SendRichDocument(draft) => {
+                rich_documents::send_rich_document(self, draft);
+            }
+            ClientCommand::EditRichDocument {
+                chat,
+                message_id,
+                draft,
+            } => {
+                rich_documents::edit_rich_document(self, chat, message_id, draft);
+            }
         }
         DispatchFeedback::Handled
     }
@@ -3733,6 +3770,7 @@ impl TelegramClient {
                 mini_apps::clear_on_disconnect(self);
                 downloads::restore::disconnected(self);
                 passkeys::on_disconnect(self);
+                rich_documents::on_disconnect(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
                 self.dialogs_loading = false;
@@ -4074,6 +4112,15 @@ impl TelegramClient {
             PendingRpc::DeletePasskey { id } => passkeys::on_passkey_deleted(self, id, body),
             PendingRpc::InitPasskeyLogin => passkeys::on_login_options(self, body),
             PendingRpc::FinishPasskeyLogin { .. } => passkeys::on_login_finished(self, body),
+            PendingRpc::GetRichMessage { chat, message_id } => {
+                rich_documents::on_rich_message_loaded(self, chat, message_id, body);
+            }
+            PendingRpc::SendRichDocument => {
+                rich_documents::on_send_result(self, body, now_ms);
+            }
+            PendingRpc::EditRichDocument { chat, message_id } => {
+                rich_documents::on_edit_result(self, chat, message_id, body, now_ms);
+            }
             PendingRpc::GetMessageReadBy { chat, message_id } => {
                 expressions::on_message_read_by(self, chat, message_id, body);
             }
@@ -5663,6 +5710,16 @@ impl TelegramClient {
                 }
                 return;
             }
+            PendingRpc::GetRichMessage { .. }
+            | PendingRpc::SendRichDocument
+            | PendingRpc::EditRichDocument { .. } => {
+                if let Some(target_dc) = error.migrate_dc() {
+                    auth::handle_migration_error(self, &pending, target_dc);
+                } else {
+                    rich_documents::on_rpc_error(self, &pending, &error);
+                }
+                return;
+            }
             PendingRpc::GetMessageReadBy { chat, message_id } => {
                 expressions::finish_message_read_by_loading(self, chat, message_id);
                 return;
@@ -6254,6 +6311,7 @@ impl TelegramClient {
             let (bot_chat, bot_inline_keyboards) = bot_interactions::snapshot_for_active(self);
             self.cached_snapshot.bot_chat = bot_chat;
             self.cached_snapshot.bot_inline_keyboards = bot_inline_keyboards;
+            self.cached_snapshot.rich_documents = self.rich_docs.snapshot_for(self.active_chat);
             let forum = self
                 .active_chat
                 .and_then(|chat| self.forum_topics.get(&chat.stable_key()));
@@ -6664,6 +6722,7 @@ fn empty_snapshot() -> AppSnapshot {
         localization: crate::LocalizationState::default(),
         mini_apps: crate::MiniAppsState::default(),
         passkeys: crate::PasskeysState::default(),
+        rich_documents: crate::RichDocumentsState::default(),
     }
 }
 

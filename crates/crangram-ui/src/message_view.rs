@@ -2752,6 +2752,23 @@ pub(crate) fn MessageItemRow(
                                 palette,
                                 vm,
                             );
+                            let rich_docs = vm
+                                .get()
+                                .rich_documents()
+                                .collectAsStateWithLifecycle()
+                                .get();
+                            if let Some(summary) = rich_docs
+                                .active_chat_summaries
+                                .iter()
+                                .find(|s| s.message_id == msg_id)
+                            {
+                                crate::rich_documents_ui::RichDocumentBubbleChip(
+                                    chat_id,
+                                    summary.clone(),
+                                    palette,
+                                    vm,
+                                );
+                            }
                             let bot_keyboards = vm
                                 .get()
                                 .bot_inline_keyboards()
@@ -3344,6 +3361,27 @@ pub(crate) fn MessageActionsDialog(
                                                 selected_msg.set(None);
                                             },
                                         );
+                                        if !chat_id.is_secret() {
+                                            GlassHairline(palette, 10.0, 10.0);
+                                            Box(
+                                                Modifier::empty().test_tag("msg-action-edit-rich"),
+                                                BoxSpec::new(),
+                                                move || {
+                                                    ActionChip(
+                                                        IconKind::Document,
+                                                        "Edit Rich / Buttons",
+                                                        palette.accent_text,
+                                                        move || {
+                                                            vm.get().on_open_rich_composer(
+                                                                chat_id,
+                                                                Some(msg_id),
+                                                            );
+                                                            selected_msg.set(None);
+                                                        },
+                                                    );
+                                                },
+                                            );
+                                        }
                                     }
                                     if shown {
                                         GlassHairline(palette, 10.0, 10.0);
@@ -4101,6 +4139,21 @@ pub(crate) fn ComposerArea(
                                     },
                                 );
                                 if !chat_id.is_secret() {
+                                    Box(
+                                        Modifier::empty().test_tag("composer-attach-rich-doc"),
+                                        BoxSpec::new(),
+                                        move || {
+                                            ActionChip(
+                                                IconKind::Document,
+                                                "Rich Document",
+                                                palette.text_primary,
+                                                move || {
+                                                    show_attach.set(false);
+                                                    vm.get().on_open_rich_composer(chat_id, None);
+                                                },
+                                            );
+                                        },
+                                    );
                                     Box(
                                         Modifier::empty().test_tag("composer-effects-dice-btn"),
                                         BoxSpec::new(),

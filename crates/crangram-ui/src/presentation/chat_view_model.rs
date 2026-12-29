@@ -1165,6 +1165,22 @@ impl ChatViewModel {
         self.telegram.bot_inline_keyboards()
     }
 
+    pub(crate) fn rich_documents(&self) -> StateFlow<Arc<crangram_client::RichDocumentsState>> {
+        self.telegram.rich_documents()
+    }
+
+    pub(crate) fn on_open_rich_document(&self, chat: ChatId, message_id: i64) {
+        self.telegram
+            .dispatch(ClientCommand::OpenRichDocument { chat, message_id });
+    }
+
+    pub(crate) fn on_open_rich_composer(&self, chat: ChatId, edit_message_id: Option<i64>) {
+        self.telegram.dispatch(ClientCommand::OpenRichComposer {
+            chat,
+            edit_message_id,
+        });
+    }
+
     pub(crate) fn on_start_bot(
         &self,
         bot_user_id: i64,

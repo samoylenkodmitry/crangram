@@ -490,6 +490,19 @@ pub fn encode_entities_with_users(
                     },
                 )
             }
+            TextStyleKind::FormattedDate { date, format } => {
+                enums::MessageEntity::FormattedDate(types::MessageEntityFormattedDate {
+                    relative: format.relative,
+                    short_time: format.short_time,
+                    long_time: format.long_time,
+                    short_date: format.short_date,
+                    long_date: format.long_date,
+                    day_of_week: format.day_of_week,
+                    offset,
+                    length,
+                    date: *date,
+                })
+            }
             TextStyleKind::Mention | TextStyleKind::Hashtag | TextStyleKind::Cashtag => continue,
         };
         out.push(entity);
@@ -579,10 +592,13 @@ pub fn parse_markdown(input: &str) -> RichText {
             let start = text.len();
             text.push_str(label);
             let end = text.len();
-            let kind = crate::parse_user_mention_url(url).map_or_else(
-                || TextStyleKind::Link(url.to_owned()),
-                TextStyleKind::MentionName,
-            );
+            let kind = if let Some(uid) = crate::parse_user_mention_url(url) {
+                TextStyleKind::MentionName(uid)
+            } else if let Some((date, format)) = crate::parse_formatted_date_url(url) {
+                TextStyleKind::FormattedDate { date, format }
+            } else {
+                TextStyleKind::Link(url.to_owned())
+            };
             spans.push(TextSpan { start, end, kind });
             i += consumed;
             continue;
@@ -687,6 +703,25 @@ impl RichText {
     /// previous destination to a replacement label.
     pub fn preserve_links(&mut self, original: &str, entities: &[TextSpan]) {
         self.retain_spans(original, entities, true);
+    }
+
+    /// Carry untouched [`TextStyleKind::FormattedDate`] entities through a plain-text edit.
+    pub fn preserve_dates(&mut self, original: &str, entities: &[TextSpan]) {
+        let is_date = |span: &TextSpan| matches!(span.kind, TextStyleKind::FormattedDate { .. });
+        if !entities.iter().any(is_date) {
+            return;
+        }
+        for span in edited_spans(original, &self.text, entities).filter(is_date) {
+            if !self
+                .entities
+                .iter()
+                .any(|s| is_date(s) && s.start < span.end && span.start < s.end)
+            {
+                self.entities.push(span);
+            }
+        }
+        self.entities
+            .sort_by_key(|span| (span.start, std::cmp::Reverse(span.end)));
     }
 
     fn retain_spans(&mut self, original: &str, entities: &[TextSpan], links: bool) {
