@@ -13,6 +13,7 @@ use crangram_voip::audio::{
     OPUS_SAMPLE_RATE, VoiceNoteEncoded, decode_voice_note, encode_voice_note,
 };
 use cranpose_services::{ProgressiveMedia, fill_random, unix_time_ms};
+use zeroize::Zeroize;
 
 pub use crate::stream_queue::PartsFor;
 use crate::{
@@ -257,10 +258,12 @@ impl DownloadTarget {
 pub struct CompletedDownload {
     /// Original download target.
     pub target: DownloadTarget,
-    /// Cache key stored in `blob_store`.
+    /// Cache key stored in `blob_store` (or RAM-only identifier when `persisted` is `false`).
     pub cache_key: String,
     /// Ready-to-render plaintext bytes.
     pub bytes: Vec<u8>,
+    /// Whether `bytes` were persisted to `blob_store` (`false` for ephemeral RAM-only downloads).
+    pub persisted: bool,
 }
 
 /// Semantic send operation queued once an upload finishes all parts.
@@ -276,6 +279,8 @@ pub enum UploadPayload {
         reply_to: Option<enums::InputReplyTo>,
         /// Client random correlation ID.
         random_id: i64,
+        /// Optional self-destruct or view-once TTL in seconds (`i32::MAX` for view-once).
+        ttl_seconds: Option<i32>,
     },
     /// Cloud generic document message.
     CloudDocument {
@@ -293,6 +298,10 @@ pub enum UploadPayload {
         reply_to: Option<enums::InputReplyTo>,
         /// Client random correlation ID.
         random_id: i64,
+        /// Optional self-destruct or view-once TTL in seconds (`i32::MAX` for view-once).
+        ttl_seconds: Option<i32>,
+        /// Whether a video upload should be flagged as a circular Telegram round video note.
+        is_round_video: bool,
     },
     /// Cloud `.ogg` Opus voice note.
     CloudVoice {
@@ -306,6 +315,8 @@ pub enum UploadPayload {
         reply_to: Option<enums::InputReplyTo>,
         /// Client random correlation ID.
         random_id: i64,
+        /// Optional one-time TTL in seconds (`i32::MAX` for one-time voice notes).
+        ttl_seconds: Option<i32>,
     },
     /// Contact-specific profile photo upload (`photos.uploadContactProfilePhoto`, `D07`).
     ContactProfilePhoto {
@@ -513,6 +524,7 @@ struct DownloadJob {
     in_flight: bool,
     failed: bool,
     wait_until_ms: u64,
+    persist_to_disk: bool,
 }
 
 impl DownloadJob {
@@ -535,13 +547,15 @@ struct UploadJob {
     payload: UploadPayload,
 }
 
-/// Controls whether [`MediaQueue::enqueue_download_with_cache`] probes `blob_store` before queueing.
+/// Controls whether [`MediaQueue::enqueue_download_with_cache`] probes or writes `blob_store`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CacheLookup {
     /// Read from `blob_store` first when the caller expects a disk hit.
     CheckDisk,
-    /// Skip probing disk when the caller already verified the key is absent.
+    /// Skip probing disk when the caller already verified the key is absent, then persist on completion.
     SkipDisk,
+    /// Ephemeral/restricted content: never probe disk and never persist bytes to `blob_store`.
+    MemoryOnly,
 }
 
 /// Cooperative multi-DC chunked download and upload queue backed by `blob_store()`.
@@ -593,6 +607,7 @@ impl MediaQueue {
                 target,
                 cache_key,
                 bytes,
+                persisted: true,
             });
             return;
         }
@@ -609,6 +624,28 @@ impl MediaQueue {
             in_flight: false,
             failed: false,
             wait_until_ms: 0,
+            persist_to_disk: cache_lookup != CacheLookup::MemoryOnly,
+        });
+    }
+
+    /// Cancels an active or queued download by cache key and zeroizes any buffered bytes.
+    pub fn cancel_download(&mut self, cache_key: &str) {
+        let mut idx = 0;
+        while idx < self.downloads.len() {
+            if self.downloads[idx].cache_key == cache_key {
+                let mut job = self.downloads.remove(idx);
+                job.data.zeroize();
+            } else {
+                idx += 1;
+            }
+        }
+        self.completed_downloads.retain_mut(|done| {
+            if done.cache_key == cache_key {
+                done.bytes.zeroize();
+                false
+            } else {
+                true
+            }
         });
     }
 
@@ -1120,13 +1157,16 @@ impl MediaQueue {
             | DownloadTarget::CloudDocumentThumb { .. }
             | DownloadTarget::PeerAvatar { .. } => finished.data,
         };
-        if let Err(err) = save_media(&finished.cache_key, &final_bytes) {
+        if finished.persist_to_disk
+            && let Err(err) = save_media(&finished.cache_key, &final_bytes)
+        {
             log::warn!("failed to cache media {}: {err}", finished.cache_key);
         }
         self.completed_downloads.push_back(CompletedDownload {
             target: finished.target,
             cache_key: finished.cache_key,
             bytes: final_bytes,
+            persisted: finished.persist_to_disk,
         });
     }
 

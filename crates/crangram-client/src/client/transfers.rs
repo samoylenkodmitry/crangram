@@ -133,7 +133,7 @@ pub(crate) fn on_config_error(c: &mut TelegramClient, error: &RpcErrorInfo) {
 pub(crate) struct UploadReplyOptions {
     kind: crate::AttachmentKind,
     parent: Option<i64>,
-    header: Option<enums::InputReplyTo>,
+    pub(crate) header: Option<enums::InputReplyTo>,
 }
 
 impl UploadReplyOptions {
@@ -158,7 +158,7 @@ impl UploadReplyOptions {
         }
     }
 
-    fn active(c: &TelegramClient, chat: ChatId) -> Self {
+    pub(crate) fn active(c: &TelegramClient, chat: ChatId) -> Self {
         let target = super::DraftTarget::active(c, chat);
         Self::new(c, crate::AttachmentOptions::default(), |id| {
             target.upload_reply_ids(id)
@@ -283,6 +283,7 @@ pub(crate) fn handle_send_attachment_with_reply(
             caption,
             reply_to: reply.header,
             random_id,
+            ttl_seconds: None,
         },
         other => UploadPayload::CloudDocument {
             kind: reply.kind,
@@ -292,6 +293,8 @@ pub(crate) fn handle_send_attachment_with_reply(
             caption,
             reply_to: reply.header,
             random_id,
+            ttl_seconds: None,
+            is_round_video: false,
         },
     };
     if let Err(err) = c.media.enqueue_upload(NewUpload {
@@ -353,6 +356,7 @@ pub(crate) fn enqueue_voice_upload_with_reply(
             waveform: encoded.waveform,
             reply_to: reply.header,
             random_id,
+            ttl_seconds: None,
         },
     };
     if let Err(err) = c.media.enqueue_upload(NewUpload {
@@ -797,9 +801,25 @@ pub(crate) fn tick_media_links(c: &mut TelegramClient, now_ms: u64) {
     }
 }
 
-pub(crate) fn drain_completed_downloads(c: &mut TelegramClient) {
+pub(crate) fn drain_completed_downloads(c: &mut TelegramClient, now_ms: u64) {
     let mut dirty = DirtySlices::NONE;
     while let Some(done) = c.media.pop_completed_download() {
+        if !done.persisted {
+            match done.target {
+                DownloadTarget::CloudPhoto {
+                    chat, message_id, ..
+                }
+                | DownloadTarget::CloudDocument {
+                    chat, message_id, ..
+                } => {
+                    dirty.insert(super::ephemeral_media::on_media_loaded(
+                        c, chat, message_id, done.bytes, now_ms,
+                    ));
+                }
+                _ => {}
+            }
+            continue;
+        }
         c.cached_media_keys.insert(media_blob_key(&done.cache_key));
         dirty.insert(apply_completed_download(c, done));
     }
@@ -1046,6 +1066,19 @@ fn discard_failed_preview(message: &mut ChatMessage) {
 
 fn clear_downloading_flag(c: &mut TelegramClient, target: DownloadTarget) -> DirtySlices {
     let mut dirty = DirtySlices::NONE;
+    if let DownloadTarget::CloudPhoto {
+        chat, message_id, ..
+    }
+    | DownloadTarget::CloudDocument {
+        chat, message_id, ..
+    } = &target
+    {
+        dirty.insert(super::ephemeral_media::on_media_failed(
+            c,
+            *chat,
+            *message_id,
+        ));
+    }
     match target {
         DownloadTarget::CloudPhoto {
             chat, message_id, ..
@@ -1151,12 +1184,13 @@ fn send_uploaded_cloud_media(
         );
         return;
     }
-    let (chat, media, caption, random_id, reply_to) = match payload {
+    let (chat, media, caption, random_id, reply_to, noforwards) = match payload {
         UploadPayload::CloudPhoto {
             chat,
             caption,
             reply_to,
             random_id,
+            ttl_seconds,
         } => (
             chat,
             enums::InputMedia::UploadedPhoto(Box::new(types::InputMediaUploadedPhoto {
@@ -1164,12 +1198,13 @@ fn send_uploaded_cloud_media(
                 live_photo: false,
                 file: input_file,
                 stickers: None,
-                ttl_seconds: None,
+                ttl_seconds,
                 video: None,
             })),
             caption,
             random_id,
             reply_to,
+            ttl_seconds.is_some(),
         ),
         UploadPayload::CloudDocument {
             kind,
@@ -1179,6 +1214,8 @@ fn send_uploaded_cloud_media(
             caption,
             reply_to,
             random_id,
+            ttl_seconds,
+            is_round_video,
         } => {
             let mut attributes = vec![enums::DocumentAttribute::Filename(
                 types::DocumentAttributeFilename {
@@ -1193,8 +1230,8 @@ fn send_uploaded_cloud_media(
                 } else if mime_type.starts_with("video/") {
                     attributes.push(enums::DocumentAttribute::Video(Box::new(
                         types::DocumentAttributeVideo {
-                            round_message: false,
-                            supports_streaming: mime_type == "video/mp4",
+                            round_message: is_round_video,
+                            supports_streaming: mime_type == "video/mp4" && ttl_seconds.is_none(),
                             nosound: false,
                             duration: 0.0,
                             w: 0,
@@ -1229,11 +1266,12 @@ fn send_uploaded_cloud_media(
                     stickers: None,
                     video_cover: None,
                     video_timestamp: None,
-                    ttl_seconds: None,
+                    ttl_seconds,
                 })),
                 caption,
                 random_id,
                 reply_to,
+                ttl_seconds.is_some(),
             )
         }
         UploadPayload::CloudVoice {
@@ -1242,6 +1280,7 @@ fn send_uploaded_cloud_media(
             waveform,
             reply_to,
             random_id,
+            ttl_seconds,
         } => (
             chat,
             enums::InputMedia::UploadedDocument(Box::new(types::InputMediaUploadedDocument {
@@ -1263,11 +1302,12 @@ fn send_uploaded_cloud_media(
                 stickers: None,
                 video_cover: None,
                 video_timestamp: None,
-                ttl_seconds: None,
+                ttl_seconds,
             })),
             String::new(),
             random_id,
             reply_to,
+            ttl_seconds.is_some(),
         ),
         UploadPayload::ProfileMedia { visibility, kind } => {
             super::profile_media::send_uploaded_profile_media(c, input_file, visibility, kind);
@@ -1289,7 +1329,7 @@ fn send_uploaded_cloud_media(
         silent: false,
         background: false,
         clear_draft: false,
-        noforwards: false,
+        noforwards,
         update_stickersets_order: false,
         invert_media: false,
         allow_paid_floodskip: false,

@@ -35,12 +35,13 @@ mod bot_interactions;
 mod calendar;
 mod chat_settings;
 mod checklists;
-mod contacts_manage;
 mod deep_link_preview;
+mod contacts_manage;
 mod dialog_batch;
 mod dialog_mark;
 mod dialogs;
 mod drafts;
+mod ephemeral_media;
 mod extended_profile;
 mod folders;
 #[path = "../support/forum.rs"]

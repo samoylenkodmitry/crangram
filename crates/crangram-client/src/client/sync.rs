@@ -159,6 +159,7 @@ pub(super) fn open_chat(
     topic: Option<crate::TopicHistory>,
 ) {
     if c.active_chat != chat {
+        super::ephemeral_media::on_chat_left(c, chat);
         super::discussion::close(c);
         super::scheduled::switch_chat(c, chat);
         super::chat_info::handle_close_chat_info(c);
@@ -1168,6 +1169,7 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
         }
         enums::Update::ReadMessagesContents(u) => {
             super::unread_alerts::on_read_messages_contents(c, &u.messages);
+            super::ephemeral_media::on_read_messages_contents(c, &u.messages);
             c.sync.apply_pts(u.pts);
         }
         enums::Update::ChannelReadMessagesContents(u) => {
@@ -1610,6 +1612,9 @@ pub(crate) fn register_extracted_media(
             crate::media::CacheLookup::SkipDisk
         };
         c.media.enqueue_download_with_cache(dl_key, target, lookup);
+    }
+    if let Some(target) = extracted.ephemeral_download.take() {
+        super::ephemeral_media::register_download(c, extracted.chat, extracted.message.id, target);
     }
     if let Some(target) = extracted.deferred_download.take() {
         let doc_key = (extracted.chat.stable_key(), extracted.message.id);
