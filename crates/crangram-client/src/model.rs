@@ -1350,6 +1350,8 @@ pub enum TopicAction {
     Mute,
     /// Receive alerts even when the parent chat is muted.
     Unmute,
+    /// Remove the topic exception and follow future changes to the parent chat.
+    UseGroupSettings,
 }
 
 /// Forum topic header in a Telegram forum supergroup (`messages.getForumTopics`).
@@ -1367,6 +1369,8 @@ pub struct ForumTopicSummary {
     pub unread_count: u32,
     /// Effective notification setting, including the parent chat.
     pub muted: bool,
+    /// The topic has its own mute setting, even if the parent currently matches it.
+    pub mute_override: bool,
     /// Whether the topic is pinned.
     pub pinned: bool,
     /// Whether the topic is closed to new posts.

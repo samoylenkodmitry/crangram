@@ -196,3 +196,190 @@ fn marking_the_whole_forum_read_clears_every_cached_topic() {
             .all(|r| r.read_max_id == r.top_message && r.unread_count == 0)
     );
 }
+
+#[test]
+fn scheduled_rows_and_actions_follow_the_open_topic_including_general() {
+    use crangram_client::{OutboxStatus, ScheduledAction, ScheduledId};
+
+    use super::forum::message;
+    let mut app = forum_with(|query| {
+        if let Ok(req) = functions::messages::GetScheduledHistory::from_bytes(query) {
+            assert!(matches!(req.peer,enums::InputPeer::Channel(peer) if peer.channel_id==FORUM));
+            return Reply::Result(
+                types::messages::Messages {
+                    messages: vec![
+                        message(12, 200, "Projects", Some(GROUP)),
+                        message(11, 100, "General", None),
+                    ],
+                    topics: vec![],
+                    users: vec![],
+                    chats: vec![],
+                }
+                .to_bytes(),
+            );
+        }
+        assert!(!calls::<functions::messages::DeleteScheduledMessages>(
+            query
+        ));
+        Reply::Silence
+    });
+    for (topic_id, expected) in [
+        (Some(GROUP), vec![12]),
+        (Some(GENERAL), vec![11]),
+        (None, vec![11, 12]),
+    ] {
+        app.client.dispatch(ClientCommand::SelectForumTopic {
+            chat: CHAT,
+            topic_id,
+        });
+        app.client.tick();
+        assert!(app.client.snapshot_ref().outbox.is_none());
+        app.client
+            .dispatch(ClientCommand::Scheduled(CHAT, ScheduledAction::Open));
+        app.client.tick();
+        let state = app.client.snapshot_ref();
+        assert_eq!(state.active_forum_topic_id, topic_id);
+        let queue = state.outbox.as_ref().expect("forum schedule");
+        assert_eq!(queue.status, OutboxStatus::Ready);
+        assert_eq!(
+            queue.messages.iter().map(|r| r.id.0).collect::<Vec<_>>(),
+            expected
+        );
+        if topic_id == Some(GROUP) {
+            app.client.dispatch(ClientCommand::Scheduled(
+                CHAT,
+                ScheduledAction::Delete(ScheduledId(11)),
+            ));
+            app.client.tick();
+            assert_eq!(
+                app.client
+                    .snapshot_ref()
+                    .outbox
+                    .as_ref()
+                    .expect("open")
+                    .status,
+                OutboxStatus::Ready
+            );
+        }
+    }
+}
+
+#[test]
+fn restoring_group_alerts_removes_the_exception_only_after_confirmation() {
+    let mut responses = [true, false, true].into_iter();
+    let mut app = forum_with(move |query| {
+        if let Ok(req) = functions::account::UpdateNotifySettings::from_bytes(query)
+            && let enums::InputNotifyPeer::InputNotifyForumTopic(dst) = req.peer
+        {
+            assert_eq!(dst.top_msg_id, GROUP);
+            assert_eq!(req.settings.mute_until, (responses.len() == 3).then_some(0));
+            return Reply::Result(responses.next().expect("one request per change").to_bytes());
+        }
+        Reply::Silence
+    });
+    app.client.dispatch(ClientCommand::MuteDialog {
+        chat: CHAT,
+        muted: true,
+    });
+    perform(&mut app, GROUP, TopicAction::Unmute);
+    for restored in [false, true] {
+        perform(&mut app, GROUP, TopicAction::UseGroupSettings);
+        let state = app.client.snapshot_ref();
+        assert!(state.dialogs[0].muted);
+        for row in &state.forum_topics {
+            assert_eq!(row.mute_override, row.id == GROUP && !restored);
+            assert_eq!(row.muted, row.id != GROUP || restored);
+        }
+    }
+    app.client.dispatch(ClientCommand::MuteDialog {
+        chat: CHAT,
+        muted: false,
+    });
+    app.client.tick();
+    assert!(
+        app.client
+            .snapshot_ref()
+            .forum_topics
+            .iter()
+            .all(|r| !r.muted && !r.mute_override)
+    );
+}
+
+#[test]
+fn moving_a_scheduled_message_between_topics_removes_the_previous_row() {
+    use crangram_client::ScheduledOutbox;
+    let mut projects = ScheduledOutbox::open_for(CHAT, Some(GROUP)).expect("topic");
+    let mut general = ScheduledOutbox::open_for(CHAT, Some(GENERAL)).expect("General");
+    let mut all = ScheduledOutbox::open(CHAT).expect("All");
+    for topic_id in [Some(GROUP), None] {
+        let update = enums::Update::NewScheduledMessage(types::UpdateNewScheduledMessage {
+            message: super::forum::message(10, 300, "Meeting", topic_id),
+        });
+        for view in [&mut projects, &mut general, &mut all] {
+            view.apply_update(&update);
+        }
+        assert_eq!(projects.messages.is_empty(), topic_id.is_none());
+        assert_eq!(general.messages.is_empty(), topic_id.is_some());
+        assert_eq!(all.messages.len(), 1);
+    }
+    assert!(ScheduledOutbox::open_for(CHAT, Some(0)).is_none());
+    assert!(ScheduledOutbox::open_for(ChatId::User(1), Some(GROUP)).is_none());
+}
+
+fn schedule(app: &mut SignedIn) {
+    use crangram_client::{SendDeliveryMode, schedule_now};
+    let at = i32::try_from(schedule_now() + 3600).expect("date");
+    app.client.dispatch(ClientCommand::SendText {
+        chat: CHAT,
+        text: "Reminder".into(),
+        entities: vec![],
+        reply_to_id: None,
+        quote: None,
+        delivery_mode: SendDeliveryMode::Scheduled(at),
+    });
+}
+
+#[test]
+fn a_late_scheduled_send_only_completes_its_own_composer() {
+    use crangram_client::ScheduledSend;
+    for (switch, destination, expected) in [
+        (false, Some(GROUP), ScheduledSend::Confirmed),
+        (false, None, ScheduledSend::Failed),
+        (true, Some(GROUP), ScheduledSend::Idle),
+    ] {
+        let mut app = forum_with(move |query| {
+            if let Ok(req) = functions::messages::SendMessage::from_bytes(query) {
+                assert!(
+                    matches!(req.reply_to,Some(enums::InputReplyTo::Message(root)) if root.reply_to_msg_id == GROUP)
+                );
+                let date = req.schedule_date.expect("delivery date");
+                return Reply::Result(
+                    types::UpdateShort {
+                        update: enums::Update::NewScheduledMessage(
+                            types::UpdateNewScheduledMessage {
+                                message: super::forum::message(13, date, &req.message, destination),
+                            },
+                        ),
+                        date,
+                    }
+                    .to_bytes(),
+                );
+            }
+            Reply::Silence
+        });
+        app.client.dispatch(ClientCommand::SelectForumTopic {
+            chat: CHAT,
+            topic_id: Some(GROUP),
+        });
+        app.client.tick();
+        schedule(&mut app);
+        if switch {
+            app.client.dispatch(ClientCommand::SelectForumTopic {
+                chat: CHAT,
+                topic_id: Some(GENERAL),
+            });
+        }
+        app.client.tick();
+        assert_eq!(app.client.snapshot_ref().scheduled_send, expected);
+    }
+}

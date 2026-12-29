@@ -25,6 +25,10 @@ impl DraftTarget {
         Self { chat, topic_id }
     }
 
+    pub(super) fn is_active(self, c: &TelegramClient) -> bool {
+        c.active_chat == Some(self.chat) && c.topic_id() == self.topic_id
+    }
+
     /// Builds a save or clear command that survives a change in the selected topic.
     #[must_use]
     pub fn command(self, text: String) -> ClientCommand {

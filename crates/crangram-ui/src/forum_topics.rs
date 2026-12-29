@@ -54,6 +54,7 @@ pub(crate) fn ForumTopicsPage(
     {
         let unread = row.unread_count > 0;
         let muted = row.muted;
+        let mute_override = row.mute_override;
         QuickMenu(
             row.title.clone(),
             palette,
@@ -83,6 +84,16 @@ pub(crate) fn ForumTopicsPage(
                     QuickMenuItem(IconKind::DoubleCheck, "Mark as read", palette, move || {
                         run(TopicAction::MarkRead);
                     });
+                }
+                if mute_override {
+                    QuickMenuItem(
+                        IconKind::Refresh,
+                        "Use group settings",
+                        palette,
+                        move || {
+                            run(TopicAction::UseGroupSettings);
+                        },
+                    );
                 }
             },
         );
