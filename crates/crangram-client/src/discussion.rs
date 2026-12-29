@@ -53,6 +53,8 @@ pub enum DiscussionAction {
     Open,
     /// Dismiss the discussion without leaving the channel.
     Close,
+    /// Return to the original broadcast post instead of the group's forwarded copy.
+    ShowOriginalPost,
     /// Fetch the page before the loaded messages.
     Older,
     /// Fetch the page after the loaded messages.
@@ -73,6 +75,8 @@ pub enum DiscussionAction {
         reply_to_id: Option<i64>,
         /// Selected excerpt of the original message.
         quote: Option<crate::MessageQuote>,
+        /// Link card selected by the author.
+        preview: crate::LinkPreview,
         /// Normal, silent, or scheduled delivery mode.
         delivery_mode: SendDeliveryMode,
     },

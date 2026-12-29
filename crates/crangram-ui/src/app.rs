@@ -47,6 +47,7 @@ use crate::{
         AppEvent, AppMessages, AttachmentKind, CallPresentation, CallViewModel, GlassPanel,
         GlassViewModel, MediaPlayerViewModel,
     },
+    report_dialog::ReportSlot,
     save_files::SaveExportedFiles,
     scheduled_view::ScheduledSlot,
     secret_sheet::SecretChatSheet,
@@ -199,6 +200,9 @@ fn AuthorizedShell(
     let messages = viewModel((), |_| AppMessages::default());
     let media_vm = viewModel((), move |scope| {
         MediaPlayerViewModel::new(scope, services.get().telegram.clone())
+    });
+    cranpose::DisposableEffect((), move |scope| {
+        scope.on_dispose(move || media_vm.get().on_leave_session())
     });
     let initial_call = if initial_overlays.call_minimized {
         CallPresentation::Minimized
@@ -628,6 +632,7 @@ fn AuthorizedShell(
             ChatInfoSlot(services, messages, media_vm, colors);
             ScheduledSlot(services, colors);
             PollVotersSlot(services, colors);
+            ReportSlot(services, colors);
             CallOverlaySlot(call_vm, CallPresentation::FullScreen, colors);
             if show_settings.get() {
                 ViewModelStoreOwner(move || {

@@ -6,24 +6,16 @@ use std::{cell::Cell, rc::Rc, sync::Arc, time::Duration};
 
 mod support;
 
-use coroflow::{Clock, MutableStateFlow, TestScheduler};
+use coroflow::{MutableStateFlow, TestScheduler};
 use crangram_client::{AppSnapshot, AuthStage, ClientCommand, ConnectionStatus};
 use crangram_mtproto::Environment;
 use crangram_ui::PreviewCommands;
-use cranpose_services::{ClockProvider, clear_platform_clock, set_platform_clock};
+use cranpose_services::{clear_platform_clock, set_platform_clock};
 use support::{conversation, render_commands};
 
-struct VirtualClock(Arc<dyn Clock>);
-
-impl ClockProvider for VirtualClock {
-    fn unix_time_ms(&self) -> u64 {
-        u64::try_from(self.0.now().as_millis()).expect("virtual milliseconds")
-    }
-
-    fn monotonic_nanos(&self) -> u64 {
-        u64::try_from(self.0.now().as_nanos()).expect("virtual nanoseconds")
-    }
-}
+#[path = "support/virtual_clock.rs"]
+mod virtual_clock;
+use virtual_clock::VirtualClock;
 
 fn qr(expires_at: i32) -> AuthStage {
     AuthStage::QrLogin {

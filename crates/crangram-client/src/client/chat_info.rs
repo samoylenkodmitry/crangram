@@ -607,6 +607,7 @@ pub(crate) fn on_channel_membership_updated(
 ) {
     sync::handle_updates_bytes(c, body, now_ms);
     if action == ChannelMembershipAction::Leave {
+        super::search_history::forget(c, chat);
         c.dialogs.remove(&chat.stable_key());
         c.messages.remove(&chat.stable_key());
         if c.active_chat == Some(chat) {
@@ -643,6 +644,7 @@ pub(crate) fn handle_clear_chat_history(c: &mut TelegramClient, chat: ChatId) {
                 .map_or(0, |m| m.id as i32);
             c.messages.insert(key, Vec::new());
             super::pinned::clear_chat(c, key);
+            super::unread_alerts::clear_chat(c, key);
             if let Some(d) = c.dialogs.get_mut(&key) {
                 d.preview.clear();
                 d.unread_count = 0;
@@ -665,6 +667,7 @@ pub(crate) fn handle_clear_chat_history(c: &mut TelegramClient, chat: ChatId) {
             };
             c.messages.insert(key, Vec::new());
             super::pinned::clear_chat(c, key);
+            super::unread_alerts::clear_chat(c, key);
             if let Some(d) = c.dialogs.get_mut(&key) {
                 d.preview.clear();
                 d.unread_count = 0;

@@ -4,7 +4,7 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc, time::Duration
 
 use coroflow::{FlowExt, MainScope, MutableStateFlow, SharingStarted, StateFlow, combine4};
 use crangram_client::{
-    GlobalCursor, GlobalFilters, GlobalHit, SearchPhase,
+    GlobalCursor, GlobalFilters, GlobalHit, PublicPostPrompt, SearchPeers, SearchPhase,
     model::{ChatId, ClientCommand, ConnectionStatus, DialogSummary, FolderPage, FolderTab},
 };
 
@@ -39,9 +39,11 @@ pub(crate) struct DialogListUiState {
     pub(crate) visible_dialogs: Arc<[DialogSummary]>,
     /// The chats of the other folders.
     pub(crate) folder_pages: Arc<[FolderPage]>,
+    pub(crate) recent_searches: Arc<[crangram_client::RecentPeer]>,
     pub(crate) showing_search: bool,
     pub(crate) link: Option<SearchLink>,
     pub(crate) search_phase: SearchPhase,
+    pub(crate) public_prompt: Option<PublicPostPrompt>,
     pub(crate) filters: GlobalFilters,
     pub(crate) hits: Arc<Vec<GlobalHit>>,
     pub(crate) next: Option<GlobalCursor>,
@@ -95,6 +97,7 @@ fn build_dialog_list_state(
         folders: Arc::clone(&dialogs.folders),
         active_folder_id: dialogs.active_folder_id,
         visible_dialogs,
+        recent_searches: Arc::clone(&dialogs.recent_searches),
         folder_pages: Arc::clone(&dialogs.folder_pages),
         showing_search,
         filters,
@@ -105,6 +108,11 @@ fn build_dialog_list_state(
         },
         next: if showing_search && current && link.is_none() {
             dialogs.dialog_search.next
+        } else {
+            None
+        },
+        public_prompt: if showing_search && current && link.is_none() {
+            dialogs.dialog_search.public_prompt
         } else {
             None
         },
@@ -225,6 +233,16 @@ impl DialogListViewModel {
         }
     }
 
+    pub(crate) fn on_confirm_public_search(&self) {
+        let (text, filters) = self.query.value();
+        if filters.peers == SearchPeers::PublicPosts {
+            self.telegram
+                .dispatch(ClientCommand::ConfirmPublicPostSearch(
+                    text.trim().to_owned(),
+                ));
+        }
+    }
+
     pub(crate) fn on_more_results(&self, cursor: GlobalCursor) {
         let (query, filters) = self.query.value();
         let slice = self.telegram.dialogs().value();
@@ -233,6 +251,19 @@ impl DialogListViewModel {
             self.telegram
                 .dispatch(ClientCommand::LoadMoreGlobal(cursor));
         }
+    }
+
+    pub(crate) fn on_open_search_chat(&self, chat: ChatId) {
+        self.telegram.dispatch(ClientCommand::OpenSearchChat(chat));
+    }
+
+    pub(crate) fn on_forget_search(&self, chat: ChatId) {
+        self.telegram
+            .dispatch(ClientCommand::ForgetRecentSearch(chat));
+    }
+
+    pub(crate) fn on_clear_recent_searches(&self) {
+        self.telegram.dispatch(ClientCommand::ClearRecentSearches);
     }
 
     pub(crate) fn on_open_hit(&self, chat: ChatId, message_id: i64) {
@@ -244,6 +275,12 @@ impl DialogListViewModel {
         let (previous, filters) = self.query.value();
         if previous != query {
             self.places.borrow_mut().remove(&ChatList::Search);
+            // Public searches always require an explicit action for the new text.
+            let filters = if filters.peers == SearchPeers::PublicPosts {
+                GlobalFilters::default()
+            } else {
+                filters
+            };
             self.query.set((query, filters));
         }
     }

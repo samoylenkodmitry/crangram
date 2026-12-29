@@ -133,7 +133,8 @@ pub(crate) fn DialogListPane(
     let top_inset = insets.safe_area.top;
     // The first frame has no measured header. A list at its end would come back in a wrong place
     // when the room over it changes, so the first frame starts from the usual height.
-    let has_tabs = !state.folders.is_empty() && !state.showing_search;
+    let recent = search.open.get() && !state.showing_search && !state.recent_searches.is_empty();
+    let has_tabs = !state.folders.is_empty() && !state.showing_search && !recent;
     let header_size = rememberMutableStateOf(|| {
         let tabs = if has_tabs { TABS_HEIGHT } else { 0.0 };
         Size::new(0.0, top_inset + HEADER_HEIGHT + tabs)
@@ -172,8 +173,23 @@ pub(crate) fn DialogListPane(
                 BoxSpec::new(),
                 move || SearchLinkRow(link.clone(), palette, vm),
             );
+        } else if state.showing_search
+            && state.filters.peers == crangram_client::SearchPeers::PublicPosts
+            && state.hits.is_empty()
+        {
+            let prompt = state.public_prompt;
+            let phase = state.search_phase;
+            Box(
+                Modifier::empty()
+                    .fill_max_size()
+                    .padding_each(16.0, rows.top, 16.0, bottom),
+                BoxSpec::new().content_alignment(Alignment::CENTER),
+                move || crate::public_post_prompt::PublicPostPromptView(prompt, phase, palette, vm),
+            );
         } else if state.showing_search {
             DialogRows(found_chats(&state), rows);
+        } else if recent {
+            crate::recent_searches::RecentSearches(Arc::clone(&state.recent_searches), rows);
         } else {
             FolderPager(state.clone(), turn, rows);
         }
@@ -210,6 +226,9 @@ pub(crate) fn DialogListPane(
                     ) {
                         RetryDirectorySearch(palette, move || vm.get().on_retry_search());
                     }
+                    return;
+                }
+                if recent {
                     return;
                 }
                 if !state.folders.is_empty() {
