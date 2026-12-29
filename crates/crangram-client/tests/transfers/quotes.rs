@@ -145,6 +145,7 @@ fn editing_and_sending_a_quote_keep_the_flag_on_the_outgoing_rpc() {
             .any(|msg| msg.id == 7)
     }));
     app.client.dispatch(ClientCommand::EditMessage {
+        preview: crangram_client::LinkPreview::Automatic,
         chat: CHAT,
         message_id: 7,
         text: "🌙\nSample\nAfter".into(),
@@ -152,6 +153,7 @@ fn editing_and_sending_a_quote_keep_the_flag_on_the_outgoing_rpc() {
     assert!(app.tick_until(|_| edited.load(Ordering::SeqCst)));
     let body = parse_clipboard_html("<blockquote expandable>Sample</blockquote>");
     app.client.dispatch(ClientCommand::SendText {
+        preview: crangram_client::LinkPreview::Automatic,
         chat: CHAT,
         text: body.text,
         entities: body.entities,

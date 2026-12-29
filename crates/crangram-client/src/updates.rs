@@ -1284,12 +1284,13 @@ pub fn extract_chat_message(
                 && let Some(enums::MessageMedia::WebPage(wp)) = m.media.as_ref()
             {
                 let fallback_url = match &wp.webpage {
-                    enums::WebPage::Empty(e) => e.url.clone(),
-                    enums::WebPage::Pending(p) => p.url.clone(),
+                    enums::WebPage::Empty(e) => e.url.clone().map(|url| (e.id, url)),
                     _ => None,
                 };
-                if let Some(url) = fallback_url.filter(|u| !u.is_empty()) {
+                if let Some((page_id, url)) = fallback_url.filter(|(_, u)| !u.is_empty()) {
                     attachment = Some(MessageAttachment::WebPage {
+                        page_id,
+                        layout: crate::PreviewLayout::default(),
                         url,
                         site_name: None,
                         title: None,
@@ -1297,6 +1298,9 @@ pub fn extract_chat_message(
                         photo_bytes: None,
                     });
                 }
+            }
+            if let Some(MessageAttachment::WebPage { layout, .. }) = &mut attachment {
+                layout.above = m.invert_media;
             }
             let reactions = m
                 .reactions
@@ -2022,6 +2026,8 @@ pub fn extract_webpage_from_page(
         },
     };
     let attachment = MessageAttachment::WebPage {
+        page_id: page.id,
+        layout: crate::PreviewLayout::default(),
         url: page.url.clone(),
         site_name: page.site_name.clone().filter(|s| !s.is_empty()),
         title: page.title.clone().filter(|s| !s.is_empty()),
@@ -2040,10 +2046,31 @@ fn extract_webpage_media(
     Option<DownloadTarget>,
     Option<DownloadTarget>,
 ) {
-    let enums::WebPage::WebPage(page) = &media.webpage else {
-        return (None, None, None);
+    let (mut attachment, auto_dl) = match &media.webpage {
+        enums::WebPage::WebPage(page) => extract_webpage_from_page(chat, message_id, page),
+        enums::WebPage::Pending(page) => (
+            MessageAttachment::WebPage {
+                page_id: page.id,
+                url: page.url.clone().unwrap_or_default(),
+                layout: crate::PreviewLayout::default(),
+                site_name: None,
+                title: None,
+                description: None,
+                photo_bytes: None,
+            },
+            None,
+        ),
+        _ => return (None, None, None),
     };
-    let (attachment, auto_dl) = extract_webpage_from_page(chat, message_id, page);
+    if let MessageAttachment::WebPage { layout, .. } = &mut attachment {
+        layout.size = if media.force_small_media {
+            crate::PreviewSize::Small
+        } else if media.force_large_media {
+            crate::PreviewSize::Large
+        } else {
+            crate::PreviewSize::Automatic
+        };
+    }
     (Some(attachment), auto_dl, None)
 }
 
