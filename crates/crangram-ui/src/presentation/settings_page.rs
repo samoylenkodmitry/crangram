@@ -2,6 +2,7 @@
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SettingsPage {
     Overview,
+    Downloads,
     Blocked,
     Websites,
 }

@@ -5,7 +5,7 @@ use std::{sync::Arc, time::Duration};
 use coroflow::{FlowExt, MainScope, MutableStateFlow, SharingStarted, StateFlow, combine4};
 use crangram_client::model::{
     AccountProfile, ActiveSessionSummary, BlockAction, BlockedPeers, ChatId, ClientCommand,
-    ConnectionStatus,
+    ConnectionStatus, DownloadAction, FileProgress,
 };
 use crangram_mtproto::Environment;
 
@@ -143,6 +143,31 @@ impl SettingsViewModel {
 
     pub(crate) fn page(&self) -> StateFlow<super::SettingsPage> {
         self.page.as_state_flow()
+    }
+
+    pub(crate) fn on_open_downloads(&self) {
+        self.page.set(super::SettingsPage::Downloads);
+    }
+
+    pub(crate) fn downloads(&self) -> StateFlow<Arc<[FileProgress]>> {
+        self.telegram.downloads()
+    }
+
+    pub(crate) fn on_download(
+        &self,
+        chat: ChatId,
+        message_id: i64,
+        document_id: i64,
+        action: DownloadAction,
+    ) {
+        if self.page.value() == super::SettingsPage::Downloads {
+            self.telegram.dispatch(ClientCommand::ManageDownload {
+                chat,
+                message_id,
+                document_id,
+                action,
+            });
+        }
     }
 
     pub(crate) fn on_open_websites(&self) {

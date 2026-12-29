@@ -617,3 +617,64 @@ fn website_disconnect_keeps_rows_visible_and_blocks_repeat_actions_until_acknowl
         ClientCommand::LoadWebsites | ClientCommand::RevokeWebsite(_)
     )));
 }
+
+#[test]
+fn download_queue_targets_the_displayed_document_across_chats() {
+    use std::sync::Arc;
+
+    use crangram_client::model::{ChatId, DownloadAction, DownloadStatus, FileProgress};
+    let mut snap = account_settings();
+    snap.downloads = Arc::from([
+        FileProgress {
+            chat: ChatId::User(9),
+            message_id: 7,
+            document_id: 80,
+            name: Arc::from("Field notes.pdf"),
+            percent: 42,
+            status: DownloadStatus::Loading,
+        },
+        FileProgress {
+            chat: ChatId::Channel(9),
+            message_id: 7,
+            document_id: 81,
+            name: Arc::from("Recording"),
+            percent: 13,
+            status: DownloadStatus::Failed,
+        },
+    ]);
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+    assert!(robot.find_by_tag("open-settings-btn").click());
+    robot.wait_for_motion();
+    tap_setting(&mut robot, "settings-downloads");
+    robot.find_by_text("Field notes.pdf").assert_exists();
+    robot.find_by_text("Downloading · 42%").assert_exists();
+    assert!(robot.find_by_text("Pause").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_text("Retry").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("downloads-back").click());
+    robot.wait_for_motion();
+    robot.find_by_tag("settings-downloads").assert_exists();
+    let actions = commands
+        .borrow()
+        .iter()
+        .filter_map(|cmd| match cmd {
+            ClientCommand::ManageDownload {
+                chat,
+                message_id,
+                document_id,
+                action,
+            } => Some((*chat, *message_id, *document_id, *action)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        actions,
+        [
+            (ChatId::User(9), 7, 80, DownloadAction::Pause),
+            (ChatId::Channel(9), 7, 81, DownloadAction::Resume),
+        ]
+    );
+}

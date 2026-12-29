@@ -4,7 +4,10 @@ use std::fs;
 
 use crangram_client::{
     media::{CloudDocKind, DownloadTarget, MediaQueue, PartsFor},
-    model::{ChatMessage, ClientCommand, ExportContent, MessageAttachment},
+    model::{
+        ChatMessage, ClientCommand, DownloadAction, DownloadStatus, ExportContent,
+        MessageAttachment,
+    },
     storage::{STORE_NAMESPACE, media_blob_key, message_media_cache_key},
 };
 use crangram_tl::{
@@ -252,7 +255,7 @@ fn a_stopped_download_goes_on_from_its_last_part() {
     download(&mut app);
     assert!(app.tick_until(|client| {
         let downloads = &client.snapshot_ref().downloads;
-        matches!(**downloads, [file] if (20..90).contains(&file.percent))
+        matches!(&**downloads, [file] if (20..90).contains(&file.percent))
     }));
 
     // Nothing new leaves the client, and the parts on the way still come to an open file.
@@ -265,11 +268,16 @@ fn a_stopped_download_goes_on_from_its_last_part() {
     let before = lock(&asked).len();
     settle(&mut app);
     assert_eq!(lock(&asked).len(), before);
-    assert!(app.client.snapshot_ref().downloads.is_empty());
+    let state = &app.client.snapshot_ref().downloads;
+    assert!(
+        matches!(&**state, [file] if file.status == DownloadStatus::Paused && file.percent > 0)
+    );
+    let document_id = state[0].document_id;
     wait_for_film(&mut app);
     drop(stream);
 
-    download(&mut app);
+    app.client
+        .dispatch(queue_action(document_id, DownloadAction::Resume));
     wait_for_whole_film(&mut app);
     assert_each_part_once(&asked, size);
 }
@@ -331,8 +339,10 @@ fn a_download_that_the_server_refuses_can_start_again() {
             })
     );
 
-    download(&mut app);
-
+    let state = &app.client.snapshot_ref().downloads;
+    assert!(matches!(&**state, [file] if file.status == DownloadStatus::Failed));
+    app.client
+        .dispatch(queue_action(state[0].document_id, DownloadAction::Resume));
     wait_for_whole_film(&mut app);
 }
 
@@ -436,4 +446,71 @@ fn a_player_gets_its_parts_before_a_download() {
     }
 
     assert_eq!(order, [1, 1, 1, 1, 2, 2, 2, 2]);
+}
+
+fn queue_action(document_id: i64, action: DownloadAction) -> ClientCommand {
+    ClientCommand::ManageDownload {
+        chat: CHAT,
+        message_id: i64::from(FILM),
+        document_id,
+        action,
+    }
+}
+
+#[test]
+fn cancelling_a_queued_save_stops_the_transfer_and_invalidates_its_actions() {
+    let size = (8 << 20) + 5;
+    let (asked, answer) = cinema(size, |_| None);
+    let mut app = SignedIn::new(answer);
+    wait_for_film(&mut app);
+    request_export(&mut app, FILM);
+    assert!(app.tick_until(|c| !c.snapshot_ref().downloads.is_empty()));
+    let id = app.client.snapshot_ref().downloads[0].document_id;
+    app.client
+        .dispatch(queue_action(id.wrapping_add(1), DownloadAction::Cancel));
+    app.client.tick();
+    assert_eq!(app.client.snapshot_ref().downloads.len(), 1);
+    app.client.dispatch(queue_action(id, DownloadAction::Pause));
+    assert!(app.tick_until(|c| c.snapshot_ref().downloads[0].status == DownloadStatus::Paused));
+    app.client
+        .dispatch(queue_action(id, DownloadAction::Cancel));
+    assert!(app.tick_until(|c| c.snapshot_ref().downloads.is_empty()));
+    settle(&mut app);
+    let requests = lock(&asked).len();
+    app.client
+        .dispatch(queue_action(id, DownloadAction::Resume));
+    settle(&mut app);
+    assert_eq!(lock(&asked).len(), requests);
+    assert!(app.client.snapshot_ref().pending_export.is_none());
+}
+
+#[test]
+fn deleting_a_message_drops_its_paused_download_and_save_request() {
+    let size = (8 << 20) + 5;
+    let (_, answer) = cinema(size, |_| None);
+    let mut app = SignedIn::new(answer);
+    wait_for_film(&mut app);
+    request_export(&mut app, FILM);
+    assert!(app.tick_until(|c| !c.snapshot_ref().downloads.is_empty()));
+    let id = app.client.snapshot_ref().downloads[0].document_id;
+    app.client.dispatch(queue_action(id, DownloadAction::Pause));
+    app.deliver(
+        types::UpdateShort {
+            update: enums::Update::DeleteMessages(types::UpdateDeleteMessages {
+                messages: vec![FILM],
+                pts: 1,
+                pts_count: 1,
+            }),
+            date: 1,
+        }
+        .to_bytes(),
+    );
+    assert!(app.tick_until(|c| {
+        let snap = c.snapshot_ref();
+        snap.active_messages.is_empty() && snap.downloads.is_empty()
+    }));
+    app.client
+        .dispatch(queue_action(id, DownloadAction::Resume));
+    settle(&mut app);
+    assert!(app.client.snapshot_ref().pending_export.is_none());
 }

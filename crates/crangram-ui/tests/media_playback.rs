@@ -671,6 +671,9 @@ mod players {
         let mut snapshot = snapshot_with_message(message_with_attachment(FILM, attachment), 1.0);
         let chat = snapshot.active_chat.expect("an open chat");
         snapshot.downloads = Arc::from([FileProgress {
+            document_id: 12,
+            name: Arc::from("Film"),
+            status: crangram_client::model::DownloadStatus::Loading,
             chat,
             message_id: FILM,
             percent: 42,
