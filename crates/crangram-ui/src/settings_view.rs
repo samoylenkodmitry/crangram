@@ -6,6 +6,7 @@ mod extended_profile;
 mod inactivity;
 pub(crate) mod notifications;
 mod profile_media;
+mod proxy_diagnostics;
 mod translation;
 mod two_step;
 mod websites;
@@ -62,6 +63,7 @@ pub(crate) fn SettingsDialog(
     let reveal_api_id = rememberMutableStateOf(|| false);
     let show_sessions = rememberMutableStateOf(|| false);
     let show_translation = rememberMutableStateOf(|| false);
+    let show_proxy_diag = rememberMutableStateOf(|| false);
     let confirm_terminate_others = rememberMutableStateOf(|| false);
     let confirm_clear_cache = rememberMutableStateOf(|| false);
     let confirm_logout = rememberMutableStateOf(|| false);
@@ -114,6 +116,14 @@ pub(crate) fn SettingsDialog(
             services,
             palette,
             Callback::new(move || show_translation.set(false)),
+        );
+        return;
+    }
+    if show_proxy_diag.get() {
+        proxy_diagnostics::ProxyDiagnosticsDialog(
+            services,
+            palette,
+            Callback::new(move || show_proxy_diag.set(false)),
         );
         return;
     }
@@ -345,6 +355,15 @@ pub(crate) fn SettingsDialog(
                                     .fill_max_width()
                                     .test_tag("settings-translation"),
                                 move || show_translation.set(true),
+                            );
+                            PillButton(
+                                "Proxy & Diagnostics".into(),
+                                palette.surface,
+                                palette.accent_text,
+                                Modifier::empty()
+                                    .fill_max_width()
+                                    .test_tag("settings-proxy-diagnostics"),
+                                move || show_proxy_diag.set(true),
                             );
                             notifications::NotificationDefaultsSection(services, palette);
                             archive::ArchiveBehaviorSection(services, palette);

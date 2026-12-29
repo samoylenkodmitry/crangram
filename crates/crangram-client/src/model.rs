@@ -193,6 +193,8 @@ impl DirtySlices {
     pub const TRANSCRIBE_TRANSLATE: Self = Self(1 << 17);
     /// Reaction catalog, chat reaction policy, or participant list changed.
     pub const REACTIONS: Self = Self(1 << 17);
+    /// Proxy configuration, connection diagnostics, or stale access recovery changed (`X05`).
+    pub const PROXY_DIAGNOSTICS: Self = Self(1 << 31);
     /// Every snapshot domain changed.
     pub const ALL: Self = Self(u32::MAX);
 
@@ -1784,6 +1786,8 @@ pub struct AppSnapshot {
     pub bot_chat: crate::BotChatState,
     /// Inline button grids keyed by message ID for the active conversation (`B01`).
     pub bot_inline_keyboards: Vec<(i64, crate::MessageInlineKeyboard)>,
+    /// Proxy configuration, per-network policy, connection diagnostics, and stale access recovery (`X05`).
+    pub proxy_diagnostics: crate::ProxyDiagnosticsState,
 }
 
 /// User actions dispatched from `crangram-ui` into `TelegramClient`.
@@ -3354,4 +3358,20 @@ pub enum ClientCommand {
         /// Optional replied message ID.
         reply_to_id: Option<i64>,
     },
+    /// Adds a validated MTProto or SOCKS5 proxy configuration (`X05`).
+    AddProxy(crate::ProxyDraft),
+    /// Removes a saved proxy configuration by local ID.
+    RemoveProxy(u64),
+    /// Selects a saved proxy as active.
+    SelectProxy(u64),
+    /// Enables or disables proxy routing globally.
+    SetUseProxy(crate::ProxyEnableAction),
+    /// Switches the active network profile (`Wi-Fi` / `Cellular` / `Roaming`) for per-network proxy rules.
+    SetProxyNetworkProfile(crate::ProxyNetworkProfile),
+    /// Runs a cooperative non-blocking TCP connectivity probe against a saved proxy.
+    ProbeProxy(u64),
+    /// Runs live connection diagnostics (`help.getNearestDc` RTT and DC info).
+    RunConnectionDiagnostics,
+    /// Resets stale DC authorization key and salt, reconnecting visibly via a fresh handshake.
+    RecoverStaleAccess,
 }

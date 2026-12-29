@@ -99,6 +99,12 @@ pub use pinned::PinnedListState;
 pub mod polls;
 pub mod privacy;
 pub mod profile_media;
+mod proxy_diagnostics;
+pub use proxy_diagnostics::{
+    ConnectionDiagnostics, MAX_SAVED_PROXIES, MIN_MTPROTO_SECRET_LEN, ProxyDiagnosticsState,
+    ProxyDraft, ProxyEnableAction, ProxyEndpoint, ProxyNetworkProfile, StaleAccessState,
+    decode_proxies, encode_proxies, validate_proxy_draft,
+};
 pub mod qr;
 mod reporting;
 pub use reporting::{PeerReportReason, ReportFlow, ReportOption, ReportStep, ReportTarget};
