@@ -368,7 +368,14 @@ pub fn format_rpc_error(error: &RpcErrorInfo) -> String {
         "PHONE_NUMBER_INVALID" => "Invalid phone number".to_owned(),
         "FIRSTNAME_INVALID" => "Enter a valid first name.".to_owned(),
         "LASTNAME_INVALID" => "Enter a valid last name.".to_owned(),
-        "PHONE_CODE_INVALID" => "Invalid verification code".to_owned(),
+        "EMAIL_INVALID" => "Check your email address".to_owned(),
+        "EMAIL_NOT_ALLOWED" => "Please use a different email address".to_owned(),
+        "EMAIL_VERIFY_EXPIRED" | "CODE_EXPIRED" => {
+            "The email code has expired. Request another code.".to_owned()
+        }
+        "EMAIL_VERIFY_INVALID" | "CODE_INVALID" | "PHONE_CODE_INVALID" => {
+            "Invalid verification code".to_owned()
+        }
         "PHONE_CODE_EXPIRED" => "Verification code expired — request a new one".to_owned(),
         "PASSWORD_HASH_INVALID" => "Incorrect 2FA password".to_owned(),
         "AUTH_TOKEN_EXPIRED" => "QR code expired — refreshing…".to_owned(),

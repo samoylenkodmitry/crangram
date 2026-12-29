@@ -1,11 +1,13 @@
 //! Shared reactive view-model types and commands between `crangram-client` and `crangram-ui`.
 
+mod verification;
 use core::{fmt, ops::Deref};
 use std::sync::Arc;
 
 use crangram_mtproto::Environment;
 use crangram_voip::protocol::{CallEndReason, CallId, CallMedia, CallState, EndpointKind};
 use cranpose_services::DecodedFrames;
+pub use verification::{CodeDelivery, ResendMethod, ResendOption};
 
 use crate::{
     Discussion, DiscussionAction, DiscussionTarget, MediaStream, PostComments, ScheduledAction,
@@ -272,10 +274,16 @@ pub enum AuthStage {
         /// Active environment.
         env: Environment,
     },
-    /// Verification code was sent to Telegram app or SMS.
+    /// Verification steps for this sign-in attempt.
     EnterCode {
-        /// Phone number the code was sent to.
+        /// Phone number for this request.
         phone: String,
+        /// Current delivery method or email configuration step.
+        delivery: CodeDelivery,
+        /// Optional next method and availability time.
+        resend: Option<ResendOption>,
+        /// Local revision to discard old input even when the method stays the same.
+        revision: u64,
     },
     /// Telegram verified the phone but found no account.
     Register {
@@ -1381,9 +1389,18 @@ pub enum ClientCommand {
         /// International phone number (e.g. `+15551234567`).
         phone: String,
     },
+    /// Requests Telegram's next delivery method after the server deadline.
+    ResendCode,
+    /// Requests confirmation for a new login email.
+    SubmitLoginEmail {
+        /// Address entered for this phone challenge.
+        email: String,
+    },
+    /// Returns to email entry to correct an address.
+    ChangeLoginEmail,
     /// Submits the login verification code.
     SubmitCode {
-        /// Verification code digits.
+        /// Code, word or phrase.
         code: String,
     },
     /// Creates a new account after the user explicitly confirms the registration form.

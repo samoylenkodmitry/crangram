@@ -4,7 +4,7 @@ use std::{sync::Arc, time::Duration};
 
 use coroflow::{FlowExt, MainScope, MutableStateFlow, SharingStarted, StateFlow, combine4};
 use crangram_client::model::{
-    AuthStage, ClientCommand, ConnectionStatus, JoinNotification, RegistrationTerms,
+    AuthStage, ClientCommand, CodeDelivery, ConnectionStatus, JoinNotification, RegistrationTerms,
 };
 use crangram_mtproto::Environment;
 
@@ -114,7 +114,28 @@ impl AuthViewModel {
     }
 
     pub(crate) fn on_submit_code(&self, code: String) {
-        self.telegram.dispatch(ClientCommand::SubmitCode { code });
+        let state = self.telegram.auth().value();
+        if state.auth_busy {
+            return;
+        }
+        let AuthStage::EnterCode { delivery, .. } = &state.auth else {
+            return;
+        };
+        match delivery {
+            CodeDelivery::Firebase => {}
+            CodeDelivery::SetUpEmail => self
+                .telegram
+                .dispatch(ClientCommand::SubmitLoginEmail { email: code }),
+            _ => self.telegram.dispatch(ClientCommand::SubmitCode { code }),
+        }
+    }
+
+    pub(crate) fn on_resend_code(&self) {
+        self.telegram.dispatch(ClientCommand::ResendCode);
+    }
+
+    pub(crate) fn on_change_email(&self) {
+        self.telegram.dispatch(ClientCommand::ChangeLoginEmail);
     }
 
     pub(crate) fn on_register(
