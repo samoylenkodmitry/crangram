@@ -33,6 +33,7 @@ mod dialog_mark;
 mod dialogs;
 mod drafts;
 mod extended_profile;
+mod folders;
 #[path = "../support/forum.rs"]
 mod forum;
 mod forum_manage;

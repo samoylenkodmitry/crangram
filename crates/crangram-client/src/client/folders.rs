@@ -1,0 +1,370 @@
+// Chat folder CRUD (`messages.updateDialogFilter`), ordering (`messages.updateDialogFiltersOrder`),
+// and cross-device live update synchronization.
+
+use crangram_mtproto::RpcErrorInfo;
+use crangram_tl::{
+    TlDeserialize,
+    api::{enums, functions},
+};
+
+use super::{PendingRpc, TelegramClient, format_rpc_error, sync};
+use crate::{
+    ChatId, DirtySlices, FolderEditorState, FolderRule, MAX_FOLDER_TITLE_CHARS,
+    updates::extract_dialog_filter_rule,
+};
+
+const MIN_CUSTOM_FOLDER_ID: i32 = 2;
+const MAX_CUSTOM_FOLDER_ID: i32 = 255;
+
+pub(crate) fn handle_save_folder(c: &mut TelegramClient, mut rule: FolderRule) {
+    rule.normalize();
+    if rule.title.is_empty() {
+        set_error(c, "Folder name cannot be empty");
+        return;
+    }
+    if rule.title.chars().count() > MAX_FOLDER_TITLE_CHARS {
+        set_error(
+            c,
+            format!("Folder name must be at most {MAX_FOLDER_TITLE_CHARS} characters"),
+        );
+        return;
+    }
+    if !rule.has_inclusion() {
+        set_error(c, "Include at least one chat type or specific chat");
+        return;
+    }
+    if rule.id < 0 || rule.id == 1 {
+        set_error(c, "Cannot overwrite built-in chat folders");
+        return;
+    }
+    if !c.link.is_ready() {
+        set_error(c, "Reconnect before saving chat folders");
+        return;
+    }
+
+    let id = if rule.id == 0 {
+        let Some(next) = allocate_folder_id(c) else {
+            set_error(c, "No free chat folder slots remain");
+            return;
+        };
+        next
+    } else {
+        rule.id
+    };
+    rule.id = id;
+    if let Some(existing) = c.dialog_filters.iter().find(|f| f.id() == id) {
+        rule.is_chatlist = matches!(existing, crate::updates::DialogFilterRule::Chatlist { .. });
+        rule.normalize();
+    }
+
+    let tl_filter = match rule.to_tl(|chat| resolve_folder_peer(c, chat)) {
+        Ok(filter) => filter,
+        Err(missing) => {
+            set_error(
+                c,
+                format!(
+                    "Cannot save folder: peer {} is not loaded yet. Reload chats and retry.",
+                    missing.stable_key()
+                ),
+            );
+            return;
+        }
+    };
+    c.folder_editor = FolderEditorState {
+        busy: true,
+        error: None,
+    };
+    c.mark_dirty_slices(DirtySlices::DIALOGS);
+
+    let req = functions::messages::UpdateDialogFilter {
+        id,
+        filter: Some(tl_filter),
+    };
+    c.send_rpc_tracked(
+        &req,
+        PendingRpc::UpdateDialogFilter {
+            id,
+            saved: Some(Box::new(rule)),
+        },
+    );
+}
+
+pub(crate) fn handle_delete_folder(c: &mut TelegramClient, id: i32) {
+    if id < MIN_CUSTOM_FOLDER_ID {
+        set_error(c, "Built-in folders cannot be deleted");
+        return;
+    }
+    if !c.link.is_ready() {
+        set_error(c, "Reconnect before deleting a chat folder");
+        return;
+    }
+    c.folder_editor = FolderEditorState {
+        busy: true,
+        error: None,
+    };
+    c.mark_dirty_slices(DirtySlices::DIALOGS);
+
+    let req = functions::messages::UpdateDialogFilter { id, filter: None };
+    c.send_rpc_tracked(&req, PendingRpc::UpdateDialogFilter { id, saved: None });
+}
+
+pub(crate) fn handle_reorder_folders(c: &mut TelegramClient, requested: Vec<i32>) {
+    let mut order = Vec::with_capacity(requested.len());
+    for id in requested {
+        if id >= MIN_CUSTOM_FOLDER_ID
+            && c.dialog_filters.iter().any(|f| f.id() == id)
+            && !order.contains(&id)
+        {
+            order.push(id);
+        }
+    }
+    for existing in &c.dialog_filters {
+        let id = existing.id();
+        if id >= MIN_CUSTOM_FOLDER_ID && !order.contains(&id) {
+            order.push(id);
+        }
+    }
+    if order.len() < 2 {
+        return;
+    }
+    if !c.link.is_ready() {
+        set_error(c, "Reconnect before reordering chat folders");
+        return;
+    }
+    c.folder_editor = FolderEditorState {
+        busy: true,
+        error: None,
+    };
+    c.mark_dirty_slices(DirtySlices::DIALOGS);
+
+    let req = functions::messages::UpdateDialogFiltersOrder {
+        order: order.clone(),
+    };
+    c.send_rpc_tracked(&req, PendingRpc::UpdateDialogFiltersOrder { order });
+}
+
+pub(crate) fn on_folder_updated(
+    c: &mut TelegramClient,
+    id: i32,
+    saved: Option<Box<FolderRule>>,
+    body: &[u8],
+) {
+    c.folder_editor.busy = false;
+    if !matches!(bool::from_bytes(body), Ok(true)) {
+        c.folder_editor.error = Some("Telegram rejected the folder update".into());
+        c.mark_dirty_slices(DirtySlices::DIALOGS);
+        return;
+    }
+    c.folder_editor.error = None;
+    if let Some(rule) = saved {
+        let title = rule.title.clone();
+        upsert_dialog_filter(c, rule.into_dialog_filter_rule());
+        c.status_banner = Some(format!("Saved folder \"{title}\""));
+    } else {
+        remove_dialog_filter(c, id);
+        c.status_banner = Some("Chat folder deleted".into());
+    }
+    sync::recompute_folder_unreads(c);
+    c.mark_dirty();
+}
+
+pub(crate) fn on_folders_reordered(c: &mut TelegramClient, order: Vec<i32>, body: &[u8]) {
+    c.folder_editor.busy = false;
+    if !matches!(bool::from_bytes(body), Ok(true)) {
+        c.folder_editor.error = Some("Telegram rejected the new folder order".into());
+        c.mark_dirty_slices(DirtySlices::DIALOGS);
+        return;
+    }
+    c.folder_editor.error = None;
+    apply_order(c, &order);
+    sync::recompute_folder_unreads(c);
+    c.status_banner = Some("Chat folder order updated".into());
+    c.mark_dirty();
+}
+
+pub(crate) fn on_folder_rpc_error(c: &mut TelegramClient, err: &RpcErrorInfo) {
+    c.folder_editor = FolderEditorState {
+        busy: false,
+        error: Some(format_rpc_error(err)),
+    };
+    c.mark_dirty_slices(DirtySlices::DIALOGS);
+}
+
+pub(crate) fn remember_filter_peers(c: &mut TelegramClient, filter: &enums::DialogFilter) {
+    let raw_peers: Vec<&enums::InputPeer> = match filter {
+        enums::DialogFilter::DialogFilter(f) => f
+            .pinned_peers
+            .iter()
+            .chain(f.include_peers.iter())
+            .chain(f.exclude_peers.iter())
+            .collect(),
+        enums::DialogFilter::Chatlist(f) => f
+            .pinned_peers
+            .iter()
+            .chain(f.include_peers.iter())
+            .collect(),
+        enums::DialogFilter::Default(_) => Vec::new(),
+    };
+    for peer in raw_peers {
+        if let Some(chat_id) = crate::updates::input_peer_to_chat_id(peer, c.session.user_id) {
+            c.folder_peer_cache
+                .insert(chat_id.stable_key(), peer.clone());
+        }
+    }
+}
+
+pub(crate) fn on_update_dialog_filter(
+    c: &mut TelegramClient,
+    id: i32,
+    filter: Option<&enums::DialogFilter>,
+) {
+    match filter {
+        Some(f) => {
+            remember_filter_peers(c, f);
+            if let Some(rule) = extract_dialog_filter_rule(f, c.session.user_id)
+                && rule.id() >= MIN_CUSTOM_FOLDER_ID
+            {
+                upsert_dialog_filter(c, rule);
+            }
+        }
+        None => remove_dialog_filter(c, id),
+    }
+    sync::recompute_folder_unreads(c);
+    c.mark_dirty_slices(DirtySlices::DIALOGS);
+}
+
+pub(crate) fn on_update_dialog_filter_order(c: &mut TelegramClient, order: &[i32]) {
+    apply_order(c, order);
+    sync::recompute_folder_unreads(c);
+    c.mark_dirty_slices(DirtySlices::DIALOGS);
+}
+
+pub(crate) fn on_update_dialog_filters(c: &mut TelegramClient) {
+    if c.link.is_ready() {
+        c.send_rpc_tracked(
+            &functions::messages::GetDialogFilters,
+            PendingRpc::GetDialogFilters,
+        );
+    }
+}
+
+pub(crate) fn on_disconnect(c: &mut TelegramClient) {
+    if c.folder_editor.busy {
+        c.folder_editor.busy = false;
+        c.folder_editor.error = Some("Disconnected from Telegram".into());
+        c.mark_dirty_slices(DirtySlices::DIALOGS);
+    }
+}
+
+pub(crate) fn clear_state(c: &mut TelegramClient) {
+    c.folder_editor = FolderEditorState::default();
+    c.folder_peer_cache.clear();
+}
+
+pub(crate) fn snapshot_folder_rules(c: &TelegramClient) -> Vec<FolderRule> {
+    c.dialog_filters
+        .iter()
+        .map(FolderRule::from_dialog_filter_rule)
+        .collect()
+}
+
+fn resolve_folder_peer(c: &TelegramClient, chat: ChatId) -> Option<enums::InputPeer> {
+    if let Some(cached) = c.folder_peer_cache.get(&chat.stable_key()) {
+        return Some(cached.clone());
+    }
+    match chat {
+        ChatId::User(uid) => {
+            if c.session.user_id == Some(uid) {
+                return Some(enums::InputPeer::Self_(
+                    crangram_tl::api::types::InputPeerSelf,
+                ));
+            }
+            if c.users.contains_key(&uid)
+                || c.dialogs
+                    .get(&chat.stable_key())
+                    .is_some_and(|d| d.access_hash != 0)
+            {
+                c.input_peer_for(chat)
+            } else {
+                None
+            }
+        }
+        ChatId::Group(gid) => {
+            if c.chats.contains_key(&gid) || c.dialogs.contains_key(&chat.stable_key()) {
+                c.input_peer_for(chat)
+            } else {
+                None
+            }
+        }
+        ChatId::Channel(cid) => {
+            if c.chats.get(&cid).is_some_and(|r| r.access_hash != 0)
+                || c.dialogs
+                    .get(&chat.stable_key())
+                    .is_some_and(|d| d.access_hash != 0)
+            {
+                c.input_peer_for(chat)
+            } else {
+                None
+            }
+        }
+        ChatId::Secret(_) => None,
+    }
+}
+
+fn allocate_folder_id(c: &TelegramClient) -> Option<i32> {
+    (MIN_CUSTOM_FOLDER_ID..=MAX_CUSTOM_FOLDER_ID)
+        .find(|&candidate| !c.dialog_filters.iter().any(|f| f.id() == candidate))
+}
+
+fn upsert_dialog_filter(c: &mut TelegramClient, rule: crate::updates::DialogFilterRule) {
+    if let Some(existing) = c.dialog_filters.iter_mut().find(|f| f.id() == rule.id()) {
+        *existing = rule;
+    } else {
+        c.dialog_filters.push(rule);
+    }
+}
+
+fn remove_dialog_filter(c: &mut TelegramClient, id: i32) {
+    c.dialog_filters.retain(|f| f.id() != id);
+    if c.active_folder_id == id {
+        c.active_folder_id = 0;
+    }
+}
+
+fn apply_order(c: &mut TelegramClient, order: &[i32]) {
+    let mut ordered = Vec::with_capacity(c.dialog_filters.len());
+    for &id in order {
+        if let Some(pos) = c.dialog_filters.iter().position(|f| f.id() == id) {
+            ordered.push(c.dialog_filters.remove(pos));
+        }
+    }
+    ordered.append(&mut c.dialog_filters);
+    c.dialog_filters = ordered;
+    rebuild_folder_tabs(c);
+}
+
+fn rebuild_folder_tabs(c: &mut TelegramClient) {
+    let mut tabs = vec![crate::FolderTab {
+        id: 0,
+        title: "All Chats".to_owned(),
+        unread_count: 0,
+    }];
+    for rule in &c.dialog_filters {
+        if rule.id() != 0 {
+            tabs.push(crate::FolderTab {
+                id: rule.id(),
+                title: rule.title().to_owned(),
+                unread_count: 0,
+            });
+        }
+    }
+    c.folders = tabs;
+}
+
+fn set_error(c: &mut TelegramClient, message: impl Into<String>) {
+    c.folder_editor = FolderEditorState {
+        busy: false,
+        error: Some(message.into()),
+    };
+    c.mark_dirty_slices(DirtySlices::DIALOGS);
+}

@@ -1569,6 +1569,10 @@ pub struct AppSnapshot {
     pub profile: Option<AccountProfile>,
     /// Folder tabs.
     pub folders: Vec<FolderTab>,
+    /// Editable custom folder filter rules in account display order.
+    pub folder_rules: Vec<crate::FolderRule>,
+    /// Async status for folder creation, edits, deletion, and reordering.
+    pub folder_editor: crate::FolderEditorState,
     /// Active folder ID.
     pub active_folder_id: i32,
     /// The chats of the active folder, sorted.
@@ -1754,6 +1758,12 @@ pub enum ClientCommand {
     LogOut,
     /// Selects a folder filter tab.
     SelectFolder(i32),
+    /// Creates or updates a Telegram chat folder (`messages.updateDialogFilter`).
+    SaveFolder(crate::FolderRule),
+    /// Deletes a custom Telegram chat folder by ID (`messages.updateDialogFilter`).
+    DeleteFolder(i32),
+    /// Persists a new display order for custom chat folders (`messages.updateDialogFiltersOrder`).
+    ReorderFolders(Vec<i32>),
     /// Opens a chat (or closes with `None` on mobile back).
     OpenChat(Option<ChatId>),
     /// Refreshes dialogs and contacts.

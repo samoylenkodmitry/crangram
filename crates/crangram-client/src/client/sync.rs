@@ -629,6 +629,7 @@ pub(crate) fn on_dialog_filters(c: &mut TelegramClient, body: &[u8]) {
     let mut missing_input_peers: Vec<enums::InputDialogPeer> = Vec::new();
     let mut seen_missing: std::collections::HashSet<i64> = std::collections::HashSet::new();
     for filter in &resp.filters {
+        super::folders::remember_filter_peers(c, filter);
         if let Some(rule) = extract_dialog_filter_rule(filter, c.session.user_id)
             && rule.id() != 0
         {
@@ -1162,6 +1163,15 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
                     c.mark_dirty();
                 }
             }
+        }
+        enums::Update::DialogFilter(u) => {
+            super::folders::on_update_dialog_filter(c, u.id, u.filter.as_ref());
+        }
+        enums::Update::DialogFilterOrder(u) => {
+            super::folders::on_update_dialog_filter_order(c, &u.order);
+        }
+        enums::Update::DialogFilters(_) => {
+            super::folders::on_update_dialog_filters(c);
         }
         enums::Update::PinnedDialogs(u) => {
             let folder_id = u.folder_id.unwrap_or(0);

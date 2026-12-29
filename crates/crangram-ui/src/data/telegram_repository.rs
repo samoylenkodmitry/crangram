@@ -4,8 +4,8 @@ use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
 use coroflow::{MainScope, MutableSharedFlow, MutableStateFlow, SharedFlow, StateFlow};
 use crangram_client::{
-    BlockedPeers, DirectorySearch, Discussion, ReportFlow, ScheduledOutbox, ScheduledSend,
-    TelegramClient,
+    BlockedPeers, DirectorySearch, Discussion, FolderEditorState, FolderRule, ReportFlow,
+    ScheduledOutbox, ScheduledSend, TelegramClient,
     client::DispatchFeedback,
     model::{
         AccountProfile, ActiveSessionSummary, AppSnapshot, AuthStage, ChatId, ChatInfoView,
@@ -33,6 +33,8 @@ pub(crate) struct AuthSlice {
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct DialogsSlice {
     pub(crate) folders: Arc<[FolderTab]>,
+    pub(crate) folder_rules: Arc<[FolderRule]>,
+    pub(crate) folder_editor: FolderEditorState,
     pub(crate) active_folder_id: i32,
     pub(crate) dialogs: Arc<[DialogSummary]>,
     pub(crate) folder_pages: Arc<[FolderPage]>,
@@ -121,6 +123,8 @@ fn auth_slice_from(snap: &AppSnapshot) -> AuthSlice {
 fn dialogs_slice_from(snap: &AppSnapshot) -> DialogsSlice {
     DialogsSlice {
         folders: Arc::from(snap.folders.as_slice()),
+        folder_rules: Arc::from(snap.folder_rules.as_slice()),
+        folder_editor: snap.folder_editor.clone(),
         active_folder_id: snap.active_folder_id,
         dialogs: Arc::from(snap.dialogs.as_slice()),
         folder_pages: Arc::from(snap.folder_pages.as_slice()),

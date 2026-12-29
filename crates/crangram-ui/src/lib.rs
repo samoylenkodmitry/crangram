@@ -27,6 +27,7 @@ mod dye;
 mod expression_picker;
 mod fact_check_card;
 mod file_progress;
+mod folder_editor_dialog;
 mod folder_tabs;
 mod forum_manage_dialog;
 mod forum_topics;

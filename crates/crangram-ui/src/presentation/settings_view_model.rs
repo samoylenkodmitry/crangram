@@ -53,6 +53,7 @@ pub(crate) struct SettingsViewModel {
     appearance: AppearanceRepository,
     ui_state: StateFlow<SettingsViewData>,
     page: MutableStateFlow<super::SettingsPage>,
+    showing_folders: MutableStateFlow<bool>,
     _scope: MainScope,
 }
 
@@ -80,6 +81,7 @@ impl SettingsViewModel {
 
         Self {
             page: MutableStateFlow::new(super::SettingsPage::Overview),
+            showing_folders: MutableStateFlow::new(false),
             telegram,
             appearance: services.appearance.clone(),
             ui_state,
@@ -151,6 +153,34 @@ impl SettingsViewModel {
         if self.page.value() == super::SettingsPage::Websites && !current.websites.status.busy() {
             self.telegram.dispatch(ClientCommand::RevokeWebsite(target));
         }
+    }
+
+    pub(crate) fn showing_folders(&self) -> StateFlow<bool> {
+        self.showing_folders.as_state_flow()
+    }
+
+    pub(crate) fn dialogs(&self) -> StateFlow<crate::data::DialogsSlice> {
+        self.telegram.dialogs()
+    }
+
+    pub(crate) fn on_open_folders(&self) {
+        self.showing_folders.set(true);
+    }
+
+    pub(crate) fn on_close_folders(&self) {
+        self.showing_folders.set(false);
+    }
+
+    pub(crate) fn on_save_folder(&self, rule: crangram_client::FolderRule) {
+        self.telegram.dispatch(ClientCommand::SaveFolder(rule));
+    }
+
+    pub(crate) fn on_delete_folder(&self, id: i32) {
+        self.telegram.dispatch(ClientCommand::DeleteFolder(id));
+    }
+
+    pub(crate) fn on_reorder_folders(&self, order: Vec<i32>) {
+        self.telegram.dispatch(ClientCommand::ReorderFolders(order));
     }
 
     pub(crate) fn blocked(&self) -> StateFlow<Arc<BlockedPeers>> {

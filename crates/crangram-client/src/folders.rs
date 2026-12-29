@@ -1,0 +1,240 @@
+//! Editable chat folder rules (`messages.updateDialogFilter` / `messages.updateDialogFiltersOrder`).
+
+use crangram_tl::api::{enums, types};
+
+use crate::{ChatId, updates::DialogFilterRule};
+
+/// Maximum Telegram chat folder title length in Unicode scalar characters.
+pub const MAX_FOLDER_TITLE_CHARS: usize = 12;
+
+/// Editable representation of a user-defined or shared Telegram chat folder.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FolderRule {
+    /// Folder filter ID (`0` allocates a new unused ID in `2..=255` when creating).
+    pub id: i32,
+    /// Display title shown in the folder tab bar (1..=12 characters).
+    pub title: String,
+    /// Whether this is a shared chatlist folder (`dialogFilterChatlist`).
+    pub is_chatlist: bool,
+    /// Include private chats with contacts.
+    pub contacts: bool,
+    /// Include private chats with non-contacts.
+    pub non_contacts: bool,
+    /// Include basic groups and supergroups.
+    pub groups: bool,
+    /// Include broadcast channels.
+    pub broadcasts: bool,
+    /// Include bot chats.
+    pub bots: bool,
+    /// Exclude muted chats.
+    pub exclude_muted: bool,
+    /// Exclude read chats (show only unread).
+    pub exclude_read: bool,
+    /// Exclude archived chats (`folder_id == 1`).
+    pub exclude_archived: bool,
+    /// Explicitly pinned cloud chats inside this folder.
+    pub pinned_peers: Vec<ChatId>,
+    /// Explicitly always-included cloud chats.
+    pub include_peers: Vec<ChatId>,
+    /// Explicitly never-included cloud chats.
+    pub exclude_peers: Vec<ChatId>,
+}
+
+impl FolderRule {
+    /// Converts a parsed client [`DialogFilterRule`] into an editable [`FolderRule`].
+    #[must_use]
+    pub fn from_dialog_filter_rule(rule: &DialogFilterRule) -> Self {
+        match rule {
+            DialogFilterRule::Filter {
+                id,
+                title,
+                contacts,
+                non_contacts,
+                groups,
+                broadcasts,
+                bots,
+                exclude_muted,
+                exclude_read,
+                exclude_archived,
+                pinned_peers,
+                include_peers,
+                exclude_peers,
+            } => Self {
+                id: *id,
+                title: title.clone(),
+                is_chatlist: false,
+                contacts: *contacts,
+                non_contacts: *non_contacts,
+                groups: *groups,
+                broadcasts: *broadcasts,
+                bots: *bots,
+                exclude_muted: *exclude_muted,
+                exclude_read: *exclude_read,
+                exclude_archived: *exclude_archived,
+                pinned_peers: pinned_peers.clone(),
+                include_peers: include_peers.clone(),
+                exclude_peers: exclude_peers.clone(),
+            },
+            DialogFilterRule::Chatlist {
+                id,
+                title,
+                pinned_peers,
+                include_peers,
+            } => Self {
+                id: *id,
+                title: title.clone(),
+                is_chatlist: true,
+                pinned_peers: pinned_peers.clone(),
+                include_peers: include_peers.clone(),
+                ..Self::default()
+            },
+        }
+    }
+
+    /// Converts this editable rule into a client [`DialogFilterRule`].
+    #[must_use]
+    pub fn into_dialog_filter_rule(self) -> DialogFilterRule {
+        if self.is_chatlist {
+            DialogFilterRule::Chatlist {
+                id: self.id,
+                title: self.title,
+                pinned_peers: self.pinned_peers,
+                include_peers: self.include_peers,
+            }
+        } else {
+            DialogFilterRule::Filter {
+                id: self.id,
+                title: self.title,
+                contacts: self.contacts,
+                non_contacts: self.non_contacts,
+                groups: self.groups,
+                broadcasts: self.broadcasts,
+                bots: self.bots,
+                exclude_muted: self.exclude_muted,
+                exclude_read: self.exclude_read,
+                exclude_archived: self.exclude_archived,
+                pinned_peers: self.pinned_peers,
+                include_peers: self.include_peers,
+                exclude_peers: self.exclude_peers,
+            }
+        }
+    }
+
+    /// Returns `true` when at least one chat category or explicit peer is included.
+    #[must_use]
+    pub fn has_inclusion(&self) -> bool {
+        self.contacts
+            || self.non_contacts
+            || self.groups
+            || self.broadcasts
+            || self.bots
+            || !self.pinned_peers.is_empty()
+            || !self.include_peers.is_empty()
+    }
+
+    /// Trims title, removes secret chats, deduplicates peer lists, and keeps exclusions disjoint
+    /// from pinned/included peers.
+    pub fn normalize(&mut self) {
+        self.title = self.title.trim().to_owned();
+        dedup_cloud_peers(&mut self.pinned_peers);
+        dedup_cloud_peers(&mut self.include_peers);
+        dedup_cloud_peers(&mut self.exclude_peers);
+        // Pinned chats are implicitly included; keep include/exclude sets cleanly disjoint.
+        self.include_peers
+            .retain(|p| !self.pinned_peers.contains(p));
+        self.exclude_peers
+            .retain(|p| !self.pinned_peers.contains(p) && !self.include_peers.contains(p));
+        if self.is_chatlist {
+            self.contacts = false;
+            self.non_contacts = false;
+            self.groups = false;
+            self.broadcasts = false;
+            self.bots = false;
+            self.exclude_muted = false;
+            self.exclude_read = false;
+            self.exclude_archived = false;
+            self.exclude_peers.clear();
+        }
+    }
+
+    pub(crate) fn to_tl(
+        &self,
+        resolve_peer: impl Fn(ChatId) -> Option<enums::InputPeer>,
+    ) -> Result<enums::DialogFilter, ChatId> {
+        let pinned_peers = resolve_peer_list(&self.pinned_peers, &resolve_peer)?;
+        let include_peers = resolve_peer_list(&self.include_peers, &resolve_peer)?;
+        let title = types::TextWithEntities {
+            text: self.title.clone(),
+            entities: Vec::new(),
+        };
+        if self.is_chatlist {
+            Ok(enums::DialogFilter::Chatlist(Box::new(
+                types::DialogFilterChatlist {
+                    has_my_invites: false,
+                    title_noanimate: false,
+                    id: self.id,
+                    title,
+                    emoticon: None,
+                    color: None,
+                    pinned_peers,
+                    include_peers,
+                },
+            )))
+        } else {
+            let exclude_peers = resolve_peer_list(&self.exclude_peers, &resolve_peer)?;
+            Ok(enums::DialogFilter::DialogFilter(Box::new(
+                types::DialogFilter {
+                    contacts: self.contacts,
+                    non_contacts: self.non_contacts,
+                    groups: self.groups,
+                    broadcasts: self.broadcasts,
+                    bots: self.bots,
+                    exclude_muted: self.exclude_muted,
+                    exclude_read: self.exclude_read,
+                    exclude_archived: self.exclude_archived,
+                    title_noanimate: false,
+                    id: self.id,
+                    title,
+                    emoticon: None,
+                    color: None,
+                    pinned_peers,
+                    include_peers,
+                    exclude_peers,
+                },
+            )))
+        }
+    }
+}
+
+/// Async status of folder create/edit/delete/reorder requests.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FolderEditorState {
+    /// Whether a folder mutation or reorder RPC is currently in flight.
+    pub busy: bool,
+    /// Latest validation or Telegram RPC error message.
+    pub error: Option<String>,
+}
+
+fn resolve_peer_list(
+    ids: &[ChatId],
+    resolve_peer: &impl Fn(ChatId) -> Option<enums::InputPeer>,
+) -> Result<Vec<enums::InputPeer>, ChatId> {
+    let mut out = Vec::with_capacity(ids.len());
+    for &id in ids {
+        let Some(peer) = resolve_peer(id) else {
+            return Err(id);
+        };
+        out.push(peer);
+    }
+    Ok(out)
+}
+
+fn dedup_cloud_peers(peers: &mut Vec<ChatId>) {
+    let mut out = Vec::with_capacity(peers.len());
+    for &peer in peers.iter() {
+        if !peer.is_secret() && !out.contains(&peer) {
+            out.push(peer);
+        }
+    }
+    *peers = out;
+}
