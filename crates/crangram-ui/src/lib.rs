@@ -52,6 +52,7 @@ mod public_post_prompt;
 mod reading_order;
 mod recent_searches;
 mod registration_form;
+mod report_dialog;
 mod save_files;
 mod schedule_picker;
 mod scheduled_view;

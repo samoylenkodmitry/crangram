@@ -519,6 +519,29 @@ fn ChatInfoContents(
                                                     },
                                                 );
                                             }
+                                            let is_self_chat = matches!(
+                                                chat,
+                                                ChatId::User(uid)
+                                                    if services
+                                                        .get()
+                                                        .telegram
+                                                        .profile()
+                                                        .value()
+                                                        .is_some_and(|p| p.user_id == uid)
+                                            );
+                                            if !chat.is_secret() && !is_self_chat {
+                                                PillButton(
+                                                    "Report".to_string(),
+                                                    palette.surface,
+                                                    palette.danger_red,
+                                                    Modifier::empty().test_tag("info-report-btn"),
+                                                    move || {
+                                                        services.get().telegram.dispatch(
+                                                            ClientCommand::StartPeerReport(chat),
+                                                        );
+                                                    },
+                                                );
+                                            }
                                             if confirming {
                                                 PillButton(
                                                     "Confirm clear".to_string(),

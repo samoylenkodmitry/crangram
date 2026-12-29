@@ -26,6 +26,7 @@ mod mutes;
 mod notifications;
 mod pinned;
 mod polls;
+mod reporting;
 mod scheduled;
 mod scheduled_text;
 mod search_history;
@@ -238,6 +239,14 @@ pub(crate) enum PendingRpc {
         action: ChannelMembershipAction,
     },
     ClearChatHistory,
+    ReportMessages {
+        chat: ChatId,
+        message_ids: Vec<i32>,
+    },
+    ReportPeer {
+        chat: ChatId,
+        kind: reporting::PeerReportKind,
+    },
     CreateChat,
     ResolveUsername {
         destination: social::Destination,
@@ -426,6 +435,8 @@ pub struct TelegramClient {
     pub(crate) jump_target_message_id: Option<i64>,
     calendar: Option<Arc<crate::CalendarPage>>,
     pub(crate) chat_info: Option<ChatInfoView>,
+    pub(crate) report_flow: Option<crate::ReportFlow>,
+    pub(crate) report_history: Vec<crate::ReportStep>,
     pub(crate) active_sessions: Vec<ActiveSessionSummary>,
     pub(crate) sessions_loading: bool,
     websites: Arc<crate::WebsiteAccess>,
@@ -617,6 +628,8 @@ impl TelegramClient {
             jump_target_message_id: None,
             calendar: None,
             chat_info: None,
+            report_flow: None,
+            report_history: Vec::new(),
             active_sessions: Vec::new(),
             sessions_loading: false,
             websites: Arc::default(),
@@ -923,6 +936,22 @@ impl TelegramClient {
             ClientCommand::ClearChatHistory(chat) => {
                 chat_info::handle_clear_chat_history(self, chat);
             }
+            ClientCommand::StartMessageReport { chat, message_ids } => {
+                reporting::start_message_report(self, chat, message_ids);
+            }
+            ClientCommand::StartPeerReport(chat) => reporting::start_peer_report(self, chat),
+            ClientCommand::ChooseReportOption { option } => reporting::choose_option(self, option),
+            ClientCommand::SubmitMessageReportComment { option, message } => {
+                reporting::submit_message_comment(self, option, message);
+            }
+            ClientCommand::SubmitPeerReport {
+                chat,
+                reason,
+                message,
+            } => reporting::submit_peer_report(self, chat, reason, message),
+            ClientCommand::ReportPeerSpam(chat) => reporting::report_peer_spam(self, chat),
+            ClientCommand::ReportBack => reporting::go_back(self),
+            ClientCommand::CloseReport => reporting::close(self),
             ClientCommand::CreateGroup {
                 title,
                 member_user_ids,
@@ -1277,6 +1306,7 @@ impl TelegramClient {
                 expressions::disconnect_forums(self);
                 dialog_mark::disconnected(self);
                 blocked::disconnected(self);
+                reporting::disconnect(self);
                 polls::on_disconnect(self);
                 fact_check::on_disconnect(self);
                 self.pending_rpcs.clear();
@@ -1399,6 +1429,12 @@ impl TelegramClient {
             }
             PendingRpc::LoadSharedMedia { chat, tab, before } => {
                 chat_info::on_shared_media(self, chat, tab, before, body);
+            }
+            PendingRpc::ReportMessages { chat, message_ids } => {
+                reporting::on_message_report_result(self, chat, &message_ids, body);
+            }
+            PendingRpc::ReportPeer { chat, kind } => {
+                reporting::on_peer_report_result(self, chat, kind, body);
             }
             PendingRpc::AccountBlock(request) => request.on_result(self, body),
             PendingRpc::ClearChatHistory => {}
@@ -1730,6 +1766,14 @@ impl TelegramClient {
             }
             PendingRpc::LoadSharedMedia { chat, tab, before } => {
                 chat_info::finish_shared_loading(self, chat, tab, before);
+                return;
+            }
+            PendingRpc::ReportMessages { chat, message_ids } => {
+                reporting::on_message_report_error(self, chat, &message_ids, &error);
+                return;
+            }
+            PendingRpc::ReportPeer { chat, .. } => {
+                reporting::on_peer_report_error(self, chat, &error);
                 return;
             }
             PendingRpc::AccountBlock(request) => {
@@ -2112,6 +2156,7 @@ impl TelegramClient {
                 pinned::snapshot(self, self.active_chat, self.topic_id());
             self.cached_snapshot.pinned_messages = pinned_messages;
             self.cached_snapshot.pinned_list = pinned_list;
+            self.cached_snapshot.report_flow = self.report_flow.clone();
             self.cached_snapshot
                 .saved_browser
                 .clone_from(&self.saved_browser);
@@ -2363,6 +2408,7 @@ fn empty_snapshot() -> AppSnapshot {
         member_directory: None,
         jump_target_message_id: None,
         chat_info: None,
+        report_flow: None,
         active_sessions: Vec::new(),
         sessions_loading: false,
         websites: Arc::default(),
