@@ -9,6 +9,7 @@ mod dialog_list_view_model;
 mod discussion_view_model;
 mod forward_view_model;
 mod glass_view_model;
+mod link_editor;
 mod media_player_view_model;
 mod new_chat_view_model;
 mod outbox_view_model;

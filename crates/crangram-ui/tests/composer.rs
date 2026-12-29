@@ -58,6 +58,7 @@ fn submitting_an_edit_restores_the_draft() {
             chat: CHAT,
             message_id: 1,
             text,
+            ..
         } => sink.borrow_mut().push(text),
         ClientCommand::SendText { .. } => panic!("an edit must never send a new message"),
         _ => {}
@@ -303,6 +304,34 @@ fn a_late_topic_draft_fills_an_untouched_editor_and_leaves_local_edits_alone() {
             if typed { "my edit" } else { "First" }
         );
     }
+}
+
+#[test]
+fn removing_a_preview_keeps_the_same_url_visible_in_another_topic() {
+    let mut snap = forum();
+    for topic in &mut snap.forum_topics {
+        topic.draft = Some("https://guide.example/plan".into());
+    }
+    let updates = coroflow::MutableStateFlow::new(snap.clone());
+    let server = updates.clone();
+    let observer = crangram_ui::PreviewCommands::new(move |cmd| {
+        if let ClientCommand::SelectForumTopic { topic_id, .. } = cmd {
+            let mut state = server.value();
+            state.active_forum_topic_id = topic_id;
+            server.set(state);
+        }
+    })
+    .with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(snap, observer, None);
+    assert!(robot.find_by_tag("preview-remove").click());
+    robot.wait_for_motion();
+    robot.find_by_tag("preview-restore").assert_exists();
+    open_topic(&mut robot, "forum-topic-61", || {});
+    robot.wait_for_motion();
+    robot.find_by_tag("preview-remove").assert_exists();
+    open_topic(&mut robot, "forum-topic-42", || {});
+    robot.wait_for_motion();
+    robot.find_by_tag("preview-restore").assert_exists();
 }
 
 #[test]

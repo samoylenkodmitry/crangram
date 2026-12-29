@@ -580,6 +580,10 @@ pub enum MessageAttachment {
     },
     /// Rich web page link preview card attached to a message.
     WebPage {
+        /// Page identity for asynchronous preview updates.
+        page_id: i64,
+        /// Card position and illustration size.
+        layout: crate::PreviewLayout,
         /// Canonical target URL.
         url: String,
         /// Site name (e.g. `"GitHub"`, `"Telegram"`).
@@ -1642,6 +1646,8 @@ pub enum ClientCommand {
         reply_to_id: Option<i64>,
         /// Selected excerpt of the original message.
         quote: Option<crate::MessageQuote>,
+        /// Link card selected by the author.
+        preview: crate::LinkPreview,
         /// Normal or silent notification delivery.
         delivery_mode: SendDeliveryMode,
     },
@@ -1671,6 +1677,8 @@ pub enum ClientCommand {
         message_id: i64,
         /// Updated text.
         text: String,
+        /// Link card for the replacement text.
+        preview: crate::LinkPreview,
     },
     /// Deletes a message for everyone where supported.
     DeleteMessage {

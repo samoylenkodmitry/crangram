@@ -13,6 +13,7 @@ mod chat_info_view;
 mod chat_menu;
 mod comment_thread_view;
 mod composer_assist;
+mod composer_preview;
 mod data;
 mod device_dialog;
 mod dialog_list;
