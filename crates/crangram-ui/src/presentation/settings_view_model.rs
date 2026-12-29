@@ -51,6 +51,7 @@ pub(crate) struct SettingsViewModel {
     appearance: AppearanceRepository,
     ui_state: StateFlow<SettingsViewData>,
     showing_blocked: MutableStateFlow<bool>,
+    showing_privacy: MutableStateFlow<bool>,
     _scope: MainScope,
 }
 
@@ -78,6 +79,7 @@ impl SettingsViewModel {
 
         Self {
             showing_blocked: MutableStateFlow::new(false),
+            showing_privacy: MutableStateFlow::new(false),
             telegram,
             appearance: services.appearance.clone(),
             ui_state,
@@ -131,6 +133,41 @@ impl SettingsViewModel {
 
     pub(crate) fn showing_blocked(&self) -> StateFlow<bool> {
         self.showing_blocked.as_state_flow()
+    }
+
+    pub(crate) fn showing_privacy(&self) -> StateFlow<bool> {
+        self.showing_privacy.as_state_flow()
+    }
+
+    pub(crate) fn privacy_settings(&self) -> StateFlow<crangram_client::PrivacySettingsState> {
+        self.telegram.privacy_settings()
+    }
+
+    pub(crate) fn dialogs_slice(&self) -> StateFlow<crate::data::DialogsSlice> {
+        self.telegram.dialogs()
+    }
+
+    pub(crate) fn on_open_privacy(&self) {
+        self.showing_privacy.set(true);
+        self.on_load_privacy_settings();
+    }
+
+    pub(crate) fn on_close_privacy(&self) {
+        self.showing_privacy.set(false);
+    }
+
+    pub(crate) fn on_load_privacy_settings(&self) {
+        self.telegram.dispatch(ClientCommand::LoadPrivacySettings);
+    }
+
+    pub(crate) fn on_load_privacy_setting(&self, kind: crangram_client::PrivacySettingKind) {
+        self.telegram
+            .dispatch(ClientCommand::LoadPrivacySetting(kind));
+    }
+
+    pub(crate) fn on_set_privacy_setting(&self, update: crangram_client::PrivacyRuleUpdate) {
+        self.telegram
+            .dispatch(ClientCommand::SetPrivacySetting(update));
     }
 
     pub(crate) fn blocked(&self) -> StateFlow<Arc<BlockedPeers>> {

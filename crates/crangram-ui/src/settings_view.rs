@@ -60,6 +60,15 @@ pub(crate) fn SettingsDialog(
         blocked::BlockedDialog(vm, palette);
         return;
     }
+    if vm
+        .get()
+        .showing_privacy()
+        .collectAsStateWithLifecycle()
+        .get()
+    {
+        crate::privacy_dialog::PrivacyDialog(vm, palette);
+        return;
+    }
     let dismiss_bg = on_dismiss.clone();
     crate::glass::GlassDialog(
         DialogSpec::default().with_alignment(Alignment::CENTER),
@@ -176,6 +185,15 @@ pub(crate) fn SettingsDialog(
                                     .fill_max_width()
                                     .test_tag("settings-blocked"),
                                 move || vm.get().on_open_blocked(),
+                            );
+                            PillButton(
+                                "Privacy & Security".into(),
+                                palette.surface,
+                                palette.accent_text,
+                                Modifier::empty()
+                                    .fill_max_width()
+                                    .test_tag("settings-privacy"),
+                                move || vm.get().on_open_privacy(),
                             );
                             if show_api_editor.get() {
                                 ApiReconfigCard(info.saved_api_id, palette, vm, move || {

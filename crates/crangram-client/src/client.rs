@@ -23,6 +23,7 @@ mod mutes;
 mod notifications;
 mod pinned;
 mod polls;
+mod privacy;
 mod scheduled;
 mod scheduled_text;
 mod secret;
@@ -146,6 +147,12 @@ pub(crate) enum PendingRpc {
     DialogMark(dialog_mark::Request),
     GetDialogFilters,
     GetContacts,
+    GetPrivacy {
+        kind: crate::PrivacySettingKind,
+    },
+    SetPrivacy {
+        kind: crate::PrivacySettingKind,
+    },
     SearchContacts,
     SearchMembers {
         chat: ChatId,
@@ -383,6 +390,8 @@ pub struct TelegramClient {
     pub(crate) active_sessions: Vec<ActiveSessionSummary>,
     pub(crate) sessions_loading: bool,
     pub(crate) blocked: Arc<crate::model::BlockedPeers>,
+    pub(crate) privacy_settings: crate::PrivacySettingsState,
+    pub(crate) privacy_peer_cache: HashMap<i64, enums::InputUser>,
     pub(crate) expression_picker: ExpressionPickerState,
     pub(crate) message_read_by: Option<MessageReadByState>,
     pub(crate) forum_topics: HashMap<i64, crate::ForumList>,
@@ -567,6 +576,8 @@ impl TelegramClient {
             active_sessions: Vec::new(),
             sessions_loading: false,
             blocked: Default::default(),
+            privacy_settings: crate::PrivacySettingsState::default(),
+            privacy_peer_cache: HashMap::new(),
             expression_picker: ExpressionPickerState::default(),
             message_read_by: None,
             forum_topics: HashMap::new(),
@@ -1056,6 +1067,9 @@ impl TelegramClient {
             } => polls::handle_open_poll_voters(self, chat, message_id, option),
             ClientCommand::LoadMorePollVoters => polls::handle_load_more_poll_voters(self),
             ClientCommand::ClosePollVoters => polls::handle_close_poll_voters(self),
+            ClientCommand::LoadPrivacySettings => privacy::handle_load_all(self),
+            ClientCommand::LoadPrivacySetting(kind) => privacy::handle_load_one(self, kind),
+            ClientCommand::SetPrivacySetting(update) => privacy::handle_set_privacy(self, update),
         }
     }
 
@@ -1200,6 +1214,7 @@ impl TelegramClient {
                 dialog_mark::disconnected(self);
                 blocked::disconnected(self);
                 polls::on_disconnect(self);
+                privacy::on_disconnect(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
                 self.dialogs_loading = false;
@@ -1259,6 +1274,8 @@ impl TelegramClient {
             PendingRpc::GetPeerDialogs => sync::on_peer_dialogs(self, body),
             PendingRpc::GetDialogFilters => sync::on_dialog_filters(self, body),
             PendingRpc::GetContacts => sync::on_contacts(self, body),
+            PendingRpc::GetPrivacy { kind } => privacy::on_get_privacy_result(self, kind, body),
+            PendingRpc::SetPrivacy { kind } => privacy::on_set_privacy_result(self, kind, body),
             PendingRpc::SearchMembers { chat } => member_directory::receive(self, chat, body),
             PendingRpc::SearchContacts => sync::on_contact_search(self, body),
             PendingRpc::UpdateProfile {
@@ -1593,6 +1610,14 @@ impl TelegramClient {
             }
             PendingRpc::GetPollVotes { request_id, .. } => {
                 polls::on_poll_votes_rpc_error(self, request_id, &error);
+                return;
+            }
+            PendingRpc::GetPrivacy { .. } => {
+                privacy::on_get_privacy_error(self, &error);
+                return;
+            }
+            PendingRpc::SetPrivacy { .. } => {
+                privacy::on_set_privacy_error(self, &error);
                 return;
             }
             PendingRpc::GetAllStickers
@@ -2091,6 +2116,9 @@ impl TelegramClient {
             self.cached_snapshot.blocked = Arc::clone(&self.blocked);
             self.cached_snapshot.active_sessions = self.active_sessions.clone();
             self.cached_snapshot.sessions_loading = self.sessions_loading;
+            self.cached_snapshot
+                .privacy_settings
+                .clone_from(&self.privacy_settings);
         }
 
         if mask.intersects(DirtySlices::EXPRESSION) {
@@ -2175,6 +2203,7 @@ fn empty_snapshot() -> AppSnapshot {
         active_sessions: Vec::new(),
         sessions_loading: false,
         blocked: Default::default(),
+        privacy_settings: crate::PrivacySettingsState::default(),
         expression_picker: ExpressionPickerState::default(),
         message_read_by: None,
         poll_voters: None,

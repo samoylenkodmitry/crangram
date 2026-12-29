@@ -34,6 +34,7 @@ pub use notification_link::NotificationLink;
 mod pinned;
 pub use pinned::PinnedListState;
 pub mod polls;
+pub mod privacy;
 pub mod qr;
 mod rich_message;
 pub mod rich_text;
@@ -55,6 +56,10 @@ pub use model::*;
 pub use polls::{
     MAX_POLL_OPTION_CHARS, MAX_POLL_OPTIONS, MAX_POLL_QUESTION_CHARS, MAX_POLL_SOLUTION_CHARS,
     MIN_POLL_OPTIONS, PollDraft, PollValidationError, PollVoterEntry, PollVotersState,
+};
+pub use privacy::{
+    PrivacyAudience, PrivacyPeerEntry, PrivacyRuleUpdate, PrivacyRuleView, PrivacySettingKind,
+    PrivacySettingsState,
 };
 pub use qr::QrMatrix;
 pub use rich_text::{

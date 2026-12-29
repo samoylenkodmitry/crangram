@@ -1,0 +1,253 @@
+//! Account privacy rules and per-peer exceptions (`A06`) verified through public commands
+//! against an in-memory MTProto data center.
+
+use std::sync::{Arc, Mutex};
+
+use crangram_client::{ClientCommand, PrivacyAudience, PrivacyRuleUpdate, PrivacySettingKind};
+use crangram_tl::{
+    TlDeserialize, TlSerialize,
+    api::{
+        enums,
+        functions::account::{GetPrivacy, SetPrivacy},
+        types,
+    },
+};
+
+use super::support::{Reply, SignedIn, blobs::lock};
+
+fn sample_user(id: i64, first_name: &str, access_hash: i64) -> enums::User {
+    enums::User::User(Box::new(types::User {
+        self_: false,
+        contact: true,
+        mutual_contact: false,
+        deleted: false,
+        bot: false,
+        bot_chat_history: false,
+        bot_nochats: false,
+        verified: false,
+        restricted: false,
+        min: false,
+        bot_inline_geo: false,
+        support: false,
+        scam: false,
+        apply_min_photo: false,
+        fake: false,
+        bot_attach_menu: false,
+        premium: false,
+        attach_menu_enabled: false,
+        bot_can_edit: false,
+        close_friend: false,
+        stories_hidden: false,
+        stories_unavailable: false,
+        contact_require_premium: false,
+        bot_business: false,
+        bot_has_main_app: false,
+        bot_forum_view: false,
+        bot_forum_can_manage_topics: false,
+        bot_can_manage_bots: false,
+        bot_guestchat: false,
+        bot_guard: false,
+        bot_forum_sidebar: false,
+        id,
+        access_hash: Some(access_hash),
+        first_name: Some(first_name.into()),
+        last_name: None,
+        username: None,
+        phone: None,
+        photo: None,
+        status: None,
+        bot_info_version: None,
+        restriction_reason: None,
+        bot_inline_placeholder: None,
+        lang_code: None,
+        emoji_status: None,
+        usernames: None,
+        stories_max_id: None,
+        color: None,
+        profile_color: None,
+        bot_active_users: None,
+        bot_verification_icon: None,
+        send_paid_messages_stars: None,
+        linked_community_id: None,
+    }))
+}
+
+#[test]
+fn privacy_loads_all_seven_categories_preserves_cached_peers_rejects_unknown_and_syncs_updates() {
+    let loaded_keys = Arc::new(Mutex::new(Vec::<PrivacySettingKind>::new()));
+    let saved_rules = Arc::new(Mutex::new(Vec::<(PrivacySettingKind, Vec<String>)>::new()));
+
+    let loaded_dc = Arc::clone(&loaded_keys);
+    let saved_dc = Arc::clone(&saved_rules);
+
+    let mut app = SignedIn::new(move |data| {
+        if let Ok(req) = GetPrivacy::from_bytes(data) {
+            let kind = match req.key {
+                enums::InputPrivacyKey::PhoneNumber(_) => PrivacySettingKind::PhoneNumber,
+                enums::InputPrivacyKey::StatusTimestamp(_) => PrivacySettingKind::LastSeen,
+                enums::InputPrivacyKey::PhoneCall(_) => PrivacySettingKind::Calls,
+                enums::InputPrivacyKey::ChatInvite(_) => PrivacySettingKind::Invites,
+                enums::InputPrivacyKey::ProfilePhoto(_) => PrivacySettingKind::ProfilePhotos,
+                enums::InputPrivacyKey::Forwards(_) => PrivacySettingKind::Forwards,
+                enums::InputPrivacyKey::VoiceMessages(_) => PrivacySettingKind::VoiceMessages,
+                _ => return Reply::Silence,
+            };
+            lock(&loaded_dc).push(kind);
+            let (rules, users) = if kind == PrivacySettingKind::PhoneNumber {
+                (
+                    vec![
+                        enums::PrivacyRule::PrivacyValueAllowUsers(types::PrivacyValueAllowUsers {
+                            users: vec![901],
+                        }),
+                        enums::PrivacyRule::PrivacyValueAllowPremium(
+                            types::PrivacyValueAllowPremium,
+                        ),
+                        enums::PrivacyRule::PrivacyValueDisallowAll(types::PrivacyValueDisallowAll),
+                    ],
+                    vec![sample_user(901, "TrustedFriend", 99_901)],
+                )
+            } else {
+                (
+                    vec![enums::PrivacyRule::PrivacyValueAllowContacts(
+                        types::PrivacyValueAllowContacts,
+                    )],
+                    vec![],
+                )
+            };
+            return Reply::Result(
+                types::account::PrivacyRules {
+                    rules,
+                    chats: vec![],
+                    users,
+                }
+                .to_bytes(),
+            );
+        }
+        if let Ok(req) = SetPrivacy::from_bytes(data) {
+            let kind = match req.key {
+                enums::InputPrivacyKey::PhoneNumber(_) => PrivacySettingKind::PhoneNumber,
+                enums::InputPrivacyKey::StatusTimestamp(_) => PrivacySettingKind::LastSeen,
+                enums::InputPrivacyKey::PhoneCall(_) => PrivacySettingKind::Calls,
+                enums::InputPrivacyKey::ChatInvite(_) => PrivacySettingKind::Invites,
+                enums::InputPrivacyKey::ProfilePhoto(_) => PrivacySettingKind::ProfilePhotos,
+                enums::InputPrivacyKey::Forwards(_) => PrivacySettingKind::Forwards,
+                enums::InputPrivacyKey::VoiceMessages(_) => PrivacySettingKind::VoiceMessages,
+                _ => return Reply::Silence,
+            };
+            let tags: Vec<String> = req
+                .rules
+                .iter()
+                .map(|r| match r {
+                    enums::InputPrivacyRule::InputPrivacyValueAllowAll(_) => "allow_all".into(),
+                    enums::InputPrivacyRule::InputPrivacyValueAllowContacts(_) => {
+                        "allow_contacts".into()
+                    }
+                    enums::InputPrivacyRule::InputPrivacyValueDisallowAll(_) => {
+                        "disallow_all".into()
+                    }
+                    enums::InputPrivacyRule::InputPrivacyValueAllowUsers(u) => {
+                        let hashes: Vec<i64> = u
+                            .users
+                            .iter()
+                            .filter_map(|iu| match iu {
+                                enums::InputUser::InputUser(inner) => Some(inner.access_hash),
+                                _ => None,
+                            })
+                            .collect();
+                        format!("allow_users:{hashes:?}")
+                    }
+                    enums::InputPrivacyRule::InputPrivacyValueDisallowChatParticipants(c) => {
+                        format!("disallow_chats:{:?}", c.chats)
+                    }
+                    enums::InputPrivacyRule::InputPrivacyValueAllowPremium(_) => {
+                        "allow_premium".into()
+                    }
+                    _ => "other".into(),
+                })
+                .collect();
+            lock(&saved_dc).push((kind, tags));
+            let reply_rules = types::account::PrivacyRules {
+                rules: vec![
+                    enums::PrivacyRule::PrivacyValueAllowUsers(types::PrivacyValueAllowUsers {
+                        users: vec![901],
+                    }),
+                    enums::PrivacyRule::PrivacyValueDisallowChatParticipants(
+                        types::PrivacyValueDisallowChatParticipants { chats: vec![555] },
+                    ),
+                    enums::PrivacyRule::PrivacyValueAllowPremium(types::PrivacyValueAllowPremium),
+                    enums::PrivacyRule::PrivacyValueAllowContacts(types::PrivacyValueAllowContacts),
+                ],
+                chats: vec![],
+                users: vec![sample_user(901, "TrustedFriend", 99_901)],
+            };
+            return Reply::Result(reply_rules.to_bytes());
+        }
+        Reply::Silence
+    });
+
+    // 1. Load all seven categories.
+    app.client.dispatch(ClientCommand::LoadPrivacySettings);
+    app.client.tick();
+    assert!(app.tick_until(|c| {
+        let s = &c.snapshot_ref().privacy_settings;
+        !s.loading && s.entries.iter().all(|(_, v)| v.loaded)
+    }));
+    assert_eq!(lock(&loaded_keys).len(), 7);
+    let phone = app
+        .client
+        .snapshot_ref()
+        .privacy_settings
+        .rule(PrivacySettingKind::PhoneNumber)
+        .expect("phone rule")
+        .clone();
+    assert_eq!(phone.audience, PrivacyAudience::Nobody);
+    assert_eq!(phone.always_allow_users.len(), 1);
+    assert_eq!(phone.always_allow_users[0].name, "TrustedFriend");
+    assert!(phone.allow_premium);
+
+    // 2. Saving with an unknown/unloaded user ID must be blocked with zero RPC (never drop or fabricate hash 0).
+    app.client
+        .dispatch(ClientCommand::SetPrivacySetting(PrivacyRuleUpdate {
+            kind: PrivacySettingKind::PhoneNumber,
+            audience: PrivacyAudience::MyContacts,
+            always_allow_users: vec![888_888],
+            never_allow_users: vec![],
+            always_allow_chats: vec![],
+            never_allow_chats: vec![],
+        }));
+    app.client.tick();
+    assert!(lock(&saved_rules).is_empty());
+    assert!(app.client.snapshot_ref().privacy_settings.error.is_some());
+
+    // 3. Saving with cached user 901 + chat exception 555 succeeds, preserves access_hash 99_901 AND allow_premium!
+    app.client
+        .dispatch(ClientCommand::SetPrivacySetting(PrivacyRuleUpdate {
+            kind: PrivacySettingKind::PhoneNumber,
+            audience: PrivacyAudience::MyContacts,
+            always_allow_users: vec![901],
+            never_allow_users: vec![],
+            always_allow_chats: vec![],
+            never_allow_chats: vec![555],
+        }));
+    app.client.tick();
+    assert!(app.tick_until(|c| !c.snapshot_ref().privacy_settings.saving));
+    let saved = lock(&saved_rules);
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].0, PrivacySettingKind::PhoneNumber);
+    assert!(saved[0].1.contains(&"allow_users:[99901]".to_owned()));
+    assert!(saved[0].1.contains(&"disallow_chats:[555]".to_owned()));
+    assert!(saved[0].1.contains(&"allow_premium".to_owned()));
+    assert!(saved[0].1.contains(&"allow_contacts".to_owned()));
+    drop(saved);
+
+    let updated = app
+        .client
+        .snapshot_ref()
+        .privacy_settings
+        .rule(PrivacySettingKind::PhoneNumber)
+        .expect("updated phone rule")
+        .clone();
+    assert_eq!(updated.audience, PrivacyAudience::MyContacts);
+    assert_eq!(updated.never_allow_chats.len(), 1);
+    assert_eq!(updated.never_allow_chats[0].id, 555);
+}

@@ -1143,6 +1143,9 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
                 }
             }
         }
+        enums::Update::Privacy(u) => {
+            super::privacy::on_update_privacy(c, u);
+        }
         enums::Update::PinnedDialogs(u) => {
             let folder_id = u.folder_id.unwrap_or(0);
             let pinned_keys: Vec<i64> = u

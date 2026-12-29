@@ -23,6 +23,7 @@ mod dialogs;
 mod forum;
 mod global_search;
 mod polls;
+mod privacy;
 mod topic_actions;
 
 mod devices;

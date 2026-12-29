@@ -1501,6 +1501,8 @@ pub struct AppSnapshot {
     pub sessions_loading: bool,
     /// Account block list, separate from story visibility.
     pub blocked: Arc<BlockedPeers>,
+    /// Account privacy rules and per-peer exceptions (`A06`).
+    pub privacy_settings: crate::PrivacySettingsState,
     /// Installed sticker sets and saved GIFs for the composer picker.
     pub expression_picker: ExpressionPickerState,
     /// Group read-by receipts for the currently inspected outgoing message.
@@ -2123,4 +2125,10 @@ pub enum ClientCommand {
     LoadMorePollVoters,
     /// Closes the active voter list modal.
     ClosePollVoters,
+    /// Loads all seven account privacy categories (`account.getPrivacy`).
+    LoadPrivacySettings,
+    /// Refreshes one account privacy category (`account.getPrivacy`).
+    LoadPrivacySetting(crate::PrivacySettingKind),
+    /// Updates one account privacy category and its per-peer exceptions (`account.setPrivacy`).
+    SetPrivacySetting(crate::PrivacyRuleUpdate),
 }

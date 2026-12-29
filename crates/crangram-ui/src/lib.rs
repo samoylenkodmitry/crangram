@@ -45,6 +45,7 @@ mod poll_dialogs;
 mod presentation;
 #[cfg(feature = "preview")]
 mod preview;
+mod privacy_dialog;
 mod reading_order;
 mod registration_form;
 mod save_files;
