@@ -550,6 +550,12 @@ fn ingest_dialog_entries(
         let key = chat_id.stable_key();
         c.dialog_read_inbox_max_id
             .insert(key, raw.read_inbox_max_id);
+        let unread_mentions = u32::try_from(raw.unread_mentions_count).unwrap_or(0);
+        if unread_mentions > 0 {
+            c.dialog_unread_mentions.insert(key, unread_mentions);
+        } else {
+            c.dialog_unread_mentions.remove(&key);
+        }
         if let ChatId::Channel(cid) = chat_id
             && let Some(pts) = raw.pts
         {
@@ -1128,8 +1134,12 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
         enums::Update::ReadHistoryInbox(u) => {
             let key = peer_to_chat_id(&u.peer).stable_key();
             c.dialog_read_inbox_max_id.insert(key, u.max_id);
+            let still = u32::try_from(u.still_unread_count.max(0)).unwrap_or(0);
             if let Some(d) = c.dialogs.get_mut(&key) {
-                d.unread_count = u32::try_from(u.still_unread_count.max(0)).unwrap_or(0);
+                d.unread_count = still;
+            }
+            if still == 0 {
+                c.dialog_unread_mentions.remove(&key);
             }
             c.sync.apply_pts(u.pts);
             recompute_folder_unreads(c);
@@ -1143,8 +1153,12 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
         enums::Update::ReadChannelInbox(u) => {
             let key = ChatId::Channel(u.channel_id).stable_key();
             c.dialog_read_inbox_max_id.insert(key, u.max_id);
+            let still = u32::try_from(u.still_unread_count.max(0)).unwrap_or(0);
             if let Some(d) = c.dialogs.get_mut(&key) {
-                d.unread_count = u32::try_from(u.still_unread_count.max(0)).unwrap_or(0);
+                d.unread_count = still;
+            }
+            if still == 0 {
+                c.dialog_unread_mentions.remove(&key);
             }
             record_channel_pts(c, u.channel_id, u.pts);
             recompute_folder_unreads(c);
@@ -1634,6 +1648,10 @@ pub(crate) fn ingest_message(
     }
     register_extracted_media(c, &mut extracted);
     super::discussion::on_message(c, msg, &extracted.message, origin);
+    let mentioned_incoming = matches!(
+        msg,
+        enums::Message::Message(m) if m.mentioned && !m.out
+    );
     if origin == MessageOrigin::Live {
         let live_topic = match extracted.chat {
             ChatId::Channel(cid) if c.chats.get(&cid).is_some_and(|record| record.is_forum) => {
@@ -1653,7 +1671,15 @@ pub(crate) fn ingest_message(
         }
         _ => origin,
     };
-    messaging::append_message(c, extracted.chat, extracted.message, origin);
+    let bumped_unread = messaging::append_message(c, extracted.chat, extracted.message, origin);
+    if bumped_unread && mentioned_incoming {
+        let count = c
+            .dialog_unread_mentions
+            .entry(extracted.chat.stable_key())
+            .or_insert(0);
+        *count = count.saturating_add(1);
+        c.mark_dirty_slices(DirtySlices::DIALOGS);
+    }
 }
 
 pub(crate) fn maybe_register_push(c: &mut TelegramClient) {

@@ -145,6 +145,7 @@ fn build_rich_text(
     enum InteractiveSpan<'a> {
         Url(&'a str),
         TelegramLink(&'a str),
+        MentionUser(i64),
         SearchTag(&'a str),
         Timestamp(MediaTarget, std::time::Duration),
         Spoiler,
@@ -168,6 +169,9 @@ fn build_rich_text(
                 }
                 TextStyleKind::Mention => {
                     Some((start, end, InteractiveSpan::TelegramLink(&text[start..end])))
+                }
+                TextStyleKind::MentionName(uid) if *uid > 0 => {
+                    Some((start, end, InteractiveSpan::MentionUser(*uid)))
                 }
                 TextStyleKind::Hashtag | TextStyleKind::Cashtag => {
                     Some((start, end, InteractiveSpan::SearchTag(&text[start..end])))
@@ -214,6 +218,12 @@ fn build_rich_text(
                     }),
                 }
             }
+            InteractiveSpan::MentionUser(uid) => LinkAnnotation::Clickable {
+                tag: format!("mention-user-{message_id}-{uid}"),
+                handler: Rc::new(move || {
+                    vm.get().on_open_chat_info(ChatId::User(uid));
+                }),
+            },
             InteractiveSpan::SearchTag(tag) => {
                 let tag_owned = tag.to_string();
                 LinkAnnotation::Clickable {
@@ -336,7 +346,10 @@ fn entity_style(
             text_decoration: Some(TextDecoration::UNDERLINE),
             ..SpanStyle::default()
         },
-        TextStyleKind::Mention | TextStyleKind::Hashtag | TextStyleKind::Cashtag => SpanStyle {
+        TextStyleKind::Mention
+        | TextStyleKind::MentionName(_)
+        | TextStyleKind::Hashtag
+        | TextStyleKind::Cashtag => SpanStyle {
             color: Some(link_color),
             ..SpanStyle::default()
         },

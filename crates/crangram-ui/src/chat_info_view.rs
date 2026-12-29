@@ -24,12 +24,14 @@ use cranpose::{
 use cranpose_coroflow::{Handle, StateFlowCollect, ViewModelStoreOwner, viewModel};
 
 use crate::{
+    admin_log_dialog::AdminLogDialog,
     data::AppServices,
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButtonWithModifier},
     media_gallery::{MediaGalleryDialog, avatar_gallery_item},
+    member_actions_dialog::MemberActionsDialog,
     presentation::{
-        AppEvent, AppMessages, InfoTabMode, MediaAction, MediaPlayerViewModel,
-        NotifySettingsViewModel, SharedMediaViewModel,
+        AdminLogViewModel, AppEvent, AppMessages, InfoTabMode, MediaAction, MediaPlayerViewModel,
+        MemberActionsViewModel, NotifySettingsViewModel, SharedMediaViewModel,
     },
     theme::{CrangramPalette, text_style},
     widgets::{
@@ -122,15 +124,20 @@ pub(crate) fn ChatInfoSlot(
                         services.get().telegram.clone(),
                     )
                 });
+                let admin_log_vm = viewModel(current.chat, move |scope| {
+                    AdminLogViewModel::new(scope, services.get().telegram.clone())
+                });
                 ChatInfoContents(
                     current.clone(),
                     settings_vm,
+                    admin_log_vm,
                     services,
                     messages,
                     media,
                     palette,
                 );
                 crate::chat_settings_dialog::ChatSettingsDialog(settings_vm, palette);
+                AdminLogDialog(admin_log_vm, palette);
             });
         },
     );
@@ -140,11 +147,20 @@ pub(crate) fn ChatInfoSlot(
 fn ChatInfoContents(
     info: ChatInfoView,
     settings_vm: Handle<crate::presentation::ChatSettingsViewModel>,
+    admin_log_vm: Handle<AdminLogViewModel>,
     services: Handle<AppServices>,
     messages: Handle<AppMessages>,
     media: Handle<MediaPlayerViewModel>,
     palette: CrangramPalette,
 ) {
+    let mod_vm = viewModel(info.chat, move |scope| {
+        crate::presentation::GroupModerationViewModel::new(scope, services.get().telegram.clone())
+    });
+    crate::group_moderation_dialog::GroupModerationDialog(mod_vm, palette);
+    let member_actions_vm = viewModel(info.chat, move |scope| {
+        MemberActionsViewModel::new(scope, services.get().telegram.clone())
+    });
+    MemberActionsDialog(member_actions_vm, services, palette);
     let confirm_clear = rememberMutableStateOf(|| false);
     let show_avatar_gallery = rememberMutableStateOf(|| false);
     let profile = viewModel(info.chat, move |scope| {
@@ -408,6 +424,39 @@ fn ChatInfoContents(
                                                 move || clipboard_write_text(&url),
                                             );
                                         }
+                                        if matches!(chat, ChatId::Channel(_)) {
+                                            GlassVerticalDivider(palette, 26.0);
+                                            ProfileAction(
+                                                IconKind::Shield,
+                                                "Admin Log",
+                                                "chat-info-admin-log",
+                                                palette,
+                                                move || {
+                                                    admin_log_vm.get().on_open_or_filter(
+                                                        chat,
+                                                        String::new(),
+                                                        crangram_client::AdminLogFilter::all(),
+                                                        Vec::new(),
+                                                    );
+                                                },
+                                            );
+                                        }
+                                        if !is_user && !chat.is_secret() {
+                                            GlassVerticalDivider(palette, 26.0);
+                                            ProfileAction(
+                                                IconKind::Search,
+                                                "Members",
+                                                "chat-info-members-manage",
+                                                palette,
+                                                move || {
+                                                    member_actions_vm.get().on_search(
+                                                        chat,
+                                                        crangram_client::MemberSearchFilter::AllMembers,
+                                                        String::new(),
+                                                    );
+                                                },
+                                            );
+                                        }
                                     },
                                 );
                                 if is_user || expanded {
@@ -590,6 +639,16 @@ fn ChatInfoContents(
                                                     move || {
                                                         settings_vm.get().on_open(chat);
                                                     },
+                                                );
+                                            }
+                                            if !is_user && !chat.is_secret() {
+                                                PillButton(
+                                                    "Moderation".to_string(),
+                                                    palette.accent_soft,
+                                                    palette.accent_text,
+                                                    Modifier::empty()
+                                                        .test_tag("chat-info-moderation"),
+                                                    move || mod_vm.get().on_open(chat),
                                                 );
                                             }
                                             if confirming {

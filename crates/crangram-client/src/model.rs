@@ -347,6 +347,15 @@ pub enum AuthStage {
     EnterPassword {
         /// Optional password hint configured by the user.
         hint: String,
+        /// Whether a recovery email is linked for forgotten-password recovery.
+        has_recovery: bool,
+    },
+    /// Forgotten two-step password recovery via emailed code (`auth.recoverPassword`, `A03`).
+    RecoverPassword {
+        /// Optional password hint preserved if the user returns to password entry.
+        hint: String,
+        /// Masked email address pattern where Telegram sent the recovery code.
+        email_pattern: String,
     },
     /// QR login token active; render `token_url` as a QR matrix.
     QrLogin {
@@ -487,6 +496,8 @@ pub enum TextStyleKind {
     Link(String),
     /// `@username` mention.
     Mention,
+    /// Peer-backed mention referencing a user by Telegram ID (`messageEntityMentionName`).
+    MentionName(i64),
     /// `#hashtag`.
     Hashtag,
     /// A Telegram cashtag such as `$ACME`.
@@ -1618,6 +1629,8 @@ pub struct AppSnapshot {
     pub saved_browser: Option<crate::SavedBrowser>,
     /// Member results scoped to the open sender picker.
     pub member_directory: Option<MemberDirectory>,
+    /// Active chat participants available for `@` mention autocomplete (including users without usernames).
+    pub active_chat_participants: Vec<crate::MentionCandidate>,
     /// Target message ID requested via [`ClientCommand::JumpToMessage`] once loaded.
     pub jump_target_message_id: Option<i64>,
     /// Open chat/user/channel info sheet state, if any.
@@ -1628,6 +1641,12 @@ pub struct AppSnapshot {
     pub chat_settings: crate::ChatSettingsState,
     /// Open group/channel invite links and pending join requests state (`G06`).
     pub chat_invites: Option<crate::ChatInvitesState>,
+    /// Open supergroup/channel admin event log and antispam dialog state (`G07`).
+    pub admin_log: crate::AdminLogState,
+    /// Open group/channel moderation & permissions dialog state.
+    pub group_moderation: crate::GroupModerationState,
+    /// Open group/channel member search, invite, and removal dialog state (`G04`).
+    pub member_actions: crate::MemberActionsState,
     /// Active Telegram sessions loaded for Settings -> Devices.
     pub active_sessions: Vec<ActiveSessionSummary>,
     /// Whether active sessions are currently being fetched from Telegram.
@@ -1640,6 +1659,16 @@ pub struct AppSnapshot {
     pub self_extended_profile: crate::SelfExtendedProfileState,
     /// Notification category defaults, per-chat override, and custom exceptions (`C09`).
     pub notify_settings: crate::NotifySettingsState,
+    /// Two-step verification password and recovery email state (`A03`).
+    pub two_step: crate::TwoStepState,
+    /// Account username and profile photo/video management state (`D06`).
+    pub profile_media: crate::ProfileMediaState,
+    /// Server-backed archive behavior settings (`GlobalPrivacySettings`, `D04`).
+    pub archive_settings: crate::ArchiveSettingsState,
+    /// Archived chats that currently have unread mentions (`D04`).
+    pub archived_mentions: Vec<crate::ArchivedMentionSummary>,
+    /// Active mute/snooze deadlines (`mute_until > now`) for dialogs (`D04`).
+    pub dialog_snooze_deadlines: Vec<crate::DialogSnoozeDeadline>,
     /// Installed sticker sets and saved GIFs for the composer picker.
     pub expression_picker: ExpressionPickerState,
     /// Group read-by receipts for the currently inspected outgoing message.
@@ -1743,7 +1772,7 @@ pub enum ClientCommand {
     /// Submits the 2FA cloud password for SRP-6a verification.
     SubmitPassword {
         /// Cloud password string.
-        password: String,
+        password: crate::SensitiveText,
     },
     /// Starts or refreshes QR code login (`auth.exportLoginToken`).
     StartQrLogin,
@@ -2014,6 +2043,13 @@ pub enum ClientCommand {
     },
     /// Searches users globally by `@username` or name for `NewChatDialog`.
     SearchContacts(String),
+    /// Fetches chat participants for `@` mention autocomplete in a group or supergroup.
+    LoadMentionCandidates {
+        /// Active group or supergroup chat.
+        chat: ChatId,
+        /// Partial query typed after `@`.
+        query: String,
+    },
     /// Brings the bytes of a video or an audio file while its player reads the stream.
     StreamMedia(MediaStream),
     /// Loads the missing parts of a file attachment.
@@ -2818,4 +2854,207 @@ pub enum ClientCommand {
     },
     /// Closes the Instant View reader modal and clears navigation history.
     CloseInstantView,
+    /// Requests a forgotten two-step password recovery email (`auth.requestPasswordRecovery`, `A03`).
+    RequestPasswordRecovery,
+    /// Submits a forgotten two-step password recovery code (`auth.recoverPassword`, `A03`).
+    SubmitPasswordRecoveryCode {
+        /// Recovery code emailed by Telegram.
+        code: crate::SensitiveText,
+    },
+    /// Cancels forgotten password recovery and returns to password entry (`A03`).
+    CancelPasswordRecovery,
+    /// Loads current two-step verification settings (`account.getPassword`, `A03`).
+    LoadTwoStepSettings,
+    /// Creates or changes the account's two-step verification password (`A03`).
+    SaveTwoStepPassword(crate::TwoStepPasswordDraft),
+    /// Disables the account's two-step verification password (`A03`).
+    DisableTwoStepPassword {
+        /// Current two-step password required to turn off 2FA.
+        current_password: crate::SensitiveText,
+    },
+    /// Sets or updates the two-step verification recovery email (`A03`).
+    UpdateTwoStepRecoveryEmail {
+        /// Current two-step password when a password is already enabled.
+        current_password: Option<crate::SensitiveText>,
+        /// New recovery email address.
+        email: String,
+    },
+    /// Confirms a pending two-step recovery email (`account.confirmPasswordEmail`, `A03`).
+    ConfirmTwoStepEmail {
+        /// Verification code sent to the pending recovery email.
+        code: crate::SensitiveText,
+    },
+    /// Resends the confirmation code for a pending recovery email (`account.resendPasswordEmail`, `A03`).
+    ResendTwoStepEmail,
+    /// Cancels a pending unconfirmed recovery email (`account.cancelPasswordEmail`, `A03`).
+    CancelTwoStepEmail,
+    /// Opens or filters the channel/supergroup admin event log (`channels.getAdminLog`).
+    OpenAdminLog {
+        /// Target supergroup or broadcast channel.
+        chat: ChatId,
+        /// Optional text search query.
+        query: String,
+        /// Event category filter bitset.
+        filter: crate::AdminLogFilter,
+        /// Optional administrator user IDs to filter by (empty = all admins).
+        admin_ids: Vec<i64>,
+    },
+    /// Loads the next older page of admin log events using `max_id` pagination.
+    LoadMoreAdminLog {
+        /// Target supergroup or broadcast channel.
+        chat: ChatId,
+    },
+    /// Closes the admin event log modal.
+    CloseAdminLog,
+    /// Toggles Telegram Aggressive Anti-Spam (`channels.toggleAntiSpam`).
+    SetChannelAntiSpam {
+        /// Target supergroup.
+        chat: ChatId,
+        /// `true` enables Aggressive Anti-Spam.
+        enabled: bool,
+    },
+    /// Reports an automated anti-spam message deletion as a false positive (`channels.reportAntiSpamFalsePositive`).
+    ReportAntiSpamFalsePositive {
+        /// Target supergroup.
+        chat: ChatId,
+        /// Deleted message ID from the admin log.
+        msg_id: i32,
+    },
+    /// Opens group/channel moderation and loads authoritative permissions, slow mode, and participants (`G05`).
+    OpenGroupModeration(ChatId),
+    /// Closes the group/channel moderation modal.
+    CloseGroupModeration,
+    /// Loads the next paginated slice of admins, restricted, or banned participants.
+    LoadMoreModerationParticipants {
+        /// Target group or channel.
+        chat: ChatId,
+        /// Participant bucket to advance.
+        kind: crate::ModerationParticipantKind,
+    },
+    /// Updates granular default member permissions (`messages.editChatDefaultBannedRights`).
+    UpdateDefaultPermissions {
+        /// Target group or supergroup.
+        chat: ChatId,
+        /// Complete default restriction bitset.
+        restrictions: crate::MemberRestrictions,
+    },
+    /// Sets supergroup slow-mode interval in seconds (`channels.toggleSlowMode`).
+    SetSlowMode {
+        /// Target supergroup.
+        chat: ChatId,
+        /// Delay in seconds (`0, 10, 30, 60, 300, 900, 3600`).
+        seconds: i32,
+    },
+    /// Promotes, edits rights/custom title, or demotes an administrator (`channels.editAdmin` / `messages.editChatAdmin`).
+    EditAdminRole {
+        /// Target group or channel.
+        chat: ChatId,
+        /// Target user ID.
+        user_id: i64,
+        /// Granular administrator permissions (all false demotes).
+        rights: crate::AdminPermissions,
+        /// Custom title shown beside the administrator's name (`0..=16` chars).
+        rank: String,
+    },
+    /// Restricts, bans (`view_messages = true`), or unbans/unrestricts a member (`channels.editBanned`).
+    EditMemberRestriction {
+        /// Target supergroup or channel.
+        chat: ChatId,
+        /// Target user ID.
+        user_id: i64,
+        /// Restriction bitset and optional expiration timestamp.
+        restrictions: crate::MemberRestrictions,
+    },
+    /// Updates a member's tag/rank (`messages.editChatParticipantRank`).
+    EditMemberRank {
+        /// Target group or supergroup.
+        chat: ChatId,
+        /// Target user ID.
+        user_id: i64,
+        /// Custom member tag (`0..=16` chars).
+        rank: String,
+    },
+    /// Checks whether a candidate account username is available (`account.checkUsername`, `D06`).
+    CheckAccountUsername(String),
+    /// Updates or clears the signed-in account's primary username (`account.updateUsername`, `D06`).
+    UpdateAccountUsername(String),
+    /// Activates or deactivates a public/collectible account username (`account.toggleUsername`, `D06`).
+    TogglePublicUsername {
+        /// Public username without `@`.
+        username: String,
+        /// Target active visibility state.
+        active: bool,
+    },
+    /// Reorders the signed-in account's public usernames (`account.reorderUsernames`, `D06`).
+    ReorderPublicUsernames(Vec<String>),
+    /// Loads or paginates the signed-in account's profile photo/video history (`photos.getUserPhotos`, `D06`).
+    LoadProfilePhotos {
+        /// When true, fetches the next page after the currently loaded photos.
+        load_more: bool,
+    },
+    /// Uploads a new profile photo or profile video (`photos.uploadProfilePhoto`, `D06`).
+    UploadProfileMedia {
+        /// Source file name.
+        file_name: String,
+        /// Source MIME type (image/* or video/*).
+        mime_type: String,
+        /// Raw image or video bytes.
+        bytes: Vec<u8>,
+        /// Primary avatar or public fallback avatar slot.
+        visibility: crate::ProfilePhotoVisibility,
+        /// Optional preview frame timestamp in seconds for profile videos.
+        video_start_ts: Option<f64>,
+    },
+    /// Promotes an existing historical profile photo as main or public fallback (`photos.updateProfilePhoto`, `D06`).
+    SetActiveProfilePhoto {
+        /// Target photo ID from loaded profile photo history.
+        photo_id: i64,
+        /// Primary avatar or public fallback avatar slot.
+        visibility: crate::ProfilePhotoVisibility,
+    },
+    /// Permanently deletes one or more historical profile photos (`photos.deletePhotos`, `D06`).
+    DeleteProfilePhotos(Vec<i64>),
+    /// Fetches authoritative archive behavior flags via `account.getGlobalPrivacySettings`.
+    LoadArchiveSettings,
+    /// Updates archive behavior flags via `account.setGlobalPrivacySettings` preserving untouched privacy fields.
+    UpdateArchiveSettings(crate::ArchiveBehaviorPatch),
+    /// Applies a timed mute snooze duration (`1h`, `8h`, `2d`, `Forever`, or `Off`) to a dialog.
+    SnoozeDialog {
+        /// Target cloud chat.
+        chat: ChatId,
+        /// Timed snooze preset.
+        duration: crate::SnoozeDuration,
+    },
+    /// Opens or searches group/channel members and administrators with pagination (`G04`).
+    SearchGroupMembers {
+        /// Target group or channel.
+        chat: ChatId,
+        /// All members vs administrators filter.
+        filter: crate::MemberSearchFilter,
+        /// Search query (empty string lists default slice).
+        query: String,
+    },
+    /// Loads the next paginated slice of members or administrators.
+    LoadMoreGroupMembers {
+        /// Target group or channel.
+        chat: ChatId,
+    },
+    /// Closes the member management dialog.
+    CloseGroupMembers,
+    /// Invites one or more users into a group or channel (`channels.inviteToChannel` / `messages.addChatUser`).
+    InviteGroupMembers {
+        /// Target group or channel.
+        chat: ChatId,
+        /// User IDs to invite (resolved from cached `access_hash`).
+        user_ids: Vec<i64>,
+    },
+    /// Removes a member from a group or channel (`messages.deleteChatUser` / `channels.editBanned`).
+    RemoveGroupMember {
+        /// Target group or channel.
+        chat: ChatId,
+        /// User ID to remove.
+        user_id: i64,
+        /// Whether to revoke message history in basic groups.
+        revoke_history: bool,
+    },
 }

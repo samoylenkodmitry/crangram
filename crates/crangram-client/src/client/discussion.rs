@@ -131,7 +131,18 @@ pub(super) fn dispatch(c: &mut TelegramClient, target: DiscussionTarget, action:
         }
         DiscussionAction::Newer if session.view.has_newer => refresh(c, endpoint),
         DiscussionAction::Send(text) => {
-            if let Some(mut rpc) = endpoint.send_text(&text, random_i64()) {
+            let parsed = crate::parse_markdown(&text);
+            if let Some(mut rpc) = endpoint.send_comment(
+                super::discussion_peer::CommentSubmission {
+                    text: &parsed.text,
+                    entities: parsed.entities,
+                    reply_to_id: None,
+                    quote: None,
+                    delivery_mode: crate::SendDeliveryMode::Normal,
+                    random_id: random_i64(),
+                },
+                |uid| c.input_user_for(uid),
+            ) {
                 rpc.send_as = super::send_as::input_peer_for(c, ChatId::Channel(endpoint.group_id));
                 request(c, &rpc, Request::Send);
             }
@@ -145,13 +156,16 @@ pub(super) fn dispatch(c: &mut TelegramClient, target: DiscussionTarget, action:
             delivery_mode,
         } => {
             let preview = preview.checked(&text, &entities);
-            if let Some(mut rpc) = endpoint.send_reply(
-                &text,
-                entities,
-                reply_to_id,
-                quote,
-                delivery_mode,
-                random_i64(),
+            if let Some(mut rpc) = endpoint.send_comment(
+                super::discussion_peer::CommentSubmission {
+                    text: &text,
+                    entities,
+                    reply_to_id,
+                    quote,
+                    delivery_mode,
+                    random_id: random_i64(),
+                },
+                |uid| c.input_user_for(uid),
             ) {
                 rpc.send_as = super::send_as::input_peer_for(c, ChatId::Channel(endpoint.group_id));
                 use super::text_request::TextRequest;
