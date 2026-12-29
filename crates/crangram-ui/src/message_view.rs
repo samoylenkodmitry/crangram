@@ -1440,11 +1440,10 @@ pub(crate) fn MessagePane(
                                     VectorIcon(IconKind::Alert, palette.warning_amber, 16.0);
                                 },
                             );
-                            TextWithOptions(
+                            Text(
                                 message.clone(),
                                 Modifier::empty().weight(1.0),
                                 text_style(14.0, FontWeight::SEMI_BOLD, palette.text_primary),
-                                single_line_options(),
                             );
                             Text(
                                 "Retry",
