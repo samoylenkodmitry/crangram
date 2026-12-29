@@ -16,6 +16,7 @@ mod draft_target;
 pub use draft_target::DraftTarget;
 mod calendar;
 mod expressions;
+mod fact_check;
 mod file_reference;
 mod forwarding;
 mod global_search;
@@ -27,9 +28,11 @@ mod pinned;
 mod polls;
 mod scheduled;
 mod scheduled_text;
+mod search_history;
 mod secret;
 mod social;
 mod sync;
+mod text_request;
 mod topic_actions;
 mod transfers;
 mod voip;
@@ -147,6 +150,7 @@ pub(crate) enum PendingRpc {
     },
     GetPeerDialogs,
     DialogMark(dialog_mark::Request),
+    SaveDraft(draft_target::Write),
     GetDialogFilters,
     GetContacts,
     Saved(saved::Request),
@@ -239,6 +243,7 @@ pub(crate) enum PendingRpc {
     },
     SearchGlobal,
     SendText {
+        preview: Option<crate::PreviewLayout>,
         chat: ChatId,
         random_id: i64,
     },
@@ -256,6 +261,10 @@ pub(crate) enum PendingRpc {
         chat: ChatId,
         message_id: i64,
         emoji: String,
+    },
+    GetFactCheck {
+        chat: ChatId,
+        requests: Vec<(i64, i64)>,
     },
     VotePoll,
     ClosePoll,
@@ -415,6 +424,7 @@ pub struct TelegramClient {
     pub(crate) avatar_cache: HashMap<i64, SharedBytes>,
     pub(crate) drafts: HashMap<i64, String>,
     pub(crate) topic_drafts: crate::storage::TopicDrafts,
+    draft_versions: HashMap<DraftTarget, draft_target::Version>,
     pub(crate) contacts: Vec<ContactSummary>,
     pub(crate) contact_search_results: Vec<ContactSummary>,
     pub(crate) folders: Vec<FolderTab>,
@@ -422,6 +432,7 @@ pub struct TelegramClient {
     pub(crate) active_folder_id: i32,
     pub(crate) active_chat: Option<ChatId>,
     pub(crate) search_results: Vec<DialogSummary>,
+    recent_searches: search_history::RecentSearches,
     pub(crate) dialog_search: crate::GlobalSearch,
     pub(crate) contact_search: crate::DirectorySearch,
     pub(crate) secret_chats: Vec<SecretChat>,
@@ -537,6 +548,7 @@ impl TelegramClient {
             unread_count: 0,
         }];
         let mut client = Self {
+            recent_searches: search_history::RecentSearches::restore(&session),
             session,
             link,
             media_links: HashMap::new(),
@@ -606,6 +618,7 @@ impl TelegramClient {
             avatar_cache: HashMap::new(),
             drafts,
             topic_drafts,
+            draft_versions: HashMap::new(),
             contacts: Vec::new(),
             contact_search_results: Vec::new(),
             folders,
@@ -724,6 +737,9 @@ impl TelegramClient {
                 global_search::start(self, query, filters);
             }
             ClientCommand::LoadMoreGlobal(cursor) => global_search::more(self, cursor),
+            ClientCommand::OpenSearchChat(chat) => search_history::open(self, chat),
+            ClientCommand::ForgetRecentSearch(chat) => search_history::forget(self, chat),
+            ClientCommand::ClearRecentSearches => search_history::clear(self),
             ClientCommand::OpenGlobalHit { chat, message_id } => {
                 global_search::open(self, chat, message_id);
             }
@@ -734,16 +750,17 @@ impl TelegramClient {
                 entities,
                 reply_to_id,
                 quote,
+                preview,
                 delivery_mode,
             } => {
                 messaging::handle_send_text(
                     self,
                     chat,
-                    text,
-                    entities,
+                    crate::RichText { text, entities },
                     reply_to_id,
                     quote,
                     delivery_mode,
+                    preview,
                 );
             }
             ClientCommand::ForwardMessage {
@@ -767,12 +784,16 @@ impl TelegramClient {
                 chat,
                 message_id,
                 text,
-            } => messaging::handle_edit_message(self, chat, message_id, text),
+                preview,
+            } => messaging::handle_edit_message(self, chat, message_id, text, preview),
             ClientCommand::DeleteMessage { chat, message_id } => {
                 messaging::handle_delete_message(self, chat, message_id);
             }
             ClientCommand::DeleteMessages { chat, message_ids } => {
                 messaging::handle_delete_messages(self, chat, message_ids);
+            }
+            ClientCommand::RefreshFactCheck { chat, message_id } => {
+                fact_check::handle_refresh_fact_check(self, chat, message_id);
             }
             ClientCommand::ToggleReaction {
                 chat,
@@ -1223,12 +1244,13 @@ impl TelegramClient {
                 devices::disconnected(self);
                 discussion::disconnected(self);
                 scheduled::disconnected(self);
+                forwarding::clear_batches(self);
                 chat_tools::disconnect_searches(self);
                 expressions::disconnect_forums(self);
                 dialog_mark::disconnected(self);
                 blocked::disconnected(self);
                 polls::on_disconnect(self);
-                forwarding::clear_batches(self);
+                fact_check::on_disconnect(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
                 self.dialogs_loading = false;
@@ -1288,6 +1310,7 @@ impl TelegramClient {
             }
             PendingRpc::GetDialogs { mode } => sync::on_dialogs(self, body, mode),
             PendingRpc::DialogMark(request) => request.on_result(self, body),
+            PendingRpc::SaveDraft(write) => write.on_result(self, body),
             PendingRpc::GetPeerDialogs => sync::on_peer_dialogs(self, body),
             PendingRpc::GetDialogFilters => sync::on_dialog_filters(self, body),
             PendingRpc::GetContacts => sync::on_contacts(self, body),
@@ -1364,11 +1387,15 @@ impl TelegramClient {
                 chat_info::on_channel_membership_updated(self, chat, action, body, now_ms);
             }
             PendingRpc::SearchGlobal => global_search::receive(self, body),
-            PendingRpc::SendText { chat, random_id } => {
-                messaging::on_sent_message(self, chat, random_id, body, now_ms);
+            PendingRpc::SendText {
+                chat,
+                random_id,
+                preview,
+            } => {
+                messaging::on_sent_message(self, chat, random_id, body, now_ms, preview);
             }
             PendingRpc::SendMedia { chat, random_id } => {
-                messaging::on_sent_message(self, chat, random_id, body, now_ms);
+                messaging::on_sent_message(self, chat, random_id, body, now_ms, None);
                 discussion::on_media_sent(self, chat);
             }
             PendingRpc::EditMessage {
@@ -1376,7 +1403,10 @@ impl TelegramClient {
                 message_id,
                 text,
                 entities,
-            } => messaging::on_edited_message(self, chat, message_id, text, entities),
+            } => {
+                messaging::on_edited_message(self, chat, message_id, text, entities);
+                sync::handle_updates_bytes(self, body, now_ms);
+            }
             PendingRpc::DeleteMessages { chat, message_ids } => {
                 messaging::remove_cloud_messages(self, chat, &message_ids);
             }
@@ -1385,6 +1415,9 @@ impl TelegramClient {
                 message_id,
                 emoji,
             } => messaging::apply_local_reaction(self, chat, message_id, emoji),
+            PendingRpc::GetFactCheck { chat, requests } => {
+                fact_check::on_fact_check_result(self, chat, &requests, body);
+            }
             PendingRpc::VotePoll => sync::handle_updates_bytes(self, body, now_ms),
             PendingRpc::ClosePoll | PendingRpc::GetPollResults => {
                 polls::on_poll_updates(self, body, now_ms);
@@ -1540,6 +1573,10 @@ impl TelegramClient {
                 log::warn!("messages.getDialogs failed: {error}");
                 self.status_banner = Some(format_rpc_error(&error));
                 self.mark_dirty();
+                return;
+            }
+            PendingRpc::SaveDraft(write) => {
+                write.failed(self);
                 return;
             }
             PendingRpc::DialogMark(request) => {
@@ -1705,6 +1742,10 @@ impl TelegramClient {
                 self.mark_dirty();
                 return;
             }
+            PendingRpc::GetFactCheck { chat, requests } => {
+                fact_check::on_fact_check_error(self, chat, &requests, &error);
+                return;
+            }
             PendingRpc::RequestCall | PendingRpc::AcceptCall | PendingRpc::ConfirmCall => {
                 voip::on_call_rpc_error(self, format_rpc_error(&error));
                 return;
@@ -1733,7 +1774,9 @@ impl TelegramClient {
                 auth::on_auth_error(self, &error);
                 return;
             }
-            PendingRpc::SendText { chat, random_id }
+            PendingRpc::SendText {
+                chat, random_id, ..
+            }
             | PendingRpc::SendMedia { chat, random_id } => {
                 self.pending_random_ids.remove(&random_id);
                 if let Some(list) = self.messages.get_mut(&chat.stable_key())
@@ -1898,6 +1941,7 @@ impl TelegramClient {
             self.cached_snapshot
                 .contact_search
                 .clone_from(&self.contact_search);
+            self.cached_snapshot.recent_searches = self.recent_searches.visible(self);
             self.cached_snapshot.search_results = self.search_results.clone();
             self.cached_snapshot.contact_search_results = self.contact_search_results.clone();
             self.cached_snapshot.has_more_dialogs = if self.active_folder_id == 1 {
@@ -2223,6 +2267,7 @@ fn empty_snapshot() -> AppSnapshot {
         active_call: None,
         contacts: Vec::new(),
         search_results: Vec::new(),
+        recent_searches: Arc::default(),
         dialog_search: crate::GlobalSearch::default(),
         contact_search: crate::DirectorySearch::default(),
         recording_voice: false,

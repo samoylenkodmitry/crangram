@@ -228,6 +228,30 @@ impl ChatId {
     }
 }
 
+/// Identity displayed in recent searches. A row carries no message or draft.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecentPeer {
+    /// The conversation to open.
+    pub id: ChatId,
+    /// Current display name.
+    pub title: String,
+    /// Palette entry for the initials.
+    pub avatar_color: u8,
+    /// Profile photo when available.
+    pub avatar_bytes: Option<SharedBytes>,
+}
+
+impl From<&DialogSummary> for RecentPeer {
+    fn from(dialog: &DialogSummary) -> Self {
+        Self {
+            id: dialog.id,
+            title: dialog.title.clone(),
+            avatar_color: dialog.avatar_color,
+            avatar_bytes: dialog.avatar_bytes.clone(),
+        }
+    }
+}
+
 /// Connection phase of the MTProto session pool.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConnectionStatus {
@@ -580,6 +604,10 @@ pub enum MessageAttachment {
     },
     /// Rich web page link preview card attached to a message.
     WebPage {
+        /// Page identity for asynchronous preview updates.
+        page_id: i64,
+        /// Card position and illustration size.
+        layout: crate::PreviewLayout,
         /// Canonical target URL.
         url: String,
         /// Site name (e.g. `"GitHub"`, `"Telegram"`).
@@ -731,6 +759,8 @@ pub struct ChatMessage {
     pub post_author: Option<String>,
     /// Optional Telegram media album group ID (`grouped_id`).
     pub grouped_id: Option<i64>,
+    /// Fact-check note attached to this message, if any.
+    pub fact_check: Option<crate::MessageFactCheck>,
 }
 
 impl ChatMessage {
@@ -1449,6 +1479,8 @@ pub struct AppSnapshot {
     pub active_call: Option<VoipCallView>,
     /// Contacts for starting new cloud/secret chats.
     pub contacts: Vec<ContactSummary>,
+    /// Recently opened search results, newest first. Only resolved cloud peers appear.
+    pub recent_searches: Arc<[RecentPeer]>,
     /// Request associated with the dialog results.
     pub dialog_search: crate::GlobalSearch,
     /// Request associated with the remote contact results.
@@ -1623,6 +1655,12 @@ pub enum ClientCommand {
     },
     /// Continue the current result set at its exact server cursor.
     LoadMoreGlobal(crate::GlobalCursor),
+    /// Open a chat picked by name or from recent search history.
+    OpenSearchChat(ChatId),
+    /// Remove one peer from this account's recent searches.
+    ForgetRecentSearch(ChatId),
+    /// Erase this account's recent searches on this device.
+    ClearRecentSearches,
     /// Open one message from the current result set.
     OpenGlobalHit {
         /// Conversation containing the result.
@@ -1642,6 +1680,8 @@ pub enum ClientCommand {
         reply_to_id: Option<i64>,
         /// Selected excerpt of the original message.
         quote: Option<crate::MessageQuote>,
+        /// Link card selected by the author.
+        preview: crate::LinkPreview,
         /// Normal or silent notification delivery.
         delivery_mode: SendDeliveryMode,
     },
@@ -1673,6 +1713,8 @@ pub enum ClientCommand {
         message_id: i64,
         /// Updated text.
         text: String,
+        /// Link card for the replacement text.
+        preview: crate::LinkPreview,
     },
     /// Deletes a message for everyone where supported.
     DeleteMessage {
@@ -1687,6 +1729,13 @@ pub enum ClientCommand {
         chat: ChatId,
         /// Message IDs to delete.
         message_ids: Vec<i64>,
+    },
+    /// Refreshes an incomplete Telegram fact check attached to a message (`messages.getFactCheck`).
+    RefreshFactCheck {
+        /// Target chat.
+        chat: ChatId,
+        /// Message ID carrying the fact check.
+        message_id: i64,
     },
     /// Toggles an emoji reaction on a cloud message.
     ToggleReaction {

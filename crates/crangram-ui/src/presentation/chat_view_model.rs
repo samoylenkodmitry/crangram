@@ -15,7 +15,10 @@ use crangram_client::{
 };
 use crangram_voip::protocol::CallMedia;
 
-use super::app_messages::{AppEvent, AppMessages, AttachmentKind};
+use super::{
+    app_messages::{AppEvent, AppMessages, AttachmentKind},
+    link_editor::{ComposerTarget, LinkEditor},
+};
 use crate::data::{DialogsSlice, MessagesSlice, RecordingSlice, TelegramRepository};
 
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
@@ -79,17 +82,20 @@ impl ChatUiState {
         ))
     }
 
+    // A missing row has not loaded. A loaded row without a draft clears the field.
     pub(crate) fn draft_text(&self, target: DraftTarget) -> Option<&str> {
-        match target.topic_id {
-            Some(id) => self
-                .messages
-                .forum_topics
-                .iter()
-                .find(|t| t.id == id)?
-                .draft
-                .as_deref(),
-            None => self.dialog.as_ref()?.draft.as_deref(),
-        }
+        let draft = match target.topic_id {
+            Some(id) => {
+                &self
+                    .messages
+                    .forum_topics
+                    .iter()
+                    .find(|t| t.id == id)?
+                    .draft
+            }
+            None => &self.dialog.as_ref()?.draft,
+        };
+        Some(draft.as_deref().unwrap_or_default())
     }
 }
 
@@ -118,6 +124,7 @@ pub(crate) struct ChatViewModel {
     messages: Rc<AppMessages>,
     discussion_target: Option<DiscussionTarget>,
     ui_state: StateFlow<ChatUiState>,
+    pub(crate) links: LinkEditor,
     composer_mode: MutableStateFlow<ComposerMode>,
     delivery_mode: MutableStateFlow<SendDeliveryMode>,
     forum_page: MutableStateFlow<ForumPage>,
@@ -241,6 +248,7 @@ impl ChatViewModel {
             discussion_target,
             ui_state,
             composer_mode,
+            links: LinkEditor::new(),
             delivery_mode: MutableStateFlow::new(SendDeliveryMode::Normal),
             forum_page,
             history_calendar: MutableStateFlow::new(None),
@@ -357,6 +365,7 @@ impl ChatViewModel {
     }
 
     pub(crate) fn on_clear_composer_mode(&self) {
+        self.links.cancel_edit();
         self.composer_mode.set(ComposerMode::Normal);
     }
 
@@ -441,9 +450,103 @@ impl ChatViewModel {
         if text != pending {
             return false;
         }
+        self.links.clear(ComposerTarget {
+            draft: target,
+            edit: None,
+        });
         self.on_clear_pasted_rich();
         self.on_clear_composer_mode();
         true
+    }
+
+    fn preview_target(&self, chat: ChatId) -> ComposerTarget {
+        let edit = match self.composer_mode.value() {
+            ComposerMode::Edit { message_id, .. } => Some(message_id),
+            _ => None,
+        };
+        ComposerTarget {
+            draft: self.ui_state.value().draft_target(chat),
+            edit,
+        }
+    }
+
+    fn composed_text(&self, text: String) -> RichText {
+        let pasted_entities = self.pasted_rich.borrow().as_ref().and_then(|rich| {
+            if rich.text.is_empty() || rich.entities.is_empty() {
+                return None;
+            }
+            let start = text.find(&rich.text)?;
+            Some(rebase_spans(&rich.entities, start, text.len()))
+        });
+        if let Some(entities) = pasted_entities {
+            RichText { text, entities }
+        } else {
+            let parsed = parse_markdown(&text);
+            if parsed.text.trim().is_empty() {
+                RichText {
+                    text,
+                    entities: Vec::new(),
+                }
+            } else {
+                parsed
+            }
+        }
+    }
+
+    pub(crate) fn on_preview_input(&self, chat: ChatId, raw: &str) {
+        use crangram_client::{LinkPreview, MessageAttachment, preview_links};
+        let target = self.preview_target(chat);
+        let mut initial = LinkPreview::Automatic;
+        let text = raw.trim();
+        let links = if chat.is_secret()
+            || !text.contains('.')
+                && !text.contains("://")
+                && target.edit.is_none()
+                && !self.has_pasted_rich.value()
+        {
+            Vec::new()
+        } else if let Some(id) = target.edit {
+            let state = self.ui_state.value();
+            let discussion = self.telegram.discussion().value();
+            let message = if let Some(thread) = self.discussion_target {
+                discussion
+                    .as_ref()
+                    .filter(|d| d.target == thread)
+                    .and_then(|d| d.messages.iter().find(|msg| msg.id == id))
+            } else {
+                state
+                    .messages
+                    .active_messages
+                    .iter()
+                    .find(|msg| msg.id == id)
+            };
+            let mut edited = parse_markdown(text);
+            if let Some(msg) = message {
+                edited.preserve_links(&msg.text, &msg.entities);
+                match &msg.attachment {
+                    Some(MessageAttachment::WebPage { url, layout, .. }) => {
+                        initial = LinkPreview::Selected {
+                            url: url.clone(),
+                            layout: *layout,
+                        };
+                    }
+                    None => {
+                        if !preview_links(&msg.text, &msg.entities).is_empty() {
+                            initial = LinkPreview::Hidden;
+                        }
+                    }
+                    Some(_) => {
+                        self.links.on_input(target, Vec::new(), initial);
+                        return;
+                    }
+                }
+            }
+            preview_links(&edited.text, &edited.entities)
+        } else {
+            let body = self.composed_text(text.to_owned());
+            preview_links(&body.text, &body.entities)
+        };
+        self.links.on_input(target, links, initial);
     }
 
     pub(crate) fn on_submit_composer(&self, chat: ChatId, raw_text: &str) -> bool {
@@ -456,9 +559,12 @@ impl ChatViewModel {
         if text.is_empty() {
             return false;
         }
+        let target = self.preview_target(chat);
+        let preview = self.links.choice(target);
         match self.composer_mode.value() {
             ComposerMode::Edit { message_id, .. } => {
                 self.telegram.dispatch(ClientCommand::EditMessage {
+                    preview,
                     chat,
                     message_id,
                     text,
@@ -478,26 +584,14 @@ impl ChatViewModel {
                     ),
                     _ => (None, None),
                 };
-                let pasted_entities = self.pasted_rich.borrow().as_ref().and_then(|rich| {
-                    if rich.text.is_empty() || rich.entities.is_empty() {
-                        return None;
-                    }
-                    let start = text.find(&rich.text)?;
-                    Some(rebase_spans(&rich.entities, start, text.len()))
-                });
-                let (final_text, entities) = if let Some(entities) = pasted_entities {
-                    (text, entities)
-                } else {
-                    let parsed = parse_markdown(&text);
-                    if parsed.text.trim().is_empty() {
-                        (text, Vec::new())
-                    } else {
-                        (parsed.text, parsed.entities)
-                    }
-                };
+                let RichText {
+                    text: final_text,
+                    entities,
+                } = self.composed_text(text);
                 let delivery_mode = self.delivery_mode.value();
                 if let Some(target) = self.discussion_target {
-                    let action = if reply_to_id.is_none()
+                    let action = if preview == crangram_client::LinkPreview::Automatic
+                        && reply_to_id.is_none()
                         && entities.is_empty()
                         && delivery_mode == SendDeliveryMode::Normal
                         && final_text == raw_text.trim()
@@ -505,6 +599,7 @@ impl ChatViewModel {
                         DiscussionAction::Send(final_text)
                     } else {
                         DiscussionAction::SendRich {
+                            preview,
                             text: final_text,
                             entities,
                             reply_to_id,
@@ -520,6 +615,7 @@ impl ChatViewModel {
                     return false;
                 }
                 self.telegram.dispatch(ClientCommand::SendText {
+                    preview,
                     chat,
                     text: final_text,
                     entities,
@@ -544,6 +640,7 @@ impl ChatViewModel {
                 self.delivery_mode.set(SendDeliveryMode::Normal);
             }
         }
+        self.links.clear(target);
         self.composer_mode.set(ComposerMode::Normal);
         true
     }
@@ -637,6 +734,11 @@ impl ChatViewModel {
                 .telegram
                 .dispatch(ClientCommand::DeleteMessages { chat, message_ids }),
         }
+    }
+
+    pub(crate) fn on_refresh_fact_check(&self, chat: ChatId, message_id: i64) {
+        self.telegram
+            .dispatch(ClientCommand::RefreshFactCheck { chat, message_id });
     }
 
     pub(crate) fn on_toggle_reaction(&self, chat: ChatId, message_id: i64, emoji: String) {
