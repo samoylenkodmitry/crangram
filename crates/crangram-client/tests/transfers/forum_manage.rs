@@ -458,3 +458,120 @@ fn forum_topics_pin_reorder_paginated_delete_and_home_dc_migration() {
         c.snapshot_ref().active_dc_id == 3 && !c.snapshot_ref().forum_manage.busy
     }));
 }
+
+#[test]
+fn unfinished_topic_deletion_and_partial_topic_list_reorder_are_guarded() {
+    let delete_calls = Arc::new(Mutex::new(0usize));
+    let delete_srv = Arc::clone(&delete_calls);
+    let reorder_calls = Arc::new(Mutex::new(0usize));
+    let reorder_srv = Arc::clone(&reorder_calls);
+
+    let mut app = SignedIn::new(move |query| {
+        if let Ok(req) = functions::messages::GetDialogs::from_bytes(query) {
+            if req.folder_id == Some(1) {
+                return Reply::Result(
+                    enums::messages::Dialogs::Dialogs(Box::new(types::messages::Dialogs {
+                        dialogs: vec![],
+                        messages: vec![],
+                        chats: vec![],
+                        users: vec![],
+                        topics: None,
+                    }))
+                    .to_bytes(),
+                );
+            }
+            let mut data = forum_dialogs();
+            if let enums::Dialog::Dialog(d) = &mut data.dialogs[0] {
+                d.folder_id = None;
+            }
+            return Reply::Result(data.to_bytes());
+        }
+
+        if functions::messages::GetForumTopics::from_bytes(query).is_ok() {
+            // Return count=10 with only 2 topics -> partial page (ForumPaging::MoreAvailable).
+            return Reply::Result(
+                page(
+                    10,
+                    vec![
+                        topic_with_flags(GENERAL, "General", 70, true, false, false),
+                        topic_with_flags(42, "Releases", 95, true, false, false),
+                    ],
+                )
+                .to_bytes(),
+            );
+        }
+
+        if functions::messages::ReorderPinnedForumTopics::from_bytes(query).is_ok() {
+            *lock(&reorder_srv) += 1;
+            return Reply::Result(empty_updates());
+        }
+
+        if functions::messages::DeleteTopicHistory::from_bytes(query).is_ok() {
+            let mut count = lock(&delete_srv);
+            *count += 1;
+            // Always return positive offset so MAX_DELETE_TOPIC_BATCHES is reached without completion.
+            let resp = types::messages::AffectedHistory {
+                pts: 90 + *count as i32,
+                pts_count: 1,
+                offset: 100,
+            };
+            return Reply::Result(resp.to_bytes());
+        }
+
+        Reply::Silence
+    });
+
+    app.client.dispatch(ClientCommand::OpenChat(Some(CHAT)));
+    assert!(app.tick_until(|c| c.snapshot_ref().forum_topics.len() == 2));
+
+    // Reordering pinned topics on an incomplete page is refused without sending ReorderPinnedForumTopics.
+    app.client.dispatch(ClientCommand::MovePinnedForumTopic {
+        chat: CHAT,
+        topic_id: 42,
+        direction: PinnedTopicMove::Up,
+    });
+    app.client.tick();
+    assert_eq!(*lock(&reorder_calls), 0);
+    assert!(
+        app.client
+            .snapshot_ref()
+            .forum_manage
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("Load all forum topics"))
+    );
+
+    // Deleting topic 42 hits MAX_DELETE_TOPIC_BATCHES with offset > 0 -> retains topic 42 and offers retry!
+    app.client.dispatch(ClientCommand::DeleteForumTopic {
+        chat: CHAT,
+        topic_id: 42,
+    });
+    assert!(app.tick_until(|c| {
+        let s = c.snapshot_ref();
+        *lock(&delete_calls) > 0 && !s.forum_manage.busy && s.forum_manage.error.is_some()
+    }));
+    assert!(
+        app.client
+            .snapshot_ref()
+            .forum_topics
+            .iter()
+            .any(|t| t.id == 42),
+        "unfinished deletion must retain the topic row for retry"
+    );
+    assert!(
+        app.client
+            .snapshot_ref()
+            .forum_manage
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("Retry")),
+        "unfinished deletion must offer retry"
+    );
+    assert!(
+        app.client
+            .snapshot_ref()
+            .forum_manage
+            .status_message
+            .is_none()
+    );
+}

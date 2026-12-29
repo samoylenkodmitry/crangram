@@ -254,16 +254,26 @@ pub(crate) fn handle_move_pinned_topic(
     if c.forum_manage.busy {
         return;
     }
-    let pinned_ids: Vec<i32> = c
-        .forum_topics
-        .get(&chat.stable_key())
-        .map_or_default(|list| {
-            list.rows()
-                .iter()
-                .filter(|r| r.pinned)
-                .map(|r| r.id)
-                .collect()
-        });
+    let Some(list) = c.forum_topics.get(&chat.stable_key()) else {
+        set_error(
+            c,
+            "Load forum topics before reordering pinned topics.".into(),
+        );
+        return;
+    };
+    if list.paging() != crate::ForumPaging::Complete {
+        set_error(
+            c,
+            "Load all forum topics before reordering pinned topics.".into(),
+        );
+        return;
+    }
+    let pinned_ids: Vec<i32> = list
+        .rows()
+        .iter()
+        .filter(|r| r.pinned)
+        .map(|r| r.id)
+        .collect();
     let Some(order) = move_pinned_topic_order(&pinned_ids, topic_id, direction) else {
         return;
     };
@@ -274,6 +284,20 @@ pub(crate) fn handle_reorder_pinned_topics(c: &mut TelegramClient, chat: ChatId,
     if c.forum_manage.busy || order.is_empty() {
         return;
     }
+    let Some(list) = c.forum_topics.get(&chat.stable_key()) else {
+        set_error(
+            c,
+            "Load forum topics before reordering pinned topics.".into(),
+        );
+        return;
+    };
+    if list.paging() != crate::ForumPaging::Complete {
+        set_error(
+            c,
+            "Load all forum topics before reordering pinned topics.".into(),
+        );
+        return;
+    }
     let Some(peer) = c.input_peer_for(chat) else {
         set_error(c, "Forum chat is unavailable.".into());
         return;
@@ -282,7 +306,7 @@ pub(crate) fn handle_reorder_pinned_topics(c: &mut TelegramClient, chat: ChatId,
     c.forum_manage.error = None;
     c.forum_manage.status_message = None;
     let req = functions::messages::ReorderPinnedForumTopics {
-        force: true,
+        force: false,
         peer,
         order: order.clone(),
     };
@@ -375,15 +399,30 @@ pub(crate) fn on_topic_deleted(
         return;
     };
     c.sync.apply_pts(affected.pts);
-    if affected.offset > 0
-        && batches < MAX_DELETE_TOPIC_BATCHES
-        && let Some(peer) = c.input_peer_for(chat)
-    {
+    if affected.offset > 0 {
+        if batches >= MAX_DELETE_TOPIC_BATCHES {
+            c.forum_manage.busy = false;
+            set_error(
+                c,
+                "Topic deletion did not finish after maximum batches. Retry deleting the topic."
+                    .into(),
+            );
+            return;
+        }
+        let Some(peer) = c.input_peer_for(chat) else {
+            c.forum_manage.busy = false;
+            set_error(
+                c,
+                "Forum chat became unavailable while deleting topic. Retry deleting the topic."
+                    .into(),
+            );
+            return;
+        };
         let req = functions::messages::DeleteTopicHistory {
             peer,
             top_msg_id: topic_id,
         };
-        if tracked_rpc(
+        if let Err(err) = tracked_rpc(
             &mut c.link,
             &mut c.pending_rpcs,
             &req,
@@ -392,11 +431,14 @@ pub(crate) fn on_topic_deleted(
                 topic_id,
                 batches: batches.saturating_add(1),
             },
-        )
-        .is_ok()
-        {
-            return;
+        ) {
+            c.forum_manage.busy = false;
+            set_error(
+                c,
+                format!("Topic deletion interrupted ({err}). Retry deleting the topic."),
+            );
         }
+        return;
     }
     c.forum_manage.busy = false;
     if let Some(list) = c.forum_topics.get_mut(&chat.stable_key()) {
