@@ -629,6 +629,10 @@ pub(crate) enum PendingRpc {
         action: crate::DialogBatchAction,
     },
     BatchClearChunk(Box<dialog_batch::BatchClearPending>),
+    DiscussionLink {
+        chat: ChatId,
+        step: chat_settings::links::Step,
+    },
     GetChatSettings {
         chat: ChatId,
     },
@@ -2140,6 +2144,9 @@ impl TelegramClient {
             ClientCommand::LoadPrivacySettings => privacy::handle_load_all(self),
             ClientCommand::LoadPrivacySetting(kind) => privacy::handle_load_one(self, kind),
             ClientCommand::SetPrivacySetting(update) => privacy::handle_set_privacy(self, update),
+            ClientCommand::ManageDiscussion { chat, action } => {
+                chat_settings::links::dispatch(self, chat, action);
+            }
             ClientCommand::OpenChatSettings(chat) => {
                 chat_settings::handle_open_settings(self, chat);
             }
@@ -3312,6 +3319,9 @@ impl TelegramClient {
             PendingRpc::BatchClearChunk(pending) => {
                 dialog_batch::on_batch_clear_result(self, *pending, body, now_ms);
             }
+            PendingRpc::DiscussionLink { chat, step } => {
+                chat_settings::links::receive(self, chat, step, body, now_ms);
+            }
             PendingRpc::GetChatSettings { chat } => {
                 chat_settings::on_full_settings_result(self, chat, body);
             }
@@ -3916,9 +3926,20 @@ impl TelegramClient {
                 request.fail(self);
                 return;
             }
-            PendingRpc::UpdateChannelMembership { .. }
-            | PendingRpc::CreateChat
-            | PendingRpc::ResolveUsername { .. } => {
+            PendingRpc::UpdateChannelMembership { .. } => {
+                self.status_banner = Some(
+                    match error.message.as_str() {
+                        "INVITE_REQUEST_SENT" => "Your request to join is awaiting approval.",
+                        "CHANNEL_INVALID" | "CHANNEL_PRIVATE" => "This chat is unavailable.",
+                        "USER_CREATOR" => "Transfer ownership before leaving this chat.",
+                        _ => "Telegram could not change your membership. Try again.",
+                    }
+                    .into(),
+                );
+                self.mark_dirty();
+                return;
+            }
+            PendingRpc::CreateChat | PendingRpc::ResolveUsername { .. } => {
                 self.status_banner = Some(format_rpc_error(&error));
                 self.mark_dirty();
                 return;
@@ -4038,6 +4059,10 @@ impl TelegramClient {
             }
             PendingRpc::SetPrivacy { .. } => {
                 privacy::on_set_privacy_error(self, &error);
+                return;
+            }
+            PendingRpc::DiscussionLink { chat, step } => {
+                chat_settings::links::on_error(self, chat, step, &error);
                 return;
             }
             PendingRpc::GetChatSettings { chat } => {

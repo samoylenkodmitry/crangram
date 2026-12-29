@@ -1,6 +1,8 @@
 //! Liquid Glass group/channel settings modal (`G03`): identity, public username,
 //! pre-join history visibility, channel signatures, content protection, and basic-group migration.
 
+mod discussion;
+
 use crangram_client::{
     ChatId, ChatSettingsState, EditableChatKind, UsernameCheckState, validate_public_username,
 };
@@ -33,6 +35,7 @@ pub(crate) fn ChatSettingsDialog(vm: Handle<ChatSettingsViewModel>, palette: Cra
     let Some(chat) = state.chat else {
         return;
     };
+    let link = state.discussion.clone();
     let on_close = Callback::new(move || vm.get().on_close());
     let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
     let confirm_migrate = rememberMutableStateOf(|| Option::<ChatId>::None);
@@ -152,6 +155,9 @@ pub(crate) fn ChatSettingsDialog(vm: Handle<ChatSettingsViewModel>, palette: Cra
             );
         });
     });
+    if let Some(link) = link {
+        discussion::DiscussionDialog(chat, link.panel, vm, palette);
+    }
 }
 
 #[composable]
@@ -192,7 +198,17 @@ fn LoadedSettingsBody(
             let user_now = username_text.clone();
             let user_valid = username_valid.clone();
 
-            if !state.can_change_info && !state.can_set_username {
+            if let Some(link) = &state.discussion {
+                discussion::DiscussionEntry(
+                    chat,
+                    state.kind,
+                    link.linked.as_ref(),
+                    !state.busy,
+                    vm,
+                    palette,
+                );
+            }
+            if !state.can_change_info && !state.can_set_username && state.discussion.is_none() {
                 Text(
                     "Read-only: you do not have permission to edit settings.",
                     Modifier::empty().test_tag("chat-settings-readonly"),

@@ -26,6 +26,7 @@ mod deep_link;
 pub mod deep_link_preview;
 pub mod dialog_batch;
 pub mod discussion;
+pub mod discussion_link;
 pub mod error;
 pub mod extended_profile;
 mod fact_check;

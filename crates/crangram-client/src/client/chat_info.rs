@@ -55,7 +55,7 @@ pub(crate) fn handle_open_chat_info(c: &mut TelegramClient, chat: ChatId) {
                     None,
                     rec.and_then(|r| r.participants_count),
                     matches!(chat, ChatId::Channel(_))
-                        && rec.is_none_or(|r| r.is_broadcast || r.is_channel),
+                        && rec.is_none_or(|r| r.is_broadcast && !r.is_megagroup),
                     rec.is_some_and(|r| r.verified),
                     c.avatar_cache.get(&key).cloned().or_else(|| {
                         rec.and_then(|r| r.stripped_thumb.as_deref())
@@ -298,7 +298,17 @@ pub(crate) fn on_full_channel(c: &mut TelegramClient, chat: ChatId, body: &[u8])
         return;
     };
     sync::ingest_users_chats(c, &resp.users, &resp.chats);
-    if let enums::ChatFull::ChannelFull(full) = resp.full_chat {
+    if let enums::ChatFull::ChannelFull(full) = resp.full_chat
+        && chat == ChatId::Channel(full.id)
+    {
+        if let Some(info) = c.chat_info.as_mut().filter(|i| i.chat == chat)
+            && let Some(joined) = resp.chats.iter().find_map(|item| match item {
+                enums::Chat::Channel(ch) if ch.id == full.id && !ch.min => Some(!ch.left),
+                _ => None,
+            })
+        {
+            info.is_member = joined;
+        }
         apply_channel_full(c, chat, *full);
     } else {
         finish_info_loading(c, chat);
@@ -325,11 +335,13 @@ fn apply_channel_full(c: &mut TelegramClient, chat: ChatId, full: types::Channel
     if let ChatId::Channel(cid) = chat
         && let Some(rec) = c.chats.get_mut(&cid)
     {
-        if linked_id.is_some() {
-            rec.has_discussion = true;
-        }
+        let has_discussion = !is_megagroup && linked_id.is_some();
         if full.participants_count.is_some() {
             rec.participants_count = full.participants_count;
+        }
+        rec.has_discussion = has_discussion;
+        if c.active_chat == Some(chat) {
+            c.mark_dirty_slices(DirtySlices::MESSAGES);
         }
     }
     let channel_extended = match chat {
@@ -341,6 +353,7 @@ fn apply_channel_full(c: &mut TelegramClient, chat: ChatId, full: types::Channel
     }
     if let Some(info) = c.chat_info.as_mut().filter(|i| i.chat == chat) {
         info.loading = false;
+        info.is_channel = !is_megagroup;
         info.bio = full.about;
         info.member_count = full.participants_count.or(info.member_count);
         info.online_count = full.online_count.filter(|&n| n > 0);
@@ -651,8 +664,13 @@ pub(crate) fn handle_update_channel_membership(
         channel_id: cid,
         access_hash: rec.access_hash,
     });
-    if let Some(info) = c.chat_info.as_mut().filter(|i| i.chat == chat) {
-        info.is_member = action == ChannelMembershipAction::Join;
+    if rec.access_hash == 0
+        || c.pending_rpcs.values().any(|rpc| {
+            matches!(rpc,
+        PendingRpc::UpdateChannelMembership {chat: target,..} if *target == chat)
+        })
+    {
+        return;
     }
     match action {
         ChannelMembershipAction::Join => {
@@ -677,6 +695,11 @@ pub(crate) fn on_channel_membership_updated(
     body: &[u8],
     now_ms: u64,
 ) {
+    if enums::Updates::from_bytes(body).is_err() {
+        c.status_banner = Some("Telegram did not confirm the membership change.".into());
+        c.mark_dirty();
+        return;
+    }
     sync::handle_updates_bytes(c, body, now_ms);
     if action == ChannelMembershipAction::Leave {
         super::search_history::forget(c, chat);
@@ -687,9 +710,15 @@ pub(crate) fn on_channel_membership_updated(
         if c.active_chat == Some(chat) {
             c.active_chat = None;
         }
-        c.chat_info = None;
+        if c.chat_info.as_ref().is_some_and(|info| info.chat == chat) {
+            handle_close_chat_info(c);
+        }
         c.mark_dirty();
     } else {
+        if let Some(info) = c.chat_info.as_mut().filter(|i| i.chat == chat) {
+            info.is_member = true;
+            c.mark_dirty_slices(DirtySlices::CHAT_INFO);
+        }
         sync::request_initial_sync(c);
     }
 }

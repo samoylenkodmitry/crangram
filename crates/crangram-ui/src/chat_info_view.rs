@@ -562,17 +562,18 @@ fn ChatInfoContents(
                                                     move || notify_vm.get().on_open_peer(chat),
                                                 );
                                             }
-                                            if is_channel {
+                                            if matches!(chat, ChatId::Channel(_)) {
                                                 let action = if is_member {
                                                     ChannelMembershipAction::Leave
                                                 } else {
                                                     ChannelMembershipAction::Join
                                                 };
                                                 PillButton(
-                                                    if is_member {
-                                                        "Leave channel"
-                                                    } else {
-                                                        "Join channel"
+                                                    match (is_channel, is_member) {
+                                                        (true,true) => "Leave channel",
+                                                        (true,false) => "Join channel",
+                                                        (false,true) => "Leave group",
+                                                        (false,false) => "Join group",
                                                     }
                                                     .to_string(),
                                                     if is_member {

@@ -81,6 +81,8 @@ pub struct ChatSettingsState {
     pub migrated_to: Option<ChatId>,
     /// Live username availability check result.
     pub username_check: UsernameCheckState,
+    /// Available to broadcast administrators and linked group administrators.
+    pub discussion: Option<crate::discussion_link::DiscussionSettings>,
 }
 
 /// Normalizes and validates a Telegram public `@username`.
