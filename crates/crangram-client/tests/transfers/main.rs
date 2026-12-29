@@ -6,6 +6,7 @@ mod notifications;
 mod photos;
 mod search_dates;
 mod search_filters;
+mod shared_media;
 mod streams;
 mod support;
 

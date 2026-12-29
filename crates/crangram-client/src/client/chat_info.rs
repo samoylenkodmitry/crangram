@@ -115,6 +115,7 @@ pub(crate) fn handle_open_chat_info(c: &mut TelegramClient, chat: ChatId) {
         loading: !is_secret,
         active_tab: SharedMediaTab::Media,
         shared_loading: !is_secret,
+        shared_older: None,
         shared_items: initial_shared,
         avatar_bytes,
         avatar_color,
@@ -132,12 +133,12 @@ pub(crate) fn handle_open_chat_info(c: &mut TelegramClient, chat: ChatId) {
                 };
                 c.send_rpc_tracked(&req, PendingRpc::GetFullUser { chat });
             }
-            fetch_shared_media(c, chat, SharedMediaTab::Media);
+            fetch_shared_media(c, chat, SharedMediaTab::Media, None);
         }
         ChatId::Group(cid) => {
             let req = functions::messages::GetFullChat { chat_id: cid };
             c.send_rpc_tracked(&req, PendingRpc::GetFullChat { chat });
-            fetch_shared_media(c, chat, SharedMediaTab::Media);
+            fetch_shared_media(c, chat, SharedMediaTab::Media, None);
         }
         ChatId::Channel(cid) => {
             if let Some(rec) = c.chats.get(&cid) {
@@ -149,7 +150,7 @@ pub(crate) fn handle_open_chat_info(c: &mut TelegramClient, chat: ChatId) {
                 };
                 c.send_rpc_tracked(&req, PendingRpc::GetFullChannelInfo { chat });
             }
-            fetch_shared_media(c, chat, SharedMediaTab::Media);
+            fetch_shared_media(c, chat, SharedMediaTab::Media, None);
         }
         ChatId::Secret(_) => {}
     }
@@ -374,6 +375,12 @@ pub(crate) fn finish_info_loading(c: &mut TelegramClient, chat: ChatId) {
 }
 
 pub(crate) fn handle_load_shared_media(c: &mut TelegramClient, chat: ChatId, tab: SharedMediaTab) {
+    let Some(info) = c.chat_info.as_mut().filter(|i| i.chat == chat) else {
+        return;
+    };
+    if info.active_tab == tab && info.shared_loading {
+        return;
+    }
     let local_items = match chat {
         ChatId::Secret(sid) => c
             .secret_messages
@@ -384,20 +391,44 @@ pub(crate) fn handle_load_shared_media(c: &mut TelegramClient, chat: ChatId, tab
             .get(&other.stable_key())
             .map_or_default(|list| collect_local_shared_media(list, tab)),
     };
-    if let Some(info) = c.chat_info.as_mut().filter(|i| i.chat == chat) {
-        info.active_tab = tab;
-        info.shared_items = local_items;
-        info.shared_loading = !chat.is_secret();
-        c.mark_dirty_slices(DirtySlices::CHAT_INFO);
-    }
+    info.active_tab = tab;
+    info.shared_older = None;
+    info.shared_items = local_items;
+    info.shared_loading = !chat.is_secret();
+    c.mark_dirty_slices(DirtySlices::CHAT_INFO);
     if !chat.is_secret() {
-        fetch_shared_media(c, chat, tab);
+        fetch_shared_media(c, chat, tab, None);
     }
 }
 
-fn fetch_shared_media(c: &mut TelegramClient, chat: ChatId, tab: SharedMediaTab) {
+pub(crate) fn load_older(c: &mut TelegramClient, chat: ChatId, tab: SharedMediaTab) {
+    let Some(info) = c
+        .chat_info
+        .as_mut()
+        .filter(|i| i.chat == chat && i.active_tab == tab && !i.shared_loading)
+    else {
+        return;
+    };
+    let Some(before) = info.shared_older else {
+        return;
+    };
+    info.shared_loading = true;
+    c.mark_dirty_slices(DirtySlices::CHAT_INFO);
+    fetch_shared_media(c, chat, tab, Some(before));
+}
+
+fn fetch_shared_media(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    tab: SharedMediaTab,
+    before: Option<i32>,
+) {
+    // Only one profile and tab can own a search. Ignore late replies even
+    // when the user returns to the same tab before its old response arrives.
+    c.pending_rpcs
+        .retain(|_, rpc| !matches!(rpc, PendingRpc::LoadSharedMedia { .. }));
     let Some(peer) = c.input_peer_for(chat) else {
-        finish_shared_loading(c, chat, tab);
+        finish_shared_loading(c, chat, tab, before);
         return;
     };
     let filter = crate::SearchKind::from(tab).telegram();
@@ -411,60 +442,82 @@ fn fetch_shared_media(c: &mut TelegramClient, chat: ChatId, tab: SharedMediaTab)
         filter,
         min_date: 0,
         max_date: 0,
-        offset_id: 0,
+        offset_id: before.unwrap_or_default(),
         add_offset: 0,
         limit: SHARED_MEDIA_LIMIT,
         max_id: 0,
         min_id: 0,
         hash: 0,
     };
-    c.send_rpc_tracked(&req, PendingRpc::LoadSharedMedia { chat, tab });
+    c.send_rpc_tracked(&req, PendingRpc::LoadSharedMedia { chat, tab, before });
 }
 
 pub(crate) fn on_shared_media(
     c: &mut TelegramClient,
     chat: ChatId,
     tab: SharedMediaTab,
+    before: Option<i32>,
     body: &[u8],
 ) {
     let Ok(resp) = enums::messages::Messages::from_bytes(body) else {
-        finish_shared_loading(c, chat, tab);
+        finish_shared_loading(c, chat, tab, before);
         return;
     };
-    let (messages, chats, users) = match resp {
-        enums::messages::Messages::Messages(m) => (m.messages, m.chats, m.users),
-        enums::messages::Messages::Slice(m) => (m.messages, m.chats, m.users),
-        enums::messages::Messages::ChannelMessages(m) => (m.messages, m.chats, m.users),
+    let (messages, chats, users, total) = match resp {
+        enums::messages::Messages::Messages(m) => (m.messages, m.chats, m.users, None),
+        enums::messages::Messages::Slice(m) => {
+            (m.messages, m.chats, m.users, usize::try_from(m.count).ok())
+        }
+        enums::messages::Messages::ChannelMessages(m) => {
+            (m.messages, m.chats, m.users, usize::try_from(m.count).ok())
+        }
         enums::messages::Messages::NotModified(_) => {
-            finish_shared_loading(c, chat, tab);
+            finish_shared_loading(c, chat, tab, before);
             return;
         }
     };
     sync::ingest_users_chats(c, &users, &chats);
     let now_secs = unix_time_secs() as i32;
+    let next = messages
+        .iter()
+        .filter_map(crate::updates::message_date)
+        .map(|(_, id, _)| id)
+        .filter(|id| *id > 0 && before.is_none_or(|b| *id < b))
+        .min();
     let mut items = Vec::with_capacity(messages.len());
     for raw in &messages {
         if let Some(extracted) = extract_chat_message(raw, &c.users, &c.chats, now_secs) {
             items.push(shared_item_from_message(&extracted.message, tab));
         }
     }
-    items.sort_by_key(|item| Reverse(item.message_id));
+
     if let Some(info) = c
         .chat_info
         .as_mut()
-        .filter(|i| i.chat == chat && i.active_tab == tab)
+        .filter(|i| i.chat == chat && i.active_tab == tab && i.shared_older == before)
     {
         info.shared_loading = false;
+        if before.is_some() {
+            items.append(&mut info.shared_items);
+        }
+        items.sort_by_key(|item| Reverse(item.message_id));
+        items.dedup_by_key(|item| item.message_id);
+        info.shared_older = next.filter(|_| total.is_some_and(|count| items.len() < count));
         info.shared_items = items;
         c.mark_dirty_slices(DirtySlices::CHAT_INFO);
     }
 }
 
-pub(crate) fn finish_shared_loading(c: &mut TelegramClient, chat: ChatId, tab: SharedMediaTab) {
+pub(crate) fn finish_shared_loading(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    tab: SharedMediaTab,
+    before: Option<i32>,
+) {
     if let Some(info) = c
         .chat_info
         .as_mut()
-        .filter(|i| i.chat == chat && i.active_tab == tab)
+        .filter(|i| i.chat == chat && i.active_tab == tab && i.shared_older == before)
     {
         info.shared_loading = false;
         c.mark_dirty_slices(DirtySlices::CHAT_INFO);
@@ -632,7 +685,6 @@ fn collect_local_shared_media(list: &[ChatMessage], tab: SharedMediaTab) -> Vec<
         .iter()
         .rev()
         .filter(|msg| crate::SearchKind::from(tab).matches(msg))
-        .take(SHARED_MEDIA_LIMIT as usize)
         .map(|msg| shared_item_from_message(msg, tab))
         .collect();
     items.sort_by_key(|item| Reverse(item.message_id));
@@ -650,13 +702,28 @@ fn shared_item_from_message(msg: &ChatMessage, tab: SharedMediaTab) -> SharedMed
             msg.sender_name.clone(),
             bytes.clone(),
         ),
+        Some(MessageAttachment::VoiceNote { duration_secs, .. }) => (
+            "Voice message".to_owned(),
+            format!("{} · {duration_secs}s", msg.sender_name),
+            None,
+        ),
         Some(MessageAttachment::Video {
             file_name,
             duration_secs,
             thumb_bytes,
+            is_gif,
+            is_round,
             ..
         }) => (
-            file_name.clone(),
+            if *is_round {
+                "Video message".into()
+            } else if *is_gif {
+                "GIF".into()
+            } else if file_name.is_empty() {
+                "Video".into()
+            } else {
+                file_name.clone()
+            },
             format!("{} · {duration_secs}s", msg.sender_name),
             thumb_bytes.clone(),
         ),

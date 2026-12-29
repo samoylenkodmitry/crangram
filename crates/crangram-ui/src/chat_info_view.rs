@@ -21,13 +21,15 @@ use cranpose::{
     text::FontWeight,
     widgets::{CircularProgressIndicator, DialogSpec, FlowRow, FlowSpec},
 };
-use cranpose_coroflow::{Handle, StateFlowCollect};
+use cranpose_coroflow::{Handle, StateFlowCollect, ViewModelStoreOwner, viewModel};
 
 use crate::{
     data::AppServices,
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButtonWithModifier},
     media_gallery::{MediaGalleryDialog, single_photo_gallery_item},
-    presentation::{AppEvent, AppMessages, MediaPlayerViewModel},
+    presentation::{
+        AppEvent, AppMessages, InfoTabMode, MediaPlayerViewModel, SharedMediaViewModel,
+    },
     theme::{CrangramPalette, text_style},
     widgets::{
         Avatar, AvatarSpec, Callback, CrangramVerticalScrollbar, GlassHairline,
@@ -35,12 +37,6 @@ use crate::{
         glass_modal_modifier, single_line_options,
     },
 };
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum InfoTabMode {
-    Shared,
-    Members,
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TabSelection {
@@ -88,6 +84,7 @@ impl GroupRowPosition {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SharedRowKind {
     Audio,
+    Voice,
     Generic,
 }
 
@@ -116,7 +113,10 @@ pub(crate) fn ChatInfoSlot(
                 .dispatch(ClientCommand::CloseChatInfo);
         },
         move || {
-            ChatInfoContents(info.clone(), services, messages, media, palette);
+            let current = info.clone();
+            ViewModelStoreOwner(move || {
+                ChatInfoContents(current.clone(), services, messages, media, palette);
+            });
         },
     );
 }
@@ -131,7 +131,10 @@ fn ChatInfoContents(
 ) {
     let confirm_clear = rememberMutableStateOf(|| false);
     let show_avatar_gallery = rememberMutableStateOf(|| false);
-    let tab_mode = rememberMutableStateOf(|| InfoTabMode::Shared);
+    let profile = viewModel(info.chat, move |scope| {
+        SharedMediaViewModel::new(scope, info.chat, services.get().telegram.clone())
+    });
+    let tab_mode = profile.get().mode().collectAsStateWithLifecycle();
     let chat = info.chat;
     let is_open = services
         .get()
@@ -821,7 +824,7 @@ fn ChatInfoContents(
                                                     TabSelection::Idle
                                                 },
                                                 palette,
-                                                move || tab_mode.set(InfoTabMode::Members),
+                                                move || profile.get().on_members(),
                                             );
                                         }
                                         for (tab, label, tag) in [
@@ -829,6 +832,15 @@ fn ChatInfoContents(
                                             (SharedMediaTab::Files, "Files", "shared-tab-files"),
                                             (SharedMediaTab::Links, "Links", "shared-tab-links"),
                                             (SharedMediaTab::Audio, "Audio", "shared-tab-audio"),
+                                            (SharedMediaTab::Photos, "Photos", "shared-tab-photos"),
+                                            (SharedMediaTab::Videos, "Videos", "shared-tab-videos"),
+                                            (SharedMediaTab::Voice, "Voice", "shared-tab-voice"),
+                                            (
+                                                SharedMediaTab::VideoNotes,
+                                                "Video notes",
+                                                "shared-tab-round",
+                                            ),
+                                            (SharedMediaTab::Gifs, "GIFs", "shared-tab-gifs"),
                                         ] {
                                             let selection = if active_mode == InfoTabMode::Shared
                                                 && active_tab == tab
@@ -843,13 +855,7 @@ fn ChatInfoContents(
                                                 selection,
                                                 palette,
                                                 move || {
-                                                    tab_mode.set(InfoTabMode::Shared);
-                                                    services.get().telegram.dispatch(
-                                                        ClientCommand::LoadSharedMedia {
-                                                            chat,
-                                                            tab,
-                                                        },
-                                                    );
+                                                    profile.get().on_tab(tab);
                                                 },
                                             );
                                         }
@@ -875,7 +881,7 @@ fn ChatInfoContents(
                                 );
                             },
                         );
-                    } else if shared_items.is_empty() {
+                    } else if shared_items.is_empty() && info.shared_older.is_none() {
                         let loading = info.shared_loading;
                         scope.items(LazyItems::new(1).content_type(|_| 3), move |_| {
                             Box(
@@ -906,10 +912,10 @@ fn ChatInfoContents(
                     } else {
                         let rows = Arc::clone(&shared_items);
                         let keys = Arc::clone(&shared_items);
-                        let row_kind = if info.active_tab == SharedMediaTab::Audio {
-                            SharedRowKind::Audio
-                        } else {
-                            SharedRowKind::Generic
+                        let row_kind = match info.active_tab {
+                            SharedMediaTab::Audio => SharedRowKind::Audio,
+                            SharedMediaTab::Voice => SharedRowKind::Voice,
+                            _ => SharedRowKind::Generic,
                         };
                         let total = rows.len();
                         scope.items(
@@ -928,6 +934,25 @@ fn ChatInfoContents(
                                 );
                             },
                         );
+                        if info.shared_older.is_some() {
+                            let loading = info.shared_loading;
+                            let tab = info.active_tab;
+                            scope.items(LazyItems::new(1).content_type(|_| 4), move |_| {
+                                crate::widgets::PillButtonEnabled(
+                                    if loading {
+                                        "Loading…"
+                                    } else {
+                                        "Show older items"
+                                    }
+                                    .into(),
+                                    palette.surface,
+                                    palette.accent_text,
+                                    !loading,
+                                    Modifier::empty().fill_max_width().test_tag("shared-more"),
+                                    move || profile.get().on_more(tab),
+                                );
+                            });
+                        }
                     }
                 },
             );
@@ -1247,6 +1272,11 @@ fn SharedMediaRow(
                             .get()
                             .telegram
                             .dispatch(ClientCommand::CloseChatInfo);
+                        if row_kind == SharedRowKind::Voice
+                            && media.get().on_play_shared_voice(chat, msg_id)
+                        {
+                            return;
+                        }
                         if audio && media.get().on_play_shared_audio(chat, msg_id) {
                             return;
                         }
@@ -1309,7 +1339,7 @@ fn SharedMediaRow(
                                         }
                                     },
                                 );
-                                if audio {
+                                if audio || row_kind == SharedRowKind::Voice {
                                     Box(
                                         crate::glass::panel(
                                             Modifier::empty()
