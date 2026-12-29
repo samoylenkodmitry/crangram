@@ -1,16 +1,19 @@
 // Telegram Mini App launch RPCs, attachment-menu bot management, and close guards (B02).
 
-use crangram_tl::api::{enums, functions, types};
-use crangram_tl::wire::{TlDeserialize, TlReader};
-
-use crate::mini_apps::{
-    ActiveMiniAppSession, AttachMenuBotEntry, AttachMenuPeerScope, AttachMenuToggleAction,
-    MiniAppCloseGuard, MiniAppLaunchRequest, MiniAppLaunchSource, MiniAppPermissionPrompt,
-    WriteAccessConsent, validate_mini_app_url,
+use crangram_tl::{
+    api::{enums, functions, types},
+    wire::{TlDeserialize, TlReader},
 };
-use crate::model::{ChatId, DirtySlices};
 
 use super::{PendingRpc, TelegramClient};
+use crate::{
+    mini_apps::{
+        ActiveMiniAppSession, AttachMenuBotEntry, AttachMenuPeerScope, AttachMenuToggleAction,
+        MiniAppCloseGuard, MiniAppLaunchRequest, MiniAppLaunchSource, MiniAppPermissionPrompt,
+        WriteAccessConsent, validate_mini_app_url,
+    },
+    model::{ChatId, DirtySlices},
+};
 
 const MINI_APP_PLATFORM: &str = "tdesktop";
 const MINI_APP_THEME_JSON: &str = r##"{"bg_color":"#0a2441","text_color":"#f4f9ff","hint_color":"#a7c0da","link_color":"#53d8ff","button_color":"#009dfc","button_text_color":"#ffffff"}"##;

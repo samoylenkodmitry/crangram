@@ -7,8 +7,10 @@ use crangram_client::{
     AttachMenuToggleAction, ClientCommand, MiniAppCloseGuard, MiniAppLaunchRequest,
     MiniAppLaunchSource, WriteAccessConsent, validate_mini_app_url,
 };
-use crangram_tl::api::{enums, functions, types};
-use crangram_tl::wire::{TlDeserialize, TlReader, TlSerialize, TlWriter};
+use crangram_tl::{
+    api::{enums, functions, types},
+    wire::{TlDeserialize, TlReader, TlSerialize, TlWriter},
+};
 
 use super::support::{CHAT, Reply, SignedIn};
 

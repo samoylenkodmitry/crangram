@@ -1,15 +1,18 @@
 // Telegram LangPack RPCs, incremental updates, and persisted language switching (X01).
 
-use crangram_tl::api::{enums, functions, types};
-use crangram_tl::wire::{TlDeserialize, TlReader};
-
-use crate::localization::{
-    ClockFormat, DEFAULT_LANG_PACK, LangPackEntry, LangPackLanguageEntry, PluralizedString,
-    is_rtl_language, save_localization_prefs,
+use crangram_tl::{
+    api::{enums, functions, types},
+    wire::{TlDeserialize, TlReader},
 };
-use crate::model::DirtySlices;
 
 use super::{PendingRpc, TelegramClient};
+use crate::{
+    localization::{
+        ClockFormat, DEFAULT_LANG_PACK, LangPackEntry, LangPackLanguageEntry, PluralizedString,
+        is_rtl_language, save_localization_prefs,
+    },
+    model::DirtySlices,
+};
 
 pub(super) fn load_languages(c: &mut TelegramClient) {
     c.localization.loading_languages = true;

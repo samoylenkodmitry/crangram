@@ -2755,9 +2755,10 @@ pub(crate) fn MessageItemRow(
                                 .iter()
                                 .find(|(id, _)| *id == msg_id)
                             {
-                                let playing = c08_state.active_effect_burst.as_ref().is_some_and(
-                                    |b| b.chat == chat_id && b.message_id == msg_id,
-                                );
+                                let playing = c08_state
+                                    .active_effect_burst
+                                    .as_ref()
+                                    .is_some_and(|b| b.chat == chat_id && b.message_id == msg_id);
                                 let emoticon = c08_state
                                     .available_effects
                                     .iter()

@@ -8,8 +8,10 @@ use crangram_client::{
     ClientCommand, TEXT_SCALE_MAX_PERCENT, TEXT_SCALE_MIN_PERCENT, TelegramClient,
     TelegramWallpaperEntry,
 };
-use crangram_tl::api::{enums, functions, types};
-use crangram_tl::wire::{TlDeserialize, TlReader, TlSerialize, TlWriter};
+use crangram_tl::{
+    api::{enums, functions, types},
+    wire::{TlDeserialize, TlReader, TlSerialize, TlWriter},
+};
 
 use super::support::{CHAT, Reply, SignedIn};
 

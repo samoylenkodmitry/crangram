@@ -1,16 +1,19 @@
 // Extended appearance, per-chat wallpaper RPCs, chat themes, and accessibility preferences (X02).
 
-use crangram_tl::api::{enums, functions, types};
-use crangram_tl::wire::{TlDeserialize, TlReader};
-
-use crate::appearance_prefs::{
-    AppearancePrefsUpdate, ChatWallpaperAction, ChatWallpaperOverride, ChatWallpaperScope,
-    TelegramWallpaperEntry, clamp_text_scale, save_appearance_prefs,
+use crangram_tl::{
+    api::{enums, functions, types},
+    wire::{TlDeserialize, TlReader},
 };
-use crate::model::{ChatId, DirtySlices};
-use crate::updates::peer_to_chat_id;
 
 use super::{PendingRpc, TelegramClient, sync};
+use crate::{
+    appearance_prefs::{
+        AppearancePrefsUpdate, ChatWallpaperAction, ChatWallpaperOverride, ChatWallpaperScope,
+        TelegramWallpaperEntry, clamp_text_scale, save_appearance_prefs,
+    },
+    model::{ChatId, DirtySlices},
+    updates::peer_to_chat_id,
+};
 
 pub(crate) enum PendingChatWallpaper {
     Apply {

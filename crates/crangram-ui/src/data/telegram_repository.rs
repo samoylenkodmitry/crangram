@@ -7,8 +7,7 @@ use crangram_client::{
     AllowedReactions, ArchiveSettingsState, ArchivedMentionSummary, BlockedPeers,
     DialogSnoozeDeadline, DirectorySearch, Discussion, EffectsDiceEmojiState, EphemeralMediaViewer,
     FolderEditorState, FolderRule, MessageReactionsListView, NotifySettingsState,
-    ReactionCatalogView, ReportFlow,
-    ScheduledOutbox, ScheduledSend, TelegramClient,
+    ReactionCatalogView, ReportFlow, ScheduledOutbox, ScheduledSend, TelegramClient,
     client::{DispatchFeedback, storage_usage::StorageUsage},
     model::{
         AccountProfile, ActiveSessionSummary, AppSnapshot, AuthStage, ChatId, ChatInfoView,

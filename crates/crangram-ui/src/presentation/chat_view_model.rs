@@ -811,7 +811,9 @@ impl ChatViewModel {
         bytes: Vec<u8>,
     ) {
         let mode = self.ephemeral_mode.value();
-        if self.discussion_target.is_none() && mode.is_ephemeral() && matches!(chat, ChatId::User(_))
+        if self.discussion_target.is_none()
+            && mode.is_ephemeral()
+            && matches!(chat, ChatId::User(_))
         {
             self.ephemeral_mode.set(EphemeralMediaMode::Standard);
             self.telegram
@@ -1953,12 +1955,11 @@ impl ChatViewModel {
     }
 
     pub(crate) fn on_replay_message_effect(&self, chat: ChatId, message_id: i64, effect_id: i64) {
-        self.telegram
-            .dispatch(ClientCommand::ReplayMessageEffect {
-                chat,
-                message_id,
-                effect_id,
-            });
+        self.telegram.dispatch(ClientCommand::ReplayMessageEffect {
+            chat,
+            message_id,
+            effect_id,
+        });
     }
 
     pub(crate) fn on_send_dice(&self, chat: ChatId, emoticon: String, reply_to_id: Option<i64>) {
@@ -1970,8 +1971,7 @@ impl ChatViewModel {
     }
 
     pub(crate) fn on_load_custom_emoji_packs(&self) {
-        self.telegram
-            .dispatch(ClientCommand::LoadCustomEmojiPacks);
+        self.telegram.dispatch(ClientCommand::LoadCustomEmojiPacks);
     }
 
     pub(crate) fn on_search_custom_emoji_packs(&self, query: String) {

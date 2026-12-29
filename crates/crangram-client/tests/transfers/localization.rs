@@ -8,8 +8,10 @@ use crangram_client::{
     cldr_plural_category, detect_text_direction, is_rtl_language, isolate_bidi_span,
     sanitize_display_text,
 };
-use crangram_tl::api::{enums, functions, types};
-use crangram_tl::wire::{TlDeserialize, TlReader, TlSerialize, TlWriter};
+use crangram_tl::{
+    api::{enums, functions, types},
+    wire::{TlDeserialize, TlReader, TlSerialize, TlWriter},
+};
 
 use super::support::{Reply, SignedIn};
 
