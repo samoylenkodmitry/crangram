@@ -131,6 +131,8 @@ pub(crate) fn conversation() -> AppSnapshot {
         dark_theme_override: None,
         has_more_dialogs: false,
         dialogs_loading: false,
+        bot_chat: crangram_client::BotChatState::default(),
+        bot_inline_keyboards: vec![],
     }
 }
 

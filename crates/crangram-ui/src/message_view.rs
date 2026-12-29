@@ -2668,6 +2668,27 @@ pub(crate) fn MessageItemRow(
                                     chat_id, msg_id, fc, palette, vm,
                                 );
                             }
+                            let bot_keyboards = vm
+                                .get()
+                                .bot_inline_keyboards()
+                                .collectAsStateWithLifecycle()
+                                .get();
+                            if let Some((_, kb)) =
+                                bot_keyboards.iter().find(|(id, _)| *id == msg_id)
+                            {
+                                let bot_state =
+                                    vm.get().bot_chat().collectAsStateWithLifecycle().get();
+                                let in_flight =
+                                    bot_state.callback_in_flight == Some((chat_id, msg_id));
+                                crate::bot_interactions_ui::MessageInlineKeyboardView(
+                                    chat_id,
+                                    msg_id,
+                                    kb.clone(),
+                                    in_flight,
+                                    palette,
+                                    vm,
+                                );
+                            }
                             if msg_body.text.trim().is_empty() && msg_body.attachment.is_none() {
                                 Text(
                                     "Message unavailable",
@@ -3471,6 +3492,15 @@ pub(crate) fn ComposerArea(
         .expression_picker()
         .collectAsStateWithLifecycle()
         .get();
+    let bot_chat = vm.get().bot_chat().collectAsStateWithLifecycle().get();
+    let has_messages = !vm
+        .get()
+        .ui_state()
+        .collectAsStateWithLifecycle()
+        .get()
+        .messages
+        .active_messages
+        .is_empty();
     let insets = window_insets();
     let bottom_pad = insets.safe_area.bottom.max(insets.ime.bottom);
 
@@ -3488,6 +3518,14 @@ pub(crate) fn ComposerArea(
             .padding_each(2.0, 2.0, 2.0, bottom_pad),
         ColumnSpec::new(),
         move || {
+            crate::bot_interactions_ui::BotComposerPanel(
+                chat_id,
+                composer_state,
+                Arc::clone(&bot_chat),
+                has_messages,
+                palette,
+                vm,
+            );
             ComposerAutocompleteBar(composer_state, vm, palette);
             if !chat_id.is_secret() {
                 crate::composer_preview::PreviewBar(

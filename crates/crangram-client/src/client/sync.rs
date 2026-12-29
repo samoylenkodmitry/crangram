@@ -193,6 +193,7 @@ pub(super) fn open_chat(
             fetch_history(c, chat_id, 0);
         }
     }
+    super::bot_interactions::on_open_chat(c, chat);
     c.mark_dirty_slices(DirtySlices::ACTIVE_CHAT.union(DirtySlices::MESSAGES));
 }
 
@@ -1503,13 +1504,19 @@ pub(crate) fn ingest_message(
     let Some(mut extracted) = extract_chat_message(msg, &c.users, &c.chats, now_secs) else {
         return;
     };
-    if let enums::Message::Message(m) = msg
-        && let Some(wp_id) = pending_webpage_id(m.media.as_ref())
-    {
-        c.pending_webpages
-            .entry(wp_id)
-            .or_default()
-            .push((extracted.chat, extracted.message.id));
+    if let enums::Message::Message(m) = msg {
+        super::bot_interactions::ingest_message_markup(
+            c,
+            extracted.chat,
+            extracted.message.id,
+            m.reply_markup.as_ref(),
+        );
+        if let Some(wp_id) = pending_webpage_id(m.media.as_ref()) {
+            c.pending_webpages
+                .entry(wp_id)
+                .or_default()
+                .push((extracted.chat, extracted.message.id));
+        }
     }
     if let Some(topic) = &mut c.active_topic {
         topic.observe(msg);

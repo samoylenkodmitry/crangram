@@ -4,6 +4,13 @@
 #![deny(missing_docs)]
 
 pub mod audio_bridge;
+mod bot_interactions;
+pub use bot_interactions::{
+    BotCallbackFeedback, BotChatState, BotCommandItem, BotMenuAction, InlineBotResultItem,
+    InlineButtonAction, InlineKeyboardButton, InlineQueryState, InlineSwitchPmPrompt,
+    MAX_BOT_START_PARAM_BYTES, MessageInlineKeyboard, ReplyKeyboardButton, ReplyKeyboardButtonKind,
+    ReplyKeyboardState, parse_inline_bot_trigger, validate_start_param,
+};
 mod calendar;
 pub use calendar::{CalendarPage, CalendarSource, CalendarStatus, CalendarWindow};
 mod cdn;

@@ -2,6 +2,7 @@
 
 mod auth;
 mod blocked;
+mod bot_interactions;
 mod chat_info;
 mod chat_tools;
 mod devices;
@@ -329,6 +330,23 @@ pub(crate) enum PendingRpc {
     RegisterDevice {
         token: String,
     },
+    StartBot {
+        seq: u64,
+    },
+    BotCallbackAnswer {
+        seq: u64,
+        chat: ChatId,
+        message_id: i64,
+    },
+    ResolveInlineBot {
+        seq: u64,
+        username: String,
+    },
+    QueryInlineBot {
+        seq: u64,
+        page: bot_interactions::InlineBotPage,
+    },
+    SendInlineBotResult,
 }
 
 pub(crate) struct ActiveCall {
@@ -462,6 +480,7 @@ pub struct TelegramClient {
     pending_notification: Option<crate::NotificationLink>,
     poll_voters: Option<crate::PollVotersState>,
     poll_voters_request_seq: u64,
+    pub(crate) bot_store: bot_interactions::BotRuntimeStore,
     dirty_rebuild: DirtySlices,
     dirty_publish: DirtySlices,
     cached_snapshot: AppSnapshot,
@@ -653,6 +672,7 @@ impl TelegramClient {
             pending_notification: None,
             poll_voters: None,
             poll_voters_request_seq: 0,
+            bot_store: bot_interactions::BotRuntimeStore::default(),
             dirty_rebuild: DirtySlices::ALL,
             dirty_publish: DirtySlices::ALL,
             cached_snapshot: empty_snapshot(),
@@ -1097,6 +1117,61 @@ impl TelegramClient {
             } => polls::handle_open_poll_voters(self, chat, message_id, option),
             ClientCommand::LoadMorePollVoters => polls::handle_load_more_poll_voters(self),
             ClientCommand::ClosePollVoters => polls::handle_close_poll_voters(self),
+            ClientCommand::StartBot {
+                bot_user_id,
+                bot_access_hash,
+                chat,
+                start_param,
+            } => bot_interactions::handle_start_bot(
+                self,
+                bot_user_id,
+                bot_access_hash,
+                chat,
+                start_param,
+            ),
+            ClientCommand::InvokeInlineCallback {
+                chat,
+                message_id,
+                data,
+                is_game,
+            } => bot_interactions::handle_invoke_inline_callback(
+                self,
+                chat,
+                message_id,
+                data,
+                if is_game {
+                    bot_interactions::CallbackButtonKind::Game
+                } else {
+                    bot_interactions::CallbackButtonKind::Data
+                },
+            ),
+            ClientCommand::DismissBotCallbackFeedback => {
+                bot_interactions::handle_dismiss_callback_feedback(self);
+            }
+            ClientCommand::DismissReplyKeyboard { chat } => {
+                bot_interactions::handle_dismiss_reply_keyboard(self, chat);
+            }
+            ClientCommand::QueryInlineBot {
+                chat,
+                bot_username,
+                query,
+                offset,
+            } => bot_interactions::handle_query_inline_bot(self, chat, bot_username, query, offset),
+            ClientCommand::SendInlineBotResult {
+                chat,
+                query_id,
+                result_id,
+                reply_to_id,
+            } => bot_interactions::handle_send_inline_result(
+                self,
+                chat,
+                query_id,
+                result_id,
+                reply_to_id,
+            ),
+            ClientCommand::ClearInlineBotQuery => {
+                bot_interactions::handle_clear_inline_query(self);
+            }
         }
     }
 
@@ -1242,6 +1317,7 @@ impl TelegramClient {
                 blocked::disconnected(self);
                 polls::on_disconnect(self);
                 fact_check::on_disconnect(self);
+                bot_interactions::on_disconnect(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
                 self.dialogs_loading = false;
@@ -1493,6 +1569,25 @@ impl TelegramClient {
                     self.registered_push_token = Some(token);
                 }
             }
+            PendingRpc::StartBot { seq } => {
+                bot_interactions::on_bot_started(self, seq, body, now_ms);
+            }
+            PendingRpc::BotCallbackAnswer {
+                seq,
+                chat,
+                message_id,
+            } => {
+                bot_interactions::on_bot_callback_answer(self, seq, chat, message_id, body);
+            }
+            PendingRpc::ResolveInlineBot { seq, username } => {
+                bot_interactions::on_inline_bot_resolved(self, seq, &username, body);
+            }
+            PendingRpc::QueryInlineBot { seq, page } => {
+                bot_interactions::on_inline_bot_results(self, seq, page, body);
+            }
+            PendingRpc::SendInlineBotResult => {
+                bot_interactions::on_inline_result_sent(self, body, now_ms);
+            }
         }
     }
 
@@ -1728,6 +1823,16 @@ impl TelegramClient {
             }
             PendingRpc::RequestCall | PendingRpc::AcceptCall | PendingRpc::ConfirmCall => {
                 voip::on_call_rpc_error(self, format_rpc_error(&error));
+                return;
+            }
+            PendingRpc::StartBot { .. }
+            | PendingRpc::BotCallbackAnswer { .. }
+            | PendingRpc::ResolveInlineBot { .. }
+            | PendingRpc::QueryInlineBot { .. }
+            | PendingRpc::SendInlineBotResult
+                if error.migrate_dc().is_none() =>
+            {
+                bot_interactions::on_rpc_error(self, &error);
                 return;
             }
             _ => {}
@@ -2034,6 +2139,9 @@ impl TelegramClient {
             self.cached_snapshot.jump_target_message_id = self.jump_target_message_id;
             self.cached_snapshot.message_read_by = self.message_read_by.clone();
             self.cached_snapshot.poll_voters = self.poll_voters.clone();
+            let (bot_chat, bot_inline_keyboards) = bot_interactions::snapshot_for_active(self);
+            self.cached_snapshot.bot_chat = bot_chat;
+            self.cached_snapshot.bot_inline_keyboards = bot_inline_keyboards;
             let forum = self
                 .active_chat
                 .and_then(|chat| self.forum_topics.get(&chat.stable_key()));
@@ -2288,6 +2396,8 @@ fn empty_snapshot() -> AppSnapshot {
         dark_theme_override: None,
         has_more_dialogs: false,
         dialogs_loading: false,
+        bot_chat: crate::BotChatState::default(),
+        bot_inline_keyboards: Vec::new(),
     }
 }
 

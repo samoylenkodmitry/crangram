@@ -829,6 +829,94 @@ impl ChatViewModel {
         self.telegram.expression_picker()
     }
 
+    pub(crate) fn bot_chat(&self) -> StateFlow<Arc<crangram_client::BotChatState>> {
+        self.telegram.bot_chat()
+    }
+
+    pub(crate) fn bot_inline_keyboards(
+        &self,
+    ) -> StateFlow<Arc<[(i64, crangram_client::MessageInlineKeyboard)]>> {
+        self.telegram.bot_inline_keyboards()
+    }
+
+    pub(crate) fn on_start_bot(
+        &self,
+        bot_user_id: i64,
+        bot_access_hash: i64,
+        chat: ChatId,
+        start_param: String,
+    ) {
+        self.telegram.dispatch(ClientCommand::StartBot {
+            bot_user_id,
+            bot_access_hash,
+            chat,
+            start_param,
+        });
+    }
+
+    pub(crate) fn on_invoke_inline_callback(&self, chat: ChatId, message_id: i64, data: Vec<u8>) {
+        self.telegram.dispatch(ClientCommand::InvokeInlineCallback {
+            chat,
+            message_id,
+            data,
+            is_game: false,
+        });
+    }
+
+    pub(crate) fn on_invoke_inline_game(&self, chat: ChatId, message_id: i64) {
+        self.telegram.dispatch(ClientCommand::InvokeInlineCallback {
+            chat,
+            message_id,
+            data: Vec::new(),
+            is_game: true,
+        });
+    }
+
+    pub(crate) fn on_dismiss_bot_callback_feedback(&self) {
+        self.telegram
+            .dispatch(ClientCommand::DismissBotCallbackFeedback);
+    }
+
+    pub(crate) fn on_dismiss_reply_keyboard(&self, chat: ChatId) {
+        self.telegram
+            .dispatch(ClientCommand::DismissReplyKeyboard { chat });
+    }
+
+    pub(crate) fn on_query_inline_bot(
+        &self,
+        chat: ChatId,
+        bot_username: String,
+        query: String,
+        offset: String,
+    ) {
+        self.telegram.dispatch(ClientCommand::QueryInlineBot {
+            chat,
+            bot_username,
+            query,
+            offset,
+        });
+    }
+
+    pub(crate) fn on_send_inline_bot_result(&self, chat: ChatId, query_id: i64, result_id: String) {
+        let reply_to_id = match self.composer_mode.value() {
+            ComposerMode::Reply { message_id, .. } => Some(message_id),
+            _ => None,
+        };
+        if reply_to_id.is_some() {
+            self.composer_mode.set(ComposerMode::Normal);
+        }
+        self.telegram.dispatch(ClientCommand::SendInlineBotResult {
+            chat,
+            query_id,
+            result_id,
+            reply_to_id,
+        });
+    }
+
+    pub(crate) fn on_clear_inline_bot_query(&self) {
+        self.telegram.dispatch(ClientCommand::ClearInlineBotQuery);
+    }
+
     pub(crate) fn on_load_sticker_sets(&self) {
         self.telegram.dispatch(ClientCommand::LoadStickerSets);
     }

@@ -179,6 +179,8 @@ struct TelegramRepositoryInner {
     sessions: MutableStateFlow<SessionsSlice>,
     blocked: MutableStateFlow<Arc<BlockedPeers>>,
     expression_picker: MutableStateFlow<Arc<ExpressionPickerState>>,
+    bot_chat: MutableStateFlow<Arc<crangram_client::BotChatState>>,
+    bot_inline_keyboards: MutableStateFlow<Arc<[(i64, crangram_client::MessageInlineKeyboard)]>>,
     messages: MutableStateFlow<MessagesSlice>,
     call: MutableStateFlow<Option<VoipCallView>>,
     recording: MutableStateFlow<RecordingSlice>,
@@ -213,6 +215,9 @@ impl TelegramRepository {
         let sessions = sessions_slice_from(client.snapshot_ref());
         let blocked = Arc::clone(&client.snapshot_ref().blocked);
         let expression_picker = Arc::new(client.snapshot_ref().expression_picker.clone());
+        let bot_chat = Arc::new(client.snapshot_ref().bot_chat.clone());
+        let bot_inline_keyboards: Arc<[(i64, crangram_client::MessageInlineKeyboard)]> =
+            Arc::from(client.snapshot_ref().bot_inline_keyboards.clone());
         let messages = messages_slice_from(client.snapshot_ref());
         let call = client.snapshot_ref().active_call.clone();
         let recording = recording_slice_from(client.snapshot_ref());
@@ -236,6 +241,8 @@ impl TelegramRepository {
                 sessions: MutableStateFlow::new(sessions),
                 blocked: MutableStateFlow::new(blocked),
                 expression_picker: MutableStateFlow::new(expression_picker),
+                bot_chat: MutableStateFlow::new(bot_chat),
+                bot_inline_keyboards: MutableStateFlow::new(bot_inline_keyboards),
                 messages: MutableStateFlow::new(messages),
                 call: MutableStateFlow::new(call),
                 recording: MutableStateFlow::new(recording),
@@ -271,6 +278,10 @@ impl TelegramRepository {
                 blocked: MutableStateFlow::new(Arc::clone(&initial.blocked)),
                 expression_picker: MutableStateFlow::new(Arc::new(
                     initial.expression_picker.clone(),
+                )),
+                bot_chat: MutableStateFlow::new(Arc::new(initial.bot_chat.clone())),
+                bot_inline_keyboards: MutableStateFlow::new(Arc::from(
+                    initial.bot_inline_keyboards.clone(),
                 )),
                 messages: MutableStateFlow::new(messages_slice_from(&initial)),
                 call: MutableStateFlow::new(initial.active_call.clone()),
@@ -385,6 +396,10 @@ impl TelegramRepository {
         if dirty.intersects(DirtySlices::MESSAGES) {
             self.inner.messages.set(messages_slice_from(snap));
             self.inner.poll_voters.set(snap.poll_voters.clone());
+            self.inner.bot_chat.set(Arc::new(snap.bot_chat.clone()));
+            self.inner
+                .bot_inline_keyboards
+                .set(Arc::from(snap.bot_inline_keyboards.clone()));
         }
         if dirty.intersects(DirtySlices::SCHEDULED) {
             self.inner.outbox.set(snap.outbox.clone());
@@ -488,6 +503,16 @@ impl TelegramRepository {
 
     pub(crate) fn expression_picker(&self) -> StateFlow<Arc<ExpressionPickerState>> {
         self.inner.expression_picker.as_state_flow()
+    }
+
+    pub(crate) fn bot_chat(&self) -> StateFlow<Arc<crangram_client::BotChatState>> {
+        self.inner.bot_chat.as_state_flow()
+    }
+
+    pub(crate) fn bot_inline_keyboards(
+        &self,
+    ) -> StateFlow<Arc<[(i64, crangram_client::MessageInlineKeyboard)]>> {
+        self.inner.bot_inline_keyboards.as_state_flow()
     }
 
     pub(crate) fn messages(&self) -> StateFlow<MessagesSlice> {

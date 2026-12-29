@@ -1563,6 +1563,10 @@ pub struct AppSnapshot {
     pub has_more_dialogs: bool,
     /// Whether an additional page of dialogs is currently loading.
     pub dialogs_loading: bool,
+    /// Bot command discovery, menu button, reply keyboard, callback feedback, and inline query state (`B01`).
+    pub bot_chat: crate::BotChatState,
+    /// Inline button grids keyed by message ID for the active conversation (`B01`).
+    pub bot_inline_keyboards: Vec<(i64, crate::MessageInlineKeyboard)>,
 }
 
 /// User actions dispatched from `crangram-ui` into `TelegramClient`.
@@ -2186,4 +2190,57 @@ pub enum ClientCommand {
     LoadMorePollVoters,
     /// Closes the active voter list modal.
     ClosePollVoters,
+    /// Starts a bot with an optional deep-link `start_param` (`messages.startBot`).
+    StartBot {
+        /// Bot user ID.
+        bot_user_id: i64,
+        /// Optional bot access hash (`0` falls back to cached user record).
+        bot_access_hash: i64,
+        /// Target conversation (direct bot chat or group/channel).
+        chat: ChatId,
+        /// Optional `start_param` payload.
+        start_param: String,
+    },
+    /// Presses an inline callback or HTML5 game button underneath a message (`messages.getBotCallbackAnswer`).
+    InvokeInlineCallback {
+        /// Owning chat.
+        chat: ChatId,
+        /// Message ID holding the inline button.
+        message_id: i64,
+        /// Opaque callback payload bytes (empty for game buttons).
+        data: Vec<u8>,
+        /// Whether this button launches a Telegram HTML5 game.
+        is_game: bool,
+    },
+    /// Dismisses the active callback toast or modal alert.
+    DismissBotCallbackFeedback,
+    /// Dismisses the active custom reply keyboard for the given chat.
+    DismissReplyKeyboard {
+        /// Target chat.
+        chat: ChatId,
+    },
+    /// Queries an inline bot (`@bot query`) for the active chat, optionally loading the next page.
+    QueryInlineBot {
+        /// Active chat where results will be sent.
+        chat: ChatId,
+        /// Target bot username (with or without leading `@`).
+        bot_username: String,
+        /// Inline search query text.
+        query: String,
+        /// Pagination offset (`""` for first page).
+        offset: String,
+    },
+    /// Sends a chosen inline bot result into a chat (`messages.sendInlineBotResult`).
+    SendInlineBotResult {
+        /// Target chat.
+        chat: ChatId,
+        /// Query ID returned by `messages.getInlineBotResults`.
+        query_id: i64,
+        /// Chosen result ID.
+        result_id: String,
+        /// Optional message ID being replied to.
+        reply_to_id: Option<i64>,
+    },
+    /// Clears the active inline bot query panel and drops in-flight replies.
+    ClearInlineBotQuery,
 }

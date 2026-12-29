@@ -21,6 +21,7 @@ mod tags;
 mod verification;
 
 mod blocked;
+mod bot_interactions;
 mod calendar;
 mod dialog_mark;
 mod dialogs;

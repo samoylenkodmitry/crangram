@@ -1,0 +1,182 @@
+//! Headless UI tests for bot inline keyboards, callback alert dismissal, Start Bot bar,
+//! `/` command picker, custom reply keyboard, and `@bot` inline query results (`B01`).
+
+#![cfg(feature = "preview")]
+
+use std::{cell::RefCell, rc::Rc};
+
+mod support;
+
+use crangram_client::{
+    BotCallbackFeedback, BotCommandItem, BotMenuAction, ClientCommand, InlineBotResultItem,
+    InlineButtonAction, InlineKeyboardButton, InlineSwitchPmPrompt, MessageInlineKeyboard,
+    ReplyKeyboardButton, ReplyKeyboardButtonKind, ReplyKeyboardState,
+};
+use support::{CHAT, conversation, render};
+
+#[test]
+fn inline_keyboard_callbacks_buy_guard_and_alert_dialog_work() {
+    let mut snap = conversation();
+    snap.bot_inline_keyboards.push((
+        1,
+        MessageInlineKeyboard {
+            rows: vec![vec![
+                InlineKeyboardButton {
+                    text: "Refresh".into(),
+                    action: InlineButtonAction::Callback {
+                        data: b"refresh:1".to_vec(),
+                        requires_password: false,
+                    },
+                },
+                InlineKeyboardButton {
+                    text: "Checkout".into(),
+                    action: InlineButtonAction::Buy,
+                },
+            ]],
+        },
+    ));
+
+    let sent = Rc::new(RefCell::new(Vec::<ClientCommand>::new()));
+    let record = Rc::clone(&sent);
+    let mut robot = render(snap.clone(), move |cmd| record.borrow_mut().push(cmd));
+
+    // Inline callback button dispatches InvokeInlineCallback.
+    robot.find_by_tag("inline-btn-1-0-0").click();
+    assert!(sent.borrow().iter().any(|c| matches!(
+        c,
+        ClientCommand::InvokeInlineCallback {
+            chat,
+            message_id: 1,
+            data,
+            is_game: false,
+        } if *chat == CHAT && data == b"refresh:1"
+    )));
+
+    // Buy button shows honest notice and never authorizes payment.
+    let before = sent.borrow().len();
+    robot.find_by_tag("inline-btn-1-0-1").click();
+    assert_eq!(sent.borrow().len(), before);
+    robot.find_by_tag("inline-kb-notice-1").assert_exists();
+}
+
+#[test]
+fn bot_callback_alert_modal_displays_and_dispatches_dismiss() {
+    let mut snap = conversation();
+    snap.bot_chat.callback_feedback = Some(BotCallbackFeedback {
+        chat: CHAT,
+        message_id: 1,
+        message: Some("Done from bot".into()),
+        alert: true,
+        url: None,
+    });
+    let sent_alert = Rc::new(RefCell::new(Vec::<ClientCommand>::new()));
+    let record_alert = Rc::clone(&sent_alert);
+    let mut alert_robot = render(snap, move |cmd| record_alert.borrow_mut().push(cmd));
+    alert_robot
+        .find_by_tag("bot-callback-alert")
+        .assert_exists();
+    alert_robot.find_by_tag("bot-callback-dismiss").click();
+    assert!(
+        sent_alert
+            .borrow()
+            .iter()
+            .any(|c| matches!(c, ClientCommand::DismissBotCallbackFeedback))
+    );
+}
+
+#[test]
+fn bot_start_commands_reply_keyboard_and_inline_results_dispatch_commands() {
+    let mut snap = conversation();
+    snap.active_messages.clear();
+    snap.bot_chat.is_bot_chat = true;
+    snap.bot_chat.description = Some("Welcome to Helper Bot".into());
+    snap.bot_chat.commands = vec![BotCommandItem {
+        command: "help".into(),
+        description: "Show usage".into(),
+    }];
+    snap.bot_chat.menu_button = BotMenuAction::WebApp {
+        text: "Portal".into(),
+        url: "https://example.org".into(),
+    };
+    snap.bot_chat.reply_keyboard = Some(ReplyKeyboardState {
+        chat: CHAT,
+        message_id: 10,
+        rows: vec![vec![
+            ReplyKeyboardButton {
+                text: "Yes".into(),
+                kind: ReplyKeyboardButtonKind::Text,
+            },
+            ReplyKeyboardButton {
+                text: "Share Phone".into(),
+                kind: ReplyKeyboardButtonKind::RequestPhone,
+            },
+        ]],
+        single_use: true,
+        persistent: false,
+        placeholder: Some("Choose".into()),
+    });
+    snap.bot_chat.inline_query.bot_username = "wiki".into();
+    snap.bot_chat.inline_query.bot_user_id = Some(950);
+    snap.bot_chat.inline_query.query = "rust".into();
+    snap.bot_chat.inline_query.query_id = Some(555);
+    snap.bot_chat.inline_query.next_offset = Some("p2".into());
+    snap.bot_chat.inline_query.switch_pm = Some(InlineSwitchPmPrompt {
+        text: "Setup Wiki".into(),
+        start_param: "setup".into(),
+    });
+    snap.bot_chat.inline_query.results = vec![InlineBotResultItem {
+        id: "r1".into(),
+        result_type: "article".into(),
+        title: "Rust".into(),
+        description: Some("Systems language".into()),
+    }];
+
+    let sent = Rc::new(RefCell::new(Vec::<ClientCommand>::new()));
+    let record = Rc::clone(&sent);
+    let mut robot = render(snap, move |cmd| record.borrow_mut().push(cmd));
+
+    // 1. Start Bot button dispatches StartBot.
+    robot.find_by_tag("bot-start-btn").click();
+    assert!(sent.borrow().iter().any(|c| matches!(
+        c,
+        ClientCommand::StartBot { chat, .. } if *chat == CHAT
+    )));
+
+    // 2. Commands drawer sends /help.
+    robot.find_by_tag("bot-commands-toggle").click();
+    robot.find_by_tag("bot-cmd-help").click();
+    assert!(sent.borrow().iter().any(|c| matches!(
+        c,
+        ClientCommand::SendText { chat, text, .. } if *chat == CHAT && text == "/help"
+    )));
+
+    // 3. Inline results switch_pm & send result dispatch StartBot and SendInlineBotResult.
+    robot.find_by_tag("inline-bot-switch-pm").click();
+    assert!(sent.borrow().iter().any(|c| matches!(
+        c,
+        ClientCommand::StartBot { bot_user_id: 950, start_param, .. } if start_param == "setup"
+    )));
+    robot.find_by_tag("inline-result-r1").click();
+    assert!(sent.borrow().iter().any(|c| matches!(
+        c,
+        ClientCommand::SendInlineBotResult {
+            chat,
+            query_id: 555,
+            result_id,
+            ..
+        } if *chat == CHAT && result_id == "r1"
+    )));
+
+    // 4. Reply keyboard text button sends message and dismisses single_use keyboard; phone button guards consent.
+    robot.find_by_tag("bot-reply-btn-0-1").click();
+    robot.find_by_tag("bot-reply-kb-notice").assert_exists();
+    robot.find_by_tag("bot-reply-btn-0-0").click();
+    assert!(sent.borrow().iter().any(|c| matches!(
+        c,
+        ClientCommand::SendText { chat, text, .. } if *chat == CHAT && text == "Yes"
+    )));
+    assert!(sent.borrow().iter().any(|c| matches!(
+        c,
+        ClientCommand::DismissReplyKeyboard { chat } if *chat == CHAT
+    )));
+}
