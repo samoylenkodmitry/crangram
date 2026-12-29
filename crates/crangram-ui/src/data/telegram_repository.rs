@@ -178,6 +178,7 @@ struct TelegramRepositoryInner {
     chat_info: MutableStateFlow<Option<ChatInfoView>>,
     sessions: MutableStateFlow<SessionsSlice>,
     blocked: MutableStateFlow<Arc<BlockedPeers>>,
+    profile_media: MutableStateFlow<crangram_client::ProfileMediaState>,
     expression_picker: MutableStateFlow<Arc<ExpressionPickerState>>,
     messages: MutableStateFlow<MessagesSlice>,
     call: MutableStateFlow<Option<VoipCallView>>,
@@ -212,6 +213,7 @@ impl TelegramRepository {
         let chat_info = client.snapshot_ref().chat_info.clone();
         let sessions = sessions_slice_from(client.snapshot_ref());
         let blocked = Arc::clone(&client.snapshot_ref().blocked);
+        let profile_media = client.snapshot_ref().profile_media.clone();
         let expression_picker = Arc::new(client.snapshot_ref().expression_picker.clone());
         let messages = messages_slice_from(client.snapshot_ref());
         let call = client.snapshot_ref().active_call.clone();
@@ -235,6 +237,7 @@ impl TelegramRepository {
                 chat_info: MutableStateFlow::new(chat_info),
                 sessions: MutableStateFlow::new(sessions),
                 blocked: MutableStateFlow::new(blocked),
+                profile_media: MutableStateFlow::new(profile_media),
                 expression_picker: MutableStateFlow::new(expression_picker),
                 messages: MutableStateFlow::new(messages),
                 call: MutableStateFlow::new(call),
@@ -269,6 +272,7 @@ impl TelegramRepository {
                 chat_info: MutableStateFlow::new(initial.chat_info.clone()),
                 sessions: MutableStateFlow::new(sessions_slice_from(&initial)),
                 blocked: MutableStateFlow::new(Arc::clone(&initial.blocked)),
+                profile_media: MutableStateFlow::new(initial.profile_media.clone()),
                 expression_picker: MutableStateFlow::new(Arc::new(
                     initial.expression_picker.clone(),
                 )),
@@ -401,6 +405,7 @@ impl TelegramRepository {
         }
         if dirty.intersects(DirtySlices::ACCOUNT_SETTINGS) {
             self.inner.blocked.set(Arc::clone(&snap.blocked));
+            self.inner.profile_media.set(snap.profile_media.clone());
             self.inner.sessions.set(sessions_slice_from(snap));
         }
         if dirty.intersects(DirtySlices::EXPRESSION) {
@@ -480,6 +485,10 @@ impl TelegramRepository {
 
     pub(crate) fn blocked(&self) -> StateFlow<Arc<BlockedPeers>> {
         self.inner.blocked.as_state_flow()
+    }
+
+    pub(crate) fn profile_media(&self) -> StateFlow<crangram_client::ProfileMediaState> {
+        self.inner.profile_media.as_state_flow()
     }
 
     pub(crate) fn sessions(&self) -> StateFlow<SessionsSlice> {

@@ -27,6 +27,7 @@ mod dialogs;
 mod forum;
 mod global_search;
 mod polls;
+mod profile_media;
 mod saved_sources;
 mod topic_actions;
 

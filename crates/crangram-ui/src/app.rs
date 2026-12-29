@@ -353,6 +353,8 @@ fn AuthorizedShell(
             target: DiscussionTarget,
             reply_to_id: Option<i64>,
         },
+        ProfilePhoto(crangram_client::ProfilePhotoVisibility),
+        ProfileVideo(crangram_client::ProfilePhotoVisibility),
     }
     let pick_target = rememberMutableStateOf(|| None::<(PickDestination, AttachmentKind)>);
     let attachment = rememberOpenFileLauncher("crangram.attach-file", move |picked| {
@@ -396,6 +398,28 @@ fn AuthorizedShell(
                             reply_to_id,
                         },
                     )),
+                    PickDestination::ProfilePhoto(visibility) => {
+                        repo.dispatch(ClientCommand::UploadProfileMedia {
+                            file_name,
+                            mime_type,
+                            bytes,
+                            visibility,
+                            video_start_ts: None,
+                        });
+                    }
+                    PickDestination::ProfileVideo(visibility) => {
+                        repo.dispatch(ClientCommand::UploadProfileMedia {
+                            file_name,
+                            mime_type: if mime_type.starts_with("video/") {
+                                mime_type
+                            } else {
+                                "video/mp4".to_owned()
+                            },
+                            bytes,
+                            visibility,
+                            video_start_ts: Some(0.0),
+                        });
+                    }
                 },
                 Err(err) => log::warn!("failed to read picked attachment: {err}"),
             }
@@ -447,6 +471,34 @@ fn AuthorizedShell(
                 }
                 AttachmentKind::File => options.with_title("Choose file"),
             });
+        }
+        AppEvent::PickProfilePhoto { visibility } => {
+            if attachment.is_in_flight() {
+                return;
+            }
+            pick_target.set(Some((
+                PickDestination::ProfilePhoto(visibility),
+                AttachmentKind::Photo,
+            )));
+            attachment.launch(
+                FilePickerOptions::default()
+                    .with_title("Choose profile photo")
+                    .with_filter(FileFilter::new("Images", &["jpg", "jpeg", "png", "webp"])),
+            );
+        }
+        AppEvent::PickProfileVideo { visibility } => {
+            if attachment.is_in_flight() {
+                return;
+            }
+            pick_target.set(Some((
+                PickDestination::ProfileVideo(visibility),
+                AttachmentKind::File,
+            )));
+            attachment.launch(
+                FilePickerOptions::default()
+                    .with_title("Choose profile video")
+                    .with_filter(FileFilter::new("Videos", &["mp4", "mov"])),
+            );
         }
         AppEvent::OpenSettings => show_settings.set(true),
         AppEvent::OpenNewChat(start) => show_new_chat.set(Some(start)),
@@ -633,6 +685,7 @@ fn AuthorizedShell(
                 ViewModelStoreOwner(move || {
                     SettingsDialog(
                         services,
+                        messages,
                         colors,
                         Callback::new(move || show_settings.set(false)),
                         Callback::new(move || {

@@ -317,6 +317,13 @@ pub enum UploadPayload {
         /// Client random correlation ID.
         random_id: i64,
     },
+    /// Account profile photo or profile video (`photos.uploadProfilePhoto`, `D06`).
+    ProfileMedia {
+        /// Whether this media is the primary photo or public fallback photo.
+        visibility: crate::ProfilePhotoVisibility,
+        /// Still photo vs profile video payload details.
+        kind: crate::ProfileMediaKind,
+    },
     /// Secret Chat encrypted photo.
     SecretPhoto {
         /// Target secret chat ID.
@@ -1199,7 +1206,8 @@ impl MediaQueue {
             }
             UploadPayload::CloudPhoto { .. }
             | UploadPayload::CloudDocument { .. }
-            | UploadPayload::CloudVoice { .. } => {
+            | UploadPayload::CloudVoice { .. }
+            | UploadPayload::ProfileMedia { .. } => {
                 let input_file = if finished.is_big {
                     enums::InputFile::Big(types::InputFileBig {
                         id: finished.file_id,
