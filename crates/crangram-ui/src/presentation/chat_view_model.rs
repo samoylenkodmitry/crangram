@@ -82,17 +82,20 @@ impl ChatUiState {
         ))
     }
 
+    // A missing row has not loaded. A loaded row without a draft clears the field.
     pub(crate) fn draft_text(&self, target: DraftTarget) -> Option<&str> {
-        match target.topic_id {
-            Some(id) => self
-                .messages
-                .forum_topics
-                .iter()
-                .find(|t| t.id == id)?
-                .draft
-                .as_deref(),
-            None => self.dialog.as_ref()?.draft.as_deref(),
-        }
+        let draft = match target.topic_id {
+            Some(id) => {
+                &self
+                    .messages
+                    .forum_topics
+                    .iter()
+                    .find(|t| t.id == id)?
+                    .draft
+            }
+            None => &self.dialog.as_ref()?.draft,
+        };
+        Some(draft.as_deref().unwrap_or_default())
     }
 }
 
