@@ -363,21 +363,24 @@ fn DraftEffects(target: DraftTarget, draft: TextFieldState, vm: Handle<ChatViewM
         }
     };
     let field = draft.id();
-    // Topic summaries can arrive after the field. Never replace even a deleted edit.
+    // A remote edit may arrive while the local save is still debouncing.
+    // Only a clean editor follows the server. Local deletions count as edits.
     CollectFlow(
         field,
         vm.get()
             .ui_state()
-            .filter(move |state| {
-                state.active_chat == Some(target.chat)
-                    && state.draft_target(target.chat) == target
-                    && state.draft_text(target).is_some()
+            .filter_map(move |state| {
+                if state.active_chat != Some(target.chat)
+                    || state.draft_target(target.chat) != target
+                {
+                    return None;
+                }
+                state.draft_text(target).map(str::to_owned)
             })
-            .take(1),
-        move |state| {
-            if draft.text_revision() == initial
-                && draft.with_text(str::is_empty)
-                && let Some(text) = state.draft_text(target)
+            .distinct_until_changed(),
+        move |text| {
+            if draft.text_revision() == saved.get_non_reactive()
+                && draft.with_text(|current| current != text)
             {
                 draft.set_text(text);
                 saved.set(draft.text_revision());
