@@ -1222,7 +1222,6 @@ impl TelegramClient {
                 self.connection = ConnectionStatus::Error(reason);
                 auth::disconnected(self);
                 devices::disconnected(self);
-                reporting::disconnect(self);
                 discussion::disconnected(self);
                 scheduled::disconnected(self);
                 chat_tools::disconnect_searches(self);
@@ -1230,6 +1229,7 @@ impl TelegramClient {
                 dialog_mark::disconnected(self);
                 blocked::disconnected(self);
                 polls::on_disconnect(self);
+                reporting::disconnect(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
                 self.dialogs_loading = false;
