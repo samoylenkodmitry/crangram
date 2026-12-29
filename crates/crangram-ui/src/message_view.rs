@@ -1,6 +1,7 @@
 // Conversation timeline pane with reversed layout, grouping, dividers, popovers, drafts, and composer.
 
 mod saved_sheet;
+mod unconfirmed_text;
 
 use std::{
     cell::{Cell, RefCell},
@@ -2361,6 +2362,7 @@ pub(crate) fn MessageItemRow(
     }
 
     let outgoing = data.msg.outgoing;
+    let unconfirmed = outgoing && data.msg.delivery == DeliveryState::Unconfirmed;
     let msg_id = data.msg.id;
     let bubble_bg = if outgoing {
         palette.bubble_out
@@ -2381,9 +2383,12 @@ pub(crate) fn MessageItemRow(
         DeliveryState::Pending => IconKind::Clock,
         DeliveryState::Sent => IconKind::Check,
         DeliveryState::Read => IconKind::DoubleCheck,
-        DeliveryState::Failed => IconKind::Alert,
+        DeliveryState::Failed | DeliveryState::Unconfirmed => IconKind::Alert,
     };
-    let delivery_color = if data.msg.delivery == DeliveryState::Failed {
+    let delivery_color = if matches!(
+        data.msg.delivery,
+        DeliveryState::Failed | DeliveryState::Unconfirmed
+    ) {
         palette.danger_red
     } else {
         meta_color
@@ -2500,6 +2505,9 @@ pub(crate) fn MessageItemRow(
                     Column(
                         bubble_mod
                             .clickable(move |_: Point| {
+                                if unconfirmed {
+                                    return;
+                                }
                                 let _ = bubble_focus.clear_focus();
                                 if !selected_ids.get_non_reactive().is_empty() {
                                     toggle_selected_id(selected_ids, msg_id);
@@ -2667,7 +2675,13 @@ pub(crate) fn MessageItemRow(
                                     text_style(13.0, FontWeight::NORMAL, palette.text_secondary),
                                 );
                             }
-                            let wide_bubble = msg_body.attachment.is_some()
+                            if unconfirmed {
+                                key((chat_id, msg_id), || {
+                                    unconfirmed_text::UnconfirmedText(chat_id, msg_id, palette, vm);
+                                });
+                            }
+                            let wide_bubble = unconfirmed
+                                || msg_body.attachment.is_some()
                                 || msg_body.text.chars().count() > 28
                                 || msg_body.reply_preview.is_some();
                             if let (ChatId::Channel(channel_id), Some(info), Ok(post_id)) =

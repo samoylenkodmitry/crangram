@@ -426,7 +426,7 @@ pub struct TelegramClient {
     pub(crate) history_error: Option<(i32, String)>,
     pub(crate) first_unread_id: Option<i64>,
     pub(crate) channel_pts: HashMap<i64, i32>,
-    pub(crate) pending_random_ids: HashMap<i64, (ChatId, i64)>,
+    pending_random_ids: HashMap<i64, text_request::PendingOutgoing>,
     pub(crate) pending_webpages: HashMap<i64, Vec<(ChatId, i64)>>,
     pub(crate) pending_doc_downloads: HashMap<(i64, i64), DownloadTarget>,
     pub(crate) cached_media_keys: HashSet<String>,
@@ -772,6 +772,13 @@ impl TelegramClient {
                     delivery_mode,
                     preview,
                 );
+            }
+            ClientCommand::RecoverText {
+                chat,
+                random_id,
+                action,
+            } => {
+                text_request::recover(self, chat, random_id, action);
             }
             ClientCommand::ForwardMessage {
                 source,
@@ -1249,6 +1256,7 @@ impl TelegramClient {
                 devices::disconnected(self);
                 discussion::disconnected(self);
                 scheduled::disconnected(self);
+                text_request::disconnected(self);
                 chat_tools::disconnect_searches(self);
                 expressions::disconnect_forums(self);
                 dialog_mark::disconnected(self);

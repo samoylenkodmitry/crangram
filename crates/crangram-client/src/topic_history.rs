@@ -132,6 +132,10 @@ impl TopicHistory {
         self.ids.insert(id);
     }
 
+    pub(crate) fn dismiss(&mut self, local_id: i64) {
+        self.ids.remove(&local_id);
+    }
+
     pub(crate) fn promote(&mut self, local_id: i64, id: i64) {
         if self.ids.remove(&local_id) {
             self.include(id);

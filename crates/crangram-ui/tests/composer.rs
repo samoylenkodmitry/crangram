@@ -557,44 +557,6 @@ fn a_read_only_post_still_offers_copy_link_for_a_selected_label() {
 }
 
 #[test]
-fn copying_a_labeled_link_does_not_rewrite_the_message_for_editing() {
-    use crangram_client::{TextSpan, TextStyleKind};
-    let mut snapshot = conversation();
-    let m = &mut snapshot.active_messages[0];
-    m.text = "Read the map".into();
-    m.entities = vec![TextSpan {
-        start: 9,
-        end: 12,
-        kind: TextStyleKind::Link("https://example.org/map".into()),
-    }];
-    assert_eq!(
-        m.clipboard_text().as_deref(),
-        Some("Read the map (https://example.org/map)")
-    );
-    m.protected = true;
-    assert!(m.clipboard_text().is_none());
-    m.protected = false;
-    let mut robot = render(snapshot, |_| {});
-    assert!(robot.find_by_text("12:00").click());
-    robot.wait_for_motion();
-    assert!(robot.find_by_text("Copy").click());
-    robot.wait_for_motion();
-    assert_eq!(
-        robot
-            .shell_mut()
-            .app_context()
-            .enter(cranpose::clipboard_session::clipboard_read_text)
-            .as_deref(),
-        Some("Read the map (https://example.org/map)")
-    );
-    assert!(robot.find_by_text("12:00").click());
-    robot.wait_for_motion();
-    assert!(robot.find_by_text("Edit").click());
-    robot.wait_for_motion();
-    assert_eq!(editor_text(&mut robot), "Read the map");
-}
-
-#[test]
 fn offline_submit_preserves_the_composer_until_explicit_retry() {
     use crangram_client::ConnectionStatus;
 
@@ -669,4 +631,135 @@ fn offline_submit_preserves_the_composer_until_explicit_retry() {
             _ => panic!("expected one {action} for the original message"),
         }
     }
+}
+
+#[test]
+fn lost_receipt_retry_waits_for_connectivity_and_keeps_the_new_composer_text() {
+    use crangram_client::{ConnectionStatus, DeliveryState};
+    let mut snap = conversation();
+    snap.connection = ConnectionStatus::Disconnected;
+    let msg = &mut snap.active_messages[0];
+    msg.delivery = DeliveryState::Unconfirmed;
+    msg.id = -71;
+    let updates = coroflow::MutableStateFlow::new(snap.clone());
+    let submitted = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&submitted);
+    let observer = crangram_ui::PreviewCommands::new(move |cmd| {
+        if let ClientCommand::RecoverText {
+            chat,
+            random_id,
+            action: crangram_client::TextRecovery::Retry,
+        } = cmd
+        {
+            sink.borrow_mut().push((chat, random_id));
+        }
+    })
+    .with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(snap, observer, None);
+    robot.find_by_text("Delivery unconfirmed").assert_exists();
+    let draft = editor_text(&mut robot);
+    let enabled = |robot: &mut Robot| {
+        let tree =
+            cranpose_testing::placed_semantics_from_shell(robot.shell_mut()).expect("screen");
+        let button = tree.find_by_tag("retry-message").expect("retry");
+        assert_eq!(button.enabled, button.clickable);
+        button.enabled
+    };
+    assert!(!enabled(&mut robot));
+    let mut connected = updates.value();
+    connected.connection = ConnectionStatus::Connected;
+    connected.dialogs[0].can_post = false;
+    updates.set(connected);
+    robot.wait_for_motion();
+    assert!(!enabled(&mut robot));
+    let mut writable = updates.value();
+    writable.dialogs[0].can_post = true;
+    updates.set(writable);
+    robot.wait_for_motion();
+    assert!(enabled(&mut robot));
+    assert!(submitted.borrow().is_empty());
+    assert!(robot.find_by_tag("retry-message").click());
+    robot.wait_for_motion();
+    assert_eq!(submitted.borrow().as_slice(), &[(CHAT, -71)]);
+    let mut pending = updates.value();
+    pending.active_messages[0].delivery = DeliveryState::Pending;
+    updates.set(pending);
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("retry-message").exists());
+    assert_eq!(editor_text(&mut robot), draft);
+}
+
+#[test]
+fn lost_receipt_dismissal_requires_confirmation_even_offline() {
+    use crangram_client::{ConnectionStatus, DeliveryState, TextRecovery};
+    let mut snap = conversation();
+    snap.connection = ConnectionStatus::Disconnected;
+    let msg = &mut snap.active_messages[0];
+    msg.delivery = DeliveryState::Unconfirmed;
+    msg.id = -73;
+    let actions = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&actions);
+    let observer = crangram_ui::PreviewCommands::new(move |cmd| {
+        if let ClientCommand::RecoverText {
+            chat,
+            random_id,
+            action,
+        } = cmd
+        {
+            sink.borrow_mut().push((chat, random_id, action));
+        }
+    });
+    let mut robot = support::render_commands(snap, observer, None);
+    for tag in [
+        "dismiss-message",
+        "keep-message",
+        "dismiss-message",
+        "remove-local-message",
+    ] {
+        assert!(actions.borrow().is_empty());
+        assert!(robot.find_by_tag(tag).click(), "{tag}");
+        robot.wait_for_motion();
+    }
+    assert_eq!(
+        actions.borrow().as_slice(),
+        &[(CHAT, -73, TextRecovery::Dismiss)]
+    );
+}
+
+#[test]
+fn copying_a_labeled_link_does_not_rewrite_the_message_for_editing() {
+    use crangram_client::{TextSpan, TextStyleKind};
+    let mut snapshot = conversation();
+    let m = &mut snapshot.active_messages[0];
+    m.text = "Read the map".into();
+    m.entities = vec![TextSpan {
+        start: 9,
+        end: 12,
+        kind: TextStyleKind::Link("https://example.org/map".into()),
+    }];
+    assert_eq!(
+        m.clipboard_text().as_deref(),
+        Some("Read the map (https://example.org/map)")
+    );
+    m.protected = true;
+    assert!(m.clipboard_text().is_none());
+    m.protected = false;
+    let mut robot = render(snapshot, |_| {});
+    assert!(robot.find_by_text("12:00").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_text("Copy").click());
+    robot.wait_for_motion();
+    assert_eq!(
+        robot
+            .shell_mut()
+            .app_context()
+            .enter(cranpose::clipboard_session::clipboard_read_text)
+            .as_deref(),
+        Some("Read the map (https://example.org/map)")
+    );
+    assert!(robot.find_by_text("12:00").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_text("Edit").click());
+    robot.wait_for_motion();
+    assert_eq!(editor_text(&mut robot), "Read the map");
 }

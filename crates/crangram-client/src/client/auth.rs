@@ -419,6 +419,7 @@ pub(crate) fn migrate_home_dc(c: &mut TelegramClient, target_dc: DcId) {
     c.link.switch_target(c.session.env, bare, None);
     c.link.connect_now(unix_time_ms());
     super::scheduled::disconnected(c);
+    super::text_request::disconnected(c);
     super::chat_tools::disconnect_searches(c);
     super::expressions::disconnect_forums(c);
     super::dialog_mark::disconnected(c);

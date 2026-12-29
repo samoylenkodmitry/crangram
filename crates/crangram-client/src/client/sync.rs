@@ -1370,7 +1370,7 @@ fn mark_outgoing_read(c: &mut TelegramClient, chat_key: i64, max_id: i64) {
     let mut changed = false;
     if let Some(list) = c.messages.get_mut(&chat_key) {
         for msg in list {
-            if msg.outgoing && msg.id <= max_id && msg.delivery != DeliveryState::Read {
+            if msg.outgoing && msg.id <= max_id && msg.delivery == DeliveryState::Sent {
                 msg.delivery = DeliveryState::Read;
                 changed = true;
             }

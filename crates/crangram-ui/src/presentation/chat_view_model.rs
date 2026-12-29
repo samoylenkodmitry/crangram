@@ -550,6 +550,31 @@ impl ChatViewModel {
         self.links.on_input(target, links, initial);
     }
 
+    pub(crate) fn on_recover_text(
+        &self,
+        chat: ChatId,
+        random_id: i64,
+        action: crangram_client::TextRecovery,
+    ) {
+        let state = self.ui_state.value();
+        if state.active_chat == Some(chat)
+            && (action == crangram_client::TextRecovery::Dismiss
+                || (state.dialog.is_none_or(|d| d.can_post)
+                    && self.connection().value().can_submit_text()))
+            && state.messages.active_messages.iter().any(|m| {
+                m.outgoing
+                    && m.id == random_id
+                    && m.delivery == crangram_client::DeliveryState::Unconfirmed
+            })
+        {
+            self.telegram.dispatch(ClientCommand::RecoverText {
+                chat,
+                random_id,
+                action,
+            });
+        }
+    }
+
     pub(crate) fn on_submit_composer(&self, chat: ChatId, raw_text: &str) -> bool {
         if !self.connection().value().can_submit_text()
             || self.scheduled_send().value() == ScheduledSend::Pending

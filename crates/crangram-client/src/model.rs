@@ -710,8 +710,19 @@ pub enum DeliveryState {
     Sent,
     /// Read by the peer.
     Read,
+    /// The cloud text request lost its receipt. The original request can be retried.
+    Unconfirmed,
     /// Failed to send.
     Failed,
+}
+
+/// An author decision after a cloud text request lost its receipt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextRecovery {
+    /// Resend the same request with its original Telegram random ID.
+    Retry,
+    /// Discard the local copy. This cannot revoke a message on Telegram.
+    Dismiss,
 }
 
 /// One message rendered inside a conversation timeline.
@@ -1690,6 +1701,15 @@ pub enum ClientCommand {
         preview: crate::LinkPreview,
         /// Normal or silent notification delivery.
         delivery_mode: SendDeliveryMode,
+    },
+    /// Resolves an unconfirmed local message after a lost receipt.
+    RecoverText {
+        /// Action selected by the author.
+        action: TextRecovery,
+        /// Chat that owns the outgoing message.
+        chat: ChatId,
+        /// ID of the unconfirmed local bubble.
+        random_id: i64,
     },
     /// Forwards one cloud message with its original attribution.
     ForwardMessage {

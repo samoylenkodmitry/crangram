@@ -404,7 +404,10 @@ fn push_optimistic_media(
             c.mark_dirty();
         }
         other => {
-            c.pending_random_ids.insert(random_id, (other, random_id));
+            c.pending_random_ids.insert(
+                random_id,
+                super::text_request::PendingOutgoing::media(other),
+            );
             messaging::append_message(c, other, msg, MessageOrigin::Live);
         }
     }

@@ -113,11 +113,7 @@ pub(crate) fn handle_send_text(
         quote.apply(&mut reply_to);
     }
     let req = text_request(peer, body, tl_entities, reply_to, random_id, delivery_mode);
-    let pending = PendingRpc::SendText {
-        chat,
-        random_id,
-        preview: preview.layout(),
-    };
+    let layout = preview.layout();
     let req = super::text_request::TextRequest::new(req, preview);
     if let Some(date) = schedule {
         super::scheduled_text::send(c, chat, date, req);
@@ -127,11 +123,10 @@ pub(crate) fn handle_send_text(
             DispatchFeedback::KeepDraft
         };
     }
-    let (id, body) = match req.submit(&mut c.link) {
+    let body = match req.submit_now(c, chat, random_id, layout) {
         Ok(sent) => sent,
         Err(reason) => return DispatchFeedback::rejected(c, reason),
     };
-    c.pending_rpcs.insert(id, pending);
     target.clear(c);
     let local_msg = ChatMessage {
         protected: crate::updates::chat_protected(chat, &c.chats),
@@ -160,7 +155,6 @@ pub(crate) fn handle_send_text(
         post_author: None,
         grouped_id: None,
     };
-    c.pending_random_ids.insert(random_id, (chat, random_id));
     append_message(c, chat, local_msg, MessageOrigin::Live);
     DispatchFeedback::Handled
 }
@@ -867,28 +861,32 @@ pub(crate) fn on_sent_message(
                 c.sync.apply_pts(short.pts);
                 c.persist_sync();
             }
+            updates @ enums::Updates::TooLong(_) => {
+                sync::process_updates(c, updates, now_ms);
+                super::text_request::missing_receipt(c, random_id);
+            }
             other => {
                 // Keep random_id registered so Update::MessageId inside `other` merges the optimistic bubble.
                 sync::process_updates(c, other, now_ms);
-                if let Some((pending_chat, temp_id)) = c.pending_random_ids.remove(&random_id)
-                    && let Some(list) = c.messages.get_mut(&pending_chat.stable_key())
-                    && let Some(msg) = list.iter_mut().find(|m| m.id == temp_id)
+                if let Some(pending) = c.pending_random_ids.remove(&random_id)
+                    && let Some(list) = c.messages.get_mut(&pending.chat.stable_key())
+                    && let Some(msg) = list.iter_mut().find(|m| m.id == random_id)
                 {
                     msg.delivery = DeliveryState::Sent;
                 }
             }
         }
     } else {
-        c.pending_random_ids.remove(&random_id);
+        super::text_request::missing_receipt(c, random_id);
     }
     c.mark_dirty();
 }
 
 pub(crate) fn on_message_id(c: &mut TelegramClient, random_id: i64, real_id: i64) {
-    let Some((chat, temp_id)) = c.pending_random_ids.remove(&random_id) else {
+    let Some(pending) = c.pending_random_ids.remove(&random_id) else {
         return;
     };
-    promote_optimistic_message(c, chat, temp_id, real_id, unix_time_secs() as i32);
+    promote_optimistic_message(c, pending.chat, random_id, real_id, unix_time_secs() as i32);
     c.mark_dirty();
 }
 
@@ -1203,6 +1201,8 @@ pub(crate) fn append_message(
 }
 
 pub(crate) fn remove_cloud_messages(c: &mut TelegramClient, chat: ChatId, message_ids: &[i64]) {
+    c.pending_random_ids
+        .retain(|id, pending| pending.chat != chat || !message_ids.contains(id));
     for &message_id in message_ids {
         c.pending_doc_downloads
             .remove(&(chat.stable_key(), message_id));
