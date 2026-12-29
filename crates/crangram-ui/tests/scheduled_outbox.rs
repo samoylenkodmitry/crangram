@@ -16,6 +16,7 @@ fn queue(status: OutboxStatus) -> AppSnapshot {
     let mut snap = conversation();
     snap.outbox = Some(Arc::new(ScheduledOutbox {
         chat: CHAT,
+        topic_id: None,
         status,
         messages: vec![ScheduledMessage {
             id: ScheduledId(42),

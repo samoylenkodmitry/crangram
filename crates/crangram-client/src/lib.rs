@@ -11,13 +11,21 @@ pub mod chat_settings;
 pub mod client;
 pub mod dc_link;
 mod deep_link;
+pub mod deep_link_preview;
 pub mod discussion;
 pub mod error;
+pub mod extended_profile;
 mod fact_check;
 pub use fact_check::MessageFactCheck;
 pub mod forum;
 mod forum_list;
 pub use forum_list::{ForumList, ForumPaging, ForumRequest};
+pub mod forum_manage;
+pub use forum_manage::{
+    CreateTopicDraft, EditTopicDraft, ForumManageState, GeneralTopicVisibility,
+    MAX_TOPIC_TITLE_CHARS, PinnedTopicMove, TOPIC_ICON_COLORS, TopicClosedState, TopicPinAction,
+    is_general_topic, move_pinned_topic_order, validate_topic_title,
+};
 mod saved;
 pub use saved::{
     SavedAction, SavedBrowser, SavedFilter, SavedHistory, SavedOffset, SavedReaction, SavedSource,
@@ -25,15 +33,19 @@ pub use saved::{
 };
 mod global_search;
 pub use global_search::{
-    GlobalCursor, GlobalFilters, GlobalHit, GlobalSearch, SearchFolder, SearchPeers,
+    GlobalCursor, GlobalFilters, GlobalHit, GlobalSearch, PublicPostPrompt, SearchFolder,
+    SearchPeers,
 };
 mod history_day;
 pub use history_day::{HistoryDay, SearchDates};
 mod history_page;
 pub use history_page::HistoryExtent;
 mod link_preview;
+pub mod location_contact;
 pub use link_preview::{LinkPreview, PreviewLayout, PreviewSize, preview_links};
 pub mod media;
+mod media_time;
+pub use media_time::{MediaTime, SpoilerVisibility};
 mod media_stream;
 pub use media_stream::MediaStream;
 mod message_filter;
@@ -47,6 +59,8 @@ mod pinned;
 pub use pinned::PinnedListState;
 pub mod polls;
 pub mod qr;
+mod reporting;
+pub use reporting::{PeerReportReason, ReportFlow, ReportOption, ReportStep, ReportTarget};
 mod rich_message;
 pub mod rich_text;
 pub mod scheduled;
@@ -55,18 +69,33 @@ pub mod storage;
 mod stream_queue;
 mod topic_history;
 pub use topic_history::TopicHistory;
+mod unread_alerts;
+pub use unread_alerts::{UnreadAlertKind, UnreadAlertsState};
 pub mod updates;
+mod website_access;
 
 pub use chat_settings::{
     ChatSettingsState, EditableChatKind, MAX_CHAT_ABOUT_LEN, MAX_CHAT_TITLE_LEN,
     UsernameCheckState, validate_public_username,
 };
 pub use client::TelegramClient;
+pub use deep_link::{BotStartScope, ProxyKind, StickerPackKind};
+pub use deep_link_preview::{DeepLinkPreview, DeepLinkPreviewState, FolderInvitePeer};
 pub use discussion::{
     Discussion, DiscussionAction, DiscussionStatus, DiscussionTarget, PageSpan, PostComments,
     Posting,
 };
 pub use error::ClientError;
+pub use location_contact::{
+    ContactShareDraft, LiveLocationAction, LocationShareDraft, LocationShareMode,
+    MAX_LIVE_LOCATION_SECS, MIN_LIVE_LOCATION_SECS, is_live_location_active,
+    live_location_deadline, validate_coordinates,
+};
+pub use extended_profile::{
+    CommonChatSummary, CommonChatsPage, ContactPhotoAction, EmojiStatusSummary,
+    ExtendedProfileView, PeerColorSummary, PeerColorTarget, PersonalChannelSummary,
+    ProfileBirthday, ProfileMusicAction, ProfileMusicTrack, SelfExtendedProfileState,
+};
 pub use model::*;
 pub use polls::{
     MAX_POLL_OPTION_CHARS, MAX_POLL_OPTIONS, MAX_POLL_QUESTION_CHARS, MAX_POLL_SOLUTION_CHARS,
@@ -78,3 +107,4 @@ pub use rich_text::{
 };
 pub use scheduled::*;
 pub use updates::base64url_encode;
+pub use website_access::{Website, WebsiteAccess, WebsiteId, WebsiteRevocation, WebsiteStatus};

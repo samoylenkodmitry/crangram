@@ -12,25 +12,33 @@ mod notifications;
 mod photos;
 mod pinned_list;
 mod registration;
+mod reporting;
 mod search_dates;
 mod search_filters;
 mod shared_media;
 mod streams;
 mod support;
 mod tags;
+mod unread_alerts;
 mod verification;
 
 mod blocked;
 mod calendar;
+mod deep_link_preview;
 mod chat_settings;
 mod dialog_mark;
 mod dialogs;
 mod drafts;
+mod extended_profile;
 #[path = "../support/forum.rs"]
 mod forum;
+mod forum_manage;
 mod global_search;
+mod location_contact;
 mod polls;
 mod saved_sources;
 mod topic_actions;
+mod topic_links;
 
 mod devices;
+mod websites;
