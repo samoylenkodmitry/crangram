@@ -34,6 +34,7 @@ pub(crate) fn conversation() -> AppSnapshot {
             time_label: String::new(),
             last_date: 1,
             unread_count: 0,
+            unread_mark: false,
             pinned: false,
             muted: false,
             online: false,

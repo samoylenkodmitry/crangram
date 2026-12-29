@@ -13,6 +13,8 @@ pub mod error;
 pub mod forum;
 mod forum_list;
 pub use forum_list::{ForumList, ForumPaging, ForumRequest};
+mod history_day;
+pub use history_day::HistoryDay;
 mod history_page;
 pub use history_page::HistoryExtent;
 pub mod media;

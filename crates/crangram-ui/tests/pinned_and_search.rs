@@ -183,8 +183,15 @@ fn in_chat_search_opens_searches_navigates_and_closes_on_escape() {
             .shell_mut()
             .on_key_event(&KeyEvent::key_down(Key::Escape, ""))
     );
+    time.run_current();
     robot.wait_for_motion();
     assert!(!robot.find_by_tag("in-chat-search-bar").exists());
+    let log = commands.borrow();
+    let last_query = log.iter().rev().find_map(|cmd| match cmd {
+        ClientCommand::SearchChatMessages { chat: CHAT, query } => Some(query.as_str()),
+        _ => None,
+    });
+    assert_eq!(last_query, Some(""));
 }
 
 #[test]
@@ -225,4 +232,61 @@ fn timeline_consumes_each_request_to_open_the_same_post_once() {
         robot.wait_for_motion();
         assert_eq!(commands.borrow().iter().filter(|cmd| matches!(cmd, ClientCommand::AcknowledgeJump { chat: CHAT, message_id } if *message_id == id)).count(), count);
     }
+}
+
+#[test]
+fn a_long_result_count_keeps_the_query_and_navigation_usable_on_a_phone() {
+    let mut snapshot = conversation();
+    let query = "community";
+    snapshot.in_chat_search = Some(InChatSearchState {
+        query: query.into(),
+        phase: crangram_client::SearchPhase::Ready,
+        next_offset: core::num::NonZeroI32::new(22),
+        hits: [23, 22]
+            .into_iter()
+            .map(|message_id| ChatSearchHit {
+                message_id,
+                sender_name: "Editor".into(),
+                preview: "Community schedule".into(),
+                time_label: "10:00".into(),
+            })
+            .collect::<Vec<_>>()
+            .into(),
+        total_count: 123_456,
+    });
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&calls);
+    let mut robot = render(snapshot, move |cmd| {
+        if let ClientCommand::JumpToMessage { message_id, .. } = cmd {
+            log.borrow_mut().push(message_id);
+        }
+    });
+    robot.set_viewport(320, 640);
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("chat-search-btn").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("in-chat-search-input").click());
+    assert!(robot.shell_mut().on_paste(query));
+    robot.wait_for_motion();
+    let field = robot
+        .find_by_tag("in-chat-search-input")
+        .bounds()
+        .expect("query field");
+    assert!(field.width >= 120.0, "{field:?}");
+    assert!(!robot.find_by_tag("composer").exists());
+    robot.set_viewport(320, 240);
+    robot.wait_for_motion();
+    let more = robot.find_by_tag("search-more").bounds().expect("paging");
+    assert!(more.y + more.height <= 240.0, "{more:?}");
+    for tag in ["search-prev", "search-next", "in-chat-search-close"] {
+        let bounds = robot.find_by_tag(tag).bounds().expect("search action");
+        assert!(
+            bounds.width >= 44.0 && bounds.height >= 44.0 && bounds.x + bounds.width <= 320.0,
+            "{tag} {bounds:?}"
+        );
+        assert!(robot.find_by_tag(tag).click());
+        robot.wait_for_motion();
+    }
+    assert_eq!(*calls.borrow(), [22, 23]);
+    robot.find_by_tag("composer").assert_exists();
 }

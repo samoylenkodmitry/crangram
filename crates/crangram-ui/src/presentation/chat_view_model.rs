@@ -123,6 +123,8 @@ pub(crate) struct ChatViewModel {
     composer_mode: MutableStateFlow<ComposerMode>,
     delivery_mode: MutableStateFlow<SendDeliveryMode>,
     forum_page: MutableStateFlow<ForumPage>,
+    history_calendar: MutableStateFlow<Option<crangram_client::HistoryDay>>,
+    search_open: MutableStateFlow<bool>,
     pending_text: RefCell<Option<(DraftTarget, String)>>,
     highlighted_msg_id: MutableStateFlow<Option<i64>>,
     has_pasted_rich: MutableStateFlow<bool>,
@@ -239,6 +241,8 @@ impl ChatViewModel {
             composer_mode,
             delivery_mode: MutableStateFlow::new(SendDeliveryMode::Normal),
             forum_page,
+            history_calendar: MutableStateFlow::new(None),
+            search_open: MutableStateFlow::new(false),
             pending_text: RefCell::new(None),
             highlighted_msg_id,
             has_pasted_rich: MutableStateFlow::new(false),
@@ -531,7 +535,7 @@ impl ChatViewModel {
     }
 
     pub(crate) fn chat_dialog_open(&self) -> bool {
-        self.telegram.chat_dialog_open()
+        self.history_calendar.value().is_some() || self.telegram.chat_dialog_open()
     }
 
     pub(crate) fn chat_info_open(&self) -> bool {
@@ -709,11 +713,36 @@ impl ChatViewModel {
         self.telegram.dispatch(ClientCommand::ClearMessageReadBy);
     }
 
+    pub(crate) fn history_calendar(&self) -> StateFlow<Option<crangram_client::HistoryDay>> {
+        self.history_calendar.as_state_flow()
+    }
+
+    pub(crate) fn on_history_calendar(&self, day: Option<crangram_client::HistoryDay>) {
+        self.history_calendar.set(day);
+    }
+
+    pub(crate) fn on_open_history_calendar(&self) {
+        self.on_history_calendar(crangram_client::HistoryDay::from_unix_seconds(
+            schedule_now(),
+        ));
+    }
+
+    pub(crate) fn on_jump_to_day(&self, chat: ChatId, day: crangram_client::HistoryDay) {
+        self.on_close_search(chat);
+        self.on_history_calendar(None);
+        self.telegram
+            .dispatch(ClientCommand::JumpToDate { chat, day });
+    }
+
     pub(crate) fn forum_page(&self) -> StateFlow<ForumPage> {
         self.forum_page.as_state_flow()
     }
 
     pub(crate) fn on_show_topics(&self, chat: ChatId) {
+        self.on_close_search(chat);
+        self.on_history_calendar(None);
+        self.telegram
+            .dispatch(ClientCommand::CancelHistoryJump(chat));
         self.forum_page.set(ForumPage::Topics);
         self.telegram
             .dispatch(ClientCommand::RefreshForumTopics(chat));
@@ -733,6 +762,19 @@ impl ChatViewModel {
 
     pub(crate) fn on_show_messages(&self) {
         self.forum_page.set(ForumPage::Messages);
+    }
+
+    pub(crate) fn on_topic_action(
+        &self,
+        chat: ChatId,
+        topic_id: i32,
+        action: crangram_client::TopicAction,
+    ) {
+        self.telegram.dispatch(ClientCommand::TopicAction {
+            chat,
+            topic_id,
+            action,
+        });
     }
 
     pub(crate) fn on_select_forum_topic(&self, chat: ChatId, topic_id: Option<i32>) {
@@ -830,7 +872,48 @@ impl ChatViewModel {
         });
     }
 
+    pub(crate) fn search_open(&self) -> StateFlow<bool> {
+        self.search_open.as_state_flow()
+    }
+
+    pub(crate) fn on_open_search(&self, chat: ChatId) {
+        // Back keeps the previous topic and its draft alive. A search from
+        // the topics list belongs to All messages, even after that back step.
+        if self.forum_page.value() == ForumPage::Topics {
+            let messages = self.telegram.messages().value();
+            if messages.active_forum_topic_id.is_some() {
+                self.on_select_forum_topic(chat, None);
+            } else if !messages.forum_topics.is_empty()
+                || messages.forum_paging != crangram_client::ForumPaging::Complete
+            {
+                self.on_show_messages();
+            }
+        }
+        self.search_open.set(true);
+    }
+
+    pub(crate) fn on_close_search(&self, chat: ChatId) {
+        if self.search_open.value() {
+            self.search_open.set(false);
+            self.telegram.dispatch(ClientCommand::SearchChatMessages {
+                chat,
+                query: String::new(),
+            });
+        }
+    }
+
+    pub(crate) fn on_toggle_search(&self, chat: ChatId) {
+        if self.search_open.value() {
+            self.on_close_search(chat);
+        } else {
+            self.on_open_search(chat);
+        }
+    }
+
     pub(crate) fn on_search_chat_messages(&self, chat: ChatId, query: String) {
+        if !self.search_open.value() {
+            return;
+        }
         self.telegram
             .dispatch(ClientCommand::SearchChatMessages { chat, query });
     }

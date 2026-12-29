@@ -43,6 +43,10 @@ pub fn topic_rows(
                 top_message: topic.top_message,
                 read_max_id: topic.read_inbox_max_id,
                 unread_count: u32::try_from(topic.unread_count).unwrap_or(0),
+                muted: topic
+                    .notify_settings
+                    .mute_until
+                    .is_some_and(|until| until > now_secs),
                 pinned: topic.pinned,
                 closed: topic.closed,
                 colour: topic.icon_color.cast_unsigned() & 0x00FF_FFFF,

@@ -20,6 +20,7 @@ const FORUM: ChatId = ChatId::Channel(700);
 
 fn topic(id: i32, title: &str) -> ForumTopicSummary {
     ForumTopicSummary {
+        muted: false,
         draft: None,
         id,
         title: title.into(),
@@ -302,6 +303,48 @@ fn a_failed_first_page_still_offers_retry_and_all_messages() {
 }
 
 #[test]
+fn search_from_the_topic_list_returns_to_all_messages_after_viewing_a_thread() {
+    let mut view = open(forum());
+    view.tap("forum-topic-42");
+    view.tap("chat-search-btn");
+    assert_eq!(view.server.value().active_forum_topic_id, Some(42));
+    view.tap("in-chat-search-close");
+    view.tap("chat-back");
+    assert!(view.shows_topics());
+    view.tap("chat-search-btn");
+    assert_eq!(view.server.value().active_forum_topic_id, None);
+    view.robot.find_by_text("All messages").assert_exists();
+    view.tap("search-calendar");
+    view.robot.find_by_tag("history-calendar").assert_exists();
+    view.tap("history-date-dismiss");
+    view.robot
+        .find_by_tag("in-chat-search-input")
+        .assert_exists();
+    view.tap("search-calendar");
+    view.tap("history-date-apply");
+    assert!(!view.robot.find_by_tag("in-chat-search-bar").exists());
+    assert!(
+        view.sent
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::JumpToDate { chat: FORUM, .. }))
+    );
+    view.tap("chat-back");
+    assert!(view.shows_topics());
+    let log = view.sent.borrow();
+    let last_navigation = log.iter().rev().find(|cmd| {
+        matches!(
+            cmd,
+            ClientCommand::JumpToDate { .. } | ClientCommand::CancelHistoryJump(_)
+        )
+    });
+    assert!(matches!(
+        last_navigation,
+        Some(ClientCommand::CancelHistoryJump(FORUM))
+    ));
+}
+
+#[test]
 fn general_and_all_messages_select_different_histories() {
     let mut view = open(forum());
     view.tap("forum-topic-1");
@@ -361,5 +404,67 @@ fn the_header_protects_the_member_count_on_a_scrolled_forum_and_in_its_thread() 
         view.tap(&row);
         assert!(!view.shows_topics());
         header_blur::check_header(&mut view.robot, "chat-header-info", insets.top);
+    }
+}
+
+#[test]
+fn topic_actions_target_the_pressed_row_and_leave_the_list_open() {
+    use crangram_client::TopicAction;
+    for (topic_id, label, action) in [
+        (1, "Mute topic", TopicAction::Mute),
+        (42, "Unmute topic", TopicAction::Unmute),
+        (42, "Mark as read", TopicAction::MarkRead),
+    ] {
+        let mut snap = forum();
+        snap.forum_topics[1].muted = true;
+        snap.forum_topics[1].unread_count = 3;
+        snap.forum_topics[1].read_max_id = 87;
+        let mut view = open(snap);
+        view.robot.set_viewport(320, 640);
+        view.robot.wait_for_motion();
+        view.robot
+            .shell_mut()
+            .set_pointer_source(cranpose::prelude::PointerSource::Touch);
+        assert!(
+            view.robot
+                .find_by_tag(&format!("forum-topic-{topic_id}"))
+                .long_press()
+        );
+        view.robot.wait_for_motion();
+        let menu = view
+            .robot
+            .find_by_tag("row-action-menu")
+            .bounds()
+            .expect("row menu");
+        assert!(
+            menu.x > 0.0 && menu.x + menu.width < 320.0,
+            "menu fits inside the narrow screen: {menu:?}"
+        );
+        assert_eq!(
+            view.robot.find_by_text("Mark as read").exists(),
+            topic_id == 42
+        );
+        assert!(view.robot.find_by_text(label).click(), "{label}");
+        view.robot.wait_for_motion();
+        assert!(!view.robot.find_by_text(label).exists());
+        assert!(view.shows_topics());
+        let sent = view.sent.borrow();
+        assert!(
+            !sent
+                .iter()
+                .any(|c| matches!(c, ClientCommand::SelectForumTopic { .. }))
+        );
+        let actions: Vec<_> = sent
+            .iter()
+            .filter_map(|cmd| match cmd {
+                ClientCommand::TopicAction {
+                    chat,
+                    topic_id,
+                    action,
+                } => Some((*chat, *topic_id, *action)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(actions, [(FORUM, topic_id, action)]);
     }
 }

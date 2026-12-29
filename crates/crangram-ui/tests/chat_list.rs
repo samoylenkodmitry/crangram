@@ -389,3 +389,58 @@ fn scrolling_chats_stay_blurred_behind_the_folder_tabs() {
         header_blur::check_header(&mut robot, "tab-lens", insets.top);
     }
 }
+
+#[test]
+fn a_long_press_opens_chat_actions_without_entering_the_chat() {
+    for (count, mark) in [(0, false), (0, true), (2, false), (2, true)] {
+        let mut snap = folders(0);
+        snap.dialogs[0].unread_count = count;
+        snap.dialogs[0].unread_mark = mark;
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let captured = Rc::clone(&commands);
+        let mut robot = render(snap, move |cmd| captured.borrow_mut().push(cmd));
+        robot.set_viewport(320, 640);
+        robot.wait_for_motion();
+        assert_eq!(
+            robot.find_by_tag("dialog-unread-mark").exists(),
+            mark && count == 0
+        );
+        robot
+            .shell_mut()
+            .set_pointer_source(cranpose::prelude::PointerSource::Touch);
+        assert!(robot.find_by_text("Chat").long_press());
+        robot.wait_for_motion();
+        let menu = robot
+            .find_by_tag("row-action-menu")
+            .bounds()
+            .expect("row menu");
+        assert!(
+            menu.x > 0.0 && menu.x + menu.width < 320.0,
+            "menu fits inside the narrow screen: {menu:?}"
+        );
+        let read = count > 0 || mark;
+        let action = if read {
+            "Mark as read"
+        } else {
+            "Mark as unread"
+        };
+        assert!(robot.find_by_text(action).click(), "{action}");
+        robot.wait_for_motion();
+        assert!(!robot.find_by_text(action).exists());
+        let recorded = commands.borrow();
+        assert!(
+            !recorded
+                .iter()
+                .any(|cmd| matches!(cmd, ClientCommand::OpenChat(Some(_))))
+        );
+        let updates: Vec<_> = recorded
+            .iter()
+            .filter_map(|cmd| match cmd {
+                ClientCommand::MarkDialogRead(support::CHAT) => Some(true),
+                ClientCommand::MarkDialogUnread(support::CHAT) => Some(false),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(updates, [read]);
+    }
+}

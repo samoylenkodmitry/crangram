@@ -294,7 +294,7 @@ impl DialogFilterRule {
                 if *exclude_muted && dialog.muted {
                     return false;
                 }
-                if *exclude_read && dialog.unread_count == 0 {
+                if *exclude_read && !dialog.is_unread() {
                     return false;
                 }
                 if *exclude_archived && dialog.folder_id == 1 {
@@ -1060,6 +1060,7 @@ pub fn extract_dialog_summary(
         time_label,
         last_date,
         unread_count: u32::try_from(d.unread_count.max(0)).unwrap_or(0),
+        unread_mark: d.unread_mark,
         pinned: d.pinned,
         muted,
         online,

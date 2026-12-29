@@ -406,16 +406,8 @@ pub(super) fn observe_topic_message(
 
 /// Marks the open topic read and takes what it held from the count of its forum.
 pub(super) fn mark_topic_read(c: &mut TelegramClient, chat: ChatId, topic_id: i32, max_id: i32) {
-    let key = chat.stable_key();
-    let Some(read) = c
-        .forum_topics
-        .get_mut(&key)
-        .and_then(|list| read_topic(&mut list.rows, topic_id, max_id))
-    else {
+    if !apply_topic_read(c, chat, topic_id, max_id) {
         return;
-    };
-    if let Some(dialog) = c.dialogs.get_mut(&key) {
-        dialog.unread_count = dialog.unread_count.saturating_sub(read);
     }
     if let Some(peer) = c.input_peer_for(chat) {
         let req = functions::messages::ReadDiscussion {
@@ -427,8 +419,28 @@ pub(super) fn mark_topic_read(c: &mut TelegramClient, chat: ChatId, topic_id: i3
             log::debug!("failed to mark a topic read: {err}");
         }
     }
+}
+
+pub(super) fn apply_topic_read(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    topic_id: i32,
+    max_id: i32,
+) -> bool {
+    let key = chat.stable_key();
+    let Some(read) = c
+        .forum_topics
+        .get_mut(&key)
+        .and_then(|list| read_topic(&mut list.rows, topic_id, max_id))
+    else {
+        return false;
+    };
+    if let Some(dialog) = c.dialogs.get_mut(&key) {
+        dialog.unread_count = dialog.unread_count.saturating_sub(read);
+    }
     sync::recompute_folder_unreads(c);
     c.mark_dirty_slices(DirtySlices::DIALOGS.union(DirtySlices::MESSAGES));
+    true
 }
 
 pub(crate) fn handle_select_forum_topic(
