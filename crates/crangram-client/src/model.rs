@@ -193,6 +193,8 @@ impl DirtySlices {
     pub const TRANSCRIBE_TRANSLATE: Self = Self(1 << 17);
     /// Reaction catalog, chat reaction policy, or participant list changed.
     pub const REACTIONS: Self = Self(1 << 17);
+    /// Similar channel recommendations, joined communities, and linked community state changed (`G11`).
+    pub const COMMUNITY_DISCOVERY: Self = Self(1 << 25);
     /// Every snapshot domain changed.
     pub const ALL: Self = Self(u32::MAX);
 
@@ -1700,6 +1702,8 @@ pub struct AppSnapshot {
     pub chat_invites: Option<crate::ChatInvitesState>,
     /// Open supergroup/channel admin event log and antispam dialog state (`G07`).
     pub admin_log: crate::AdminLogState,
+    /// Similar channel recommendations, joined communities, and linked community modal state (`G11`).
+    pub community_discovery: crate::CommunityDiscoveryState,
     /// Open group/channel moderation & permissions dialog state.
     pub group_moderation: crate::GroupModerationState,
     /// Open group/channel member search, invite, and removal dialog state (`G04`).
@@ -3075,6 +3079,36 @@ pub enum ClientCommand {
     },
     /// Closes the admin event log modal.
     CloseAdminLog,
+    /// Opens similar channel recommendations for a broadcast channel, or global recommended channels (`G11`).
+    OpenSimilarChannels {
+        /// Broadcast channel to find similar channels for, or `None` for account recommendations.
+        channel: Option<ChatId>,
+    },
+    /// Opens the user's joined Telegram communities list (`communities.getJoinedCommunities`, `G11`).
+    OpenJoinedCommunities,
+    /// Opens a community detail panel and loads its linked channels, groups, and bots (`G11`).
+    OpenCommunity {
+        /// Target Telegram community ID.
+        community_id: i64,
+    },
+    /// Joins or leaves a recommended channel, linked community peer, or community (`G11`).
+    ToggleCommunityMembership {
+        /// Target channel or community ID.
+        channel_id: i64,
+        /// Desired membership action (`Join` or `Leave`).
+        action: ChannelMembershipAction,
+    },
+    /// Collapses or expands a joined community in the main dialog list (`G11`).
+    SetCommunityCollapsed {
+        /// Target community ID.
+        community_id: i64,
+        /// Desired collapse state (`Collapsed` or `Expanded`).
+        state: crate::CommunityCollapseState,
+    },
+    /// Closes the community detail view while keeping the discovery modal open (`G11`).
+    CloseCommunityDetail,
+    /// Closes the similar channels & communities discovery modal (`G11`).
+    CloseCommunityDiscovery,
     /// Toggles Telegram Aggressive Anti-Spam (`channels.toggleAntiSpam`).
     SetChannelAntiSpam {
         /// Target supergroup.

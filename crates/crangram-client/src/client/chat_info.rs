@@ -21,6 +21,7 @@ const SHARED_MEDIA_LIMIT: i32 = 36;
 
 pub(crate) fn handle_open_chat_info(c: &mut TelegramClient, chat: ChatId) {
     super::calendar::close_profile(c);
+    super::community_discovery::sync_linked_community_for_chat(c, Some(chat));
     let key = chat.stable_key();
     let dialog = c.dialogs.get(&key);
     let (title, username, phone, member_count, is_channel, verified, avatar_bytes, avatar_color) =
@@ -168,6 +169,7 @@ pub(crate) fn handle_open_chat_info(c: &mut TelegramClient, chat: ChatId) {
 
 pub(crate) fn handle_close_chat_info(c: &mut TelegramClient) {
     super::calendar::close_profile(c);
+    super::community_discovery::sync_linked_community_for_chat(c, None);
     if c.chat_info.take().is_some() {
         c.mark_dirty_slices(DirtySlices::CHAT_INFO);
     }

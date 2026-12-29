@@ -18,6 +18,7 @@ mod chat_settings_dialog;
 mod checklist_card;
 mod checklist_dialogs;
 mod comment_thread_view;
+mod community_discovery_dialog;
 mod composer_assist;
 mod composer_preview;
 mod contacts_manage_ui;

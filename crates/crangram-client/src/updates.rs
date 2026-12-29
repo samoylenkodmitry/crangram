@@ -108,6 +108,8 @@ pub struct UserRecord {
     pub profile_color: Option<crate::PeerColorSummary>,
     /// Custom emoji status (`User.emoji_status`).
     pub emoji_status: Option<crate::EmojiStatusSummary>,
+    /// Linked community ID (`User.linked_community_id`), if any.
+    pub linked_community_id: Option<i64>,
 }
 
 pub(crate) fn visible_offline(status: Option<&enums::UserStatus>) -> bool {
@@ -163,6 +165,14 @@ pub struct ChatRecord {
     pub is_broadcast: bool,
     /// Whether this channel is a megagroup.
     pub is_megagroup: bool,
+    /// Whether this record represents a Telegram community (`Chat::Community`).
+    pub is_community: bool,
+    /// Whether the logged-in user has left this chat, channel, or community.
+    pub left: bool,
+    /// Whether this community is collapsed in the main dialog list.
+    pub collapsed_in_dialogs: bool,
+    /// Linked community ID (`Channel.linked_community_id`), if any.
+    pub linked_community_id: Option<i64>,
     /// Whether this megagroup has Telegram Forum Topics enabled.
     pub is_forum: bool,
     /// Whether the logged-in user can post messages into this group or channel.
@@ -607,6 +617,7 @@ pub fn extract_user_record(user: &enums::User, now_secs: i32) -> Option<UserReco
         name_color: crate::extended_profile::extract_peer_color(u.color.as_ref()),
         profile_color: crate::extended_profile::extract_peer_color(u.profile_color.as_ref()),
         emoji_status: crate::extended_profile::extract_emoji_status(u.emoji_status.as_ref()),
+        linked_community_id: u.linked_community_id,
     })
 }
 
@@ -662,6 +673,10 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 is_channel: false,
                 is_broadcast: false,
                 is_megagroup: false,
+                is_community: false,
+                left: c.left,
+                collapsed_in_dialogs: false,
+                linked_community_id: None,
                 is_forum: false,
                 can_post: !c.left && !c.deactivated,
                 can_pin,
@@ -771,6 +786,10 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 is_channel: true,
                 is_broadcast: c.broadcast,
                 is_megagroup: c.megagroup,
+                is_community: false,
+                left: c.left,
+                collapsed_in_dialogs: false,
+                linked_community_id: c.linked_community_id,
                 is_forum: c.forum,
                 can_post,
                 can_pin,
@@ -820,6 +839,10 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             is_channel: false,
             is_broadcast: false,
             is_megagroup: false,
+            is_community: false,
+            left: true,
+            collapsed_in_dialogs: false,
+            linked_community_id: None,
             is_forum: false,
             can_post: false,
             can_pin: false,
@@ -855,6 +878,10 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             is_channel: true,
             is_broadcast: c.broadcast,
             is_megagroup: c.megagroup,
+            is_community: false,
+            left: true,
+            collapsed_in_dialogs: false,
+            linked_community_id: None,
             is_forum: false,
             can_post: false,
             can_pin: false,
@@ -880,9 +907,97 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             profile_color: None,
             emoji_status: None,
         }),
-        enums::Chat::Empty(_) | enums::Chat::CommunityForbidden(_) | enums::Chat::Community(_) => {
-            None
+        enums::Chat::Community(c) => {
+            let (photo_id, photo_dc_id, stripped_thumb) = extract_chat_photo(&c.photo);
+            Some(ChatRecord {
+                protected: false,
+                has_discussion: false,
+                id: c.id,
+                access_hash: c.access_hash.filter(|_| !c.min).unwrap_or(0),
+                title: c.title.clone(),
+                username: None,
+                is_channel: false,
+                is_broadcast: false,
+                is_megagroup: false,
+                is_community: true,
+                left: c.left,
+                collapsed_in_dialogs: c.collapsed_in_dialogs,
+                linked_community_id: None,
+                is_forum: false,
+                can_post: false,
+                can_pin: false,
+                can_delete_for_everyone: false,
+                can_set_ttl: false,
+                can_change_info: !c.min
+                    && !c.left
+                    && (c.creator || c.admin_rights.as_ref().is_some_and(|r| r.change_info)),
+                signatures: false,
+                signature_profiles: false,
+                can_manage_antispam: false,
+                is_creator: !c.min && !c.left && c.creator,
+                can_invite_users: false,
+                can_remove_members: false,
+                verified: false,
+                default_banned_rights: c
+                    .default_banned_rights
+                    .as_ref()
+                    .map(crate::MemberRestrictions::from_tl),
+                can_ban_users: !c.min
+                    && !c.left
+                    && (c.creator || c.admin_rights.as_ref().is_some_and(|r| r.ban_users)),
+                can_add_admins: !c.min
+                    && !c.left
+                    && (c.creator || c.admin_rights.as_ref().is_some_and(|r| r.add_admins)),
+                can_manage_ranks: false,
+                participants_count: None,
+                photo_id,
+                photo_dc_id,
+                stripped_thumb,
+                name_color: None,
+                profile_color: None,
+                emoji_status: None,
+            })
         }
+        enums::Chat::CommunityForbidden(c) => Some(ChatRecord {
+            protected: true,
+            has_discussion: false,
+            id: c.id,
+            access_hash: c.access_hash.unwrap_or(0),
+            title: c.title.clone(),
+            username: None,
+            is_channel: false,
+            is_broadcast: false,
+            is_megagroup: false,
+            is_community: true,
+            left: true,
+            collapsed_in_dialogs: false,
+            linked_community_id: None,
+            is_forum: false,
+            can_post: false,
+            can_pin: false,
+            can_delete_for_everyone: false,
+            can_set_ttl: false,
+            can_change_info: false,
+            signatures: false,
+            signature_profiles: false,
+            can_manage_antispam: false,
+            is_creator: false,
+            can_invite_users: false,
+            can_remove_members: false,
+            verified: false,
+            default_banned_rights: None,
+            can_ban_users: false,
+            can_add_admins: false,
+            can_manage_ranks: false,
+            participants_count: None,
+            photo_id: None,
+            photo_dc_id: None,
+            stripped_thumb: None,
+            name_color: None,
+            profile_color: None,
+            emoji_status: None,
+        }),
+        enums::Chat::Empty(_) => None,
     }
 }
 

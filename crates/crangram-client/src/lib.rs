@@ -20,6 +20,11 @@ mod cdn;
 pub mod chat_settings;
 pub mod checklists;
 pub mod client;
+mod community_discovery;
+pub use community_discovery::{
+    CommunityCollapseState, CommunityDetailView, CommunityDiscoveryState, CommunityDiscoveryTab,
+    CommunityLinkedPeer, CommunitySummary, LinkedCommunityRef, RecommendedChannelSummary,
+};
 pub mod contacts_manage;
 pub mod dc_link;
 mod deep_link;

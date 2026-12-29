@@ -35,6 +35,7 @@ mod bot_interactions;
 mod calendar;
 mod chat_settings;
 mod checklists;
+mod community_discovery;
 mod contacts_manage;
 mod deep_link_preview;
 mod dialog_batch;
