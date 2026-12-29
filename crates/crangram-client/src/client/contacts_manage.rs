@@ -212,26 +212,51 @@ pub(crate) fn on_import_contacts_result(c: &mut TelegramClient, origin: ImportOr
     let still_pending = has_pending_mutations(c);
     c.contacts_sync.busy = still_pending;
     if !still_pending {
-        c.contacts_sync.error = None;
         let imported = c.contacts_sync.last_imported_count;
         let retries = c.contacts_sync.last_retry_count;
-        c.contacts_sync.status_message = Some(match (origin, imported, retries) {
-            (ImportOrigin::SingleManual, 0, 0) => {
-                "Phone number is not registered on Telegram yet".into()
+        match (origin, imported, retries) {
+            (ImportOrigin::SingleManual, 0, r) if r > 0 => {
+                c.contacts_sync.error =
+                    Some("Telegram asked to retry importing this contact later".into());
+                c.contacts_sync.status_message = None;
             }
-            (ImportOrigin::SingleManual, _, _) => "Contact added".into(),
+            (ImportOrigin::AddressBookSync, 0, r) if r > 0 => {
+                c.contacts_sync.error = Some(format!(
+                    "Telegram asked to retry {r} contact{} later",
+                    if r == 1 { "" } else { "s" }
+                ));
+                c.contacts_sync.status_message = None;
+            }
+            (ImportOrigin::SingleManual, 0, 0) => {
+                c.contacts_sync.error = None;
+                c.contacts_sync.status_message =
+                    Some("Phone number is not registered on Telegram yet".into());
+                c.status_banner = c.contacts_sync.status_message.clone();
+                refresh_contacts_and_saved(c);
+            }
+            (ImportOrigin::SingleManual, _, _) => {
+                c.contacts_sync.error = None;
+                c.contacts_sync.status_message = Some("Contact added".into());
+                c.status_banner = c.contacts_sync.status_message.clone();
+                refresh_contacts_and_saved(c);
+            }
             (ImportOrigin::AddressBookSync, n, 0) => {
-                format!(
+                c.contacts_sync.error = None;
+                c.contacts_sync.status_message = Some(format!(
                     "Synced {n} Telegram contact{}",
                     if n == 1 { "" } else { "s" }
-                )
+                ));
+                c.status_banner = c.contacts_sync.status_message.clone();
+                refresh_contacts_and_saved(c);
             }
             (ImportOrigin::AddressBookSync, n, r) => {
-                format!("Synced {n} contacts ({r} need retry)")
+                c.contacts_sync.error = None;
+                c.contacts_sync.status_message =
+                    Some(format!("Synced {n} contacts ({r} need retry)"));
+                c.status_banner = c.contacts_sync.status_message.clone();
+                refresh_contacts_and_saved(c);
             }
-        });
-        c.status_banner = c.contacts_sync.status_message.clone();
-        refresh_contacts_and_saved(c);
+        }
     }
     c.mark_dirty_slices(DirtySlices::DIALOGS.union(DirtySlices::BANNER));
 }
@@ -305,6 +330,13 @@ pub(crate) fn on_save_contact_result(
     body: &[u8],
     now_ms: u64,
 ) {
+    if enums::Updates::from_bytes(body).is_err() {
+        c.contacts_sync.busy = has_pending_mutations(c);
+        c.contacts_sync.error = Some("Unexpected contact update reply from Telegram".into());
+        c.contacts_sync.status_message = None;
+        c.mark_dirty_slices(DirtySlices::DIALOGS);
+        return;
+    }
     sync::handle_updates_bytes(c, body, now_ms);
     let display = format!("{} {}", pending.first_name, pending.last_name)
         .trim()
@@ -389,6 +421,13 @@ pub(crate) fn on_delete_contact_result(
     body: &[u8],
     now_ms: u64,
 ) {
+    if enums::Updates::from_bytes(body).is_err() {
+        c.contacts_sync.busy = has_pending_mutations(c);
+        c.contacts_sync.error = Some("Unexpected contact deletion reply from Telegram".into());
+        c.contacts_sync.status_message = None;
+        c.mark_dirty_slices(DirtySlices::DIALOGS);
+        return;
+    }
     sync::handle_updates_bytes(c, body, now_ms);
     c.contacts.retain(|ct| ct.user_id != user_id);
     c.contacts_sync.busy = has_pending_mutations(c);

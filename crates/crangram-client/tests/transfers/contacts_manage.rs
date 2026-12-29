@@ -303,3 +303,155 @@ fn vcard_and_csv_parsers_extract_phone_contacts() {
     assert!(parse_contacts_file("book.vcf", vcf.as_bytes()).is_ok());
     assert!(parse_contacts_file("empty.csv", b"first_name,phone\n").is_err());
 }
+
+#[test]
+fn contacts_retry_only_import_and_undecodable_save_delete_updates_report_errors() {
+    let return_retry_only = Arc::new(Mutex::new(true));
+    let retry_dc = Arc::clone(&return_retry_only);
+
+    let mut app = SignedIn::new(move |data| {
+        if let Ok(req) = ImportContacts::from_bytes(data) {
+            if *lock(&retry_dc) {
+                let retry_contacts: Vec<i64> = req.contacts.iter().map(|c| c.client_id).collect();
+                return Reply::Result(
+                    types::contacts::ImportedContacts {
+                        imported: vec![],
+                        popular_invites: vec![],
+                        retry_contacts,
+                        users: vec![],
+                    }
+                    .to_bytes(),
+                );
+            }
+            let first = &req.contacts[0];
+            return Reply::Result(
+                types::contacts::ImportedContacts {
+                    imported: vec![types::ImportedContact {
+                        user_id: 700,
+                        client_id: first.client_id,
+                    }],
+                    popular_invites: vec![],
+                    retry_contacts: vec![],
+                    users: vec![sample_user(
+                        700,
+                        &first.first_name,
+                        (!first.last_name.is_empty()).then_some(first.last_name.as_str()),
+                        Some(&first.phone),
+                        70_000,
+                    )],
+                }
+                .to_bytes(),
+            );
+        }
+        if AddContact::from_bytes(data).is_ok() || DeleteContacts::from_bytes(data).is_ok() {
+            // Deliberately undecodable Updates payload.
+            return Reply::Result(vec![0xde, 0xad, 0xbe, 0xef]);
+        }
+        Reply::Silence
+    });
+
+    // 1. Single contact creation returning zero imports + retry_contacts must surface error, NOT "Contact added".
+    app.client.dispatch(ClientCommand::CreateContactByPhone {
+        phone: "+1 555-888-0001".into(),
+        first_name: "Retry".into(),
+        last_name: "Person".into(),
+    });
+    app.client.tick();
+    assert!(app.tick_until(|c| !c.snapshot_ref().contacts_sync.busy));
+    assert!(
+        app.client.snapshot_ref().contacts_sync.error.is_some(),
+        "retry-only single contact import must report an error"
+    );
+    assert_ne!(
+        app.client
+            .snapshot_ref()
+            .contacts_sync
+            .status_message
+            .as_deref(),
+        Some("Contact added")
+    );
+    assert_eq!(app.client.snapshot_ref().contacts_sync.last_retry_count, 1);
+
+    // 2. Address-book import returning zero imports + retry_contacts also reports an error.
+    app.client
+        .dispatch(ClientCommand::SetAddressBookSyncEnabled(true));
+    app.client
+        .dispatch(ClientCommand::ImportAddressBook(vec![AddressBookContact {
+            phone: "+1 555-888-0002".into(),
+            first_name: "Book".into(),
+            last_name: "Retry".into(),
+        }]));
+    app.client.tick();
+    assert!(app.tick_until(|c| !c.snapshot_ref().contacts_sync.busy));
+    assert!(app.client.snapshot_ref().contacts_sync.error.is_some());
+    assert!(
+        app.client
+            .snapshot_ref()
+            .contacts_sync
+            .status_message
+            .is_none()
+    );
+
+    // Seed contact 700 cleanly so we can test undecodable SaveContact & DeleteContact responses.
+    *lock(&return_retry_only) = false;
+    app.client.dispatch(ClientCommand::CreateContactByPhone {
+        phone: "+1 555-888-0003".into(),
+        first_name: "Original".into(),
+        last_name: "Name".into(),
+    });
+    app.client.tick();
+    assert!(app.tick_until(|c| {
+        let s = c.snapshot_ref();
+        !s.contacts_sync.busy && s.contacts.iter().any(|ct| ct.user_id == 700)
+    }));
+
+    // 3. Undecodable Updates reply on SaveContact must report error and NOT rename contact.
+    app.client.dispatch(ClientCommand::SaveContact {
+        user_id: 700,
+        access_hash: 70_000,
+        first_name: "Corrupted".into(),
+        last_name: "Rename".into(),
+        phone: "+15558880003".into(),
+        share_phone: false,
+    });
+    app.client.tick();
+    assert!(app.tick_until(|c| !c.snapshot_ref().contacts_sync.busy));
+    assert!(app.client.snapshot_ref().contacts_sync.error.is_some());
+    assert!(
+        app.client
+            .snapshot_ref()
+            .contacts_sync
+            .status_message
+            .is_none()
+    );
+    assert!(
+        app.client
+            .snapshot_ref()
+            .contacts
+            .iter()
+            .any(|ct| ct.user_id == 700 && ct.name == "Original Name"),
+        "undecodable SaveContact reply must not mutate local contact name"
+    );
+
+    // 4. Undecodable Updates reply on DeleteContact must report error and NOT delete contact.
+    app.client
+        .dispatch(ClientCommand::DeleteContact { user_id: 700 });
+    app.client.tick();
+    assert!(app.tick_until(|c| !c.snapshot_ref().contacts_sync.busy));
+    assert!(app.client.snapshot_ref().contacts_sync.error.is_some());
+    assert!(
+        app.client
+            .snapshot_ref()
+            .contacts_sync
+            .status_message
+            .is_none()
+    );
+    assert!(
+        app.client
+            .snapshot_ref()
+            .contacts
+            .iter()
+            .any(|ct| ct.user_id == 700),
+        "undecodable DeleteContact reply must not remove local contact"
+    );
+}
