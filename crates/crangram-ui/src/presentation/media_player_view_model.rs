@@ -4,8 +4,9 @@ use std::{cell::RefCell, collections::HashMap, time::Duration};
 
 use coroflow::{FlowExt, MainScope, MutableStateFlow, StateFlow};
 use crangram_client::{
-    MediaStream,
+    AudioQueueState, AudioQueueTrack, AudioStepTrigger, MediaStream, load_audio_queue,
     model::{ChatId, ChatMessage, ClientCommand, MessageAttachment, SharedBytes},
+    save_audio_queue,
     storage::{OGG_MIME, playable_mime},
 };
 
@@ -72,6 +73,10 @@ pub(crate) struct MediaPlaybackState {
     /// The Ogg file that plays as a voice note as soon as all of it is here.
     pending: Option<PendingClip>,
     pub(crate) audio_toggle_nonce: u64,
+    /// Persistent audio playlist queue, shuffle, and repeat settings (`C04`).
+    pub(crate) audio_queue: AudioQueueState,
+    /// Whether the expandable queue track list drawer is currently open.
+    pub(crate) audio_queue_open: bool,
 }
 
 impl MediaPlaybackState {
@@ -93,6 +98,30 @@ pub(crate) struct MediaPlayerViewModel {
 impl MediaPlayerViewModel {
     pub(crate) fn new(scope: MainScope, telegram: TelegramRepository) -> Self {
         let state = MutableStateFlow::new(MediaPlaybackState::default());
+
+        let queue_state = state.clone();
+        let profile_updates = telegram.clone();
+        scope.launch(async move {
+            let mut loaded_account: Option<i64> = None;
+            profile_updates
+                .profile()
+                .collect(move |profile| {
+                    let next_account = profile.as_ref().map(|p| p.user_id);
+                    if next_account == loaded_account {
+                        return;
+                    }
+                    loaded_account = next_account;
+                    if let Some(account_id) = next_account {
+                        let restored = load_audio_queue(account_id);
+                        let mut next = queue_state.value();
+                        if next.audio_queue.tracks.is_empty() && !restored.tracks.is_empty() {
+                            next.audio_queue = restored;
+                            queue_state.set(next);
+                        }
+                    }
+                })
+                .await;
+        });
 
         let pending = state.clone();
         let waiting = state.as_state_flow();
@@ -339,6 +368,11 @@ impl MediaPlayerViewModel {
         let mime_type = playable_mime(&req.mime_type, &req.title);
         next.active_round = None;
         if mime_type != OGG_MIME {
+            let playlist = self.collect_chat_audio_tracks(chat, &req, &mime_type);
+            let seed = (message_id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 1;
+            next.audio_queue
+                .load_playlist(playlist, chat, message_id, seed);
+            self.persist_audio_queue(&next.audio_queue);
             next.audio_toggle_nonce = 0;
             next.active_audio = Some(ActiveAudio {
                 stream: self.stream(chat, message_id, req.size_bytes),
@@ -357,6 +391,162 @@ impl MediaPlayerViewModel {
             return;
         }
         self.state.set(next);
+    }
+
+    pub(crate) fn on_audio_next(&self, trigger: AudioStepTrigger) {
+        let mut next = self.state.value();
+        let Some(track) = next.audio_queue.step_next(trigger).cloned() else {
+            if trigger == AudioStepTrigger::AutoEnd {
+                next.active_audio = None;
+                self.state.set(next);
+            }
+            return;
+        };
+        self.activate_queue_track(&mut next, track);
+        self.state.set(next);
+    }
+
+    pub(crate) fn on_audio_previous(&self) {
+        let mut next = self.state.value();
+        let Some(track) = next.audio_queue.step_previous().cloned() else {
+            return;
+        };
+        self.activate_queue_track(&mut next, track);
+        self.state.set(next);
+    }
+
+    pub(crate) fn on_toggle_audio_shuffle(&self) {
+        let mut next = self.state.value();
+        let seed = next.audio_queue.current().map_or(7, |t| {
+            (t.message_id as u64) ^ (next.audio_queue.tracks.len() as u64)
+        });
+        next.audio_queue.toggle_shuffle(seed);
+        self.persist_audio_queue(&next.audio_queue);
+        self.state.set(next);
+    }
+
+    pub(crate) fn on_cycle_audio_repeat(&self) {
+        let mut next = self.state.value();
+        next.audio_queue.cycle_repeat();
+        self.persist_audio_queue(&next.audio_queue);
+        self.state.set(next);
+    }
+
+    pub(crate) fn on_toggle_audio_queue_panel(&self) {
+        let mut next = self.state.value();
+        next.audio_queue_open = !next.audio_queue_open;
+        self.state.set(next);
+    }
+
+    pub(crate) fn on_select_queue_track(&self, index: usize) {
+        let mut next = self.state.value();
+        let Some(track) = next.audio_queue.select_index(index).cloned() else {
+            return;
+        };
+        self.activate_queue_track(&mut next, track);
+        self.state.set(next);
+    }
+
+    pub(crate) fn on_remove_queue_track(&self, index: usize) {
+        let mut next = self.state.value();
+        let removed_active = next.audio_queue.remove_at(index);
+        self.persist_audio_queue(&next.audio_queue);
+        if removed_active {
+            if let Some(replacement) = next.audio_queue.current().cloned() {
+                self.activate_queue_track(&mut next, replacement);
+            } else {
+                next.active_audio = None;
+                next.audio_queue_open = false;
+            }
+        }
+        self.state.set(next);
+    }
+
+    pub(crate) fn on_clear_audio_queue(&self) {
+        let mut next = self.state.value();
+        next.audio_queue.clear_tracks();
+        next.active_audio = None;
+        next.audio_queue_open = false;
+        self.persist_audio_queue(&next.audio_queue);
+        self.state.set(next);
+    }
+
+    pub(crate) fn on_toggle_audio_play_pause(&self) {
+        let mut next = self.state.value();
+        if next.active_audio.is_some() {
+            next.audio_toggle_nonce = next.audio_toggle_nonce.wrapping_add(1);
+            self.state.set(next);
+        }
+    }
+
+    fn activate_queue_track(&self, next: &mut MediaPlaybackState, track: AudioQueueTrack) {
+        self.persist_audio_queue(&next.audio_queue);
+        next.audio_toggle_nonce = 0;
+        next.active_round = None;
+        next.active_audio = Some(ActiveAudio {
+            stream: self.stream(track.chat, track.message_id, track.size_bytes),
+            title: track.title,
+            performer: track.performer,
+            mime_type: track.mime_type,
+            duration_secs: track.duration_secs,
+        });
+    }
+
+    fn collect_chat_audio_tracks(
+        &self,
+        chat: ChatId,
+        clicked: &AudioPlayRequest,
+        clicked_mime: &str,
+    ) -> Vec<AudioQueueTrack> {
+        let mut tracks = Vec::new();
+        let messages = self.telegram.messages().value();
+        if messages.source == Some(chat) {
+            for msg in messages.active_messages.iter() {
+                if let Some(MessageAttachment::Audio {
+                    title,
+                    performer,
+                    mime_type,
+                    duration_secs,
+                    size_bytes,
+                    ..
+                }) = &msg.attachment
+                {
+                    let mime = playable_mime(mime_type, title);
+                    if mime != OGG_MIME {
+                        tracks.push(AudioQueueTrack {
+                            chat,
+                            message_id: msg.id,
+                            title: title.clone(),
+                            performer: performer.clone(),
+                            mime_type: mime,
+                            size_bytes: *size_bytes,
+                            duration_secs: *duration_secs,
+                        });
+                    }
+                }
+            }
+        }
+        if !tracks
+            .iter()
+            .any(|t| t.chat == chat && t.message_id == clicked.message_id)
+        {
+            tracks.push(AudioQueueTrack {
+                chat,
+                message_id: clicked.message_id,
+                title: clicked.title.clone(),
+                performer: clicked.performer.clone(),
+                mime_type: clicked_mime.to_owned(),
+                size_bytes: clicked.size_bytes,
+                duration_secs: clicked.duration_secs,
+            });
+        }
+        tracks
+    }
+
+    fn persist_audio_queue(&self, queue: &AudioQueueState) {
+        if let Some(profile) = self.telegram.profile().value() {
+            save_audio_queue(profile.user_id, queue);
+        }
     }
 
     #[cfg(feature = "video")]
@@ -400,6 +590,7 @@ impl MediaPlayerViewModel {
     pub(crate) fn on_close_audio(&self) {
         let mut next = self.state.value();
         if next.active_audio.take().is_some() {
+            next.audio_queue_open = false;
             self.state.set(next);
         }
     }
