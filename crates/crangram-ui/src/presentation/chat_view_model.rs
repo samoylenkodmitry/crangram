@@ -1095,6 +1095,41 @@ impl ChatViewModel {
         self.telegram.expression_picker()
     }
 
+    pub(crate) fn emoji_suggestions(
+        &self,
+    ) -> StateFlow<Arc<crangram_client::EmojiSuggestionsState>> {
+        self.telegram.emoji_suggestions()
+    }
+
+    pub(crate) fn on_load_emoji_suggestions_catalog(&self, lang_codes: Vec<String>) {
+        self.telegram
+            .dispatch(ClientCommand::LoadEmojiSuggestionsCatalog { lang_codes });
+    }
+
+    pub(crate) fn on_select_emoji_suggestion_language(&self, lang_code: String) {
+        self.telegram
+            .dispatch(ClientCommand::SelectEmojiSuggestionLanguage { lang_code });
+    }
+
+    pub(crate) fn on_search_emoji_and_stickers(&self, query: String) {
+        self.telegram
+            .dispatch(ClientCommand::SearchEmojiAndStickers { query });
+    }
+
+    pub(crate) fn on_select_emoji_category(
+        &self,
+        kind: crangram_client::EmojiSuggestionCategoryKind,
+        title: String,
+    ) {
+        self.telegram
+            .dispatch(ClientCommand::SelectEmojiCategory { kind, title });
+    }
+
+    pub(crate) fn on_clear_emoji_suggestions_filter(&self) {
+        self.telegram
+            .dispatch(ClientCommand::ClearEmojiSuggestionsFilter);
+    }
+
     pub(crate) fn bot_chat(&self) -> StateFlow<Arc<crangram_client::BotChatState>> {
         self.telegram.bot_chat()
     }

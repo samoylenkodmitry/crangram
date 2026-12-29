@@ -193,6 +193,8 @@ impl DirtySlices {
     pub const TRANSCRIBE_TRANSLATE: Self = Self(1 << 17);
     /// Reaction catalog, chat reaction policy, or participant list changed.
     pub const REACTIONS: Self = Self(1 << 17);
+    /// Extended emoji/sticker suggestions, keyword dictionaries, or categories changed (`B08`).
+    pub const EMOJI_SUGGESTIONS: Self = Self(1 << 29);
     /// Every snapshot domain changed.
     pub const ALL: Self = Self(u32::MAX);
 
@@ -1784,6 +1786,8 @@ pub struct AppSnapshot {
     pub bot_chat: crate::BotChatState,
     /// Inline button grids keyed by message ID for the active conversation (`B01`).
     pub bot_inline_keyboards: Vec<(i64, crate::MessageInlineKeyboard)>,
+    /// Extended emoji and sticker suggestions by keyword, language, and category (`B08`).
+    pub emoji_suggestions: crate::EmojiSuggestionsState,
 }
 
 /// User actions dispatched from `crangram-ui` into `TelegramClient`.
@@ -3354,4 +3358,28 @@ pub enum ClientCommand {
         /// Optional replied message ID.
         reply_to_id: Option<i64>,
     },
+    /// Loads emoji keyword languages, emoji/sticker categories, and active language dictionary (`B08`).
+    LoadEmojiSuggestionsCatalog {
+        /// Preferred BCP-47 / Telegram language codes (e.g. `["en", "ru"]`).
+        lang_codes: Vec<String>,
+    },
+    /// Switches the active emoji keyword dictionary language (`messages.getEmojiKeywords`).
+    SelectEmojiSuggestionLanguage {
+        /// Language code to activate.
+        lang_code: String,
+    },
+    /// Searches emojis and matching stickers by keyword (`B08`).
+    SearchEmojiAndStickers {
+        /// Keyword or emoji query.
+        query: String,
+    },
+    /// Selects a free emoji or sticker category and loads matching stickers (`B08`).
+    SelectEmojiCategory {
+        /// Whether this category comes from emoji or sticker groups.
+        kind: crate::EmojiSuggestionCategoryKind,
+        /// Category display title.
+        title: String,
+    },
+    /// Clears active emoji/sticker suggestion filters.
+    ClearEmojiSuggestionsFilter,
 }

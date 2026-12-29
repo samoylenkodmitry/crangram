@@ -26,6 +26,12 @@ mod deep_link;
 pub mod deep_link_preview;
 pub mod dialog_batch;
 pub mod discussion;
+mod emoji_suggestions;
+pub use emoji_suggestions::{
+    BUILTIN_EMOJI_KEYWORDS, EmojiCategoryGroup, EmojiKeywordEntry, EmojiSuggestionCategoryKind,
+    EmojiSuggestionsState, MAX_EMOJI_QUERY_BYTES, MAX_EMOJI_SUGGESTIONS, apply_emoji_keyword_diff,
+    match_emoji_keywords,
+};
 pub mod error;
 pub mod extended_profile;
 mod fact_check;

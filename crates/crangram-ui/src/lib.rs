@@ -31,6 +31,7 @@ mod dialog_rows;
 mod dialog_snooze;
 mod drop_handler;
 mod dye;
+mod emoji_suggestions_ui;
 mod expression_picker;
 mod fact_check_card;
 mod file_progress;
