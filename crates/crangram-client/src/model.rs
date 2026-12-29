@@ -1629,7 +1629,7 @@ pub enum ClientCommand {
     /// Submits the 2FA cloud password for SRP-6a verification.
     SubmitPassword {
         /// Cloud password string.
-        password: String,
+        password: crate::SensitiveText,
     },
     /// Starts or refreshes QR code login (`auth.exportLoginToken`).
     StartQrLogin,
@@ -2193,7 +2193,7 @@ pub enum ClientCommand {
     /// Submits a forgotten two-step password recovery code (`auth.recoverPassword`, `A03`).
     SubmitPasswordRecoveryCode {
         /// Recovery code emailed by Telegram.
-        code: String,
+        code: crate::SensitiveText,
     },
     /// Cancels forgotten password recovery and returns to password entry (`A03`).
     CancelPasswordRecovery,
@@ -2204,19 +2204,19 @@ pub enum ClientCommand {
     /// Disables the account's two-step verification password (`A03`).
     DisableTwoStepPassword {
         /// Current two-step password required to turn off 2FA.
-        current_password: String,
+        current_password: crate::SensitiveText,
     },
     /// Sets or updates the two-step verification recovery email (`A03`).
     UpdateTwoStepRecoveryEmail {
         /// Current two-step password when a password is already enabled.
-        current_password: Option<String>,
+        current_password: Option<crate::SensitiveText>,
         /// New recovery email address.
         email: String,
     },
     /// Confirms a pending two-step recovery email (`account.confirmPasswordEmail`, `A03`).
     ConfirmTwoStepEmail {
         /// Verification code sent to the pending recovery email.
-        code: String,
+        code: crate::SensitiveText,
     },
     /// Resends the confirmation code for a pending recovery email (`account.resendPasswordEmail`, `A03`).
     ResendTwoStepEmail,

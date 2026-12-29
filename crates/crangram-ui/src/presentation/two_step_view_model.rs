@@ -33,20 +33,22 @@ impl TwoStepViewModel {
 
     pub(crate) fn on_disable_password(&self, current_password: String) {
         self.telegram
-            .dispatch(ClientCommand::DisableTwoStepPassword { current_password });
+            .dispatch(ClientCommand::DisableTwoStepPassword {
+                current_password: current_password.into(),
+            });
     }
 
     pub(crate) fn on_update_recovery_email(&self, current_password: Option<String>, email: String) {
         self.telegram
             .dispatch(ClientCommand::UpdateTwoStepRecoveryEmail {
-                current_password,
+                current_password: current_password.map(Into::into),
                 email,
             });
     }
 
     pub(crate) fn on_confirm_email(&self, code: String) {
         self.telegram
-            .dispatch(ClientCommand::ConfirmTwoStepEmail { code });
+            .dispatch(ClientCommand::ConfirmTwoStepEmail { code: code.into() });
     }
 
     pub(crate) fn on_resend_email(&self) {

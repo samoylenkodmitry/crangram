@@ -72,7 +72,7 @@ pub use rich_text::{
 };
 pub use scheduled::*;
 pub use two_step::{
-    MAX_TWO_STEP_HINT_CHARS, MIN_TWO_STEP_PASSWORD_CHARS, TwoStepPasswordDraft, TwoStepState,
-    validate_new_password, validate_recovery_email,
+    MAX_TWO_STEP_HINT_CHARS, MIN_TWO_STEP_PASSWORD_CHARS, SensitiveText, TwoStepPasswordDraft,
+    TwoStepState, validate_new_password, validate_recovery_email,
 };
 pub use updates::base64url_encode;

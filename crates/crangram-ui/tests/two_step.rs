@@ -208,3 +208,78 @@ fn settings_two_step_guards_unloaded_manages_pending_email_and_confirms_disable(
         ClientCommand::DisableTwoStepPassword { current_password } if current_password == "hunter2"
     )));
 }
+
+#[test]
+fn confirmed_two_step_change_clears_password_and_email_code_fields() {
+    let initial = settings_snapshot(TwoStepState {
+        loaded: true,
+        has_password: true,
+        has_recovery: false,
+        hint: "old hint".into(),
+        email_unconfirmed_pattern: Some("u***@e***.com".into()),
+        completed_seq: 0,
+        ..TwoStepState::default()
+    });
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let updates = coroflow::MutableStateFlow::new(initial.clone());
+    let server = updates.clone();
+    let observer = crangram_ui::PreviewCommands::new(move |cmd| {
+        if matches!(cmd, ClientCommand::ConfirmTwoStepEmail { .. }) {
+            server.update(|snap| {
+                let mut next = snap.clone();
+                next.two_step.completed_seq += 1;
+                next.two_step.status_message = Some("Recovery email confirmed".into());
+                next
+            });
+        }
+        sink.borrow_mut().push(cmd);
+    })
+    .with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(initial, observer, None);
+
+    open_two_step_from_settings(&mut robot);
+
+    // Fill both the email code and current password inputs before confirming.
+    assert!(robot.find_by_tag("two-step-email-code-input").click());
+    robot.wait_for_motion();
+    assert!(robot.shell_mut().on_paste("778899"));
+    robot.wait_for_motion();
+
+    let dialog = robot
+        .find_by_tag("two-step-dialog")
+        .bounds()
+        .expect("two-step dialog");
+    scroll_to(
+        &mut robot,
+        "two-step-current-password",
+        dialog.y + dialog.height - 16.0,
+    );
+    assert!(robot.find_by_tag("two-step-current-password").click());
+    robot.wait_for_motion();
+    assert!(robot.shell_mut().on_paste("ephemeral-pw"));
+    robot.wait_for_motion();
+
+    // Scroll back up to Confirm Email; server replies with completed_seq = 1.
+    scroll_to(
+        &mut robot,
+        "two-step-email-confirm",
+        dialog.y + dialog.height - 16.0,
+    );
+    assert!(robot.find_by_tag("two-step-email-confirm").click());
+    robot.wait_for_motion();
+    robot.find_by_tag("two-step-status").assert_exists();
+
+    // After confirmation cleared fields, attempting to save password sees empty current password
+    // and shows the local error instead of dispatching another SaveTwoStepPassword command.
+    commands.borrow_mut().clear();
+    scroll_to(
+        &mut robot,
+        "two-step-save-password",
+        dialog.y + dialog.height - 16.0,
+    );
+    assert!(robot.find_by_tag("two-step-save-password").click());
+    robot.wait_for_motion();
+    robot.find_by_tag("two-step-error").assert_exists();
+    assert!(commands.borrow().is_empty());
+}

@@ -1,6 +1,8 @@
 //! Client orchestration for two-step verification password creation, changes, disabling,
 //! recovery email management, and forgotten password sign-in recovery (`A03`).
 
+use std::fmt;
+
 use crangram_crypto::{SrpParams, compute_new_password_hash, compute_srp_proof};
 use crangram_mtproto::RpcErrorInfo;
 use crangram_tl::{
@@ -12,39 +14,57 @@ use zeroize::Zeroize;
 
 use super::{PendingRpc, TelegramClient, auth, format_rpc_error, tracked_rpc};
 use crate::{
-    AuthStage, DirtySlices, TwoStepPasswordDraft, TwoStepState, validate_new_password,
-    validate_recovery_email,
+    AuthStage, DirtySlices, SensitiveText, TwoStepPasswordDraft, TwoStepState,
+    validate_new_password, validate_recovery_email,
 };
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub(crate) enum PendingTwoStepMutation {
     SavePassword(TwoStepPasswordDraft),
     DisablePassword {
-        current_password: String,
+        current_password: SensitiveText,
     },
     SetRecoveryEmail {
-        current_password: Option<String>,
+        current_password: Option<SensitiveText>,
         email: String,
     },
+}
+
+impl fmt::Debug for PendingTwoStepMutation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::SavePassword(draft) => f.debug_tuple("SavePassword").field(draft).finish(),
+            Self::DisablePassword { .. } => f
+                .debug_struct("DisablePassword")
+                .field("current_password", &"<redacted>")
+                .finish(),
+            Self::SetRecoveryEmail {
+                current_password,
+                email,
+            } => f
+                .debug_struct("SetRecoveryEmail")
+                .field(
+                    "current_password",
+                    &current_password.as_ref().map(|_| "<redacted>"),
+                )
+                .field("email", email)
+                .finish(),
+        }
+    }
 }
 
 impl PendingTwoStepMutation {
     pub(crate) fn zeroize_secrets(&mut self) {
         match self {
-            Self::SavePassword(draft) => {
-                if let Some(cur) = draft.current_password.as_mut() {
-                    cur.zeroize();
-                }
-                draft.new_password.zeroize();
-            }
+            Self::SavePassword(draft) => zeroize_draft(draft),
             Self::DisablePassword { current_password } => {
-                current_password.zeroize();
+                current_password.zeroize_in_place();
             }
             Self::SetRecoveryEmail {
                 current_password, ..
             } => {
                 if let Some(cur) = current_password.as_mut() {
-                    cur.zeroize();
+                    cur.zeroize_in_place();
                 }
             }
         }
@@ -120,11 +140,11 @@ pub(crate) fn on_request_login_recovery_error(c: &mut TelegramClient, err: &RpcE
     c.mark_dirty();
 }
 
-pub(crate) fn handle_submit_recovery_code(c: &mut TelegramClient, code: String) {
+pub(crate) fn handle_submit_recovery_code(c: &mut TelegramClient, code: SensitiveText) {
     if !matches!(c.auth_stage, AuthStage::RecoverPassword { .. }) || c.auth_busy {
         return;
     }
-    let trimmed = code.trim().to_owned();
+    let trimmed = code.as_str().trim().to_owned();
     if trimmed.is_empty() {
         c.auth_error = Some("Enter the recovery code from your email".into());
         c.mark_dirty();
@@ -265,13 +285,13 @@ pub(crate) fn handle_save_password(c: &mut TelegramClient, mut draft: TwoStepPas
     begin_challenged_mutation(c, PendingTwoStepMutation::SavePassword(draft));
 }
 
-pub(crate) fn handle_disable_password(c: &mut TelegramClient, mut current_password: String) {
+pub(crate) fn handle_disable_password(c: &mut TelegramClient, mut current_password: SensitiveText) {
     if !guard_mutation_ready(c) {
-        current_password.zeroize();
+        current_password.zeroize_in_place();
         return;
     }
     if !c.two_step.has_password {
-        current_password.zeroize();
+        current_password.zeroize_in_place();
         set_error(c, "Two-step verification is already off");
         return;
     }
@@ -290,12 +310,12 @@ pub(crate) fn handle_disable_password(c: &mut TelegramClient, mut current_passwo
 
 pub(crate) fn handle_update_recovery_email(
     c: &mut TelegramClient,
-    mut current_password: Option<String>,
+    mut current_password: Option<SensitiveText>,
     email: String,
 ) {
     if !guard_mutation_ready(c) {
         if let Some(p) = current_password.as_mut() {
-            p.zeroize();
+            p.zeroize_in_place();
         }
         return;
     }
@@ -303,7 +323,7 @@ pub(crate) fn handle_update_recovery_email(
         Ok(valid) => valid,
         Err(reason) => {
             if let Some(p) = current_password.as_mut() {
-                p.zeroize();
+                p.zeroize_in_place();
             }
             set_error(c, reason);
             return;
@@ -311,7 +331,7 @@ pub(crate) fn handle_update_recovery_email(
     };
     if c.two_step.has_password && current_password.as_deref().is_none_or(str::is_empty) {
         if let Some(p) = current_password.as_mut() {
-            p.zeroize();
+            p.zeroize_in_place();
         }
         set_error(
             c,
@@ -445,6 +465,7 @@ pub(crate) fn on_update_settings_result(
                 Some("Verification code sent to your recovery email".into());
         }
     }
+    c.two_step.completed_seq = c.two_step.completed_seq.wrapping_add(1);
     c.two_step.error = None;
     c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
 }
@@ -455,11 +476,11 @@ pub(crate) fn on_update_settings_error(c: &mut TelegramClient, err: &RpcErrorInf
     c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
 }
 
-pub(crate) fn handle_confirm_email(c: &mut TelegramClient, code: String) {
+pub(crate) fn handle_confirm_email(c: &mut TelegramClient, code: SensitiveText) {
     if !guard_mutation_ready(c) {
         return;
     }
-    let trimmed = code.trim().to_owned();
+    let trimmed = code.as_str().trim().to_owned();
     if trimmed.is_empty() {
         set_error(c, "Enter the email confirmation code");
         return;
@@ -493,6 +514,7 @@ pub(crate) fn on_confirm_email_result(c: &mut TelegramClient, body: &[u8]) {
     }
     c.two_step.has_recovery = true;
     c.two_step.email_unconfirmed_pattern = None;
+    c.two_step.completed_seq = c.two_step.completed_seq.wrapping_add(1);
     c.two_step.error = None;
     c.two_step.status_message = Some("Recovery email confirmed".into());
     c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
@@ -572,6 +594,7 @@ pub(crate) fn on_cancel_email_result(c: &mut TelegramClient, body: &[u8]) {
         return;
     }
     c.two_step.email_unconfirmed_pattern = None;
+    c.two_step.completed_seq = c.two_step.completed_seq.wrapping_add(1);
     c.two_step.error = None;
     c.two_step.status_message = Some("Pending recovery email cancelled".into());
     c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
@@ -793,9 +816,9 @@ fn guard_mutation_ready(c: &mut TelegramClient) -> bool {
 
 fn zeroize_draft(draft: &mut TwoStepPasswordDraft) {
     if let Some(cur) = draft.current_password.as_mut() {
-        cur.zeroize();
+        cur.zeroize_in_place();
     }
-    draft.new_password.zeroize();
+    draft.new_password.zeroize_in_place();
 }
 
 fn set_error(c: &mut TelegramClient, msg: &str) {

@@ -2,6 +2,7 @@
 
 use crangram_client::{TwoStepPasswordDraft, TwoStepState};
 use cranpose::{
+    TextFieldBuffer,
     prelude::{
         Alignment, Box, BoxSpec, Column, ColumnSpec, LaunchedEffect, LinearArrangement, Modifier,
         Row, RowSpec, ScrollState, Text, TextFieldState, TextObfuscationMode, VerticalAlignment,
@@ -47,6 +48,18 @@ pub(crate) fn TwoStepDialog(
     let local_error = rememberMutableStateOf(|| None::<String>);
     let confirm_disable = rememberMutableStateOf(|| false);
     let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
+    let cleared_seq = rememberMutableStateOf(|| state.completed_seq);
+    let completed_seq = state.completed_seq;
+    LaunchedEffect(completed_seq, async move |_| {
+        if completed_seq > cleared_seq.get_non_reactive() {
+            cleared_seq.set(completed_seq);
+            current_pw.edit(TextFieldBuffer::clear);
+            new_pw.edit(TextFieldBuffer::clear);
+            confirm_pw.edit(TextFieldBuffer::clear);
+            hint_field.edit(TextFieldBuffer::clear);
+            email_code_field.edit(TextFieldBuffer::clear);
+        }
+    });
 
     let dismiss_bg = on_close.clone();
     crate::glass::GlassDialog(
@@ -461,8 +474,8 @@ fn PasswordFormCard(
                     local_error.set(None);
                     let email_raw = email_field.text().trim().to_owned();
                     vm.get().on_save_password(TwoStepPasswordDraft {
-                        current_password: has_password.then_some(cur),
-                        new_password: next,
+                        current_password: has_password.then(|| cur.into()),
+                        new_password: next.into(),
                         hint: hint_field.text(),
                         recovery_email: (!email_raw.is_empty()).then_some(email_raw),
                     });

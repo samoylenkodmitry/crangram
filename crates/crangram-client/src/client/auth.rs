@@ -188,8 +188,8 @@ fn send_sign_in_rpc(c: &mut TelegramClient, phone: String, phone_code_hash: Stri
     c.mark_dirty();
 }
 
-pub(crate) fn handle_submit_password(c: &mut TelegramClient, password: String) {
-    c.pending_password = Some(password);
+pub(crate) fn handle_submit_password(c: &mut TelegramClient, password: crate::SensitiveText) {
+    c.pending_password = Some(password.as_str().to_owned());
     request_password_info(c);
 }
 

@@ -476,3 +476,55 @@ fn forgotten_password_recovery_flow_requests_email_and_recovers_authorization() 
     assert!(app.tick_until(|c| matches!(c.snapshot_ref().auth, AuthStage::Authorized)));
     assert_eq!(lock(&recovered_codes).as_slice(), &["654321".to_owned()]);
 }
+
+#[test]
+fn two_step_debug_formatting_redacts_passwords_and_emailed_codes() {
+    let draft = TwoStepPasswordDraft {
+        current_password: Some("old-secret-999".into()),
+        new_password: "new-secret-888".into(),
+        hint: "visible-hint".into(),
+        recovery_email: Some("me@example.com".into()),
+    };
+    let commands = [
+        ClientCommand::SubmitPassword {
+            password: "login-secret-777".into(),
+        },
+        ClientCommand::SubmitPasswordRecoveryCode {
+            code: "rec-code-666".into(),
+        },
+        ClientCommand::SaveTwoStepPassword(draft.clone()),
+        ClientCommand::DisableTwoStepPassword {
+            current_password: "disable-secret-555".into(),
+        },
+        ClientCommand::UpdateTwoStepRecoveryEmail {
+            current_password: Some("email-secret-444".into()),
+            email: "me@example.com".into(),
+        },
+        ClientCommand::ConfirmTwoStepEmail {
+            code: "email-code-333".into(),
+        },
+    ];
+
+    let draft_dbg = format!("{draft:?}");
+    assert!(draft_dbg.contains("<redacted>"));
+    assert!(draft_dbg.contains("visible-hint"));
+    assert!(!draft_dbg.contains("old-secret-999"));
+    assert!(!draft_dbg.contains("new-secret-888"));
+
+    let cmds_dbg = format!("{commands:?}");
+    assert!(cmds_dbg.contains("<redacted>"));
+    for forbidden in [
+        "old-secret-999",
+        "new-secret-888",
+        "login-secret-777",
+        "rec-code-666",
+        "disable-secret-555",
+        "email-secret-444",
+        "email-code-333",
+    ] {
+        assert!(
+            !cmds_dbg.contains(forbidden),
+            "Debug output leaked sensitive value {forbidden}: {cmds_dbg}"
+        );
+    }
+}
