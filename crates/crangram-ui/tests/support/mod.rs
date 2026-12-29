@@ -169,6 +169,7 @@ pub(crate) fn conversation() -> AppSnapshot {
         transcribe_translate: Default::default(),
         bot_chat: crangram_client::BotChatState::default(),
         bot_inline_keyboards: vec![],
+        data_usage: crangram_client::DataUsageSettingsState::default(),
     }
 }
 

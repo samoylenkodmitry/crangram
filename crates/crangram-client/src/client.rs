@@ -10,6 +10,7 @@ mod chat_settings;
 mod chat_tools;
 mod checklists;
 mod contacts_manage;
+mod data_usage;
 mod deep_link_preview;
 mod devices;
 mod dialog_batch;
@@ -864,6 +865,13 @@ pub(crate) enum PendingRpc {
         page: bot_interactions::InlineBotPage,
     },
     SendInlineBotResult,
+    GetAutoDownloadSettings {
+        seq: u64,
+    },
+    SaveAutoDownloadSettings {
+        seq: u64,
+        network: crate::NetworkKind,
+    },
 }
 
 pub(crate) struct ActiveCall {
@@ -1081,6 +1089,7 @@ pub struct TelegramClient {
     pub(crate) username_check_seq: u64,
     pub(crate) profile_photos_seq: u64,
     pub(crate) bot_store: bot_interactions::BotRuntimeStore,
+    pub(crate) data_usage: data_usage::DataUsageRuntime,
     dirty_rebuild: DirtySlices,
     dirty_publish: DirtySlices,
     cached_snapshot: AppSnapshot,
@@ -1418,6 +1427,7 @@ impl TelegramClient {
             username_check_seq: 0,
             profile_photos_seq: 0,
             bot_store: bot_interactions::BotRuntimeStore::default(),
+            data_usage: data_usage::DataUsageRuntime::default(),
             dirty_rebuild: DirtySlices::ALL,
             dirty_publish: DirtySlices::ALL,
             cached_snapshot: empty_snapshot(),
@@ -2584,6 +2594,18 @@ impl TelegramClient {
             ClientCommand::ClearInlineBotQuery => {
                 bot_interactions::handle_clear_inline_query(self);
             }
+            ClientCommand::LoadAutoDownloadSettings => {
+                data_usage::handle_load_settings(self);
+            }
+            ClientCommand::SetActiveNetwork(network) => {
+                data_usage::handle_set_active_network(self, network);
+            }
+            ClientCommand::SaveAutoDownloadRules { network, rules } => {
+                data_usage::handle_save_rules(self, network, rules);
+            }
+            ClientCommand::ResetDataUsage => {
+                data_usage::handle_reset_usage(self);
+            }
             ClientCommand::LoadFavedAndRecentStickers => {
                 stickers_gifs::handle_load_faved_and_recent_stickers(self);
             }
@@ -2828,6 +2850,7 @@ impl TelegramClient {
                 member_actions::on_disconnect(self);
                 reactions::on_disconnect(self);
                 bot_interactions::on_disconnect(self);
+                data_usage::on_disconnect(self);
                 stickers_gifs::on_disconnect(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
@@ -3641,6 +3664,12 @@ impl TelegramClient {
             PendingRpc::SendInlineBotResult => {
                 bot_interactions::on_inline_result_sent(self, body, now_ms);
             }
+            PendingRpc::GetAutoDownloadSettings { seq } => {
+                data_usage::on_settings_loaded(self, seq, body);
+            }
+            PendingRpc::SaveAutoDownloadSettings { seq, network } => {
+                data_usage::on_rules_saved(self, seq, network);
+            }
         }
     }
 
@@ -4386,6 +4415,13 @@ impl TelegramClient {
                 bot_interactions::on_rpc_error(self, &error);
                 return;
             }
+            PendingRpc::GetAutoDownloadSettings { .. }
+            | PendingRpc::SaveAutoDownloadSettings { .. }
+                if error.migrate_dc().is_none() =>
+            {
+                data_usage::on_rpc_error(self, &error);
+                return;
+            }
             _ => {}
         }
         if error.is_password_needed() {
@@ -4985,6 +5021,9 @@ impl TelegramClient {
             self.cached_snapshot.reaction_catalog = reactions::snapshot_catalog(self);
             self.cached_snapshot.message_reactions = self.message_reactions.clone();
         }
+        if mask.intersects(DirtySlices::DATA_USAGE) {
+            self.cached_snapshot.data_usage = self.data_usage.state.clone();
+        }
     }
 }
 
@@ -5099,6 +5138,7 @@ fn empty_snapshot() -> AppSnapshot {
         transcribe_translate: crate::TranscribeTranslateState::default(),
         bot_chat: crate::BotChatState::default(),
         bot_inline_keyboards: Vec::new(),
+        data_usage: crate::DataUsageSettingsState::default(),
     }
 }
 

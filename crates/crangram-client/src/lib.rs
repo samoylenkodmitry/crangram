@@ -21,6 +21,12 @@ pub mod chat_settings;
 pub mod checklists;
 pub mod client;
 pub mod contacts_manage;
+mod data_usage;
+pub use data_usage::{
+    AutoDownloadRuleSet, DataUsageCounters, DataUsageSettingsState, DataUsageTotals,
+    FILE_LIMIT_PRESETS, MediaUsageKind, NetworkKind, PHOTO_LIMIT_PRESETS, TransferDirection,
+    VIDEO_LIMIT_PRESETS, format_byte_size,
+};
 pub mod dc_link;
 mod deep_link;
 pub mod deep_link_preview;

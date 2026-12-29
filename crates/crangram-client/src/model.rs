@@ -193,6 +193,8 @@ impl DirtySlices {
     pub const TRANSCRIBE_TRANSLATE: Self = Self(1 << 17);
     /// Reaction catalog, chat reaction policy, or participant list changed.
     pub const REACTIONS: Self = Self(1 << 17);
+    /// Auto-download rules per network or local data usage totals changed (`M13`).
+    pub const DATA_USAGE: Self = Self(1 << 30);
     /// Every snapshot domain changed.
     pub const ALL: Self = Self(u32::MAX);
 
@@ -1784,6 +1786,8 @@ pub struct AppSnapshot {
     pub bot_chat: crate::BotChatState,
     /// Inline button grids keyed by message ID for the active conversation (`B01`).
     pub bot_inline_keyboards: Vec<(i64, crate::MessageInlineKeyboard)>,
+    /// Automatic download rules per network and local data usage totals (`M13`).
+    pub data_usage: crate::DataUsageSettingsState,
 }
 
 /// User actions dispatched from `crangram-ui` into `TelegramClient`.
@@ -3354,4 +3358,17 @@ pub enum ClientCommand {
         /// Optional replied message ID.
         reply_to_id: Option<i64>,
     },
+    /// Loads per-network automatic media download rules from Telegram (`account.getAutoDownloadSettings`).
+    LoadAutoDownloadSettings,
+    /// Selects the active network profile (`Wi-Fi`, `Cellular`, or `Roaming`) for auto-download gating.
+    SetActiveNetwork(crate::NetworkKind),
+    /// Saves automatic download rules for one network profile (`account.saveAutoDownloadSettings`).
+    SaveAutoDownloadRules {
+        /// Target network profile.
+        network: crate::NetworkKind,
+        /// Updated size limits and preload toggles.
+        rules: crate::AutoDownloadRuleSet,
+    },
+    /// Resets all persisted local data usage totals to zero.
+    ResetDataUsage,
 }

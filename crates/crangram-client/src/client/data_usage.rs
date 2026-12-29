@@ -1,0 +1,290 @@
+// Client RPC orchestration for account.getAutoDownloadSettings,
+// account.saveAutoDownloadSettings, and persisted local data usage tracking (M13).
+
+use crangram_mtproto::RpcErrorInfo;
+use crangram_tl::{
+    TlDeserialize,
+    api::{functions, types},
+};
+use cranpose_services::{blob_store, unix_time_ms};
+
+use super::{PendingRpc, TelegramClient, format_rpc_error, tracked_rpc};
+use crate::{
+    AutoDownloadRuleSet, DataUsageSettingsState, DataUsageTotals, DirtySlices, MediaUsageKind,
+    NetworkKind, TransferDirection,
+    media::{CloudDocKind, DownloadTarget},
+};
+
+const STORE_NAMESPACE: &str = "crangram";
+const DATA_USAGE_KEY: &str = "data_usage_v1";
+
+#[derive(Clone, Debug)]
+pub(crate) struct DataUsageRuntime {
+    pub(crate) state: DataUsageSettingsState,
+    pub(crate) load_seq: u64,
+    pub(crate) save_seq: u64,
+}
+
+impl Default for DataUsageRuntime {
+    fn default() -> Self {
+        Self {
+            state: DataUsageSettingsState {
+                usage: load_persisted_totals(),
+                ..DataUsageSettingsState::default()
+            },
+            load_seq: 0,
+            save_seq: 0,
+        }
+    }
+}
+
+pub(crate) fn handle_load_settings(c: &mut TelegramClient) {
+    if !c.link.is_ready() {
+        return;
+    }
+    if c.data_usage.state.loading {
+        return;
+    }
+    c.data_usage.load_seq = c.data_usage.load_seq.wrapping_add(1);
+    let seq = c.data_usage.load_seq;
+    c.data_usage.state.loading = true;
+    c.data_usage.state.error = None;
+    if let Err(err) = tracked_rpc(
+        &mut c.link,
+        &mut c.pending_rpcs,
+        &functions::account::GetAutoDownloadSettings,
+        PendingRpc::GetAutoDownloadSettings { seq },
+    ) {
+        c.data_usage.state.loading = false;
+        set_error(c, err);
+        return;
+    }
+    c.mark_dirty_slices(DirtySlices::DATA_USAGE);
+}
+
+pub(crate) fn on_settings_loaded(c: &mut TelegramClient, seq: u64, body: &[u8]) {
+    if seq != c.data_usage.load_seq {
+        return;
+    }
+    c.data_usage.state.loading = false;
+    let Ok(resp) = types::account::AutoDownloadSettings::from_bytes(body) else {
+        set_error(
+            c,
+            "Unexpected auto-download settings payload from Telegram.".into(),
+        );
+        return;
+    };
+    c.data_usage.state.roaming = decode_rules(&resp.low);
+    c.data_usage.state.cellular = decode_rules(&resp.medium);
+    c.data_usage.state.wifi = decode_rules(&resp.high);
+    c.data_usage.state.loaded_from_server = true;
+    c.data_usage.state.error = None;
+    c.mark_dirty_slices(DirtySlices::DATA_USAGE);
+}
+
+pub(crate) fn handle_set_active_network(c: &mut TelegramClient, network: NetworkKind) {
+    if c.data_usage.state.active_network == network {
+        return;
+    }
+    c.data_usage.state.active_network = network;
+    c.data_usage.state.status_message = Some(format!(
+        "Active auto-download profile: {}.",
+        network.label()
+    ));
+    c.mark_dirty_slices(DirtySlices::DATA_USAGE);
+}
+
+pub(crate) fn handle_save_rules(
+    c: &mut TelegramClient,
+    network: NetworkKind,
+    rules: AutoDownloadRuleSet,
+) {
+    let clamped = AutoDownloadRuleSet {
+        photo_size_max: rules.photo_size_max.max(0),
+        video_size_max: rules.video_size_max.max(0),
+        file_size_max: rules.file_size_max.max(0),
+        ..rules
+    };
+    match network {
+        NetworkKind::WiFi => c.data_usage.state.wifi = clamped,
+        NetworkKind::Cellular => c.data_usage.state.cellular = clamped,
+        NetworkKind::Roaming => c.data_usage.state.roaming = clamped,
+    }
+    c.data_usage.state.error = None;
+    c.data_usage.state.status_message = None;
+
+    if !c.link.is_ready() {
+        c.data_usage.state.status_message = Some(format!(
+            "Saved {} rules locally (will sync when connected).",
+            network.label()
+        ));
+        c.mark_dirty_slices(DirtySlices::DATA_USAGE);
+        return;
+    }
+
+    c.data_usage.save_seq = c.data_usage.save_seq.wrapping_add(1);
+    let seq = c.data_usage.save_seq;
+    c.data_usage.state.saving = true;
+    let req = functions::account::SaveAutoDownloadSettings {
+        low: network == NetworkKind::Roaming,
+        high: network == NetworkKind::WiFi,
+        settings: encode_rules(clamped),
+    };
+    if let Err(err) = tracked_rpc(
+        &mut c.link,
+        &mut c.pending_rpcs,
+        &req,
+        PendingRpc::SaveAutoDownloadSettings { seq, network },
+    ) {
+        c.data_usage.state.saving = false;
+        set_error(c, err);
+        return;
+    }
+    c.mark_dirty_slices(DirtySlices::DATA_USAGE);
+}
+
+pub(crate) fn on_rules_saved(c: &mut TelegramClient, seq: u64, network: NetworkKind) {
+    if seq != c.data_usage.save_seq {
+        return;
+    }
+    c.data_usage.state.saving = false;
+    c.data_usage.state.error = None;
+    c.data_usage.state.status_message =
+        Some(format!("Saved {} auto-download rules.", network.label()));
+    c.mark_dirty_slices(DirtySlices::DATA_USAGE);
+}
+
+pub(crate) fn handle_reset_usage(c: &mut TelegramClient) {
+    let now = unix_time_ms() / 1000;
+    c.data_usage.state.usage.reset(now);
+    persist_totals(&c.data_usage.state.usage);
+    c.data_usage.state.error = None;
+    c.data_usage.state.status_message = Some("Data usage statistics reset.".into());
+    c.mark_dirty_slices(DirtySlices::DATA_USAGE);
+}
+
+pub(crate) fn record_completed_download(
+    c: &mut TelegramClient,
+    target: &DownloadTarget,
+    bytes: usize,
+) {
+    let kind = match target {
+        DownloadTarget::PeerAvatar { .. }
+        | DownloadTarget::CloudPhoto { .. }
+        | DownloadTarget::CloudDocumentThumb { .. } => MediaUsageKind::Photos,
+        DownloadTarget::CloudDocument { kind, .. } => match kind {
+            CloudDocKind::Video => MediaUsageKind::Videos,
+            CloudDocKind::Voice | CloudDocKind::Audio => MediaUsageKind::AudioVoice,
+            CloudDocKind::File => MediaUsageKind::Files,
+            CloudDocKind::Sticker => MediaUsageKind::Photos,
+        },
+        DownloadTarget::SecretFile {
+            is_photo, is_voice, ..
+        } => {
+            if *is_photo {
+                MediaUsageKind::Photos
+            } else if *is_voice {
+                MediaUsageKind::AudioVoice
+            } else {
+                MediaUsageKind::Files
+            }
+        }
+    };
+    record_bytes(c, kind, TransferDirection::Received, bytes as u64);
+}
+
+pub(crate) fn record_bytes(
+    c: &mut TelegramClient,
+    kind: MediaUsageKind,
+    direction: TransferDirection,
+    bytes: u64,
+) {
+    if bytes == 0 {
+        return;
+    }
+    if c.data_usage.state.usage.since_unix_secs == 0 {
+        c.data_usage.state.usage.since_unix_secs = unix_time_ms() / 1000;
+    }
+    c.data_usage.state.usage.record(kind, direction, bytes);
+    persist_totals(&c.data_usage.state.usage);
+    c.mark_dirty_slices(DirtySlices::DATA_USAGE);
+}
+
+pub(crate) fn on_rpc_error(c: &mut TelegramClient, err: &RpcErrorInfo) {
+    c.data_usage.state.loading = false;
+    c.data_usage.state.saving = false;
+    set_error(c, format_rpc_error(err));
+}
+
+pub(crate) fn on_disconnect(c: &mut TelegramClient) {
+    let had_work = c.data_usage.state.loading || c.data_usage.state.saving;
+    c.data_usage.load_seq = c.data_usage.load_seq.wrapping_add(1);
+    c.data_usage.save_seq = c.data_usage.save_seq.wrapping_add(1);
+    c.data_usage.state.loading = false;
+    c.data_usage.state.saving = false;
+    if had_work {
+        c.mark_dirty_slices(DirtySlices::DATA_USAGE);
+    }
+}
+
+pub(crate) fn clear_state(c: &mut TelegramClient) {
+    let store = blob_store();
+    let _ = store.remove(STORE_NAMESPACE, DATA_USAGE_KEY);
+    let _ = store.flush();
+    c.data_usage = DataUsageRuntime {
+        state: DataUsageSettingsState::default(),
+        load_seq: 0,
+        save_seq: 0,
+    };
+}
+
+fn decode_rules(tl: &types::AutoDownloadSettings) -> AutoDownloadRuleSet {
+    AutoDownloadRuleSet {
+        disabled: tl.disabled,
+        photo_size_max: tl.photo_size_max.max(0),
+        video_size_max: tl.video_size_max.max(0),
+        file_size_max: tl.file_size_max.max(0),
+        video_preload_large: tl.video_preload_large,
+        audio_preload_next: tl.audio_preload_next,
+        stories_preload: tl.stories_preload,
+        phonecalls_less_data: tl.phonecalls_less_data,
+    }
+}
+
+fn encode_rules(rules: AutoDownloadRuleSet) -> types::AutoDownloadSettings {
+    types::AutoDownloadSettings {
+        disabled: rules.disabled,
+        video_preload_large: rules.video_preload_large,
+        audio_preload_next: rules.audio_preload_next,
+        phonecalls_less_data: rules.phonecalls_less_data,
+        stories_preload: rules.stories_preload,
+        photo_size_max: rules.photo_size_max,
+        video_size_max: rules.video_size_max,
+        file_size_max: rules.file_size_max,
+        video_upload_maxbitrate: 0,
+        small_queue_active_operations_max: 4,
+        large_queue_active_operations_max: 2,
+    }
+}
+
+fn load_persisted_totals() -> DataUsageTotals {
+    match blob_store().read(STORE_NAMESPACE, DATA_USAGE_KEY) {
+        Ok(Some(bytes)) => DataUsageTotals::decode_bytes(&bytes).unwrap_or_default(),
+        _ => DataUsageTotals::default(),
+    }
+}
+
+fn persist_totals(totals: &DataUsageTotals) {
+    let store = blob_store();
+    let encoded = totals.encode_bytes();
+    if let Err(err) = store.write(STORE_NAMESPACE, DATA_USAGE_KEY, &encoded) {
+        log::warn!("failed to persist data usage totals: {err}");
+        return;
+    }
+    let _ = store.flush();
+}
+
+fn set_error(c: &mut TelegramClient, message: String) {
+    c.data_usage.state.error = Some(message);
+    c.mark_dirty_slices(DirtySlices::DATA_USAGE);
+}
