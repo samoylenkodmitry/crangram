@@ -3,6 +3,7 @@
 #![deny(unsafe_code)]
 #![deny(missing_docs)]
 
+mod admin_log_dialog;
 mod app;
 mod arrivals;
 mod auth_view;
@@ -39,6 +40,7 @@ mod group_moderation_dialog;
 mod header_blur;
 mod icons;
 mod invite_links_dialog;
+mod instant_view_sheet;
 mod list_actions;
 mod live_glass;
 mod location_contact_dialog;
@@ -52,6 +54,7 @@ mod message_selection;
 mod message_view;
 mod motion;
 mod paste_handler;
+mod peer_notify_dialog;
 mod photo_request;
 mod pinned_sheet;
 mod poll_dialogs;

@@ -173,6 +173,8 @@ pub struct ChatRecord {
     pub signatures: bool,
     /// Whether broadcast channel post signatures link to author profiles.
     pub signature_profiles: bool,
+    /// Whether the logged-in user has permission to manage Aggressive Anti-Spam (`G07`).
+    pub can_manage_antispam: bool,
     /// Whether Telegram marked this channel/group as verified.
     pub verified: bool,
     /// Default member restrictions advertised on the chat/channel record, if any.
@@ -604,6 +606,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 can_change_info,
                 signatures: false,
                 signature_profiles: false,
+                can_manage_antispam: false,
                 verified: false,
                 default_banned_rights: c
                     .default_banned_rights
@@ -656,6 +659,15 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             } else {
                 !c.left && (c.creator || c.admin_rights.as_ref().is_some_and(|r| r.change_info))
             };
+            let can_manage_antispam = if c.min {
+                false
+            } else {
+                !c.left
+                    && (c.creator
+                        || c.admin_rights
+                            .as_ref()
+                            .is_some_and(|r| r.ban_users || r.change_info))
+            };
             Some(ChatRecord {
                 protected: c.noforwards,
                 has_discussion: c.broadcast && c.has_link,
@@ -673,6 +685,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 can_change_info,
                 signatures: c.signatures,
                 signature_profiles: c.signature_profiles,
+                can_manage_antispam,
                 verified: c.verified,
                 default_banned_rights: c
                     .default_banned_rights
@@ -716,6 +729,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             can_change_info: false,
             signatures: false,
             signature_profiles: false,
+            can_manage_antispam: false,
             verified: false,
             default_banned_rights: None,
             can_ban_users: false,
@@ -745,6 +759,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             can_change_info: false,
             signatures: false,
             signature_profiles: false,
+            can_manage_antispam: false,
             verified: false,
             default_banned_rights: None,
             can_ban_users: false,
@@ -1390,6 +1405,7 @@ pub fn extract_chat_message(
                         title: None,
                         description: None,
                         photo_bytes: None,
+                        has_instant_view: false,
                     });
                 }
             }
@@ -2151,6 +2167,7 @@ pub fn extract_webpage_from_page(
         title: page.title.clone().filter(|s| !s.is_empty()),
         description: page.description.clone().filter(|s| !s.is_empty()),
         photo_bytes,
+        has_instant_view: page.cached_page.is_some(),
     };
     (attachment, auto_dl)
 }
@@ -2175,6 +2192,7 @@ fn extract_webpage_media(
                 title: None,
                 description: None,
                 photo_bytes: None,
+                has_instant_view: false,
             },
             None,
         ),

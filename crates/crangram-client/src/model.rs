@@ -185,6 +185,8 @@ impl DirtySlices {
     pub const CALENDAR: Self = Self(1 << 16);
     /// Deep-link or private-invitation preview modal state changed.
     pub const DEEP_LINK: Self = Self(1 << 17);
+    /// Instant View reader state changed.
+    pub const INSTANT_VIEW: Self = Self(1 << 17);
     /// A file loaded more of its parts, began or ended.
     pub const DOWNLOADS: Self = Self(1 << 15);
     /// Voice/video transcription, message/caption translation, or translation preferences changed.
@@ -343,6 +345,15 @@ pub enum AuthStage {
     EnterPassword {
         /// Optional password hint configured by the user.
         hint: String,
+        /// Whether a recovery email is linked for forgotten-password recovery.
+        has_recovery: bool,
+    },
+    /// Forgotten two-step password recovery via emailed code (`auth.recoverPassword`, `A03`).
+    RecoverPassword {
+        /// Optional password hint preserved if the user returns to password entry.
+        hint: String,
+        /// Masked email address pattern where Telegram sent the recovery code.
+        email_pattern: String,
     },
     /// QR login token active; render `token_url` as a QR matrix.
     QrLogin {
@@ -641,6 +652,8 @@ pub enum MessageAttachment {
         description: Option<String>,
         /// Optional preview thumbnail bytes.
         photo_bytes: Option<SharedBytes>,
+        /// Whether Telegram attached an Instant View `cached_page` to this preview.
+        has_instant_view: bool,
     },
     /// Interactive Telegram poll or quiz.
     Poll {
@@ -1609,6 +1622,8 @@ pub struct AppSnapshot {
     pub chat_settings: crate::ChatSettingsState,
     /// Open group/channel invite links and pending join requests state (`G06`).
     pub chat_invites: Option<crate::ChatInvitesState>,
+    /// Open supergroup/channel admin event log and antispam dialog state (`G07`).
+    pub admin_log: crate::AdminLogState,
     /// Open group/channel moderation & permissions dialog state.
     pub group_moderation: crate::GroupModerationState,
     /// Active Telegram sessions loaded for Settings -> Devices.
@@ -1621,6 +1636,10 @@ pub struct AppSnapshot {
     pub blocked: Arc<BlockedPeers>,
     /// Logged-in user's extended profile editor state (`D07`).
     pub self_extended_profile: crate::SelfExtendedProfileState,
+    /// Notification category defaults, per-chat override, and custom exceptions (`C09`).
+    pub notify_settings: crate::NotifySettingsState,
+    /// Two-step verification password and recovery email state (`A03`).
+    pub two_step: crate::TwoStepState,
     /// Installed sticker sets and saved GIFs for the composer picker.
     pub expression_picker: ExpressionPickerState,
     /// Group read-by receipts for the currently inspected outgoing message.
@@ -1633,6 +1652,8 @@ pub struct AppSnapshot {
     pub deep_link_preview: crate::DeepLinkPreviewState,
     /// Active chat's posting identity options and selected default (`channels.getSendAs`).
     pub send_as: Option<crate::SendAsState>,
+    /// Active Instant View article reader state (`B09`).
+    pub instant_view: crate::InstantViewState,
     /// Forum topics loaded for the active forum supergroup, if any.
     pub forum_topics: Vec<ForumTopicSummary>,
     /// Availability of the next page for the active forum.
@@ -1716,7 +1737,7 @@ pub enum ClientCommand {
     /// Submits the 2FA cloud password for SRP-6a verification.
     SubmitPassword {
         /// Cloud password string.
-        password: String,
+        password: crate::SensitiveText,
     },
     /// Starts or refreshes QR code login (`auth.exportLoginToken`).
     StartQrLogin,
@@ -2736,6 +2757,109 @@ pub enum ClientCommand {
         filter_id: i32,
         /// Selected chats to also leave.
         peers: Vec<ChatId>,
+    },
+    /// Loads all three account-wide notification category defaults (`Users`, `Chats`, `Broadcasts`).
+    LoadAllNotifyCategories,
+    /// Loads one account-wide notification category default (`account.getNotifySettings`).
+    LoadNotifyCategory(crate::NotifyCategory),
+    /// Opens and loads per-chat notification settings (`account.getNotifySettings`).
+    LoadPeerNotifySettings(ChatId),
+    /// Closes the per-chat notification settings modal.
+    ClosePeerNotifySettings,
+    /// Updates a loaded category default or per-chat notification override (`account.updateNotifySettings`).
+    UpdateNotifySettings {
+        /// Category default or specific chat.
+        target: crate::NotifyTarget,
+        /// Partial patch preserving untouched server fields.
+        patch: crate::NotifySettingsPatch,
+    },
+    /// Loads custom per-chat notification exceptions for `category` (`account.getNotifyExceptions`).
+    LoadNotifyExceptions(crate::NotifyCategory),
+    /// Resets all notification settings and custom exceptions back to Telegram defaults (`account.resetNotifySettings`).
+    ResetAllNotifySettings,
+    /// Opens an Instant View article from cache or via `messages.getWebPage` (`B09`).
+    OpenInstantView {
+        /// Target article URL (may contain a `#anchor` fragment).
+        url: String,
+        /// Optional Telegram `WebPage.id` hint for instant cache lookup.
+        page_id: Option<i64>,
+        /// Optional explicit in-page anchor target to jump to.
+        anchor: Option<String>,
+    },
+    /// Navigates back to the previous article in the Instant View reader stack.
+    InstantViewBack,
+    /// Jumps to an in-page anchor target inside the open Instant View article.
+    InstantViewJumpAnchor {
+        /// Anchor name without leading `#`.
+        anchor: String,
+    },
+    /// Closes the Instant View reader modal and clears navigation history.
+    CloseInstantView,
+    /// Requests a forgotten two-step password recovery email (`auth.requestPasswordRecovery`, `A03`).
+    RequestPasswordRecovery,
+    /// Submits a forgotten two-step password recovery code (`auth.recoverPassword`, `A03`).
+    SubmitPasswordRecoveryCode {
+        /// Recovery code emailed by Telegram.
+        code: crate::SensitiveText,
+    },
+    /// Cancels forgotten password recovery and returns to password entry (`A03`).
+    CancelPasswordRecovery,
+    /// Loads current two-step verification settings (`account.getPassword`, `A03`).
+    LoadTwoStepSettings,
+    /// Creates or changes the account's two-step verification password (`A03`).
+    SaveTwoStepPassword(crate::TwoStepPasswordDraft),
+    /// Disables the account's two-step verification password (`A03`).
+    DisableTwoStepPassword {
+        /// Current two-step password required to turn off 2FA.
+        current_password: crate::SensitiveText,
+    },
+    /// Sets or updates the two-step verification recovery email (`A03`).
+    UpdateTwoStepRecoveryEmail {
+        /// Current two-step password when a password is already enabled.
+        current_password: Option<crate::SensitiveText>,
+        /// New recovery email address.
+        email: String,
+    },
+    /// Confirms a pending two-step recovery email (`account.confirmPasswordEmail`, `A03`).
+    ConfirmTwoStepEmail {
+        /// Verification code sent to the pending recovery email.
+        code: crate::SensitiveText,
+    },
+    /// Resends the confirmation code for a pending recovery email (`account.resendPasswordEmail`, `A03`).
+    ResendTwoStepEmail,
+    /// Cancels a pending unconfirmed recovery email (`account.cancelPasswordEmail`, `A03`).
+    CancelTwoStepEmail,
+    /// Opens or filters the channel/supergroup admin event log (`channels.getAdminLog`).
+    OpenAdminLog {
+        /// Target supergroup or broadcast channel.
+        chat: ChatId,
+        /// Optional text search query.
+        query: String,
+        /// Event category filter bitset.
+        filter: crate::AdminLogFilter,
+        /// Optional administrator user IDs to filter by (empty = all admins).
+        admin_ids: Vec<i64>,
+    },
+    /// Loads the next older page of admin log events using `max_id` pagination.
+    LoadMoreAdminLog {
+        /// Target supergroup or broadcast channel.
+        chat: ChatId,
+    },
+    /// Closes the admin event log modal.
+    CloseAdminLog,
+    /// Toggles Telegram Aggressive Anti-Spam (`channels.toggleAntiSpam`).
+    SetChannelAntiSpam {
+        /// Target supergroup.
+        chat: ChatId,
+        /// `true` enables Aggressive Anti-Spam.
+        enabled: bool,
+    },
+    /// Reports an automated anti-spam message deletion as a false positive (`channels.reportAntiSpamFalsePositive`).
+    ReportAntiSpamFalsePositive {
+        /// Target supergroup.
+        chat: ChatId,
+        /// Deleted message ID from the admin log.
+        msg_id: i32,
     },
     /// Opens group/channel moderation and loads authoritative permissions, slow mode, and participants (`G05`).
     OpenGroupModeration(ChatId),

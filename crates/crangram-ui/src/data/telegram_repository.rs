@@ -4,8 +4,8 @@ use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
 use coroflow::{MainScope, MutableSharedFlow, MutableStateFlow, SharedFlow, StateFlow};
 use crangram_client::{
-    BlockedPeers, DirectorySearch, Discussion, ReportFlow, ScheduledOutbox, ScheduledSend,
-    TelegramClient,
+    BlockedPeers, DirectorySearch, Discussion, NotifySettingsState, ReportFlow, ScheduledOutbox,
+    ScheduledSend, TelegramClient,
     model::{
         AccountProfile, ActiveSessionSummary, AppSnapshot, AuthStage, ChatId, ChatInfoView,
         ChatMessage, ClientCommand, ConnectionStatus, ContactSummary, DialogSummary, DirtySlices,
@@ -186,16 +186,20 @@ struct TelegramRepositoryInner {
     outbox: MutableStateFlow<Option<Arc<ScheduledOutbox>>>,
     poll_voters: MutableStateFlow<Option<crangram_client::PollVotersState>>,
     send_as: MutableStateFlow<Option<crangram_client::SendAsState>>,
+    instant_view: MutableStateFlow<crangram_client::InstantViewState>,
     scheduled_send: MutableStateFlow<ScheduledSend>,
     can_send_when_online: MutableStateFlow<bool>,
     chat_info: MutableStateFlow<Option<ChatInfoView>>,
     report_flow: MutableStateFlow<Option<ReportFlow>>,
     chat_settings: MutableStateFlow<crangram_client::ChatSettingsState>,
     chat_invites: MutableStateFlow<Option<crangram_client::ChatInvitesState>>,
+    admin_log: MutableStateFlow<crangram_client::AdminLogState>,
     group_moderation: MutableStateFlow<crangram_client::GroupModerationState>,
     sessions: MutableStateFlow<SessionsSlice>,
     blocked: MutableStateFlow<Arc<BlockedPeers>>,
     self_extended_profile: MutableStateFlow<crangram_client::SelfExtendedProfileState>,
+    notify_settings: MutableStateFlow<NotifySettingsState>,
+    two_step: MutableStateFlow<crangram_client::TwoStepState>,
     expression_picker: MutableStateFlow<Arc<ExpressionPickerState>>,
     messages: MutableStateFlow<MessagesSlice>,
     call: MutableStateFlow<Option<VoipCallView>>,
@@ -228,6 +232,7 @@ impl TelegramRepository {
         let outbox = client.snapshot_ref().outbox.clone();
         let poll_voters = client.snapshot_ref().poll_voters.clone();
         let send_as = client.snapshot_ref().send_as.clone();
+        let instant_view = client.snapshot_ref().instant_view.clone();
         let scheduled_send = client.snapshot_ref().scheduled_send;
         let can_send_when_online = client.snapshot_ref().can_send_when_online;
         let discussion = client.snapshot_ref().discussion.clone();
@@ -235,10 +240,13 @@ impl TelegramRepository {
         let report_flow = client.snapshot_ref().report_flow.clone();
         let chat_settings = client.snapshot_ref().chat_settings.clone();
         let chat_invites = client.snapshot_ref().chat_invites.clone();
+        let admin_log = client.snapshot_ref().admin_log.clone();
         let group_moderation = client.snapshot_ref().group_moderation.clone();
         let sessions = sessions_slice_from(client.snapshot_ref());
         let blocked = Arc::clone(&client.snapshot_ref().blocked);
         let self_extended_profile = client.snapshot_ref().self_extended_profile.clone();
+        let notify_settings = client.snapshot_ref().notify_settings.clone();
+        let two_step = client.snapshot_ref().two_step.clone();
         let expression_picker = Arc::new(client.snapshot_ref().expression_picker.clone());
         let messages = messages_slice_from(client.snapshot_ref());
         let call = client.snapshot_ref().active_call.clone();
@@ -261,16 +269,20 @@ impl TelegramRepository {
                 outbox: MutableStateFlow::new(outbox),
                 poll_voters: MutableStateFlow::new(poll_voters),
                 send_as: MutableStateFlow::new(send_as),
+                instant_view: MutableStateFlow::new(instant_view),
                 scheduled_send: MutableStateFlow::new(scheduled_send),
                 can_send_when_online: MutableStateFlow::new(can_send_when_online),
                 chat_info: MutableStateFlow::new(chat_info),
                 report_flow: MutableStateFlow::new(report_flow),
                 chat_settings: MutableStateFlow::new(chat_settings),
                 chat_invites: MutableStateFlow::new(chat_invites),
+                admin_log: MutableStateFlow::new(admin_log),
                 group_moderation: MutableStateFlow::new(group_moderation),
                 sessions: MutableStateFlow::new(sessions),
                 blocked: MutableStateFlow::new(blocked),
                 self_extended_profile: MutableStateFlow::new(self_extended_profile),
+                notify_settings: MutableStateFlow::new(notify_settings),
+                two_step: MutableStateFlow::new(two_step),
                 expression_picker: MutableStateFlow::new(expression_picker),
                 messages: MutableStateFlow::new(messages),
                 call: MutableStateFlow::new(call),
@@ -304,16 +316,20 @@ impl TelegramRepository {
                 outbox: MutableStateFlow::new(initial.outbox.clone()),
                 poll_voters: MutableStateFlow::new(initial.poll_voters.clone()),
                 send_as: MutableStateFlow::new(initial.send_as.clone()),
+                instant_view: MutableStateFlow::new(initial.instant_view.clone()),
                 scheduled_send: MutableStateFlow::new(initial.scheduled_send),
                 can_send_when_online: MutableStateFlow::new(initial.can_send_when_online),
                 chat_info: MutableStateFlow::new(initial.chat_info.clone()),
                 report_flow: MutableStateFlow::new(initial.report_flow.clone()),
                 chat_settings: MutableStateFlow::new(initial.chat_settings.clone()),
                 chat_invites: MutableStateFlow::new(initial.chat_invites.clone()),
+                admin_log: MutableStateFlow::new(initial.admin_log.clone()),
                 group_moderation: MutableStateFlow::new(initial.group_moderation.clone()),
                 sessions: MutableStateFlow::new(sessions_slice_from(&initial)),
                 blocked: MutableStateFlow::new(Arc::clone(&initial.blocked)),
                 self_extended_profile: MutableStateFlow::new(initial.self_extended_profile.clone()),
+                notify_settings: MutableStateFlow::new(initial.notify_settings.clone()),
+                two_step: MutableStateFlow::new(initial.two_step.clone()),
                 expression_picker: MutableStateFlow::new(Arc::new(
                     initial.expression_picker.clone(),
                 )),
@@ -450,16 +466,19 @@ impl TelegramRepository {
             self.inner.chat_info.set(snap.chat_info.clone());
             self.inner.chat_settings.set(snap.chat_settings.clone());
             self.inner.chat_invites.set(snap.chat_invites.clone());
+            self.inner.admin_log.set(snap.admin_log.clone());
             self.inner
                 .group_moderation
                 .set(snap.group_moderation.clone());
         }
         if dirty.intersects(DirtySlices::ACCOUNT_SETTINGS) {
             self.inner.blocked.set(Arc::clone(&snap.blocked));
+            self.inner.two_step.set(snap.two_step.clone());
             self.inner.sessions.set(sessions_slice_from(snap));
             self.inner
                 .self_extended_profile
                 .set(snap.self_extended_profile.clone());
+            self.inner.notify_settings.set(snap.notify_settings.clone());
         }
         if dirty.intersects(DirtySlices::EXPRESSION) {
             self.inner
@@ -477,6 +496,9 @@ impl TelegramRepository {
         }
         if dirty.intersects(DirtySlices::CALENDAR) {
             self.inner.calendar.set(snap.calendar.clone());
+        }
+        if dirty.intersects(DirtySlices::INSTANT_VIEW) {
+            self.inner.instant_view.set(snap.instant_view.clone());
         }
         if dirty.intersects(DirtySlices::DOWNLOADS) {
             self.inner.downloads.set(Arc::clone(&snap.downloads));
@@ -534,6 +556,10 @@ impl TelegramRepository {
         self.inner.send_as.as_state_flow()
     }
 
+    pub(crate) fn instant_view(&self) -> StateFlow<crangram_client::InstantViewState> {
+        self.inner.instant_view.as_state_flow()
+    }
+
     pub(crate) fn can_send_when_online(&self) -> StateFlow<bool> {
         self.inner.can_send_when_online.as_state_flow()
     }
@@ -564,6 +590,10 @@ impl TelegramRepository {
         self.inner.chat_invites.as_state_flow()
     }
 
+    pub(crate) fn admin_log(&self) -> StateFlow<crangram_client::AdminLogState> {
+        self.inner.admin_log.as_state_flow()
+    }
+
     pub(crate) fn group_moderation(&self) -> StateFlow<crangram_client::GroupModerationState> {
         self.inner.group_moderation.as_state_flow()
     }
@@ -575,6 +605,14 @@ impl TelegramRepository {
     pub(crate) fn report_flow(&self) -> StateFlow<Option<ReportFlow>> {
         self.inner.report_flow.as_state_flow()
     }
+    pub(crate) fn notify_settings(&self) -> StateFlow<NotifySettingsState> {
+        self.inner.notify_settings.as_state_flow()
+    }
+
+    pub(crate) fn two_step(&self) -> StateFlow<crangram_client::TwoStepState> {
+        self.inner.two_step.as_state_flow()
+    }
+
     pub(crate) fn sessions(&self) -> StateFlow<SessionsSlice> {
         self.inner.sessions.as_state_flow()
     }
