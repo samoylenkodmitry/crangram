@@ -1143,6 +1143,15 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
                 }
             }
         }
+        enums::Update::DialogFilter(u) => {
+            super::folders::on_update_dialog_filter(c, u.id, u.filter.as_ref());
+        }
+        enums::Update::DialogFilterOrder(u) => {
+            super::folders::on_update_dialog_filter_order(c, &u.order);
+        }
+        enums::Update::DialogFilters(_) => {
+            super::folders::on_update_dialog_filters(c);
+        }
         enums::Update::PinnedDialogs(u) => {
             let folder_id = u.folder_id.unwrap_or(0);
             let pinned_keys: Vec<i64> = u

@@ -15,6 +15,7 @@ mod draft_target;
 pub use draft_target::DraftTarget;
 mod expressions;
 mod file_reference;
+mod folders;
 mod forwarding;
 mod global_search;
 mod jump_date;
@@ -145,6 +146,13 @@ pub(crate) enum PendingRpc {
     GetPeerDialogs,
     DialogMark(dialog_mark::Request),
     GetDialogFilters,
+    UpdateDialogFilter {
+        id: i32,
+        saved: Option<Box<crate::FolderRule>>,
+    },
+    UpdateDialogFiltersOrder {
+        order: Vec<i32>,
+    },
     GetContacts,
     SearchContacts,
     SearchMembers {
@@ -404,6 +412,7 @@ pub struct TelegramClient {
     pub(crate) contact_search_results: Vec<ContactSummary>,
     pub(crate) folders: Vec<FolderTab>,
     pub(crate) dialog_filters: Vec<DialogFilterRule>,
+    pub(crate) folder_manager: crate::FolderManagerState,
     pub(crate) active_folder_id: i32,
     pub(crate) active_chat: Option<ChatId>,
     pub(crate) search_results: Vec<DialogSummary>,
@@ -591,6 +600,7 @@ impl TelegramClient {
             contact_search_results: Vec::new(),
             folders,
             dialog_filters: Vec::new(),
+            folder_manager: crate::FolderManagerState::default(),
             active_folder_id: 0,
             active_chat: None,
             search_results: Vec::new(),
@@ -670,6 +680,9 @@ impl TelegramClient {
                 self.active_folder_id = folder_id;
                 self.mark_dirty_slices(DirtySlices::DIALOGS);
             }
+            ClientCommand::SaveFolder(rule) => folders::handle_save_folder(self, rule),
+            ClientCommand::DeleteFolder(id) => folders::handle_delete_folder(self, id),
+            ClientCommand::ReorderFolders(order) => folders::handle_reorder_folders(self, order),
             ClientCommand::Scheduled(chat, action) => scheduled::dispatch(self, chat, action),
             ClientCommand::Discussion(target, action) => discussion::dispatch(self, target, action),
             ClientCommand::OpenChat(chat) => {
@@ -1200,6 +1213,7 @@ impl TelegramClient {
                 dialog_mark::disconnected(self);
                 blocked::disconnected(self);
                 polls::on_disconnect(self);
+                folders::on_disconnect(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
                 self.dialogs_loading = false;
@@ -1258,6 +1272,12 @@ impl TelegramClient {
             PendingRpc::DialogMark(request) => request.on_result(self, body),
             PendingRpc::GetPeerDialogs => sync::on_peer_dialogs(self, body),
             PendingRpc::GetDialogFilters => sync::on_dialog_filters(self, body),
+            PendingRpc::UpdateDialogFilter { id, saved } => {
+                folders::on_folder_updated(self, id, saved, body);
+            }
+            PendingRpc::UpdateDialogFiltersOrder { order } => {
+                folders::on_folders_reordered(self, order, body);
+            }
             PendingRpc::GetContacts => sync::on_contacts(self, body),
             PendingRpc::SearchMembers { chat } => member_directory::receive(self, chat, body),
             PendingRpc::SearchContacts => sync::on_contact_search(self, body),
@@ -1640,6 +1660,10 @@ impl TelegramClient {
                 self.mark_dirty();
                 return;
             }
+            PendingRpc::UpdateDialogFilter { .. } | PendingRpc::UpdateDialogFiltersOrder { .. } => {
+                folders::on_folder_rpc_error(self, &error);
+                return;
+            }
             PendingRpc::RequestCall | PendingRpc::AcceptCall | PendingRpc::ConfirmCall => {
                 voip::on_call_rpc_error(self, format_rpc_error(&error));
                 return;
@@ -1822,6 +1846,8 @@ impl TelegramClient {
             self.cached_snapshot.folder_pages = folder_pages;
             self.cached_snapshot.folders = self.folders.clone();
             self.cached_snapshot.active_folder_id = self.active_folder_id;
+            self.cached_snapshot.folder_rules = folders::snapshot_folder_rules(self);
+            self.cached_snapshot.folder_manager = self.folder_manager.clone();
             self.cached_snapshot.dialogs = dialogs;
             self.cached_snapshot.contacts = self.contacts.clone();
             self.cached_snapshot
@@ -2135,6 +2161,8 @@ fn empty_snapshot() -> AppSnapshot {
         },
         profile: None,
         folders: Vec::new(),
+        folder_rules: Vec::new(),
+        folder_manager: crate::FolderManagerState::default(),
         active_folder_id: 0,
         dialogs: Vec::new(),
         folder_pages: Vec::new(),

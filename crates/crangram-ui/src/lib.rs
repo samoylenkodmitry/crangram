@@ -20,6 +20,7 @@ mod drop_handler;
 mod dye;
 mod expression_picker;
 mod file_progress;
+mod folder_manager_dialog;
 mod folder_tabs;
 mod forum_topics;
 mod forward_dialog;

@@ -19,6 +19,7 @@ mod verification;
 mod blocked;
 mod dialog_mark;
 mod dialogs;
+mod folders;
 #[path = "../support/forum.rs"]
 mod forum;
 mod global_search;
