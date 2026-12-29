@@ -733,12 +733,44 @@ impl ChatViewModel {
         }
     }
 
-    pub(crate) fn on_toggle_reaction(&self, chat: ChatId, message_id: i64, emoji: String) {
+    pub(crate) fn reactions(&self) -> StateFlow<crate::data::ReactionsSlice> {
+        self.telegram.reactions()
+    }
+
+    pub(crate) fn on_toggle_reaction(
+        &self,
+        chat: ChatId,
+        message_id: i64,
+        reaction: crangram_client::ReactionKind,
+    ) {
         self.telegram.dispatch(ClientCommand::ToggleReaction {
             chat,
             message_id,
-            emoji,
+            reaction,
         });
+    }
+
+    pub(crate) fn on_load_reaction_catalog(&self) {
+        self.telegram.dispatch(ClientCommand::LoadReactionCatalog);
+    }
+
+    pub(crate) fn on_load_message_reactions(
+        &self,
+        chat: ChatId,
+        message_id: i64,
+        filter: Option<crangram_client::ReactionKind>,
+        offset: Option<String>,
+    ) {
+        self.telegram.dispatch(ClientCommand::LoadMessageReactions {
+            chat,
+            message_id,
+            filter,
+            offset,
+        });
+    }
+
+    pub(crate) fn on_clear_message_reactions(&self) {
+        self.telegram.dispatch(ClientCommand::ClearMessageReactions);
     }
 
     pub(crate) fn on_vote_poll(&self, chat: ChatId, message_id: i64, options: Vec<Vec<u8>>) {

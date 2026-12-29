@@ -44,6 +44,11 @@ mod pinned;
 pub use pinned::PinnedListState;
 pub mod polls;
 pub mod qr;
+mod reactions;
+pub use reactions::{
+    AllowedReactions, CUSTOM_EMOJI_FALLBACK, DEFAULT_QUICK_REACTIONS, MessageReactionsListView,
+    ReactionCatalogView, ReactionKind, ReactionOption, ReactionPeerView,
+};
 mod rich_message;
 pub mod rich_text;
 pub mod scheduled;

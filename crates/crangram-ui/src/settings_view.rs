@@ -177,6 +177,7 @@ pub(crate) fn SettingsDialog(
                                     .test_tag("settings-blocked"),
                                 move || vm.get().on_open_blocked(),
                             );
+                            crate::reaction_picker::DefaultQuickReactionCard(vm, palette);
                             if show_api_editor.get() {
                                 ApiReconfigCard(info.saved_api_id, palette, vm, move || {
                                     show_api_editor.set(false);

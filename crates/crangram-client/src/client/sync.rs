@@ -20,9 +20,9 @@ use crate::{
     updates::{
         AccountKind, SyncState, build_poll_attachment, extract_chat_message, extract_chat_record,
         extract_contact_summary, extract_dialog_filter_rule, extract_dialog_summary,
-        extract_peer_avatar_target, extract_reactions, extract_typing_label, extract_user_record,
-        extract_webpage_from_page, format_user_status, message_date, peer_to_chat_id,
-        pending_webpage_id,
+        extract_peer_avatar_target, extract_reactions_with_alts, extract_typing_label,
+        extract_user_record, extract_webpage_from_page, format_user_status, message_date,
+        peer_to_chat_id, pending_webpage_id,
     },
 };
 
@@ -1282,7 +1282,8 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
         enums::Update::SavedReactionTags(_) => super::saved::refresh_tags(c),
         enums::Update::MessageReactions(u) => {
             let chat = peer_to_chat_id(&u.peer);
-            let reactions = extract_reactions(&u.reactions);
+            let reactions = extract_reactions_with_alts(&u.reactions, &c.custom_emoji_alts);
+            let custom_ids: Vec<i64> = reactions.iter().filter_map(|r| r.custom_emoji_id).collect();
             if let Some(list) = c.messages.get_mut(&chat.stable_key())
                 && let Some(msg) = list.iter_mut().find(|m| m.id == i64::from(u.msg_id))
             {
@@ -1290,6 +1291,7 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
                 c.mark_dirty();
             }
             super::discussion::on_remote_reactions(c, chat, i64::from(u.msg_id), &reactions);
+            super::reactions::request_missing_custom_emojis(c, custom_ids);
         }
         enums::Update::WebPage(u) => {
             c.sync.apply_pts(u.pts);
@@ -1502,6 +1504,21 @@ pub(crate) fn ingest_message(
     let Some(mut extracted) = extract_chat_message(msg, &c.users, &c.chats, now_secs) else {
         return;
     };
+    let mut missing_custom = Vec::new();
+    for rx in &mut extracted.message.reactions {
+        if let Some(id) = rx.custom_emoji_id {
+            if let Some(alt) = c.custom_emoji_alts.get(&id)
+                && !alt.is_empty()
+            {
+                rx.emoji.clone_from(alt);
+            } else if !missing_custom.contains(&id) {
+                missing_custom.push(id);
+            }
+        }
+    }
+    if !missing_custom.is_empty() {
+        super::reactions::request_missing_custom_emojis(c, missing_custom);
+    }
     if let enums::Message::Message(m) = msg
         && let Some(wp_id) = pending_webpage_id(m.media.as_ref())
     {

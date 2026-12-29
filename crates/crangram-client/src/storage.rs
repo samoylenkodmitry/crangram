@@ -48,6 +48,7 @@ pub const PREFS_KEY: &str = "prefs";
 pub const GLASS_KEY: &str = "glass_optics";
 /// Key of the text that names the look of the app.
 pub const APPEARANCE_KEY: &str = "appearance";
+const DEFAULT_REACTION_KEY: &str = "default_reaction";
 
 /// Key prefix for cached downloaded media blobs.
 pub const MEDIA_KEY_PREFIX: &str = "media_";
@@ -544,6 +545,40 @@ pub fn load_appearance() -> Result<Option<String>, ClientError> {
 /// Persists the text that names the look of the app and flushes durable storage.
 pub fn save_appearance(text: &str) -> Result<(), ClientError> {
     write_and_flush(APPEARANCE_KEY, text.as_bytes())
+}
+
+/// Loads the persisted default quick reaction, or `None` when not saved yet.
+pub fn load_default_reaction() -> Result<Option<crate::ReactionKind>, ClientError> {
+    let Some(bytes) = blob_store().read(STORE_NAMESPACE, DEFAULT_REACTION_KEY)? else {
+        return Ok(None);
+    };
+    let mut r = SliceReader::new(&bytes);
+    match r.u8()? {
+        0 => Ok(Some(crate::ReactionKind::Emoji(r.string()?))),
+        1 => Ok(Some(crate::ReactionKind::CustomEmoji(r.i64()?))),
+        _ => Err(ClientError::InvalidState("invalid default reaction tag")),
+    }
+}
+
+/// Persists the account's default quick reaction and flushes durable storage.
+pub fn save_default_reaction(reaction: &crate::ReactionKind) -> Result<(), ClientError> {
+    let mut out = Vec::with_capacity(16);
+    match reaction {
+        crate::ReactionKind::Emoji(emoji) => {
+            out.push(0);
+            write_string(&mut out, emoji);
+        }
+        crate::ReactionKind::CustomEmoji(id) => {
+            out.push(1);
+            out.extend_from_slice(&id.to_le_bytes());
+        }
+    }
+    write_and_flush(DEFAULT_REACTION_KEY, &out)
+}
+
+/// Removes the persisted default quick reaction on logout.
+pub fn clear_default_reaction() -> Result<(), ClientError> {
+    remove_and_flush(DEFAULT_REACTION_KEY)
 }
 
 fn load_text(key: &str) -> Result<Option<String>, ClientError> {
@@ -1072,6 +1107,13 @@ fn write_reactions(out: &mut Vec<u8>, reactions: &[MessageReaction]) {
         write_string(out, &rx.emoji);
         out.extend_from_slice(&rx.count.to_le_bytes());
         out.push(u8::from(rx.chosen));
+        match rx.custom_emoji_id {
+            Some(id) => {
+                out.push(1);
+                out.extend_from_slice(&id.to_le_bytes());
+            }
+            None => out.push(0),
+        }
     }
 }
 
@@ -1081,10 +1123,15 @@ fn read_reactions(r: &mut SliceReader<'_>) -> Result<Vec<MessageReaction>, Clien
         .min(MAX_STORED_ITEMS);
     let mut out = Vec::with_capacity(count);
     for _ in 0..count {
+        let emoji = r.string()?;
+        let count = r.u32()?;
+        let chosen = r.bool_u8()?;
+        let custom_emoji_id = if r.bool_u8()? { Some(r.i64()?) } else { None };
         out.push(MessageReaction {
-            emoji: r.string()?,
-            count: r.u32()?,
-            chosen: r.bool_u8()?,
+            emoji,
+            custom_emoji_id,
+            count,
+            chosen,
         });
     }
     Ok(out)

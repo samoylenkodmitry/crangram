@@ -1627,14 +1627,43 @@ pub fn base64url_encode(data: &[u8]) -> String {
 /// Converts a TL `MessageReactions` payload into UI reaction pills.
 #[must_use]
 pub fn extract_reactions(reactions: &types::MessageReactions) -> Vec<MessageReaction> {
+    extract_reactions_with_alts(reactions, &HashMap::new())
+}
+
+pub(crate) fn extract_reactions_with_alts(
+    reactions: &types::MessageReactions,
+    custom_alts: &HashMap<i64, String>,
+) -> Vec<MessageReaction> {
     let mut out = Vec::with_capacity(reactions.results.len());
     for item in &reactions.results {
-        if let enums::Reaction::Emoji(e) = &item.reaction {
-            out.push(MessageReaction {
-                emoji: e.emoticon.clone(),
-                count: u32::try_from(item.count.max(0)).unwrap_or(0),
-                chosen: item.chosen_order.is_some(),
-            });
+        let count = u32::try_from(item.count.max(0)).unwrap_or(0);
+        let chosen = item.chosen_order.is_some();
+        match &item.reaction {
+            enums::Reaction::Emoji(e) if !e.emoticon.is_empty() => {
+                out.push(MessageReaction {
+                    emoji: e.emoticon.clone(),
+                    custom_emoji_id: None,
+                    count,
+                    chosen,
+                });
+            }
+            enums::Reaction::CustomEmoji(c) if c.document_id != 0 => {
+                let emoji = custom_alts
+                    .get(&c.document_id)
+                    .filter(|alt| !alt.is_empty())
+                    .cloned()
+                    .unwrap_or_else(|| crate::CUSTOM_EMOJI_FALLBACK.to_owned());
+                out.push(MessageReaction {
+                    emoji,
+                    custom_emoji_id: Some(c.document_id),
+                    count,
+                    chosen,
+                });
+            }
+            enums::Reaction::Empty(_)
+            | enums::Reaction::Emoji(_)
+            | enums::Reaction::CustomEmoji(_)
+            | enums::Reaction::Paid(_) => {}
         }
     }
     out

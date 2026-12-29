@@ -10,6 +10,7 @@ mod member_directory;
 mod notifications;
 mod photos;
 mod pinned_list;
+mod reactions;
 mod registration;
 mod search_dates;
 mod search_filters;

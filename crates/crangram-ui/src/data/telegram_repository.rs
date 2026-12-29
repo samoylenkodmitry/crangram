@@ -4,7 +4,8 @@ use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
 use coroflow::{MainScope, MutableSharedFlow, MutableStateFlow, SharedFlow, StateFlow};
 use crangram_client::{
-    BlockedPeers, DirectorySearch, Discussion, ScheduledOutbox, ScheduledSend, TelegramClient,
+    AllowedReactions, BlockedPeers, DirectorySearch, Discussion, MessageReactionsListView,
+    ReactionCatalogView, ScheduledOutbox, ScheduledSend, TelegramClient,
     model::{
         AccountProfile, ActiveSessionSummary, AppSnapshot, AuthStage, ChatId, ChatInfoView,
         ChatMessage, ClientCommand, ConnectionStatus, ContactSummary, DialogSummary, DirtySlices,
@@ -98,6 +99,13 @@ pub(crate) struct RecordingSlice {
     pub(crate) recording_level: f32,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct ReactionsSlice {
+    pub(crate) active_chat_reactions: AllowedReactions,
+    pub(crate) catalog: ReactionCatalogView,
+    pub(crate) message_reactions: Option<MessageReactionsListView>,
+}
+
 fn auth_slice_from(snap: &AppSnapshot) -> AuthSlice {
     AuthSlice {
         auth: snap.auth.clone(),
@@ -163,6 +171,14 @@ fn recording_slice_from(snap: &AppSnapshot) -> RecordingSlice {
     }
 }
 
+fn reactions_slice_from(snap: &AppSnapshot) -> ReactionsSlice {
+    ReactionsSlice {
+        active_chat_reactions: snap.active_chat_reactions.clone(),
+        catalog: snap.reaction_catalog.clone(),
+        message_reactions: snap.message_reactions.clone(),
+    }
+}
+
 struct TelegramRepositoryInner {
     client: RefCell<Option<TelegramClient>>,
     auth: MutableStateFlow<AuthSlice>,
@@ -180,6 +196,7 @@ struct TelegramRepositoryInner {
     blocked: MutableStateFlow<Arc<BlockedPeers>>,
     expression_picker: MutableStateFlow<Arc<ExpressionPickerState>>,
     messages: MutableStateFlow<MessagesSlice>,
+    reactions: MutableStateFlow<ReactionsSlice>,
     call: MutableStateFlow<Option<VoipCallView>>,
     recording: MutableStateFlow<RecordingSlice>,
     banner: MutableStateFlow<Option<String>>,
@@ -214,6 +231,7 @@ impl TelegramRepository {
         let blocked = Arc::clone(&client.snapshot_ref().blocked);
         let expression_picker = Arc::new(client.snapshot_ref().expression_picker.clone());
         let messages = messages_slice_from(client.snapshot_ref());
+        let reactions = reactions_slice_from(client.snapshot_ref());
         let call = client.snapshot_ref().active_call.clone();
         let recording = recording_slice_from(client.snapshot_ref());
         let banner = client.snapshot_ref().status_banner.clone();
@@ -237,6 +255,7 @@ impl TelegramRepository {
                 blocked: MutableStateFlow::new(blocked),
                 expression_picker: MutableStateFlow::new(expression_picker),
                 messages: MutableStateFlow::new(messages),
+                reactions: MutableStateFlow::new(reactions),
                 call: MutableStateFlow::new(call),
                 recording: MutableStateFlow::new(recording),
                 banner: MutableStateFlow::new(banner),
@@ -273,6 +292,7 @@ impl TelegramRepository {
                     initial.expression_picker.clone(),
                 )),
                 messages: MutableStateFlow::new(messages_slice_from(&initial)),
+                reactions: MutableStateFlow::new(reactions_slice_from(&initial)),
                 call: MutableStateFlow::new(initial.active_call.clone()),
                 recording: MutableStateFlow::new(recording_slice_from(&initial)),
                 banner: MutableStateFlow::new(initial.status_banner.clone()),
@@ -386,6 +406,13 @@ impl TelegramRepository {
             self.inner.messages.set(messages_slice_from(snap));
             self.inner.poll_voters.set(snap.poll_voters.clone());
         }
+        if dirty.intersects(
+            DirtySlices::REACTIONS
+                .union(DirtySlices::ACTIVE_CHAT)
+                .union(DirtySlices::MESSAGES),
+        ) {
+            self.inner.reactions.set(reactions_slice_from(snap));
+        }
         if dirty.intersects(DirtySlices::SCHEDULED) {
             self.inner.outbox.set(snap.outbox.clone());
             self.inner.scheduled_send.set(snap.scheduled_send);
@@ -492,6 +519,10 @@ impl TelegramRepository {
 
     pub(crate) fn messages(&self) -> StateFlow<MessagesSlice> {
         self.inner.messages.as_state_flow()
+    }
+
+    pub(crate) fn reactions(&self) -> StateFlow<ReactionsSlice> {
+        self.inner.reactions.as_state_flow()
     }
 
     pub(crate) fn call(&self) -> StateFlow<Option<VoipCallView>> {

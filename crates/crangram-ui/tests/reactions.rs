@@ -1,0 +1,221 @@
+//! Headless UI verification for chat allowed reactions, expanded custom-emoji picker,
+//! paginated reaction participants list, and Settings default quick reaction (`M06`).
+
+#![cfg(feature = "preview")]
+
+#[path = "support/scroll.rs"]
+mod scroll;
+mod support;
+
+use std::{cell::RefCell, rc::Rc};
+
+use crangram_client::{
+    AllowedReactions, ChatId, ClientCommand, MessageReaction, MessageReactionsListView,
+    ReactionCatalogView, ReactionKind, ReactionOption, ReactionPeerView,
+};
+use scroll::scroll_to;
+use support::{CHAT, conversation, render};
+
+#[test]
+fn restricted_chat_quick_bar_and_expanded_picker_enforce_allowed_and_custom_emoji() {
+    const CUSTOM_ID: i64 = 777_001;
+    let commands = Rc::new(RefCell::new(Vec::<ClientCommand>::new()));
+    let sink = Rc::clone(&commands);
+
+    let mut snap = conversation();
+    snap.active_chat_reactions = AllowedReactions::Some(vec![
+        ReactionKind::emoji("🔥"),
+        ReactionKind::CustomEmoji(CUSTOM_ID),
+    ]);
+    snap.reaction_catalog = ReactionCatalogView {
+        default_reaction: ReactionKind::emoji("👍"),
+        default_label: "👍".into(),
+        recent: vec![ReactionOption {
+            reaction: ReactionKind::CustomEmoji(CUSTOM_ID),
+            label: "🚀".into(),
+            title: "Rocket".into(),
+            available_free: false,
+        }],
+        available: vec![
+            ReactionOption {
+                reaction: ReactionKind::emoji("👍"),
+                label: "👍".into(),
+                title: "Thumbs Up".into(),
+                available_free: true,
+            },
+            ReactionOption {
+                reaction: ReactionKind::emoji("🔥"),
+                label: "🔥".into(),
+                title: "Fire".into(),
+                available_free: true,
+            },
+        ],
+        loading: false,
+        saving_default: false,
+        error: None,
+    };
+
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+    assert!(robot.find_by_text("12:00").click());
+    robot.wait_for_motion();
+
+    // Quick bar shows ONLY allowed reactions (recent custom emoji 🚀 + allowed 🔥), never disallowed 👍.
+    robot.find_by_tag("reaction-quick-bar").assert_exists();
+    robot.find_by_tag("quick-reaction-0").assert_exists();
+    robot.find_by_tag("quick-reaction-1").assert_exists();
+    assert!(!robot.find_by_tag("quick-reaction-2").exists());
+
+    // Expanding loads catalog and picking custom emoji option dispatches ReactionKind::CustomEmoji.
+    assert!(robot.find_by_tag("reaction-expand-btn").click());
+    robot.wait_for_motion();
+    assert!(
+        commands
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::LoadReactionCatalog))
+    );
+    robot
+        .find_by_tag("reaction-expanded-picker")
+        .assert_exists();
+    assert!(robot.find_by_tag("reaction-option-0").click());
+    robot.wait_for_motion();
+
+    assert!(commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::ToggleReaction {
+            chat,
+            message_id: 1,
+            reaction: ReactionKind::CustomEmoji(CUSTOM_ID),
+        } if *chat == CHAT
+    )));
+}
+
+#[test]
+fn disabled_reactions_chat_hides_quick_bar() {
+    let mut snap = conversation();
+    snap.active_chat_reactions = AllowedReactions::None;
+    let mut robot = render(snap, |_| {});
+    assert!(robot.find_by_text("12:00").click());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("reaction-quick-bar").exists());
+}
+
+#[test]
+fn reaction_participants_panel_filters_paginates_and_opens_profile() {
+    let reactor = ChatId::User(202);
+    let commands = Rc::new(RefCell::new(Vec::<ClientCommand>::new()));
+    let sink = Rc::clone(&commands);
+
+    let mut snap = conversation();
+    snap.active_messages[0].reactions = vec![
+        MessageReaction {
+            emoji: "🔥".into(),
+            custom_emoji_id: None,
+            count: 2,
+            chosen: true,
+        },
+        MessageReaction {
+            emoji: "🚀".into(),
+            custom_emoji_id: Some(777_001),
+            count: 1,
+            chosen: false,
+        },
+    ];
+    snap.message_reactions = Some(MessageReactionsListView {
+        chat: CHAT,
+        message_id: 1,
+        filter: None,
+        total_count: 3,
+        entries: vec![ReactionPeerView {
+            peer_id: reactor,
+            display_name: "Mila".into(),
+            reaction: ReactionKind::emoji("🔥"),
+            reaction_label: "🔥".into(),
+            date: 1_700_000_500,
+            time_label: "12:05".into(),
+            is_self: false,
+        }],
+        next_offset: Some("cursor_2".into()),
+        loading: false,
+        error: None,
+    });
+
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+    assert!(robot.find_by_text("12:00").click());
+    robot.wait_for_motion();
+
+    robot.find_by_tag("msg-action-reactions").assert_exists();
+    robot
+        .find_by_tag("reaction-participants-panel")
+        .assert_exists();
+    robot.find_by_text("Mila").assert_exists();
+
+    // Filter by custom emoji pill.
+    assert!(robot.find_by_tag("reaction-filter-1").click());
+    robot.wait_for_motion();
+    assert!(commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::LoadMessageReactions {
+            chat,
+            message_id: 1,
+            filter: Some(ReactionKind::CustomEmoji(777_001)),
+            offset: None,
+        } if *chat == CHAT
+    )));
+
+    // Load next page using next_offset.
+    assert!(robot.find_by_tag("reaction-participants-more").click());
+    robot.wait_for_motion();
+    assert!(commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::LoadMessageReactions {
+            chat,
+            message_id: 1,
+            offset: Some(off),
+            ..
+        } if *chat == CHAT && off == "cursor_2"
+    )));
+
+    // Tapping a reactor opens their profile.
+    assert!(robot.find_by_tag("reaction-peer-0").click());
+    robot.wait_for_motion();
+    assert!(
+        commands
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::OpenChatInfo(peer) if *peer == reactor))
+    );
+}
+
+#[test]
+fn settings_default_quick_reaction_loads_catalog_and_saves_choice() {
+    let commands = Rc::new(RefCell::new(Vec::<ClientCommand>::new()));
+    let sink = Rc::clone(&commands);
+    let mut snap = conversation();
+    snap.active_chat = None;
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+
+    assert!(robot.find_by_tag("open-settings-btn").click());
+    robot.wait_for_motion();
+    scroll_to(&mut robot, "settings-default-reaction-toggle", 600.0);
+    assert!(
+        robot
+            .find_by_tag("settings-default-reaction-toggle")
+            .click()
+    );
+    robot.wait_for_motion();
+    assert!(
+        commands
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::LoadReactionCatalog))
+    );
+
+    scroll_to(&mut robot, "settings-default-reaction-opt-1", 600.0);
+    assert!(robot.find_by_tag("settings-default-reaction-opt-1").click());
+    robot.wait_for_motion();
+    assert!(commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::SetDefaultReaction(ReactionKind::Emoji(e)) if e == "❤️"
+    )));
+}

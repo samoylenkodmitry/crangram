@@ -170,6 +170,8 @@ impl DirtySlices {
     pub const CALENDAR: Self = Self(1 << 16);
     /// A file loaded more of its parts, began or ended.
     pub const DOWNLOADS: Self = Self(1 << 15);
+    /// Reaction catalog, chat reaction policy, or participant list changed.
+    pub const REACTIONS: Self = Self(1 << 17);
     /// Every snapshot domain changed.
     pub const ALL: Self = Self(u32::MAX);
 
@@ -484,12 +486,25 @@ pub struct TextSpan {
 /// Reaction pill shown below a message bubble.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MessageReaction {
-    /// Emoji glyph.
+    /// Visible emoji glyph (or resolved alt emoji for custom emoji reactions).
     pub emoji: String,
+    /// Custom emoji document identifier when this reaction is a Telegram custom emoji.
+    pub custom_emoji_id: Option<i64>,
     /// Total reaction count.
     pub count: u32,
-    /// Whether the current user reacted with this emoji.
+    /// Whether the current user reacted with this reaction.
     pub chosen: bool,
+}
+
+impl MessageReaction {
+    /// Returns the wire reaction identity corresponding to this reaction pill.
+    #[must_use]
+    pub fn reaction_kind(&self) -> crate::ReactionKind {
+        match self.custom_emoji_id {
+            Some(id) => crate::ReactionKind::CustomEmoji(id),
+            None => crate::ReactionKind::Emoji(self.emoji.clone()),
+        }
+    }
 }
 
 /// One selectable option inside a Telegram poll message.
@@ -1557,6 +1572,12 @@ pub struct AppSnapshot {
     pub calendar: Option<Arc<crate::CalendarPage>>,
     /// Whether dark theme preference is enabled (`None` = follow OS).
     pub dark_theme_override: Option<bool>,
+    /// Active chat's allowed reaction policy.
+    pub active_chat_reactions: crate::AllowedReactions,
+    /// Synchronized reaction catalog (default quick reaction, recent, and available emojis).
+    pub reaction_catalog: crate::ReactionCatalogView,
+    /// Loaded participant list for the inspected message's reactions, if open.
+    pub message_reactions: Option<crate::MessageReactionsListView>,
     /// Whether more dialogs are available on the server past the loaded slice.
     pub has_more_dialogs: bool,
     /// Whether an additional page of dialogs is currently loading.
@@ -1726,15 +1747,32 @@ pub enum ClientCommand {
         /// Message IDs to delete.
         message_ids: Vec<i64>,
     },
-    /// Toggles an emoji reaction on a cloud message.
+    /// Toggles a standard or custom emoji reaction on a cloud message.
     ToggleReaction {
         /// Target chat.
         chat: ChatId,
         /// Message ID.
         message_id: i64,
-        /// Emoji string.
-        emoji: String,
+        /// Reaction to toggle.
+        reaction: crate::ReactionKind,
     },
+    /// Loads Telegram's available reactions, recent choices, and active chat reaction policy.
+    LoadReactionCatalog,
+    /// Sets the account default quick reaction (`messages.setDefaultReaction`).
+    SetDefaultReaction(crate::ReactionKind),
+    /// Loads participants who reacted to a message (`messages.getMessageReactionsList`).
+    LoadMessageReactions {
+        /// Target chat.
+        chat: ChatId,
+        /// Target message ID.
+        message_id: i64,
+        /// Optional filter for a specific reaction.
+        filter: Option<crate::ReactionKind>,
+        /// Pagination offset returned by the previous page.
+        offset: Option<String>,
+    },
+    /// Dismisses the open message reaction participant list.
+    ClearMessageReactions,
     /// Sends a file or image attachment chosen via `cranpose_services` picker.
     SendAttachment {
         /// Target chat.
