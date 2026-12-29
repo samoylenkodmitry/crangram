@@ -58,6 +58,7 @@ mod pinned;
 mod polls;
 mod privacy;
 mod profile_media;
+mod proxy_diagnostics;
 mod reactions;
 mod reporting;
 mod scheduled;
@@ -1054,6 +1055,9 @@ pub(crate) enum PendingRpc {
         seq: u64,
         network: crate::NetworkKind,
     },
+    GetNearestDcDiag {
+        seq: u64,
+    },
 }
 
 pub(crate) struct ActiveCall {
@@ -1281,6 +1285,7 @@ pub struct TelegramClient {
     pub(crate) bot_ext: bot_extensions::BotExtensionsRuntime,
     pub(crate) emoji_suggestions: emoji_suggestions::EmojiSuggestionsRuntime,
     pub(crate) data_usage: data_usage::DataUsageRuntime,
+    pub(crate) proxy_diag: proxy_diagnostics::ProxyDiagnosticsRuntime,
     dirty_rebuild: DirtySlices,
     dirty_publish: DirtySlices,
     cached_snapshot: AppSnapshot,
@@ -1649,6 +1654,7 @@ impl TelegramClient {
             bot_ext: bot_extensions::BotExtensionsRuntime::default(),
             emoji_suggestions: emoji_suggestions::EmojiSuggestionsRuntime::default(),
             data_usage: data_usage::DataUsageRuntime::default(),
+            proxy_diag: proxy_diagnostics::ProxyDiagnosticsRuntime::default(),
             dirty_rebuild: DirtySlices::ALL,
             dirty_publish: DirtySlices::ALL,
             cached_snapshot: empty_snapshot(),
@@ -3008,6 +3014,30 @@ impl TelegramClient {
             ClientCommand::ResetDataUsage => {
                 data_usage::handle_reset_usage(self);
             }
+            ClientCommand::AddProxy(draft) => {
+                proxy_diagnostics::handle_add_proxy(self, draft);
+            }
+            ClientCommand::RemoveProxy(id) => {
+                proxy_diagnostics::handle_remove_proxy(self, id);
+            }
+            ClientCommand::SelectProxy(id) => {
+                proxy_diagnostics::handle_select_proxy(self, id);
+            }
+            ClientCommand::SetUseProxy(action) => {
+                proxy_diagnostics::handle_set_use_proxy(self, action);
+            }
+            ClientCommand::SetProxyNetworkProfile(profile) => {
+                proxy_diagnostics::handle_set_network_profile(self, profile);
+            }
+            ClientCommand::ProbeProxy(id) => {
+                proxy_diagnostics::handle_probe_proxy(self, id);
+            }
+            ClientCommand::RunConnectionDiagnostics => {
+                proxy_diagnostics::handle_run_diagnostics(self);
+            }
+            ClientCommand::RecoverStaleAccess => {
+                proxy_diagnostics::handle_recover_stale_access(self);
+            }
             ClientCommand::LoadFavedAndRecentStickers => {
                 stickers_gifs::handle_load_faved_and_recent_stickers(self);
             }
@@ -3171,6 +3201,7 @@ impl TelegramClient {
             self.handle_dc_event(event, now_ms);
         }
         transfers::tick_media_links(self, now_ms);
+        proxy_diagnostics::tick_probe(self, now_ms);
 
         if self.link.is_ready() {
             transfers::pump_media_transfers(self);
@@ -3262,6 +3293,7 @@ impl TelegramClient {
                 self.config_loaded = false;
                 self.config_failed = false;
                 transfers::request_config_if_needed(self);
+                proxy_diagnostics::note_ready(self);
                 if matches!(self.auth_stage, AuthStage::Authorized) {
                     self.pending_auth_retry = None;
                     self.connection = ConnectionStatus::Syncing;
@@ -3284,11 +3316,13 @@ impl TelegramClient {
             }
             DcEvent::Update(bytes) => sync::handle_updates_bytes(self, &bytes, now_ms),
             DcEvent::AuthKeyInvalid { .. } => {
+                proxy_diagnostics::note_stale_access(self, "AUTH_KEY_INVALID".to_owned());
                 auth::clear_local_auth_state(self);
                 self.status_banner = Some("Session expired; please sign in again".to_owned());
                 self.mark_dirty();
             }
             DcEvent::Disconnected { reason, .. } => {
+                proxy_diagnostics::note_disconnect(self, &reason);
                 self.connection = ConnectionStatus::Error(reason);
                 inactivity::disconnected(self);
                 auth::disconnected(self);
@@ -3332,6 +3366,7 @@ impl TelegramClient {
                 bot_extensions::on_disconnect(self);
                 emoji_suggestions::on_disconnect(self);
                 data_usage::on_disconnect(self);
+                proxy_diagnostics::on_disconnect(self);
                 stickers_gifs::on_disconnect(self);
                 chat_stats::on_disconnect(self);
                 community_discovery::on_disconnect(self);
@@ -4331,11 +4366,15 @@ impl TelegramClient {
             PendingRpc::SaveAutoDownloadSettings { seq, network } => {
                 data_usage::on_rules_saved(self, seq, network);
             }
+            PendingRpc::GetNearestDcDiag { seq } => {
+                proxy_diagnostics::on_nearest_dc_diag(self, seq, body, now_ms);
+            }
         }
     }
 
     fn handle_rpc_error(&mut self, req_msg_id: i64, pending: PendingRpc, error: RpcErrorInfo) {
         if error.is_auth_key_invalid() {
+            proxy_diagnostics::note_stale_access(self, error.message.clone());
             auth::clear_local_auth_state(self);
             self.status_banner = Some(error.to_string());
             self.mark_dirty();
@@ -5225,6 +5264,10 @@ impl TelegramClient {
                 data_usage::on_rpc_error(self, &error);
                 return;
             }
+            PendingRpc::GetNearestDcDiag { .. } if error.migrate_dc().is_none() => {
+                proxy_diagnostics::on_rpc_error(self, &error);
+                return;
+            }
             _ => {}
         }
         if error.is_password_needed() {
@@ -5867,6 +5910,9 @@ impl TelegramClient {
         if mask.intersects(DirtySlices::DATA_USAGE) {
             self.cached_snapshot.data_usage = self.data_usage.state.clone();
         }
+        if mask.intersects(DirtySlices::PROXY_DIAGNOSTICS) {
+            self.cached_snapshot.proxy_diagnostics = self.proxy_diag.state.clone();
+        }
     }
 }
 
@@ -5990,6 +6036,7 @@ fn empty_snapshot() -> AppSnapshot {
         bot_extensions: crate::BotExtensionsState::default(),
         emoji_suggestions: crate::EmojiSuggestionsState::default(),
         data_usage: crate::DataUsageSettingsState::default(),
+        proxy_diagnostics: crate::ProxyDiagnosticsState::default(),
     }
 }
 

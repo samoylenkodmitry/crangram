@@ -211,6 +211,8 @@ impl DirtySlices {
     pub const EMOJI_SUGGESTIONS: Self = Self(1 << 29);
     /// Auto-download rules per network or local data usage totals changed (`M13`).
     pub const DATA_USAGE: Self = Self(1 << 30);
+    /// Proxy configuration, connection diagnostics, or stale access recovery changed (`X05`).
+    pub const PROXY_DIAGNOSTICS: Self = Self(1 << 31);
     /// Every snapshot domain changed.
     pub const ALL: Self = Self(u32::MAX);
 
@@ -1877,6 +1879,8 @@ pub struct AppSnapshot {
     pub emoji_suggestions: crate::EmojiSuggestionsState,
     /// Automatic download rules per network and local data usage totals (`M13`).
     pub data_usage: crate::DataUsageSettingsState,
+    /// Proxy configuration, per-network policy, connection diagnostics, and stale access recovery (`X05`).
+    pub proxy_diagnostics: crate::ProxyDiagnosticsState,
 }
 
 /// User actions dispatched from `crangram-ui` into `TelegramClient`.
@@ -3801,4 +3805,20 @@ pub enum ClientCommand {
     },
     /// Resets all persisted local data usage totals to zero.
     ResetDataUsage,
+    /// Adds a validated MTProto or SOCKS5 proxy configuration (`X05`).
+    AddProxy(crate::ProxyDraft),
+    /// Removes a saved proxy configuration by local ID.
+    RemoveProxy(u64),
+    /// Selects a saved proxy as active.
+    SelectProxy(u64),
+    /// Enables or disables proxy routing globally.
+    SetUseProxy(crate::ProxyEnableAction),
+    /// Switches the active network profile (`Wi-Fi` / `Cellular` / `Roaming`) for per-network proxy rules.
+    SetProxyNetworkProfile(crate::ProxyNetworkProfile),
+    /// Runs a cooperative non-blocking TCP connectivity probe against a saved proxy.
+    ProbeProxy(u64),
+    /// Runs live connection diagnostics (`help.getNearestDc` RTT and DC info).
+    RunConnectionDiagnostics,
+    /// Resets stale DC authorization key and salt, reconnecting visibly via a fresh handshake.
+    RecoverStaleAccess,
 }
