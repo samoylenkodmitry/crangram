@@ -3,6 +3,7 @@
 mod auth;
 mod chat_info;
 mod chat_tools;
+mod dialog_mark;
 mod discussion;
 mod discussion_peer;
 pub use discussion_peer::DiscussionPeer;
@@ -130,6 +131,7 @@ pub(crate) enum PendingRpc {
         mode: DialogPageMode,
     },
     GetPeerDialogs,
+    DialogMark(dialog_mark::Request),
     GetDialogFilters,
     GetContacts,
     SearchContacts,
@@ -821,8 +823,19 @@ impl TelegramClient {
                 self.mark_dirty();
             }
             ClientCommand::SendTyping(chat) => messaging::handle_send_typing(self, chat),
+            ClientCommand::MarkDialogUnread(chat) => dialog_mark::mark(self, chat),
+            ClientCommand::MarkDialogRead(chat) => {
+                dialog_mark::clear(self, chat);
+                if self
+                    .dialogs
+                    .get(&chat.stable_key())
+                    .is_some_and(|d| d.unread_count > 0)
+                {
+                    messaging::handle_mark_read(self, chat, None);
+                }
+            }
             ClientCommand::MarkRead { chat, max_id } => {
-                messaging::handle_mark_read(self, chat, max_id);
+                messaging::handle_mark_read(self, chat, Some(max_id));
             }
             ClientCommand::SaveDraft { chat, text } => {
                 DraftTarget {
@@ -1063,6 +1076,7 @@ impl TelegramClient {
                 scheduled::disconnected(self);
                 chat_tools::disconnect_searches(self);
                 expressions::disconnect_forums(self);
+                dialog_mark::disconnected(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
                 self.dialogs_loading = false;
@@ -1115,6 +1129,7 @@ impl TelegramClient {
                 sync::on_channel_difference(self, channel_id, body, now_ms);
             }
             PendingRpc::GetDialogs { mode } => sync::on_dialogs(self, body, mode),
+            PendingRpc::DialogMark(request) => request.on_result(self, body),
             PendingRpc::GetPeerDialogs => sync::on_peer_dialogs(self, body),
             PendingRpc::GetDialogFilters => sync::on_dialog_filters(self, body),
             PendingRpc::GetContacts => sync::on_contacts(self, body),
@@ -1341,6 +1356,10 @@ impl TelegramClient {
                 log::warn!("messages.getDialogs failed: {error}");
                 self.status_banner = Some(format_rpc_error(&error));
                 self.mark_dirty();
+                return;
+            }
+            PendingRpc::DialogMark(request) => {
+                request.fail(self);
                 return;
             }
             PendingRpc::GetPeerDialogs | PendingRpc::GetChannelParticipants { .. } => {

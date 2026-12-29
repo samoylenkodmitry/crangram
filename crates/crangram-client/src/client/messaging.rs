@@ -635,10 +635,20 @@ pub(crate) fn handle_send_typing(c: &mut TelegramClient, chat: ChatId) {
     }
 }
 
-pub(crate) fn handle_mark_read(c: &mut TelegramClient, chat: ChatId, max_id: i64) {
+pub(crate) fn handle_mark_read(c: &mut TelegramClient, chat: ChatId, max_id: Option<i64>) {
     let key = chat.stable_key();
-    let mark_all = max_id <= 0 || max_id > i64::from(i32::MAX);
-    let tl_max_id = if mark_all { 0 } else { max_id as i32 };
+    let mark_all = max_id.is_none();
+    let tl_max_id = match max_id {
+        None => 0, // Telegram uses zero for the entire history.
+        Some(_) if chat.is_secret() => 0,
+        Some(id) => {
+            let Ok(id) = i32::try_from(id) else { return };
+            if id <= 0 {
+                return;
+            }
+            id
+        }
+    };
 
     if let Some(topic_id) = c
         .topic_id()
@@ -1126,6 +1136,7 @@ pub(crate) fn append_message(
                 time_label,
                 last_date: date,
                 unread_count: u32::from(should_bump_unread),
+                unread_mark: false,
                 pinned: false,
                 muted: c.mutes.muted(chat, None, now),
                 online: false,

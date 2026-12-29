@@ -169,6 +169,7 @@ pub(super) fn open_chat(
     c.active_chat = chat;
     c.first_unread_id = None;
     if let Some(chat_id) = chat {
+        super::dialog_mark::clear(c, chat_id);
         let key = chat_id.stable_key();
         if let ChatId::Secret(secret_id) = chat_id {
             messaging::mark_secret_chat_read(c, secret_id);
@@ -583,6 +584,12 @@ fn ingest_dialog_entries(
                 last_any = Some(cursor);
             }
             c.mutes.set(chat_id, None, raw.notify_settings.mute_until);
+            if let Some(existing) = c.dialogs.get(&key)
+                && summary.unread_mark != existing.unread_mark
+                && super::dialog_mark::pending(c, chat_id)
+            {
+                summary.unread_mark = existing.unread_mark;
+            }
             c.dialogs.insert(key, summary);
             queue_peer_avatar(c, chat_id);
             count += 1;
@@ -655,12 +662,12 @@ pub(crate) fn recompute_folder_unreads(c: &mut TelegramClient) {
     let all_unread = c
         .dialogs
         .values()
-        .filter(|d| d.folder_id != 1 && !d.muted && d.unread_count > 0)
+        .filter(|d| d.folder_id != 1 && !d.muted && d.is_unread())
         .count() as u32;
     let archived_unread = c
         .dialogs
         .values()
-        .filter(|d| d.folder_id == 1 && !d.muted && d.unread_count > 0)
+        .filter(|d| d.folder_id == 1 && !d.muted && d.is_unread())
         .count() as u32;
     let has_archived = c.dialogs.values().any(|d| d.folder_id == 1);
 
@@ -680,7 +687,7 @@ pub(crate) fn recompute_folder_unreads(c: &mut TelegramClient) {
         let unread_count = c
             .dialogs
             .values()
-            .filter(|d| !d.muted && d.unread_count > 0 && dialog_matches_rule(c, d, rule))
+            .filter(|d| !d.muted && d.is_unread() && dialog_matches_rule(c, d, rule))
             .count() as u32;
         tabs.push(FolderTab {
             id: rule.id(),
@@ -1045,6 +1052,7 @@ pub(crate) fn on_search_global(c: &mut TelegramClient, body: &[u8]) {
                 time_label: chat_msg.time_label,
                 last_date: chat_msg.date,
                 unread_count: 0,
+                unread_mark: false,
                 pinned: false,
                 muted: false,
                 online: false,
@@ -1138,6 +1146,7 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
         enums::Update::NewScheduledMessage(_) | enums::Update::DeleteScheduledMessages(_) => {
             super::scheduled::on_update(c, upd);
         }
+        enums::Update::DialogUnreadMark(u) => super::dialog_mark::on_update(c, u),
         enums::Update::NotifySettings(u) => super::mutes::on_update(c, u, now_secs),
         enums::Update::MessageId(u) => {
             messaging::on_message_id(c, u.random_id, i64::from(u.id));

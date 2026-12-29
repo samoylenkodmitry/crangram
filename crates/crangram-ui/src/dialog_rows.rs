@@ -448,6 +448,7 @@ fn DialogRow(
             ROW_RADIUS,
             light,
         )
+        .on_long_press("Chat actions", move || menu_cb())
         .pointer_input(chat_id, move |scope| {
             let menu = Rc::clone(&menu_secondary);
             async move {
@@ -630,7 +631,21 @@ fn DialogRow(
                             } else {
                                 palette.text_on_accent
                             };
-                            CountBadge(dlg_bot.unread_count, badge_bg, badge_fg);
+                            if dlg_bot.unread_mark && dlg_bot.unread_count == 0 {
+                                Box(
+                                    Modifier::empty()
+                                        .width(12.0)
+                                        .height(12.0)
+                                        .background(badge_bg)
+                                        .rounded_corners(6.0)
+                                        .content_description("Marked as unread")
+                                        .test_tag("dialog-unread-mark"),
+                                    BoxSpec::new(),
+                                    || {},
+                                );
+                            } else {
+                                CountBadge(dlg_bot.unread_count, badge_bg, badge_fg);
+                            }
                         },
                     );
                 },

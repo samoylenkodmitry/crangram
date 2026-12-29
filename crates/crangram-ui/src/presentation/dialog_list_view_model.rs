@@ -280,8 +280,12 @@ impl DialogListViewModel {
     }
 
     pub(crate) fn on_mark_read(&self, chat: ChatId) {
+        self.telegram.dispatch(ClientCommand::MarkDialogRead(chat));
+    }
+
+    pub(crate) fn on_mark_unread(&self, chat: ChatId) {
         self.telegram
-            .dispatch(ClientCommand::MarkRead { chat, max_id: 0 });
+            .dispatch(ClientCommand::MarkDialogUnread(chat));
     }
 
     pub(crate) fn on_accept_secret(&self, chat_id: i32) {

@@ -463,10 +463,15 @@ fn DialogQuickActionsModal(
                             c3.call();
                         },
                     );
-                    if dlg.unread_count > 0 {
-                        let c4 = close.clone();
+                    let c4 = close.clone();
+                    if dlg.is_unread() {
                         QuickMenuItem(IconKind::DoubleCheck, "Mark as read", palette, move || {
                             vm.get().on_mark_read(chat_id);
+                            c4.call();
+                        });
+                    } else if !chat_id.is_secret() {
+                        QuickMenuItem(IconKind::Unread, "Mark as unread", palette, move || {
+                            vm.get().on_mark_unread(chat_id);
                             c4.call();
                         });
                     }
