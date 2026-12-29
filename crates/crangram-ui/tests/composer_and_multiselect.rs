@@ -211,3 +211,94 @@ fn multi_select_forwards_and_deletes_multiple_messages() {
 
     let _: ChatId = target;
 }
+
+fn move_left(robot: &mut support::Robot, suffix: &str, mods: cranpose::Modifiers) {
+    use cranpose::prelude::{Key, KeyEvent};
+    for _ in suffix.chars() {
+        assert!(
+            robot
+                .shell_mut()
+                .on_key_event(&KeyEvent::key_down_with_modifiers(
+                    Key::DirectionLeft,
+                    "",
+                    mods
+                ))
+        );
+    }
+    robot.wait_for_idle();
+}
+
+#[test]
+fn a_display_name_is_never_invented_as_a_telegram_username() {
+    let mut snap = conversation();
+    snap.dialogs[0].draft = None;
+    snap.active_messages[0].sender_name = "Project Lead".into();
+    snap.active_messages[0].sender_id = Some(ChatId::User(12));
+    snap.active_messages[0].outgoing = false;
+    let mut robot = render(snap, |_| {});
+    assert!(robot.find_by_tag("composer").click());
+    assert!(robot.shell_mut().on_paste("@proj"));
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("composer-suggest-0").exists());
+}
+
+#[test]
+fn a_contact_mention_at_the_caret_preserves_the_rest_of_the_draft() {
+    let mut snap = conversation();
+    snap.dialogs[0].draft = None;
+    snap.contacts.push(crangram_client::ContactSummary {
+        user_id: 12,
+        username: Some("real_handle".into()),
+        name: "Ольга".into(),
+        phone: None,
+        online: false,
+        access_hash: 1,
+    });
+    let mut robot = render(snap, |_| {});
+    assert!(robot.find_by_tag("composer").click());
+    assert!(robot.shell_mut().on_paste("Hi 👋 @оль tomorrow"));
+    move_left(&mut robot, " tomorrow", cranpose::Modifiers::NONE);
+    assert!(robot.find_by_tag("composer-suggest-0").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("composer").click());
+    assert_eq!(
+        robot.shell_mut().ime_editor_state().expect("draft").text,
+        "Hi 👋 @real_handle tomorrow"
+    );
+}
+
+#[test]
+fn formatting_a_reverse_selection_wraps_only_the_selected_text() {
+    use cranpose::prelude::{Key, KeyEvent, Modifiers};
+    let mut snap = conversation();
+    snap.dialogs[0].draft = None;
+    let mut robot = render(snap, |_| {});
+    assert!(robot.find_by_tag("composer").click());
+    assert!(robot.shell_mut().on_paste("Hi 👋 до встречи!"));
+    move_left(&mut robot, "!", Modifiers::NONE);
+    move_left(
+        &mut robot,
+        "до встречи",
+        Modifiers {
+            shift: true,
+            ..Modifiers::NONE
+        },
+    );
+    assert!(
+        robot
+            .shell_mut()
+            .on_key_event(&KeyEvent::key_down_with_modifiers(
+                Key::B,
+                "",
+                Modifiers {
+                    ctrl: true,
+                    ..Modifiers::NONE
+                }
+            ))
+    );
+    robot.wait_for_idle();
+    assert_eq!(
+        robot.shell_mut().ime_editor_state().expect("draft").text,
+        "Hi 👋 **до встречи**!"
+    );
+}
