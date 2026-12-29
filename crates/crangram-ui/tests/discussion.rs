@@ -51,6 +51,7 @@ fn sample_comment(id: i64, author: &str, text: &str, time: &str) -> ChatMessage 
         views: None,
         post_author: None,
         grouped_id: None,
+        fact_check: None,
     }
 }
 
