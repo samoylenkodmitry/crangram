@@ -21,6 +21,20 @@ use crate::{
 /// Blob store namespace owning all CranGram persisted records.
 pub const STORE_NAMESPACE: &str = "crangram";
 
+const APP_LOCK_KEY: &str = "app_lock";
+
+pub(crate) fn load_app_lock() -> Result<bool, ClientError> {
+    match blob_store().read(STORE_NAMESPACE, APP_LOCK_KEY)?.as_deref() {
+        None | Some(b"off") => Ok(false),
+        Some(b"on") => Ok(true),
+        Some(_) => Err(ClientError::InvalidState("invalid app lock preference")),
+    }
+}
+
+pub(crate) fn save_app_lock(enabled: bool) -> Result<(), ClientError> {
+    write_and_flush(APP_LOCK_KEY, if enabled { b"on" } else { b"off" })
+}
+
 const MEDIA_FOLDER: &str = "media";
 const MOST_MEDIA_BYTES: u64 = 2 << 30;
 // Versions before 0.1.18 kept the pieces of streamed files here.

@@ -504,6 +504,7 @@ pub(crate) struct ActiveCall {
 
 /// Pure-Rust cooperative Telegram client exposing an immutable [`AppSnapshot`] for Cranpose UI.
 pub struct TelegramClient {
+    app_lock: crate::AppLock,
     discussion: Option<discussion::Session>,
     outbox: Option<scheduled::Session>,
     scheduled_send: crate::ScheduledSend,
@@ -640,7 +641,10 @@ impl TelegramClient {
     #[must_use]
     pub fn can_export_photo(&self, photo: &crate::model::GalleryPhoto) -> bool {
         let chat = photo.chat;
-        if photo.original.is_empty() || crate::updates::chat_protected(chat, &self.chats) {
+        if !self.app_lock.admits_content()
+            || photo.original.is_empty()
+            || crate::updates::chat_protected(chat, &self.chats)
+        {
             return false;
         }
         let current = match (&self.discussion, photo.discussion) {
@@ -667,6 +671,15 @@ impl TelegramClient {
                 Some(MessageAttachment::Photo { bytes: Some(bytes), downloading: false, .. })
                     if *bytes == photo.original
             )
+    }
+
+    /// Shares the system lock gate between the root UI and the client's alerts.
+    pub fn app_lock(&self) -> crate::AppLock {
+        self.app_lock.clone()
+    }
+
+    fn viewing(&self, chat: ChatId) -> bool {
+        self.active_chat == Some(chat) && self.app_lock.admits_content()
     }
 
     pub(crate) fn topic_id(&self) -> Option<i32> {
@@ -841,6 +854,7 @@ impl TelegramClient {
             pending_rpcs: HashMap::new(),
             typing_labels: HashMap::new(),
             pending_export: None,
+            app_lock: crate::AppLock::restore(),
             media_cache: downloads::cache(),
             file_downloads: Vec::new(),
             registered_push_token: None,

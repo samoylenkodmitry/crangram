@@ -20,6 +20,19 @@ fn post(c: &TelegramClient, target: Target, title: &str, body: &str) {
         target,
     }
     .to_string();
+    // Notifications may remain on the system lock screen after the UI locks again.
+    let (title, body) = if c.app_lock.hides_alerts() {
+        (
+            "CranGram",
+            if matches!(target, Target::Call(_)) {
+                "Incoming call"
+            } else {
+                "New message"
+            },
+        )
+    } else {
+        (title, body)
+    };
     let request = NotifyRequest::new(&link, title, body).with_deeplink(link);
     default_notifier().notify(request);
 }
@@ -30,7 +43,7 @@ pub(super) fn incoming_call(c: &TelegramClient, id: i64, peer: &str) {
 
 pub(super) fn secret(c: &TelegramClient, id: i32, peer: &str, body: &str) {
     let chat = ChatId::Secret(id);
-    if c.active_chat != Some(chat)
+    if !c.viewing(chat)
         && !c
             .mutes
             .muted(chat, None, cranpose_services::unix_time_secs() as i32)

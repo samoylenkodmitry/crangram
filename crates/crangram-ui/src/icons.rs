@@ -19,6 +19,7 @@ use crate::{
 pub(crate) enum IconKind {
     Menu,
     Lock,
+    LockApp,
     Compose,
     Close,
     ClearSearch,
@@ -77,6 +78,7 @@ impl IconKind {
         match self {
             Self::Menu => "Menu",
             Self::Lock => "Secret chat",
+            Self::LockApp => "Lock CranGram",
             Self::Compose => "New chat",
             Self::Close => "Close",
             Self::ClearSearch => "Clear search",
@@ -421,7 +423,7 @@ fn draw_icon(scope: &mut dyn DrawScope, kind: IconKind, color: Color) {
                 scope.draw_line(brush.clone(), pt(s, 0.16, y), pt(s, 0.84, y), stroke);
             }
         }
-        IconKind::Lock => {
+        IconKind::Lock | IconKind::LockApp => {
             scope.draw_arc(brush.clone(), pt(s, 0.50, 0.40), s * 0.19, PI, PI, stroke);
             scope.draw_round_rect_at(
                 rect_of(s, 0.22, 0.42, 0.56, 0.44),

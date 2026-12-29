@@ -12,6 +12,8 @@ mod extended_profile_view_model;
 mod forward_view_model;
 mod glass_view_model;
 mod link_editor;
+mod lock_view_model;
+pub(crate) use lock_view_model::{LockPrompt, LockViewModel};
 mod media_player_view_model;
 mod media_target;
 pub(crate) use media_target::MediaTarget;

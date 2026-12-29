@@ -657,6 +657,9 @@ pub(crate) fn handle_send_typing(c: &mut TelegramClient, chat: ChatId) {
 }
 
 pub(crate) fn handle_mark_read(c: &mut TelegramClient, chat: ChatId, max_id: Option<i64>) {
+    if !c.app_lock.admits_content() {
+        return;
+    }
     let key = chat.stable_key();
     let mark_all = max_id.is_none();
     let tl_max_id = match max_id {
@@ -784,6 +787,9 @@ fn update_local_read_state(c: &mut TelegramClient, chat: ChatId, mark_all: bool,
 }
 
 pub(crate) fn mark_secret_chat_read(c: &mut TelegramClient, secret_id: i32) {
+    if !c.app_lock.admits_content() {
+        return;
+    }
     let now_ms = unix_time_ms();
     let mut read_ids = Vec::new();
     let mut started_ttl = false;
@@ -1125,7 +1131,7 @@ pub(crate) fn append_message(
         MessageOrigin::ForumTopic(id) => Some(id),
         MessageOrigin::Live | MessageOrigin::History => None,
     };
-    let viewing = c.active_chat == Some(chat) && (c.topic_id().is_none() || c.topic_id() == topic);
+    let viewing = c.viewing(chat) && (c.topic_id().is_none() || c.topic_id() == topic);
     let now = unix_time_secs() as i32;
     let unread = !msg.outgoing && origin != MessageOrigin::History && !viewing;
     let existing = c

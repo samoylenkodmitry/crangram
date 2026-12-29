@@ -81,8 +81,9 @@ pub(crate) fn SettingsDialog(
             Box(
                 glass_modal_modifier(
                     Modifier::empty()
+                        .padding_symmetric(8.0, 0.0)
                         .test_tag("settings-sheet")
-                        .width_in(300.0, 440.0)
+                        .width_in(0.0, 440.0)
                         .height_in(0.0, 640.0),
                     20.0,
                     palette,
@@ -158,6 +159,7 @@ pub(crate) fn SettingsDialog(
                                     vm,
                                 );
                             }
+                            crate::device_lock::LockSettings(palette);
                             ThemeSelector(info.dark_theme_override, palette, vm);
                             LookPicker(vm, palette);
                             let tune = tune_glass.clone();

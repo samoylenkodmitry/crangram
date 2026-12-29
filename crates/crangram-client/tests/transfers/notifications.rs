@@ -237,3 +237,49 @@ fn cold_tap_waits_for_archived_forum_and_live_tap_opens_general() {
     app.client.tick();
     assert_eq!(app.client.snapshot().active_forum_topic_id, Some(1));
 }
+
+#[test]
+fn a_locked_conversation_stays_unread_and_alerts_omit_the_sender_and_message() {
+    use crangram_client::{LockAction, LockState};
+    use cranpose_services::{
+        DeviceAuthAvailability, DeviceAuthOutcome, DeviceAuthRequest, DeviceAuthenticator,
+        LifecycleState, current_lifecycle_state, dispatch_lifecycle_state, finish_device_auth,
+        set_platform_device_authenticator,
+    };
+    struct Phone;
+    impl DeviceAuthenticator for Phone {
+        fn availability(&self) -> DeviceAuthAvailability {
+            DeviceAuthAvailability::Biometric
+        }
+        fn authenticate(&self, request: DeviceAuthRequest, _: &str) {
+            finish_device_auth(request, DeviceAuthOutcome::Unlocked);
+        }
+    }
+    let mut app = SignedIn::new(|query| {
+        if calls::<functions::messages::ToggleDialogPin>(query) {
+            return Reply::Update(message(11));
+        }
+        Reply::Silence
+    });
+    let alerts = Arc::new(Alerts::default());
+    set_platform_notifier(Arc::<Alerts>::clone(&alerts));
+    let _guard = NotificationHost;
+    let prior = current_lifecycle_state();
+    set_platform_device_authenticator(Some(Arc::new(Phone)));
+    dispatch_lifecycle_state(LifecycleState::Resumed);
+    let gate = app.client.app_lock();
+    coroflow::TestScheduler::new()
+        .block_on(gate.confirm(LockAction::Enable))
+        .expect("system prompt")
+        .expect("authorized");
+    dispatch_lifecycle_state(LifecycleState::Paused);
+    dispatch_lifecycle_state(prior);
+    set_platform_device_authenticator(None);
+    assert_eq!(gate.state().value(), LockState::Locked);
+    deliver(&mut app);
+    assert_eq!(app.client.snapshot().dialogs[0].unread_count, 1);
+    let request = lock(&alerts.0).pop().expect("a private alert");
+    assert_eq!(request.title, "CranGram");
+    assert_eq!(request.body, "New message");
+    assert!(request.deeplink.is_some());
+}
