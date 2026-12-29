@@ -270,3 +270,130 @@ fn editing_an_invalid_invite_never_sends_it_as_a_directory_search() {
     robot.wait_for_motion();
     robot.find_by_text("Cannot open link").assert_exists();
 }
+
+#[test]
+fn local_chat_and_distinct_message_matches_share_a_list_and_open_the_selected_message() {
+    use crangram_client::{GlobalCursor, GlobalHit};
+    let mut snap = conversation();
+    snap.active_chat = None;
+    let chat = snap.dialogs[0].id;
+    snap.dialogs[0].title = "Comet club".into();
+    snap.search_results = snap.dialogs.clone();
+    snap.dialog_search.query = "Comet".into();
+    let cursor = GlobalCursor {
+        chat,
+        rate: 104,
+        message_id: 18,
+    };
+    snap.dialog_search.next = Some(cursor);
+    snap.dialog_search.hits = std::sync::Arc::new(
+        [21, 18]
+            .into_iter()
+            .map(|message_id| {
+                let mut dialog = snap.dialogs[0].clone();
+                dialog.draft = None;
+                dialog.preview = format!("Comet entry {message_id}");
+                GlobalHit { dialog, message_id }
+            })
+            .collect(),
+    );
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&sent);
+    let updates = MutableStateFlow::new(snap.clone());
+    let observer = PreviewCommands::new(move |cmd| sink.borrow_mut().push(cmd))
+        .with_snapshots(updates.as_state_flow());
+    let time = Rc::new(TestScheduler::new());
+    let mut robot = render_commands(snap.clone(), observer, Some(Rc::clone(&time)));
+    open_search(&mut robot);
+    assert!(robot.shell_mut().on_paste("Comet"));
+    time.advance_until_idle();
+    robot.wait_for_motion();
+    time.run_current();
+    robot.wait_for_motion();
+    robot.find_by_text("Messages").assert_exists();
+    robot.find_by_text("Comet entry 21").assert_exists();
+    robot.find_by_text("Comet entry 18").assert_exists();
+    assert_eq!(
+        sent.borrow()
+            .iter()
+            .filter(|c| matches!(c,ClientCommand::LoadMoreGlobal(next) if *next==cursor))
+            .count(),
+        1
+    );
+    snap.dialog_search.phase = SearchPhase::Failed;
+    updates.set(snap.clone());
+    time.run_current();
+    robot.wait_for_motion();
+    robot.find_by_text("Comet entry 18").assert_exists();
+    assert!(robot.find_by_tag("retry-global-search").click());
+    time.run_current();
+    assert_eq!(
+        sent.borrow()
+            .iter()
+            .filter(|c| matches!(c,ClientCommand::LoadMoreGlobal(next) if *next==cursor))
+            .count(),
+        2
+    );
+    assert!(
+        robot
+            .find_by_tag(&format!("global-hit-{}-18", chat.stable_key()))
+            .click()
+    );
+    time.run_current();
+    assert!(
+        sent.borrow().iter().any(
+            |cmd| matches!(cmd,ClientCommand::OpenGlobalHit{chat:id,message_id:18} if *id==chat)
+        )
+    );
+    snap.dialog_search.query = "older".into();
+    updates.set(snap);
+    time.run_current();
+    robot.wait_for_motion();
+    assert!(!robot.find_by_text("Comet entry 18").exists());
+}
+
+#[test]
+fn global_filters_restart_the_same_text_and_dates_use_the_calendar() {
+    use crangram_client::{SearchFolder, SearchKind, SearchPeers};
+    let mut snap = conversation();
+    snap.active_chat = None;
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&sent);
+    let observer = PreviewCommands::new(move |cmd| {
+        if let ClientCommand::SearchScoped { query, filters } = cmd {
+            assert_eq!(query, "Comet");
+            sink.borrow_mut().push(filters);
+        }
+    });
+    let time = Rc::new(TestScheduler::new());
+    let mut robot = render_commands(snap, observer, Some(Rc::clone(&time)));
+    open_search(&mut robot);
+    assert!(robot.shell_mut().on_paste("Comet"));
+    time.advance_until_idle();
+    robot.wait_for_motion();
+    for tag in [
+        "global-peers",
+        "global-option-groups",
+        "global-folder",
+        "global-option-archive",
+        "global-kind",
+        "global-option-photos",
+        "global-dates",
+        "search-date-from",
+        "history-date-apply",
+        "search-dates-apply",
+    ] {
+        assert!(robot.find_by_tag(tag).click(), "{tag}");
+        time.run_current();
+        robot.wait_for_motion();
+        time.advance_until_idle();
+        robot.wait_for_motion();
+    }
+    let filters = sent.borrow();
+    assert_eq!(filters.len(), 4);
+    let last = filters.last().expect("filtered query");
+    assert_eq!(last.peers, SearchPeers::Groups);
+    assert_eq!(last.folder, SearchFolder::Archive);
+    assert_eq!(last.kind, SearchKind::Photos);
+    assert!(last.dates.from.is_some() && last.dates.through.is_none());
+}

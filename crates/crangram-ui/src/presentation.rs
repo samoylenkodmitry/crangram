@@ -41,4 +41,4 @@ pub(crate) use search_query::search_queries;
 pub(crate) use secret_sheet_view_model::SecretSheetViewModel;
 pub(crate) use settings_page::SettingsPage;
 pub(crate) use settings_view_model::{SettingsViewData, SettingsViewModel};
-pub(crate) use shared_media_view_model::{InfoTabMode, SharedMediaViewModel};
+pub(crate) use shared_media_view_model::{InfoTabMode, MediaAction, SharedMediaViewModel};

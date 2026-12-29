@@ -117,7 +117,7 @@ pub(crate) fn DialogListPane(
         Saver::of_display(),
         || false,
     );
-    let has_rows = !state.visible_dialogs.is_empty();
+    let has_rows = !state.visible_dialogs.is_empty() || !state.hits.is_empty();
     LaunchedEffect(has_rows, async move |_| {
         if has_rows {
             delay(INTRO).await;
@@ -201,6 +201,9 @@ pub(crate) fn DialogListPane(
                     vm,
                 );
                 if state.showing_search {
+                    if state.link.is_none() {
+                        crate::global_filters::GlobalFiltersBar(state.filters, palette, vm);
+                    }
                     if matches!(
                         state.search_phase,
                         SearchPhase::Offline | SearchPhase::Failed
@@ -234,8 +237,10 @@ fn found_chats(state: &DialogListUiState) -> DialogRowsSpec {
         list: ChatList::Search,
         chats: Arc::clone(&state.visible_dialogs),
         archive: None,
-        has_more: false,
-        loading: state.dialogs_loading,
+        hits: Arc::clone(&state.hits),
+        next: state.next,
+        has_more: state.next.is_some() && state.search_phase == SearchPhase::Ready,
+        loading: state.search_phase == SearchPhase::Loading,
         search: Some(state.search_phase),
         connection: state.connection.clone(),
     }
@@ -266,6 +271,8 @@ fn FolderPager(state: DialogListUiState, turn: FolderTurn, rows: DialogRowsConte
             let spec = DialogRowsSpec {
                 list: ChatList::Folder(folder),
                 chats: state.chats_of(folder),
+                hits: Arc::default(),
+                next: None,
                 archive,
                 has_more: is_active && state.has_more_dialogs,
                 loading: is_active && state.dialogs_loading,

@@ -1,6 +1,11 @@
 // The rows of one list of chats: a folder or the results of a search.
 
-use std::{cell::Cell, rc::Rc, sync::Arc};
+use std::{
+    cell::Cell,
+    hash::{DefaultHasher, Hash, Hasher},
+    rc::Rc,
+    sync::Arc,
+};
 
 use coroflow::{FlowExt, MainScope};
 use crangram_client::model::{ChatId, ConnectionStatus, DialogSummary, FolderTab, SearchPhase};
@@ -43,6 +48,8 @@ const FOCUS_SLOP: f32 = 6.0;
 pub(crate) struct DialogRowsSpec {
     pub(crate) list: ChatList,
     pub(crate) chats: Arc<[DialogSummary]>,
+    pub(crate) hits: Arc<Vec<crangram_client::GlobalHit>>,
+    pub(crate) next: Option<crangram_client::GlobalCursor>,
     /// The archive has a row over the other chats.
     pub(crate) archive: Option<FolderTab>,
     pub(crate) has_more: bool,
@@ -101,11 +108,12 @@ pub(crate) fn DialogRows(spec: DialogRowsSpec, ctx: DialogRowsContext) {
         },
     );
 
-    let total = spec.chats.len();
+    let total = spec.chats.len() + spec.hits.len();
+    let next = spec.next;
     let asked_at = remember(|| Rc::new(Cell::new(None::<usize>))).with(Rc::clone);
     let wants_more = spec.has_more && !spec.loading;
     CollectFlow(
-        (wants_more, total),
+        (wants_more, total, next),
         snapshotFlow(move || {
             list.with_layout_info(|info| info.visible_items_info.last().map(|item| item.index))
                 .flatten()
@@ -116,8 +124,13 @@ pub(crate) fn DialogRows(spec: DialogRowsSpec, ctx: DialogRowsContext) {
                 Some(row) => row.saturating_add(10) >= total,
                 None => total < 16,
             };
-            if wants_more && near_end && asked_at.replace(Some(total)) != Some(total) {
-                vm.get().on_load_more_dialogs();
+            if wants_more && near_end {
+                if let Some(cursor) = next {
+                    vm.get().on_more_results(cursor);
+                } else if which != ChatList::Search && asked_at.replace(Some(total)) != Some(total)
+                {
+                    vm.get().on_load_more_dialogs();
+                }
             }
         },
     );
@@ -137,7 +150,7 @@ pub(crate) fn DialogRows(spec: DialogRowsSpec, ctx: DialogRowsContext) {
         list.scroll_to_item(0, 0.0);
     }
 
-    if spec.chats.is_empty() && spec.archive.is_none() {
+    if total == 0 && spec.archive.is_none() {
         Column(
             Modifier::empty()
                 .fill_max_size()
@@ -166,7 +179,11 @@ pub(crate) fn DialogRows(spec: DialogRowsSpec, ctx: DialogRowsContext) {
                 move |scope| {
                     let archive = spec.archive.clone();
                     let above = usize::from(archive.is_some());
-                    let end = above + spec.chats.len();
+                    let messages = above + spec.chats.len();
+                    let end = messages + spec.hits.len();
+                    let hits = Arc::clone(&spec.hits);
+                    let hit_keys = Arc::clone(&hits);
+                    let searching = spec.list == ChatList::Search;
                     let keys = Arc::clone(&spec.chats);
                     let chats = Arc::clone(&spec.chats);
                     scope.items(
@@ -176,6 +193,11 @@ pub(crate) fn DialogRows(spec: DialogRowsSpec, ctx: DialogRowsContext) {
                                     3
                                 } else if idx == end {
                                     1
+                                } else if idx >= messages {
+                                    let hit = &hit_keys[idx - messages];
+                                    let mut hash = DefaultHasher::new();
+                                    (hit.dialog.id, hit.message_id).hash(&mut hash);
+                                    hash.finish() << 2
                                 } else {
                                     let raw = keys[idx - above].id.stable_key().cast_unsigned();
                                     (raw & ((1_u64 << 60) - 1)) << 2 | 2
@@ -184,6 +206,8 @@ pub(crate) fn DialogRows(spec: DialogRowsSpec, ctx: DialogRowsContext) {
                             .content_type(move |idx| {
                                 if idx < above {
                                     2
+                                } else if idx >= messages && idx < end {
+                                    3
                                 } else {
                                     u64::from(idx == end)
                                 }
@@ -196,11 +220,35 @@ pub(crate) fn DialogRows(spec: DialogRowsSpec, ctx: DialogRowsContext) {
                                 return;
                             }
                             if idx == end {
-                                LoadMoreDialogsFooter(palette);
+                                LoadMoreDialogsFooter(palette, searching);
                                 return;
                             }
-                            let chat = chats[idx - above].clone();
-                            key(chat.id, || ChatRow(chat, idx, order, ctx));
+                            if idx >= messages {
+                                if idx == messages {
+                                    Text(
+                                        "Messages",
+                                        Modifier::empty().padding_symmetric(16.0, 6.0),
+                                        text_style(
+                                            13.0,
+                                            FontWeight::SEMI_BOLD,
+                                            palette.accent_text,
+                                        ),
+                                    );
+                                }
+                                let hit = &hits[idx - messages];
+                                key((hit.dialog.id, hit.message_id), || {
+                                    ChatRow(
+                                        hit.dialog.clone(),
+                                        Some(hit.message_id),
+                                        idx,
+                                        order,
+                                        ctx,
+                                    );
+                                });
+                            } else {
+                                let chat = chats[idx - above].clone();
+                                key(chat.id, || ChatRow(chat, None, idx, order, ctx));
+                            }
                             if idx + 1 < end {
                                 GlassHairline(palette, 68.0, 14.0);
                             }
@@ -220,14 +268,21 @@ pub(crate) fn DialogRows(spec: DialogRowsSpec, ctx: DialogRowsContext) {
 }
 
 #[composable]
-fn ChatRow(chat: DialogSummary, index: usize, order: RowOrder, ctx: DialogRowsContext) {
+fn ChatRow(
+    chat: DialogSummary,
+    message_id: Option<i64>,
+    index: usize,
+    order: RowOrder,
+    ctx: DialogRowsContext,
+) {
     let entrance = (!ctx.introduced.get_non_reactive() && index < FIRST_SCREEN)
         .then_some(Entrance::Row(index as u8));
-    let selected = ctx.active_chat == Some(chat.id);
-    let menu_chat = chat.clone();
+    let selected = message_id.is_none() && ctx.active_chat == Some(chat.id);
+    let menu_chat = message_id.is_none().then(|| chat.clone());
     DialogRow(
         chat,
         DialogRowContext {
+            message_id,
             index,
             order,
             entrance,
@@ -237,8 +292,14 @@ fn ChatRow(chat: DialogSummary, index: usize, order: RowOrder, ctx: DialogRowsCo
             drop_scope: ctx.drop_scope,
             vm: ctx.vm,
         },
-        move |chat_id| ctx.vm.get().on_open_chat(chat_id),
-        move || ctx.quick_actions.set(Some(menu_chat.clone())),
+        move |chat_id| {
+            if let Some(id) = message_id {
+                ctx.vm.get().on_open_hit(chat_id, id);
+            } else {
+                ctx.vm.get().on_open_chat(chat_id);
+            }
+        },
+        move || ctx.quick_actions.set(menu_chat.clone()),
     );
 }
 
@@ -357,6 +418,7 @@ fn EmptyDialogsState(
 
 #[derive(Clone, Copy, PartialEq)]
 struct DialogRowContext {
+    message_id: Option<i64>,
     index: usize,
     order: RowOrder,
     entrance: Option<Entrance>,
@@ -445,13 +507,16 @@ fn DialogRow(
         ROW_RADIUS,
         light,
     );
-    let mut row_modifier =
-        crate::list_actions::context_actions(row_modifier, chat_id, "Chat actions", on_menu);
+    let mut row_modifier = if let Some(id) = ctx.message_id {
+        row_modifier.test_tag(format!("global-hit-{}-{id}", chat_id.stable_key()))
+    } else {
+        crate::list_actions::context_actions(row_modifier, chat_id, "Chat actions", on_menu)
+    };
     if is_drop_hover {
         row_modifier =
             row_modifier.border(1.5, palette.accent, RoundedCornerShape::uniform(ROW_RADIUS));
     }
-    if dialog.can_post {
+    if ctx.message_id.is_none() && dialog.can_post {
         let vm = ctx.vm;
         let drop = ctx.drop;
         let drop_scope = ctx.drop_scope;
@@ -652,7 +717,7 @@ fn DialogRow(
 }
 
 #[composable]
-fn LoadMoreDialogsFooter(palette: CrangramPalette) {
+fn LoadMoreDialogsFooter(palette: CrangramPalette, searching: bool) {
     Box(
         Modifier::empty()
             .fill_max_width()
@@ -665,13 +730,19 @@ fn LoadMoreDialogsFooter(palette: CrangramPalette) {
                     .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
                     .vertical_alignment(VerticalAlignment::CenterVertically),
                 move || {
-                    CircularProgressIndicator(
-                        Modifier::empty().size_points(14.0, 14.0),
-                        palette.accent,
-                        2.0,
-                    );
+                    if !searching {
+                        CircularProgressIndicator(
+                            Modifier::empty().size_points(14.0, 14.0),
+                            palette.accent,
+                            2.0,
+                        );
+                    }
                     Text(
-                        "Loading more chats…",
+                        if searching {
+                            "Searching messages…"
+                        } else {
+                            "Loading more chats…"
+                        },
                         Modifier::empty(),
                         text_style(12.0, FontWeight::MEDIUM, palette.text_muted),
                     );

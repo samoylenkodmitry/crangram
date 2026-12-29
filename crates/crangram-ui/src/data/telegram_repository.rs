@@ -9,7 +9,7 @@ use crangram_client::{
         AccountProfile, ActiveSessionSummary, AppSnapshot, AuthStage, ChatId, ChatInfoView,
         ChatMessage, ClientCommand, ConnectionStatus, ContactSummary, DialogSummary, DirtySlices,
         ExpressionPickerState, FolderPage, FolderTab, ForumTopicSummary, InChatSearchState,
-        MessageReadByState, PinnedMessageSummary, SecretChatInfo, VoipCallView,
+        MessageReadByState, PinnedListState, PinnedMessageSummary, SecretChatInfo, VoipCallView,
     },
 };
 
@@ -39,13 +39,23 @@ pub(crate) struct DialogsSlice {
     pub(crate) active_folder_id: i32,
     pub(crate) dialogs: Arc<[DialogSummary]>,
     pub(crate) folder_pages: Arc<[FolderPage]>,
-    pub(crate) dialog_search: DirectorySearch,
+    pub(crate) dialog_search: crangram_client::GlobalSearch,
     pub(crate) contact_search: DirectorySearch,
     pub(crate) search_results: Arc<[DialogSummary]>,
     pub(crate) contacts: Arc<[ContactSummary]>,
     pub(crate) contact_search_results: Arc<[ContactSummary]>,
     pub(crate) has_more_dialogs: bool,
     pub(crate) dialogs_loading: bool,
+}
+
+impl DialogsSlice {
+    pub(crate) fn find_dialog(&self, chat: ChatId) -> Option<&DialogSummary> {
+        self.dialogs
+            .iter()
+            .chain(self.search_results.iter())
+            .chain(self.dialog_search.hits.iter().map(|hit| &hit.dialog))
+            .find(|d| d.id == chat)
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -60,6 +70,7 @@ pub(crate) struct MessagesSlice {
     pub(crate) read_inbox_max_id: i64,
     pub(crate) voice_playback_speed: f32,
     pub(crate) pinned_messages: Arc<[PinnedMessageSummary]>,
+    pub(crate) pinned_list: PinnedListState,
     pub(crate) in_chat_search: Option<InChatSearchState>,
     pub(crate) member_directory: Option<crangram_client::MemberDirectory>,
     pub(crate) jump_target_message_id: Option<i64>,
@@ -131,6 +142,7 @@ fn messages_slice_from(snap: &AppSnapshot) -> MessagesSlice {
         read_inbox_max_id: snap.read_inbox_max_id,
         voice_playback_speed: snap.voice_playback_speed,
         pinned_messages: Arc::from(snap.pinned_messages.as_slice()),
+        pinned_list: snap.pinned_list.clone(),
         in_chat_search: snap.in_chat_search.clone(),
         member_directory: snap.member_directory.clone(),
         jump_target_message_id: snap.jump_target_message_id,

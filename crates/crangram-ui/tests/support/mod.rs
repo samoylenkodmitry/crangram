@@ -85,7 +85,7 @@ pub(crate) fn conversation() -> AppSnapshot {
         active_secret_info: None,
         active_call: None,
         contacts: vec![],
-        dialog_search: crangram_client::DirectorySearch::default(),
+        dialog_search: crangram_client::GlobalSearch::default(),
         contact_search: crangram_client::DirectorySearch::default(),
         search_results: vec![],
         recording_voice: false,
@@ -104,6 +104,10 @@ pub(crate) fn conversation() -> AppSnapshot {
         read_inbox_max_id: 0,
         voice_playback_speed: 1.0,
         pinned_messages: vec![],
+        pinned_list: crangram_client::PinnedListState {
+            can_pin: true,
+            ..crangram_client::PinnedListState::default()
+        },
         in_chat_search: None,
         member_directory: None,
         jump_target_message_id: None,
