@@ -4,11 +4,14 @@
 
 use std::{cell::RefCell, rc::Rc};
 
+#[path = "support/scroll.rs"]
+mod scroll;
 mod support;
 
 use crangram_client::{
     AccountProfile, ActiveSessionSummary, ClientCommand, CreateChatKind, TextSpan, TextStyleKind,
 };
+use scroll::scroll_to;
 use support::{conversation, render};
 
 #[test]
@@ -122,6 +125,7 @@ fn settings_active_sessions_loads_and_terminates_remote_device() {
 
     assert!(robot.find_by_tag("open-settings-btn").click());
     robot.wait_for_motion();
+    scroll_to(&mut robot, "settings-sessions-toggle", 600.0);
     assert!(robot.find_by_tag("settings-sessions-toggle").click());
     robot.wait_for_motion();
 
@@ -132,6 +136,7 @@ fn settings_active_sessions_loads_and_terminates_remote_device() {
             .any(|cmd| matches!(cmd, ClientCommand::LoadActiveSessions))
     );
     robot.find_by_text("Current").assert_exists();
+    scroll_to(&mut robot, "session-terminate-99887", 600.0);
     assert!(robot.find_by_tag("session-terminate-99887").click());
     robot.wait_for_motion();
 

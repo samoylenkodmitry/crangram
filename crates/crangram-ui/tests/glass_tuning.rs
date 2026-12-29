@@ -4,6 +4,8 @@
 
 #[path = "support/glass.rs"]
 mod glass;
+#[path = "support/scroll.rs"]
+mod scroll;
 mod support;
 
 use std::rc::Rc;
@@ -17,6 +19,7 @@ use cranpose::{
 };
 use cranpose_ui_graphics::RenderEffect;
 use glass::glass_number;
+use scroll::scroll_to;
 use support::{DRAFT, Robot, SENT, conversation, render, render_commands};
 
 // The slot of the dispersion in the shader of a glass in Cranpose.
@@ -57,6 +60,7 @@ impl Screen {
 
     fn open_panel(&mut self) {
         self.tap("open-settings-btn");
+        scroll_to(&mut self.robot, "settings-tune-glass", 600.0);
         self.tap("settings-tune-glass");
     }
 
@@ -224,6 +228,7 @@ fn the_panel_folds_and_escape_closes_it() {
         "settings-tune-glass",
         "glass-panel-fold",
     ] {
+        scroll_to(&mut robot, tag, 600.0);
         assert!(robot.find_by_tag(tag).click(), "no {tag} on screen");
         robot.wait_for_motion();
     }

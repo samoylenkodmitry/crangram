@@ -4,6 +4,8 @@
 
 #[path = "support/glass.rs"]
 mod glass;
+#[path = "support/scroll.rs"]
+mod scroll;
 mod support;
 
 use std::{rc::Rc, sync::Arc};
@@ -19,6 +21,7 @@ use naga::{
     proc::BoundsCheckPolicies,
     valid::{Capabilities, ValidationFlags, Validator},
 };
+use scroll::scroll_to;
 use support::{Robot, SENT, conversation, render, render_commands};
 
 const FRAME: u64 = 16_666_667;
@@ -79,15 +82,7 @@ impl Screen {
     fn choose(&mut self, tag: &str) {
         self.tap("chat-back");
         self.tap("open-settings-btn");
-        self.robot.mouse_move(WIDTH * 0.5, HEIGHT * 0.5);
-        for _ in 0..20 {
-            let choice = self.robot.find_by_tag(tag).center().expect("a choice");
-            if choice.y < HEIGHT * 0.75 {
-                break;
-            }
-            self.robot.shell_mut().pointer_scrolled(0.0, -80.0);
-            self.settle();
-        }
+        scroll_to(&mut self.robot, tag, HEIGHT * 0.75);
         self.tap(tag);
     }
 
