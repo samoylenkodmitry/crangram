@@ -301,7 +301,14 @@ pub(crate) fn handle_jump_to_message(c: &mut TelegramClient, chat: ChatId, messa
         other => c
             .messages
             .get(&other.stable_key())
-            .is_some_and(|list| list.iter().any(|m| m.id == message_id)),
+            .and_then(|list| list.iter().find(|m| m.id == message_id))
+            .is_some_and(|m| {
+                // The display row omits the original service action. A forum
+                // link needs it to distinguish a topic root from another event.
+                !m.is_service
+                    || !matches!(chat, ChatId::Channel(id)
+                    if c.chats.get(&id).is_some_and(|peer| peer.is_forum))
+            }),
     };
     if already_loaded || chat.is_secret() {
         c.jump_target_message_id = Some(message_id);
@@ -352,6 +359,21 @@ pub(crate) fn on_jump_history(c: &mut TelegramClient, chat: ChatId, target_id: i
         sync::ingest_message(c, raw, now_secs, MessageOrigin::History);
     }
     if c.active_chat == Some(chat) {
+        if let ChatId::Channel(id) = chat
+            && c.chats.get(&id).is_some_and(|peer| peer.is_forum)
+            && let Some(root) = messages.iter().find_map(|message| {
+                let enums::Message::Service(service) = message else {
+                    return None;
+                };
+                (i64::from(service.id) == target_id
+                    && crate::updates::peer_to_chat_id(&service.peer_id) == chat
+                    && matches!(service.action, enums::MessageAction::TopicCreate(_)))
+                .then_some(service.id)
+            })
+        {
+            super::expressions::handle_select_forum_topic(c, chat, Some(root));
+            return;
+        }
         if c.messages
             .get(&chat.stable_key())
             .is_some_and(|rows| rows.iter().any(|row| row.id == target_id))

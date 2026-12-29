@@ -33,6 +33,7 @@ mod global_search;
 mod polls;
 mod saved_sources;
 mod topic_actions;
+mod topic_links;
 
 mod devices;
 mod websites;

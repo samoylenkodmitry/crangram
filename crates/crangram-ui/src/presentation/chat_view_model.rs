@@ -975,6 +975,25 @@ impl ChatViewModel {
         self.forum_page.set(ForumPage::Messages);
     }
 
+    pub(crate) fn topic_link(&self, chat: ChatId, topic_id: i32) -> Option<String> {
+        let state = self.ui_state.value();
+        if state.active_chat != Some(chat)
+            || !state
+                .messages
+                .forum_topics
+                .iter()
+                .any(|topic| topic.id == topic_id)
+        {
+            return None;
+        }
+        let name = state
+            .dialog
+            .as_ref()
+            .filter(|dialog| dialog.id == chat)
+            .and_then(|dialog| dialog.username.as_deref());
+        crangram_client::TelegramDeepLink::forum_topic_url(chat, name, topic_id)
+    }
+
     pub(crate) fn on_topic_action(
         &self,
         chat: ChatId,
