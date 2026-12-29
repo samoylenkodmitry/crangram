@@ -218,14 +218,16 @@ pub(super) fn receive(c: &mut TelegramClient, body: &[u8]) {
 }
 
 pub(super) fn open(c: &mut TelegramClient, chat: ChatId, message_id: i64) {
-    if !c
+    let Some(hit) = c
         .dialog_search
         .hits
         .iter()
-        .any(|h| h.dialog.id == chat && h.message_id == message_id)
-    {
+        .find(|h| h.dialog.id == chat && h.message_id == message_id)
+    else {
         return;
-    }
+    };
+    let peer = crate::RecentPeer::from(&hit.dialog);
+    super::search_history::record(c, peer);
     c.pending_notification = None;
     if c.active_chat == Some(chat) && c.active_topic.is_some() {
         expressions::show_topic(c, chat, None);

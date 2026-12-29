@@ -187,6 +187,7 @@ fn row(id: i64, reply_to_id: Option<i64>) -> ChatMessage {
         views: None,
         post_author: None,
         grouped_id: None,
+        fact_check: None,
     }
 }
 

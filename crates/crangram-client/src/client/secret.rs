@@ -662,6 +662,7 @@ fn ingest_decrypted_secret_message(
         views: None,
         post_author: None,
         grouped_id: None,
+        fact_check: None,
     };
     super::notifications::secret(c, chat_id, &peer_name, "Encrypted message");
     c.secret_messages.entry(chat_id).or_default().push(chat_msg);
@@ -739,6 +740,7 @@ pub(crate) fn send_secret_text(
         views: None,
         post_author: None,
         grouped_id: None,
+        fact_check: None,
     };
     c.secret_messages.entry(chat_id).or_default().push(local);
     persist_secret_messages(c, chat_id);
@@ -972,6 +974,7 @@ fn push_secret_service_notice(c: &mut TelegramClient, chat_id: i32, text: String
         views: None,
         post_author: None,
         grouped_id: None,
+        fact_check: None,
     };
     c.secret_messages.entry(chat_id).or_default().push(msg);
 }

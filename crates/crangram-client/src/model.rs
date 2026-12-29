@@ -129,7 +129,7 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
 
 /// Bitmask identifying which domains of [`AppSnapshot`] changed on a client tick.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct DirtySlices(u16);
+pub struct DirtySlices(u32);
 
 impl DirtySlices {
     /// No slices changed.
@@ -166,10 +166,12 @@ impl DirtySlices {
     pub const EXPRESSION: Self = Self(1 << 13);
     /// Scheduled message queue or delivery confirmation changed.
     pub const SCHEDULED: Self = Self(1 << 14);
+    /// History calendar markers changed.
+    pub const CALENDAR: Self = Self(1 << 16);
     /// A file loaded more of its parts, began or ended.
     pub const DOWNLOADS: Self = Self(1 << 15);
     /// Every snapshot domain changed.
-    pub const ALL: Self = Self(u16::MAX);
+    pub const ALL: Self = Self(u32::MAX);
 
     /// Returns whether no bits are set.
     #[must_use]
@@ -222,6 +224,30 @@ impl ChatId {
             Self::Group(id) => -id,
             Self::Channel(id) => -(Self::CHANNEL_OFFSET + id),
             Self::Secret(id) => (1_i64 << 50) + id as i64,
+        }
+    }
+}
+
+/// Identity displayed in recent searches. A row carries no message or draft.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecentPeer {
+    /// The conversation to open.
+    pub id: ChatId,
+    /// Current display name.
+    pub title: String,
+    /// Palette entry for the initials.
+    pub avatar_color: u8,
+    /// Profile photo when available.
+    pub avatar_bytes: Option<SharedBytes>,
+}
+
+impl From<&DialogSummary> for RecentPeer {
+    fn from(dialog: &DialogSummary) -> Self {
+        Self {
+            id: dialog.id,
+            title: dialog.title.clone(),
+            avatar_color: dialog.avatar_color,
+            avatar_bytes: dialog.avatar_bytes.clone(),
         }
     }
 }
@@ -578,6 +604,10 @@ pub enum MessageAttachment {
     },
     /// Rich web page link preview card attached to a message.
     WebPage {
+        /// Page identity for asynchronous preview updates.
+        page_id: i64,
+        /// Card position and illustration size.
+        layout: crate::PreviewLayout,
         /// Canonical target URL.
         url: String,
         /// Site name (e.g. `"GitHub"`, `"Telegram"`).
@@ -729,6 +759,8 @@ pub struct ChatMessage {
     pub post_author: Option<String>,
     /// Optional Telegram media album group ID (`grouped_id`).
     pub grouped_id: Option<i64>,
+    /// Fact-check note attached to this message, if any.
+    pub fact_check: Option<crate::MessageFactCheck>,
 }
 
 impl ChatMessage {
@@ -984,7 +1016,7 @@ pub enum MessagePinAction {
 }
 
 /// Shared content tab shown inside the chat info drawer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SharedMediaTab {
     /// Still images.
     Photos,
@@ -1449,6 +1481,8 @@ pub struct AppSnapshot {
     pub active_call: Option<VoipCallView>,
     /// Contacts for starting new cloud/secret chats.
     pub contacts: Vec<ContactSummary>,
+    /// Recently opened search results, newest first. Only resolved cloud peers appear.
+    pub recent_searches: Arc<[RecentPeer]>,
     /// Request associated with the dialog results.
     pub dialog_search: crate::GlobalSearch,
     /// Request associated with the remote contact results.
@@ -1491,6 +1525,8 @@ pub struct AppSnapshot {
     pub pinned_list: PinnedListState,
     /// Active in-chat message search state for the open conversation.
     pub in_chat_search: Option<InChatSearchState>,
+    /// Saved Messages browser for the open conversation.
+    pub saved_browser: Option<crate::SavedBrowser>,
     /// Member results scoped to the open sender picker.
     pub member_directory: Option<MemberDirectory>,
     /// Target message ID requested via [`ClientCommand::JumpToMessage`] once loaded.
@@ -1523,6 +1559,8 @@ pub struct AppSnapshot {
     pub pending_export: Option<MediaExport>,
     /// The files that load to the disk now.
     pub downloads: Arc<[FileProgress]>,
+    /// Day markers for the visible calendar.
+    pub calendar: Option<Arc<crate::CalendarPage>>,
     /// Whether dark theme preference is enabled (`None` = follow OS).
     pub dark_theme_override: Option<bool>,
     /// Whether more dialogs are available on the server past the loaded slice.
@@ -1534,6 +1572,12 @@ pub struct AppSnapshot {
 /// User actions dispatched from `crangram-ui` into `TelegramClient`.
 #[derive(Clone, Debug)]
 pub enum ClientCommand {
+    /// Opens or retries a history calendar window.
+    LoadCalendar(crate::CalendarWindow),
+    /// Requests earlier days in the same window.
+    MoreCalendar(crate::CalendarWindow),
+    /// Drops the current window when its owner leaves.
+    CloseCalendar(crate::CalendarSource),
     /// Perform an action in a specific channel discussion.
     Discussion(DiscussionTarget, DiscussionAction),
     /// Act on a cloud chat's scheduled messages.
@@ -1615,6 +1659,12 @@ pub enum ClientCommand {
     },
     /// Continue the current result set at its exact server cursor.
     LoadMoreGlobal(crate::GlobalCursor),
+    /// Open a chat picked by name or from recent search history.
+    OpenSearchChat(ChatId),
+    /// Remove one peer from this account's recent searches.
+    ForgetRecentSearch(ChatId),
+    /// Erase this account's recent searches on this device.
+    ClearRecentSearches,
     /// Open one message from the current result set.
     OpenGlobalHit {
         /// Conversation containing the result.
@@ -1634,6 +1684,8 @@ pub enum ClientCommand {
         reply_to_id: Option<i64>,
         /// Selected excerpt of the original message.
         quote: Option<crate::MessageQuote>,
+        /// Link card selected by the author.
+        preview: crate::LinkPreview,
         /// Normal or silent notification delivery.
         delivery_mode: SendDeliveryMode,
     },
@@ -1663,6 +1715,8 @@ pub enum ClientCommand {
         message_id: i64,
         /// Updated text.
         text: String,
+        /// Link card for the replacement text.
+        preview: crate::LinkPreview,
     },
     /// Deletes a message for everyone where supported.
     DeleteMessage {
@@ -1677,6 +1731,13 @@ pub enum ClientCommand {
         chat: ChatId,
         /// Message IDs to delete.
         message_ids: Vec<i64>,
+    },
+    /// Refreshes an incomplete Telegram fact check attached to a message (`messages.getFactCheck`).
+    RefreshFactCheck {
+        /// Target chat.
+        chat: ChatId,
+        /// Message ID carrying the fact check.
+        message_id: i64,
     },
     /// Toggles an emoji reaction on a cloud message.
     ToggleReaction {
@@ -1892,6 +1953,8 @@ pub enum ClientCommand {
         /// Query associated with the displayed page.
         query: crate::ChatQuery,
     },
+    /// Browse Saved Messages by their original chat.
+    Saved(crate::SavedAction),
     /// Loads matching group members for the sender filter.
     SearchMembers {
         /// The current group.

@@ -20,8 +20,8 @@ use crate::{
     SharedBytes, TextSpan,
     media::encode_ogg_voice,
     updates::{
-        build_poll_attachment, expand_stripped_jpeg, extract_chat_message,
-        extract_webpage_from_page, message_preview, pending_webpage_id,
+        build_poll_attachment, expand_stripped_jpeg, extract_chat_message, message_preview,
+        pending_webpage_id,
     },
 };
 
@@ -129,8 +129,10 @@ pub(super) fn dispatch(c: &mut TelegramClient, target: DiscussionTarget, action:
             entities,
             reply_to_id,
             quote,
+            preview,
             delivery_mode,
         } => {
+            let preview = preview.checked(&text, &entities);
             if let Some(rpc) = endpoint.send_reply(
                 &text,
                 entities,
@@ -139,7 +141,11 @@ pub(super) fn dispatch(c: &mut TelegramClient, target: DiscussionTarget, action:
                 delivery_mode,
                 random_i64(),
             ) {
-                request(c, &rpc, Request::Send);
+                use super::text_request::TextRequest;
+                match TextRequest::new(rpc, preview) {
+                    TextRequest::Plain(rpc) => request(c, &rpc, Request::Send),
+                    TextRequest::Preview(rpc) => request(c, &rpc, Request::Send),
+                }
             }
         }
         DiscussionAction::SendAttachment {
@@ -784,6 +790,94 @@ pub(crate) fn on_remote_reactions(
     }
 }
 
+pub(crate) fn fact_check_hash(c: &TelegramClient, chat: ChatId, message_id: i64) -> Option<i64> {
+    let session = c.discussion.as_ref()?;
+    let matches_group = session.view.group_chat == Some(chat);
+    let root_chat = session
+        .view
+        .root_chat
+        .unwrap_or(ChatId::Channel(session.view.target.channel_id));
+    let matches_root = root_chat == chat || matches_group;
+    if !matches_group && !matches_root {
+        return None;
+    }
+    if matches_group && let Some(msg) = session.view.messages.iter().find(|m| m.id == message_id) {
+        return msg.fact_check.as_ref().map(|fc| fc.hash);
+    }
+    if matches_root
+        && let Some(msg) = session
+            .view
+            .root_messages
+            .iter()
+            .find(|m| m.id == message_id)
+    {
+        return msg.fact_check.as_ref().map(|fc| fc.hash);
+    }
+    None
+}
+
+pub(crate) fn mutate_fact_check(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    message_id: i64,
+    f: &mut impl FnMut(&mut crate::MessageFactCheck),
+) -> bool {
+    let mut found = false;
+    if for_message_mut(c, chat, message_id, |msg| {
+        if let Some(fc) = msg.fact_check.as_mut() {
+            f(fc);
+            found = true;
+        }
+    }) && found
+    {
+        c.mark_dirty_slices(DirtySlices::DISCUSSION);
+        return true;
+    }
+    false
+}
+
+pub(crate) fn replace_fact_check(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    message_id: i64,
+    updated: Option<crate::MessageFactCheck>,
+) {
+    if for_message_mut(c, chat, message_id, |msg| {
+        msg.fact_check.clone_from(&updated);
+    }) {
+        c.mark_dirty_slices(DirtySlices::DISCUSSION);
+    }
+}
+
+pub(crate) fn on_fact_check_disconnected(c: &mut TelegramClient) -> bool {
+    let Some(session) = &mut c.discussion else {
+        return false;
+    };
+    let has_loading = session
+        .view
+        .messages
+        .iter()
+        .chain(session.view.root_messages.iter())
+        .any(|m| m.fact_check.as_ref().is_some_and(|fc| fc.loading));
+    if !has_loading {
+        return false;
+    }
+    let view = Arc::make_mut(&mut session.view);
+    for msg in view
+        .messages
+        .iter_mut()
+        .chain(view.root_messages.iter_mut())
+    {
+        if let Some(fc) = msg.fact_check.as_mut()
+            && fc.loading
+        {
+            fc.loading = false;
+            fc.error = Some("Disconnected from Telegram".into());
+        }
+    }
+    true
+}
+
 pub(crate) fn on_poll_update(c: &mut TelegramClient, update: &types::UpdateMessagePoll) -> bool {
     let Some(session) = &mut c.discussion else {
         return false;
@@ -852,26 +946,6 @@ pub(crate) fn on_poll_update(c: &mut TelegramClient, update: &types::UpdateMessa
         }
     }
     if updated {
-        c.mark_dirty_slices(DirtySlices::DISCUSSION);
-    }
-    updated
-}
-
-pub(crate) fn on_webpage_resolved(
-    c: &mut TelegramClient,
-    chat: ChatId,
-    message_id: i64,
-    page: &types::WebPage,
-) -> bool {
-    let (attachment, auto_dl) = extract_webpage_from_page(chat, message_id, page);
-    let updated = for_message_mut(c, chat, message_id, |msg| {
-        msg.attachment = Some(attachment.clone());
-    });
-    if updated {
-        if let Some(target) = auto_dl {
-            let cache_key = format!("cloud_{}_{message_id}", chat.stable_key());
-            c.media.enqueue_download(cache_key, target);
-        }
         c.mark_dirty_slices(DirtySlices::DISCUSSION);
     }
     updated

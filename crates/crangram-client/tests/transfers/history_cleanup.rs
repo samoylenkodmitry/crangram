@@ -880,6 +880,7 @@ fn secret_chat_self_only_clear_sends_no_flush_and_everyone_waits_for_delivery() 
         text: "activate secret".to_owned(),
         entities: Vec::new(),
         reply_to_id: None,
+        preview: crangram_client::LinkPreview::Automatic,
         quote: None,
         delivery_mode: crangram_client::SendDeliveryMode::Normal,
     });
@@ -899,6 +900,7 @@ fn secret_chat_self_only_clear_sends_no_flush_and_everyone_waits_for_delivery() 
         text: "Local only check".to_owned(),
         entities: Vec::new(),
         reply_to_id: None,
+        preview: crangram_client::LinkPreview::Automatic,
         quote: None,
         delivery_mode: crangram_client::SendDeliveryMode::Normal,
     });
@@ -918,6 +920,7 @@ fn secret_chat_self_only_clear_sends_no_flush_and_everyone_waits_for_delivery() 
         text: "Peer flush check".to_owned(),
         entities: Vec::new(),
         reply_to_id: None,
+        preview: crangram_client::LinkPreview::Automatic,
         quote: None,
         delivery_mode: crangram_client::SendDeliveryMode::Normal,
     });
@@ -961,6 +964,7 @@ fn secret_chat_self_only_clear_sends_no_flush_and_everyone_waits_for_delivery() 
         text: "Concurrent newer secret".to_owned(),
         entities: Vec::new(),
         reply_to_id: None,
+        preview: crangram_client::LinkPreview::Automatic,
         quote: None,
         delivery_mode: crangram_client::SendDeliveryMode::Normal,
     });
