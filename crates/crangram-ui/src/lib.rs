@@ -74,6 +74,7 @@ mod tab_lens;
 mod theme;
 mod tide;
 mod unread_alerts_overlay;
+mod top_peers_strip;
 mod verification_form;
 mod wallpaper;
 mod widgets;

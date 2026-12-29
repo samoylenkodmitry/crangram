@@ -97,6 +97,7 @@ pub(crate) fn request_initial_sync(c: &mut TelegramClient) {
         &functions::contacts::GetContacts { hash: 0 },
         PendingRpc::GetContacts,
     );
+    super::top_peers::fetch(c);
 }
 
 pub(crate) fn handle_load_more_dialogs(c: &mut TelegramClient) {

@@ -73,6 +73,8 @@ mod topic_history;
 pub use topic_history::TopicHistory;
 mod unread_alerts;
 pub use unread_alerts::{UnreadAlertKind, UnreadAlertsState};
+mod top_peers;
+pub use top_peers::{TopPeerCategoryKind, TopPeerEntry, TopPeersState};
 pub mod updates;
 mod website_access;
 

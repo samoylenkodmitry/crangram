@@ -317,6 +317,19 @@ impl DialogListViewModel {
         self.telegram.dispatch(ClientCommand::OpenChat(Some(chat)));
     }
 
+    pub(crate) fn top_peers(&self) -> StateFlow<crangram_client::TopPeersState> {
+        self.telegram.top_peers()
+    }
+
+    pub(crate) fn on_remove_top_peer(
+        &self,
+        chat: ChatId,
+        category: crangram_client::TopPeerCategoryKind,
+    ) {
+        self.telegram
+            .dispatch(ClientCommand::RemoveTopPeer { chat, category });
+    }
+
     pub(crate) fn on_open_chat_info(&self, chat: ChatId) {
         self.telegram.dispatch(ClientCommand::OpenChatInfo(chat));
     }

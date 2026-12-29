@@ -41,6 +41,7 @@ mod secret;
 mod social;
 mod sync;
 mod text_request;
+mod top_peers;
 mod topic_actions;
 mod transfers;
 mod unread_alerts;
@@ -189,6 +190,11 @@ pub(crate) enum PendingRpc {
     },
     HideChatJoinRequest(Box<invite_links::DecideJoinRequestPending>),
     HideAllChatJoinRequests(Box<invite_links::DecideAllRequestsPending>),
+    GetTopPeers(top_peers::TopPeersPagePending),
+    ResetTopPeerRating {
+        removed: Box<crate::TopPeerEntry>,
+    },
+    ToggleTopPeers(Box<top_peers::ToggleTopPeersPending>),
     SearchContacts,
     SearchMembers {
         chat: ChatId,
@@ -630,6 +636,8 @@ pub struct TelegramClient {
     pub(crate) contact_search_results: Vec<ContactSummary>,
     pub(crate) folders: Vec<FolderTab>,
     pub(crate) dialog_filters: Vec<DialogFilterRule>,
+    pub(crate) top_peers: crate::TopPeersState,
+    pub(crate) top_peer_store: top_peers::TopPeerStore,
     pub(crate) active_folder_id: i32,
     pub(crate) active_chat: Option<ChatId>,
     pub(crate) search_results: Vec<DialogSummary>,
@@ -871,6 +879,8 @@ impl TelegramClient {
             contact_search_results: Vec::new(),
             folders,
             dialog_filters: Vec::new(),
+            top_peers: crate::TopPeersState::default(),
+            top_peer_store: top_peers::TopPeerStore::default(),
             active_folder_id: 0,
             active_chat: None,
             search_results: Vec::new(),
@@ -1597,6 +1607,21 @@ impl TelegramClient {
                 link,
                 decision,
             } => invite_links::handle_decide_all_join_requests(self, chat, link, decision),
+            ClientCommand::RefreshTopPeers => top_peers::fetch(self),
+            ClientCommand::RemoveTopPeer { chat, category } => {
+                top_peers::handle_remove_top_peer(self, chat, category);
+            }
+            ClientCommand::ClearAllTopPeers => top_peers::handle_clear_all_top_peers(self),
+            ClientCommand::SetTopPeersEnabled(enabled) => {
+                top_peers::handle_toggle_top_peers(
+                    self,
+                    if enabled {
+                        top_peers::TopPeersToggle::Enabled
+                    } else {
+                        top_peers::TopPeersToggle::Disabled
+                    },
+                );
+            }
         }
     }
 
@@ -1749,6 +1774,7 @@ impl TelegramClient {
                 extended_profile::on_disconnect(self);
                 chat_settings::on_disconnect(self);
                 invite_links::on_disconnect(self);
+                top_peers::on_disconnect(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
                 self.dialogs_loading = false;
@@ -1832,6 +1858,15 @@ impl TelegramClient {
             }
             PendingRpc::HideAllChatJoinRequests(pending) => {
                 invite_links::on_decide_all_requests_result(self, *pending, body, now_ms);
+            }
+            PendingRpc::GetTopPeers(pending) => {
+                top_peers::on_top_peers_result(self, pending, body);
+            }
+            PendingRpc::ResetTopPeerRating { removed } => {
+                top_peers::on_reset_rating_result(self, *removed, body);
+            }
+            PendingRpc::ToggleTopPeers(pending) => {
+                top_peers::on_toggle_top_peers_result(self, *pending, body);
             }
             PendingRpc::SearchMembers { chat } => member_directory::receive(self, chat, body),
             PendingRpc::SearchContacts => sync::on_contact_search(self, body),
@@ -2510,6 +2545,18 @@ impl TelegramClient {
                 invite_links::on_invite_rpc_error(self, pending.chat, &error);
                 return;
             }
+            PendingRpc::GetTopPeers(pending) => {
+                top_peers::on_top_peers_error(self, &pending, &error);
+                return;
+            }
+            PendingRpc::ResetTopPeerRating { removed } => {
+                top_peers::on_reset_rating_error(self, *removed, &error);
+                return;
+            }
+            PendingRpc::ToggleTopPeers(pending) => {
+                top_peers::on_toggle_top_peers_error(self, *pending, &error);
+                return;
+            }
             PendingRpc::GetAllStickers
             | PendingRpc::GetStickerSet { .. }
             | PendingRpc::GetSavedGifs => {
@@ -2787,6 +2834,7 @@ impl TelegramClient {
             } else {
                 self.dialogs_loading
             };
+            self.cached_snapshot.top_peers.clone_from(&self.top_peers);
         }
 
         if mask.intersects(DirtySlices::ACTIVE_CHAT) {
@@ -3163,6 +3211,7 @@ fn empty_snapshot() -> AppSnapshot {
         dark_theme_override: None,
         has_more_dialogs: false,
         dialogs_loading: false,
+        top_peers: crate::TopPeersState::default(),
     }
 }
 

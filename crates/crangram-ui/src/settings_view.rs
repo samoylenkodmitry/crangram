@@ -45,6 +45,7 @@ pub(crate) fn SettingsDialog(
         SettingsViewModel::new(scope, services.get().as_ref())
     });
     let data = vm.get().ui_state().collectAsStateWithLifecycle().get();
+    let top_peers = vm.get().top_peers().collectAsStateWithLifecycle().get();
     let show_api_editor = rememberMutableStateOf(|| false);
     let show_profile_editor = rememberMutableStateOf(|| false);
     let show_extended_profile = rememberMutableStateOf(|| false);
@@ -76,6 +77,7 @@ pub(crate) fn SettingsDialog(
         move |_| dismiss_bg.call(),
         move || {
             let info = data.clone();
+            let top_peers_dialog = top_peers.clone();
             let close = on_dismiss.clone();
             let tune_glass = on_tune_glass.clone();
             Box(
@@ -91,6 +93,7 @@ pub(crate) fn SettingsDialog(
                 BoxSpec::new(),
                 move || {
                     let info_col = info.clone();
+                    let top_peers_col = top_peers_dialog.clone();
                     let close_col = close.clone();
                     let tune_glass = tune_glass.clone();
                     Column(
@@ -204,6 +207,11 @@ pub(crate) fn SettingsDialog(
                                     .fill_max_width()
                                     .test_tag("settings-extended-profile"),
                                 move || show_extended_profile.set(true),
+                            );
+                            crate::top_peers_strip::TopPeersSettingsCard(
+                                top_peers_col.clone(),
+                                palette,
+                                vm,
                             );
                             if show_api_editor.get() {
                                 ApiReconfigCard(info.saved_api_id, palette, vm, move || {

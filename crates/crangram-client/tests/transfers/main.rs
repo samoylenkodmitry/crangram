@@ -39,6 +39,7 @@ mod location_contact;
 mod invite_links;
 mod polls;
 mod saved_sources;
+mod top_peers;
 mod topic_actions;
 mod topic_links;
 

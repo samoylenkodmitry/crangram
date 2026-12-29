@@ -178,6 +178,7 @@ struct TelegramRepositoryInner {
     connection: MutableStateFlow<ConnectionStatus>,
     profile: MutableStateFlow<Option<AccountProfile>>,
     dialogs: MutableStateFlow<DialogsSlice>,
+    top_peers: MutableStateFlow<crangram_client::TopPeersState>,
     active_chat: MutableStateFlow<Option<ChatId>>,
     discussion: MutableStateFlow<Option<Arc<Discussion>>>,
     outbox: MutableStateFlow<Option<Arc<ScheduledOutbox>>>,
@@ -217,6 +218,7 @@ impl TelegramRepository {
         let connection = client.snapshot_ref().connection.clone();
         let profile = client.snapshot_ref().profile.clone();
         let dialogs = dialogs_slice_from(client.snapshot_ref());
+        let top_peers = client.snapshot_ref().top_peers.clone();
         let active_chat = client.snapshot_ref().active_chat;
         let outbox = client.snapshot_ref().outbox.clone();
         let poll_voters = client.snapshot_ref().poll_voters.clone();
@@ -245,6 +247,7 @@ impl TelegramRepository {
                 connection: MutableStateFlow::new(connection),
                 profile: MutableStateFlow::new(profile),
                 dialogs: MutableStateFlow::new(dialogs),
+                top_peers: MutableStateFlow::new(top_peers),
                 active_chat: MutableStateFlow::new(active_chat),
                 discussion: MutableStateFlow::new(discussion),
                 outbox: MutableStateFlow::new(outbox),
@@ -284,6 +287,7 @@ impl TelegramRepository {
                 connection: MutableStateFlow::new(initial.connection.clone()),
                 profile: MutableStateFlow::new(initial.profile.clone()),
                 dialogs: MutableStateFlow::new(dialogs_slice_from(&initial)),
+                top_peers: MutableStateFlow::new(initial.top_peers.clone()),
                 active_chat: MutableStateFlow::new(initial.active_chat),
                 discussion: MutableStateFlow::new(initial.discussion.clone()),
                 outbox: MutableStateFlow::new(initial.outbox.clone()),
@@ -407,6 +411,7 @@ impl TelegramRepository {
         }
         if dirty.intersects(DirtySlices::DIALOGS) {
             self.inner.dialogs.set(dialogs_slice_from(snap));
+            self.inner.top_peers.set(snap.top_peers.clone());
         }
         if dirty.intersects(DirtySlices::ACTIVE_CHAT) {
             self.inner.active_chat.set(snap.active_chat);
@@ -484,6 +489,10 @@ impl TelegramRepository {
 
     pub(crate) fn dialogs(&self) -> StateFlow<DialogsSlice> {
         self.inner.dialogs.as_state_flow()
+    }
+
+    pub(crate) fn top_peers(&self) -> StateFlow<crangram_client::TopPeersState> {
+        self.inner.top_peers.as_state_flow()
     }
 
     pub(crate) fn active_chat(&self) -> StateFlow<Option<ChatId>> {
