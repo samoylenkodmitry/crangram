@@ -242,6 +242,7 @@ pub(crate) fn DialogRows(spec: DialogRowsSpec, ctx: DialogRowsContext) {
                                     ChatRow(
                                         hit.dialog.clone(),
                                         Some(hit.message_id),
+                                        searching,
                                         idx,
                                         order,
                                         ctx,
@@ -249,7 +250,7 @@ pub(crate) fn DialogRows(spec: DialogRowsSpec, ctx: DialogRowsContext) {
                                 });
                             } else {
                                 let chat = chats[idx - above].clone();
-                                key(chat.id, || ChatRow(chat, None, idx, order, ctx));
+                                key(chat.id, || ChatRow(chat, None, searching, idx, order, ctx));
                             }
                             if idx + 1 < end {
                                 GlassHairline(palette, 68.0, 14.0);
@@ -273,6 +274,7 @@ pub(crate) fn DialogRows(spec: DialogRowsSpec, ctx: DialogRowsContext) {
 fn ChatRow(
     chat: DialogSummary,
     message_id: Option<i64>,
+    searching: bool,
     index: usize,
     order: RowOrder,
     ctx: DialogRowsContext,
@@ -311,6 +313,8 @@ fn ChatRow(
                         set.insert(chat_id);
                     }
                 });
+            } else if searching {
+                ctx.vm.get().on_open_search_chat(chat_id);
             } else {
                 ctx.vm.get().on_open_chat(chat_id);
             }

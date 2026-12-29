@@ -1278,6 +1278,7 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
                 c.mark_dirty();
             }
         }
+        enums::Update::SavedReactionTags(_) => super::saved::refresh_tags(c),
         enums::Update::MessageReactions(u) => {
             let chat = peer_to_chat_id(&u.peer);
             let reactions = extract_reactions(&u.reactions);
@@ -1291,14 +1292,11 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
         }
         enums::Update::WebPage(u) => {
             c.sync.apply_pts(u.pts);
-            match &u.webpage {
-                enums::WebPage::WebPage(page) => apply_resolved_webpage(c, page),
-                enums::WebPage::Empty(empty) => {
-                    c.pending_webpages.remove(&empty.id);
-                }
-                enums::WebPage::Pending(_) | enums::WebPage::NotModified(_) => {}
-            }
-            c.persist_sync();
+            apply_webpage_update(c, &u.webpage);
+        }
+        enums::Update::ChannelWebPage(u) => {
+            record_channel_pts(c, u.channel_id, u.pts);
+            apply_webpage_update(c, &u.webpage);
         }
         enums::Update::Encryption(u) => secret::handle_update_encryption(c, &u.chat),
         enums::Update::NewEncryptedMessage(u) => {
@@ -1314,44 +1312,52 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
     }
 }
 
-fn apply_resolved_webpage(c: &mut TelegramClient, page: &types::WebPage) {
-    let mut targets = c.pending_webpages.remove(&page.id).unwrap_or_default();
-    if targets.is_empty() {
-        let url_trim = page.url.trim_end_matches('/');
-        let disp_trim = page.display_url.trim_end_matches('/');
-        for (&chat_key, list) in &c.messages {
-            let Some(chat) = c.dialogs.get(&chat_key).map(|d| d.id).or_else(|| {
-                c.active_chat
-                    .filter(|active| active.stable_key() == chat_key)
-            }) else {
-                continue;
-            };
-            for msg in list {
-                if msg.attachment.is_none()
-                    && ((!url_trim.is_empty() && msg.text.contains(url_trim))
-                        || (!disp_trim.is_empty() && msg.text.contains(disp_trim)))
-                {
-                    targets.push((chat, msg.id));
-                }
-            }
-        }
-    }
+fn apply_webpage_update(c: &mut TelegramClient, update: &enums::WebPage) {
+    use crate::MessageAttachment::WebPage;
+    let (id, page) = match update {
+        enums::WebPage::WebPage(page) => (page.id, Some(page)),
+        enums::WebPage::Empty(empty) => (empty.id, None),
+        enums::WebPage::Pending(_) | enums::WebPage::NotModified(_) => return,
+    };
+    // A URL in the body is insufficient. The user may have disabled the card
+    // or chosen a different page by the time this update arrives.
+    let targets = c.pending_webpages.remove(&id).unwrap_or_default();
     let mut updated = false;
     for (chat, msg_id) in targets {
         let key = chat.stable_key();
-        if let Some(list) = c.messages.get_mut(&key)
-            && let Some(msg) = list.iter_mut().find(|m| m.id == msg_id)
-        {
-            let (attachment, auto_dl) = extract_webpage_from_page(chat, msg_id, page);
-            msg.attachment = Some(attachment);
-            if let Some(target) = auto_dl {
-                let cache_key = format!("cloud_{key}_{msg_id}");
-                c.media.enqueue_download(cache_key, target);
+        let mut download = None;
+        let mut apply = |msg: &mut crate::ChatMessage| {
+            let Some(WebPage {
+                page_id, layout, ..
+            }) = &msg.attachment
+            else {
+                return;
+            };
+            if *page_id != id {
+                return;
             }
+            let chosen = *layout;
+            msg.attachment = page.map(|page| {
+                let (mut next, photo) = extract_webpage_from_page(chat, msg_id, page);
+                download = photo;
+                if let WebPage { layout, .. } = &mut next {
+                    *layout = chosen;
+                }
+                next
+            });
             updated = true;
+        };
+        if let Some(msg) = c
+            .messages
+            .get_mut(&key)
+            .and_then(|list| list.iter_mut().find(|msg| msg.id == msg_id))
+        {
+            apply(msg);
         }
-        if super::discussion::on_webpage_resolved(c, chat, msg_id, page) {
-            updated = true;
+        super::discussion::for_message_mut(c, chat, msg_id, apply);
+        if let Some(target) = download {
+            c.media
+                .enqueue_download(format!("cloud_{key}_{msg_id}"), target);
         }
     }
     if updated {

@@ -40,6 +40,7 @@ pub(crate) struct DialogListUiState {
     /// The chats of the other folders.
     pub(crate) folder_pages: Arc<[FolderPage]>,
     pub(crate) dialog_batch: Option<crangram_client::DialogBatchSummary>,
+    pub(crate) recent_searches: Arc<[crangram_client::RecentPeer]>,
     pub(crate) showing_search: bool,
     pub(crate) link: Option<SearchLink>,
     pub(crate) search_phase: SearchPhase,
@@ -96,6 +97,7 @@ fn build_dialog_list_state(
         folders: Arc::clone(&dialogs.folders),
         active_folder_id: dialogs.active_folder_id,
         visible_dialogs,
+        recent_searches: Arc::clone(&dialogs.recent_searches),
         folder_pages: Arc::clone(&dialogs.folder_pages),
         dialog_batch: dialogs.dialog_batch.clone(),
         showing_search,
@@ -235,6 +237,19 @@ impl DialogListViewModel {
             self.telegram
                 .dispatch(ClientCommand::LoadMoreGlobal(cursor));
         }
+    }
+
+    pub(crate) fn on_open_search_chat(&self, chat: ChatId) {
+        self.telegram.dispatch(ClientCommand::OpenSearchChat(chat));
+    }
+
+    pub(crate) fn on_forget_search(&self, chat: ChatId) {
+        self.telegram
+            .dispatch(ClientCommand::ForgetRecentSearch(chat));
+    }
+
+    pub(crate) fn on_clear_recent_searches(&self) {
+        self.telegram.dispatch(ClientCommand::ClearRecentSearches);
     }
 
     pub(crate) fn on_open_hit(&self, chat: ChatId, message_id: i64) {

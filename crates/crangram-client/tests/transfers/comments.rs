@@ -94,6 +94,7 @@ fn replies(query: &functions::messages::GetReplies) -> Reply {
 #[derive(Default)]
 struct Thread {
     pages: Mutex<Vec<(i32, i32)>>,
+    card: Mutex<Option<functions::messages::SendMedia>>,
 }
 
 fn open_channel(thread: &Arc<Thread>, answers: bool) -> SignedIn {
@@ -127,6 +128,10 @@ fn open_channel(thread: &Arc<Thread>, answers: bool) -> SignedIn {
                 }
                 .to_bytes(),
             );
+        }
+        if let Ok(req) = functions::messages::SendMedia::from_bytes(query) {
+            *lock(&log.card) = Some(req);
+            return Reply::Silence;
         }
         if calls::<functions::messages::GetReplies>(query) {
             let query = functions::messages::GetReplies::from_bytes(query).expect("a query");
@@ -230,5 +235,41 @@ fn the_newest_page_replaces_a_run_that_does_not_reach_it() {
     assert_eq!(
         ids(&view(&app.client)),
         comments(COMMENTS - 2 * PAGE + 1..=COMMENTS)
+    );
+}
+
+#[test]
+fn a_comment_with_a_chosen_preview_still_replies_to_the_group_root() {
+    use crangram_client::{LinkPreview, PreviewLayout, PreviewSize, SendDeliveryMode};
+    let thread = Arc::new(Thread::default());
+    let mut app = open_channel(&thread, true);
+    assert!(app.tick_until(|client| view(client).messages.len() == PAGE as usize));
+    let url = "https://guide.example/post";
+    app.client.dispatch(ClientCommand::Discussion(
+        THREAD,
+        DiscussionAction::SendRich {
+            text: format!("See {url}"),
+            entities: vec![],
+            reply_to_id: None,
+            quote: None,
+            preview: LinkPreview::Selected {
+                url: url.into(),
+                layout: PreviewLayout {
+                    above: false,
+                    size: PreviewSize::Large,
+                },
+            },
+            delivery_mode: SendDeliveryMode::Normal,
+        },
+    ));
+    assert!(app.tick_until(|_| lock(&thread.card).is_some()));
+    let rpc = lock(&thread.card).take().expect("web card");
+    assert!(!rpc.clear_draft && !rpc.invert_media);
+    assert!(matches!(rpc.peer,enums::InputPeer::Channel(peer) if peer.channel_id==GROUP));
+    assert!(
+        matches!(rpc.reply_to,Some(enums::InputReplyTo::Message(reply)) if reply.reply_to_msg_id==ROOT)
+    );
+    assert!(
+        matches!(rpc.media,enums::InputMedia::WebPage(page) if page.force_large_media && !page.force_small_media && page.url==url)
     );
 }
