@@ -877,10 +877,10 @@ pub struct ChatMessage {
     pub forwarded_from: Option<String>,
     /// Optional peer ID of the original author/channel if forwarded.
     pub forwarded_from_chat: Option<ChatId>,
-    /// Optional quoted message ID being replied to.
+    /// Parent message in this chat. Cross-chat replies carry a separate source.
     pub reply_to_id: Option<i64>,
-    /// Optional short snippet of the replied message.
-    pub reply_preview: Option<String>,
+    /// Excerpt and optional external attribution.
+    pub reply_preview: Option<crate::ReplyExcerpt>,
     /// Delivery state for outgoing messages.
     pub delivery: DeliveryState,
     /// Reactions attached to this message.
@@ -2382,6 +2382,13 @@ pub enum ClientCommand {
         chat: ChatId,
         /// Day from the history calendar.
         day: crate::HistoryDay,
+    },
+    /// Open the original message of a cross-chat quote.
+    OpenQuotedMessage {
+        /// Conversation that contains the reply.
+        chat: ChatId,
+        /// Message that contains the quote.
+        message_id: i64,
     },
     /// Ensures the history window around `message_id` is loaded so the timeline can jump to it.
     JumpToMessage {

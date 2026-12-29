@@ -1803,6 +1803,11 @@ impl ChatViewModel {
         self.telegram.dispatch(ClientCommand::Saved(action));
     }
 
+    pub(crate) fn on_open_quote(&self, chat: ChatId, message_id: i64) {
+        self.telegram
+            .dispatch(ClientCommand::OpenQuotedMessage { chat, message_id });
+    }
+
     pub(crate) fn on_jump_to_message(&self, chat: ChatId, message_id: i64) {
         self.telegram
             .dispatch(ClientCommand::JumpToMessage { chat, message_id });

@@ -843,3 +843,43 @@ mod players {
         );
     }
 }
+
+#[test]
+fn a_cross_chat_quote_opens_the_original_instead_of_seeking_a_local_note() {
+    let mut snapshot = reply_to_note();
+    let reply = &mut snapshot.active_messages[1];
+    reply.reply_to_id = None;
+    reply.reply_preview = Some(crangram_client::ReplyExcerpt {
+        text: "Original excerpt".into(),
+        source: Some(
+            crangram_client::QuoteSource {
+                chat: crangram_client::ChatId::Channel(802),
+                message_id: Some(391),
+                author: "Travel journal".into(),
+            }
+            .into(),
+        ),
+    });
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&log);
+    let mut robot = render(snapshot, move |command| sink.borrow_mut().push(command));
+    robot.set_viewport(320, 568);
+    robot.wait_for_motion();
+    robot.find_by_text("Travel journal").assert_exists();
+    robot.find_by_text("Original excerpt").assert_exists();
+    assert!(robot.find_by_tag("quoted-source-392").click());
+    robot.wait_for_idle();
+    assert!(log.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::OpenQuotedMessage {
+            chat: CHAT,
+            message_id: 392
+        }
+    )));
+    assert!(!log.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::JumpToMessage { .. }
+            | ClientCommand::PlayVoiceAt { .. }
+            | ClientCommand::DownloadDocument { .. }
+    )));
+}
