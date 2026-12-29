@@ -39,6 +39,7 @@ pub(crate) struct ChatMenu {
     pub(crate) chat: ChatId,
     pub(crate) is_muted: bool,
     pub(crate) history: bool,
+    pub(crate) pinned: bool,
     pub(crate) discussion: Option<i64>,
     pub(crate) security: bool,
     pub(crate) audio: Option<Callee>,
@@ -124,6 +125,12 @@ fn ChatMenuCard(
                     },
                 );
             }
+            if menu.pinned {
+                ChatMenuRow(IconKind::Pin, "Pinned messages", palette, move || {
+                    close();
+                    vm.get().on_open_pinned_list(chat);
+                });
+            }
             if menu.history {
                 ChatMenuRow(IconKind::Calendar, "Jump to date", palette, move || {
                     close();
@@ -199,7 +206,7 @@ pub(crate) fn UnmuteBar(chat: ChatId, palette: CrangramPalette, vm: Handle<ChatV
         BoxSpec::new().content_alignment(Alignment::CENTER),
         move || {
             Row(
-                crate::glass::button(
+                crate::glass::panel(
                     Modifier::empty().height(46.0).fill_max_width(),
                     23.0,
                     palette.surface,

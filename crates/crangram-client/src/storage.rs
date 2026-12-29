@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 use crangram_mtproto::{DcId, Environment};
 use crangram_secret::{SecretChat, decode_chats, encode_chats};
-use cranpose_services::blob_store;
+use cranpose_services::{MediaCache, application_directories, blob_store};
 use zeroize::Zeroize;
 
 use crate::{
@@ -20,6 +20,11 @@ use crate::{
 
 /// Blob store namespace owning all CranGram persisted records.
 pub const STORE_NAMESPACE: &str = "crangram";
+
+const MEDIA_FOLDER: &str = "media";
+const MOST_MEDIA_BYTES: u64 = 2 << 30;
+// Versions before 0.1.18 kept the pieces of streamed files here.
+const OLD_STREAM_NAMESPACE: &str = "crangram-stream";
 
 /// Blob key for the primary MTProto session record.
 pub const SESSION_KEY: &str = "session";
@@ -41,6 +46,8 @@ pub const PREFS_KEY: &str = "prefs";
 /// Blob key for the glass that the user tuned, as UTF-8 text. Version 0.1.13 kept numbers with
 /// another meaning under `glass`. That record stays where it is.
 pub const GLASS_KEY: &str = "glass_optics";
+/// Key of the text that names the look of the app.
+pub const APPEARANCE_KEY: &str = "appearance";
 
 /// Key prefix for cached downloaded media blobs.
 pub const MEDIA_KEY_PREFIX: &str = "media_";
@@ -521,17 +528,31 @@ pub fn load_theme_override() -> Result<Option<bool>, ClientError> {
 
 /// Loads the text of the glass settings, or `None` when the user never changed them.
 pub fn load_glass_tuning() -> Result<Option<String>, ClientError> {
-    let Some(bytes) = blob_store().read(STORE_NAMESPACE, GLASS_KEY)? else {
-        return Ok(None);
-    };
-    String::from_utf8(bytes)
-        .map(Some)
-        .map_err(|_| ClientError::InvalidState("glass settings are not text"))
+    load_text(GLASS_KEY)
 }
 
 /// Persists the text of the glass settings and flushes durable storage.
 pub fn save_glass_tuning(text: &str) -> Result<(), ClientError> {
     write_and_flush(GLASS_KEY, text.as_bytes())
+}
+
+/// Loads the text that names the look of the app, or `None` when the user never chose one.
+pub fn load_appearance() -> Result<Option<String>, ClientError> {
+    load_text(APPEARANCE_KEY)
+}
+
+/// Persists the text that names the look of the app and flushes durable storage.
+pub fn save_appearance(text: &str) -> Result<(), ClientError> {
+    write_and_flush(APPEARANCE_KEY, text.as_bytes())
+}
+
+fn load_text(key: &str) -> Result<Option<String>, ClientError> {
+    let Some(bytes) = blob_store().read(STORE_NAMESPACE, key)? else {
+        return Ok(None);
+    };
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|_| ClientError::InvalidState("a saved setting is not text"))
 }
 
 /// Persists the dark theme override (`CGPR` v1) and flushes durable storage.
@@ -592,7 +613,7 @@ pub fn sniff_media_mime(bytes: &[u8], file_name: &str) -> &'static str {
         return "video/webm";
     }
     if bytes.len() >= 4 && &bytes[0..4] == b"OggS" {
-        return "audio/ogg";
+        return OGG_MIME;
     }
     if bytes.len() >= 4 && &bytes[0..4] == b"fLaC" {
         return "audio/flac";
@@ -619,7 +640,7 @@ pub fn sniff_media_mime(bytes: &[u8], file_name: &str) -> &'static str {
     } else if lower.ends_with(".m4a") || lower.ends_with(".aac") {
         "audio/mp4"
     } else if lower.ends_with(".ogg") || lower.ends_with(".oga") || lower.ends_with(".opus") {
-        "audio/ogg"
+        OGG_MIME
     } else if lower.ends_with(".flac") {
         "audio/flac"
     } else if lower.ends_with(".wav") {
@@ -629,6 +650,40 @@ pub fn sniff_media_mime(bytes: &[u8], file_name: &str) -> &'static str {
     } else {
         "video/mp4"
     }
+}
+
+/// The type of an audio file that plays as a voice note.
+pub const OGG_MIME: &str = "audio/ogg";
+
+/// The type of a video or an audio file for its player. The sender chooses the type in the
+/// message, so some files have none that a player knows.
+#[must_use]
+pub fn playable_mime(mime_type: &str, file_name: &str) -> String {
+    let given = mime_type.to_ascii_lowercase();
+    if given.starts_with("video/") || given.starts_with("audio/") {
+        given
+    } else {
+        sniff_media_mime(&[], file_name).to_owned()
+    }
+}
+
+/// Opens the files that play or load by parts. They stay in the cache folder of the application.
+pub(crate) fn open_media_cache() -> Result<MediaCache, ClientError> {
+    remove_old_stream_pieces()?;
+    let folder = application_directories()
+        .map_err(|error| ClientError::MediaFolder(error.to_string()))?
+        .cache
+        .join(MEDIA_FOLDER);
+    MediaCache::open(folder, MOST_MEDIA_BYTES)
+        .map_err(|error| ClientError::MediaFolder(error.to_string()))
+}
+
+fn remove_old_stream_pieces() -> Result<(), ClientError> {
+    let store = blob_store();
+    for key in store.list_keys(OLD_STREAM_NAMESPACE)? {
+        store.remove(OLD_STREAM_NAMESPACE, &key)?;
+    }
+    Ok(())
 }
 
 /// Reads a cached media blob stored under `media_<key>`.
@@ -970,6 +1025,7 @@ fn write_entities(out: &mut Vec<u8>, entities: &[TextSpan]) {
             TextStyleKind::Hashtag => out.push(9),
             TextStyleKind::Blockquote => out.push(10),
             TextStyleKind::ExpandableBlockquote => out.push(11),
+            TextStyleKind::Cashtag => out.push(12),
         }
     }
 }
@@ -997,6 +1053,7 @@ fn read_entities(r: &mut SliceReader<'_>) -> Result<Vec<TextSpan>, ClientError> 
             9 => TextStyleKind::Hashtag,
             10 => TextStyleKind::Blockquote,
             11 => TextStyleKind::ExpandableBlockquote,
+            12 => TextStyleKind::Cashtag,
             _ => return Err(ClientError::InvalidState("invalid text style kind")),
         };
         out.push(TextSpan { start, end, kind });

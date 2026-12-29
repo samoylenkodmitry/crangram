@@ -1,5 +1,7 @@
 // Conversation timeline pane with reversed layout, grouping, dividers, popovers, drafts, and composer.
 
+mod saved_sheet;
+
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeSet,
@@ -331,20 +333,23 @@ pub(crate) fn format_selected_copy_text(
     messages: &[ChatMessage],
     selected: &BTreeSet<i64>,
 ) -> String {
-    let picked: Vec<&ChatMessage> = messages
+    let picked: Vec<_> = messages
         .iter()
-        .filter(|m| selected.contains(&m.id) && !m.protected && !m.text.is_empty())
+        .filter(|m| selected.contains(&m.id))
+        .filter_map(|message| {
+            message
+                .clipboard_text()
+                .map(|body| (&message.sender_name, body))
+        })
         .collect();
-    if picked.len() <= 1 {
-        return picked.first().map_or_default(|m| m.text.clone());
-    }
+    let multiple = picked.len() > 1;
     picked
         .into_iter()
-        .map(|m| {
-            if m.sender_name.is_empty() {
-                m.text.clone()
+        .map(|(sender, body)| {
+            if multiple && !sender.is_empty() {
+                format!("{sender}: {body}")
             } else {
-                format!("{}: {}", m.sender_name, m.text)
+                body
             }
         })
         .collect::<Vec<_>>()
@@ -537,8 +542,16 @@ pub(crate) fn MessagePane(
         .collectAsStateWithLifecycle()
         .get()
         .is_some();
+    let profile_open = services
+        .get()
+        .telegram
+        .chat_info()
+        .collectAsStateWithLifecycle()
+        .get()
+        .is_some();
+    let conversation_visible = !discussion_open && !profile_open;
     let auto_focus = layout.auto_focus_composer
-        && !discussion_open
+        && conversation_visible
         && dialog.as_ref().is_none_or(|d| d.can_post);
     let cf_launch = composer_focus.clone();
     CollectFlow(
@@ -647,6 +660,8 @@ pub(crate) fn MessagePane(
 
     let is_active = state.active_chat == Some(chat_id);
     let msgs_slice = state.messages;
+    let saved_chat = is_active && msgs_slice.saved_chat == Some(chat_id);
+    let saved_browser = msgs_slice.saved_browser;
     let messages_arc = msgs_slice.active_messages;
     let is_group = matches!(chat_id, ChatId::Group(_) | ChatId::Channel(_));
     let is_broadcast_channel = dialog.as_ref().is_some_and(|d| d.is_channel);
@@ -660,6 +675,8 @@ pub(crate) fn MessagePane(
     let read_inbox_max_id = msgs_slice.read_inbox_max_id;
     let voice_speed = msgs_slice.voice_playback_speed;
     let pinned_messages = msgs_slice.pinned_messages;
+    let pinned_list = msgs_slice.pinned_list;
+    let can_pin = pinned_list.can_pin && !is_secret;
     let in_chat_search = msgs_slice.in_chat_search;
     let jump_target_id = msgs_slice.jump_target_message_id;
     let message_read_by = msgs_slice.message_read_by;
@@ -672,6 +689,15 @@ pub(crate) fn MessagePane(
     let in_forum = is_active
         && (!forum_topics.is_empty() || forum_paging != crangram_client::ForumPaging::Complete);
     let topics_open = in_forum && forum_page == ForumPage::Topics;
+    let has_pinned_entry = !is_secret
+        && !topics_open
+        && (!pinned_messages.is_empty()
+            || pinned_list.total_count > 0
+            || pinned_list.error.is_some()
+            || matches!(
+                pinned_list.phase,
+                crangram_client::SearchPhase::Failed | crangram_client::SearchPhase::Offline
+            ));
     let selected_day = vm
         .get()
         .history_calendar()
@@ -679,6 +705,7 @@ pub(crate) fn MessagePane(
         .get();
     if let Some(day) = selected_day {
         crate::schedule_picker::HistoryCalendar(
+            crate::calendar_days::CalendarOwner::Chat(chat_id, vm),
             day,
             palette,
             move || vm.get().on_history_calendar(None),
@@ -704,16 +731,24 @@ pub(crate) fn MessagePane(
             move |_| vm.get().on_load_more_topics(chat_id, forum_paging),
         );
     }
+    let pinned_list_open = vm
+        .get()
+        .pinned_list_open()
+        .collectAsStateWithLifecycle()
+        .get();
     let in_topic = in_forum && !topics_open;
     BackHandler(
-        in_topic && !search_open && selected_day.is_none(),
+        in_topic && !search_open && selected_day.is_none() && !pinned_list_open,
         move || {
             vm.get().on_show_topics(chat_id);
         },
     );
-    BackHandler(search_open && selected_day.is_none(), move || {
-        vm.get().on_close_search(chat_id);
-    });
+    BackHandler(
+        search_open && selected_day.is_none() && !pinned_list_open,
+        move || {
+            vm.get().on_close_search(chat_id);
+        },
+    );
     let unread_count = dialog.as_ref().map_or(0, |d| d.unread_count);
     let max_msg_id = messages_arc.last().map_or(0, |m| m.id);
     let tail_outgoing = messages_arc.last().is_some_and(|m| m.outgoing);
@@ -825,7 +860,7 @@ pub(crate) fn MessagePane(
     // Viewport-based debounced read receipts: only advance read_inbox_max_id for messages
     // actually visible in the viewport after a brief dwell.
     let timeline_read = Rc::clone(&timeline);
-    let is_reading = is_active && !topics_open && !discussion_open;
+    let is_reading = is_active && !topics_open && conversation_visible;
     CollectFlow(
         (
             target,
@@ -1071,12 +1106,16 @@ pub(crate) fn MessagePane(
     } else {
         Modifier::empty()
     };
+    let pinned_for_dialog = Arc::clone(&pinned_messages);
+    let pinned_list_for_dialog = pinned_list.clone();
+    let jump_for_dialog = on_jump_to_reply.clone();
     let root_modifier = root_modifier.report_size_state(pane_size);
     Box(root_modifier, BoxSpec::new(), move || {
         let dialog_col = dialog.clone();
         let timeline_col = Rc::clone(&timeline);
         let msgs_col = Arc::clone(&msgs_for_list);
         let pinned_col = Arc::clone(&pinned_messages);
+        let pinned_list_col = pinned_list.clone();
         let forum_topics_page = Arc::clone(&forum_topics);
         let topic_title = topic_title.clone();
         let history_error = history_error.clone();
@@ -1093,7 +1132,7 @@ pub(crate) fn MessagePane(
 
         Box(
             timeline_surface(
-                (!discussion_open).then_some(chat_id),
+                conversation_visible.then_some(chat_id),
                 top_chrome_h,
                 bottom_chrome_h,
             ),
@@ -1342,11 +1381,15 @@ pub(crate) fn MessagePane(
                         search_open,
                         width: layout.max_width_dp,
                         topics_open,
+                        has_pinned: has_pinned_entry,
                     },
                     topic_title.clone(),
                     palette,
                     vm,
                 );
+                if saved_chat && !search_open {
+                    saved_sheet::SavedButton(vm, palette);
+                }
                 let last_error = rememberLatest(history_error.clone());
                 Unfolding(history_error.is_some(), move || {
                     let Some(message) = last_error.clone() else {
@@ -1412,19 +1455,31 @@ pub(crate) fn MessagePane(
                         vm,
                     );
                 });
-                let has_pins = !pinned_col.is_empty() && !topics_open && !search_open;
+                let has_pins = !pinned_col.is_empty()
+                    && !pinned_list_col.banner_dismissed
+                    && !topics_open
+                    && !search_open;
                 let pins = rememberLatest(has_pins.then(|| Arc::clone(&pinned_col)));
+                let pin_total = pinned_list_col.total_count;
                 let pin_jump = jump_col.clone();
                 Unfolding(has_pins, move || {
                     let Some(pins) = pins.clone() else {
                         return;
                     };
-                    let permissions = if can_post && !is_secret {
+                    let permissions = if can_pin {
                         PinPermissions::CanUnpin
                     } else {
                         PinPermissions::ReadOnly
                     };
-                    PinnedMessageBanner(chat_id, pins, permissions, pin_jump.clone(), palette, vm);
+                    PinnedMessageBanner(
+                        chat_id,
+                        pins,
+                        pin_total,
+                        permissions,
+                        pin_jump.clone(),
+                        palette,
+                        vm,
+                    );
                 });
                 if pending_secret && let ChatId::Secret(secret_id) = chat_id {
                     PendingSecretRequestBanner(secret_id, palette, vm);
@@ -1513,6 +1568,21 @@ pub(crate) fn MessagePane(
         }
     });
 
+    if saved_chat && let Some(browser) = saved_browser {
+        saved_sheet::SavedSheet(browser, vm, palette);
+    }
+    if pinned_list_open {
+        crate::pinned_sheet::PinnedMessagesDialog(
+            chat_id,
+            pinned_for_dialog,
+            pinned_list_for_dialog,
+            jump_for_dialog,
+            Callback::new(move || vm.get().on_close_pinned_list()),
+            palette,
+            vm,
+        );
+    }
+
     if let Some(MessageSelection::Forward(ids)) = selection {
         crate::forward_dialog::ForwardDialog(chat_id, ids, services, palette, move || {
             selected_msg.set(None);
@@ -1524,6 +1594,7 @@ pub(crate) fn MessagePane(
                 msg,
                 is_secret,
                 can_post,
+                can_pin,
                 selected_msg,
                 selected_ids,
                 read_by: message_read_by,
@@ -1697,7 +1768,7 @@ fn ScrollToBottomFab(badge: u32, palette: CrangramPalette, on_click: impl Fn() +
         move || {
             let c = Rc::clone(&click);
             Box(
-                crate::glass::button(
+                crate::glass::panel(
                     Modifier::empty()
                         .size_points(44.0, 44.0)
                         .test_tag("scroll-to-newest"),
@@ -1865,6 +1936,7 @@ struct ChatHeaderFlags {
     show_back: bool,
     search_open: bool,
     topics_open: bool,
+    has_pinned: bool,
     width: f32,
 }
 
@@ -2017,7 +2089,7 @@ fn ChatHeader(
             let sub_info = subtitle.clone();
             let avatar_info = avatar_bytes.clone();
             Row(
-                crate::glass::button(
+                crate::glass::panel(
                     Modifier::empty().weight(1.0),
                     28.0,
                     if is_secret {
@@ -2158,7 +2230,7 @@ fn ChatHeader(
             );
             if let Some(channel_id) = discussion.filter(|_| discuss_inline) {
                 Box(
-                    crate::glass::button(
+                    crate::glass::panel(
                         Modifier::empty().height_in(36.0, f32::INFINITY),
                         18.0,
                         palette.surface,
@@ -2217,6 +2289,7 @@ fn ChatHeader(
                     chat: chat_id,
                     is_muted,
                     history: !flags.topics_open,
+                    pinned: flags.has_pinned,
                     discussion: discussion.filter(|_| !discuss_inline),
                     security: is_secret && !security_inline,
                     audio: callee.as_ref().filter(|_| !voice_inline).cloned(),
@@ -2562,6 +2635,10 @@ pub(crate) fn MessageItemRow(
                                     },
                                 );
                             }
+                            let text_first = matches!(&msg_body.attachment,Some(MessageAttachment::WebPage{layout,..}) if !layout.above);
+                            if text_first && !msg_body.text.is_empty() {
+                                RichMessageBody(chat_id, &msg_body, revealed_spoilers, palette, vm);
+                            }
                             if let Some(attachment) = msg_body.attachment.clone() {
                                 AttachmentView(
                                     AttachmentContext {
@@ -2580,7 +2657,7 @@ pub(crate) fn MessageItemRow(
                                     vm,
                                 );
                             }
-                            if !msg_body.text.is_empty() {
+                            if !text_first && !msg_body.text.is_empty() {
                                 RichMessageBody(chat_id, &msg_body, revealed_spoilers, palette, vm);
                             }
                             if msg_body.text.trim().is_empty() && msg_body.attachment.is_none() {
@@ -2744,6 +2821,7 @@ pub(crate) struct MessageActionsContext {
     pub(crate) msg: ChatMessage,
     pub(crate) is_secret: bool,
     pub(crate) can_post: bool,
+    pub(crate) can_pin: bool,
     pub(crate) selected_msg: MutableState<Option<MessageSelection>>,
     pub(crate) selected_ids: MutableState<BTreeSet<i64>>,
     pub(crate) read_by: Option<MessageReadByState>,
@@ -2759,6 +2837,7 @@ pub(crate) fn MessageActionsDialog(
     let msg = ctx.msg;
     let is_secret = ctx.is_secret;
     let can_post = ctx.can_post;
+    let can_pin = ctx.can_pin;
     let selected_msg = ctx.selected_msg;
     let selected_ids = ctx.selected_ids;
     let read_by = ctx
@@ -2767,7 +2846,6 @@ pub(crate) fn MessageActionsDialog(
     let can_check_read_by = outgoing_group_read_by_supported(chat_id, &msg);
     let msg_id = msg.id;
     let forward_id = msg.forward_id(chat_id);
-    let text_copy = msg.text.clone();
     let preview_reply = if msg.text.is_empty() {
         "Attachment".to_string()
     } else {
@@ -2791,7 +2869,6 @@ pub(crate) fn MessageActionsDialog(
             selected_msg.set(None);
         },
         move || {
-            let text_copy = text_copy.clone();
             let preview_reply = preview_reply.clone();
             let read_by = read_by.clone();
             let preview = Rc::clone(&preview);
@@ -2808,7 +2885,6 @@ pub(crate) fn MessageActionsDialog(
                         || {},
                     );
                     let preview = Rc::clone(&preview);
-                    let tc = text_copy.clone();
                     let pr = preview_reply.clone();
                     let rb_panel = read_by.clone();
                     Column(
@@ -2862,15 +2938,15 @@ pub(crate) fn MessageActionsDialog(
                             );
                             ActionPreview(Rc::clone(&preview), palette);
                             let pr_inner = pr.clone();
-                            let tc_inner = tc.clone();
+                            let source = Rc::clone(&preview);
                             let show_delete = can_post || outgoing;
                             let show_pin = !is_secret
-                                && can_post
+                                && can_pin
                                 && msg_id > 0
                                 && msg_id <= i64::from(i32::MAX);
-                            let show_copy = can_copy && !tc_inner.is_empty();
+                            let show_copy = can_copy && !source.text.is_empty();
                             let show_edit =
-                                can_post && outgoing && !is_secret && !tc_inner.is_empty();
+                                can_post && outgoing && !is_secret && !source.text.is_empty();
                             Column(
                                 glass_modal_modifier(
                                     entering(Modifier::empty(), Entrance::Piece(2))
@@ -2921,13 +2997,15 @@ pub(crate) fn MessageActionsDialog(
                                             GlassHairline(palette, 10.0, 10.0);
                                         }
                                         shown = true;
-                                        let tc_copy = tc_inner.clone();
+                                        let copy = Rc::clone(&source);
                                         ActionChip(
                                             IconKind::Copy,
                                             "Copy",
                                             palette.text_primary,
                                             move || {
-                                                clipboard_write_text(&tc_copy);
+                                                if let Some(content) = copy.clipboard_text() {
+                                                    clipboard_write_text(&content);
+                                                }
                                                 selected_msg.set(None);
                                             },
                                         );
@@ -2959,7 +3037,7 @@ pub(crate) fn MessageActionsDialog(
                                             GlassHairline(palette, 10.0, 10.0);
                                         }
                                         shown = true;
-                                        let orig = tc_inner.clone();
+                                        let orig = source.text.clone();
                                         ActionChip(
                                             IconKind::Edit,
                                             "Edit",
@@ -3362,6 +3440,24 @@ pub(crate) fn ComposerArea(
             },
         );
     }
+    let show_poll_composer = rememberMutableStateOf(|| false);
+    let can_create_poll = schedule_enabled && !chat_id.is_secret();
+    let active_topic_id = vm
+        .get()
+        .ui_state()
+        .collectAsStateWithLifecycle()
+        .get()
+        .messages
+        .active_forum_topic_id;
+    if show_poll_composer.get() && can_create_poll {
+        crate::poll_dialogs::PollComposerDialog(
+            chat_id,
+            active_topic_id,
+            vm,
+            palette,
+            Callback::new(move || show_poll_composer.set(false)),
+        );
+    }
     let expression_picker = vm
         .get()
         .expression_picker()
@@ -3385,6 +3481,15 @@ pub(crate) fn ComposerArea(
         ColumnSpec::new(),
         move || {
             ComposerAutocompleteBar(composer_state, vm, palette);
+            if !chat_id.is_secret() {
+                crate::composer_preview::PreviewBar(
+                    chat_id,
+                    composer_state,
+                    has_pasted_rich,
+                    palette,
+                    vm,
+                );
+            }
             let editing = matches!(composer_mode, ComposerMode::Edit { .. });
             let delivery =
                 (delivery_mode != SendDeliveryMode::Normal && !editing).then_some(delivery_mode);
@@ -3526,6 +3631,23 @@ pub(crate) fn ComposerArea(
                                         vm.get().on_pick_attachment(chat_id, AttachmentKind::File);
                                     },
                                 );
+                                if can_create_poll {
+                                    Box(
+                                        Modifier::empty().test_tag("composer-attach-poll"),
+                                        BoxSpec::new(),
+                                        move || {
+                                            ActionChip(
+                                                IconKind::Stats,
+                                                "Poll",
+                                                palette.text_primary,
+                                                move || {
+                                                    show_attach.set(false);
+                                                    show_poll_composer.set(true);
+                                                },
+                                            );
+                                        },
+                                    );
+                                }
                                 if rich_clipboard_supported() {
                                     let paste_click = paste_menu_ctx.clone();
                                     ActionChip(

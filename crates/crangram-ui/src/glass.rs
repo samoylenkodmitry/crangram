@@ -1,77 +1,23 @@
-//! Shared Liquid Glass wallpaper, materials, and fullscreen scroll-edge treatments.
+//! Shared Liquid Glass materials and fullscreen scroll-edge treatments.
 
-use std::{
-    rc::Rc,
-    sync::{Arc, Once, OnceLock},
-};
+use std::rc::Rc;
 
 use cranpose::{
     liquid::{
-        Glass, GlassTouch, LiquidModifierExt, LiquidScrollEdge, LiquidScrollEdgeEffect,
+        Glass, LiquidModifierExt, LiquidScrollEdge, LiquidScrollEdgeEffect,
         LiquidScrollEdgeEffectStyle, LiquidShape,
     },
     prelude::*,
     widgets::{DialogSpec, DialogWithFadingScrim, DismissReason},
 };
-use cranpose_animation::{Easing, animate_float_as_state_with_initial, animateFloatAsState, tween};
-use cranpose_ui_graphics::{RUNTIME_SHADER_PRELUDE_WGSL, request_shader_warm_ups};
+use cranpose_animation::animate_float_as_state_with_initial;
 
 use crate::{
     data::GlassSurface,
     live_glass::material,
     motion::{Entrance, colour_shift, entering},
     theme::CrangramPalette,
-    tide::local_tide,
 };
-
-pub(crate) fn ocean() -> Arc<str> {
-    static SOURCE: OnceLock<Arc<str>> = OnceLock::new();
-    Arc::clone(SOURCE.get_or_init(|| {
-        Arc::from(format!(
-            "{RUNTIME_SHADER_PRELUDE_WGSL}{}",
-            include_str!("ocean.wgsl")
-        ))
-    }))
-}
-
-pub(crate) fn warm_up_wallpaper_shader() {
-    static WARMED: Once = Once::new();
-    WARMED.call_once(|| {
-        let mut shader = RuntimeShader::from_shared_source(ocean());
-        shader.set_position_independent(true);
-        request_shader_warm_ups([shader]);
-    });
-}
-
-#[composable]
-pub(crate) fn Wallpaper(palette: CrangramPalette) {
-    warm_up_wallpaper_shader();
-    let tide = local_tide();
-    let day = animateFloatAsState(
-        if palette.is_dark { 0.0 } else { 1.0 },
-        tween(520, Easing::FastOutSlowInEasing),
-        "wallpaper day",
-    );
-    Box(
-        Modifier::empty()
-            .fill_max_size()
-            .background(palette.window_bg)
-            .graphics_layer(move || {
-                let mut shader = RuntimeShader::from_shared_source(ocean());
-                shader.set_position_independent(true);
-                shader.set_float(0, day.get());
-                if let Some(tide) = &tide {
-                    tide.frame().write(&mut shader);
-                }
-                GraphicsLayer {
-                    render_effect: Some(RenderEffect::runtime_shader(shader)),
-                    ..Default::default()
-                }
-            }),
-        BoxSpec::new(),
-        || {},
-    );
-}
 
 #[composable]
 pub(crate) fn ScrollEdgeOverlay(edge: LiquidScrollEdge, height: f32) {
@@ -108,14 +54,8 @@ impl Pane {
         material(self.surface).glass(self.shape, self.tint)
     }
 
-    /// A surface that keeps its place. It glows under the finger.
     fn lay(self, modifier: Modifier) -> Modifier {
         modifier.glass_effect(self.glass())
-    }
-
-    /// A button. It glows, swells and leans after the finger.
-    fn button(self, modifier: Modifier) -> Modifier {
-        modifier.glass_effect(self.glass().touch(GlassTouch::Lift))
     }
 
     fn panel(radius: f32, tint: Color) -> Self {
@@ -162,7 +102,7 @@ pub(crate) fn pill(modifier: Modifier, tint: Color) -> Modifier {
         shape: LiquidShape::Capsule,
         tint,
     }
-    .button(modifier)
+    .lay(modifier)
 }
 
 /// The glass of a row that acts as a button.
@@ -172,7 +112,7 @@ pub(crate) fn row(modifier: Modifier, radius: f32, tint: Color) -> Modifier {
         shape: LiquidShape::RoundedRect(radius),
         tint,
     }
-    .button(modifier)
+    .lay(modifier)
 }
 
 fn rim(modifier: Modifier, width: f32, color: Color, radius: f32) -> Modifier {
@@ -198,11 +138,6 @@ pub(crate) fn floating_bar(modifier: Modifier, palette: CrangramPalette) -> Modi
     )
 }
 
-/// A panel that acts as a button.
-pub(crate) fn button(modifier: Modifier, radius: f32, tint: Color) -> Modifier {
-    Pane::panel(radius, tint).button(modifier)
-}
-
 /// The bright edge of an accent surface.
 pub(crate) const ACCENT_RIM: Color = Color::from_rgba_u8(188, 239, 255, 150);
 
@@ -222,7 +157,7 @@ pub(crate) fn accent_circle(modifier: Modifier, size: f32, fill: Color) -> Modif
         shape: LiquidShape::Circle,
         tint: fill,
     }
-    .button(modifier.size_points(size, size))
+    .lay(modifier.size_points(size, size))
 }
 
 /// The hover and press light of a control that has no glass of its own. A control without a shape

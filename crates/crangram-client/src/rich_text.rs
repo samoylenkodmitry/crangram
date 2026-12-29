@@ -467,7 +467,7 @@ pub fn encode_entities(text: &str, spans: &[TextSpan]) -> Vec<enums::MessageEnti
                     length,
                 })
             }
-            TextStyleKind::Mention | TextStyleKind::Hashtag => continue,
+            TextStyleKind::Mention | TextStyleKind::Hashtag | TextStyleKind::Cashtag => continue,
         };
         out.push(entity);
     }
@@ -657,13 +657,26 @@ impl RichText {
     /// Carry block quotation boundaries through a plain text edit. The editor
     /// supplies a replacement string without the original Telegram entities.
     pub fn preserve_quotes(&mut self, original: &str, entities: &[TextSpan]) {
-        let is_quote = |span: &TextSpan| {
+        self.retain_spans(original, entities, false);
+    }
+
+    /// Keep the targets of unmodified labels across an edit. Never attach a
+    /// previous destination to a replacement label.
+    pub fn preserve_links(&mut self, original: &str, entities: &[TextSpan]) {
+        self.retain_spans(original, entities, true);
+    }
+
+    fn retain_spans(&mut self, original: &str, entities: &[TextSpan], links: bool) {
+        let matches_kind = |span: &TextSpan| {
+            if links {
+                return matches!(span.kind, TextStyleKind::Link(_));
+            }
             matches!(
                 span.kind,
                 TextStyleKind::Blockquote | TextStyleKind::ExpandableBlockquote
             )
         };
-        if !entities.iter().any(is_quote) {
+        if !entities.iter().any(matches_kind) {
             return;
         }
         // The unchanged prefix and suffix delimit the replacement in each
@@ -683,7 +696,7 @@ impl RichText {
             .sum::<usize>();
         let before = original.len() - suffix;
         let after = self.text.len() - suffix;
-        for span in entities.iter().filter(|s| is_quote(s)) {
+        for span in entities.iter().filter(|s| matches_kind(s)) {
             if original.get(span.start..span.end).is_none() {
                 continue;
             }
@@ -691,7 +704,7 @@ impl RichText {
                 (span.start, span.end)
             } else if span.start >= before {
                 (after + (span.start - before), after + (span.end - before))
-            } else if span.start <= prefix && span.end >= before {
+            } else if !links && span.start <= prefix && span.end >= before {
                 (span.start, after + (span.end - before))
             } else {
                 // Edits crossing a boundary do not turn unrelated prose into a quote.
@@ -701,7 +714,7 @@ impl RichText {
                 && !self
                     .entities
                     .iter()
-                    .any(|s| is_quote(s) && s.start < end && start < s.end)
+                    .any(|s| matches_kind(s) && s.start < end && start < s.end)
             {
                 self.entities.push(TextSpan {
                     start,

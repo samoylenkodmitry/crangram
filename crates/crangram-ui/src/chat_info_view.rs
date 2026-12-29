@@ -13,10 +13,10 @@ use cranpose::{
     prelude::{
         Alignment, Box, BoxSpec, Brush, Color, Column, ColumnSpec, ContentScale,
         HorizontalAlignment, ImageRequest, LazyColumn, LazyColumnSpec, LazyItems, LazyListScope,
-        LinearArrangement, Modifier, PaddingValues, Point, RoundedCornerShape, Row, RowSpec,
-        ScrollState, Size, Text, TextOptions, TextOverflow, TextWithOptions, VerticalAlignment,
-        composable, derivedStateOf, remember, rememberLazyListState, rememberMutableStateOf,
-        window_insets,
+        LazyRow, LazyRowSpec, LinearArrangement, Modifier, PaddingValues, Point,
+        RoundedCornerShape, Row, RowSpec, ScrollState, Size, Text, TextOptions, TextOverflow,
+        TextWithOptions, VerticalAlignment, composable, derivedStateOf, remember,
+        rememberLazyListState, rememberMutableStateOf, window_insets,
     },
     text::FontWeight,
     widgets::{CircularProgressIndicator, DialogSpec, FlowRow, FlowSpec},
@@ -28,7 +28,7 @@ use crate::{
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButtonWithModifier},
     media_gallery::{MediaGalleryDialog, single_photo_gallery_item},
     presentation::{
-        AppEvent, AppMessages, InfoTabMode, MediaPlayerViewModel, SharedMediaViewModel,
+        AppEvent, AppMessages, InfoTabMode, MediaAction, MediaPlayerViewModel, SharedMediaViewModel,
     },
     theme::{CrangramPalette, text_style},
     widgets::{
@@ -163,6 +163,27 @@ fn ChatInfoContents(
     } else {
         InfoTabMode::Shared
     };
+    let active_tab = info.active_tab;
+    let action = profile.get().action().collectAsStateWithLifecycle().get();
+    match &action {
+        MediaAction::Date(day) => crate::schedule_picker::HistoryCalendar(
+            crate::calendar_days::CalendarOwner::Shared(active_tab, profile),
+            *day,
+            palette,
+            move || profile.get().on_browse(),
+            move |day| profile.get().on_through(active_tab, Some(day)),
+        ),
+        MediaAction::Forward(ids) => crate::forward_dialog::ForwardDialog(
+            chat,
+            ids.iter().copied().collect(),
+            services,
+            palette,
+            move || profile.get().on_browse(),
+        ),
+        _ => {}
+    }
+    let selectable = !chat.is_secret() && shared_items.iter().any(|row| row.forward_id.is_some());
+    let through = info.shared_through;
     let gallery_avatar_bytes = info.avatar_bytes.clone();
     let gallery_title = info.title.clone();
     let gallery_username = info.username.clone();
@@ -179,7 +200,7 @@ fn ChatInfoContents(
             .test_tag("chat-info-modal"),
         BoxSpec::new().content_alignment(Alignment::TOP_CENTER),
         move || {
-            crate::glass::Wallpaper(palette);
+            crate::wallpaper::Wallpaper(palette);
             let info = Arc::clone(&info);
             let members = Arc::clone(&members);
             let shared_items = Arc::clone(&shared_items);
@@ -798,72 +819,21 @@ fn ChatInfoContents(
                                     );
                                 }
 
-                                let active_tab = info.active_tab;
-
-                                let tabs = remember(|| ScrollState::new(0.0)).with(|s| *s);
-                                Row(
-                                    crate::glass::panel(
-                                        Modifier::empty().fill_max_width(),
-                                        22.0,
-                                        palette.surface,
-                                    )
-                                    .padding(3.0)
-                                    .clip_to_bounds()
-                                    .horizontal_scroll(tabs, false),
-                                    RowSpec::new()
-                                        .horizontal_arrangement(LinearArrangement::SpaceEvenly)
-                                        .vertical_alignment(VerticalAlignment::CenterVertically),
-                                    move || {
-                                        if has_members {
-                                            ProfileSegmentTab(
-                                                "Members",
-                                                "shared-tab-members",
-                                                if active_mode == InfoTabMode::Members {
-                                                    TabSelection::Selected
-                                                } else {
-                                                    TabSelection::Idle
-                                                },
-                                                palette,
-                                                move || profile.get().on_members(),
-                                            );
-                                        }
-                                        for (tab, label, tag) in [
-                                            (SharedMediaTab::Media, "Media", "shared-tab-media"),
-                                            (SharedMediaTab::Files, "Files", "shared-tab-files"),
-                                            (SharedMediaTab::Links, "Links", "shared-tab-links"),
-                                            (SharedMediaTab::Audio, "Audio", "shared-tab-audio"),
-                                            (SharedMediaTab::Photos, "Photos", "shared-tab-photos"),
-                                            (SharedMediaTab::Videos, "Videos", "shared-tab-videos"),
-                                            (SharedMediaTab::Voice, "Voice", "shared-tab-voice"),
-                                            (
-                                                SharedMediaTab::VideoNotes,
-                                                "Video notes",
-                                                "shared-tab-round",
-                                            ),
-                                            (SharedMediaTab::Gifs, "GIFs", "shared-tab-gifs"),
-                                        ] {
-                                            let selection = if active_mode == InfoTabMode::Shared
-                                                && active_tab == tab
-                                            {
-                                                TabSelection::Selected
-                                            } else {
-                                                TabSelection::Idle
-                                            };
-                                            ProfileSegmentTab(
-                                                label,
-                                                tag,
-                                                selection,
-                                                palette,
-                                                move || {
-                                                    profile.get().on_tab(tab);
-                                                },
-                                            );
-                                        }
-                                    },
+                                SharedTabs(
+                                    profile,
+                                    info.active_tab,
+                                    has_members,
+                                    active_mode,
+                                    palette,
                                 );
                             },
                         );
                     });
+                    if active_mode == InfoTabMode::Shared {
+                        scope.items(LazyItems::new(1).content_type(|_| 5), move |_| {
+                            SharedActions(profile, active_tab, through, selectable, palette);
+                        });
+                    }
                     if active_mode == InfoTabMode::Members {
                         let rows = Arc::clone(&members);
                         let keys = Arc::clone(&members);
@@ -926,7 +896,10 @@ fn ChatInfoContents(
                                 SharedMediaRow(
                                     chat,
                                     rows[i].clone(),
-                                    row_kind,
+                                    SharedRowState {
+                                        kind: row_kind,
+                                        profile,
+                                    },
                                     GroupRowPosition::from_index(i, total),
                                     services,
                                     media,
@@ -1062,6 +1035,76 @@ fn ProfileAction(
                 label,
                 Modifier::empty(),
                 text_style(12.0, FontWeight::MEDIUM, palette.text_primary),
+            );
+        },
+    );
+}
+
+#[composable]
+fn SharedTabs(
+    profile: Handle<SharedMediaViewModel>,
+    active: SharedMediaTab,
+    has_members: bool,
+    mode: InfoTabMode,
+    palette: CrangramPalette,
+) {
+    const TABS: &[(SharedMediaTab, &str, &str)] = &[
+        (SharedMediaTab::Media, "Media", "shared-tab-media"),
+        (SharedMediaTab::Files, "Files", "shared-tab-files"),
+        (SharedMediaTab::Links, "Links", "shared-tab-links"),
+        (SharedMediaTab::Audio, "Audio", "shared-tab-audio"),
+        (SharedMediaTab::Photos, "Photos", "shared-tab-photos"),
+        (SharedMediaTab::Videos, "Videos", "shared-tab-videos"),
+        (SharedMediaTab::Voice, "Voice", "shared-tab-voice"),
+        (
+            SharedMediaTab::VideoNotes,
+            "Video notes",
+            "shared-tab-round",
+        ),
+        (SharedMediaTab::Gifs, "GIFs", "shared-tab-gifs"),
+    ];
+    let tabs = rememberLazyListState();
+    let extra = usize::from(has_members);
+    let shown = if mode == InfoTabMode::Members {
+        0
+    } else {
+        extra
+            + TABS
+                .iter()
+                .position(|(tab, _, _)| *tab == active)
+                .unwrap_or_default()
+    };
+    crate::widgets::CenterActiveTab(tabs, shown, 0.0);
+    LazyRow(
+        crate::glass::panel(Modifier::empty().fill_max_width(), 22.0, palette.surface)
+            .padding(3.0)
+            .clip_to_bounds(),
+        tabs,
+        LazyRowSpec::new(),
+        move |scope| {
+            scope.items(
+                LazyItems::new(TABS.len() + extra).key(move |index| (index + 1 - extra) as u64),
+                move |i| {
+                    let selection = if shown == i {
+                        TabSelection::Selected
+                    } else {
+                        TabSelection::Idle
+                    };
+                    if let Some(j) = i.checked_sub(extra) {
+                        let (tab, label, tag) = TABS[j];
+                        ProfileSegmentTab(label, tag, selection, palette, move || {
+                            profile.get().on_tab(tab);
+                        });
+                    } else {
+                        ProfileSegmentTab(
+                            "Members",
+                            "shared-tab-members",
+                            selection,
+                            palette,
+                            move || profile.get().on_members(),
+                        );
+                    }
+                },
             );
         },
     );
@@ -1226,16 +1269,34 @@ fn MemberInfoRow(
     );
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct SharedRowState {
+    kind: SharedRowKind,
+    profile: Handle<SharedMediaViewModel>,
+}
+
 #[composable]
 fn SharedMediaRow(
     chat: ChatId,
     item: SharedMediaItem,
-    row_kind: SharedRowKind,
+    state: SharedRowState,
     position: GroupRowPosition,
     services: Handle<AppServices>,
     media: Handle<MediaPlayerViewModel>,
     palette: CrangramPalette,
 ) {
+    let SharedRowState {
+        kind: row_kind,
+        profile,
+    } = state;
+    let action = profile.get().action().collectAsStateWithLifecycle().get();
+    let selected = match action {
+        MediaAction::Select(ref ids) | MediaAction::Forward(ref ids) => {
+            Some(item.forward_id.is_some_and(|id| ids.contains(&id)))
+        }
+        _ => None,
+    };
+    let forward_id = item.forward_id;
     let audio = row_kind == SharedRowKind::Audio;
     let msg_id = item.message_id;
     let title = if audio {
@@ -1268,6 +1329,12 @@ fn SharedMediaRow(
                     .fill_max_width()
                     .test_tag(format!("shared-item-{msg_id}"))
                     .clickable(move |_: Point| {
+                        if selected.is_some() {
+                            if let Some(id) = forward_id {
+                                profile.get().on_toggle(id);
+                            }
+                            return;
+                        }
                         services
                             .get()
                             .telegram
@@ -1294,6 +1361,27 @@ fn SharedMediaRow(
                     .vertical_alignment(VerticalAlignment::CenterVertically),
                 move || {
                     let has_thumb = thumb_row.as_ref().is_some_and(|b| !b.is_empty());
+                    if let Some(checked) = selected {
+                        if let Some(id) = forward_id {
+                            cranpose::liquid::LiquidTheme(palette.liquid_theme(), move || {
+                                cranpose::liquid::LiquidCheckbox(
+                                    Modifier::empty()
+                                        .test_tag(format!("shared-check-{id}"))
+                                        .content_description("Select item"),
+                                    checked,
+                                    move |_| profile.get().on_toggle(id),
+                                );
+                            });
+                        } else {
+                            Box(
+                                Modifier::empty().content_description("Forwarding restricted"),
+                                BoxSpec::new(),
+                                move || {
+                                    VectorIcon(IconKind::Lock, palette.text_secondary, 18.0);
+                                },
+                            );
+                        }
+                    }
                     if has_thumb || audio {
                         let raw_opt = thumb_row.clone();
                         Box(
@@ -1393,7 +1481,9 @@ fn SharedMediaRow(
                         Modifier::empty(),
                         text_style(11.5, FontWeight::NORMAL, palette.text_muted),
                     );
-                    VectorIcon(IconKind::More, palette.text_muted, 16.0);
+                    if selected.is_none() {
+                        VectorIcon(IconKind::ChevronRight, palette.text_muted, 16.0);
+                    }
                 },
             );
             if position.has_trailing_divider() {
@@ -1423,4 +1513,74 @@ fn build_info_subtitle(info: &ChatInfoView) -> String {
         parts.push("Blocked".to_owned());
     }
     parts.join(" · ")
+}
+
+#[composable]
+fn SharedActions(
+    profile: Handle<SharedMediaViewModel>,
+    tab: SharedMediaTab,
+    through: Option<crangram_client::HistoryDay>,
+    selectable: bool,
+    palette: CrangramPalette,
+) {
+    let action = profile.get().action().collectAsStateWithLifecycle().get();
+    let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
+    Row(
+        Modifier::empty()
+            .fill_max_width()
+            .horizontal_scroll(scroll, false),
+        RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(8.0)),
+        move || {
+            if let MediaAction::Select(ids) | MediaAction::Forward(ids) = &action {
+                PillButton(
+                    "Cancel".into(),
+                    palette.surface,
+                    palette.text_primary,
+                    Modifier::empty().test_tag("shared-cancel"),
+                    move || profile.get().on_browse(),
+                );
+                crate::widgets::PillButtonEnabled(
+                    format!("Forward ({})", ids.len()),
+                    palette.accent,
+                    palette.text_on_accent,
+                    !ids.is_empty(),
+                    Modifier::empty().test_tag("shared-forward"),
+                    move || profile.get().on_forward(),
+                );
+            } else {
+                let label = through.map_or_else(
+                    || "Jump to date".to_owned(),
+                    |day| {
+                        let d = cranpose::liquid::CalendarDate::from_unix_days(day.unix_days());
+                        format!("Through {:04}-{:02}-{:02}", d.year, d.month, d.day)
+                    },
+                );
+                PillButton(
+                    label,
+                    palette.surface,
+                    palette.accent_text,
+                    Modifier::empty().test_tag("shared-date"),
+                    move || profile.get().on_calendar(through),
+                );
+                if through.is_some() {
+                    PillButton(
+                        "All dates".into(),
+                        palette.surface,
+                        palette.accent_text,
+                        Modifier::empty().test_tag("shared-all-dates"),
+                        move || profile.get().on_through(tab, None),
+                    );
+                }
+                if selectable {
+                    PillButton(
+                        "Select".into(),
+                        palette.surface,
+                        palette.accent_text,
+                        Modifier::empty().test_tag("shared-select"),
+                        move || profile.get().on_select(),
+                    );
+                }
+            }
+        },
+    );
 }

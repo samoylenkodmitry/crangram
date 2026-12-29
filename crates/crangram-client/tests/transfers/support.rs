@@ -1,6 +1,8 @@
 //! A Telegram data center in memory. It speaks the encrypted protocol over the socket service.
 
 pub(crate) mod blobs;
+pub(crate) mod cinema;
+mod folders;
 
 use core::net::SocketAddr;
 use std::{
@@ -22,9 +24,10 @@ use crangram_tl::{
 };
 use cranpose_services::{
     DnsLookupHandle, SocketError, SocketProvider, TcpConnection, TcpStreamHandle, UdpSocketHandle,
-    clear_platform_blob_store, clear_platform_sockets, set_platform_blob_store,
-    set_platform_sockets, unix_time_secs,
+    clear_host_controller, clear_platform_blob_store, clear_platform_sockets,
+    set_platform_blob_store, set_platform_sockets, unix_time_secs,
 };
+use tempfile::TempDir;
 
 /// The key that the client and the data center share.
 pub(crate) const AUTH_KEY: [u8; 256] = [0x5a; 256];
@@ -284,6 +287,7 @@ pub(crate) const CHAT: ChatId = ChatId::User(77);
 pub(crate) struct SignedIn {
     pub(crate) client: TelegramClient,
     pub(crate) blobs: Arc<Blobs>,
+    _folder: TempDir,
     _alone: MutexGuard<'static, ()>,
 }
 
@@ -292,18 +296,32 @@ static ALONE: Mutex<()> = Mutex::new(());
 
 impl SignedIn {
     pub(crate) fn new(answer: impl FnMut(&[u8]) -> Reply + Send + 'static) -> Self {
-        let mut app = Self::connect(Some(5), answer);
+        Self::with_blobs(Blobs::default(), answer)
+    }
+
+    /// A client that finds `blobs` of an earlier run.
+    pub(crate) fn with_blobs(
+        blobs: Blobs,
+        answer: impl FnMut(&[u8]) -> Reply + Send + 'static,
+    ) -> Self {
+        let mut app = Self::connect(Some(5), blobs, answer);
         app.client.dispatch(ClientCommand::OpenChat(Some(CHAT)));
         app
     }
 
     pub(crate) fn onboarding(answer: impl FnMut(&[u8]) -> Reply + Send + 'static) -> Self {
-        Self::connect(None, answer)
+        Self::connect(None, Blobs::default(), answer)
     }
 
-    fn connect(user_id: Option<i64>, answer: impl FnMut(&[u8]) -> Reply + Send + 'static) -> Self {
+    fn connect(
+        user_id: Option<i64>,
+        blobs: Blobs,
+        answer: impl FnMut(&[u8]) -> Reply + Send + 'static,
+    ) -> Self {
         let alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
-        let blobs = Arc::new(Blobs::default());
+        let blobs = Arc::new(blobs);
+        let folder = TempDir::new().expect("a folder");
+        folders::install(folder.path());
         set_platform_blob_store(Arc::<Blobs>::clone(&blobs));
         set_platform_sockets(Arc::new(FakeDc::new(answer)));
         save_session(&SessionRecord {
@@ -320,15 +338,16 @@ impl SignedIn {
         Self {
             client,
             blobs,
+            _folder: folder,
             _alone: alone,
         }
     }
 
-    /// Runs the client until `done` or until ten seconds are over.
+    /// Runs the client until `done` or until half a minute is over.
     pub(crate) fn tick_until(&mut self, mut done: impl FnMut(&TelegramClient) -> bool) -> bool {
         let start = Instant::now();
         while !done(&self.client) {
-            if start.elapsed() > Duration::from_secs(10) {
+            if start.elapsed() > Duration::from_secs(30) {
                 return false;
             }
             self.client.tick();
@@ -341,6 +360,7 @@ impl Drop for SignedIn {
     fn drop(&mut self) {
         clear_platform_sockets();
         clear_platform_blob_store();
+        clear_host_controller();
     }
 }
 

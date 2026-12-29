@@ -172,7 +172,7 @@ pub(crate) fn GlobalFiltersBar(
     };
     match picker.get() {
         None => {}
-        Some(Picker::Dates) => DateRange(filters.dates, palette, dismiss, move |dates| {
+        Some(Picker::Dates) => DateRange(None, filters.dates, palette, dismiss, move |dates| {
             apply(GlobalFilters { dates, ..filters });
         }),
         Some(which) => PickerDialog(palette, dismiss, move |panel| {

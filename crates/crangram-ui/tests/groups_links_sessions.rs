@@ -4,11 +4,14 @@
 
 use std::{cell::RefCell, rc::Rc};
 
+#[path = "support/scroll.rs"]
+mod scroll;
 mod support;
 
 use crangram_client::{
     AccountProfile, ActiveSessionSummary, ClientCommand, CreateChatKind, TextSpan, TextStyleKind,
 };
+use scroll::scroll_to;
 use support::{conversation, render};
 
 #[test]
@@ -75,8 +78,7 @@ fn new_chat_dialog_creates_group_channel_and_opens_telegram_link() {
     )));
 }
 
-#[test]
-fn settings_active_sessions_loads_and_terminates_remote_device() {
+fn settings_devices() -> crangram_client::AppSnapshot {
     let mut snap = conversation();
     snap.active_chat = None;
     snap.profile = Some(AccountProfile {
@@ -96,6 +98,9 @@ fn settings_active_sessions_loads_and_terminates_remote_device() {
         ActiveSessionSummary {
             hash: 0,
             current: true,
+            unconfirmed: false,
+            accepts_calls: true,
+            accepts_secret_chats: false,
             device_model: "MacBook Pro".into(),
             platform: "macOS".into(),
             app_name: "CranGram".into(),
@@ -107,6 +112,9 @@ fn settings_active_sessions_loads_and_terminates_remote_device() {
         ActiveSessionSummary {
             hash: 99_887,
             current: false,
+            unconfirmed: false,
+            accepts_calls: true,
+            accepts_secret_chats: false,
             device_model: "Old Laptop".into(),
             platform: "Linux".into(),
             app_name: "Telegram Desktop".into(),
@@ -116,12 +124,54 @@ fn settings_active_sessions_loads_and_terminates_remote_device() {
             date_active: 1_700_000_000,
         },
     ];
+    snap
+}
+
+#[test]
+fn a_new_login_needs_explicit_review_before_permissions_appear() {
+    let mut snap = settings_devices();
+    snap.active_sessions[1].unconfirmed = true;
     let commands = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&commands);
     let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
 
     assert!(robot.find_by_tag("open-settings-btn").click());
     robot.wait_for_motion();
+    tap_setting(&mut robot, "settings-sessions-toggle");
+
+    tap_setting(&mut robot, "session-manage-99887");
+    robot
+        .find_by_text("Do you recognize this login?")
+        .assert_exists();
+    assert!(!robot.find_by_tag("device-calls").exists());
+    assert!(!robot.find_by_tag("device-secret-chats").exists());
+    assert!(
+        !commands
+            .borrow()
+            .iter()
+            .any(|c| matches!(c, ClientCommand::ChangeDevice { .. }))
+    );
+    assert!(robot.find_by_tag("device-confirm-login").click());
+    robot.wait_for_motion();
+    assert!(commands.borrow().iter().any(|c| matches!(
+        c,
+        ClientCommand::ChangeDevice {
+            hash: 99_887,
+            setting: crangram_client::DeviceSetting::ConfirmLogin
+        }
+    )));
+}
+
+#[test]
+fn settings_active_sessions_loads_and_terminates_remote_device() {
+    let snap = settings_devices();
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+
+    assert!(robot.find_by_tag("open-settings-btn").click());
+    robot.wait_for_motion();
+    scroll_to(&mut robot, "settings-sessions-toggle", 600.0);
     assert!(robot.find_by_tag("settings-sessions-toggle").click());
     robot.wait_for_motion();
 
@@ -131,8 +181,31 @@ fn settings_active_sessions_loads_and_terminates_remote_device() {
             .iter()
             .any(|cmd| matches!(cmd, ClientCommand::LoadActiveSessions))
     );
+    assert!(!robot.find_by_tag("session-manage-0").exists());
+    tap_setting(&mut robot, "session-manage-99887");
+    assert!(robot.find_by_tag("device-calls").click());
+    assert!(robot.find_by_tag("device-secret-chats").click());
+    robot.wait_for_motion();
+    for expected in [
+        crangram_client::DeviceSetting::Calls(false),
+        crangram_client::DeviceSetting::SecretChats(true),
+    ] {
+        assert!(commands.borrow().iter().any(
+            |c| matches!(c,ClientCommand::ChangeDevice{hash:99_887,setting} if *setting==expected)
+        ));
+    }
+    assert!(!robot.find_by_tag("device-confirm-login").exists());
     robot.find_by_text("Current").assert_exists();
+    scroll_to(&mut robot, "session-terminate-99887", 600.0);
     assert!(robot.find_by_tag("session-terminate-99887").click());
+    robot.wait_for_motion();
+    assert!(
+        !commands
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::TerminateSession(_)))
+    );
+    assert!(robot.find_by_text("Sign out").click());
     robot.wait_for_motion();
 
     assert!(
@@ -141,6 +214,61 @@ fn settings_active_sessions_loads_and_terminates_remote_device() {
             .iter()
             .any(|cmd| matches!(cmd, ClientCommand::TerminateSession(99_887)))
     );
+}
+
+#[test]
+fn tag_taps_keep_the_conversation_open_and_search_for_the_full_tag() {
+    for (tag, kind) in [
+        ("#тег", TextStyleKind::Hashtag),
+        ("$TEST", TextStyleKind::Cashtag),
+    ] {
+        let mut snap = conversation();
+        let target = snap.active_chat.expect("active chat");
+        snap.active_messages[0].text = tag.into();
+        snap.active_messages[0].entities = vec![TextSpan {
+            start: 0,
+            end: tag.len(),
+            kind,
+        }];
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&commands);
+        let time = Rc::new(coroflow::TestScheduler::new());
+        let mut robot = support::render_with_scheduler(
+            snap,
+            move |cmd| sink.borrow_mut().push(cmd),
+            Some(Rc::clone(&time)),
+        );
+        robot.set_viewport(320, 568);
+        robot.wait_for_motion();
+        assert!(robot.find_by_text(tag).click());
+        robot.wait_for_motion();
+        time.advance_until_idle();
+        robot.wait_for_motion();
+        assert!(robot.find_by_tag("in-chat-search-input").click());
+        time.run_current();
+        robot.wait_for_motion();
+        assert!(robot.shell_mut().on_paste(" later"));
+        time.run_current();
+        robot.wait_for_motion();
+        time.advance_until_idle();
+        robot.wait_for_motion();
+        let commands = commands.borrow();
+        let extended = format!("{tag} later");
+        assert!(commands.iter().any(|cmd| matches!(cmd,
+            ClientCommand::SearchChatMessages{chat,query} if *chat==target && query.text==extended
+        )));
+
+        assert!(!commands.iter().any(|cmd| matches!(
+            cmd,
+            ClientCommand::OpenChat(None) | ClientCommand::Search(_)
+        )));
+        let initial = commands.iter().filter(|cmd| {
+            matches!(cmd,
+                ClientCommand::SearchChatMessages{chat,query} if *chat==target && query.text==tag
+            )
+        });
+        assert_eq!(initial.count(), 1);
+    }
 }
 
 #[test]
@@ -206,4 +334,96 @@ fn tapped_rich_links_keep_the_full_post_address_and_review_invites() {
             );
         }
     }
+}
+
+fn tap_setting(robot: &mut support::Robot, tag: &str) {
+    let viewport = robot.find_by_tag("settings-sheet").bounds().expect("sheet");
+    let row = robot.find_by_tag(tag).bounds().expect("setting");
+    if row.y < viewport.y || row.y + row.height > viewport.y + viewport.height {
+        let middle = viewport.y + viewport.height * 0.5;
+        robot.mouse_move(viewport.x + viewport.width * 0.5, middle);
+        robot
+            .shell_mut()
+            .pointer_scrolled(0.0, middle - row.y - row.height * 0.5);
+        robot.wait_for_motion();
+    }
+    assert!(robot.find_by_tag(tag).click(), "{tag}");
+    robot.wait_for_motion();
+}
+
+fn open_blocked(robot: &mut support::Robot) {
+    assert!(robot.find_by_tag("open-settings-btn").click());
+    robot.wait_for_motion();
+    tap_setting(robot, "settings-blocked");
+}
+
+fn blocked_settings(status: crangram_client::model::BlockStatus) -> crangram_client::AppSnapshot {
+    use crangram_client::model::{BlockedPeer, BlockedPeers};
+    let mut snap = conversation();
+    snap.active_chat = None;
+    snap.blocked = std::sync::Arc::new(BlockedPeers {
+        peers: vec![BlockedPeer {
+            chat: support::CHAT,
+            name: "Demo Contact".into(),
+        }],
+        next: Some(1),
+        status,
+    });
+    snap
+}
+
+#[test]
+fn blocked_accounts_open_from_settings_and_offer_unblock_and_paging() {
+    use crangram_client::model::{BlockAction, BlockStatus};
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(blocked_settings(BlockStatus::Ready), move |cmd| {
+        sink.borrow_mut().push(cmd);
+    });
+    robot.set_viewport(390, 844);
+    open_blocked(&mut robot);
+    robot.find_by_text("Demo Contact").assert_exists();
+    for tag in ["unblock-1", "blocked-page", "blocked-back"] {
+        assert!(robot.find_by_tag(tag).click(), "{tag}");
+        robot.wait_for_motion();
+    }
+    robot.find_by_tag("settings-blocked").assert_exists();
+    let commands = commands.borrow();
+    assert!(
+        commands
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::LoadBlocked))
+    );
+    assert!(commands.iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::UpdateUserBlock {
+            chat: support::CHAT,
+            action: BlockAction::Unblock
+        }
+    )));
+    assert!(
+        commands
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::LoadMoreBlocked))
+    );
+}
+
+#[test]
+fn blocked_users_keep_the_pending_row_visible_and_disable_duplicate_taps() {
+    use crangram_client::model::BlockStatus;
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(
+        blocked_settings(BlockStatus::Updating(support::CHAT)),
+        move |cmd| sink.borrow_mut().push(cmd),
+    );
+    open_blocked(&mut robot);
+    robot.find_by_text("Unblocking…").assert_exists();
+    let _ = robot.find_by_tag("unblock-1").click();
+    let _ = robot.find_by_tag("blocked-page").click();
+    robot.wait_for_idle();
+    assert!(!commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::UpdateUserBlock { .. } | ClientCommand::LoadMoreBlocked
+    )));
 }

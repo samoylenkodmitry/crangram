@@ -1,20 +1,15 @@
 // The row of folders over the chat list, and the pager that turns between them.
 
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-    sync::Arc,
-};
+use std::{cell::RefCell, sync::Arc};
 
 use coroflow::FlowExt;
 use crangram_client::model::FolderTab;
 use cranpose::{
     prelude::{
-        AnimateScroll, Box, BoxSpec, Color, LaunchedEffect, LazyItems, LazyListScope,
-        LazyListState, LazyRow, LazyRowSpec, LinearArrangement, Modifier, MutableState,
-        PaddingValues, PagerState, Point, Row, RowSpec, TextWithOptions, VerticalAlignment,
-        composable, derivedStateOf, remember, rememberLazyListState, rememberMutableStateOf,
-        rememberPagerState,
+        Box, BoxSpec, Color, LaunchedEffect, LazyItems, LazyListScope, LazyRow, LazyRowSpec,
+        LinearArrangement, Modifier, MutableState, PaddingValues, PagerState, Point, Row, RowSpec,
+        TextWithOptions, VerticalAlignment, composable, derivedStateOf, remember,
+        rememberLazyListState, rememberMutableStateOf, rememberPagerState,
     },
     text::FontWeight,
 };
@@ -95,18 +90,6 @@ pub(crate) fn rememberFolderTurn(
     FolderTurn { pager, hop }
 }
 
-// How far the row scrolls to bring a tab to its middle. A tab beside the screen has no place yet.
-fn distance_to_middle(tabs: LazyListState, index: usize) -> Option<f32> {
-    tabs.with_layout_info(|info| {
-        let tab = info
-            .visible_items_info
-            .iter()
-            .find(|tab| tab.index == index)?;
-        Some(START + tab.offset + (tab.size - info.viewport_size) * 0.5)
-    })
-    .flatten()
-}
-
 #[composable]
 pub(crate) fn FolderTabsRow(
     folders: Arc<[FolderTab]>,
@@ -119,27 +102,7 @@ pub(crate) fn FolderTabsRow(
     let last = folders.len().saturating_sub(1);
     let shown = derivedStateOf(move || pager.current_page().min(last)).get();
 
-    // The tab of the page comes to the middle of the row. The first one is there at once.
-    let is_placed = remember(|| Rc::new(Cell::new(false))).with(Rc::clone);
-    let mut is_due = true;
-    CollectFlow(
-        shown,
-        snapshotFlow(move || distance_to_middle(tabs, shown)),
-        move |distance| {
-            let Some(distance) = distance.filter(|_| is_due) else {
-                if is_due {
-                    tabs.scroll_to_item(shown.saturating_sub(1), 0.0);
-                }
-                return;
-            };
-            is_due = false;
-            if is_placed.replace(true) {
-                tabs.animate_scroll_by(distance);
-            } else {
-                tabs.dispatch_scroll_delta(-distance);
-            }
-        },
-    );
+    crate::widgets::CenterActiveTab(tabs, shown, START);
 
     let room = Modifier::empty()
         .fill_max_width()

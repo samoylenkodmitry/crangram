@@ -629,7 +629,7 @@ fn DiscussionPane(
     });
 
     Box(root_modifier, BoxSpec::new(), move || {
-        crate::glass::Wallpaper(palette);
+        crate::wallpaper::Wallpaper(palette);
         let view_hdr = Arc::clone(&view_col);
         let entries_list = Rc::clone(&entries_col);
         let arrivals_list = Rc::clone(&arrivals);
@@ -1064,6 +1064,7 @@ fn DiscussionPane(
                 msg,
                 is_secret: false,
                 can_post: !is_root && can_send,
+                can_pin: !is_root && can_send,
                 selected_msg,
                 selected_ids,
                 read_by: message_read_by,
@@ -1154,7 +1155,7 @@ fn DiscussionHeader(
             let av_name = avatar_name.clone();
             let av_bytes = avatar_bytes.clone();
             let mut info_mod =
-                crate::glass::button(Modifier::empty().weight(1.0), 28.0, palette.sidebar_bg)
+                crate::glass::panel(Modifier::empty().weight(1.0), 28.0, palette.sidebar_bg)
                     .padding_symmetric(10.0, 6.0);
             if has_resolved_group {
                 info_mod = info_mod.clickable(move |_: Point| {

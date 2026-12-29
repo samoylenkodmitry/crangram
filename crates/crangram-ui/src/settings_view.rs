@@ -1,5 +1,7 @@
 // Settings dialog showing account profile, edit profile, connection info, theme, and API credentials.
 
+mod blocked;
+
 use std::{rc::Rc, sync::Arc};
 
 use crangram_client::model::{AccountProfile, ActiveSessionSummary};
@@ -18,6 +20,7 @@ use cranpose_coroflow::{Handle, StateFlowCollect, viewModel};
 use crate::{
     data::AppServices,
     icons::{BrandMark, IconButtonSpec, IconKind, VectorIconButton},
+    look_picker::LookPicker,
     presentation::{SettingsViewData, SettingsViewModel},
     tab_lens::SegmentedChoice,
     theme::{CrangramPalette, text_style},
@@ -36,7 +39,7 @@ pub(crate) fn SettingsDialog(
     on_tune_glass: Callback,
 ) {
     let vm = viewModel((), move |scope| {
-        SettingsViewModel::new(scope, services.get().telegram.clone())
+        SettingsViewModel::new(scope, services.get().as_ref())
     });
     let data = vm.get().ui_state().collectAsStateWithLifecycle().get();
     let show_api_editor = rememberMutableStateOf(|| false);
@@ -48,6 +51,15 @@ pub(crate) fn SettingsDialog(
     let confirm_logout = rememberMutableStateOf(|| false);
     let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
 
+    if vm
+        .get()
+        .showing_blocked()
+        .collectAsStateWithLifecycle()
+        .get()
+    {
+        blocked::BlockedDialog(vm, palette);
+        return;
+    }
     let dismiss_bg = on_dismiss.clone();
     crate::glass::GlassDialog(
         DialogSpec::default().with_alignment(Alignment::CENTER),
@@ -59,6 +71,7 @@ pub(crate) fn SettingsDialog(
             Box(
                 glass_modal_modifier(
                     Modifier::empty()
+                        .test_tag("settings-sheet")
                         .width_in(300.0, 440.0)
                         .height_in(0.0, 640.0),
                     20.0,
@@ -136,6 +149,7 @@ pub(crate) fn SettingsDialog(
                                 );
                             }
                             ThemeSelector(info.dark_theme_override, palette, vm);
+                            LookPicker(vm, palette);
                             let tune = tune_glass.clone();
                             PillButton(
                                 "Tune Glass".to_string(),
@@ -153,6 +167,15 @@ pub(crate) fn SettingsDialog(
                                 confirm_terminate_others,
                                 palette,
                                 vm,
+                            );
+                            PillButton(
+                                "Blocked users".into(),
+                                palette.surface,
+                                palette.accent_text,
+                                Modifier::empty()
+                                    .fill_max_width()
+                                    .test_tag("settings-blocked"),
+                                move || vm.get().on_open_blocked(),
                             );
                             if show_api_editor.get() {
                                 ApiReconfigCard(info.saved_api_id, palette, vm, move || {
@@ -634,6 +657,15 @@ fn ActiveSessionsSection(
     vm: Handle<SettingsViewModel>,
 ) {
     let is_open = expanded.get();
+    let selected = rememberMutableStateOf(|| None::<i64>);
+    if is_open
+        && let Some(hash) = selected.get()
+        && let Some(device) = sessions.iter().find(|s| !s.current && s.hash == hash)
+    {
+        crate::device_dialog::DeviceDialog(device.clone(), loading, vm, palette, move || {
+            selected.set(None);
+        });
+    }
     let other_count = sessions.iter().filter(|s| !s.current).count();
     Column(
         settings_card(palette),
@@ -703,6 +735,7 @@ fn ActiveSessionsSection(
                 for session in sessions.iter().cloned() {
                     let hash = session.hash;
                     let is_current = session.current;
+                    let unconfirmed = session.unconfirmed;
                     let title = if session.device_model.is_empty() {
                         session.app_name.clone()
                     } else {
@@ -754,11 +787,21 @@ fn ActiveSessionsSection(
                                 );
                             } else {
                                 PillButton(
-                                    "Terminate".to_string(),
-                                    palette.danger_soft,
-                                    palette.danger_red,
-                                    Modifier::empty().test_tag(format!("session-terminate-{hash}")),
-                                    move || vm.get().on_terminate_session(hash),
+                                    if unconfirmed { "Review" } else { "Manage" }.to_string(),
+                                    if unconfirmed {
+                                        palette.accent
+                                    } else {
+                                        palette.surface
+                                    },
+                                    if unconfirmed {
+                                        palette.text_on_accent
+                                    } else {
+                                        palette.accent_text
+                                    },
+                                    Modifier::empty()
+                                        .test_tag(format!("session-manage-{hash}"))
+                                        .content_description(format!("Manage {title}")),
+                                    move || selected.set(Some(hash)),
                                 );
                             }
                         },

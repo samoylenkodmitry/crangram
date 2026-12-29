@@ -190,6 +190,7 @@ fn tapping_sender_forwarded_and_member_rows_opens_their_profiles() {
         active_tab: SharedMediaTab::Media,
         shared_loading: false,
         shared_older: None,
+        shared_through: None,
         shared_items: vec![],
         avatar_bytes: None,
         avatar_color: 3,
@@ -392,4 +393,50 @@ fn double_tap_maps_source_pixels_to_device_pixels_on_a_dense_screen() {
             "density {density}: {texts:?}"
         );
     }
+}
+
+#[test]
+fn gallery_rechecks_saving_and_sharing_after_each_page_change() {
+    let mut snap = conversation();
+    let mut restricted = photo_message(12, "Protected");
+    restricted.protected = true;
+    snap.active_messages = vec![photo_message(11, "Available"), restricted];
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+    assert!(robot.find_by_tag("photo-attachment-11").click());
+    robot.wait_for_motion();
+    robot.find_by_tag("gallery-save-btn").assert_exists();
+    let stage = robot.find_by_tag("gallery-stage").bounds().expect("photo");
+    let y = stage.height * 0.5;
+    robot.drag(stage.width * 0.9, y, stage.width * 0.1, y);
+    robot.wait_for_motion();
+    robot.find_by_text("2 of 2 · 12:12").assert_exists();
+    assert!(!robot.find_by_tag("gallery-save-btn").exists());
+    assert!(!robot.find_by_tag("gallery-share").exists());
+    assert!(robot.find_by_tag("gallery-more").click());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_text("Save photo").exists());
+    assert!(robot.find_by_tag("gallery-more").click());
+    robot.wait_for_motion();
+    assert!(
+        robot
+            .shell_mut()
+            .on_key_event(&KeyEvent::key_down(Key::DirectionLeft, ""))
+    );
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("gallery-save-btn").click());
+    robot.wait_for_idle();
+    let exports: Vec<_> = commands
+        .borrow()
+        .iter()
+        .filter_map(|cmd| match cmd {
+            ClientCommand::RequestExportMedia {
+                chat: CHAT,
+                message_id,
+            } => Some(*message_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(exports, [11]);
 }

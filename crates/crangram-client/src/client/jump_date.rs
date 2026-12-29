@@ -40,14 +40,28 @@ pub(super) fn start(c: &mut TelegramClient, chat: ChatId, day: HistoryDay) {
     };
     // Telegram excludes offset_date. The next midnight includes the entire selected day.
     let pending = PendingRpc::JumpToDate(lookup);
-    let result = if let Some(msg_id) = lookup.topic {
+    let result = request(c, peer, lookup.topic, day, 1, pending);
+    if result.is_err() {
+        lookup.cached(c);
+    }
+}
+
+pub(super) fn request(
+    c: &mut TelegramClient,
+    peer: enums::InputPeer,
+    topic: Option<i32>,
+    day: HistoryDay,
+    limit: i32,
+    pending: PendingRpc,
+) -> Result<i64, String> {
+    if let Some(msg_id) = topic {
         let request = functions::messages::GetReplies {
             peer,
             msg_id,
             offset_id: 0,
             offset_date: day.before(),
             add_offset: 0,
-            limit: 1,
+            limit,
             max_id: 0,
             min_id: 0,
             hash: 0,
@@ -59,15 +73,21 @@ pub(super) fn start(c: &mut TelegramClient, chat: ChatId, day: HistoryDay) {
             offset_id: 0,
             offset_date: day.before(),
             add_offset: 0,
-            limit: 1,
+            limit,
             max_id: 0,
             min_id: 0,
             hash: 0,
         };
         tracked_rpc(&mut c.link, &mut c.pending_rpcs, &request, pending)
-    };
-    if result.is_err() {
-        lookup.cached(c);
+    }
+}
+
+pub(super) fn messages(body: &[u8]) -> Option<Vec<enums::Message>> {
+    match enums::messages::Messages::from_bytes(body).ok()? {
+        enums::messages::Messages::Messages(m) => Some(m.messages),
+        enums::messages::Messages::Slice(m) => Some(m.messages),
+        enums::messages::Messages::ChannelMessages(m) => Some(m.messages),
+        _ => None,
     }
 }
 
@@ -101,14 +121,9 @@ impl Lookup {
         if c.active_chat != Some(self.chat) || c.topic_id() != self.topic {
             return;
         }
-        let rows = match enums::messages::Messages::from_bytes(body) {
-            Ok(enums::messages::Messages::Messages(m)) => m.messages,
-            Ok(enums::messages::Messages::Slice(m)) => m.messages,
-            Ok(enums::messages::Messages::ChannelMessages(m)) => m.messages,
-            _ => {
-                report(c, "Could not load this date. Try again.");
-                return;
-            }
+        let Some(rows) = messages(body) else {
+            report(c, "Could not load this date. Try again.");
+            return;
         };
         let id = rows
             .iter()

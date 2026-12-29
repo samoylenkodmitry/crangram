@@ -1,31 +1,35 @@
 // Application services and reactive repositories isolated from Cranpose UI types.
 
-mod glass_store;
+mod appearance;
 mod glass_tuning;
+mod saved_text;
 mod telegram_repository;
 
 use std::rc::Rc;
 
+pub(crate) use appearance::{Appearance, AppearanceRepository, Backdrop, GlassTint};
 #[cfg(feature = "preview")]
 use crangram_client::model::AppSnapshot;
-use glass_store::GlassStore;
 pub(crate) use glass_tuning::{
     GlassKnob, GlassLook, GlassSurface, GlassTarget, GlassTuning, KnobGroup,
 };
+use saved_text::SavedText;
 pub(crate) use telegram_repository::{
     AuthSlice, DialogsSlice, MessagesSlice, RecordingSlice, SessionsSlice, TelegramRepository,
 };
 
 pub(crate) struct AppServices {
     pub(crate) telegram: TelegramRepository,
-    pub(crate) glass: Rc<GlassStore>,
+    pub(crate) appearance: AppearanceRepository,
+    pub(crate) glass: Rc<SavedText>,
 }
 
 impl AppServices {
     pub(crate) fn live() -> Self {
         Self {
             telegram: TelegramRepository::live(),
-            glass: Rc::new(GlassStore::live()),
+            appearance: AppearanceRepository::new(SavedText::Appearance),
+            glass: Rc::new(SavedText::Glass),
         }
     }
 
@@ -34,9 +38,11 @@ impl AppServices {
         snapshot: AppSnapshot,
         observer: crate::preview::PreviewCommands,
     ) -> Self {
-        let glass = Rc::new(GlassStore::preview(observer.glass.clone()));
+        let glass = Rc::new(SavedText::Preview(observer.glass.clone()));
+        let appearance = SavedText::Preview(observer.appearance.clone());
         Self {
             telegram: TelegramRepository::from_snapshot(snapshot, observer),
+            appearance: AppearanceRepository::new(appearance),
             glass,
         }
     }

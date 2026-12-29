@@ -3,9 +3,6 @@ use cranpose_ui_graphics::RenderEffect;
 
 use super::support::Robot;
 
-/// The slot of the saturation in the shader of a glass in Cranpose.
-pub(crate) const SATURATION: usize = 18;
-
 /// One number of the smallest glass under `at`.
 pub(crate) fn glass_number(robot: &mut Robot, at: Point, slot: usize) -> f32 {
     robot

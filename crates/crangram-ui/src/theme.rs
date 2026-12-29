@@ -9,6 +9,11 @@ use cranpose::{
     text::{FontFamily, FontWeight, ParagraphStyle, TextAlign, TextDecoration, TextUnit},
 };
 
+use crate::{
+    data::{Appearance, Backdrop, GlassTint},
+    dye,
+};
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct CrangramPalette {
     pub(crate) is_dark: bool,
@@ -49,6 +54,8 @@ pub(crate) struct CrangramPalette {
     pub(crate) selected_chat: Color,
     pub(crate) scrim: Color,
     pub(crate) reaction_bg: Color,
+    /// The cloth of the silk wallpaper.
+    pub(crate) silk: Color,
 }
 
 impl CrangramPalette {
@@ -108,6 +115,7 @@ impl CrangramPalette {
             selected_chat: Color::from_rgb_u8(0x10, 0x6E, 0xC0),
             scrim: Color::from_rgba_u8(0x00, 0x00, 0x00, 0xA8),
             reaction_bg: Color::from_rgba_u8(0x8C, 0xD0, 0xFF, 0x20),
+            silk: Color::from_rgb_u8(0x27, 0x55, 0x95),
         }
     }
 
@@ -151,18 +159,157 @@ impl CrangramPalette {
             selected_chat: Color::from_rgb_u8(0x2D, 0x88, 0xC4),
             scrim: Color::from_rgba_u8(0x00, 0x00, 0x00, 0x7A),
             reaction_bg: Color::from_rgba_u8(0xFF, 0xFF, 0xFF, 0xA0),
+            silk: Color::from_rgb_u8(0x7C, 0xB3, 0xDD),
         }
+    }
+
+    // The colours that look like `tint` instead of blue. Red, green and amber keep their meaning.
+    fn tinted(mut self, tint: GlassTint) -> Self {
+        for glass in [
+            &mut self.sidebar_bg,
+            &mut self.surface,
+            &mut self.surface_elevated,
+            &mut self.divider,
+            &mut self.bubble_in,
+            &mut self.text_primary,
+            &mut self.text_secondary,
+            &mut self.text_muted,
+            &mut self.code_bg,
+            &mut self.spoiler_cover,
+            &mut self.spoiler_dot,
+            &mut self.badge_muted,
+            &mut self.reaction_bg,
+            &mut self.silk,
+        ] {
+            *glass = dye::glass(*glass, tint);
+        }
+        for accent in [
+            &mut self.accent,
+            &mut self.accent_text,
+            &mut self.accent_soft,
+            &mut self.bubble_out,
+            &mut self.bubble_out_meta,
+            &mut self.bubble_out_link,
+            &mut self.bubble_out_forwarded,
+            &mut self.bubble_out_code_bg,
+            &mut self.bubble_out_reply_bg,
+            &mut self.bubble_out_reply_bar,
+            &mut self.bubble_out_doc_bg,
+            &mut self.bubble_out_doc_icon_bg,
+            &mut self.bubble_out_spoiler_cover,
+            &mut self.bubble_out_spoiler_dot,
+            &mut self.selected_chat,
+        ] {
+            *accent = dye::accent(*accent, tint);
+        }
+        self
+    }
+
+    // The colours of this theme over `look`.
+    fn over(self, look: Appearance) -> Self {
+        let [night, day] = Self::ground(look.backdrop);
+        let ground = if self.is_dark { night } else { day };
+        let window_bg = match look.backdrop {
+            Backdrop::Silk => dye::glass(ground, look.tint),
+            _ => ground,
+        };
+        Self {
+            window_bg,
+            ..self.tinted(look.tint)
+        }
+    }
+
+    // The colour of a wallpaper by night and by day: its mean, darker by night and lighter by day,
+    // so text over it stays readable.
+    const fn ground(backdrop: Backdrop) -> [Color; 2] {
+        match backdrop {
+            Backdrop::Water => [
+                Color::from_rgb_u8(0x02, 0x0E, 0x22),
+                Color::from_rgb_u8(0xD2, 0xE7, 0xF7),
+            ],
+            Backdrop::Silk => [
+                Color::from_rgb_u8(0x0C, 0x12, 0x20),
+                Color::from_rgb_u8(0xB6, 0xCE, 0xDB),
+            ],
+            Backdrop::Marble => [
+                Color::from_rgb_u8(0x19, 0x19, 0x1A),
+                Color::from_rgb_u8(0xE5, 0xE6, 0xE7),
+            ],
+            Backdrop::Mercury => [
+                Color::from_rgb_u8(0x16, 0x1A, 0x24),
+                Color::from_rgb_u8(0xE1, 0xE4, 0xE7),
+            ],
+            Backdrop::Pearl => [
+                Color::from_rgb_u8(0x17, 0x1D, 0x25),
+                Color::from_rgb_u8(0xE2, 0xE1, 0xE1),
+            ],
+            Backdrop::Walnut => [
+                Color::from_rgb_u8(0x2E, 0x1C, 0x11),
+                Color::from_rgb_u8(0xE7, 0xDD, 0xCA),
+            ],
+            Backdrop::Leather => [
+                Color::from_rgb_u8(0x18, 0x10, 0x0D),
+                Color::from_rgb_u8(0xDC, 0xCB, 0xB6),
+            ],
+            Backdrop::Sand => [
+                Color::from_rgb_u8(0x13, 0x19, 0x27),
+                Color::from_rgb_u8(0xE4, 0xDB, 0xCB),
+            ],
+            Backdrop::Amethyst => [
+                Color::from_rgb_u8(0x27, 0x15, 0x36),
+                Color::from_rgb_u8(0xEC, 0xE9, 0xEF),
+            ],
+            Backdrop::Ice => [
+                Color::from_rgb_u8(0x0D, 0x23, 0x2E),
+                Color::from_rgb_u8(0xD6, 0xE7, 0xEB),
+            ],
+            Backdrop::Lava => [
+                Color::from_rgb_u8(0x17, 0x0F, 0x0A),
+                Color::from_rgb_u8(0xDC, 0xD3, 0xCB),
+            ],
+            Backdrop::Rain => [
+                Color::from_rgb_u8(0x16, 0x1E, 0x2E),
+                Color::from_rgb_u8(0xE8, 0xEA, 0xEC),
+            ],
+            Backdrop::Tiles => [
+                Color::from_rgb_u8(0x0F, 0x18, 0x2C),
+                Color::from_rgb_u8(0xEA, 0xEA, 0xEB),
+            ],
+            Backdrop::Mosaic => [
+                Color::from_rgb_u8(0x16, 0x17, 0x1B),
+                Color::from_rgb_u8(0xE0, 0xE1, 0xDC),
+            ],
+            Backdrop::Snow => [
+                Color::from_rgb_u8(0x1B, 0x25, 0x35),
+                Color::from_rgb_u8(0xE4, 0xE9, 0xEC),
+            ],
+            Backdrop::Christmas => [
+                Color::from_rgb_u8(0x1B, 0x15, 0x17),
+                Color::from_rgb_u8(0xE0, 0xE1, 0xE0),
+            ],
+        }
+    }
+
+    /// Glass in `tint` for the choice of tints: its light upper edge and its body.
+    pub(crate) fn swatch(tint: GlassTint) -> [Color; 2] {
+        let blue = [
+            Color::from_rgb_u8(0x7C, 0xCB, 0xFF),
+            Color::from_rgb_u8(0x00, 0x91, 0xEA),
+        ];
+        blue.map(|color| dye::glass(color, tint))
     }
 }
 
-pub(crate) fn palette(override_dark: Option<bool>) -> CrangramPalette {
+/// The colours of the app in the theme of the system, unless `override_dark` names another one.
+pub(crate) fn palette(override_dark: Option<bool>, look: Appearance) -> CrangramPalette {
     let is_dark = override_dark
         .unwrap_or_else(|| matches!(local_system_theme().current(), SystemTheme::Dark));
-    if is_dark {
+    let shipped = if is_dark {
         CrangramPalette::dark()
     } else {
         CrangramPalette::light()
-    }
+    };
+    shipped.over(look)
 }
 
 #[composable]

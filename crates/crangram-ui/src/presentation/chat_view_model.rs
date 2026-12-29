@@ -8,14 +8,17 @@ use crangram_client::{
     ScheduledSend, SearchFilters,
     client::DraftTarget,
     model::{
-        ChatId, ClientCommand, DialogSummary, ExpressionPickerState, MessagePinAction,
-        SendDeliveryMode,
+        ChatId, ClientCommand, DialogSummary, ExpressionPickerState, FileProgress,
+        MessagePinAction, SendDeliveryMode,
     },
     parse_markdown, rebase_spans, schedule_now, scheduled_timestamp,
 };
 use crangram_voip::protocol::CallMedia;
 
-use super::app_messages::{AppEvent, AppMessages, AttachmentKind};
+use super::{
+    app_messages::{AppEvent, AppMessages, AttachmentKind},
+    link_editor::{ComposerTarget, LinkEditor},
+};
 use crate::data::{DialogsSlice, MessagesSlice, RecordingSlice, TelegramRepository};
 
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
@@ -112,14 +115,18 @@ fn build_chat_state(
 }
 
 pub(crate) struct ChatViewModel {
+    chat: ChatId,
+    pending_tag: MutableStateFlow<Option<String>>,
     telegram: TelegramRepository,
     messages: Rc<AppMessages>,
     discussion_target: Option<DiscussionTarget>,
     ui_state: StateFlow<ChatUiState>,
+    pub(crate) links: LinkEditor,
     composer_mode: MutableStateFlow<ComposerMode>,
     delivery_mode: MutableStateFlow<SendDeliveryMode>,
     forum_page: MutableStateFlow<ForumPage>,
     history_calendar: MutableStateFlow<Option<crangram_client::HistoryDay>>,
+    pinned_list_open: MutableStateFlow<bool>,
     search_open: MutableStateFlow<bool>,
     applied_search: MutableStateFlow<ChatQuery>,
     pending_text: RefCell<Option<(DraftTarget, String)>>,
@@ -231,14 +238,18 @@ impl ChatViewModel {
         });
 
         Self {
+            chat: chat_id,
+            pending_tag: MutableStateFlow::new(None),
             telegram,
             messages,
             discussion_target,
             ui_state,
             composer_mode,
+            links: LinkEditor::new(),
             delivery_mode: MutableStateFlow::new(SendDeliveryMode::Normal),
             forum_page,
             history_calendar: MutableStateFlow::new(None),
+            pinned_list_open: MutableStateFlow::new(false),
             search_open: MutableStateFlow::new(false),
             applied_search: MutableStateFlow::new(ChatQuery::default()),
             pending_text: RefCell::new(None),
@@ -351,6 +362,7 @@ impl ChatViewModel {
     }
 
     pub(crate) fn on_clear_composer_mode(&self) {
+        self.links.cancel_edit();
         self.composer_mode.set(ComposerMode::Normal);
     }
 
@@ -435,9 +447,103 @@ impl ChatViewModel {
         if text != pending {
             return false;
         }
+        self.links.clear(ComposerTarget {
+            draft: target,
+            edit: None,
+        });
         self.on_clear_pasted_rich();
         self.on_clear_composer_mode();
         true
+    }
+
+    fn preview_target(&self, chat: ChatId) -> ComposerTarget {
+        let edit = match self.composer_mode.value() {
+            ComposerMode::Edit { message_id, .. } => Some(message_id),
+            _ => None,
+        };
+        ComposerTarget {
+            draft: self.ui_state.value().draft_target(chat),
+            edit,
+        }
+    }
+
+    fn composed_text(&self, text: String) -> RichText {
+        let pasted_entities = self.pasted_rich.borrow().as_ref().and_then(|rich| {
+            if rich.text.is_empty() || rich.entities.is_empty() {
+                return None;
+            }
+            let start = text.find(&rich.text)?;
+            Some(rebase_spans(&rich.entities, start, text.len()))
+        });
+        if let Some(entities) = pasted_entities {
+            RichText { text, entities }
+        } else {
+            let parsed = parse_markdown(&text);
+            if parsed.text.trim().is_empty() {
+                RichText {
+                    text,
+                    entities: Vec::new(),
+                }
+            } else {
+                parsed
+            }
+        }
+    }
+
+    pub(crate) fn on_preview_input(&self, chat: ChatId, raw: &str) {
+        use crangram_client::{LinkPreview, MessageAttachment, preview_links};
+        let target = self.preview_target(chat);
+        let mut initial = LinkPreview::Automatic;
+        let text = raw.trim();
+        let links = if chat.is_secret()
+            || !text.contains('.')
+                && !text.contains("://")
+                && target.edit.is_none()
+                && !self.has_pasted_rich.value()
+        {
+            Vec::new()
+        } else if let Some(id) = target.edit {
+            let state = self.ui_state.value();
+            let discussion = self.telegram.discussion().value();
+            let message = if let Some(thread) = self.discussion_target {
+                discussion
+                    .as_ref()
+                    .filter(|d| d.target == thread)
+                    .and_then(|d| d.messages.iter().find(|msg| msg.id == id))
+            } else {
+                state
+                    .messages
+                    .active_messages
+                    .iter()
+                    .find(|msg| msg.id == id)
+            };
+            let mut edited = parse_markdown(text);
+            if let Some(msg) = message {
+                edited.preserve_links(&msg.text, &msg.entities);
+                match &msg.attachment {
+                    Some(MessageAttachment::WebPage { url, layout, .. }) => {
+                        initial = LinkPreview::Selected {
+                            url: url.clone(),
+                            layout: *layout,
+                        };
+                    }
+                    None => {
+                        if !preview_links(&msg.text, &msg.entities).is_empty() {
+                            initial = LinkPreview::Hidden;
+                        }
+                    }
+                    Some(_) => {
+                        self.links.on_input(target, Vec::new(), initial);
+                        return;
+                    }
+                }
+            }
+            preview_links(&edited.text, &edited.entities)
+        } else {
+            let body = self.composed_text(text.to_owned());
+            preview_links(&body.text, &body.entities)
+        };
+        self.links.on_input(target, links, initial);
     }
 
     pub(crate) fn on_submit_composer(&self, chat: ChatId, raw_text: &str) -> bool {
@@ -450,9 +556,12 @@ impl ChatViewModel {
         if text.is_empty() {
             return false;
         }
+        let target = self.preview_target(chat);
+        let preview = self.links.choice(target);
         match self.composer_mode.value() {
             ComposerMode::Edit { message_id, .. } => {
                 self.telegram.dispatch(ClientCommand::EditMessage {
+                    preview,
                     chat,
                     message_id,
                     text,
@@ -472,26 +581,14 @@ impl ChatViewModel {
                     ),
                     _ => (None, None),
                 };
-                let pasted_entities = self.pasted_rich.borrow().as_ref().and_then(|rich| {
-                    if rich.text.is_empty() || rich.entities.is_empty() {
-                        return None;
-                    }
-                    let start = text.find(&rich.text)?;
-                    Some(rebase_spans(&rich.entities, start, text.len()))
-                });
-                let (final_text, entities) = if let Some(entities) = pasted_entities {
-                    (text, entities)
-                } else {
-                    let parsed = parse_markdown(&text);
-                    if parsed.text.trim().is_empty() {
-                        (text, Vec::new())
-                    } else {
-                        (parsed.text, parsed.entities)
-                    }
-                };
+                let RichText {
+                    text: final_text,
+                    entities,
+                } = self.composed_text(text);
                 let delivery_mode = self.delivery_mode.value();
                 if let Some(target) = self.discussion_target {
-                    let action = if reply_to_id.is_none()
+                    let action = if preview == crangram_client::LinkPreview::Automatic
+                        && reply_to_id.is_none()
                         && entities.is_empty()
                         && delivery_mode == SendDeliveryMode::Normal
                         && final_text == raw_text.trim()
@@ -499,6 +596,7 @@ impl ChatViewModel {
                         DiscussionAction::Send(final_text)
                     } else {
                         DiscussionAction::SendRich {
+                            preview,
                             text: final_text,
                             entities,
                             reply_to_id,
@@ -514,6 +612,7 @@ impl ChatViewModel {
                     return false;
                 }
                 self.telegram.dispatch(ClientCommand::SendText {
+                    preview,
                     chat,
                     text: final_text,
                     entities,
@@ -538,6 +637,7 @@ impl ChatViewModel {
                 self.delivery_mode.set(SendDeliveryMode::Normal);
             }
         }
+        self.links.clear(target);
         self.composer_mode.set(ComposerMode::Normal);
         true
     }
@@ -553,7 +653,9 @@ impl ChatViewModel {
     }
 
     pub(crate) fn chat_dialog_open(&self) -> bool {
-        self.history_calendar.value().is_some() || self.telegram.chat_dialog_open()
+        self.history_calendar.value().is_some()
+            || self.pinned_list_open.value()
+            || self.telegram.chat_dialog_open()
     }
 
     pub(crate) fn chat_info_open(&self) -> bool {
@@ -647,6 +749,33 @@ impl ChatViewModel {
         });
     }
 
+    pub(crate) fn on_create_poll(&self, draft: crangram_client::PollDraft) {
+        self.telegram.dispatch(ClientCommand::CreatePoll(draft));
+    }
+
+    pub(crate) fn on_close_poll(&self, chat: ChatId, message_id: i64) {
+        self.telegram
+            .dispatch(ClientCommand::ClosePoll { chat, message_id });
+    }
+
+    pub(crate) fn on_refresh_poll_results(&self, chat: ChatId, message_id: i64) {
+        self.telegram
+            .dispatch(ClientCommand::RefreshPollResults { chat, message_id });
+    }
+
+    pub(crate) fn on_open_poll_voters(
+        &self,
+        chat: ChatId,
+        message_id: i64,
+        option: Option<Vec<u8>>,
+    ) {
+        self.telegram.dispatch(ClientCommand::OpenPollVoters {
+            chat,
+            message_id,
+            option,
+        });
+    }
+
     pub(crate) fn on_toggle_mute(&self, chat: ChatId) {
         let currently_muted = self
             .ui_state
@@ -660,8 +789,28 @@ impl ChatViewModel {
         });
     }
 
-    pub(crate) fn on_search_hashtag(&self, hashtag: String) {
-        self.messages.send(AppEvent::SearchQuery(hashtag));
+    pub(crate) fn on_search_tag(&self, tag: String) {
+        if self.discussion_target.is_some() {
+            // The comment overlay has its own history and no chat search bar.
+            self.messages.send(AppEvent::SearchQuery(tag));
+            return;
+        }
+        if self.telegram.active_chat().value() != Some(self.chat) {
+            return;
+        }
+        self.pending_tag.set(Some(tag.clone()));
+        self.on_open_search(self.chat);
+        self.on_search_filters(self.chat, tag, SearchFilters::default());
+    }
+
+    pub(crate) fn pending_tag(&self) -> StateFlow<Option<String>> {
+        self.pending_tag.as_state_flow()
+    }
+
+    pub(crate) fn on_tag_shown(&self, tag: &str) {
+        if self.pending_tag.value().as_deref() == Some(tag) {
+            self.pending_tag.set(None);
+        }
     }
 
     pub(crate) fn on_open_telegram_link(&self, link: String) {
@@ -731,6 +880,15 @@ impl ChatViewModel {
         self.telegram.dispatch(ClientCommand::ClearMessageReadBy);
     }
 
+    pub(crate) fn calendar(&self, scope: MainScope, chat: ChatId) -> super::CalendarViewModel {
+        let topic = self.telegram.messages().value().active_forum_topic_id;
+        super::CalendarViewModel::new(
+            scope,
+            crangram_client::CalendarSource::History(chat, topic),
+            self.telegram.clone(),
+        )
+    }
+
     pub(crate) fn history_calendar(&self) -> StateFlow<Option<crangram_client::HistoryDay>> {
         self.history_calendar.as_state_flow()
     }
@@ -756,9 +914,31 @@ impl ChatViewModel {
         self.forum_page.as_state_flow()
     }
 
+    pub(crate) fn pinned_list_open(&self) -> StateFlow<bool> {
+        self.pinned_list_open.as_state_flow()
+    }
+
+    pub(crate) fn on_open_pinned_list(&self, chat: ChatId) {
+        self.on_close_search(chat);
+        self.on_history_calendar(None);
+        self.pinned_list_open.set(true);
+        let pinned_state = &self.telegram.messages().value().pinned_list;
+        if matches!(
+            pinned_state.phase,
+            crangram_client::SearchPhase::Failed | crangram_client::SearchPhase::Offline
+        ) {
+            self.on_refresh_pinned_messages(chat);
+        }
+    }
+
+    pub(crate) fn on_close_pinned_list(&self) {
+        self.pinned_list_open.set(false);
+    }
+
     pub(crate) fn on_show_topics(&self, chat: ChatId) {
         self.on_close_search(chat);
         self.on_history_calendar(None);
+        self.on_close_pinned_list();
         self.telegram
             .dispatch(ClientCommand::CancelHistoryJump(chat));
         self.forum_page.set(ForumPage::Topics);
@@ -890,11 +1070,37 @@ impl ChatViewModel {
         });
     }
 
+    pub(crate) fn on_refresh_pinned_messages(&self, chat: ChatId) {
+        self.telegram
+            .dispatch(ClientCommand::RefreshPinnedMessages { chat });
+    }
+
+    pub(crate) fn on_load_older_pinned(&self, chat: ChatId) {
+        self.telegram
+            .dispatch(ClientCommand::LoadOlderPinnedMessages { chat });
+    }
+
+    pub(crate) fn on_unpin_all_messages(&self, chat: ChatId) {
+        self.telegram
+            .dispatch(ClientCommand::UnpinAllMessages { chat });
+    }
+
+    pub(crate) fn on_dismiss_pinned_banner(&self, chat: ChatId) {
+        self.telegram
+            .dispatch(ClientCommand::DismissPinnedBanner { chat });
+    }
+
+    pub(crate) fn on_restore_pinned_banner(&self, chat: ChatId) {
+        self.telegram
+            .dispatch(ClientCommand::RestorePinnedBanner { chat });
+    }
+
     pub(crate) fn search_open(&self) -> StateFlow<bool> {
         self.search_open.as_state_flow()
     }
 
     pub(crate) fn on_open_search(&self, chat: ChatId) {
+        self.on_close_pinned_list();
         // Back keeps the previous topic and its draft alive. A search from
         // the topics list belongs to All messages, even after that back step.
         if self.forum_page.value() == ForumPage::Topics {
@@ -913,6 +1119,7 @@ impl ChatViewModel {
     pub(crate) fn on_close_search(&self, chat: ChatId) {
         if self.search_open.value() {
             self.search_open.set(false);
+            self.pending_tag.set(None);
             self.applied_search.set(ChatQuery::default());
             self.telegram.dispatch(ClientCommand::SearchChatMessages {
                 chat,
@@ -986,6 +1193,10 @@ impl ChatViewModel {
             .dispatch(ClientCommand::LoadOlderSearchMatches { chat, query });
     }
 
+    pub(crate) fn on_saved(&self, action: crangram_client::SavedAction) {
+        self.telegram.dispatch(ClientCommand::Saved(action));
+    }
+
     pub(crate) fn on_jump_to_message(&self, chat: ChatId, message_id: i64) {
         self.telegram
             .dispatch(ClientCommand::JumpToMessage { chat, message_id });
@@ -1000,6 +1211,15 @@ impl ChatViewModel {
     pub(crate) fn on_download_document(&self, chat: ChatId, message_id: i64) {
         self.telegram
             .dispatch(ClientCommand::DownloadDocument { chat, message_id });
+    }
+
+    pub(crate) fn on_stop_download(&self, chat: ChatId, message_id: i64) {
+        self.telegram
+            .dispatch(ClientCommand::PauseDownload { chat, message_id });
+    }
+
+    pub(crate) fn downloads(&self) -> StateFlow<Arc<[FileProgress]>> {
+        self.telegram.downloads()
     }
 
     pub(crate) fn on_export_media(&self, chat: ChatId, message_id: i64) {

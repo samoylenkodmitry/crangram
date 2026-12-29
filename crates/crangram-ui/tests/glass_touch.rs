@@ -7,11 +7,16 @@ mod glass;
 mod support;
 
 use crangram_client::model::FolderTab;
-use cranpose::prelude::{Point, PointerSource};
-use glass::{SATURATION, glass_number};
+use cranpose::{
+    LayoutBox,
+    prelude::{Point, PointerSource},
+};
+use glass::glass_number;
 use support::{Robot, SENT, conversation, render};
 
 const FRAME: u64 = 16_666_667;
+// The slot of the strength of the light under a finger in the shader of a glass.
+const TOUCH_LIGHT: usize = 120;
 
 fn app() -> Robot {
     let mut snapshot = conversation();
@@ -35,40 +40,67 @@ fn app() -> Robot {
     robot
 }
 
-// The colour of the glass at `at`: at rest, under a finger and after the finger moved away.
-fn touched(robot: &mut Robot, at: Point) -> [f32; 3] {
-    let rest = glass_number(robot, at, SATURATION);
+// How much wider than its place the content under `at` shows.
+fn swell(robot: &mut Robot, at: Point) -> f32 {
+    robot
+        .shell_mut()
+        .with_layout_tree(|tree| widest(tree.expect("a laid out screen").root(), at))
+}
+
+fn widest(node: &LayoutBox, at: Point) -> f32 {
+    let own = node.node_data.modifier_slices().graphics_layer();
+    let own = own
+        .filter(|_| node.rect.contains(at.x, at.y))
+        .map_or(1.0, |layer| layer.scale_x * layer.scale);
+    let children = node.children.iter().map(|child| widest(child, at));
+    children.fold(own, f32::max)
+}
+
+// The light and the size of a glass.
+#[derive(Clone, Copy, Debug)]
+struct Look {
+    light: f32,
+    swell: f32,
+}
+
+fn look(robot: &mut Robot, at: Point) -> Look {
+    Look {
+        light: glass_number(robot, at, TOUCH_LIGHT),
+        swell: swell(robot, at),
+    }
+}
+
+// The glass at `at` lights up and swells under a finger and rests again after the finger moved away.
+fn assert_answers(robot: &mut Robot, at: Point, name: &str) {
+    let rest = look(robot, at);
     robot.mouse_move(at.x, at.y);
     robot.mouse_down();
-    for _ in 0..12 {
+    for _ in 0..24 {
         robot.advance_time(FRAME);
     }
-    let pressed = glass_number(robot, at, SATURATION);
+    let pressed = look(robot, at);
     robot.mouse_move(at.x, at.y + 300.0);
     robot.mouse_up();
     robot.wait_for_motion();
-    [rest, pressed, glass_number(robot, at, SATURATION)]
+    let after = look(robot, at);
+    assert!(rest.light < 0.01 && rest.swell < 1.001, "{name}: {rest:?}");
+    assert!(pressed.light > 0.3, "{name}: {pressed:?}");
+    assert!(pressed.swell > 1.005, "{name}: {pressed:?}");
+    assert!(
+        after.light < 0.01 && after.swell < 1.001,
+        "{name}: {after:?}"
+    );
 }
 
 #[test]
-fn bars_bubbles_and_buttons_grow_richer_in_colour_under_a_finger() {
+fn bars_bubbles_and_buttons_light_up_and_swell_under_a_finger() {
     let mut robot = app();
     for tag in ["open-search-btn", "chat-menu-btn", "chat-header-info"] {
         let at = robot.find_by_tag(tag).center().expect(tag);
-        let [rest, pressed, after] = touched(&mut robot, at);
-        assert!(pressed > rest + 0.1, "{tag}: {rest} to {pressed}");
-        assert!(
-            (after - rest).abs() < 0.01,
-            "{tag}: {rest} and then {after}"
-        );
+        assert_answers(&mut robot, at, tag);
     }
     for text in ["Work", SENT] {
         let at = robot.find_by_text(text).center().expect(text);
-        let [rest, pressed, after] = touched(&mut robot, at);
-        assert!(pressed > rest + 0.1, "{text}: {rest} to {pressed}");
-        assert!(
-            (after - rest).abs() < 0.01,
-            "{text}: {rest} and then {after}"
-        );
+        assert_answers(&mut robot, at, text);
     }
 }

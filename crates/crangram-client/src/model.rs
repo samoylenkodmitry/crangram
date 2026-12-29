@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use crangram_mtproto::Environment;
 use crangram_voip::protocol::{CallEndReason, CallId, CallMedia, CallState, EndpointKind};
-use cranpose_services::DecodedFrames;
+use cranpose_services::{DecodedFrames, ProgressiveMedia};
 pub use verification::{CodeDelivery, ResendMethod, ResendOption};
 
 use crate::{
@@ -129,7 +129,7 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
 
 /// Bitmask identifying which domains of [`AppSnapshot`] changed on a client tick.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct DirtySlices(u16);
+pub struct DirtySlices(u32);
 
 impl DirtySlices {
     /// No slices changed.
@@ -158,14 +158,20 @@ impl DirtySlices {
     pub const DISCUSSION: Self = Self(1 << 10);
     /// Chat/user/channel info drawer changed.
     pub const CHAT_INFO: Self = Self(1 << 11);
-    /// Active sessions list changed.
-    pub const SESSIONS: Self = Self(1 << 12);
+    /// Account settings changed, including device sessions and blocked peers.
+    pub const ACCOUNT_SETTINGS: Self = Self(1 << 12);
+    /// Existing subscribers to device sessions receive account-setting changes.
+    pub const SESSIONS: Self = Self::ACCOUNT_SETTINGS;
     /// Sticker sets and saved GIFs picker state changed.
     pub const EXPRESSION: Self = Self(1 << 13);
     /// Scheduled message queue or delivery confirmation changed.
     pub const SCHEDULED: Self = Self(1 << 14);
+    /// History calendar markers changed.
+    pub const CALENDAR: Self = Self(1 << 16);
+    /// A file loaded more of its parts, began or ended.
+    pub const DOWNLOADS: Self = Self(1 << 15);
     /// Every snapshot domain changed.
-    pub const ALL: Self = Self((1 << 15) - 1);
+    pub const ALL: Self = Self(u32::MAX);
 
     /// Returns whether no bits are set.
     #[must_use]
@@ -456,6 +462,8 @@ pub enum TextStyleKind {
     Mention,
     /// `#hashtag`.
     Hashtag,
+    /// A Telegram cashtag such as `$ACME`.
+    Cashtag,
     /// Block quote.
     Blockquote,
     /// An expandable block quotation folded by default.
@@ -489,6 +497,8 @@ pub struct MessageReaction {
 pub struct PollOptionView {
     /// Display option label.
     pub text: String,
+    /// Rich formatting spans decoded from `PollAnswer.text.entities`.
+    pub entities: Vec<TextSpan>,
     /// Opaque option bytes passed to `messages.sendVote`.
     pub option: Vec<u8>,
     /// Number of votes cast for this option, if results are visible.
@@ -594,6 +604,10 @@ pub enum MessageAttachment {
     },
     /// Rich web page link preview card attached to a message.
     WebPage {
+        /// Page identity for asynchronous preview updates.
+        page_id: i64,
+        /// Card position and illustration size.
+        layout: crate::PreviewLayout,
         /// Canonical target URL.
         url: String,
         /// Site name (e.g. `"GitHub"`, `"Telegram"`).
@@ -611,18 +625,28 @@ pub enum MessageAttachment {
         poll_id: i64,
         /// Poll question prompt.
         question: String,
+        /// Rich formatting spans decoded from `Poll.question.entities`.
+        question_entities: Vec<TextSpan>,
         /// Available voting choices and tallies.
         options: Vec<PollOptionView>,
         /// Total voters across all options.
         total_voters: i32,
         /// Whether voting is closed.
         closed: bool,
+        /// Whether individual voters are publicly visible (`messages.getPollVotes`).
+        public_voters: bool,
         /// Whether this poll is a quiz with a single correct answer.
         quiz: bool,
         /// Whether multiple options may be chosen.
         multiple_choice: bool,
+        /// Whether the logged-in account created this poll.
+        creator: bool,
+        /// Server poll state hash passed to `messages.getPollResults`.
+        poll_hash: i64,
         /// Optional quiz explanation revealed after answering.
         solution: Option<String>,
+        /// Rich formatting spans decoded from `PollResults.solution_entities`.
+        solution_entities: Vec<TextSpan>,
     },
     /// Shared contact card.
     Contact {
@@ -738,6 +762,13 @@ pub struct ChatMessage {
 }
 
 impl ChatMessage {
+    /// Clipboard text for a copyable message. Labels retain their destinations.
+    #[must_use]
+    pub fn clipboard_text(&self) -> Option<String> {
+        (!self.protected && !self.text.is_empty())
+            .then(|| crate::message_quote::expand_links(&self.text, &self.entities))
+    }
+
     /// Returns a server ID only for cloud messages eligible for forwarding.
     #[must_use]
     pub fn forward_id(&self, source: ChatId) -> Option<i32> {
@@ -913,6 +944,7 @@ pub struct PinnedMessageSummary {
 
 pub use crate::{
     deep_link::{TelegramDeepLink, parse_telegram_link},
+    pinned::PinnedListState,
     search::{DirectorySearch, SearchPhase},
 };
 
@@ -982,7 +1014,7 @@ pub enum MessagePinAction {
 }
 
 /// Shared content tab shown inside the chat info drawer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SharedMediaTab {
     /// Still images.
     Photos,
@@ -1007,6 +1039,8 @@ pub enum SharedMediaTab {
 /// One shared media/file/link/audio row displayed inside [`ChatInfoView`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SharedMediaItem {
+    /// Server message ID when the source can be forwarded.
+    pub forward_id: Option<i32>,
     /// Source message ID (tap jumps to this message in chat).
     pub message_id: i64,
     /// Sender display name.
@@ -1081,12 +1115,60 @@ pub struct ChatInfoView {
     pub shared_loading: bool,
     /// Exclusive message boundary for the next page of this tab.
     pub shared_older: Option<i32>,
+    /// Show media through this UTC day, or all time.
+    pub shared_through: Option<crate::HistoryDay>,
     /// Shared content items for `active_tab`.
     pub shared_items: Vec<SharedMediaItem>,
     /// Optional avatar bytes.
     pub avatar_bytes: Option<SharedBytes>,
     /// Fallback avatar palette index.
     pub avatar_color: u8,
+}
+
+/// A peer returned by Telegram's account block list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlockedPeer {
+    /// Telegram conversation identifier.
+    pub chat: ChatId,
+    /// Name resolved from the same page as the block.
+    pub name: String,
+}
+
+/// Progress of the account block list.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BlockStatus {
+    /// The last action finished.
+    #[default]
+    Ready,
+    /// Fetching the first or next page.
+    Loading,
+    /// Waiting for Telegram to confirm a profile change.
+    Updating(ChatId),
+    /// Loading failed. The last successful page and cursor remain valid.
+    LoadFailed,
+    /// Fetching the next page failed. Retry the current cursor.
+    NextFailed,
+    /// Telegram did not confirm a change.
+    ChangeFailed,
+}
+
+impl BlockStatus {
+    /// Account block edits and paging share one server offset.
+    #[must_use]
+    pub const fn busy(self) -> bool {
+        matches!(self, Self::Loading | Self::Updating(_))
+    }
+}
+
+/// Blocked peers in server order. The server cursor counts raw entries before deduplication.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BlockedPeers {
+    /// Pages loaded for the current account.
+    pub peers: Vec<BlockedPeer>,
+    /// Offset for the next page, if Telegram reported more.
+    pub next: Option<i32>,
+    /// Progress or retry state.
+    pub status: BlockStatus,
 }
 
 /// User blocking action requested from the chat info drawer.
@@ -1142,6 +1224,17 @@ pub enum CreateChatKind {
     Supergroup,
 }
 
+/// One change to an active remote device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeviceSetting {
+    /// Recognize a new login after reviewing the device.
+    ConfirmLogin,
+    /// Permit incoming calls on this device.
+    Calls(bool),
+    /// Permit new secret chats on this device.
+    SecretChats(bool),
+}
+
 /// Summary of an active Telegram device session returned by `account.getAuthorizations`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ActiveSessionSummary {
@@ -1149,6 +1242,12 @@ pub struct ActiveSessionSummary {
     pub hash: i64,
     /// Whether this entry represents the current device.
     pub current: bool,
+    /// Telegram asks the user to review this login.
+    pub unconfirmed: bool,
+    /// The session may receive incoming calls.
+    pub accepts_calls: bool,
+    /// The session may receive new secret chats.
+    pub accepts_secret_chats: bool,
     /// Device model label (e.g., `MacBook Pro`, `iPhone 15`).
     pub device_model: String,
     /// Operating system / platform label.
@@ -1163,6 +1262,21 @@ pub struct ActiveSessionSummary {
     pub ip: String,
     /// Last active UNIX timestamp in seconds.
     pub date_active: i32,
+}
+
+impl ActiveSessionSummary {
+    /// Whether the device is eligible for this change.
+    #[must_use]
+    pub fn can_change(&self, setting: DeviceSetting) -> bool {
+        !self.current
+            && match setting {
+                DeviceSetting::ConfirmLogin => self.unconfirmed,
+                DeviceSetting::Calls(allow) => !self.unconfirmed && self.accepts_calls != allow,
+                DeviceSetting::SecretChats(allow) => {
+                    !self.unconfirmed && self.accepts_secret_chats != allow
+                }
+            }
+    }
 }
 
 /// Installed sticker pack metadata for the expression picker.
@@ -1297,6 +1411,35 @@ pub struct ForumTopicSummary {
     pub time_label: String,
 }
 
+/// A file that waits for the platform Save dialog.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MediaExport {
+    /// The name that the dialog suggests.
+    pub file_name: String,
+    /// The bytes or their place.
+    pub content: ExportContent,
+}
+
+/// What the platform Save dialog writes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExportContent {
+    /// A photo, a voice note or a file of a secret chat.
+    Bytes(SharedBytes),
+    /// A whole file on the disk. It stays there at least as long as this handle.
+    File(ProgressiveMedia),
+}
+
+/// How much of a file is here while it loads to the disk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileProgress {
+    /// The chat of the message.
+    pub chat: ChatId,
+    /// The message that carries the file.
+    pub message_id: i64,
+    /// The part of the bytes that is here, in percent.
+    pub percent: u8,
+}
+
 /// Complete immutable snapshot published to Cranpose UI after each client tick.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AppSnapshot {
@@ -1374,8 +1517,12 @@ pub struct AppSnapshot {
     pub voice_playback_speed: f32,
     /// Pinned messages in the active conversation ordered newest first.
     pub pinned_messages: Vec<PinnedMessageSummary>,
+    /// Paging, permissions, dismissal, and error state for the active pinned list.
+    pub pinned_list: PinnedListState,
     /// Active in-chat message search state for the open conversation.
     pub in_chat_search: Option<InChatSearchState>,
+    /// Saved Messages browser for the open conversation.
+    pub saved_browser: Option<crate::SavedBrowser>,
     /// Member results scoped to the open sender picker.
     pub member_directory: Option<MemberDirectory>,
     /// Target message ID requested via [`ClientCommand::JumpToMessage`] once loaded.
@@ -1386,10 +1533,14 @@ pub struct AppSnapshot {
     pub active_sessions: Vec<ActiveSessionSummary>,
     /// Whether active sessions are currently being fetched from Telegram.
     pub sessions_loading: bool,
+    /// Account block list, separate from story visibility.
+    pub blocked: Arc<BlockedPeers>,
     /// Installed sticker sets and saved GIFs for the composer picker.
     pub expression_picker: ExpressionPickerState,
     /// Group read-by receipts for the currently inspected outgoing message.
     pub message_read_by: Option<MessageReadByState>,
+    /// Active public-poll voter list modal state, if open.
+    pub poll_voters: Option<crate::PollVotersState>,
     /// Forum topics loaded for the active forum supergroup, if any.
     pub forum_topics: Vec<ForumTopicSummary>,
     /// Availability of the next page for the active forum.
@@ -1398,8 +1549,12 @@ pub struct AppSnapshot {
     pub active_forum_topic_id: Option<i32>,
     /// Remote `@username` / contact search results for `NewChatDialog`.
     pub contact_search_results: Vec<ContactSummary>,
-    /// Document/photo ready to export via the platform Save dialog (`(file_name, bytes)`).
-    pub pending_export: Option<(String, Vec<u8>)>,
+    /// The file that waits for the platform Save dialog.
+    pub pending_export: Option<MediaExport>,
+    /// The files that load to the disk now.
+    pub downloads: Arc<[FileProgress]>,
+    /// Day markers for the visible calendar.
+    pub calendar: Option<Arc<crate::CalendarPage>>,
     /// Whether dark theme preference is enabled (`None` = follow OS).
     pub dark_theme_override: Option<bool>,
     /// Whether more dialogs are available on the server past the loaded slice.
@@ -1411,6 +1566,12 @@ pub struct AppSnapshot {
 /// User actions dispatched from `crangram-ui` into `TelegramClient`.
 #[derive(Clone, Debug)]
 pub enum ClientCommand {
+    /// Opens or retries a history calendar window.
+    LoadCalendar(crate::CalendarWindow),
+    /// Requests earlier days in the same window.
+    MoreCalendar(crate::CalendarWindow),
+    /// Drops the current window when its owner leaves.
+    CloseCalendar(crate::CalendarSource),
     /// Perform an action in a specific channel discussion.
     Discussion(DiscussionTarget, DiscussionAction),
     /// Act on a cloud chat's scheduled messages.
@@ -1519,6 +1680,8 @@ pub enum ClientCommand {
         reply_to_id: Option<i64>,
         /// Selected excerpt of the original message.
         quote: Option<crate::MessageQuote>,
+        /// Link card selected by the author.
+        preview: crate::LinkPreview,
         /// Normal or silent notification delivery.
         delivery_mode: SendDeliveryMode,
     },
@@ -1548,6 +1711,8 @@ pub enum ClientCommand {
         message_id: i64,
         /// Updated text.
         text: String,
+        /// Link card for the replacement text.
+        preview: crate::LinkPreview,
     },
     /// Deletes a message for everyone where supported.
     DeleteMessage {
@@ -1702,14 +1867,21 @@ pub enum ClientCommand {
     SearchContacts(String),
     /// Brings the bytes of a video or an audio file while its player reads the stream.
     StreamMedia(MediaStream),
-    /// Starts downloading a document attachment.
+    /// Loads the missing parts of a file attachment.
     DownloadDocument {
         /// Target chat.
         chat: ChatId,
         /// Message ID.
         message_id: i64,
     },
-    /// Requests the cached bytes of a downloaded document or photo for saving to disk.
+    /// Stops the download of a file. The parts that are here stay.
+    PauseDownload {
+        /// Target chat.
+        chat: ChatId,
+        /// Message ID.
+        message_id: i64,
+    },
+    /// Gives a file or a photo to the platform Save dialog after its missing parts load.
     RequestExportMedia {
         /// Target chat.
         chat: ChatId,
@@ -1738,6 +1910,31 @@ pub enum ClientCommand {
         /// Whether to pin or unpin.
         action: MessagePinAction,
     },
+    /// Refreshes the pinned messages list for the active chat or topic.
+    RefreshPinnedMessages {
+        /// Target chat.
+        chat: ChatId,
+    },
+    /// Loads the next older page of pinned messages for the active chat or topic.
+    LoadOlderPinnedMessages {
+        /// Target chat.
+        chat: ChatId,
+    },
+    /// Unpins every pinned message in the active chat or topic when permitted.
+    UnpinAllMessages {
+        /// Target chat.
+        chat: ChatId,
+    },
+    /// Locally hides the top pinned message banner until a newer message is pinned.
+    DismissPinnedBanner {
+        /// Target chat.
+        chat: ChatId,
+    },
+    /// Restores a locally dismissed pinned message banner for the active chat or topic.
+    RestorePinnedBanner {
+        /// Target chat.
+        chat: ChatId,
+    },
     /// Requests the next page of matches for the visible query.
     LoadOlderSearchMatches {
         /// Currently displayed conversation.
@@ -1745,6 +1942,8 @@ pub enum ClientCommand {
         /// Query associated with the displayed page.
         query: crate::ChatQuery,
     },
+    /// Browse Saved Messages by their original chat.
+    Saved(crate::SavedAction),
     /// Loads matching group members for the sender filter.
     SearchMembers {
         /// The current group.
@@ -1802,6 +2001,15 @@ pub enum ClientCommand {
         /// Selected shared content tab.
         tab: SharedMediaTab,
     },
+    /// Restricts the active profile tab to items through a UTC day.
+    SharedMediaThrough {
+        /// Open profile.
+        chat: ChatId,
+        /// Tab that presented the calendar.
+        tab: SharedMediaTab,
+        /// Selected day, or all time.
+        through: Option<crate::HistoryDay>,
+    },
     /// Fetches an older page for the visible profile tab.
     LoadOlderSharedMedia {
         /// Profile with a visible page.
@@ -1847,6 +2055,17 @@ pub enum ClientCommand {
     OpenNotification(crate::NotificationLink),
     /// Fetches all active Telegram device sessions (`account.getAuthorizations`).
     LoadActiveSessions,
+    /// Update one permission or review a new login.
+    ChangeDevice {
+        /// Authorization identifier from the current device list.
+        hash: i64,
+        /// The sole setting to change.
+        setting: DeviceSetting,
+    },
+    /// Refreshes the account block list from its first page.
+    LoadBlocked,
+    /// Fetches the next page of the account block list.
+    LoadMoreBlocked,
     /// Terminates one remote Telegram session by its authorization hash.
     TerminateSession(i64),
     /// Terminates all other active Telegram sessions except the current device.
@@ -1931,4 +2150,33 @@ pub enum ClientCommand {
         /// Selected opaque option byte vectors (empty retracts vote).
         options: Vec<Vec<u8>>,
     },
+    /// Creates and sends a new poll or quiz message (`messages.sendMedia`).
+    CreatePoll(crate::PollDraft),
+    /// Closes an active poll (`messages.editMessage` with `Poll.closed = true`).
+    ClosePoll {
+        /// Owning chat.
+        chat: ChatId,
+        /// Message ID containing the poll.
+        message_id: i64,
+    },
+    /// Refreshes server-side poll tallies and quiz solution (`messages.getPollResults`).
+    RefreshPollResults {
+        /// Owning chat.
+        chat: ChatId,
+        /// Message ID containing the poll.
+        message_id: i64,
+    },
+    /// Opens or filters the public voter list modal for a non-anonymous poll (`messages.getPollVotes`).
+    OpenPollVoters {
+        /// Owning chat.
+        chat: ChatId,
+        /// Message ID containing the poll.
+        message_id: i64,
+        /// Optional option token filter (`None` lists all voters).
+        option: Option<Vec<u8>>,
+    },
+    /// Loads the next page of voters in the open voter list modal.
+    LoadMorePollVoters,
+    /// Closes the active voter list modal.
+    ClosePollVoters,
 }

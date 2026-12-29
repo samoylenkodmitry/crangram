@@ -1,21 +1,33 @@
 //! Files travel between a chat and a data center in memory.
 
+// Message content and layout.
+mod link_previews;
+mod quotes;
+
 mod comments;
+mod downloads;
 mod member_directory;
 mod notifications;
 mod photos;
-mod quotes;
+mod pinned_list;
 mod registration;
 mod search_dates;
 mod search_filters;
 mod shared_media;
 mod streams;
 mod support;
+mod tags;
 mod verification;
 
+mod blocked;
+mod calendar;
 mod dialog_mark;
 mod dialogs;
 #[path = "../support/forum.rs"]
 mod forum;
 mod global_search;
+mod polls;
+mod saved_sources;
 mod topic_actions;
+
+mod devices;

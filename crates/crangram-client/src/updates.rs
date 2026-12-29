@@ -92,6 +92,8 @@ pub struct UserRecord {
     pub is_bot: bool,
     /// Whether the user is in the logged-in user's contacts list.
     pub is_contact: bool,
+    /// Whether messages can be pinned in a direct chat with this user.
+    pub can_pin: bool,
     /// Profile photo ID if set.
     pub photo_id: Option<i64>,
     /// Storage DC ID for the profile photo.
@@ -157,6 +159,8 @@ pub struct ChatRecord {
     pub is_forum: bool,
     /// Whether the logged-in user can post messages into this group or channel.
     pub can_post: bool,
+    /// Whether the logged-in user has permission to pin or unpin messages here.
+    pub can_pin: bool,
     /// Whether Telegram marked this channel/group as verified.
     pub verified: bool,
     /// Member or subscriber count, if advertised by Telegram.
@@ -523,6 +527,7 @@ pub fn extract_user_record(user: &enums::User, now_secs: i32) -> Option<UserReco
         is_self: u.self_,
         is_bot: u.bot,
         is_contact: u.contact || u.mutual_contact,
+        can_pin: true,
         photo_id,
         photo_dc_id,
         stripped_thumb,
@@ -535,6 +540,14 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
     match chat {
         enums::Chat::Chat(c) => {
             let (photo_id, photo_dc_id, stripped_thumb) = extract_chat_photo(&c.photo);
+            let can_pin = !c.left
+                && !c.deactivated
+                && (c.creator
+                    || c.admin_rights.as_ref().is_some_and(|r| r.pin_messages)
+                    || !c
+                        .default_banned_rights
+                        .as_ref()
+                        .is_some_and(|r| r.pin_messages));
             Some(ChatRecord {
                 protected: c.noforwards,
                 has_discussion: false,
@@ -547,6 +560,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 is_megagroup: false,
                 is_forum: false,
                 can_post: !c.left && !c.deactivated,
+                can_pin,
                 verified: false,
                 participants_count: Some(c.participants_count),
                 photo_id,
@@ -561,6 +575,23 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             } else {
                 !c.left
             };
+            let can_pin = if c.min {
+                false
+            } else if c.broadcast {
+                c.creator
+                    || c.admin_rights
+                        .as_ref()
+                        .is_some_and(|r| r.edit_messages || r.pin_messages)
+            } else {
+                !c.left
+                    && (c.creator
+                        || c.admin_rights.as_ref().is_some_and(|r| r.pin_messages)
+                        || (!c.banned_rights.as_ref().is_some_and(|r| r.pin_messages)
+                            && !c
+                                .default_banned_rights
+                                .as_ref()
+                                .is_some_and(|r| r.pin_messages)))
+            };
             Some(ChatRecord {
                 protected: c.noforwards,
                 has_discussion: c.broadcast && c.has_link,
@@ -574,6 +605,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 is_megagroup: c.megagroup,
                 is_forum: c.forum,
                 can_post,
+                can_pin,
                 verified: c.verified,
                 participants_count: c.participants_count,
                 photo_id,
@@ -593,6 +625,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             is_megagroup: false,
             is_forum: false,
             can_post: false,
+            can_pin: false,
             verified: false,
             participants_count: None,
             photo_id: None,
@@ -611,6 +644,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             is_megagroup: c.megagroup,
             is_forum: false,
             can_post: false,
+            can_pin: false,
             verified: false,
             participants_count: None,
             photo_id: None,
@@ -883,6 +917,7 @@ pub fn parse_entities(text: &str, entities: &[enums::MessageEntity]) -> Vec<Text
             }
             enums::MessageEntity::Mention(e) => (e.offset, e.length, TextStyleKind::Mention),
             enums::MessageEntity::Hashtag(e) => (e.offset, e.length, TextStyleKind::Hashtag),
+            enums::MessageEntity::Cashtag(e) => (e.offset, e.length, TextStyleKind::Cashtag),
             enums::MessageEntity::Blockquote(e) => (
                 e.offset,
                 e.length,
@@ -1234,12 +1269,13 @@ pub fn extract_chat_message(
                 && let Some(enums::MessageMedia::WebPage(wp)) = m.media.as_ref()
             {
                 let fallback_url = match &wp.webpage {
-                    enums::WebPage::Empty(e) => e.url.clone(),
-                    enums::WebPage::Pending(p) => p.url.clone(),
+                    enums::WebPage::Empty(e) => e.url.clone().map(|url| (e.id, url)),
                     _ => None,
                 };
-                if let Some(url) = fallback_url.filter(|u| !u.is_empty()) {
+                if let Some((page_id, url)) = fallback_url.filter(|(_, u)| !u.is_empty()) {
                     attachment = Some(MessageAttachment::WebPage {
+                        page_id,
+                        layout: crate::PreviewLayout::default(),
                         url,
                         site_name: None,
                         title: None,
@@ -1247,6 +1283,9 @@ pub fn extract_chat_message(
                         photo_bytes: None,
                     });
                 }
+            }
+            if let Some(MessageAttachment::WebPage { layout, .. }) = &mut attachment {
+                layout.above = m.invert_media;
             }
             let reactions = m
                 .reactions
@@ -1972,6 +2011,8 @@ pub fn extract_webpage_from_page(
         },
     };
     let attachment = MessageAttachment::WebPage {
+        page_id: page.id,
+        layout: crate::PreviewLayout::default(),
         url: page.url.clone(),
         site_name: page.site_name.clone().filter(|s| !s.is_empty()),
         title: page.title.clone().filter(|s| !s.is_empty()),
@@ -1990,10 +2031,31 @@ fn extract_webpage_media(
     Option<DownloadTarget>,
     Option<DownloadTarget>,
 ) {
-    let enums::WebPage::WebPage(page) = &media.webpage else {
-        return (None, None, None);
+    let (mut attachment, auto_dl) = match &media.webpage {
+        enums::WebPage::WebPage(page) => extract_webpage_from_page(chat, message_id, page),
+        enums::WebPage::Pending(page) => (
+            MessageAttachment::WebPage {
+                page_id: page.id,
+                url: page.url.clone().unwrap_or_default(),
+                layout: crate::PreviewLayout::default(),
+                site_name: None,
+                title: None,
+                description: None,
+                photo_bytes: None,
+            },
+            None,
+        ),
+        _ => return (None, None, None),
     };
-    let (attachment, auto_dl) = extract_webpage_from_page(chat, message_id, page);
+    if let MessageAttachment::WebPage { layout, .. } = &mut attachment {
+        layout.size = if media.force_small_media {
+            crate::PreviewSize::Small
+        } else if media.force_large_media {
+            crate::PreviewSize::Large
+        } else {
+            crate::PreviewSize::Automatic
+        };
+    }
     (Some(attachment), auto_dl, None)
 }
 
@@ -2004,14 +2066,17 @@ pub fn build_poll_attachment(
     results: &types::PollResults,
 ) -> MessageAttachment {
     let voters_list = results.results.as_deref().unwrap_or(&[]);
+    let question_entities = parse_entities(&poll.question.text, &poll.question.entities);
     let options = poll
         .answers
         .iter()
         .filter_map(|ans| match ans {
             enums::PollAnswer::PollAnswer(a) => {
                 let tally = voters_list.iter().find(|v| v.option == a.option);
+                let entities = parse_entities(&a.text.text, &a.text.entities);
                 Some(PollOptionView {
                     text: a.text.text.clone(),
+                    entities,
                     option: a.option.clone(),
                     voters: tally.and_then(|v| v.voters),
                     chosen: tally.is_some_and(|v| v.chosen),
@@ -2021,15 +2086,25 @@ pub fn build_poll_attachment(
             enums::PollAnswer::InputPollAnswer(_) => None,
         })
         .collect();
+    let solution = results.solution.clone().filter(|s| !s.is_empty());
+    let solution_entities = solution
+        .as_deref()
+        .zip(results.solution_entities.as_deref())
+        .map_or_else(Vec::new, |(text, ents)| parse_entities(text, ents));
     MessageAttachment::Poll {
         poll_id: poll.id,
         question: poll.question.text.clone(),
+        question_entities,
         options,
         total_voters: results.total_voters.unwrap_or(0),
         closed: poll.closed,
+        public_voters: poll.public_voters,
         quiz: poll.quiz,
         multiple_choice: poll.multiple_choice,
-        solution: results.solution.clone().filter(|s| !s.is_empty()),
+        creator: poll.creator,
+        poll_hash: poll.hash,
+        solution,
+        solution_entities,
     }
 }
 
@@ -2285,7 +2360,7 @@ fn extract_document_media(
     (Some(attachment), None, deferred)
 }
 
-fn inline_photo_preview(sizes: &[enums::PhotoSize]) -> Option<SharedBytes> {
+pub(crate) fn inline_photo_preview(sizes: &[enums::PhotoSize]) -> Option<SharedBytes> {
     sizes
         .iter()
         .find_map(|size| match size {

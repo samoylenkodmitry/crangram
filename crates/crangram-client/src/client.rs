@@ -1,15 +1,20 @@
 //! Cooperative pure-Rust Telegram client wired exclusively to Cranpose unified services.
 
 mod auth;
+mod blocked;
 mod chat_info;
 mod chat_tools;
+mod devices;
 mod dialog_mark;
 mod discussion;
 mod discussion_peer;
+mod downloads;
 mod member_directory;
+mod saved;
 pub use discussion_peer::DiscussionPeer;
 mod draft_target;
 pub use draft_target::DraftTarget;
+mod calendar;
 mod expressions;
 mod file_reference;
 mod forwarding;
@@ -18,12 +23,15 @@ mod jump_date;
 mod messaging;
 mod mutes;
 mod notifications;
+mod pinned;
+mod polls;
 mod scheduled;
 mod scheduled_text;
 mod search_history;
 mod secret;
 mod social;
 mod sync;
+mod text_request;
 mod topic_actions;
 mod transfers;
 mod voip;
@@ -49,9 +57,10 @@ use crangram_voip::{
     tgcalls::TgCallsSession,
 };
 use cranpose_services::{
-    BackgroundWorkLease, InboxObserver, UdpSocketHandle, fill_random, observe_push_payloads,
-    push_token, request_push_registration, unix_time_ms,
+    BackgroundWorkLease, InboxObserver, MediaCache, UdpSocketHandle, fill_random,
+    observe_push_payloads, push_token, request_push_registration, unix_time_ms,
 };
+use downloads::FileDownload;
 use sync::{ArchiveState, DialogPageMode, MuteState, PinState};
 use transfers::MediaDcLink;
 use voip::{CallUiState, CallVideoPipeline};
@@ -64,14 +73,14 @@ use crate::{
         ActiveSessionSummary, AppSnapshot, AuthStage, ChannelMembershipAction, ChatId,
         ChatInfoView, ChatMessage, ClientCommand, ConnectionStatus, ContactSummary, DeliveryState,
         DialogSummary, DirtySlices, ExpressionPickerState, FolderPage, FolderTab,
-        InChatSearchState, MessageAttachment, MessageReadByState, PinnedMessageSummary,
+        InChatSearchState, MediaExport, MessageAttachment, MessageReadByState, PinnedListState,
         RemoteVideoStream, SharedBytes, SharedMediaTab, TextSpan, VoipCallView,
     },
+    pinned::{PinnedBucket, PinnedScope},
     storage::{
         SessionRecord, clear_media_cache, list_media_keys, load_drafts, load_secrets, load_session,
         load_theme_override, save_session, save_theme_override,
     },
-    stream_cache::StreamCache,
     updates::{
         ChatRecord, DialogFilterRule, SyncState, UserRecord, extract_account_profile,
         format_rpc_error,
@@ -141,6 +150,12 @@ pub(crate) enum PendingRpc {
     DialogMark(dialog_mark::Request),
     GetDialogFilters,
     GetContacts,
+    Saved(saved::Request),
+    ReadSavedTags {
+        id: i32,
+        emoji: String,
+    },
+    WriteSavedTags(i32),
     SearchContacts,
     SearchMembers {
         chat: ChatId,
@@ -155,11 +170,22 @@ pub(crate) enum PendingRpc {
     },
     LoadPinnedMessages {
         chat: ChatId,
+        topic_id: Option<i32>,
+        offset_id: i32,
     },
-    UpdatePinnedMessage,
+    UpdatePinnedMessage(pinned::PinRollback),
+    UnpinAllMessages {
+        chat: ChatId,
+        topic_id: Option<i32>,
+        step: u16,
+    },
     SearchChatMessages {
         chat: ChatId,
         query: crate::ChatQuery,
+    },
+    Calendar {
+        window: crate::CalendarWindow,
+        through: crate::HistoryDay,
     },
     JumpToDate(jump_date::Lookup),
     JumpToMessage {
@@ -183,7 +209,7 @@ pub(crate) enum PendingRpc {
         chat: ChatId,
         tab: SharedMediaTab,
     },
-    UpdateUserBlock,
+    AccountBlock(blocked::Request),
     UpdateChannelMembership {
         chat: ChatId,
         action: ChannelMembershipAction,
@@ -194,9 +220,7 @@ pub(crate) enum PendingRpc {
         destination: social::Destination,
     },
     ImportChatInvite,
-    GetAuthorizations,
-    ResetAuthorization,
-    ResetAuthorizations,
+    Devices(devices::Request),
     GetAllStickers,
     GetStickerSet {
         set_id: i64,
@@ -217,6 +241,7 @@ pub(crate) enum PendingRpc {
     SearchGlobal,
     CheckPublicPostSearch,
     SendText {
+        preview: Option<crate::PreviewLayout>,
         chat: ChatId,
         random_id: i64,
     },
@@ -236,6 +261,12 @@ pub(crate) enum PendingRpc {
         emoji: String,
     },
     VotePoll,
+    ClosePoll,
+    GetPollResults,
+    GetPollVotes {
+        request_id: u64,
+        mode: polls::VoterLoadMode,
+    },
     SendMedia {
         chat: ChatId,
         random_id: i64,
@@ -359,14 +390,17 @@ pub struct TelegramClient {
     pub(crate) archived_offset_id: i32,
     pub(crate) archived_offset_peer: enums::InputPeer,
     pub(crate) messages: HashMap<i64, Vec<ChatMessage>>,
-    pub(crate) pinned_messages: HashMap<i64, Vec<PinnedMessageSummary>>,
-    pub(crate) pinned_loaded: HashSet<i64>,
+    pub(crate) pinned_messages: HashMap<PinnedScope, PinnedBucket>,
+    pub(crate) pinned_loaded: HashSet<PinnedScope>,
     pub(crate) in_chat_search: Option<InChatSearchState>,
+    pub(crate) saved_browser: Option<crate::SavedBrowser>,
     pub(crate) member_directory: Option<crate::MemberDirectory>,
     pub(crate) jump_target_message_id: Option<i64>,
+    calendar: Option<Arc<crate::CalendarPage>>,
     pub(crate) chat_info: Option<ChatInfoView>,
     pub(crate) active_sessions: Vec<ActiveSessionSummary>,
     pub(crate) sessions_loading: bool,
+    pub(crate) blocked: Arc<crate::model::BlockedPeers>,
     pub(crate) expression_picker: ExpressionPickerState,
     pub(crate) message_read_by: Option<MessageReadByState>,
     pub(crate) forum_topics: HashMap<i64, crate::ForumList>,
@@ -409,10 +443,9 @@ pub struct TelegramClient {
     pub(crate) last_call_ui_tick_ms: u64,
     pub(crate) pending_rpcs: HashMap<i64, PendingRpc>,
     pub(crate) typing_labels: HashMap<i64, (String, u64)>,
-    pub(crate) pending_export: Option<(String, Vec<u8>)>,
-    // The file of this message goes to the Save dialog as soon as it is here.
-    pub(crate) export_after_download: Option<(ChatId, i64)>,
-    pub(crate) stream_cache: Arc<StreamCache>,
+    pub(crate) pending_export: Option<MediaExport>,
+    pub(crate) media_cache: Option<MediaCache>,
+    pub(crate) file_downloads: Vec<FileDownload>,
     pub(crate) registered_push_token: Option<String>,
     incoming_push_flag: Arc<AtomicBool>,
     _push_observer: InboxObserver,
@@ -421,6 +454,8 @@ pub struct TelegramClient {
     last_ttl_tick_ms: u64,
     mutes: mutes::Mutes,
     pending_notification: Option<crate::NotificationLink>,
+    poll_voters: Option<crate::PollVotersState>,
+    poll_voters_request_seq: u64,
     dirty_rebuild: DirtySlices,
     dirty_publish: DirtySlices,
     cached_snapshot: AppSnapshot,
@@ -546,11 +581,14 @@ impl TelegramClient {
             pinned_messages: HashMap::new(),
             pinned_loaded: HashSet::new(),
             in_chat_search: None,
+            saved_browser: None,
             member_directory: None,
             jump_target_message_id: None,
+            calendar: None,
             chat_info: None,
             active_sessions: Vec::new(),
             sessions_loading: false,
+            blocked: Default::default(),
             expression_picker: ExpressionPickerState::default(),
             message_read_by: None,
             forum_topics: HashMap::new(),
@@ -596,8 +634,8 @@ impl TelegramClient {
             pending_rpcs: HashMap::new(),
             typing_labels: HashMap::new(),
             pending_export: None,
-            export_after_download: None,
-            stream_cache: Arc::default(),
+            media_cache: downloads::cache(),
+            file_downloads: Vec::new(),
             registered_push_token: None,
             incoming_push_flag,
             _push_observer: push_observer,
@@ -606,6 +644,8 @@ impl TelegramClient {
             last_ttl_tick_ms: 0,
             mutes: mutes::Mutes::default(),
             pending_notification: None,
+            poll_voters: None,
+            poll_voters_request_seq: 0,
             dirty_rebuild: DirtySlices::ALL,
             dirty_publish: DirtySlices::ALL,
             cached_snapshot: empty_snapshot(),
@@ -699,16 +739,17 @@ impl TelegramClient {
                 entities,
                 reply_to_id,
                 quote,
+                preview,
                 delivery_mode,
             } => {
                 messaging::handle_send_text(
                     self,
                     chat,
-                    text,
-                    entities,
+                    crate::RichText { text, entities },
                     reply_to_id,
                     quote,
                     delivery_mode,
+                    preview,
                 );
             }
             ClientCommand::ForwardMessage {
@@ -729,7 +770,8 @@ impl TelegramClient {
                 chat,
                 message_id,
                 text,
-            } => messaging::handle_edit_message(self, chat, message_id, text),
+                preview,
+            } => messaging::handle_edit_message(self, chat, message_id, text, preview),
             ClientCommand::DeleteMessage { chat, message_id } => {
                 messaging::handle_delete_message(self, chat, message_id);
             }
@@ -775,7 +817,13 @@ impl TelegramClient {
                 chat,
                 message_id,
                 action,
-            } => chat_tools::handle_update_message_pin(self, chat, message_id, action),
+            } => pinned::update_pin(self, chat, message_id, action),
+            ClientCommand::RefreshPinnedMessages { chat } => pinned::refresh(self, chat),
+            ClientCommand::LoadOlderPinnedMessages { chat } => pinned::load_older(self, chat),
+            ClientCommand::UnpinAllMessages { chat } => pinned::unpin_all(self, chat),
+            ClientCommand::DismissPinnedBanner { chat } => pinned::dismiss_banner(self, chat),
+            ClientCommand::RestorePinnedBanner { chat } => pinned::restore_banner(self, chat),
+            ClientCommand::Saved(action) => saved::perform(self, action),
             ClientCommand::SearchMembers { chat, query } => {
                 member_directory::search(self, chat, &query, member_directory::Page::First);
             }
@@ -798,6 +846,9 @@ impl TelegramClient {
                     chat_tools::cancel_jump(self);
                 }
             }
+            ClientCommand::LoadCalendar(window) => calendar::open(self, window),
+            ClientCommand::MoreCalendar(window) => calendar::more(self, window),
+            ClientCommand::CloseCalendar(source) => calendar::close(self, source),
             ClientCommand::JumpToDate { chat, day } => jump_date::start(self, chat, day),
             ClientCommand::JumpToMessage { chat, message_id } => {
                 chat_tools::handle_jump_to_message(self, chat, message_id);
@@ -811,6 +862,9 @@ impl TelegramClient {
             }
             ClientCommand::OpenChatInfo(chat) => chat_info::handle_open_chat_info(self, chat),
             ClientCommand::CloseChatInfo => chat_info::handle_close_chat_info(self),
+            ClientCommand::SharedMediaThrough { chat, tab, through } => {
+                chat_info::through(self, chat, tab, through);
+            }
             ClientCommand::LoadOlderSharedMedia { chat, tab } => {
                 chat_info::load_older(self, chat, tab);
             }
@@ -818,7 +872,7 @@ impl TelegramClient {
                 chat_info::handle_load_shared_media(self, chat, tab);
             }
             ClientCommand::UpdateUserBlock { chat, action } => {
-                chat_info::handle_update_user_block(self, chat, action);
+                blocked::change(self, chat, action);
             }
             ClientCommand::UpdateChannelMembership { chat, action } => {
                 chat_info::handle_update_channel_membership(self, chat, action);
@@ -837,9 +891,16 @@ impl TelegramClient {
                 self.pending_notification = None;
                 social::handle_open_telegram_link(self, link);
             }
-            ClientCommand::LoadActiveSessions => social::handle_load_active_sessions(self),
-            ClientCommand::TerminateSession(hash) => social::handle_terminate_session(self, hash),
-            ClientCommand::TerminateOtherSessions => social::handle_terminate_other_sessions(self),
+            ClientCommand::LoadBlocked => blocked::load(self, None),
+            ClientCommand::LoadMoreBlocked => {
+                if let Some(offset) = self.blocked.next {
+                    blocked::load(self, Some(offset));
+                }
+            }
+            ClientCommand::LoadActiveSessions => devices::load(self),
+            ClientCommand::ChangeDevice { hash, setting } => devices::change(self, hash, setting),
+            ClientCommand::TerminateSession(hash) => devices::revoke(self, hash),
+            ClientCommand::TerminateOtherSessions => devices::revoke_others(self),
             ClientCommand::LoadStickerSets => expressions::handle_load_sticker_sets(self),
             ClientCommand::SelectStickerSet {
                 set_id,
@@ -887,6 +948,9 @@ impl TelegramClient {
             }
             ClientCommand::DownloadDocument { chat, message_id } => {
                 messaging::handle_download_document(self, chat, message_id);
+            }
+            ClientCommand::PauseDownload { chat, message_id } => {
+                downloads::pause(self, chat, message_id);
             }
             ClientCommand::RequestExportMedia { chat, message_id } => {
                 messaging::handle_request_export_media(self, chat, message_id);
@@ -989,7 +1053,7 @@ impl TelegramClient {
                 if let Err(err) = clear_media_cache() {
                     log::warn!("failed to clear media cache: {err}");
                 }
-                self.stream_cache.clear();
+                downloads::clear(self);
                 self.cached_media_keys.clear();
                 self.status_banner = Some("Media cache cleared".to_owned());
                 self.mark_dirty();
@@ -1010,6 +1074,20 @@ impl TelegramClient {
                 message_id,
                 options,
             } => messaging::handle_vote_poll(self, chat, message_id, options),
+            ClientCommand::CreatePoll(draft) => polls::handle_create_poll(self, draft),
+            ClientCommand::ClosePoll { chat, message_id } => {
+                polls::handle_close_poll(self, chat, message_id);
+            }
+            ClientCommand::RefreshPollResults { chat, message_id } => {
+                polls::handle_refresh_poll_results(self, chat, message_id);
+            }
+            ClientCommand::OpenPollVoters {
+                chat,
+                message_id,
+                option,
+            } => polls::handle_open_poll_voters(self, chat, message_id, option),
+            ClientCommand::LoadMorePollVoters => polls::handle_load_more_poll_voters(self),
+            ClientCommand::ClosePollVoters => polls::handle_close_poll_voters(self),
         }
     }
 
@@ -1036,6 +1114,7 @@ impl TelegramClient {
         }
 
         transfers::drain_completed_downloads(self);
+        downloads::tick(self);
         transfers::drain_ready_uploads(self);
 
         if self.recording_voice {
@@ -1145,11 +1224,14 @@ impl TelegramClient {
             DcEvent::Disconnected { reason, .. } => {
                 self.connection = ConnectionStatus::Error(reason);
                 auth::disconnected(self);
+                devices::disconnected(self);
                 discussion::disconnected(self);
                 scheduled::disconnected(self);
                 chat_tools::disconnect_searches(self);
                 expressions::disconnect_forums(self);
                 dialog_mark::disconnected(self);
+                blocked::disconnected(self);
+                polls::on_disconnect(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
                 self.dialogs_loading = false;
@@ -1209,6 +1291,9 @@ impl TelegramClient {
             PendingRpc::GetPeerDialogs => sync::on_peer_dialogs(self, body),
             PendingRpc::GetDialogFilters => sync::on_dialog_filters(self, body),
             PendingRpc::GetContacts => sync::on_contacts(self, body),
+            PendingRpc::Saved(job) => saved::receive(self, job, body),
+            PendingRpc::ReadSavedTags { id, emoji } => saved::update_tag(self, id, emoji, body),
+            PendingRpc::WriteSavedTags(_) => sync::handle_updates_bytes(self, body, now_ms),
             PendingRpc::SearchMembers { chat } => member_directory::receive(self, chat, body),
             PendingRpc::SearchContacts => sync::on_contact_search(self, body),
             PendingRpc::UpdateProfile {
@@ -1216,12 +1301,28 @@ impl TelegramClient {
                 last_name,
             } => sync::on_profile_updated(self, first_name, last_name, body),
             PendingRpc::GetHistory { chat, .. } => sync::on_history(self, chat, body),
-            PendingRpc::LoadPinnedMessages { chat } => {
-                chat_tools::on_pinned_messages(self, chat, body);
+            PendingRpc::LoadPinnedMessages {
+                chat,
+                topic_id,
+                offset_id,
+            } => {
+                pinned::on_page(self, chat, topic_id, offset_id, body);
             }
-            PendingRpc::UpdatePinnedMessage => sync::handle_updates_bytes(self, body, now_ms),
+            PendingRpc::UpdatePinnedMessage(rollback) => {
+                pinned::on_update_pin_result(self, &rollback, body, now_ms);
+            }
+            PendingRpc::UnpinAllMessages {
+                chat,
+                topic_id,
+                step,
+            } => {
+                pinned::on_unpin_all_result(self, chat, topic_id, step, body);
+            }
             PendingRpc::SearchChatMessages { chat, query } => {
                 chat_tools::on_chat_search_results(self, chat, &query, body);
+            }
+            PendingRpc::Calendar { window, through } => {
+                calendar::receive(self, window, through, body);
             }
             PendingRpc::JumpToDate(lookup) => lookup.on_result(self, body),
             PendingRpc::JumpToMessage { chat, target_id } => {
@@ -1236,16 +1337,14 @@ impl TelegramClient {
             PendingRpc::LoadSharedMedia { chat, tab, before } => {
                 chat_info::on_shared_media(self, chat, tab, before, body);
             }
-            PendingRpc::UpdateUserBlock
-            | PendingRpc::ClearChatHistory
-            | PendingRpc::ResetAuthorization
-            | PendingRpc::ResetAuthorizations => {}
+            PendingRpc::AccountBlock(request) => request.on_result(self, body),
+            PendingRpc::ClearChatHistory => {}
             PendingRpc::CreateChat => social::on_chat_created(self, body, now_ms),
             PendingRpc::ResolveUsername { destination } => {
                 social::on_resolved_username(self, destination, body);
             }
             PendingRpc::ImportChatInvite => social::on_invite_imported(self, body, now_ms),
-            PendingRpc::GetAuthorizations => social::on_active_sessions(self, body),
+            PendingRpc::Devices(request) => devices::receive(self, request, body),
             PendingRpc::GetAllStickers => expressions::on_all_stickers(self, body),
             PendingRpc::GetStickerSet { set_id } => {
                 expressions::on_sticker_set(self, set_id, body);
@@ -1266,11 +1365,15 @@ impl TelegramClient {
             }
             PendingRpc::SearchGlobal => global_search::receive(self, body),
             PendingRpc::CheckPublicPostSearch => global_search::allowance(self, body),
-            PendingRpc::SendText { chat, random_id } => {
-                messaging::on_sent_message(self, chat, random_id, body, now_ms);
+            PendingRpc::SendText {
+                chat,
+                random_id,
+                preview,
+            } => {
+                messaging::on_sent_message(self, chat, random_id, body, now_ms, preview);
             }
             PendingRpc::SendMedia { chat, random_id } => {
-                messaging::on_sent_message(self, chat, random_id, body, now_ms);
+                messaging::on_sent_message(self, chat, random_id, body, now_ms, None);
                 discussion::on_media_sent(self, chat);
             }
             PendingRpc::EditMessage {
@@ -1278,7 +1381,10 @@ impl TelegramClient {
                 message_id,
                 text,
                 entities,
-            } => messaging::on_edited_message(self, chat, message_id, text, entities),
+            } => {
+                messaging::on_edited_message(self, chat, message_id, text, entities);
+                sync::handle_updates_bytes(self, body, now_ms);
+            }
             PendingRpc::DeleteMessages { chat, message_ids } => {
                 messaging::remove_cloud_messages(self, chat, &message_ids);
             }
@@ -1288,6 +1394,12 @@ impl TelegramClient {
                 emoji,
             } => messaging::apply_local_reaction(self, chat, message_id, emoji),
             PendingRpc::VotePoll => sync::handle_updates_bytes(self, body, now_ms),
+            PendingRpc::ClosePoll | PendingRpc::GetPollResults => {
+                polls::on_poll_updates(self, body, now_ms);
+            }
+            PendingRpc::GetPollVotes { request_id, mode } => {
+                polls::on_poll_votes(self, request_id, mode, body);
+            }
             PendingRpc::DownloadPart { job_id } => match enums::upload::File::from_bytes(body) {
                 Ok(file) => self.media.on_download_result(job_id, file),
                 Err(err) => {
@@ -1450,7 +1562,35 @@ impl TelegramClient {
                 self.fail_history(chat, None, offset_id, &error);
                 return;
             }
-            PendingRpc::LoadPinnedMessages { .. } => {
+            PendingRpc::LoadPinnedMessages { chat, topic_id, .. } => {
+                pinned::on_load_error(self, chat, topic_id, &error);
+                return;
+            }
+            PendingRpc::UpdatePinnedMessage(rollback) => {
+                pinned::on_update_pin_error(self, rollback, &error);
+                return;
+            }
+            PendingRpc::UnpinAllMessages {
+                chat,
+                topic_id,
+                step,
+            } => {
+                pinned::on_unpin_all_error(self, chat, topic_id, step, &error);
+                return;
+            }
+            PendingRpc::Saved(job) => saved::failed(self, job),
+            PendingRpc::ReadSavedTags { .. } | PendingRpc::WriteSavedTags(_) => {
+                self.status_banner = Some(
+                    match error.message.as_str() {
+                        "PREMIUM_ACCOUNT_REQUIRED" => {
+                            "Telegram Premium is required to add saved tags."
+                        }
+                        "REACTIONS_TOO_MANY" => "Remove another tag before adding this one.",
+                        _ => "Telegram could not change the saved tags.",
+                    }
+                    .to_owned(),
+                );
+                self.mark_dirty_slices(DirtySlices::BANNER);
                 return;
             }
             PendingRpc::SearchMembers { chat } => {
@@ -1476,6 +1616,10 @@ impl TelegramClient {
                 chat_tools::on_chat_search_error(self, chat, &query);
                 return;
             }
+            PendingRpc::Calendar { .. } => {
+                calendar::failed(self);
+                return;
+            }
             PendingRpc::JumpToDate(_) | PendingRpc::JumpToMessage { .. } => {
                 self.status_banner = Some(format_rpc_error(&error));
                 self.mark_dirty();
@@ -1491,22 +1635,33 @@ impl TelegramClient {
                 chat_info::finish_shared_loading(self, chat, tab, before);
                 return;
             }
-            PendingRpc::UpdateUserBlock
-            | PendingRpc::UpdateChannelMembership { .. }
+            PendingRpc::AccountBlock(request) => {
+                request.fail(self);
+                return;
+            }
+            PendingRpc::UpdateChannelMembership { .. }
             | PendingRpc::ClearChatHistory
             | PendingRpc::CreateChat
             | PendingRpc::ResolveUsername { .. }
-            | PendingRpc::ImportChatInvite
-            | PendingRpc::ResetAuthorization
-            | PendingRpc::ResetAuthorizations => {
+            | PendingRpc::ImportChatInvite => {
                 self.status_banner = Some(format_rpc_error(&error));
                 self.mark_dirty();
                 return;
             }
-            PendingRpc::GetAuthorizations => {
-                social::finish_sessions_loading(self);
-                self.status_banner = Some(format_rpc_error(&error));
-                self.mark_dirty_slices(DirtySlices::BANNER);
+            PendingRpc::Devices(_) => {
+                devices::failed(self, format_rpc_error(&error));
+                return;
+            }
+            PendingRpc::ClosePoll => {
+                polls::on_poll_action_error(self, "Close poll", &error);
+                return;
+            }
+            PendingRpc::GetPollResults => {
+                polls::on_poll_action_error(self, "Refresh poll results", &error);
+                return;
+            }
+            PendingRpc::GetPollVotes { request_id, .. } => {
+                polls::on_poll_votes_rpc_error(self, request_id, &error);
                 return;
             }
             PendingRpc::GetAllStickers
@@ -1582,7 +1737,9 @@ impl TelegramClient {
                 auth::on_auth_error(self, &error);
                 return;
             }
-            PendingRpc::SendText { chat, random_id }
+            PendingRpc::SendText {
+                chat, random_id, ..
+            }
             | PendingRpc::SendMedia { chat, random_id } => {
                 self.pending_random_ids.remove(&random_id);
                 if let Some(list) = self.messages.get_mut(&chat.stable_key())
@@ -1616,6 +1773,9 @@ impl TelegramClient {
 
     pub(crate) fn input_peer_for(&self, chat: ChatId) -> Option<enums::InputPeer> {
         match chat {
+            ChatId::User(id) if self.session.user_id == Some(id) => {
+                Some(enums::InputPeer::Self_(types::InputPeerSelf))
+            }
             ChatId::User(id) => Some(enums::InputPeer::User(types::InputPeerUser {
                 user_id: id,
                 access_hash: self.access_hash_for(chat),
@@ -1677,6 +1837,15 @@ impl TelegramClient {
 
     pub(crate) const fn mark_dirty(&mut self) {
         self.mark_dirty_slices(DirtySlices::ALL);
+    }
+
+    // The photos and files of messages that the settings count.
+    fn cached_media_files(&self) -> usize {
+        let files = self
+            .media_cache
+            .as_ref()
+            .map_or(0, |cache| cache.stats().entry_count);
+        self.cached_media_keys.len() + files
     }
 
     pub(crate) const fn mark_dirty_slices(&mut self, slices: DirtySlices) {
@@ -1834,16 +2003,20 @@ impl TelegramClient {
             self.cached_snapshot.first_unread_id = self.first_unread_id;
             self.cached_snapshot.read_inbox_max_id = read_inbox_max_id;
             self.cached_snapshot.voice_playback_speed = self.voice_player.speed();
-            self.cached_snapshot.pinned_messages = self
-                .active_chat
-                .and_then(|chat| self.pinned_messages.get(&chat.stable_key()).cloned())
-                .unwrap_or_default();
+            let (pinned_messages, pinned_list) =
+                pinned::snapshot(self, self.active_chat, self.topic_id());
+            self.cached_snapshot.pinned_messages = pinned_messages;
+            self.cached_snapshot.pinned_list = pinned_list;
+            self.cached_snapshot
+                .saved_browser
+                .clone_from(&self.saved_browser);
             self.cached_snapshot.in_chat_search = self.in_chat_search.clone();
             self.cached_snapshot
                 .member_directory
                 .clone_from(&self.member_directory);
             self.cached_snapshot.jump_target_message_id = self.jump_target_message_id;
             self.cached_snapshot.message_read_by = self.message_read_by.clone();
+            self.cached_snapshot.poll_voters = self.poll_voters.clone();
             let forum = self
                 .active_chat
                 .and_then(|chat| self.forum_topics.get(&chat.stable_key()));
@@ -1955,7 +2128,7 @@ impl TelegramClient {
                     self.session.home_dc,
                     self.session.env,
                     push_status,
-                    self.cached_media_keys.len(),
+                    self.cached_media_files(),
                     self.secret_chats.len(),
                     self_avatar,
                 )
@@ -1992,7 +2165,8 @@ impl TelegramClient {
             self.cached_snapshot.chat_info = self.chat_info.clone();
         }
 
-        if mask.intersects(DirtySlices::SESSIONS) {
+        if mask.intersects(DirtySlices::ACCOUNT_SETTINGS) {
+            self.cached_snapshot.blocked = Arc::clone(&self.blocked);
             self.cached_snapshot.active_sessions = self.active_sessions.clone();
             self.cached_snapshot.sessions_loading = self.sessions_loading;
         }
@@ -2007,6 +2181,17 @@ impl TelegramClient {
 
         if mask.intersects(DirtySlices::EXPORT) {
             self.cached_snapshot.pending_export = self.pending_export.clone();
+        }
+
+        if mask.intersects(DirtySlices::CALENDAR) {
+            self.cached_snapshot.calendar = self.calendar.clone();
+        }
+        if mask.intersects(DirtySlices::DOWNLOADS) {
+            self.cached_snapshot.downloads = self
+                .file_downloads
+                .iter()
+                .map(FileDownload::progress)
+                .collect();
         }
     }
 }
@@ -2064,19 +2249,25 @@ fn empty_snapshot() -> AppSnapshot {
         read_inbox_max_id: 0,
         voice_playback_speed: 1.0,
         pinned_messages: Vec::new(),
+        pinned_list: PinnedListState::default(),
         in_chat_search: None,
+        saved_browser: None,
         member_directory: None,
         jump_target_message_id: None,
         chat_info: None,
         active_sessions: Vec::new(),
         sessions_loading: false,
+        blocked: Default::default(),
         expression_picker: ExpressionPickerState::default(),
         message_read_by: None,
+        poll_voters: None,
         forum_topics: Vec::new(),
         forum_paging: crate::ForumPaging::Complete,
         active_forum_topic_id: None,
         contact_search_results: Vec::new(),
         pending_export: None,
+        calendar: None,
+        downloads: Arc::default(),
         dark_theme_override: None,
         has_more_dialogs: false,
         dialogs_loading: false,
