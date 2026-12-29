@@ -39,9 +39,16 @@ pub const SECRET_MSGS_KEY_PREFIX: &str = "secret_msgs_";
 pub const DRAFTS_KEY: &str = "drafts";
 const TOPIC_DRAFTS_KEY: &str = "topic_drafts";
 const TOPIC_DRAFTS_MAGIC: [u8; 4] = *b"CGTD";
+const SEND_AS_KEY: &str = "send_as_defaults";
+const SEND_AS_MAGIC: [u8; 4] = *b"CGSA";
+const SEND_AS_VERSION: u8 = 1;
 
 /// Blob key for persisted client UI preferences (`CGPR` v1).
 pub const PREFS_KEY: &str = "prefs";
+
+const TRANSLATION_PREFS_KEY: &str = "translation_prefs";
+const TRANSLATION_PREFS_MAGIC: [u8; 4] = *b"CGTR";
+const TRANSLATION_PREFS_VERSION: u8 = 1;
 
 /// Blob key for the glass that the user tuned, as UTF-8 text. Version 0.1.13 kept numbers with
 /// another meaning under `glass`. That record stays where it is.
@@ -418,6 +425,7 @@ pub fn load_secret_messages(chat_id: i32) -> Result<Vec<StoredSecretMessage>, Cl
                 MessageAttachment::Sticker { .. }
                 | MessageAttachment::WebPage { .. }
                 | MessageAttachment::Poll { .. }
+                | MessageAttachment::Checklist { .. }
                 | MessageAttachment::Contact { .. }
                 | MessageAttachment::GeoPoint { .. }
                 | MessageAttachment::Venue { .. }
@@ -602,6 +610,110 @@ pub fn save_theme_override(value: Option<bool>) -> Result<(), ClientError> {
     out.push(PREFS_VERSION);
     out.push(flag);
     write_and_flush(PREFS_KEY, &out)
+}
+
+/// Loads persisted default posting identities per chat (`CGSA` v1).
+pub fn load_send_as_defaults() -> Result<HashMap<i64, ChatId>, ClientError> {
+    let Some(bytes) = blob_store().read(STORE_NAMESPACE, SEND_AS_KEY)? else {
+        return Ok(HashMap::new());
+    };
+    let mut r = SliceReader::new(&bytes);
+    if r.fixed::<4>()? != SEND_AS_MAGIC || r.u8()? != SEND_AS_VERSION {
+        return Err(ClientError::InvalidState("invalid send_as defaults record"));
+    }
+    let count = r.u32()? as usize;
+    let mut out = HashMap::with_capacity(count.min(256));
+    for _ in 0..count {
+        let chat_key = r.i64()?;
+        let kind = r.u8()?;
+        let peer_id = r.i64()?;
+        let peer = match kind {
+            1 => ChatId::User(peer_id),
+            2 => ChatId::Group(peer_id),
+            3 => ChatId::Channel(peer_id),
+            _ => continue,
+        };
+        out.insert(chat_key, peer);
+    }
+    Ok(out)
+}
+
+/// Persists default posting identities per chat (`CGSA` v1) and flushes durable storage.
+pub fn save_send_as_defaults(defaults: &HashMap<i64, ChatId>) -> Result<(), ClientError> {
+    let entries: Vec<(i64, u8, i64)> = defaults
+        .iter()
+        .filter_map(|(&chat_key, &peer)| {
+            let (kind, id) = match peer {
+                ChatId::User(id) => (1u8, id),
+                ChatId::Group(id) => (2u8, id),
+                ChatId::Channel(id) => (3u8, id),
+                ChatId::Secret(_) => return None,
+            };
+            Some((chat_key, kind, id))
+        })
+        .collect();
+    let mut out = Vec::with_capacity(9 + entries.len() * 17);
+    out.extend_from_slice(&SEND_AS_MAGIC);
+    out.push(SEND_AS_VERSION);
+    out.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+    for (chat_key, kind, id) in entries {
+        out.extend_from_slice(&chat_key.to_le_bytes());
+        out.push(kind);
+        out.extend_from_slice(&id.to_le_bytes());
+    }
+    write_and_flush(SEND_AS_KEY, &out)
+}
+
+/// Clears persisted default posting identities on logout.
+pub fn clear_send_as_defaults() -> Result<(), ClientError> {
+    remove_and_flush(SEND_AS_KEY)
+}
+
+/// Loads persisted translation language and exclusion preferences (`CGTR` v1).
+pub fn load_translation_prefs() -> Result<Option<crate::TranslationPreferences>, ClientError> {
+    let Some(bytes) = blob_store().read(STORE_NAMESPACE, TRANSLATION_PREFS_KEY)? else {
+        return Ok(None);
+    };
+    let mut r = SliceReader::new(&bytes);
+    if r.fixed::<4>()? != TRANSLATION_PREFS_MAGIC || r.u8()? != TRANSLATION_PREFS_VERSION {
+        return Err(ClientError::InvalidState(
+            "invalid translation prefs record",
+        ));
+    }
+    let show_translate_button = r.u8()? != 0;
+    let raw_target = r.string()?;
+    let target_lang =
+        crate::normalize_language_code(&raw_target).unwrap_or_else(|| "en".to_owned());
+    let count = usize::from(r.u8()?);
+    let mut excluded_langs = Vec::with_capacity(count.min(32));
+    for _ in 0..count.min(32) {
+        let code = r.string()?;
+        if let Some(norm) = crate::normalize_language_code(&code)
+            && !excluded_langs.iter().any(|l| l == &norm)
+        {
+            excluded_langs.push(norm);
+        }
+    }
+    Ok(Some(crate::TranslationPreferences {
+        target_lang,
+        excluded_langs,
+        show_translate_button,
+    }))
+}
+
+/// Persists translation language and exclusion preferences (`CGTR` v1) and flushes storage.
+pub fn save_translation_prefs(prefs: &crate::TranslationPreferences) -> Result<(), ClientError> {
+    let mut out = Vec::with_capacity(64);
+    out.extend_from_slice(&TRANSLATION_PREFS_MAGIC);
+    out.push(TRANSLATION_PREFS_VERSION);
+    out.push(u8::from(prefs.show_translate_button));
+    write_string(&mut out, &prefs.target_lang);
+    let count = prefs.excluded_langs.len().min(32);
+    out.push(count as u8);
+    for lang in prefs.excluded_langs.iter().take(count) {
+        write_string(&mut out, lang);
+    }
+    write_and_flush(TRANSLATION_PREFS_KEY, &out)
 }
 
 /// Flushes pending writes to durable storage.
@@ -995,6 +1107,7 @@ fn decode_stored_secret_msg(r: &mut SliceReader<'_>) -> Result<StoredSecretMessa
             views: None,
             post_author: None,
             grouped_id: None,
+            fact_check: None,
         },
         expires_at_ms,
     })
@@ -1193,6 +1306,7 @@ fn write_attachment(out: &mut Vec<u8>, attachment: Option<&MessageAttachment>) {
             | MessageAttachment::Audio { .. }
             | MessageAttachment::WebPage { .. }
             | MessageAttachment::Poll { .. }
+            | MessageAttachment::Checklist { .. }
             | MessageAttachment::Contact { .. }
             | MessageAttachment::Venue { .. }
             | MessageAttachment::GeoLive { .. }

@@ -1,7 +1,7 @@
 // Root one-shot event bus coordinating overlays, chat dismissal, and search focus across ViewModels.
 
 use coroflow::{MutableSharedFlow, SharedFlow};
-use crangram_client::{ChatId, DiscussionTarget, NotificationLink};
+use crangram_client::{ChatId, ContactPhotoAction, DiscussionTarget, NotificationLink};
 
 use super::CallViewModel;
 use crate::data::TelegramRepository;
@@ -28,6 +28,10 @@ pub(crate) enum AppEvent {
         target: DiscussionTarget,
         kind: AttachmentKind,
         reply_to_id: Option<i64>,
+    },
+    PickContactPhoto {
+        user_id: i64,
+        action: ContactPhotoAction,
     },
     OpenSettings,
     OpenNewChat(NewChatStart),

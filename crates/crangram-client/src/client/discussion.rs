@@ -101,6 +101,17 @@ pub(super) fn dispatch(c: &mut TelegramClient, target: DiscussionTarget, action:
         close(c);
         return;
     }
+    if matches!(action, DiscussionAction::ShowOriginalPost) {
+        if let Some(post_id) = target.post_id.filter(|id| *id > 0) {
+            close(c);
+            super::chat_tools::handle_jump_to_message(
+                c,
+                ChatId::Channel(target.channel_id),
+                i64::from(post_id),
+            );
+        }
+        return;
+    }
     if session.pending.is_some() {
         return;
     }
@@ -120,7 +131,8 @@ pub(super) fn dispatch(c: &mut TelegramClient, target: DiscussionTarget, action:
         }
         DiscussionAction::Newer if session.view.has_newer => refresh(c, endpoint),
         DiscussionAction::Send(text) => {
-            if let Some(rpc) = endpoint.send_text(&text, random_i64()) {
+            if let Some(mut rpc) = endpoint.send_text(&text, random_i64()) {
+                rpc.send_as = super::send_as::input_peer_for(c, ChatId::Channel(endpoint.group_id));
                 request(c, &rpc, Request::Send);
             }
         }
@@ -133,7 +145,7 @@ pub(super) fn dispatch(c: &mut TelegramClient, target: DiscussionTarget, action:
             delivery_mode,
         } => {
             let preview = preview.checked(&text, &entities);
-            if let Some(rpc) = endpoint.send_reply(
+            if let Some(mut rpc) = endpoint.send_reply(
                 &text,
                 entities,
                 reply_to_id,
@@ -141,6 +153,7 @@ pub(super) fn dispatch(c: &mut TelegramClient, target: DiscussionTarget, action:
                 delivery_mode,
                 random_i64(),
             ) {
+                rpc.send_as = super::send_as::input_peer_for(c, ChatId::Channel(endpoint.group_id));
                 use super::text_request::TextRequest;
                 match TextRequest::new(rpc, preview) {
                     TextRequest::Plain(rpc) => request(c, &rpc, Request::Send),
@@ -452,6 +465,7 @@ fn resolve(
         && let Some(raw) = forwarded_root
         && let Some(mut extracted) = extract_chat_message(raw, &c.users, &c.chats, now)
     {
+        super::chat_settings::record_own_protection(c, &extracted);
         sync::register_extracted_media(c, &mut extracted);
         extracted.message.comments = None;
         Some(extracted.message)
@@ -501,19 +515,25 @@ fn apply_page(c: &mut TelegramClient, body: &[u8], span: PageSpan) -> Option<()>
         let Some(mut extracted) = extract_chat_message(msg, &c.users, &c.chats, now) else {
             continue;
         };
+        super::chat_settings::record_own_protection(c, &extracted);
         let Ok(id) = i32::try_from(extracted.message.id) else {
             continue;
         };
         if extracted.chat != endpoint.group_chat() || Some(id) == endpoint.root || id <= 0 {
             continue;
         }
-        if let enums::Message::Message(m) = msg
-            && let Some(wp_id) = pending_webpage_id(m.media.as_ref())
-        {
-            c.pending_webpages
-                .entry(wp_id)
-                .or_default()
-                .push((extracted.chat, extracted.message.id));
+        if let enums::Message::Message(m) = msg {
+            if let Some(wp_id) = pending_webpage_id(m.media.as_ref()) {
+                c.pending_webpages
+                    .entry(wp_id)
+                    .or_default()
+                    .push((extracted.chat, extracted.message.id));
+            }
+            if let Some(enums::MessageMedia::WebPage(wp)) = m.media.as_ref()
+                && let enums::WebPage::WebPage(page) = &wp.webpage
+            {
+                super::instant_view::cache_webpage(c, page);
+            }
         }
         sync::register_extracted_media(c, &mut extracted);
         if let Some(prev) = c
@@ -642,6 +662,15 @@ pub(crate) fn on_local_delete(c: &mut TelegramClient, chat: ChatId, message_ids:
     let Some(session) = &mut c.discussion else {
         return;
     };
+    let target = session.view.target;
+    if chat == ChatId::Channel(target.channel_id)
+        && target
+            .post_id
+            .is_some_and(|id| message_ids.contains(&i64::from(id)))
+    {
+        close(c);
+        return;
+    }
     if session.view.group_chat != Some(chat) {
         return;
     }
@@ -651,7 +680,6 @@ pub(crate) fn on_local_delete(c: &mut TelegramClient, chat: ChatId, message_ids:
     let removed = before - view.messages.len();
     if removed > 0 {
         view.total = view.total.saturating_sub(removed);
-        let target = view.target;
         if let Some(info) = counter(c, target) {
             info.count = info.count.saturating_sub(removed as u32);
         }
@@ -684,7 +712,7 @@ pub(crate) fn find_message(
     let root_chat = view
         .root_chat
         .unwrap_or(ChatId::Channel(view.target.channel_id));
-    if root_chat == chat || view.group_chat == Some(chat) {
+    if root_chat == chat {
         return view.root_messages.iter().find(|m| m.id == message_id);
     }
     None
@@ -704,7 +732,7 @@ pub(crate) fn for_message_mut(
         .view
         .root_chat
         .unwrap_or(ChatId::Channel(session.view.target.channel_id));
-    let matches_root = root_chat == chat || matches_group;
+    let matches_root = root_chat == chat;
     if !matches_group && !matches_root {
         return false;
     }
@@ -729,6 +757,54 @@ pub(crate) fn for_message_mut(
         touched = true;
     }
     touched
+}
+
+pub(crate) fn sync_chat_protection(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    protection: super::chat_settings::ContentProtection,
+) {
+    let Some(session) = &mut c.discussion else {
+        return;
+    };
+    let chat_protected = protection == super::chat_settings::ContentProtection::Protected;
+    let key = chat.stable_key();
+    let matches_group = session.view.group_chat == Some(chat);
+    let root_chat = session
+        .view
+        .root_chat
+        .unwrap_or(ChatId::Channel(session.view.target.channel_id));
+    let matches_root = root_chat == chat;
+    if !matches_group && !matches_root {
+        return;
+    }
+    let view = Arc::make_mut(&mut session.view);
+    let mut changed = false;
+    if matches_group {
+        for msg in &mut view.messages {
+            let effective = chat_protected
+                || msg.is_service
+                || c.individually_protected_messages.contains(&(key, msg.id));
+            if msg.protected != effective {
+                msg.protected = effective;
+                changed = true;
+            }
+        }
+    }
+    if matches_root {
+        for msg in &mut view.root_messages {
+            let effective = chat_protected
+                || msg.is_service
+                || c.individually_protected_messages.contains(&(key, msg.id));
+            if msg.protected != effective {
+                msg.protected = effective;
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        c.mark_dirty_slices(DirtySlices::DISCUSSION);
+    }
 }
 
 pub(crate) fn on_message_edited(
@@ -772,6 +848,94 @@ pub(crate) fn on_remote_reactions(
     }) {
         c.mark_dirty_slices(DirtySlices::DISCUSSION);
     }
+}
+
+pub(crate) fn fact_check_hash(c: &TelegramClient, chat: ChatId, message_id: i64) -> Option<i64> {
+    let session = c.discussion.as_ref()?;
+    let matches_group = session.view.group_chat == Some(chat);
+    let root_chat = session
+        .view
+        .root_chat
+        .unwrap_or(ChatId::Channel(session.view.target.channel_id));
+    let matches_root = root_chat == chat || matches_group;
+    if !matches_group && !matches_root {
+        return None;
+    }
+    if matches_group && let Some(msg) = session.view.messages.iter().find(|m| m.id == message_id) {
+        return msg.fact_check.as_ref().map(|fc| fc.hash);
+    }
+    if matches_root
+        && let Some(msg) = session
+            .view
+            .root_messages
+            .iter()
+            .find(|m| m.id == message_id)
+    {
+        return msg.fact_check.as_ref().map(|fc| fc.hash);
+    }
+    None
+}
+
+pub(crate) fn mutate_fact_check(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    message_id: i64,
+    f: &mut impl FnMut(&mut crate::MessageFactCheck),
+) -> bool {
+    let mut found = false;
+    if for_message_mut(c, chat, message_id, |msg| {
+        if let Some(fc) = msg.fact_check.as_mut() {
+            f(fc);
+            found = true;
+        }
+    }) && found
+    {
+        c.mark_dirty_slices(DirtySlices::DISCUSSION);
+        return true;
+    }
+    false
+}
+
+pub(crate) fn replace_fact_check(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    message_id: i64,
+    updated: Option<crate::MessageFactCheck>,
+) {
+    if for_message_mut(c, chat, message_id, |msg| {
+        msg.fact_check.clone_from(&updated);
+    }) {
+        c.mark_dirty_slices(DirtySlices::DISCUSSION);
+    }
+}
+
+pub(crate) fn on_fact_check_disconnected(c: &mut TelegramClient) -> bool {
+    let Some(session) = &mut c.discussion else {
+        return false;
+    };
+    let has_loading = session
+        .view
+        .messages
+        .iter()
+        .chain(session.view.root_messages.iter())
+        .any(|m| m.fact_check.as_ref().is_some_and(|fc| fc.loading));
+    if !has_loading {
+        return false;
+    }
+    let view = Arc::make_mut(&mut session.view);
+    for msg in view
+        .messages
+        .iter_mut()
+        .chain(view.root_messages.iter_mut())
+    {
+        if let Some(fc) = msg.fact_check.as_mut()
+            && fc.loading
+        {
+            fc.loading = false;
+            fc.error = Some("Disconnected from Telegram".into());
+        }
+    }
+    true
 }
 
 pub(crate) fn on_poll_update(c: &mut TelegramClient, update: &types::UpdateMessagePoll) -> bool {
