@@ -1,12 +1,14 @@
 //! Files travel between a chat and a data center in memory.
 
-mod comments;
+// Message content and layout.
 mod link_previews;
+mod quotes;
+
+mod comments;
 mod member_directory;
 mod notifications;
 mod photos;
 mod pinned_list;
-mod quotes;
 mod registration;
 mod search_dates;
 mod search_filters;

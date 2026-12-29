@@ -244,3 +244,43 @@ fn link_edits_keep_only_unchanged_labels_and_offsets() {
     replaced.preserve_links(&source.text, &source.entities);
     assert!(preview_links(&replaced.text, &replaced.entities).is_empty());
 }
+
+#[test]
+fn an_empty_channel_result_removes_only_the_pending_card_and_keeps_the_message() {
+    let mut app = SignedIn::new(move |data| {
+        if messages::GetHistory::from_bytes(data).is_ok() {
+            return Reply::Result(pending_history());
+        }
+        if messages::ToggleDialogPin::from_bytes(data).is_ok() {
+            return Reply::Update(
+                types::UpdateShort {
+                    update: enums::Update::ChannelWebPage(Box::new(types::UpdateChannelWebPage {
+                        channel_id: 40,
+                        webpage: enums::WebPage::Empty(types::WebPageEmpty { id: 70, url: None }),
+                        pts: 1,
+                        pts_count: 1,
+                    })),
+                    date: 1,
+                }
+                .to_bytes(),
+            );
+        }
+        Reply::Silence
+    });
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .active_messages
+            .iter()
+            .any(|msg| msg.id == 7 && msg.attachment.is_some())
+    }));
+    app.client.dispatch(ClientCommand::PinDialog {
+        chat: CHAT,
+        pinned: true,
+    });
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .active_messages
+            .iter()
+            .any(|msg| msg.id == 7 && msg.attachment.is_none() && msg.text == URL)
+    }));
+}

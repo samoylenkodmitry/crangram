@@ -20,8 +20,8 @@ use crate::{
     SharedBytes, TextSpan,
     media::encode_ogg_voice,
     updates::{
-        build_poll_attachment, expand_stripped_jpeg, extract_chat_message,
-        extract_webpage_from_page, message_preview, pending_webpage_id,
+        build_poll_attachment, expand_stripped_jpeg, extract_chat_message, message_preview,
+        pending_webpage_id,
     },
 };
 
@@ -852,27 +852,6 @@ pub(crate) fn on_poll_update(c: &mut TelegramClient, update: &types::UpdateMessa
         }
     }
     if updated {
-        c.mark_dirty_slices(DirtySlices::DISCUSSION);
-    }
-    updated
-}
-
-pub(crate) fn on_webpage_resolved(
-    c: &mut TelegramClient,
-    chat: ChatId,
-    message_id: i64,
-    page: &types::WebPage,
-) -> bool {
-    let (attachment, auto_dl) = extract_webpage_from_page(chat, message_id, page);
-    let mut updated = false;
-    for_message_mut(c, chat, message_id, |msg| {
-        updated |= sync::resolve_card(msg, attachment.clone());
-    });
-    if updated {
-        if let Some(target) = auto_dl {
-            let cache_key = format!("cloud_{}_{message_id}", chat.stable_key());
-            c.media.enqueue_download(cache_key, target);
-        }
         c.mark_dirty_slices(DirtySlices::DISCUSSION);
     }
     updated
