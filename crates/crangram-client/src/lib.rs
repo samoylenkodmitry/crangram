@@ -21,6 +21,8 @@ mod history_day;
 pub use history_day::{HistoryDay, SearchDates};
 mod history_page;
 pub use history_page::HistoryExtent;
+mod inactivity;
+pub use inactivity::{AccountInactivity, InactivityDays};
 pub mod media;
 mod media_stream;
 pub use media_stream::MediaStream;

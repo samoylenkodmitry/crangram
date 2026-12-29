@@ -2,6 +2,7 @@
 
 mod comments;
 mod downloads;
+mod inactivity;
 mod member_directory;
 mod notifications;
 mod photos;

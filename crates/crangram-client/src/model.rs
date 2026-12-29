@@ -1451,6 +1451,8 @@ pub struct AppSnapshot {
     pub jump_target_message_id: Option<i64>,
     /// Open chat/user/channel info sheet state, if any.
     pub chat_info: Option<ChatInfoView>,
+    /// Account lifetime after inactivity on every device.
+    pub inactivity: crate::AccountInactivity,
     /// Active Telegram sessions loaded for Settings -> Devices.
     pub active_sessions: Vec<ActiveSessionSummary>,
     /// Whether active sessions are currently being fetched from Telegram.
@@ -1961,6 +1963,15 @@ pub enum ClientCommand {
     TerminateSession(i64),
     /// Terminates all other active Telegram sessions except the current device.
     TerminateOtherSessions,
+    /// Read the inactivity period from Telegram.
+    LoadInactivity,
+    /// Apply the change confirmed against a known account setting.
+    SetInactivity {
+        /// Period displayed during confirmation.
+        current: crate::InactivityDays,
+        /// Requested new period.
+        requested: crate::InactivityDays,
+    },
     /// Loads the user's installed sticker packs (`messages.getAllStickers`).
     LoadStickerSets,
     /// Loads all stickers belonging to a specific sticker set (`messages.getStickerSet`).

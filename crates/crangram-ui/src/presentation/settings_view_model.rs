@@ -46,7 +46,10 @@ fn build_settings_state(
     }
 }
 
+use super::InactivityEditor;
+
 pub(crate) struct SettingsViewModel {
+    inactivity_editor: MutableStateFlow<InactivityEditor>,
     telegram: TelegramRepository,
     appearance: AppearanceRepository,
     ui_state: StateFlow<SettingsViewData>,
@@ -80,6 +83,7 @@ impl SettingsViewModel {
             showing_blocked: MutableStateFlow::new(false),
             telegram,
             appearance: services.appearance.clone(),
+            inactivity_editor: MutableStateFlow::new(InactivityEditor::Closed),
             ui_state,
             _scope: scope,
         }
@@ -176,6 +180,56 @@ impl SettingsViewModel {
     pub(crate) fn on_terminate_other_sessions(&self) {
         self.telegram
             .dispatch(ClientCommand::TerminateOtherSessions);
+    }
+
+    pub(crate) fn inactivity_editor(&self) -> StateFlow<InactivityEditor> {
+        self.inactivity_editor.as_state_flow()
+    }
+
+    pub(crate) fn inactivity(&self) -> StateFlow<crangram_client::AccountInactivity> {
+        self.telegram.inactivity()
+    }
+
+    pub(crate) fn on_open_inactivity(&self) {
+        self.inactivity_editor.set(InactivityEditor::Edit);
+        self.telegram.dispatch(ClientCommand::LoadInactivity);
+    }
+
+    pub(crate) fn on_cancel_inactivity(&self) {
+        self.inactivity_editor
+            .set(match self.inactivity_editor.value() {
+                InactivityEditor::Review { .. } => InactivityEditor::Edit,
+                _ => InactivityEditor::Closed,
+            });
+    }
+
+    pub(crate) fn proposed_days(&self, input: &str) -> Option<crangram_client::InactivityDays> {
+        let current = self.inactivity().value().period()?;
+        let clean = input.trim();
+        if !clean.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        crangram_client::InactivityDays::new(clean.parse().ok()?).filter(|days| *days != current)
+    }
+
+    pub(crate) fn on_review_inactivity(&self, input: &str) {
+        if self.inactivity_editor.value() == InactivityEditor::Edit
+            && let Some(current) = self.inactivity().value().period()
+            && let Some(requested) = self.proposed_days(input)
+        {
+            self.inactivity_editor
+                .set(InactivityEditor::Review { current, requested });
+        }
+    }
+
+    pub(crate) fn on_save_inactivity(&self) {
+        if let InactivityEditor::Review { current, requested } = self.inactivity_editor.value() {
+            self.inactivity_editor.set(InactivityEditor::Edit);
+            if self.inactivity().value().period() == Some(current) {
+                self.telegram
+                    .dispatch(ClientCommand::SetInactivity { current, requested });
+            }
+        }
     }
 
     pub(crate) fn on_clear_cache(&self) {

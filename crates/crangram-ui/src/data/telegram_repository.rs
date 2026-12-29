@@ -167,6 +167,7 @@ struct TelegramRepositoryInner {
     can_send_when_online: MutableStateFlow<bool>,
     chat_info: MutableStateFlow<Option<ChatInfoView>>,
     sessions: MutableStateFlow<SessionsSlice>,
+    inactivity: MutableStateFlow<crangram_client::AccountInactivity>,
     blocked: MutableStateFlow<Arc<BlockedPeers>>,
     expression_picker: MutableStateFlow<Arc<ExpressionPickerState>>,
     messages: MutableStateFlow<MessagesSlice>,
@@ -221,6 +222,7 @@ impl TelegramRepository {
                 can_send_when_online: MutableStateFlow::new(can_send_when_online),
                 chat_info: MutableStateFlow::new(chat_info),
                 sessions: MutableStateFlow::new(sessions),
+                inactivity: MutableStateFlow::new(Default::default()),
                 blocked: MutableStateFlow::new(blocked),
                 expression_picker: MutableStateFlow::new(expression_picker),
                 messages: MutableStateFlow::new(messages),
@@ -253,6 +255,7 @@ impl TelegramRepository {
                 can_send_when_online: MutableStateFlow::new(initial.can_send_when_online),
                 chat_info: MutableStateFlow::new(initial.chat_info.clone()),
                 sessions: MutableStateFlow::new(sessions_slice_from(&initial)),
+                inactivity: MutableStateFlow::new(initial.inactivity),
                 blocked: MutableStateFlow::new(Arc::clone(&initial.blocked)),
                 expression_picker: MutableStateFlow::new(Arc::new(
                     initial.expression_picker.clone(),
@@ -383,6 +386,7 @@ impl TelegramRepository {
             self.inner.chat_info.set(snap.chat_info.clone());
         }
         if dirty.intersects(DirtySlices::ACCOUNT_SETTINGS) {
+            self.inner.inactivity.set(snap.inactivity);
             self.inner.blocked.set(Arc::clone(&snap.blocked));
             self.inner.sessions.set(sessions_slice_from(snap));
         }
@@ -452,6 +456,10 @@ impl TelegramRepository {
 
     pub(crate) fn chat_info(&self) -> StateFlow<Option<ChatInfoView>> {
         self.inner.chat_info.as_state_flow()
+    }
+
+    pub(crate) fn inactivity(&self) -> StateFlow<crangram_client::AccountInactivity> {
+        self.inner.inactivity.as_state_flow()
     }
 
     pub(crate) fn blocked(&self) -> StateFlow<Arc<BlockedPeers>> {
