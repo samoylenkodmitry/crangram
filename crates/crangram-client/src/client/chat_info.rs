@@ -82,6 +82,8 @@ pub(crate) fn handle_open_chat_info(c: &mut TelegramClient, chat: ChatId) {
         };
 
     let is_secret = chat.is_secret();
+    let local_preview = matches!(chat, ChatId::Channel(id) if c.channel_access_hash(id).is_none());
+    let loading = !is_secret && !local_preview;
     let initial_shared = if let ChatId::Secret(sid) = chat {
         c.secret_messages.get(&sid).map_or_default(|list| {
             collect_local_shared_media(list, chat, SharedMediaTab::Media, None)
@@ -113,9 +115,9 @@ pub(crate) fn handle_open_chat_info(c: &mut TelegramClient, chat: ChatId) {
         is_channel,
         is_member: dialog.is_some(),
         verified,
-        loading: !is_secret,
+        loading,
         active_tab: SharedMediaTab::Media,
-        shared_loading: !is_secret,
+        shared_loading: loading,
         shared_older: None,
         shared_through: None,
         shared_items: initial_shared,
@@ -123,6 +125,7 @@ pub(crate) fn handle_open_chat_info(c: &mut TelegramClient, chat: ChatId) {
         avatar_bytes,
         avatar_color,
         extended: crate::ExtendedProfileView {
+            local_preview,
             contact_photo_busy: matches!(
                 chat,
                 ChatId::User(uid) if super::extended_profile::is_contact_photo_busy(c, uid)
@@ -151,19 +154,60 @@ pub(crate) fn handle_open_chat_info(c: &mut TelegramClient, chat: ChatId) {
             fetch_shared_media(c, chat, SharedMediaTab::Media, None);
         }
         ChatId::Channel(cid) => {
-            if let Some(rec) = c.chats.get(&cid) {
-                let req = functions::channels::GetFullChannel {
-                    channel: enums::InputChannel::InputChannel(types::InputChannel {
-                        channel_id: cid,
-                        access_hash: rec.access_hash,
-                    }),
-                };
-                c.send_rpc_tracked(&req, PendingRpc::GetFullChannelInfo { chat });
+            if let Some(channel) = c.input_channel_for(cid) {
+                request_channel(c, cid, channel, SharedMediaTab::Media);
             }
-            fetch_shared_media(c, chat, SharedMediaTab::Media, None);
         }
         ChatId::Secret(_) => {}
     }
+}
+
+fn request_channel(
+    c: &mut TelegramClient,
+    id: i64,
+    channel: enums::InputChannel,
+    tab: SharedMediaTab,
+) {
+    let chat = ChatId::Channel(id);
+    c.send_rpc_tracked(
+        &functions::channels::GetFullChannel { channel },
+        PendingRpc::GetFullChannelInfo { chat },
+    );
+    fetch_shared_media(c, chat, tab, None);
+}
+
+// A dialog or live update can complete a channel preview. Keep the user's
+// current tab and only request the details for the profile still on screen.
+pub(super) fn resume_preview(c: &mut TelegramClient) {
+    let Some(info) = c
+        .chat_info
+        .as_ref()
+        .filter(|info| info.extended.local_preview)
+    else {
+        return;
+    };
+    let ChatId::Channel(id) = info.chat else {
+        return;
+    };
+    let Some(channel) = c.input_channel_for(id) else {
+        return;
+    };
+    let Some(info) = c.chat_info.as_mut() else {
+        return;
+    };
+    info.extended.local_preview = false;
+    info.loading = true;
+    info.shared_loading = true;
+    if let Some(rec) = c.chats.get(&id) {
+        info.title.clone_from(&rec.title);
+        info.username.clone_from(&rec.username);
+        info.is_channel = rec.is_broadcast && !rec.is_megagroup;
+        info.verified = rec.verified;
+        info.member_count = rec.participants_count;
+    }
+    let tab = info.active_tab;
+    c.mark_dirty_slices(DirtySlices::CHAT_INFO);
+    request_channel(c, id, channel, tab);
 }
 
 pub(crate) fn handle_close_chat_info(c: &mut TelegramClient) {
@@ -366,14 +410,10 @@ fn apply_channel_full(c: &mut TelegramClient, chat: ChatId, full: types::Channel
     }
     if (can_view_participants || is_megagroup)
         && let ChatId::Channel(cid) = chat
-        && let Some(rec) = c.chats.get(&cid)
-        && rec.access_hash != 0
+        && let Some(channel) = c.input_channel_for(cid)
     {
         let req = functions::channels::GetParticipants {
-            channel: enums::InputChannel::InputChannel(types::InputChannel {
-                channel_id: cid,
-                access_hash: rec.access_hash,
-            }),
+            channel,
             filter: enums::ChannelParticipantsFilter::ChannelParticipantsRecent(
                 types::ChannelParticipantsRecent,
             ),
@@ -657,19 +697,12 @@ pub(crate) fn handle_update_channel_membership(
     let ChatId::Channel(cid) = chat else {
         return;
     };
-    let Some(rec) = c.chats.get(&cid) else {
+    let Some(channel) = c.input_channel_for(cid) else {
         return;
     };
-    let channel = enums::InputChannel::InputChannel(types::InputChannel {
-        channel_id: cid,
-        access_hash: rec.access_hash,
-    });
-    if rec.access_hash == 0
-        || c.pending_rpcs.values().any(|rpc| {
-            matches!(rpc,
-        PendingRpc::UpdateChannelMembership {chat: target,..} if *target == chat)
-        })
-    {
+    if c.pending_rpcs.values().any(|rpc| {
+        matches!(rpc, PendingRpc::UpdateChannelMembership {chat: target,..} if *target == chat)
+    }) {
         return;
     }
     match action {

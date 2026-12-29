@@ -103,7 +103,7 @@ pub(crate) fn handle_open_or_search(
             &functions::messages::GetFullChat { chat_id: cid },
             PendingRpc::SearchGroupMembers(Box::new(pending)),
         ),
-        ChatId::Channel(cid) => match input_channel(c, cid) {
+        ChatId::Channel(cid) => match c.input_channel_for(cid) {
             Some(channel) => {
                 let tl_filter = match filter {
                     MemberSearchFilter::AllMembers => {
@@ -130,7 +130,7 @@ pub(crate) fn handle_open_or_search(
                     PendingRpc::SearchGroupMembers(Box::new(pending)),
                 )
             }
-            None => Err("Channel access hash is unavailable".into()),
+            None => Err(crate::updates::CHANNEL_UNAVAILABLE.into()),
         },
         _ => return,
     };
@@ -166,8 +166,8 @@ pub(crate) fn handle_load_more(c: &mut TelegramClient, chat: ChatId) {
         set_error(c, "Reconnect to load more members");
         return;
     }
-    let Some(channel) = input_channel(c, cid) else {
-        set_error(c, "Channel access hash is unavailable");
+    let Some(channel) = c.input_channel_for(cid) else {
+        set_error(c, crate::updates::CHANNEL_UNAVAILABLE);
         return;
     };
     let filter = c.member_actions.filter;
@@ -400,7 +400,7 @@ pub(crate) fn handle_invite_members(c: &mut TelegramClient, chat: ChatId, user_i
     c.member_actions.privacy_restrictions.clear();
 
     match chat {
-        ChatId::Channel(cid) => match input_channel(c, cid) {
+        ChatId::Channel(cid) => match c.input_channel_for(cid) {
             Some(channel) => {
                 if let Err(reason) = tracked_rpc(
                     &mut c.link,
@@ -420,7 +420,7 @@ pub(crate) fn handle_invite_members(c: &mut TelegramClient, chat: ChatId, user_i
             }
             None => {
                 c.member_actions.busy = false;
-                c.member_actions.error = Some("Channel access hash is unavailable".into());
+                c.member_actions.error = Some(crate::updates::CHANNEL_UNAVAILABLE.into());
             }
         },
         ChatId::Group(cid) => {
@@ -640,7 +640,10 @@ pub(crate) fn handle_remove_member(
             None => Err("Member identity is unavailable — reload members first".into()),
         },
         ChatId::Channel(cid) => {
-            match (input_channel(c, cid), resolve_input_peer_user(c, user_id)) {
+            match (
+                c.input_channel_for(cid),
+                resolve_input_peer_user(c, user_id),
+            ) {
                 (Some(channel), Some(participant)) => tracked_rpc(
                     &mut c.link,
                     &mut c.pending_rpcs,
@@ -676,7 +679,7 @@ pub(crate) fn handle_remove_member(
                     },
                     PendingRpc::RemoveGroupMember { chat, user_id },
                 ),
-                (None, _) => Err("Channel access hash is unavailable".into()),
+                (None, _) => Err(crate::updates::CHANNEL_UNAVAILABLE.into()),
                 (_, None) => Err("Member identity is unavailable — reload members first".into()),
             }
         }
@@ -849,17 +852,6 @@ fn matches_query(query: &str, name: &str, username: Option<&str>) -> bool {
     let needle = query.trim_start_matches('@').to_lowercase();
     name.to_lowercase().contains(&needle)
         || username.is_some_and(|u| u.to_lowercase().contains(&needle))
-}
-
-fn input_channel(c: &TelegramClient, channel_id: i64) -> Option<enums::InputChannel> {
-    let rec = c.chats.get(&channel_id)?;
-    if rec.access_hash == 0 {
-        return None;
-    }
-    Some(enums::InputChannel::InputChannel(types::InputChannel {
-        channel_id,
-        access_hash: rec.access_hash,
-    }))
 }
 
 fn cache_users(c: &mut TelegramClient, users: &[enums::User]) {

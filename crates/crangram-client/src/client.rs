@@ -4516,10 +4516,24 @@ impl TelegramClient {
             ChatId::Group(id) => Some(enums::InputPeer::Chat(types::InputPeerChat { chat_id: id })),
             ChatId::Channel(id) => Some(enums::InputPeer::Channel(types::InputPeerChannel {
                 channel_id: id,
-                access_hash: self.access_hash_for(chat),
+                access_hash: self.channel_access_hash(id)?,
             })),
             ChatId::Secret(_) => None,
         }
+    }
+
+    // Minimal channel records only grant photo access. A full dialog may still
+    // provide the peer for history, profile and management requests.
+    fn channel_access_hash(&self, channel_id: i64) -> Option<i64> {
+        let hash = self.access_hash_for(ChatId::Channel(channel_id));
+        (hash != 0).then_some(hash)
+    }
+
+    fn input_channel_for(&self, channel_id: i64) -> Option<enums::InputChannel> {
+        Some(enums::InputChannel::InputChannel(types::InputChannel {
+            channel_id,
+            access_hash: self.channel_access_hash(channel_id)?,
+        }))
     }
 
     pub(crate) fn access_hash_for(&self, chat: ChatId) -> i64 {
@@ -4535,7 +4549,7 @@ impl TelegramClient {
             ChatId::Channel(id) => self
                 .chats
                 .get(&id)
-                .filter(|record| record.access_hash != 0)
+                .filter(|record| record.is_channel && record.access_hash != 0)
                 .map_or_else(
                     || {
                         self.dialogs

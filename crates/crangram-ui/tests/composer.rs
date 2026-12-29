@@ -498,7 +498,18 @@ fn retry_belongs_to_the_conversation_with_the_failure() {
             sink.set(true);
         }
     });
-    robot.find_by_text("Channel unavailable").assert_exists();
+    robot.set_viewport(320, 640);
+    robot.wait_for_motion();
+    let warning = robot
+        .find_by_text("Channel unavailable")
+        .bounds()
+        .expect("warning");
+    let retry = robot.find_by_tag("retry-history").bounds().expect("retry");
+    assert!(
+        warning.height > retry.height,
+        "warning must wrap on a narrow screen: {warning:?} {retry:?}"
+    );
+    assert!(warning.x + warning.width <= retry.x);
     assert!(robot.find_by_tag("retry-history").click());
     assert!(retried.get());
 }

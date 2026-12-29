@@ -102,14 +102,14 @@ pub(crate) fn handle_open_settings(c: &mut TelegramClient, chat: ChatId) {
             &functions::messages::GetFullChat { chat_id: cid },
             PendingRpc::GetChatSettings { chat },
         ),
-        ChatId::Channel(cid) => match input_channel(c, cid) {
+        ChatId::Channel(cid) => match c.input_channel_for(cid) {
             Some(channel) => tracked_rpc(
                 &mut c.link,
                 &mut c.pending_rpcs,
                 &functions::channels::GetFullChannel { channel },
                 PendingRpc::GetChatSettings { chat },
             ),
-            None => Err("Channel access hash is unavailable".into()),
+            None => Err(crate::updates::CHANNEL_UNAVAILABLE.into()),
         },
         _ => return,
     };
@@ -265,7 +265,7 @@ pub(crate) fn handle_update_identity(
                     title: clean_title,
                 },
             ),
-            ChatId::Channel(cid) => match input_channel(c, cid) {
+            ChatId::Channel(cid) => match c.input_channel_for(cid) {
                 Some(channel) => tracked_rpc(
                     &mut c.link,
                     &mut c.pending_rpcs,
@@ -278,7 +278,7 @@ pub(crate) fn handle_update_identity(
                         title: clean_title,
                     },
                 ),
-                None => Err("Channel access hash is unavailable".into()),
+                None => Err(crate::updates::CHANNEL_UNAVAILABLE.into()),
             },
             _ => Err("Unsupported chat type".into()),
         };
@@ -415,8 +415,8 @@ pub(crate) fn handle_check_username(c: &mut TelegramClient, chat: ChatId, raw_us
         set_error(c, "Reconnect to check username availability");
         return;
     }
-    let Some(channel) = input_channel(c, cid) else {
-        set_error(c, "Channel access hash is unavailable");
+    let Some(channel) = c.input_channel_for(cid) else {
+        set_error(c, crate::updates::CHANNEL_UNAVAILABLE);
         return;
     };
 
@@ -507,8 +507,8 @@ pub(crate) fn handle_update_username(c: &mut TelegramClient, chat: ChatId, raw_u
         set_error(c, "Reconnect to update the public username");
         return;
     }
-    let Some(channel) = input_channel(c, cid) else {
-        set_error(c, "Channel access hash is unavailable");
+    let Some(channel) = c.input_channel_for(cid) else {
+        set_error(c, crate::updates::CHANNEL_UNAVAILABLE);
         return;
     };
 
@@ -590,8 +590,8 @@ pub(crate) fn handle_set_pre_history_hidden(
         set_error(c, "Reconnect to change history visibility");
         return;
     }
-    let Some(channel) = input_channel(c, cid) else {
-        set_error(c, "Channel access hash is unavailable");
+    let Some(channel) = c.input_channel_for(cid) else {
+        set_error(c, crate::updates::CHANNEL_UNAVAILABLE);
         return;
     };
     let hidden = visibility == PreHistoryVisibility::Hidden;
@@ -660,8 +660,8 @@ pub(crate) fn handle_set_signatures(
         set_error(c, "Reconnect to change channel signatures");
         return;
     }
-    let Some(channel) = input_channel(c, cid) else {
-        set_error(c, "Channel access hash is unavailable");
+    let Some(channel) = c.input_channel_for(cid) else {
+        set_error(c, crate::updates::CHANNEL_UNAVAILABLE);
         return;
     };
     let normalized = SignatureOptions {
@@ -1007,17 +1007,6 @@ fn require_migrate_permission(c: &mut TelegramClient, chat: ChatId) -> bool {
 fn set_error(c: &mut TelegramClient, message: &str) {
     c.chat_settings.error = Some(message.to_owned());
     c.mark_dirty_slices(DirtySlices::CHAT_INFO);
-}
-
-fn input_channel(c: &TelegramClient, channel_id: i64) -> Option<enums::InputChannel> {
-    let rec = c.chats.get(&channel_id)?;
-    if rec.access_hash == 0 {
-        return None;
-    }
-    Some(enums::InputChannel::InputChannel(types::InputChannel {
-        channel_id,
-        access_hash: rec.access_hash,
-    }))
 }
 
 fn has_pending_mutations(

@@ -154,7 +154,7 @@ pub(crate) fn handle_delete_history(c: &mut TelegramClient, request: HistoryDele
                 .map(|rec| rec.access_hash)
                 .filter(|&h| h != 0)
             else {
-                c.status_banner = Some("Channel access hash is unavailable".into());
+                c.status_banner = Some(crate::updates::CHANNEL_UNAVAILABLE.into());
                 c.mark_dirty();
                 return;
             };

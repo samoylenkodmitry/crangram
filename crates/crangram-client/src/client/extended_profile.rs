@@ -38,6 +38,7 @@ pub(crate) fn populate_user_extended(
     });
     let pinned_music = full.saved_music.as_ref().and_then(extract_music_track);
     ExtendedProfileView {
+        local_preview: false,
         birthday: full.birthday.as_ref().and_then(ProfileBirthday::from_tl),
         personal_channel,
         pinned_music,

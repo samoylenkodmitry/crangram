@@ -184,6 +184,7 @@ fn ChatInfoContents(
         == Some(chat);
     let is_user = matches!(chat, ChatId::User(_));
     let is_channel = info.is_channel && matches!(chat, ChatId::Channel(_));
+    let local_preview = info.extended.local_preview;
     let dialogs_slice = services
         .get()
         .telegram
@@ -377,6 +378,19 @@ fn ChatInfoContents(
                                         }
                                     },
                                 );
+                                if local_preview {
+                                    Text(
+                                        "Only saved details are available for this chat.",
+                                        glass_modal_modifier(
+                                            Modifier::empty().fill_max_width().test_tag("info-local-preview"),
+                                            20.0,
+                                            palette,
+                                        ).padding(16.0),
+                                        text_style(14.0, FontWeight::MEDIUM, palette.text_primary),
+                                    );
+                                    SharedTabs(profile, info.active_tab, has_members, active_mode, palette);
+                                    return;
+                                }
                                 let blocked = info.blocked;
                                 let is_member = info.is_member;
                                 let history_cleanup = info.history_cleanup;
@@ -1008,7 +1022,7 @@ fn ChatInfoContents(
                             },
                         );
                     });
-                    if active_mode == InfoTabMode::Shared {
+                    if active_mode == InfoTabMode::Shared && !local_preview {
                         scope.items(LazyItems::new(1).content_type(|_| 5), move |_| {
                             SharedActions(profile, active_tab, through, selectable, palette);
                         });
@@ -1045,6 +1059,8 @@ fn ChatInfoContents(
                                     Text(
                                         if loading {
                                             "Loading shared items…"
+                                        } else if local_preview {
+                                            "No saved items in this tab"
                                         } else {
                                             "Nothing shared in this tab yet"
                                         },
@@ -1143,6 +1159,9 @@ fn ChatInfoContents(
                                 .dispatch(ClientCommand::CloseChatInfo);
                         },
                     );
+                    if local_preview {
+                        return;
+                    }
                     VectorIconButtonWithModifier(
                         IconKind::More,
                         IconButtonSpec::round(palette.surface, palette.text_primary, 42.0),

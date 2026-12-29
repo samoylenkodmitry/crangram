@@ -98,7 +98,7 @@ pub(crate) fn handle_open_moderation(c: &mut TelegramClient, chat: ChatId) {
                 first_error.get_or_insert(err);
             }
         }
-        ChatId::Channel(cid) => match input_channel(c, cid) {
+        ChatId::Channel(cid) => match c.input_channel_for(cid) {
             Some(channel) => {
                 if let Err(err) = tracked_rpc(
                     &mut c.link,
@@ -145,7 +145,7 @@ pub(crate) fn handle_open_moderation(c: &mut TelegramClient, chat: ChatId) {
                 }
             }
             None => {
-                first_error = Some("Channel access hash is unavailable".into());
+                first_error = Some(crate::updates::CHANNEL_UNAVAILABLE.into());
             }
         },
         _ => return,
@@ -199,8 +199,8 @@ pub(crate) fn handle_load_more_participants(
     if !has_more {
         return;
     }
-    let Some(channel) = input_channel(c, cid) else {
-        set_error(c, "Channel access hash is unavailable");
+    let Some(channel) = c.input_channel_for(cid) else {
+        set_error(c, crate::updates::CHANNEL_UNAVAILABLE);
         return;
     };
     let req = functions::channels::GetParticipants {
@@ -501,8 +501,8 @@ pub(crate) fn handle_set_slow_mode(c: &mut TelegramClient, chat: ChatId, seconds
         set_error(c, "Reconnect to change slow mode");
         return;
     }
-    let Some(channel) = input_channel(c, cid) else {
-        set_error(c, "Channel access hash is unavailable");
+    let Some(channel) = c.input_channel_for(cid) else {
+        set_error(c, crate::updates::CHANNEL_UNAVAILABLE);
         return;
     };
 
@@ -609,7 +609,7 @@ pub(crate) fn handle_edit_admin_role(
     };
 
     let res = match chat {
-        ChatId::Channel(cid) => match input_channel(c, cid) {
+        ChatId::Channel(cid) => match c.input_channel_for(cid) {
             Some(channel) => tracked_rpc(
                 &mut c.link,
                 &mut c.pending_rpcs,
@@ -621,7 +621,7 @@ pub(crate) fn handle_edit_admin_role(
                 },
                 PendingRpc::EditAdminRole(Box::new(pending)),
             ),
-            None => Err("Channel access hash is unavailable".into()),
+            None => Err(crate::updates::CHANNEL_UNAVAILABLE.into()),
         },
         ChatId::Group(cid) => tracked_rpc(
             &mut c.link,
@@ -696,8 +696,8 @@ pub(crate) fn handle_edit_member_restriction(
         set_error(c, "Reconnect to update member restrictions");
         return;
     }
-    let Some(channel) = input_channel(c, cid) else {
-        set_error(c, "Channel access hash is unavailable");
+    let Some(channel) = c.input_channel_for(cid) else {
+        set_error(c, crate::updates::CHANNEL_UNAVAILABLE);
         return;
     };
     let Some(participant) = resolve_input_peer_user(c, user_id) else {
@@ -1087,17 +1087,6 @@ fn decode_restricted_entry(
         rank: b.rank.clone().unwrap_or_default(),
         restrictions,
     })
-}
-
-fn input_channel(c: &TelegramClient, channel_id: i64) -> Option<enums::InputChannel> {
-    let rec = c.chats.get(&channel_id)?;
-    if rec.access_hash == 0 {
-        return None;
-    }
-    Some(enums::InputChannel::InputChannel(types::InputChannel {
-        channel_id,
-        access_hash: rec.access_hash,
-    }))
 }
 
 fn cache_users(c: &mut TelegramClient, users: &[enums::User]) {
