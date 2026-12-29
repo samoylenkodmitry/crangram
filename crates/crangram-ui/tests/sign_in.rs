@@ -265,3 +265,16 @@ fn no_terms_and_no_join_notification_is_a_valid_registration() {
     robot.wait_for_idle();
     assert!(submitted.get());
 }
+
+#[test]
+fn both_name_fields_fit_above_the_keyboard_in_a_short_window() {
+    let mut robot = render(registration(false), |_| panic!("unexpected request"));
+    robot.set_viewport(320, 310);
+    robot.wait_for_motion();
+    for tag in ["registration-first", "registration-last"] {
+        let field = robot.find_by_tag(tag).bounds().expect("name input");
+        assert!(field.y >= 0.0 && field.y + field.height <= 310.0);
+        assert!(robot.find_by_tag(tag).click());
+        assert!(robot.shell_mut().on_paste("Example"));
+    }
+}
