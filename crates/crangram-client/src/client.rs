@@ -4,6 +4,7 @@ mod auth;
 mod blocked;
 mod chat_info;
 mod chat_tools;
+mod devices;
 mod dialog_mark;
 mod discussion;
 mod discussion_peer;
@@ -204,9 +205,7 @@ pub(crate) enum PendingRpc {
         destination: social::Destination,
     },
     ImportChatInvite,
-    GetAuthorizations,
-    ResetAuthorization,
-    ResetAuthorizations,
+    Devices(devices::Request),
     GetAllStickers,
     GetStickerSet {
         set_id: i64,
@@ -855,9 +854,10 @@ impl TelegramClient {
                     blocked::load(self, Some(offset));
                 }
             }
-            ClientCommand::LoadActiveSessions => social::handle_load_active_sessions(self),
-            ClientCommand::TerminateSession(hash) => social::handle_terminate_session(self, hash),
-            ClientCommand::TerminateOtherSessions => social::handle_terminate_other_sessions(self),
+            ClientCommand::LoadActiveSessions => devices::load(self),
+            ClientCommand::ChangeDevice { hash, setting } => devices::change(self, hash, setting),
+            ClientCommand::TerminateSession(hash) => devices::revoke(self, hash),
+            ClientCommand::TerminateOtherSessions => devices::revoke_others(self),
             ClientCommand::LoadStickerSets => expressions::handle_load_sticker_sets(self),
             ClientCommand::SelectStickerSet {
                 set_id,
@@ -1167,6 +1167,7 @@ impl TelegramClient {
             DcEvent::Disconnected { reason, .. } => {
                 self.connection = ConnectionStatus::Error(reason);
                 auth::disconnected(self);
+                devices::disconnected(self);
                 discussion::disconnected(self);
                 scheduled::disconnected(self);
                 chat_tools::disconnect_searches(self);
@@ -1273,15 +1274,13 @@ impl TelegramClient {
                 chat_info::on_shared_media(self, chat, tab, before, body);
             }
             PendingRpc::AccountBlock(request) => request.on_result(self, body),
-            PendingRpc::ClearChatHistory
-            | PendingRpc::ResetAuthorization
-            | PendingRpc::ResetAuthorizations => {}
+            PendingRpc::ClearChatHistory => {}
             PendingRpc::CreateChat => social::on_chat_created(self, body, now_ms),
             PendingRpc::ResolveUsername { destination } => {
                 social::on_resolved_username(self, destination, body);
             }
             PendingRpc::ImportChatInvite => social::on_invite_imported(self, body, now_ms),
-            PendingRpc::GetAuthorizations => social::on_active_sessions(self, body),
+            PendingRpc::Devices(request) => devices::receive(self, request, body),
             PendingRpc::GetAllStickers => expressions::on_all_stickers(self, body),
             PendingRpc::GetStickerSet { set_id } => {
                 expressions::on_sticker_set(self, set_id, body);
@@ -1543,17 +1542,13 @@ impl TelegramClient {
             | PendingRpc::ClearChatHistory
             | PendingRpc::CreateChat
             | PendingRpc::ResolveUsername { .. }
-            | PendingRpc::ImportChatInvite
-            | PendingRpc::ResetAuthorization
-            | PendingRpc::ResetAuthorizations => {
+            | PendingRpc::ImportChatInvite => {
                 self.status_banner = Some(format_rpc_error(&error));
                 self.mark_dirty();
                 return;
             }
-            PendingRpc::GetAuthorizations => {
-                social::finish_sessions_loading(self);
-                self.status_banner = Some(format_rpc_error(&error));
-                self.mark_dirty_slices(DirtySlices::BANNER);
+            PendingRpc::Devices(_) => {
+                devices::failed(self, format_rpc_error(&error));
                 return;
             }
             PendingRpc::GetAllStickers

@@ -23,3 +23,5 @@ mod dialogs;
 mod forum;
 mod global_search;
 mod topic_actions;
+
+mod devices;

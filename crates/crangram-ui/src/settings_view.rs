@@ -657,6 +657,15 @@ fn ActiveSessionsSection(
     vm: Handle<SettingsViewModel>,
 ) {
     let is_open = expanded.get();
+    let selected = rememberMutableStateOf(|| None::<i64>);
+    if is_open
+        && let Some(hash) = selected.get()
+        && let Some(device) = sessions.iter().find(|s| !s.current && s.hash == hash)
+    {
+        crate::device_dialog::DeviceDialog(device.clone(), loading, vm, palette, move || {
+            selected.set(None);
+        });
+    }
     let other_count = sessions.iter().filter(|s| !s.current).count();
     Column(
         settings_card(palette),
@@ -726,6 +735,7 @@ fn ActiveSessionsSection(
                 for session in sessions.iter().cloned() {
                     let hash = session.hash;
                     let is_current = session.current;
+                    let unconfirmed = session.unconfirmed;
                     let title = if session.device_model.is_empty() {
                         session.app_name.clone()
                     } else {
@@ -777,11 +787,21 @@ fn ActiveSessionsSection(
                                 );
                             } else {
                                 PillButton(
-                                    "Terminate".to_string(),
-                                    palette.danger_soft,
-                                    palette.danger_red,
-                                    Modifier::empty().test_tag(format!("session-terminate-{hash}")),
-                                    move || vm.get().on_terminate_session(hash),
+                                    if unconfirmed { "Review" } else { "Manage" }.to_string(),
+                                    if unconfirmed {
+                                        palette.accent
+                                    } else {
+                                        palette.surface
+                                    },
+                                    if unconfirmed {
+                                        palette.text_on_accent
+                                    } else {
+                                        palette.accent_text
+                                    },
+                                    Modifier::empty()
+                                        .test_tag(format!("session-manage-{hash}"))
+                                        .content_description(format!("Manage {title}")),
+                                    move || selected.set(Some(hash)),
                                 );
                             }
                         },
