@@ -182,6 +182,7 @@ pub(crate) fn conversation() -> AppSnapshot {
         data_portability: crangram_client::DataPortabilityState::default(),
         appearance_prefs: crangram_client::AppearancePrefsState::default(),
         localization: crangram_client::LocalizationState::default(),
+        mini_apps: crangram_client::MiniAppsState::default(),
     }
 }
 

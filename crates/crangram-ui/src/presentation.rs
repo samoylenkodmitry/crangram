@@ -33,6 +33,7 @@ mod media_player_view_model;
 mod media_target;
 pub(crate) use media_target::MediaTarget;
 mod member_actions_view_model;
+mod mini_apps_view_model;
 mod new_chat_view_model;
 mod notify_settings_view_model;
 mod outbox_view_model;
@@ -86,6 +87,7 @@ pub(crate) use media_player_view_model::{
     VideoPlayRequest,
 };
 pub(crate) use member_actions_view_model::MemberActionsViewModel;
+pub(crate) use mini_apps_view_model::MiniAppsViewModel;
 pub(crate) use new_chat_view_model::NewChatViewModel;
 pub(crate) use notify_settings_view_model::NotifySettingsViewModel;
 pub(crate) use outbox_view_model::{OutboxViewModel, Selection, repeat_label};

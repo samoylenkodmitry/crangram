@@ -1109,6 +1109,11 @@ impl ChatViewModel {
         self.messages.open_link(&self.telegram, link);
     }
 
+    pub(crate) fn on_prompt_mini_app(&self, request: crangram_client::MiniAppLaunchRequest) {
+        self.telegram
+            .dispatch(ClientCommand::PromptMiniAppLaunch(request));
+    }
+
     pub(crate) fn expression_picker(&self) -> StateFlow<Arc<ExpressionPickerState>> {
         self.telegram.expression_picker()
     }

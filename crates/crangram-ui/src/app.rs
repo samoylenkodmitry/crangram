@@ -667,6 +667,7 @@ fn AuthorizedShell(
             ReportSlot(services, colors);
             DeepLinkSlot(services, colors);
             InstantViewSlot(services, colors);
+            crate::mini_apps_ui::MiniAppsSlot(services, colors);
             CallOverlaySlot(call_vm, CallPresentation::FullScreen, colors);
             if show_settings.get() {
                 ViewModelStoreOwner(move || {
