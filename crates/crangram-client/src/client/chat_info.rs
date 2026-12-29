@@ -643,6 +643,7 @@ pub(crate) fn handle_clear_chat_history(c: &mut TelegramClient, chat: ChatId) {
                 .map_or(0, |m| m.id as i32);
             c.messages.insert(key, Vec::new());
             super::pinned::clear_chat(c, key);
+            super::unread_alerts::clear_chat(c, key);
             if let Some(d) = c.dialogs.get_mut(&key) {
                 d.preview.clear();
                 d.unread_count = 0;
@@ -665,6 +666,7 @@ pub(crate) fn handle_clear_chat_history(c: &mut TelegramClient, chat: ChatId) {
             };
             c.messages.insert(key, Vec::new());
             super::pinned::clear_chat(c, key);
+            super::unread_alerts::clear_chat(c, key);
             if let Some(d) = c.dialogs.get_mut(&key) {
                 d.preview.clear();
                 d.unread_count = 0;

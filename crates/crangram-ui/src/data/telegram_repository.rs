@@ -10,7 +10,7 @@ use crangram_client::{
         ChatMessage, ClientCommand, ConnectionStatus, ContactSummary, DialogSummary, DirtySlices,
         ExpressionPickerState, FileProgress, FolderPage, FolderTab, ForumTopicSummary,
         InChatSearchState, MediaExport, MessageReadByState, PinnedListState, PinnedMessageSummary,
-        SecretChatInfo, VoipCallView,
+        SecretChatInfo, UnreadAlertsState, VoipCallView,
     },
 };
 
@@ -70,6 +70,7 @@ pub(crate) struct MessagesSlice {
     pub(crate) member_directory: Option<crangram_client::MemberDirectory>,
     pub(crate) jump_target_message_id: Option<i64>,
     pub(crate) message_read_by: Option<MessageReadByState>,
+    pub(crate) unread_alerts: UnreadAlertsState,
     pub(crate) forum_topics: Arc<[ForumTopicSummary]>,
     pub(crate) forum_paging: crangram_client::ForumPaging,
     pub(crate) active_forum_topic_id: Option<i32>,
@@ -140,6 +141,7 @@ fn messages_slice_from(snap: &AppSnapshot) -> MessagesSlice {
         member_directory: snap.member_directory.clone(),
         jump_target_message_id: snap.jump_target_message_id,
         message_read_by: snap.message_read_by.clone(),
+        unread_alerts: snap.unread_alerts.clone(),
         forum_topics: Arc::from(snap.forum_topics.as_slice()),
         forum_paging: snap.forum_paging,
         active_forum_topic_id: snap.active_forum_topic_id,

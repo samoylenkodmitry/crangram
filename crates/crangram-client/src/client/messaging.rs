@@ -1107,6 +1107,8 @@ pub(crate) fn append_message(
                 last_date: date,
                 unread_count: u32::from(should_bump_unread),
                 unread_mark: false,
+                unread_mentions_count: 0,
+                unread_reactions_count: 0,
                 pinned: false,
                 muted: c.mutes.muted(chat, None, now),
                 online: false,

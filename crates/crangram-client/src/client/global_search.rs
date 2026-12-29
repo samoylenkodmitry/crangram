@@ -151,6 +151,8 @@ pub(super) fn receive(c: &mut TelegramClient, body: &[u8]) {
                 last_date: chat_msg.date,
                 unread_count: 0,
                 unread_mark: false,
+                unread_mentions_count: 0,
+                unread_reactions_count: 0,
                 pinned: false,
                 muted: false,
                 online: false,

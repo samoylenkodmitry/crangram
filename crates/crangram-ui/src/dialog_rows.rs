@@ -677,6 +677,46 @@ fn DialogRow(
                             } else {
                                 palette.text_on_accent
                             };
+                            if dlg_bot.unread_reactions_count > 0 {
+                                let heart_bg = if selected {
+                                    palette.text_on_accent
+                                } else {
+                                    palette.danger_red
+                                };
+                                let heart_fg = if selected {
+                                    palette.danger_red
+                                } else {
+                                    palette.text_on_accent
+                                };
+                                Box(
+                                    Modifier::empty()
+                                        .size_points(20.0, 20.0)
+                                        .background(heart_bg)
+                                        .rounded_corners(10.0)
+                                        .content_description(format!(
+                                            "{} unread reactions",
+                                            dlg_bot.unread_reactions_count
+                                        ))
+                                        .test_tag("dialog-unread-reactions"),
+                                    BoxSpec::new().content_alignment(Alignment::CENTER),
+                                    move || VectorIcon(IconKind::Heart, heart_fg, 11.0),
+                                );
+                            }
+                            if dlg_bot.unread_mentions_count > 0 {
+                                Box(
+                                    Modifier::empty()
+                                        .size_points(20.0, 20.0)
+                                        .background(badge_bg)
+                                        .rounded_corners(10.0)
+                                        .content_description(format!(
+                                            "{} unread mentions",
+                                            dlg_bot.unread_mentions_count
+                                        ))
+                                        .test_tag("dialog-unread-mentions"),
+                                    BoxSpec::new().content_alignment(Alignment::CENTER),
+                                    move || VectorIcon(IconKind::At, badge_fg, 12.0),
+                                );
+                            }
                             if dlg_bot.unread_mark && dlg_bot.unread_count == 0 {
                                 Box(
                                     Modifier::empty()

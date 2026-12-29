@@ -668,6 +668,7 @@ pub(crate) fn MessagePane(
     let in_chat_search = msgs_slice.in_chat_search;
     let jump_target_id = msgs_slice.jump_target_message_id;
     let message_read_by = msgs_slice.message_read_by;
+    let unread_alerts = msgs_slice.unread_alerts;
     // Keep the topic position while the message timeline occupies the pane.
     let topic_list = rememberLazyListState();
     let forum_topics = msgs_slice.forum_topics;
@@ -1104,6 +1105,7 @@ pub(crate) fn MessagePane(
         let msgs_col = Arc::clone(&msgs_for_list);
         let pinned_col = Arc::clone(&pinned_messages);
         let pinned_list_col = pinned_list.clone();
+        let unread_alerts_col = unread_alerts.clone();
         let forum_topics_page = Arc::clone(&forum_topics);
         let topic_title = topic_title.clone();
         let history_error = history_error.clone();
@@ -1323,15 +1325,22 @@ pub(crate) fn MessagePane(
                         bottom_chrome_h,
                     ),
                 );
-                Box(
+                let alerts_box = unread_alerts_col.clone();
+                Column(
                     Modifier::empty().align(Alignment::BOTTOM_END).padding_each(
                         0.0,
                         0.0,
                         0.0,
                         bottom_chrome_h,
                     ),
-                    BoxSpec::new(),
+                    ColumnSpec::new().horizontal_alignment(HorizontalAlignment::End),
                     move || {
+                        crate::unread_alerts_overlay::UnreadAlertsOverlay(
+                            chat_id,
+                            alerts_box.clone(),
+                            palette,
+                            vm,
+                        );
                         ScrollToBottomOverlay(
                             list_state,
                             ReadingOrder::Up,
