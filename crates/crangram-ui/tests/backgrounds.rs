@@ -217,6 +217,41 @@ fn a_tap_on_a_message_turns_no_tile() {
     assert_eq!(screen.turned(), [], "a message");
 }
 
+#[test]
+fn a_tap_on_a_blank_part_of_a_page_turns_no_tile() {
+    let mut screen = app("backdrop = tiles");
+    let title = screen.robot.find_by_text("Chat").bounds().expect("a title");
+    screen
+        .robot
+        .click_at(title.x + title.width + 4.0, title.y + title.height * 0.5);
+    screen.settle();
+    assert_eq!(screen.turned(), [], "the bar of the chat");
+
+    screen.tap("chat-back");
+    screen.tap("open-settings-btn");
+    scroll_to(&mut screen.robot, "glass-tint-blue", HEIGHT * 0.75);
+    let caption = screen.robot.find_by_text("Glass colour").bounds();
+    let caption = caption.expect("a caption");
+    let middle = caption.y + caption.height * 0.5;
+    for x in [caption.x + 4.0, WIDTH * 0.6] {
+        screen.robot.click_at(x, middle);
+        screen.settle();
+        assert!(screen.robot.find_by_text("Glass colour").exists());
+        assert_eq!(screen.turned(), [], "the settings at {x}");
+    }
+}
+
+#[test]
+fn a_wide_window_turns_the_tile_under_the_pointer() {
+    let mut screen = app("backdrop = tiles");
+    screen.robot.set_viewport(1100, 800);
+    screen.settle();
+    // The tiles are 160 points wide here and their rows run along the width.
+    screen.robot.click_at(5.5 * 160.0, 2.5 * 160.0);
+    screen.settle();
+    assert_eq!(screen.turned(), [(27, 1.0)]);
+}
+
 // The app draws with Vulkan, Metal, Direct3D or OpenGL. The last one refuses most.
 #[test]
 fn every_background_is_a_shader_that_opengl_takes() {
