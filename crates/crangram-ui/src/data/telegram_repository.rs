@@ -175,6 +175,7 @@ struct TelegramRepositoryInner {
     recording: MutableStateFlow<RecordingSlice>,
     banner: MutableStateFlow<Option<String>>,
     exports: MutableSharedFlow<MediaExport>,
+    calendar: MutableStateFlow<Option<Arc<crangram_client::CalendarPage>>>,
     downloads: MutableStateFlow<Arc<[FileProgress]>>,
 }
 
@@ -231,6 +232,7 @@ impl TelegramRepository {
                 recording: MutableStateFlow::new(recording),
                 banner: MutableStateFlow::new(banner),
                 exports: MutableSharedFlow::new(0, EXPORT_BUFFER),
+                calendar: MutableStateFlow::new(None),
                 downloads: MutableStateFlow::new(Arc::default()),
             }),
         }
@@ -266,6 +268,7 @@ impl TelegramRepository {
                 recording: MutableStateFlow::new(recording_slice_from(&initial)),
                 banner: MutableStateFlow::new(initial.status_banner.clone()),
                 exports: MutableSharedFlow::new(0, EXPORT_BUFFER),
+                calendar: MutableStateFlow::new(initial.calendar.clone()),
                 downloads: MutableStateFlow::new(Arc::clone(&initial.downloads)),
             }),
         }
@@ -405,6 +408,9 @@ impl TelegramRepository {
         if dirty.intersects(DirtySlices::BANNER) {
             self.inner.banner.set(snap.status_banner.clone());
         }
+        if dirty.intersects(DirtySlices::CALENDAR) {
+            self.inner.calendar.set(snap.calendar.clone());
+        }
         if dirty.intersects(DirtySlices::DOWNLOADS) {
             self.inner.downloads.set(Arc::clone(&snap.downloads));
         }
@@ -489,6 +495,10 @@ impl TelegramRepository {
 
     pub(crate) fn banner(&self) -> StateFlow<Option<String>> {
         self.inner.banner.as_state_flow()
+    }
+
+    pub(crate) fn calendar(&self) -> StateFlow<Option<Arc<crangram_client::CalendarPage>>> {
+        self.inner.calendar.as_state_flow()
     }
 
     pub(crate) fn downloads(&self) -> StateFlow<Arc<[FileProgress]>> {
