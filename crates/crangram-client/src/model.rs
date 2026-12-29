@@ -183,6 +183,8 @@ impl DirtySlices {
     pub const SCHEDULED: Self = Self(1 << 14);
     /// History calendar markers changed.
     pub const CALENDAR: Self = Self(1 << 16);
+    /// Deep-link or private-invitation preview modal state changed.
+    pub const DEEP_LINK: Self = Self(1 << 17);
     /// A file loaded more of its parts, began or ended.
     pub const DOWNLOADS: Self = Self(1 << 15);
     /// Every snapshot domain changed.
@@ -1602,6 +1604,8 @@ pub struct AppSnapshot {
     pub poll_voters: Option<crate::PollVotersState>,
     /// Unread mention and unread reaction jump state for the active chat or topic.
     pub unread_alerts: UnreadAlertsState,
+    /// Active extended deep-link or private-invite preview modal state (`D09`).
+    pub deep_link_preview: crate::DeepLinkPreviewState,
     /// Forum topics loaded for the active forum supergroup, if any.
     pub forum_topics: Vec<ForumTopicSummary>,
     /// Availability of the next page for the active forum.
@@ -2356,4 +2360,31 @@ pub enum ClientCommand {
         /// Coordinate update or immediate stop.
         action: crate::LiveLocationAction,
     },
+    /// Confirms joining a previewed private invitation (`messages.importChatInvite`, `D09`).
+    ConfirmPrivateInviteJoin {
+        /// Private invitation hash previously inspected via `messages.checkChatInvite`.
+        hash: String,
+    },
+    /// Confirms starting a previewed bot (`messages.startBot`, `D09`).
+    ConfirmBotStart {
+        /// Destination group/channel when `scope` is `Group` or `Channel` (`None` for direct).
+        target_chat: Option<ChatId>,
+    },
+    /// Confirms installing a previewed sticker or custom emoji pack (`messages.installStickerSet`, `D09`).
+    ConfirmInstallStickerPack {
+        /// Pack short name.
+        short_name: String,
+    },
+    /// Confirms adding a previewed shareable folder (`chatlists.joinChatlistInvite`, `D09`).
+    ConfirmJoinFolderInvite {
+        /// Folder invite slug.
+        slug: String,
+    },
+    /// Saves the active share-intent link/text as a draft in the chosen chat and opens it (`D09`).
+    ApplyShareIntent {
+        /// Destination chat chosen by the user.
+        chat: ChatId,
+    },
+    /// Closes the active deep-link preview modal (`D09`).
+    CloseDeepLinkPreview,
 }

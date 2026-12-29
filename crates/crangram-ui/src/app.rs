@@ -31,6 +31,7 @@ use crate::{
     chat_info_view::ChatInfoSlot,
     comment_thread_view::DiscussionSlot,
     data::{AppServices, TelegramRepository},
+    deep_link_sheet::DeepLinkSlot,
     dialog_list::{DialogListPane, NewChatDialog, SidebarEdgeMode},
     drop_handler::{DropDispatchGate, dropped_text_payload, send_dropped_items},
     glass::soft_indication,
@@ -633,6 +634,7 @@ fn AuthorizedShell(
             ScheduledSlot(services, colors);
             PollVotersSlot(services, colors);
             ReportSlot(services, colors);
+            DeepLinkSlot(services, colors);
             CallOverlaySlot(call_vm, CallPresentation::FullScreen, colors);
             if show_settings.get() {
                 ViewModelStoreOwner(move || {

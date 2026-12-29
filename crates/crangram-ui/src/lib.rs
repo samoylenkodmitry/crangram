@@ -15,6 +15,7 @@ mod comment_thread_view;
 mod composer_assist;
 mod composer_preview;
 mod data;
+mod deep_link_sheet;
 mod device_dialog;
 mod dialog_list;
 mod dialog_rows;

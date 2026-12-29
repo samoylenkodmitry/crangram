@@ -4,6 +4,7 @@ mod auth;
 mod blocked;
 mod chat_info;
 mod chat_tools;
+mod deep_link_preview;
 mod devices;
 mod dialog_mark;
 mod discussion;
@@ -253,7 +254,44 @@ pub(crate) enum PendingRpc {
     ResolveUsername {
         destination: social::Destination,
     },
-    ImportChatInvite,
+    ImportChatInvite {
+        seq: u64,
+    },
+    CheckChatInvite {
+        seq: u64,
+        hash: String,
+    },
+    ResolveDeepLink {
+        seq: u64,
+        target: Box<deep_link_preview::DeepLinkResolveTarget>,
+    },
+    CheckStickerPack {
+        seq: u64,
+        short_name: String,
+        kind: crate::StickerPackKind,
+    },
+    CheckFolderInvite {
+        seq: u64,
+        slug: String,
+    },
+    CheckStoryLink {
+        seq: u64,
+        username: String,
+        peer_chat: ChatId,
+        story_id: i32,
+    },
+    StartBot {
+        seq: u64,
+        peer_chat: ChatId,
+    },
+    InstallStickerPack {
+        seq: u64,
+        short_name: String,
+    },
+    JoinFolderInvite {
+        seq: u64,
+        slug: String,
+    },
     Devices(devices::Request),
     Websites(websites::Request),
     GetAllStickers,
@@ -527,6 +565,8 @@ pub struct TelegramClient {
     pending_notification: Option<crate::NotificationLink>,
     poll_voters: Option<crate::PollVotersState>,
     poll_voters_request_seq: u64,
+    deep_link_seq: u64,
+    pub(crate) deep_link_preview: crate::DeepLinkPreviewState,
     dirty_rebuild: DirtySlices,
     dirty_publish: DirtySlices,
     cached_snapshot: AppSnapshot,
@@ -756,6 +796,8 @@ impl TelegramClient {
             pending_notification: None,
             poll_voters: None,
             poll_voters_request_seq: 0,
+            deep_link_seq: 0,
+            deep_link_preview: crate::DeepLinkPreviewState::default(),
             dirty_rebuild: DirtySlices::ALL,
             dirty_publish: DirtySlices::ALL,
             cached_snapshot: empty_snapshot(),
@@ -1273,6 +1315,22 @@ impl TelegramClient {
                 message_id,
                 action,
             } => location_contact::handle_update_live_location(self, chat, message_id, action),
+            ClientCommand::ConfirmPrivateInviteJoin { hash } => {
+                deep_link_preview::handle_confirm_private_invite(self, hash);
+            }
+            ClientCommand::ConfirmBotStart { target_chat } => {
+                deep_link_preview::handle_confirm_bot_start(self, target_chat);
+            }
+            ClientCommand::ConfirmInstallStickerPack { short_name } => {
+                deep_link_preview::handle_confirm_install_sticker_pack(self, short_name);
+            }
+            ClientCommand::ConfirmJoinFolderInvite { slug } => {
+                deep_link_preview::handle_confirm_join_folder_invite(self, slug);
+            }
+            ClientCommand::ApplyShareIntent { chat } => {
+                deep_link_preview::handle_apply_share_intent(self, chat);
+            }
+            ClientCommand::CloseDeepLinkPreview => deep_link_preview::handle_close(self),
         }
     }
 
@@ -1421,6 +1479,7 @@ impl TelegramClient {
                 polls::on_disconnect(self);
                 fact_check::on_disconnect(self);
                 forum_manage::on_disconnect(self);
+                deep_link_preview::on_disconnect(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
                 self.dialogs_loading = false;
@@ -1554,7 +1613,9 @@ impl TelegramClient {
             PendingRpc::ResolveUsername { destination } => {
                 social::on_resolved_username(self, destination, body);
             }
-            PendingRpc::ImportChatInvite => social::on_invite_imported(self, body, now_ms),
+            PendingRpc::ImportChatInvite { seq } => {
+                social::on_invite_imported(self, seq, body, now_ms);
+            }
             PendingRpc::Websites(request) => websites::receive(self, request, body),
             PendingRpc::Devices(request) => devices::receive(self, request, body),
             PendingRpc::GetAllStickers => expressions::on_all_stickers(self, body),
@@ -1737,6 +1798,41 @@ impl TelegramClient {
                 if bool::from_bytes(body).unwrap_or(false) {
                     self.registered_push_token = Some(token);
                 }
+            }
+            PendingRpc::CheckChatInvite { seq, hash } => {
+                deep_link_preview::on_check_chat_invite_result(self, seq, hash, body);
+            }
+            PendingRpc::ResolveDeepLink { seq, target } => {
+                deep_link_preview::on_resolved_deep_link(self, seq, *target, body);
+            }
+            PendingRpc::CheckStickerPack {
+                seq,
+                short_name,
+                kind,
+            } => {
+                deep_link_preview::on_check_sticker_pack_result(self, seq, short_name, kind, body);
+            }
+            PendingRpc::CheckFolderInvite { seq, slug } => {
+                deep_link_preview::on_check_folder_invite_result(self, seq, slug, body);
+            }
+            PendingRpc::CheckStoryLink {
+                seq,
+                username,
+                peer_chat,
+                story_id,
+            } => {
+                deep_link_preview::on_check_story_result(
+                    self, seq, username, peer_chat, story_id, body,
+                );
+            }
+            PendingRpc::StartBot { seq, peer_chat } => {
+                deep_link_preview::on_bot_started(self, seq, peer_chat, body, now_ms);
+            }
+            PendingRpc::InstallStickerPack { seq, short_name } => {
+                deep_link_preview::on_sticker_pack_installed(self, seq, &short_name, body);
+            }
+            PendingRpc::JoinFolderInvite { seq, slug } => {
+                deep_link_preview::on_folder_invite_joined(self, seq, &slug, body, now_ms);
             }
         }
     }
@@ -1938,14 +2034,37 @@ impl TelegramClient {
             PendingRpc::UpdateChannelMembership { .. }
             | PendingRpc::ClearChatHistory
             | PendingRpc::CreateChat
-            | PendingRpc::ResolveUsername { .. }
-            | PendingRpc::ImportChatInvite => {
+            | PendingRpc::ResolveUsername { .. } => {
                 self.status_banner = Some(format_rpc_error(&error));
                 self.mark_dirty();
                 return;
             }
             PendingRpc::Websites(_) => {
                 websites::failed(self);
+                return;
+            }
+            PendingRpc::ImportChatInvite { seq }
+            | PendingRpc::StartBot { seq, .. }
+            | PendingRpc::InstallStickerPack { seq, .. }
+            | PendingRpc::JoinFolderInvite { seq, .. }
+                if error.migrate_dc().is_none() =>
+            {
+                if self.deep_link_preview.is_open() {
+                    deep_link_preview::on_action_error(self, seq, &error);
+                } else if seq == self.deep_link_seq {
+                    self.status_banner = Some(format_rpc_error(&error));
+                    self.mark_dirty();
+                }
+                return;
+            }
+            PendingRpc::CheckChatInvite { seq, .. }
+            | PendingRpc::ResolveDeepLink { seq, .. }
+            | PendingRpc::CheckStickerPack { seq, .. }
+            | PendingRpc::CheckFolderInvite { seq, .. }
+            | PendingRpc::CheckStoryLink { seq, .. }
+                if error.migrate_dc().is_none() =>
+            {
+                deep_link_preview::on_load_error(self, seq, &error);
                 return;
             }
             PendingRpc::Devices(_) => {
@@ -2516,6 +2635,9 @@ impl TelegramClient {
         if mask.intersects(DirtySlices::CALENDAR) {
             self.cached_snapshot.calendar = self.calendar.clone();
         }
+        if mask.intersects(DirtySlices::DEEP_LINK) {
+            self.cached_snapshot.deep_link_preview = self.deep_link_preview.clone();
+        }
         if mask.intersects(DirtySlices::DOWNLOADS) {
             self.cached_snapshot.downloads = self
                 .file_downloads
@@ -2594,6 +2716,7 @@ fn empty_snapshot() -> AppSnapshot {
         message_read_by: None,
         poll_voters: None,
         unread_alerts: UnreadAlertsState::default(),
+        deep_link_preview: crate::DeepLinkPreviewState::default(),
         forum_topics: Vec::new(),
         forum_paging: crate::ForumPaging::Complete,
         forum_manage: crate::ForumManageState::default(),
