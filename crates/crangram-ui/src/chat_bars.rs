@@ -10,8 +10,8 @@ use cranpose::{
     prelude::{
         Alignment, Box, BoxSpec, Color, Column, ColumnSpec, Key, KeyEventType, LazyColumn,
         LazyColumnSpec, LazyItems, LazyListScope, LinearArrangement, Modifier, Point, Row, RowSpec,
-        SpanStyle, Text, TextFieldState, TextWithOptions, VerticalAlignment, composable, remember,
-        rememberLazyListState, rememberMutableStateOf,
+        SpanStyle, Text, TextFieldState, TextWithOptions, VerticalAlignment, composable, key,
+        remember, rememberLazyListState, rememberMutableStateOf,
     },
     text::{AnnotatedString, FontWeight},
     widgets::CircularProgressIndicator,
@@ -192,14 +192,10 @@ pub(crate) fn InChatSearchBar(
     vm: Handle<ChatViewModel>,
 ) {
     let field = remember(|| TextFieldState::new("")).with(|s| *s);
-    let selected_idx = rememberMutableStateOf(|| 0_usize);
-    let requested_index = rememberMutableStateOf(|| None::<usize>);
     CollectFlow(
         chat_id,
         search_queries(snapshotFlow(move || field.text())),
         move |query| {
-            requested_index.set(None);
-            selected_idx.set(0);
             vm.get().on_search_text(chat_id, query);
         },
     );
@@ -214,6 +210,14 @@ pub(crate) fn InChatSearchBar(
         .filters;
     let query = field.text();
     let trimmed = query.trim();
+    // Results can already be visible when coroflow dispatches a debounced query.
+    // Reset navigation only when the field actually changes.
+    let (selected_idx, requested_index) = key((chat_id, trimmed), || {
+        (
+            rememberMutableStateOf(|| 0_usize),
+            rememberMutableStateOf(|| None::<usize>),
+        )
+    });
     let current = search.as_ref().filter(|s| {
         (!trimmed.is_empty() || !filters.is_empty())
             && s.query.text == trimmed
