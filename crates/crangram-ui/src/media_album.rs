@@ -232,6 +232,7 @@ pub(crate) fn MediaAlbumBubble(
                                             revealed_spoilers,
                                             palette,
                                             vm,
+                                            media_vm,
                                         );
                                     },
                                 );
@@ -388,17 +389,9 @@ fn AlbumTile(
     let msg_id = msg.id;
     match msg.attachment {
         Some(MessageAttachment::Photo {
-            bytes,
-            caption,
-            downloading,
-            ..
+            bytes, downloading, ..
         }) => {
-            let lb_caption = if caption.is_empty() {
-                msg.text.clone()
-            } else {
-                caption
-            };
-            let click_bytes = bytes.clone();
+            let available = bytes.as_ref().is_some_and(|b| !b.is_empty());
             Box(
                 Modifier::empty()
                     .size_points(tile_w, tile_h)
@@ -406,12 +399,10 @@ fn AlbumTile(
                     .background(palette.code_bg)
                     .clip_to_bounds()
                     .clickable(move |_: Point| {
-                        if let Some(raw) = click_bytes.clone().filter(|b| !b.is_empty()) {
+                        if available {
                             lightbox_photo.set(Some(LightboxPhoto {
                                 chat: chat_id,
                                 message_id: msg_id,
-                                bytes: raw,
-                                caption: lb_caption.clone(),
                             }));
                         }
                     }),

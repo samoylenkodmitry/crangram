@@ -7,7 +7,7 @@ use crangram_tl::{
     api::{enums, functions::messages},
 };
 
-use super::{PendingRpc, TelegramClient, sync};
+use super::{DraftTarget, PendingRpc, TelegramClient, sync};
 use crate::{
     ChatId, DirtySlices, OutboxStatus, ScheduledAction, ScheduledOutbox, ScheduledSend,
     schedule_now, scheduled_timestamp,
@@ -33,10 +33,11 @@ pub(super) fn close(c: &mut TelegramClient) {
 
 pub(super) fn switch_chat(c: &mut TelegramClient, chat: Option<ChatId>) {
     close(c);
+    let active = chat.map(|chat| DraftTarget::active(c, chat));
     c.scheduled_send = if c
         .pending_rpcs
         .values()
-        .any(|p| matches!(p, PendingRpc::ScheduleText{target,..} if Some(target.chat) == chat))
+        .any(|p| matches!(p, PendingRpc::ScheduleText{target,..} if Some(*target) == active))
     {
         ScheduledSend::Pending
     } else {
@@ -108,7 +109,7 @@ pub(super) fn dispatch(c: &mut TelegramClient, chat: ChatId, action: ScheduledAc
         return;
     };
     if action == ScheduledAction::Open && c.outbox.is_none() {
-        let Some(view) = ScheduledOutbox::open(chat) else {
+        let Some(view) = ScheduledOutbox::open_for(chat, c.topic_id()) else {
             return;
         };
         c.outbox = Some(Session {
@@ -119,7 +120,11 @@ pub(super) fn dispatch(c: &mut TelegramClient, chat: ChatId, action: ScheduledAc
         load(c, peer);
         return;
     }
-    let Some(session) = c.outbox.as_ref().filter(|s| s.view.chat == chat) else {
+    let Some(session) = c
+        .outbox
+        .as_ref()
+        .filter(|s| s.view.chat == chat && s.view.topic_id == c.topic_id())
+    else {
         return;
     };
     if action == ScheduledAction::Close {
