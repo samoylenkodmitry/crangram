@@ -1159,6 +1159,9 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
                 }
             }
         }
+        enums::Update::PendingJoinRequests(u) => {
+            super::invite_links::on_update_pending_join_requests(c, u);
+        }
         enums::Update::PinnedDialogs(u) => {
             let folder_id = u.folder_id.unwrap_or(0);
             let pinned_keys: Vec<i64> = u

@@ -351,6 +351,7 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     c.chat_info = None;
     c.report_flow = None;
     c.report_history.clear();
+    super::invite_links::clear_state(c);
     c.active_sessions.clear();
     c.websites = Default::default();
     c.blocked = Default::default();

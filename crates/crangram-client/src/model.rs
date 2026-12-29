@@ -1603,6 +1603,8 @@ pub struct AppSnapshot {
     pub report_flow: Option<ReportFlow>,
     /// Open group/channel editable settings dialog state.
     pub chat_settings: crate::ChatSettingsState,
+    /// Open group/channel invite links and pending join requests state (`G06`).
+    pub chat_invites: Option<crate::ChatInvitesState>,
     /// Active Telegram sessions loaded for Settings -> Devices.
     pub active_sessions: Vec<ActiveSessionSummary>,
     /// Whether active sessions are currently being fetched from Telegram.
@@ -2539,4 +2541,49 @@ pub enum ClientCommand {
     },
     /// Edits the title, tasks, or collaboration permissions of an outgoing checklist (`B06`).
     EditChecklist(crate::ChecklistEditDraft),
+    /// Loads active/revoked invite links and pending join requests for a group or channel (`G06`).
+    LoadChatInvites(ChatId),
+    /// Loads the next cursor page of active or revoked invite links (`messages.getExportedChatInvites`).
+    LoadMoreInviteLinks {
+        /// Target group or channel.
+        chat: ChatId,
+        /// Whether to load the next page of revoked (`true`) or active (`false`) links.
+        revoked: bool,
+    },
+    /// Loads the next cursor page of pending join requests (`messages.getChatInviteImporters`).
+    LoadMoreJoinRequests {
+        /// Target group or channel.
+        chat: ChatId,
+    },
+    /// Closes the active invite links and join requests modal.
+    CloseChatInvites,
+    /// Creates a new invite link with optional title, expiration, usage limit, or approval (`messages.exportChatInvite`).
+    CreateInviteLink(crate::CreateInviteLinkSpec),
+    /// Edits or revokes an existing invite link (`messages.editExportedChatInvite`).
+    EditInviteLink(crate::EditInviteLinkSpec),
+    /// Permanently deletes a revoked invite link (`messages.deleteExportedChatInvite`).
+    DeleteRevokedInviteLink {
+        /// Target group or channel.
+        chat: ChatId,
+        /// Exact revoked invite URL.
+        link: String,
+    },
+    /// Approves or declines a single pending join request (`messages.hideChatJoinRequest`).
+    DecideJoinRequest {
+        /// Target group or channel.
+        chat: ChatId,
+        /// Requesting Telegram user ID.
+        user_id: i64,
+        /// Approve or decline decision.
+        decision: crate::JoinRequestDecision,
+    },
+    /// Approves or declines all pending join requests, optionally scoped to one link (`messages.hideAllChatJoinRequests`).
+    DecideAllJoinRequests {
+        /// Target group or channel.
+        chat: ChatId,
+        /// Optional invite link filter (`None` applies to all pending requests).
+        link: Option<String>,
+        /// Approve or decline decision.
+        decision: crate::JoinRequestDecision,
+    },
 }

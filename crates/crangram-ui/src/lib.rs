@@ -37,6 +37,7 @@ mod glass_panel;
 mod global_filters;
 mod header_blur;
 mod icons;
+mod invite_links_dialog;
 mod list_actions;
 mod live_glass;
 mod location_contact_dialog;

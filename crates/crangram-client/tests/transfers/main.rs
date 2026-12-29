@@ -36,6 +36,7 @@ mod forum;
 mod forum_manage;
 mod global_search;
 mod location_contact;
+mod invite_links;
 mod polls;
 mod saved_sources;
 mod topic_actions;

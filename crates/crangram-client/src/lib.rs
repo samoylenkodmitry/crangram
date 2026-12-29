@@ -41,6 +41,7 @@ mod history_day;
 pub use history_day::{HistoryDay, SearchDates};
 mod history_page;
 pub use history_page::HistoryExtent;
+pub mod invite_links;
 mod link_preview;
 pub mod location_contact;
 pub use link_preview::{LinkPreview, PreviewLayout, PreviewSize, preview_links};
@@ -101,6 +102,10 @@ pub use extended_profile::{
     CommonChatSummary, CommonChatsPage, ContactPhotoAction, EmojiStatusSummary,
     ExtendedProfileView, PeerColorSummary, PeerColorTarget, PersonalChannelSummary,
     ProfileBirthday, ProfileMusicAction, ProfileMusicTrack, SelfExtendedProfileState,
+};
+pub use invite_links::{
+    ChatInviteLinkView, ChatInvitesState, CreateInviteLinkSpec, EditInviteLinkSpec,
+    JoinRequestDecision, PendingJoinRequestView,
 };
 pub use model::*;
 pub use polls::{
