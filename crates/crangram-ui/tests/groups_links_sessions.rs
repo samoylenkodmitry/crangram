@@ -6,12 +6,14 @@ use std::{cell::RefCell, rc::Rc};
 
 #[path = "support/scroll.rs"]
 mod scroll;
+#[path = "support/settings.rs"]
+mod settings;
 mod support;
-
 use crangram_client::{
     AccountProfile, ActiveSessionSummary, ClientCommand, CreateChatKind, TextSpan, TextStyleKind,
 };
 use scroll::scroll_to;
+use settings::tap_setting;
 use support::{conversation, render};
 
 #[test]
@@ -334,21 +336,6 @@ fn tapped_rich_links_keep_the_full_post_address_and_review_invites() {
             );
         }
     }
-}
-
-fn tap_setting(robot: &mut support::Robot, tag: &str) {
-    let viewport = robot.find_by_tag("settings-sheet").bounds().expect("sheet");
-    let row = robot.find_by_tag(tag).bounds().expect("setting");
-    if row.y < viewport.y || row.y + row.height > viewport.y + viewport.height {
-        let middle = viewport.y + viewport.height * 0.5;
-        robot.mouse_move(viewport.x + viewport.width * 0.5, middle);
-        robot
-            .shell_mut()
-            .pointer_scrolled(0.0, middle - row.y - row.height * 0.5);
-        robot.wait_for_motion();
-    }
-    assert!(robot.find_by_tag(tag).click(), "{tag}");
-    robot.wait_for_motion();
 }
 
 fn account_settings() -> crangram_client::AppSnapshot {
