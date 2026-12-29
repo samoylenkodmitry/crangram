@@ -202,6 +202,7 @@ struct TelegramRepositoryInner {
     calendar: MutableStateFlow<Option<Arc<crangram_client::CalendarPage>>>,
     downloads: MutableStateFlow<Arc<[FileProgress]>>,
     deep_link_preview: MutableStateFlow<crangram_client::DeepLinkPreviewState>,
+    transcribe_translate: MutableStateFlow<crangram_client::TranscribeTranslateState>,
 }
 
 #[derive(Clone)]
@@ -240,6 +241,7 @@ impl TelegramRepository {
         let recording = recording_slice_from(client.snapshot_ref());
         let banner = client.snapshot_ref().status_banner.clone();
         let deep_link_preview = client.snapshot_ref().deep_link_preview.clone();
+        let transcribe_translate = client.snapshot_ref().transcribe_translate.clone();
         Self {
             #[cfg(feature = "preview")]
             observer: crate::preview::PreviewCommands::default(),
@@ -273,6 +275,7 @@ impl TelegramRepository {
                 calendar: MutableStateFlow::new(None),
                 downloads: MutableStateFlow::new(Arc::default()),
                 deep_link_preview: MutableStateFlow::new(deep_link_preview),
+                transcribe_translate: MutableStateFlow::new(transcribe_translate),
             }),
         }
     }
@@ -316,6 +319,7 @@ impl TelegramRepository {
                 calendar: MutableStateFlow::new(initial.calendar.clone()),
                 downloads: MutableStateFlow::new(Arc::clone(&initial.downloads)),
                 deep_link_preview: MutableStateFlow::new(initial.deep_link_preview.clone()),
+                transcribe_translate: MutableStateFlow::new(initial.transcribe_translate.clone()),
             }),
         }
     }
@@ -473,6 +477,11 @@ impl TelegramRepository {
                 .deep_link_preview
                 .set(snap.deep_link_preview.clone());
         }
+        if dirty.intersects(DirtySlices::TRANSCRIBE_TRANSLATE.union(DirtySlices::ACTIVE_CHAT)) {
+            self.inner
+                .transcribe_translate
+                .set(snap.transcribe_translate.clone());
+        }
         if dirty.intersects(DirtySlices::EXPORT) {
             snap.pending_export.clone()
         } else {
@@ -605,5 +614,11 @@ impl TelegramRepository {
 
     pub(crate) fn deep_link_preview(&self) -> StateFlow<crangram_client::DeepLinkPreviewState> {
         self.inner.deep_link_preview.as_state_flow()
+    }
+
+    pub(crate) fn transcribe_translate(
+        &self,
+    ) -> StateFlow<crangram_client::TranscribeTranslateState> {
+        self.inner.transcribe_translate.as_state_flow()
     }
 }

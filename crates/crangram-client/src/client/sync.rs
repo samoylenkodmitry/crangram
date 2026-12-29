@@ -1053,20 +1053,49 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
             ingest_message(c, &u.message, now_secs, MessageOrigin::Live);
         }
         enums::Update::EditMessage(u) => {
+            if let enums::Message::Message(ref m) = u.message {
+                let chat = peer_to_chat_id(&m.peer_id);
+                if c.transcribe_translate
+                    .evict_translation(chat, i64::from(m.id))
+                {
+                    c.mark_dirty_slices(DirtySlices::TRANSCRIBE_TRANSLATE);
+                }
+            }
             ingest_message(c, &u.message, now_secs, MessageOrigin::History);
             c.sync.apply_pts(u.pts);
         }
         enums::Update::EditChannelMessage(u) => {
-            if let enums::Message::Message(ref m) = u.message
-                && let enums::Peer::Channel(ref ch) = m.peer_id
-            {
-                record_channel_pts(c, ch.channel_id, u.pts);
+            if let enums::Message::Message(ref m) = u.message {
+                let chat = peer_to_chat_id(&m.peer_id);
+                if let enums::Peer::Channel(ref ch) = m.peer_id {
+                    record_channel_pts(c, ch.channel_id, u.pts);
+                }
+                if c.transcribe_translate
+                    .evict_translation(chat, i64::from(m.id))
+                {
+                    c.mark_dirty_slices(DirtySlices::TRANSCRIBE_TRANSLATE);
+                }
             }
             ingest_message(c, &u.message, now_secs, MessageOrigin::History);
         }
+        enums::Update::TranscribedAudio(u) => {
+            super::transcribe_translate::on_update_transcribed_audio(c, u);
+        }
         enums::Update::DeleteMessages(u) => {
-            for list in c.messages.values_mut() {
+            let mut evicted = false;
+            for (&chat_key, list) in &mut c.messages {
                 list.retain(|msg| !u.messages.contains(&(msg.id as i32)));
+                let _ = chat_key;
+            }
+            for &mid in &u.messages {
+                if let Some(active) = c.active_chat
+                    && c.transcribe_translate.evict_message(active, i64::from(mid))
+                {
+                    evicted = true;
+                }
+            }
+            if evicted {
+                c.mark_dirty_slices(DirtySlices::TRANSCRIBE_TRANSLATE);
             }
             c.sync.apply_pts(u.pts);
             c.mark_dirty();
@@ -1074,9 +1103,19 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
         enums::Update::DeleteChannelMessages(u) => {
             super::discussion::on_delete(c, u.channel_id, &u.messages);
             record_channel_pts(c, u.channel_id, u.pts);
-            let key = ChatId::Channel(u.channel_id).stable_key();
+            let chat = ChatId::Channel(u.channel_id);
+            let key = chat.stable_key();
             if let Some(list) = c.messages.get_mut(&key) {
                 list.retain(|msg| !u.messages.contains(&(msg.id as i32)));
+            }
+            let mut evicted = false;
+            for &mid in &u.messages {
+                if c.transcribe_translate.evict_message(chat, i64::from(mid)) {
+                    evicted = true;
+                }
+            }
+            if evicted {
+                c.mark_dirty_slices(DirtySlices::TRANSCRIBE_TRANSLATE);
             }
             c.mark_dirty();
         }

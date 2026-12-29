@@ -76,6 +76,7 @@ mod theme;
 mod tide;
 mod unread_alerts_overlay;
 mod top_peers_strip;
+mod transcribe_translate_ui;
 mod verification_form;
 mod wallpaper;
 mod widgets;

@@ -178,6 +178,15 @@ pub(crate) fn on_full_user(c: &mut TelegramClient, chat: ChatId, body: &[u8]) {
         return;
     };
     sync::ingest_users_chats(c, &resp.users, &resp.chats);
+    c.transcribe_translate.set_peer_translations_state(
+        chat,
+        if resp.full_user.translations_disabled {
+            crate::PeerTranslationAction::Disable
+        } else {
+            crate::PeerTranslationAction::Enable
+        },
+    );
+    c.mark_dirty_slices(DirtySlices::TRANSCRIBE_TRANSLATE);
     if let ChatId::User(uid) = chat
         && let Some(rec) = c.users.get_mut(&uid)
     {
@@ -223,6 +232,15 @@ pub(crate) fn on_full_chat(c: &mut TelegramClient, chat: ChatId, body: &[u8]) {
     sync::ingest_users_chats(c, &resp.users, &resp.chats);
     match resp.full_chat {
         enums::ChatFull::ChatFull(full) => {
+            c.transcribe_translate.set_peer_translations_state(
+                chat,
+                if full.translations_disabled {
+                    crate::PeerTranslationAction::Disable
+                } else {
+                    crate::PeerTranslationAction::Enable
+                },
+            );
+            c.mark_dirty_slices(DirtySlices::TRANSCRIBE_TRANSLATE);
             let invite_link = full.exported_invite.and_then(extract_invite_link);
             let (member_count, members) =
                 if let enums::ChatParticipants::ChatParticipants(p) = full.participants {
@@ -276,6 +294,15 @@ pub(crate) fn on_full_channel(c: &mut TelegramClient, chat: ChatId, body: &[u8])
 }
 
 fn apply_channel_full(c: &mut TelegramClient, chat: ChatId, full: types::ChannelFull) {
+    c.transcribe_translate.set_peer_translations_state(
+        chat,
+        if full.translations_disabled {
+            crate::PeerTranslationAction::Disable
+        } else {
+            crate::PeerTranslationAction::Enable
+        },
+    );
+    c.mark_dirty_slices(DirtySlices::TRANSCRIBE_TRANSLATE);
     let linked_id = full.linked_chat_id.filter(|&id| id > 0);
     let linked_title = linked_id.and_then(|id| c.chats.get(&id).map(|r| r.title.clone()));
     let can_view_participants = full.can_view_participants;

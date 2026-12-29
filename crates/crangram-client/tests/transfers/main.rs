@@ -43,6 +43,7 @@ mod top_peers;
 mod send_as;
 mod topic_actions;
 mod topic_links;
+mod transcribe_translate;
 
 mod devices;
 mod websites;

@@ -3,6 +3,7 @@
 mod blocked;
 mod websites;
 mod extended_profile;
+mod translation;
 
 use std::{rc::Rc, sync::Arc};
 
@@ -51,6 +52,7 @@ pub(crate) fn SettingsDialog(
     let show_extended_profile = rememberMutableStateOf(|| false);
     let reveal_api_id = rememberMutableStateOf(|| false);
     let show_sessions = rememberMutableStateOf(|| false);
+    let show_translation = rememberMutableStateOf(|| false);
     let confirm_terminate_others = rememberMutableStateOf(|| false);
     let confirm_clear_cache = rememberMutableStateOf(|| false);
     let confirm_logout = rememberMutableStateOf(|| false);
@@ -68,6 +70,14 @@ pub(crate) fn SettingsDialog(
             services,
             palette,
             Callback::new(move || show_extended_profile.set(false)),
+        );
+        return;
+    }
+    if show_translation.get() {
+        translation::TranslationSettingsSlot(
+            services,
+            palette,
+            Callback::new(move || show_translation.set(false)),
         );
         return;
     }
@@ -212,6 +222,15 @@ pub(crate) fn SettingsDialog(
                                 top_peers_col.clone(),
                                 palette,
                                 vm,
+                            );
+                            PillButton(
+                                "Language & Translation".into(),
+                                palette.surface,
+                                palette.accent_text,
+                                Modifier::empty()
+                                    .fill_max_width()
+                                    .test_tag("settings-translation"),
+                                move || show_translation.set(true),
                             );
                             if show_api_editor.get() {
                                 ApiReconfigCard(info.saved_api_id, palette, vm, move || {

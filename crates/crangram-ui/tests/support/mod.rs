@@ -143,6 +143,7 @@ pub(crate) fn conversation() -> AppSnapshot {
         dialogs_loading: false,
         deep_link_preview: Default::default(),
         top_peers: crangram_client::TopPeersState::default(),
+        transcribe_translate: Default::default(),
     }
 }
 
