@@ -10,12 +10,14 @@ use crangram_voip::audio::OPUS_SAMPLE_RATE;
 use cranpose_services::unix_time_secs;
 
 use super::{
-    DiscussionPeer, PendingRpc, TelegramClient, discussion_peer::PAGE_SIZE, expressions, messaging,
-    random_i64, sync, transfers,
+    DiscussionPeer, PendingRpc, TelegramClient,
+    discussion_peer::{PAGE_SIZE, offsets},
+    expressions, messaging, random_i64, sync, transfers,
 };
 use crate::{
     ChatId, ChatMessage, DirtySlices, Discussion, DiscussionAction, DiscussionStatus,
-    DiscussionTarget, MessageAttachment, MessageReaction, PostComments, SharedBytes, TextSpan,
+    DiscussionTarget, MessageAttachment, MessageReaction, PageSpan, PostComments, Posting,
+    SharedBytes, TextSpan,
     media::encode_ogg_voice,
     updates::{
         build_poll_attachment, expand_stripped_jpeg, extract_chat_message,
@@ -26,7 +28,7 @@ use crate::{
 pub(crate) enum Request {
     Group,
     Forward(PostComments),
-    Page { before: Option<i32> },
+    Page(PageSpan),
     Send,
     JoinGroup,
 }
@@ -104,19 +106,19 @@ pub(super) fn dispatch(c: &mut TelegramClient, target: DiscussionTarget, action:
     }
     let Some(endpoint) = session.endpoint else {
         if matches!(action, DiscussionAction::Refresh) {
-            open(c, target);
+            locate(c, target);
         }
         return;
     };
     match action {
-        DiscussionAction::Refresh => load_page(c, endpoint, None),
-        DiscussionAction::Older if session.view.has_more => {
-            if let Some(first) = session.view.messages.first()
-                && let Ok(cursor) = i32::try_from(first.id)
-            {
-                load_page(c, endpoint, Some(cursor));
+        DiscussionAction::Refresh => refresh(c, endpoint),
+        DiscussionAction::Latest => load_page(c, endpoint, PageSpan::Latest),
+        DiscussionAction::Older if session.view.has_older => {
+            if let Some(first) = cursor(session.view.messages.first()) {
+                load_page(c, endpoint, PageSpan::Before(first));
             }
         }
+        DiscussionAction::Newer if session.view.has_newer => refresh(c, endpoint),
         DiscussionAction::Send(text) => {
             if let Some(rpc) = endpoint.send_text(&text, random_i64()) {
                 request(c, &rpc, Request::Send);
@@ -146,7 +148,7 @@ pub(super) fn dispatch(c: &mut TelegramClient, target: DiscussionTarget, action:
             bytes,
             caption,
             reply_to_id,
-        } if endpoint.can_send => {
+        } if endpoint.posting == Posting::Allowed => {
             let (reply_id, top_msg_id) = endpoint.upload_reply_ids(reply_to_id);
             transfers::handle_send_attachment_with_reply(
                 c,
@@ -162,7 +164,7 @@ pub(super) fn dispatch(c: &mut TelegramClient, target: DiscussionTarget, action:
                 },
             );
         }
-        DiscussionAction::SendVoice { reply_to_id } if endpoint.can_send => {
+        DiscussionAction::SendVoice { reply_to_id } if endpoint.posting == Posting::Allowed => {
             if !c.recording_voice {
                 return;
             }
@@ -198,7 +200,7 @@ pub(super) fn dispatch(c: &mut TelegramClient, target: DiscussionTarget, action:
             access_hash,
             file_reference,
             reply_to_id,
-        } if endpoint.can_send => {
+        } if endpoint.posting == Posting::Allowed => {
             expressions::handle_send_existing_document_with_reply(
                 c,
                 endpoint.group_chat(),
@@ -208,7 +210,7 @@ pub(super) fn dispatch(c: &mut TelegramClient, target: DiscussionTarget, action:
                 endpoint.reply_header(reply_to_id),
             );
         }
-        DiscussionAction::JoinGroup if endpoint.needs_join => {
+        DiscussionAction::JoinGroup if endpoint.posting == Posting::AfterJoining => {
             let rpc = functions::channels::JoinChannel {
                 for_news: false,
                 channel: endpoint.input_channel(),
@@ -246,29 +248,39 @@ fn open(c: &mut TelegramClient, target: DiscussionTarget) {
         },
     );
     let root_chat = (!root_messages.is_empty()).then_some(channel);
+    let group = comments.map(|info| GroupCard::known(c, info.group_id));
+    let (title, avatar_bytes) = group.map_or_else(Default::default, |g| (g.title, g.avatar));
     c.discussion = Some(Session {
         view: Arc::new(Discussion {
             target,
-            group_chat: None,
+            group_chat: comments.map(|info| ChatId::Channel(info.group_id)),
             root_chat,
             root_id: None,
-            title: String::new(),
-            avatar_bytes: None,
+            title,
+            avatar_bytes,
             post: post_preview,
             root_messages,
             messages: Vec::new(),
-            has_more: false,
-            can_send: false,
-            needs_join: false,
+            total: comments.map_or(0, |info| info.count as usize),
+            has_older: false,
+            has_newer: false,
+            posting: Posting::Unknown,
             status: DiscussionStatus::Loading,
             sent: 0,
         }),
         endpoint: None,
         pending: None,
     });
+    locate(c, target);
+}
+
+/// Asks Telegram for the group and for the root of the thread. The open page stays as it is.
+fn locate(c: &mut TelegramClient, target: DiscussionTarget) {
+    let channel = ChatId::Channel(target.channel_id);
     match target.post_id {
         Some(msg_id) => {
-            let (Some(peer), Some(info)) = (c.input_peer_for(channel), comments) else {
+            let info = counter(c, target).copied();
+            let (Some(peer), Some(info)) = (c.input_peer_for(channel), info) else {
                 fail(c, "Comments are unavailable for this post.".into());
                 return;
             };
@@ -292,20 +304,59 @@ fn open(c: &mut TelegramClient, target: DiscussionTarget) {
     }
 }
 
-fn load_page(c: &mut TelegramClient, endpoint: DiscussionPeer, before: Option<i32>) {
-    let kind = Request::Page { before };
-    if let Some(rpc) = endpoint.replies(before) {
+/// What the header shows of the linked group.
+struct GroupCard {
+    title: String,
+    avatar: Option<SharedBytes>,
+}
+
+impl GroupCard {
+    /// The group as far as this client knows it.
+    fn known(c: &TelegramClient, group_id: i64) -> Self {
+        let key = ChatId::Channel(group_id).stable_key();
+        let record = c.chats.get(&group_id);
+        let avatar = c
+            .avatar_cache
+            .get(&key)
+            .or_else(|| c.dialogs.get(&key)?.avatar_bytes.as_ref())
+            .cloned()
+            .or_else(|| expand_stripped_jpeg(record?.stripped_thumb.as_deref()?));
+        Self {
+            title: record.map(|group| group.title.clone()).unwrap_or_default(),
+            avatar,
+        }
+    }
+}
+
+fn cursor(message: Option<&ChatMessage>) -> Option<i32> {
+    i32::try_from(message?.id).ok()
+}
+
+/// Goes on from the last loaded message, or looks for messages newer than the last page.
+fn refresh(c: &mut TelegramClient, endpoint: DiscussionPeer) {
+    let Some(session) = &c.discussion else { return };
+    let span = match cursor(session.view.messages.last()) {
+        None => endpoint.opening(),
+        Some(last) if session.view.has_newer => PageSpan::After(last),
+        Some(_) => PageSpan::Latest,
+    };
+    load_page(c, endpoint, span);
+}
+
+fn load_page(c: &mut TelegramClient, endpoint: DiscussionPeer, span: PageSpan) {
+    let kind = Request::Page(span);
+    if let Some(rpc) = endpoint.replies(span) {
         request(c, &rpc, kind);
     } else {
         let peer = endpoint.peer();
-        let offset_id = before.unwrap_or_default();
+        let (offset_id, add_offset) = offsets(span);
         request(
             c,
             &functions::messages::GetHistory {
                 peer,
                 offset_id,
                 offset_date: 0,
-                add_offset: 0,
+                add_offset,
                 limit: PAGE_SIZE,
                 max_id: 0,
                 min_id: 0,
@@ -342,7 +393,7 @@ pub(super) fn on_result(c: &mut TelegramClient, kind: Request, body: &[u8], now_
                 let forwarded_root = result.messages.last().cloned();
                 resolve(c, endpoint, &result.chats, forwarded_root.as_ref())
             }),
-        Request::Page { before } => apply_page(c, body, before),
+        Request::Page(span) => apply_page(c, body, span),
         Request::Send => {
             let Ok(updates) = enums::Updates::from_bytes(body) else {
                 fail(
@@ -356,14 +407,14 @@ pub(super) fn on_result(c: &mut TelegramClient, kind: Request, body: &[u8], now_
             };
             Arc::make_mut(&mut session.view).sent += 1;
             sync::process_updates(c, updates, now_ms);
-            load_page(c, endpoint, None);
+            load_page(c, endpoint, PageSpan::Latest);
             Some(())
         }
         Request::JoinGroup => {
             if let Ok(updates) = enums::Updates::from_bytes(body) {
                 sync::process_updates(c, updates, now_ms);
             }
-            open(c, target);
+            locate(c, target);
             Some(())
         }
     };
@@ -381,25 +432,12 @@ fn resolve(
     chats: &[enums::Chat],
     forwarded_root: Option<&enums::Message>,
 ) -> Option<()> {
-    let group = DiscussionPeer::group(endpoint.group_id, chats)?;
-    let group_title = group.title.clone();
+    let group_title = DiscussionPeer::group(endpoint.group_id, chats)?
+        .title
+        .clone();
     let group_chat = endpoint.group_chat();
     sync::queue_peer_avatar(c, group_chat);
-    let cached_avatar = c
-        .avatar_cache
-        .get(&group_chat.stable_key())
-        .cloned()
-        .or_else(|| {
-            c.dialogs
-                .get(&group_chat.stable_key())
-                .and_then(|d| d.avatar_bytes.clone())
-        })
-        .or_else(|| {
-            c.chats
-                .get(&endpoint.group_id)
-                .and_then(|r| r.stripped_thumb.as_deref())
-                .and_then(expand_stripped_jpeg)
-        });
+    let avatar = GroupCard::known(c, endpoint.group_id).avatar;
     let now = unix_time_secs() as i32;
     let fallback_root = if c
         .discussion
@@ -421,9 +459,8 @@ fn resolve(
     view.group_chat = Some(group_chat);
     view.root_id = endpoint.root;
     view.title = group_title;
-    view.avatar_bytes = cached_avatar;
-    view.can_send = endpoint.can_send;
-    view.needs_join = endpoint.needs_join;
+    view.avatar_bytes = avatar;
+    view.posting = endpoint.posting;
     if let Some(root_msg) = fallback_root {
         if view.post.is_none() {
             view.post = Some(message_preview(&root_msg));
@@ -431,11 +468,11 @@ fn resolve(
         view.root_chat = Some(group_chat);
         view.root_messages.push(root_msg);
     }
-    load_page(c, endpoint, None);
+    refresh(c, endpoint);
     Some(())
 }
 
-fn apply_page(c: &mut TelegramClient, body: &[u8], before: Option<i32>) -> Option<()> {
+fn apply_page(c: &mut TelegramClient, body: &[u8], span: PageSpan) -> Option<()> {
     let (messages, chats, users, count) = match enums::messages::Messages::from_bytes(body).ok()? {
         enums::messages::Messages::Messages(m) => {
             let count = m.messages.len();
@@ -491,7 +528,7 @@ fn apply_page(c: &mut TelegramClient, body: &[u8], before: Option<i32>) -> Optio
 
     let session = c.discussion.as_mut()?;
     let view = Arc::make_mut(&mut session.view);
-    view.merge_page(page, before, count);
+    view.merge_page(page, span, count);
     let target = view.target;
     if let Some(info) = counter(c, target) {
         info.count = count.min(u32::MAX as usize) as u32;
@@ -531,7 +568,11 @@ pub(super) fn on_message(
             view.messages[index] = row;
         }
         Err(index) => {
-            view.messages.insert(index, row);
+            // A run that ends early gets this message with its page.
+            if index < view.messages.len() || !view.has_newer {
+                view.messages.insert(index, row);
+            }
+            view.total += 1;
             let target = view.target;
             if let Some(info) = counter(c, target) {
                 info.count = info.count.saturating_add(1);
@@ -556,7 +597,7 @@ pub(super) fn on_media_sent(c: &mut TelegramClient, chat: ChatId) {
     if let Some(session) = &mut c.discussion {
         Arc::make_mut(&mut session.view).sent += 1;
         if session.pending.is_none() {
-            load_page(c, endpoint, None);
+            load_page(c, endpoint, PageSpan::Latest);
         }
     }
 }
@@ -577,11 +618,13 @@ pub(super) fn on_delete(c: &mut TelegramClient, channel_id: i64, removed: &[i32]
         close(c);
         return;
     }
-    let messages = &mut Arc::make_mut(&mut session.view).messages;
-    let initial = messages.len();
-    messages.retain(|row| !i32::try_from(row.id).is_ok_and(|id| removed.contains(&id)));
-    let deleted = initial - messages.len();
+    let view = Arc::make_mut(&mut session.view);
+    let initial = view.messages.len();
+    view.messages
+        .retain(|row| !i32::try_from(row.id).is_ok_and(|id| removed.contains(&id)));
+    let deleted = initial - view.messages.len();
     if deleted > 0 {
+        view.total = view.total.saturating_sub(deleted);
         if let Some(info) = counter(c, target) {
             info.count = info.count.saturating_sub(deleted as u32);
         }
@@ -601,6 +644,7 @@ pub(crate) fn on_local_delete(c: &mut TelegramClient, chat: ChatId, message_ids:
     view.messages.retain(|m| !message_ids.contains(&m.id));
     let removed = before - view.messages.len();
     if removed > 0 {
+        view.total = view.total.saturating_sub(removed);
         let target = view.target;
         if let Some(info) = counter(c, target) {
             info.count = info.count.saturating_sub(removed as u32);

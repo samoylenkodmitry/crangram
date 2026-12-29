@@ -1,8 +1,8 @@
 //! Discussion routing and paging against synthetic Telegram wire records.
 
 use crangram_client::{
-    ChatId, ChatMessage, DeliveryState, Discussion, DiscussionStatus, DiscussionTarget,
-    PostComments, SendDeliveryMode, TextSpan, TextStyleKind, client::DiscussionPeer,
+    ChatId, ChatMessage, DeliveryState, Discussion, DiscussionStatus, DiscussionTarget, PageSpan,
+    PostComments, Posting, SendDeliveryMode, TextSpan, TextStyleKind, client::DiscussionPeer,
     updates::extract_chat_message,
 };
 use crangram_tl::{
@@ -89,7 +89,7 @@ fn ordinary_reply_counts_do_not_enable_comments() {
 fn reading_and_posting_use_the_forward_in_the_linked_group() {
     let info = post(Some(GROUP)).expect("comment section");
     let thread = DiscussionPeer::from_forward(info, &forward(0)).expect("thread");
-    let page = thread.replies(Some(44)).expect("replies");
+    let page = thread.replies(PageSpan::Before(44)).expect("replies");
     assert_eq!(page.msg_id, 32);
     assert_eq!(page.offset_id, 44);
     assert!(matches!(
@@ -155,8 +155,8 @@ fn a_group_with_join_to_send_allows_reading_without_posting() {
     let info = post(Some(GROUP)).expect("comment section");
     let thread =
         DiscussionPeer::from_forward(info, &forward((1 << 2) | (1 << 28))).expect("thread");
-    assert!(thread.needs_join());
-    assert!(thread.replies(None).is_some());
+    assert_eq!(thread.posting(), Posting::AfterJoining);
+    assert!(thread.replies(PageSpan::Latest).is_some());
     assert!(thread.send_text("Comment", 7).is_none());
 }
 
@@ -205,29 +205,34 @@ fn older_pages_and_refresh_keep_chronological_unique_rows() {
         post: None,
         root_messages: vec![],
         messages: vec![],
-        has_more: false,
-        can_send: true,
-        needs_join: false,
+        total: 0,
+        has_older: false,
+        has_newer: false,
+        posting: Posting::Allowed,
         status: DiscussionStatus::Loading,
         sent: 0,
     };
     view.merge_page(
         [row(5, Some(4)), row(4, Some(32)), row(4, Some(32))],
-        None,
+        PageSpan::Latest,
         4,
     );
-    assert!(view.has_more);
+    assert!(view.has_older);
     assert_eq!(view.messages[0].reply_to_id, None);
     assert_eq!(view.messages[1].reply_to_id, Some(4));
     assert_eq!(view.messages[1].reply_preview.as_deref(), Some("msg 4"));
-    view.merge_page([row(4, None), row(3, None), row(2, None)], Some(4), 4);
-    assert!(!view.has_more);
-    view.merge_page([row(6, None), row(4, None)], None, 4);
+    view.merge_page(
+        [row(4, None), row(3, None), row(2, None)],
+        PageSpan::Before(4),
+        4,
+    );
+    assert!(!view.has_older);
+    view.merge_page([row(6, None), row(4, None)], PageSpan::Latest, 4);
     let ids: Vec<i64> = view.messages.iter().map(|m| m.id).collect();
     assert_eq!(ids, [2, 3, 4, 6]);
-    view.merge_page([], None, 0);
+    view.merge_page([], PageSpan::Latest, 0);
     assert!(view.messages.is_empty());
-    assert!(!view.has_more);
+    assert!(!view.has_older);
 }
 
 fn reply(group: i64, parent: i32, root: Option<i32>) -> enums::Message {

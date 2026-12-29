@@ -37,6 +37,7 @@ mod photo_request;
 mod presentation;
 #[cfg(feature = "preview")]
 mod preview;
+mod reading_order;
 mod schedule_picker;
 mod scheduled_view;
 mod search_header;

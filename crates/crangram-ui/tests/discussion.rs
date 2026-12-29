@@ -10,9 +10,10 @@ mod support;
 
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
+use coroflow::MutableStateFlow;
 use crangram_client::{
     AppSnapshot, ChatId, ChatMessage, ClientCommand, DeliveryState, Discussion, DiscussionAction,
-    DiscussionStatus, DiscussionTarget, MessageAttachment, PostComments,
+    DiscussionStatus, DiscussionTarget, MessageAttachment, PostComments, Posting,
 };
 use cranpose::prelude::ImeAction;
 use support::{SENT, conversation, render};
@@ -85,9 +86,10 @@ fn with_comments(status: DiscussionStatus) -> AppSnapshot {
         post: Some(SENT.into()),
         root_messages: vec![root_post],
         messages: vec![sample_comment(71, "Alex", "Example reply", "12:05")],
-        can_send: true,
-        needs_join: false,
-        has_more: true,
+        total: 2,
+        has_older: true,
+        has_newer: false,
+        posting: Posting::Allowed,
         sent: 0,
         status,
     }));
@@ -168,7 +170,7 @@ fn a_comment_uses_the_thread_and_never_the_channel_composer() {
 #[test]
 fn read_only_discussion_has_no_composer() {
     let mut snapshot = with_comments(DiscussionStatus::Ready);
-    Arc::make_mut(snapshot.discussion.as_mut().expect("discussion")).can_send = false;
+    Arc::make_mut(snapshot.discussion.as_mut().expect("discussion")).posting = Posting::Closed;
     let mut robot = render(snapshot, |_| {});
     robot.find_by_text("Example reply").assert_exists();
     assert!(!robot.find_by_tag("discussion-input").exists());
@@ -180,8 +182,7 @@ fn join_to_send_discussion_offers_join_button() {
     let sink = Rc::clone(&joined);
     let mut snapshot = with_comments(DiscussionStatus::Ready);
     let disc = Arc::make_mut(snapshot.discussion.as_mut().expect("discussion"));
-    disc.can_send = false;
-    disc.needs_join = true;
+    disc.posting = Posting::AfterJoining;
     let mut robot = render(snapshot, move |cmd| {
         if let ClientCommand::Discussion(target, DiscussionAction::JoinGroup) = cmd
             && target == THREAD
@@ -405,4 +406,208 @@ fn the_comment_header_keeps_the_frost_under_the_refresh_control() {
         );
         header_blur::check_header(&mut robot, "discussion-refresh", insets.top);
     }
+}
+
+const FRAME: u64 = 16_666_667;
+const POST: &str = "The post of the day";
+
+fn opening() -> AppSnapshot {
+    let mut snapshot = with_comments(DiscussionStatus::Loading);
+    let view = Arc::make_mut(snapshot.discussion.as_mut().expect("a thread"));
+    view.root_messages[0].text = POST.into();
+    view.root_id = None;
+    view.messages.clear();
+    view.total = 30;
+    view.has_older = false;
+    view.posting = Posting::Unknown;
+    snapshot
+}
+
+fn thread(snapshot: &mut AppSnapshot) -> &mut Discussion {
+    Arc::make_mut(snapshot.discussion.as_mut().expect("a thread"))
+}
+
+fn page(ids: std::ops::Range<i64>) -> Vec<ChatMessage> {
+    ids.map(|id| sample_comment(id, "Alex", &format!("Comment {id}"), "12:05"))
+        .collect()
+}
+
+type Actions = Rc<RefCell<Vec<DiscussionAction>>>;
+
+/// Opens the thread of `snapshot` over its channel, as a tap on the comments does.
+fn live(snapshot: &AppSnapshot) -> (support::Robot, MutableStateFlow<AppSnapshot>, Actions) {
+    let mut before = snapshot.clone();
+    before.discussion = None;
+    let updates = MutableStateFlow::new(before.clone());
+    let actions = Actions::default();
+    let sink = Rc::clone(&actions);
+    let commands = crangram_ui::PreviewCommands::new(move |command| {
+        if let ClientCommand::Discussion(_, action) = command {
+            sink.borrow_mut().push(action);
+        }
+    })
+    .with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(before, commands, None);
+    updates.set(snapshot.clone());
+    settle(&mut robot);
+    (robot, updates, actions)
+}
+
+// The ring of a page that loads never rests, so the time for the other motion is counted.
+fn settle(robot: &mut support::Robot) {
+    for _ in 0..60 {
+        robot.advance_time(FRAME);
+    }
+}
+
+// One look at the screen: a finder lets time pass before it looks.
+fn top_now(robot: &mut support::Robot, text: &str) -> Option<f32> {
+    robot
+        .get_all_rects()
+        .iter()
+        .find(|(_, label)| label.as_deref() == Some(text))
+        .map(|(rect, _)| rect.y)
+}
+
+#[test]
+fn the_post_holds_still_while_its_comments_load() {
+    let mut snapshot = opening();
+    let (mut robot, updates, _) = live(&snapshot);
+    let rest = top_now(&mut robot, POST).expect("the post");
+    let input = robot.find_by_tag("discussion-input").bounds();
+    let input = input.expect("the input is here from the start").y;
+    let mut arrive = |robot: &mut support::Robot, step: &str, change: fn(&mut Discussion)| {
+        change(thread(&mut snapshot));
+        updates.set(snapshot.clone());
+        for frame in 0..20 {
+            robot.advance_time(FRAME);
+            let now = top_now(robot, POST).expect("the post stays on screen");
+            assert!(
+                (now - rest).abs() < 0.5,
+                "{step}, frame {frame}: the post jumped from {rest} to {now}"
+            );
+        }
+        let now = robot.find_by_tag("discussion-input").bounds();
+        assert_eq!(now.expect("the input").y, input, "{step}: the input moved");
+    };
+    arrive(&mut robot, "the group answers", |view| {
+        view.root_id = Some(32);
+        view.posting = Posting::Allowed;
+    });
+    arrive(&mut robot, "the comments come", |view| {
+        view.messages = page(100..130);
+        view.status = DiscussionStatus::Ready;
+    });
+    let comment = top_now(&mut robot, "Comment 100").expect("the first comment");
+    assert!(comment > rest, "comments follow below the post");
+}
+
+#[test]
+fn a_page_slides_in_and_stays_until_it_has_left() {
+    let mut snapshot = channel();
+    let (mut robot, updates, _) = live(&snapshot);
+    snapshot.discussion = opening().discussion;
+    updates.set(snapshot.clone());
+    robot.advance_time(FRAME);
+    robot.advance_time(FRAME);
+    let x = |robot: &mut support::Robot| {
+        let rects = robot.get_all_rects();
+        let post = rects.iter().find(|(_, text)| text.as_deref() == Some(POST));
+        post.map(|(rect, _)| rect.x)
+    };
+    let start = x(&mut robot).expect("the page is on its way");
+    settle(&mut robot);
+    let rest = x(&mut robot).expect("the page is open");
+    assert!(start > rest + 4.0, "the page came from {start} to {rest}");
+
+    snapshot.discussion = None;
+    updates.set(snapshot);
+    robot.advance_time(FRAME);
+    robot.advance_time(FRAME);
+    assert!(x(&mut robot).is_some(), "the page left at once");
+    settle(&mut robot);
+    assert!(x(&mut robot).is_none(), "the page is still here");
+}
+
+#[test]
+fn a_draft_survives_the_answer_that_names_the_group() {
+    let mut snapshot = opening();
+    let view = thread(&mut snapshot);
+    view.target.post_id = None;
+    view.group_chat = None;
+    let (mut robot, updates, _) = live(&snapshot);
+    assert!(robot.find_by_tag("discussion-input").click());
+    assert!(robot.shell_mut().on_paste("Written early"));
+    robot.wait_for_idle();
+    let view = thread(&mut snapshot);
+    view.group_chat = Some(ChatId::Channel(GROUP));
+    view.posting = Posting::Allowed;
+    view.status = DiscussionStatus::Ready;
+    updates.set(snapshot);
+    settle(&mut robot);
+    let draft = robot.shell_mut().ime_editor_state().expect("the draft");
+    assert_eq!(draft.text, "Written early");
+}
+
+#[test]
+fn a_long_thread_loads_on_while_it_is_read() {
+    let mut snapshot = opening();
+    let view = thread(&mut snapshot);
+    view.messages = page(100..140);
+    view.total = 90;
+    view.has_newer = true;
+    view.posting = Posting::Allowed;
+    view.status = DiscussionStatus::Ready;
+    let (mut robot, updates, actions) = live(&snapshot);
+    assert!(actions.borrow().is_empty(), "{:?}", actions.borrow());
+
+    let asked = |actions: &Actions, kind: fn(&DiscussionAction) -> bool| {
+        actions
+            .borrow()
+            .iter()
+            .filter(|action| kind(action))
+            .count()
+    };
+    let is_newer = |action: &DiscussionAction| matches!(action, DiscussionAction::Newer);
+    for _ in 0..12 {
+        robot.drag(240.0, 640.0, 240.0, 120.0);
+        settle(&mut robot);
+    }
+    assert_eq!(asked(&actions, is_newer), 1, "one page at a time");
+
+    // The next page comes in below. The reader stays where they are.
+    let last = top_now(&mut robot, "Comment 139").expect("the end of the page");
+    let view = thread(&mut snapshot);
+    view.messages.extend(page(140..180));
+    updates.set(snapshot.clone());
+    settle(&mut robot);
+    let now = top_now(&mut robot, "Comment 139").expect("the comment is still on screen");
+    assert!((now - last).abs() < 0.5, "it moved from {last} to {now}");
+}
+
+#[test]
+fn the_arrow_brings_the_newest_page_and_goes_to_its_end() {
+    let mut snapshot = opening();
+    let view = thread(&mut snapshot);
+    view.messages = page(100..140);
+    view.total = 200;
+    view.has_newer = true;
+    view.posting = Posting::Allowed;
+    view.status = DiscussionStatus::Ready;
+    let (mut robot, updates, actions) = live(&snapshot);
+    assert!(robot.find_by_tag("scroll-to-newest").click());
+    settle(&mut robot);
+    assert!(
+        matches!(actions.borrow().as_slice(), [DiscussionAction::Latest]),
+        "{:?}",
+        actions.borrow()
+    );
+    let view = thread(&mut snapshot);
+    view.messages = page(260..300);
+    (view.has_older, view.has_newer) = (true, false);
+    updates.set(snapshot);
+    robot.wait_for_motion();
+    assert!(top_now(&mut robot, "Comment 299").is_some(), "the end");
+    assert!(top_now(&mut robot, "Comment 100").is_none());
+    assert_eq!(actions.borrow().len(), 1, "{:?}", actions.borrow());
 }

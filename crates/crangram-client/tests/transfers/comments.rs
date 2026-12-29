@@ -1,0 +1,234 @@
+//! The comments of a channel post through the public client and the in-memory data center.
+
+use std::sync::{Arc, Mutex};
+
+use crangram_client::{
+    ChatId, ClientCommand, Discussion, DiscussionAction, DiscussionStatus, DiscussionTarget,
+    Posting, TelegramClient,
+};
+use crangram_tl::{
+    TlDeserialize, TlSerialize, TlWriter,
+    api::{enums, functions, types},
+};
+
+use super::support::{Reply, SignedIn, blobs::lock, calls};
+
+const CHANNEL: i64 = 45;
+const GROUP: i64 = 91;
+const POST: i32 = 9;
+const ROOT: i32 = 32;
+const COMMENTS: i32 = 90;
+const PAGE: i32 = 40;
+const THREAD: DiscussionTarget = DiscussionTarget {
+    channel_id: CHANNEL,
+    post_id: Some(POST),
+};
+
+fn message(peer: i64, id: i32, replies: Option<types::MessageReplies>) -> enums::Message {
+    let mut wire = TlWriter::new();
+    wire.write_u32(types::Message::CONSTRUCTOR_ID);
+    wire.write_u32(replies.as_ref().map_or(0, |_| 1 << 23 | 1 << 14));
+    wire.write_u32(0);
+    wire.write_i32(id);
+    types::PeerChannel { channel_id: peer }.serialize_boxed(&mut wire);
+    wire.write_i32(1_700_000_000 + id);
+    wire.write_str(&format!("Text {id}"));
+    if let Some(info) = replies {
+        info.serialize_boxed(&mut wire);
+    }
+    enums::Message::from_bytes(wire.as_slice()).expect("a message")
+}
+
+fn chat(id: i64, title: &str, kind: u32) -> enums::Chat {
+    let mut wire = TlWriter::new();
+    wire.write_u32(types::Channel::CONSTRUCTOR_ID);
+    wire.write_u32(1 << 13 | kind);
+    wire.write_u32(0);
+    wire.write_i64(id);
+    wire.write_i64(123);
+    wire.write_str(title);
+    types::ChatPhotoEmpty.serialize_boxed(&mut wire);
+    wire.write_i32(1);
+    enums::Chat::from_bytes(wire.as_slice()).expect("a chat")
+}
+
+fn chats() -> Vec<enums::Chat> {
+    vec![
+        chat(CHANNEL, "News", 1 << 5),
+        chat(GROUP, "Study group", 1 << 8),
+    ]
+}
+
+fn page(messages: Vec<enums::Message>, count: i32) -> Reply {
+    Reply::Result(
+        types::messages::ChannelMessages {
+            inexact: false,
+            pts: 1,
+            count,
+            offset_id_offset: None,
+            messages,
+            topics: vec![],
+            chats: chats(),
+            users: vec![],
+        }
+        .to_bytes(),
+    )
+}
+
+/// The comments that Telegram gives for an ID and a shift from it. It counts from the newest one.
+fn replies(query: &functions::messages::GetReplies) -> Reply {
+    let ids: Vec<i32> = (ROOT + 1..=ROOT + COMMENTS).rev().collect();
+    let start = match query.offset_id {
+        0 => 0,
+        id => ids.iter().take_while(|other| **other >= id).count() as i32,
+    };
+    let first = (start + query.add_offset).max(0) as usize;
+    let last = (start + query.add_offset + query.limit).max(0) as usize;
+    let picked = &ids[first.min(ids.len())..last.min(ids.len())];
+    page(
+        picked.iter().map(|id| message(GROUP, *id, None)).collect(),
+        COMMENTS,
+    )
+}
+
+#[derive(Default)]
+struct Thread {
+    pages: Mutex<Vec<(i32, i32)>>,
+}
+
+fn open_channel(thread: &Arc<Thread>, answers: bool) -> SignedIn {
+    let log = Arc::clone(thread);
+    let mut app = SignedIn::new(move |query| {
+        if calls::<functions::messages::GetHistory>(query) {
+            let info = types::MessageReplies {
+                comments: true,
+                channel_id: Some(GROUP),
+                replies: COMMENTS,
+                replies_pts: 1,
+                recent_repliers: None,
+                max_id: None,
+                read_max_id: None,
+            };
+            return page(vec![message(CHANNEL, POST, Some(info))], 1);
+        }
+        if !answers {
+            return Reply::Silence;
+        }
+        if calls::<functions::messages::GetDiscussionMessage>(query) {
+            return Reply::Result(
+                types::messages::DiscussionMessage {
+                    messages: vec![message(GROUP, ROOT, None)],
+                    max_id: None,
+                    read_inbox_max_id: None,
+                    read_outbox_max_id: None,
+                    unread_count: 0,
+                    chats: chats(),
+                    users: vec![],
+                }
+                .to_bytes(),
+            );
+        }
+        if calls::<functions::messages::GetReplies>(query) {
+            let query = functions::messages::GetReplies::from_bytes(query).expect("a query");
+            lock(&log.pages).push((query.offset_id, query.add_offset));
+            return replies(&query);
+        }
+        Reply::unknown()
+    });
+    let channel = ChatId::Channel(CHANNEL);
+    app.client.dispatch(ClientCommand::OpenChat(Some(channel)));
+    assert!(app.tick_until(|client| !client.snapshot().active_messages.is_empty()));
+    app.client
+        .dispatch(ClientCommand::Discussion(THREAD, DiscussionAction::Open));
+    app.client.tick();
+    app
+}
+
+fn view(client: &TelegramClient) -> Arc<Discussion> {
+    client.snapshot().discussion.expect("an open thread")
+}
+
+fn ids(view: &Discussion) -> Vec<i64> {
+    view.messages.iter().map(|comment| comment.id).collect()
+}
+
+fn comments(range: std::ops::RangeInclusive<i32>) -> Vec<i64> {
+    range.map(|at| i64::from(ROOT + at)).collect()
+}
+
+#[test]
+fn an_opened_thread_shows_what_the_channel_told_before_any_answer() {
+    let app = open_channel(&Arc::default(), false);
+    let view = view(&app.client);
+    assert_eq!(view.group_chat, Some(ChatId::Channel(GROUP)));
+    assert_eq!(view.title, "Study group");
+    assert_eq!(view.total, COMMENTS as usize);
+    assert_eq!(view.root_messages[0].text, format!("Text {POST}"));
+    assert_eq!(view.posting, Posting::Unknown);
+    assert_eq!(view.status, DiscussionStatus::Loading);
+}
+
+#[test]
+fn a_thread_loads_from_its_first_comment_and_goes_on_without_a_gap() {
+    let thread = Arc::new(Thread::default());
+    let mut app = open_channel(&thread, true);
+    let mut read = |action: Option<DiscussionAction>, last: i32| {
+        if let Some(action) = action {
+            app.client
+                .dispatch(ClientCommand::Discussion(THREAD, action));
+        }
+        let end = i64::from(ROOT + last);
+        assert!(
+            app.tick_until(|client| view(client).messages.last().map(|m| m.id) == Some(end)),
+            "comment {last} never came: {:?}",
+            view(&app.client).status
+        );
+        view(&app.client)
+    };
+    let first = read(None, PAGE);
+    assert_eq!(ids(&first), comments(1..=PAGE));
+    assert_eq!((first.has_older, first.has_newer), (false, true));
+    assert_eq!(first.posting, Posting::Allowed);
+
+    let second = read(Some(DiscussionAction::Newer), 2 * PAGE);
+    assert_eq!(ids(&second), comments(1..=2 * PAGE));
+    let all = read(Some(DiscussionAction::Newer), COMMENTS);
+    assert_eq!(ids(&all), comments(1..=COMMENTS));
+    assert_eq!((all.has_older, all.has_newer), (false, false));
+    assert_eq!(
+        *lock(&thread.pages),
+        [
+            (ROOT + 1, -PAGE),
+            (ROOT + PAGE + 1, -PAGE),
+            (ROOT + 2 * PAGE + 1, -PAGE)
+        ]
+    );
+}
+
+#[test]
+fn the_newest_page_replaces_a_run_that_does_not_reach_it() {
+    let mut app = open_channel(&Arc::default(), true);
+    let loaded = |app: &mut SignedIn, count: usize, last: i32| {
+        let end = i64::from(ROOT + last);
+        app.tick_until(|client| {
+            let view = view(client);
+            view.messages.len() == count && view.messages.last().map(|m| m.id) == Some(end)
+        })
+    };
+    assert!(loaded(&mut app, PAGE as usize, PAGE));
+    let act = |app: &mut SignedIn, action| {
+        app.client
+            .dispatch(ClientCommand::Discussion(THREAD, action));
+    };
+    act(&mut app, DiscussionAction::Latest);
+    assert!(loaded(&mut app, PAGE as usize, COMMENTS));
+    let newest = view(&app.client);
+    assert_eq!(ids(&newest), comments(COMMENTS - PAGE + 1..=COMMENTS));
+    assert_eq!((newest.has_older, newest.has_newer), (true, false));
+    act(&mut app, DiscussionAction::Older);
+    assert!(loaded(&mut app, 2 * PAGE as usize, COMMENTS));
+    assert_eq!(
+        ids(&view(&app.client)),
+        comments(COMMENTS - 2 * PAGE + 1..=COMMENTS)
+    );
+}
