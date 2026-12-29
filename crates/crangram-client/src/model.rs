@@ -1547,6 +1547,8 @@ pub struct AppSnapshot {
     pub forum_topics: Vec<ForumTopicSummary>,
     /// Availability of the next page for the active forum.
     pub forum_paging: crate::ForumPaging,
+    /// Forum management status (create/edit/pin/reorder/delete/hide General).
+    pub forum_manage: crate::ForumManageState,
     /// Selected forum topic ID when filtering a forum supergroup (`None` = All topics).
     pub active_forum_topic_id: Option<i32>,
     /// Remote `@username` / contact search results for `NewChatDialog`.
@@ -2130,6 +2132,35 @@ pub enum ClientCommand {
     RefreshForumTopics(ChatId),
     /// Requests the next topic page or retries a failed request in the visible forum.
     LoadMoreForumTopics(ChatId),
+    /// Creates a new forum topic (`messages.createForumTopic`).
+    CreateForumTopic(crate::CreateTopicDraft),
+    /// Edits a forum topic's title, icon, closed state, or General visibility (`messages.editForumTopic`).
+    EditForumTopic(crate::EditTopicDraft),
+    /// Pins or unpins a forum topic (`messages.updatePinnedForumTopic`).
+    PinForumTopic {
+        /// Target forum supergroup chat.
+        chat: ChatId,
+        /// Topic root ID.
+        topic_id: i32,
+        /// Pin or unpin action.
+        action: crate::TopicPinAction,
+    },
+    /// Moves a pinned forum topic up or down in the pinned list (`messages.reorderPinnedForumTopics`).
+    MovePinnedForumTopic {
+        /// Target forum supergroup chat.
+        chat: ChatId,
+        /// Pinned topic root ID.
+        topic_id: i32,
+        /// Direction to swap in the pinned order.
+        direction: crate::PinnedTopicMove,
+    },
+    /// Deletes a forum topic and its history (`messages.deleteTopicHistory`).
+    DeleteForumTopic {
+        /// Target forum supergroup chat.
+        chat: ChatId,
+        /// Non-General topic root ID.
+        topic_id: i32,
+    },
     /// Accepts a pending incoming Secret Chat request.
     AcceptSecretChat {
         /// Secret chat ID.

@@ -75,6 +75,7 @@ pub(crate) struct MessagesSlice {
     pub(crate) message_read_by: Option<MessageReadByState>,
     pub(crate) forum_topics: Arc<[ForumTopicSummary]>,
     pub(crate) forum_paging: crangram_client::ForumPaging,
+    pub(crate) forum_manage: crangram_client::ForumManageState,
     pub(crate) active_forum_topic_id: Option<i32>,
 }
 
@@ -151,6 +152,7 @@ fn messages_slice_from(snap: &AppSnapshot) -> MessagesSlice {
         message_read_by: snap.message_read_by.clone(),
         forum_topics: Arc::from(snap.forum_topics.as_slice()),
         forum_paging: snap.forum_paging,
+        forum_manage: snap.forum_manage.clone(),
         active_forum_topic_id: snap.active_forum_topic_id,
     }
 }

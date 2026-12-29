@@ -17,6 +17,12 @@ pub use fact_check::MessageFactCheck;
 pub mod forum;
 mod forum_list;
 pub use forum_list::{ForumList, ForumPaging, ForumRequest};
+pub mod forum_manage;
+pub use forum_manage::{
+    CreateTopicDraft, EditTopicDraft, ForumManageState, GeneralTopicVisibility,
+    MAX_TOPIC_TITLE_CHARS, PinnedTopicMove, TOPIC_ICON_COLORS, TopicClosedState, TopicPinAction,
+    is_general_topic, move_pinned_topic_order, validate_topic_title,
+};
 mod saved;
 pub use saved::{
     SavedAction, SavedBrowser, SavedFilter, SavedHistory, SavedOffset, SavedReaction, SavedSource,

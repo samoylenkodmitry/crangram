@@ -123,6 +123,7 @@ pub(crate) fn conversation() -> AppSnapshot {
         poll_voters: None,
         forum_topics: vec![],
         forum_paging: crangram_client::ForumPaging::Complete,
+        forum_manage: Default::default(),
         active_forum_topic_id: None,
         contact_search_results: vec![],
         pending_export: None,
