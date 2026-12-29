@@ -243,7 +243,7 @@ pub(crate) fn DialogRows(spec: DialogRowsSpec, ctx: DialogRowsContext) {
                                         idx,
                                         order,
                                         ctx,
-                                    )
+                                    );
                                 });
                             } else {
                                 let chat = chats[idx - above].clone();
@@ -294,9 +294,9 @@ fn ChatRow(
         },
         move |chat_id| {
             if let Some(id) = message_id {
-                ctx.vm.get().on_open_hit(chat_id, id)
+                ctx.vm.get().on_open_hit(chat_id, id);
             } else {
-                ctx.vm.get().on_open_chat(chat_id)
+                ctx.vm.get().on_open_chat(chat_id);
             }
         },
         move || ctx.quick_actions.set(menu_chat.clone()),

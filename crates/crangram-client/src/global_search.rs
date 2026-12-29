@@ -1,6 +1,7 @@
 //! Query scope and page state for Telegram message search across chats.
-use crate::{ChatId, DialogSummary, HistoryDay, SearchKind, SearchPhase};
 use std::sync::Arc;
+
+use crate::{ChatId, DialogSummary, HistoryDay, SearchKind, SearchPhase};
 
 /// Telegram peer categories. Supergroups belong to Groups.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

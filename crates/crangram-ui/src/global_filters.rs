@@ -1,11 +1,4 @@
 //! Server filters for the search field in the chat list.
-use crate::{
-    presentation::DialogListViewModel,
-    schedule_picker::{DayPicker, PickerDialog},
-    search_filters::{FilterRow, KINDS},
-    theme::{CrangramPalette, text_style},
-    widgets::{PillButton, PillButtonEnabled},
-};
 use crangram_client::{
     GlobalFilters, HistoryDay, SearchFolder, SearchKind, SearchPeers, schedule_now,
 };
@@ -18,6 +11,14 @@ use cranpose::{
     text::FontWeight,
 };
 use cranpose_coroflow::Handle;
+
+use crate::{
+    presentation::DialogListViewModel,
+    schedule_picker::{DayPicker, PickerDialog},
+    search_filters::{FilterRow, KINDS},
+    theme::{CrangramPalette, text_style},
+    widgets::{PillButton, PillButtonEnabled},
+};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Picker {
@@ -39,7 +40,14 @@ const FOLDERS: &[(SearchFolder, &str)] = &[
     (SearchFolder::Archive, "Archive"),
 ];
 
-fn label<T: PartialEq>(choices: &[(T, &'static str)], selected: T) -> &'static str {
+fn label<T: Default + PartialEq>(
+    name: &'static str,
+    choices: &[(T, &'static str)],
+    selected: T,
+) -> &'static str {
+    if selected == T::default() {
+        return name;
+    }
     choices
         .iter()
         .find(|(value, _)| *value == selected)
@@ -78,18 +86,17 @@ pub(crate) fn GlobalFiltersBar(
             .test_tag("global-filters"),
         RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(6.0)),
         move || {
-            let focus = focus.clone();
             for (which, tag, name, active) in [
                 (
                     Picker::Peers,
                     "global-peers",
-                    label(PEERS, filters.peers).to_owned(),
+                    label("Chats", PEERS, filters.peers).to_owned(),
                     filters.peers != SearchPeers::All,
                 ),
                 (
                     Picker::Kind,
                     "global-kind",
-                    label(KINDS, filters.kind).to_owned(),
+                    label("Type", KINDS, filters.kind).to_owned(),
                     filters.kind != SearchKind::All,
                 ),
                 (
@@ -101,11 +108,10 @@ pub(crate) fn GlobalFiltersBar(
                 (
                     Picker::Folder,
                     "global-folder",
-                    label(FOLDERS, filters.folder).to_owned(),
+                    label("Folder", FOLDERS, filters.folder).to_owned(),
                     filters.folder != SearchFolder::All,
                 ),
             ] {
-                let focus = focus.clone();
                 PillButton(
                     name,
                     if active {
@@ -148,13 +154,13 @@ pub(crate) fn GlobalFiltersBar(
             Column(panel.padding(10.0), ColumnSpec::new(), move || {
                 match which {
                     Picker::Peers => Options(PEERS, filters.peers, palette, move |peers| {
-                        apply(GlobalFilters { peers, ..filters })
+                        apply(GlobalFilters { peers, ..filters });
                     }),
                     Picker::Folder => Options(FOLDERS, filters.folder, palette, move |folder| {
-                        apply(GlobalFilters { folder, ..filters })
+                        apply(GlobalFilters { folder, ..filters });
                     }),
                     Picker::Kind => Options(KINDS, filters.kind, palette, move |kind| {
-                        apply(GlobalFilters { kind, ..filters })
+                        apply(GlobalFilters { kind, ..filters });
                     }),
                     Picker::Dates => {}
                 }
@@ -277,7 +283,7 @@ fn DateRange(
                                                 through: None,
                                                 ..current
                                             },
-                                        })
+                                        });
                                     },
                                 );
                             }

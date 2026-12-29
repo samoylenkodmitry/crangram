@@ -675,14 +675,14 @@ impl TelegramClient {
             }
             ClientCommand::LoadOlderHistory => sync::handle_load_older_history(self),
             ClientCommand::Search(query) => {
-                global_search::start(self, query, crate::GlobalFilters::default())
+                global_search::start(self, query, crate::GlobalFilters::default());
             }
             ClientCommand::SearchScoped { query, filters } => {
-                global_search::start(self, query, filters)
+                global_search::start(self, query, filters);
             }
             ClientCommand::LoadMoreGlobal(cursor) => global_search::more(self, cursor),
             ClientCommand::OpenGlobalHit { chat, message_id } => {
-                global_search::open(self, chat, message_id)
+                global_search::open(self, chat, message_id);
             }
             ClientCommand::SearchContacts(query) => sync::handle_search_contacts(self, query),
             ClientCommand::SendText {

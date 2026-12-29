@@ -1,5 +1,4 @@
 //! Global search against an in-memory Telegram data center.
-use crate::support::{CHAT, Reply, SignedIn, history, photo};
 use crangram_client::{
     ChatId, ClientCommand, GlobalFilters, HistoryDay, SearchFolder, SearchKind, SearchPeers,
     SearchPhase,
@@ -13,6 +12,8 @@ use crangram_tl::{
     },
 };
 
+use crate::support::{CHAT, Reply, SignedIn, history, photo};
+
 const DATE: i32 = 1_780_000_000;
 
 fn page(rows: &[(i64, i32)], next_rate: Option<i32>, count: i32) -> Reply {
@@ -23,7 +24,7 @@ fn page(rows: &[(i64, i32)], next_rate: Option<i32>, count: i32) -> Reply {
         if let enums::Message::Message(m) = &mut result.messages[0] {
             m.peer_id = enums::Peer::User(types::PeerUser { user_id });
             m.date = DATE - id;
-            m.message = format!("Comet {id}");
+            m.message = format!("Observations\nCOMET {id}");
         }
         messages.extend(result.messages);
     }
@@ -110,6 +111,8 @@ fn pages_keep_each_message_scope_and_rank_then_fall_back_to_the_last_date() {
             .collect::<Vec<_>>(),
         [(CHAT, 18), (CHAT, 12), (ChatId::User(81), 12)]
     );
+    assert_eq!(result.hits[0].dialog.preview, "COMET 18");
+    assert_eq!(result.hits[0].dialog.folder_id, 1);
     let first = result.next.expect("first continuation");
     app.client.dispatch(ClientCommand::LoadMoreGlobal(first));
     app.client.dispatch(ClientCommand::LoadMoreGlobal(first));
@@ -168,7 +171,7 @@ fn opening_an_exact_result_leaves_an_unrelated_topic_and_stale_taps_do_nothing()
 }
 
 #[test]
-fn a_repeated_page_ends_search_even_when_the_total_is_inexact() {
+fn a_repeated_page_ends_search_even_when_the_reported_total_is_larger() {
     let mut app = SignedIn::new(move |wire| {
         if SearchGlobal::from_bytes(wire).is_ok() {
             return page(&[(77, 12)], Some(30), 99);

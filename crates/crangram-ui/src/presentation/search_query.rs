@@ -8,7 +8,7 @@ use crate::data::TelegramRepository;
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(250);
 
 pub(crate) fn search_queries(input: impl Flow<Item = String>) -> impl Flow<Item = String> {
-    scoped_queries(input.map(|text| (text, ()))).map(|(text, _)| text)
+    scoped_queries(input.map(|text| (text, ()))).map(|(text, ())| text)
 }
 
 pub(super) fn scoped_queries<T: Clone + PartialEq + 'static>(

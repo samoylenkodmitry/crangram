@@ -1,16 +1,18 @@
 //! Global message search keeps local matches while each remote page loads.
+use std::{collections::HashSet, sync::Arc};
+
+use crangram_tl::{
+    TlDeserialize,
+    api::{enums, functions, types},
+};
+use cranpose_services::unix_time_secs;
+
 use super::{PendingRpc, TelegramClient, chat_tools, expressions, messaging, sync};
 use crate::{
     AuthStage, ChatId, DialogSummary, DirtySlices, GlobalCursor, GlobalFilters, GlobalHit,
     GlobalSearch, SearchPeers, SearchPhase,
     updates::{extract_chat_message, message_date, message_preview},
 };
-use crangram_tl::{
-    TlDeserialize,
-    api::{enums, functions, types},
-};
-use cranpose_services::unix_time_secs;
-use std::{collections::HashSet, sync::Arc};
 
 const PAGE_SIZE: i32 = 20;
 
@@ -121,6 +123,7 @@ pub(super) fn receive(c: &mut TelegramClient, body: &[u8]) {
         .iter()
         .map(|h| (h.dialog.id, h.message_id))
         .collect();
+    let needle = c.dialog_search.query.to_lowercase();
     let now_secs = unix_time_secs() as i32;
     for msg in &messages {
         if let Some(extracted) = extract_chat_message(msg, &c.users, &c.chats, now_secs)
@@ -129,7 +132,8 @@ pub(super) fn receive(c: &mut TelegramClient, body: &[u8]) {
         {
             let chat_id = extracted.chat;
             let chat_msg = extracted.message;
-            let title = c.dialogs.get(&chat_id.stable_key()).map_or_else(
+            let source = c.dialogs.get(&chat_id.stable_key());
+            let title = source.map_or_else(
                 || messaging::dialog_title_for(c, chat_id),
                 |d| d.title.clone(),
             );
@@ -137,7 +141,12 @@ pub(super) fn receive(c: &mut TelegramClient, body: &[u8]) {
                 id: chat_id,
                 title,
                 username: None,
-                preview: message_preview(&chat_msg),
+                preview: chat_msg
+                    .text
+                    .lines()
+                    .map(str::trim)
+                    .find(|line| line.to_lowercase().contains(&needle))
+                    .map_or_else(|| message_preview(&chat_msg), crate::updates::preview_line),
                 time_label: chat_msg.time_label,
                 last_date: chat_msg.date,
                 unread_count: 0,
@@ -152,7 +161,10 @@ pub(super) fn receive(c: &mut TelegramClient, body: &[u8]) {
                 draft: None,
                 avatar_color: (chat_id.stable_key().unsigned_abs() % 8) as u8,
                 avatar_bytes: c.avatar_cache.get(&chat_id.stable_key()).cloned(),
-                folder_id: 0,
+                folder_id: source.map_or_else(
+                    || c.dialog_search.filters.folder_id().unwrap_or_default(),
+                    |d| d.folder_id,
+                ),
                 supports_calls: matches!(chat_id, ChatId::User(_)),
                 access_hash: c.access_hash_for(chat_id),
                 is_channel: matches!(chat_id, ChatId::Channel(cid) if c.chats.get(&cid).is_some_and(|r| r.is_broadcast)),
