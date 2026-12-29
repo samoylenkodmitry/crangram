@@ -7,6 +7,7 @@ mod admin_log_dialog;
 mod app;
 mod arrivals;
 mod auth_view;
+mod bot_interactions_ui;
 mod calendar_days;
 mod call_view;
 mod chat_bars;

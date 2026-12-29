@@ -27,6 +27,7 @@ mod verification;
 mod admin_log;
 mod archive_snooze;
 mod blocked;
+mod bot_interactions;
 mod calendar;
 mod deep_link_preview;
 mod chat_settings;

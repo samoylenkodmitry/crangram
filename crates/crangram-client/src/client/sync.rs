@@ -195,6 +195,7 @@ pub(super) fn open_chat(
             fetch_history(c, chat_id, 0);
         }
     }
+    super::bot_interactions::on_open_chat(c, chat);
     c.mark_dirty_slices(DirtySlices::ACTIVE_CHAT.union(DirtySlices::MESSAGES));
 }
 
@@ -1631,6 +1632,12 @@ pub(crate) fn ingest_message(
     }
     super::chat_settings::record_own_protection(c, &extracted);
     if let enums::Message::Message(m) = msg {
+        super::bot_interactions::ingest_message_markup(
+            c,
+            extracted.chat,
+            extracted.message.id,
+            m.reply_markup.as_ref(),
+        );
         if let Some(wp_id) = pending_webpage_id(m.media.as_ref()) {
             c.pending_webpages
                 .entry(wp_id)
