@@ -109,6 +109,7 @@ pub(crate) fn conversation() -> AppSnapshot {
             ..crangram_client::PinnedListState::default()
         },
         in_chat_search: None,
+        saved_browser: None,
         member_directory: None,
         jump_target_message_id: None,
         chat_info: None,
@@ -123,6 +124,7 @@ pub(crate) fn conversation() -> AppSnapshot {
         active_forum_topic_id: None,
         contact_search_results: vec![],
         pending_export: None,
+        calendar: None,
         downloads: Default::default(),
         dark_theme_override: None,
         has_more_dialogs: false,

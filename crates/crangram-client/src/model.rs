@@ -129,7 +129,7 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
 
 /// Bitmask identifying which domains of [`AppSnapshot`] changed on a client tick.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct DirtySlices(u16);
+pub struct DirtySlices(u32);
 
 impl DirtySlices {
     /// No slices changed.
@@ -166,10 +166,12 @@ impl DirtySlices {
     pub const EXPRESSION: Self = Self(1 << 13);
     /// Scheduled message queue or delivery confirmation changed.
     pub const SCHEDULED: Self = Self(1 << 14);
+    /// History calendar markers changed.
+    pub const CALENDAR: Self = Self(1 << 16);
     /// A file loaded more of its parts, began or ended.
     pub const DOWNLOADS: Self = Self(1 << 15);
     /// Every snapshot domain changed.
-    pub const ALL: Self = Self(u16::MAX);
+    pub const ALL: Self = Self(u32::MAX);
 
     /// Returns whether no bits are set.
     #[must_use]
@@ -984,7 +986,7 @@ pub enum MessagePinAction {
 }
 
 /// Shared content tab shown inside the chat info drawer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SharedMediaTab {
     /// Still images.
     Photos,
@@ -1489,6 +1491,8 @@ pub struct AppSnapshot {
     pub pinned_list: PinnedListState,
     /// Active in-chat message search state for the open conversation.
     pub in_chat_search: Option<InChatSearchState>,
+    /// Saved Messages browser for the open conversation.
+    pub saved_browser: Option<crate::SavedBrowser>,
     /// Member results scoped to the open sender picker.
     pub member_directory: Option<MemberDirectory>,
     /// Target message ID requested via [`ClientCommand::JumpToMessage`] once loaded.
@@ -1519,6 +1523,8 @@ pub struct AppSnapshot {
     pub pending_export: Option<MediaExport>,
     /// The files that load to the disk now.
     pub downloads: Arc<[FileProgress]>,
+    /// Day markers for the visible calendar.
+    pub calendar: Option<Arc<crate::CalendarPage>>,
     /// Whether dark theme preference is enabled (`None` = follow OS).
     pub dark_theme_override: Option<bool>,
     /// Whether more dialogs are available on the server past the loaded slice.
@@ -1530,6 +1536,12 @@ pub struct AppSnapshot {
 /// User actions dispatched from `crangram-ui` into `TelegramClient`.
 #[derive(Clone, Debug)]
 pub enum ClientCommand {
+    /// Opens or retries a history calendar window.
+    LoadCalendar(crate::CalendarWindow),
+    /// Requests earlier days in the same window.
+    MoreCalendar(crate::CalendarWindow),
+    /// Drops the current window when its owner leaves.
+    CloseCalendar(crate::CalendarSource),
     /// Perform an action in a specific channel discussion.
     Discussion(DiscussionTarget, DiscussionAction),
     /// Act on a cloud chat's scheduled messages.
@@ -1888,6 +1900,8 @@ pub enum ClientCommand {
         /// Query associated with the displayed page.
         query: crate::ChatQuery,
     },
+    /// Browse Saved Messages by their original chat.
+    Saved(crate::SavedAction),
     /// Loads matching group members for the sender filter.
     SearchMembers {
         /// The current group.

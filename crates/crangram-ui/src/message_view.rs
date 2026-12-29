@@ -1,5 +1,7 @@
 // Conversation timeline pane with reversed layout, grouping, dividers, popovers, drafts, and composer.
 
+mod saved_sheet;
+
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeSet,
@@ -650,6 +652,8 @@ pub(crate) fn MessagePane(
 
     let is_active = state.active_chat == Some(chat_id);
     let msgs_slice = state.messages;
+    let saved_chat = is_active && msgs_slice.saved_chat == Some(chat_id);
+    let saved_browser = msgs_slice.saved_browser;
     let messages_arc = msgs_slice.active_messages;
     let is_group = matches!(chat_id, ChatId::Group(_) | ChatId::Channel(_));
     let is_broadcast_channel = dialog.as_ref().is_some_and(|d| d.is_channel);
@@ -693,6 +697,7 @@ pub(crate) fn MessagePane(
         .get();
     if let Some(day) = selected_day {
         crate::schedule_picker::HistoryCalendar(
+            crate::calendar_days::CalendarOwner::Chat(chat_id, vm),
             day,
             palette,
             move || vm.get().on_history_calendar(None),
@@ -1374,6 +1379,9 @@ pub(crate) fn MessagePane(
                     palette,
                     vm,
                 );
+                if saved_chat && !search_open {
+                    saved_sheet::SavedButton(vm, palette);
+                }
                 let last_error = rememberLatest(history_error.clone());
                 Unfolding(history_error.is_some(), move || {
                     let Some(message) = last_error.clone() else {
@@ -1552,6 +1560,9 @@ pub(crate) fn MessagePane(
         }
     });
 
+    if saved_chat && let Some(browser) = saved_browser {
+        saved_sheet::SavedSheet(browser, vm, palette);
+    }
     if pinned_list_open {
         crate::pinned_sheet::PinnedMessagesDialog(
             chat_id,

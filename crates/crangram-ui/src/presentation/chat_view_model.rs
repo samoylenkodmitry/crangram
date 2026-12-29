@@ -786,6 +786,15 @@ impl ChatViewModel {
         self.telegram.dispatch(ClientCommand::ClearMessageReadBy);
     }
 
+    pub(crate) fn calendar(&self, scope: MainScope, chat: ChatId) -> super::CalendarViewModel {
+        let topic = self.telegram.messages().value().active_forum_topic_id;
+        super::CalendarViewModel::new(
+            scope,
+            crangram_client::CalendarSource::History(chat, topic),
+            self.telegram.clone(),
+        )
+    }
+
     pub(crate) fn history_calendar(&self) -> StateFlow<Option<crangram_client::HistoryDay>> {
         self.history_calendar.as_state_flow()
     }
@@ -1088,6 +1097,10 @@ impl ChatViewModel {
         };
         self.telegram
             .dispatch(ClientCommand::LoadOlderSearchMatches { chat, query });
+    }
+
+    pub(crate) fn on_saved(&self, action: crangram_client::SavedAction) {
+        self.telegram.dispatch(ClientCommand::Saved(action));
     }
 
     pub(crate) fn on_jump_to_message(&self, chat: ChatId, message_id: i64) {

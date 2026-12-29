@@ -6,6 +6,7 @@
 mod app;
 mod arrivals;
 mod auth_view;
+mod calendar_days;
 mod call_view;
 mod chat_bars;
 mod chat_info_view;
