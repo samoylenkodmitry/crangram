@@ -14,9 +14,42 @@ use crate::{
     ChatId, DirtySlices, TopPeerCategoryKind, TopPeerEntry, TopPeersState, updates::peer_to_chat_id,
 };
 
-const TOP_PEERS_LIMIT: i32 = 20;
+const TOP_PEERS_PAGE_LIMIT: i32 = 20;
+const MAX_TOP_PEERS_PER_CATEGORY: i32 = 200;
+
+const INITIAL_CATEGORIES: [TopPeerCategoryKind; 4] = [
+    TopPeerCategoryKind::Correspondents,
+    TopPeerCategoryKind::BotsPm,
+    TopPeerCategoryKind::Groups,
+    TopPeerCategoryKind::Channels,
+];
+
+/// Client-side storage of raw `(chat_id, category)` memberships and pagination state
+/// kept outside the deduplicated UI display rows.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct TopPeerStore {
+    pub(crate) memberships: Vec<TopPeerEntry>,
+    pub(crate) fetch_generation: u64,
+    pub(crate) staged: Vec<TopPeerEntry>,
+    pub(crate) queued_pages: Vec<(TopPeerCategoryKind, i32)>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct TopPeersPagePending {
+    pub(crate) generation: u64,
+    pub(crate) offset: i32,
+}
 
 pub(crate) fn fetch(c: &mut TelegramClient) {
+    if !c.top_peers.enabled || has_pending_disable(c) {
+        c.top_peers.loading = false;
+        c.top_peers.peers.clear();
+        c.top_peer_store.memberships.clear();
+        c.top_peer_store.staged.clear();
+        c.top_peer_store.queued_pages.clear();
+        c.mark_dirty_slices(DirtySlices::DIALOGS);
+        return;
+    }
     if !c.link.is_ready() {
         c.top_peers.loading = false;
         c.top_peers.error = Some("Reconnect to refresh frequent peers".into());
@@ -26,57 +59,57 @@ pub(crate) fn fetch(c: &mut TelegramClient) {
     if c.top_peers.loading {
         return;
     }
+    c.top_peer_store.fetch_generation = c.top_peer_store.fetch_generation.wrapping_add(1);
+    let generation = c.top_peer_store.fetch_generation;
+    c.top_peer_store.staged.clear();
+    c.top_peer_store.queued_pages.clear();
     c.top_peers.loading = true;
     c.top_peers.error = None;
     c.mark_dirty_slices(DirtySlices::DIALOGS);
 
-    let req = functions::contacts::GetTopPeers {
-        correspondents: true,
-        bots_pm: true,
-        bots_inline: false,
-        phone_calls: false,
-        forward_users: false,
-        forward_chats: false,
-        groups: true,
-        channels: true,
-        bots_app: false,
-        bots_guestchat: false,
-        offset: 0,
-        limit: TOP_PEERS_LIMIT,
-        hash: 0,
-    };
-    if let Err(reason) = tracked_rpc(
-        &mut c.link,
-        &mut c.pending_rpcs,
-        &req,
-        PendingRpc::GetTopPeers,
-    ) {
+    if let Err(reason) = send_page(c, generation, 0, &INITIAL_CATEGORIES) {
         c.top_peers.loading = false;
         c.top_peers.error = Some(reason);
         c.mark_dirty_slices(DirtySlices::DIALOGS);
     }
 }
 
-pub(crate) fn on_top_peers_result(c: &mut TelegramClient, body: &[u8]) {
-    c.top_peers.loading = false;
+pub(crate) fn on_top_peers_result(
+    c: &mut TelegramClient,
+    pending: TopPeersPagePending,
+    body: &[u8],
+) {
+    if pending.generation != c.top_peer_store.fetch_generation
+        || !c.top_peers.enabled
+        || has_pending_disable(c)
+    {
+        return;
+    }
     let Ok(resp) = enums::contacts::TopPeers::from_bytes(body) else {
-        c.top_peers.error = Some("Unexpected frequent peers reply from Telegram".into());
-        c.mark_dirty_slices(DirtySlices::DIALOGS);
+        abort_fetch(
+            c,
+            Some("Unexpected frequent peers reply from Telegram".into()),
+        );
         return;
     };
     c.top_peers.error = None;
     match resp {
         enums::contacts::TopPeers::NotModified(_) => {
-            c.top_peers.enabled = true;
+            c.top_peers.loading = false;
+            c.top_peer_store.staged.clear();
+            c.top_peer_store.queued_pages.clear();
+            rebuild_display_peers(c);
         }
         enums::contacts::TopPeers::Disabled(_) => {
             c.top_peers.enabled = false;
+            c.top_peers.loading = false;
+            c.top_peer_store.memberships.clear();
+            c.top_peer_store.staged.clear();
+            c.top_peer_store.queued_pages.clear();
             c.top_peers.peers.clear();
         }
         enums::contacts::TopPeers::TopPeers(data) => {
-            c.top_peers.enabled = true;
             sync::ingest_users_chats(c, &data.users, &data.chats);
-            let mut best_by_chat: HashMap<i64, TopPeerEntry> = HashMap::new();
             for group in &data.categories {
                 let Some(category) = TopPeerCategoryKind::from_tl(&group.category) else {
                     continue;
@@ -91,45 +124,69 @@ pub(crate) fn on_top_peers_result(c: &mut TelegramClient, body: &[u8]) {
                     } else {
                         0.0
                     };
-                    let entry = TopPeerEntry {
-                        chat_id,
-                        category,
-                        title,
-                        username,
-                        avatar_color: (key.unsigned_abs() % 7) as u8,
-                        avatar_bytes,
-                        rating,
-                    };
-                    match best_by_chat.get(&key) {
-                        Some(existing) if existing.rating >= entry.rating => {}
-                        _ => {
-                            best_by_chat.insert(key, entry);
-                        }
+                    upsert_membership(
+                        &mut c.top_peer_store.staged,
+                        TopPeerEntry {
+                            chat_id,
+                            category,
+                            title,
+                            username,
+                            avatar_color: (key.unsigned_abs() % 7) as u8,
+                            avatar_bytes,
+                            rating,
+                        },
+                    );
+                }
+                let received = i32::try_from(group.peers.len()).unwrap_or(i32::MAX);
+                let next_offset = pending.offset.saturating_add(received);
+                if received > 0
+                    && next_offset < group.count
+                    && next_offset < MAX_TOP_PEERS_PER_CATEGORY
+                {
+                    if let Some(slot) = c
+                        .top_peer_store
+                        .queued_pages
+                        .iter_mut()
+                        .find(|(cat, _)| *cat == category)
+                    {
+                        slot.1 = next_offset;
+                    } else {
+                        c.top_peer_store.queued_pages.push((category, next_offset));
                     }
                 }
             }
-            let mut peers: Vec<TopPeerEntry> = best_by_chat.into_values().collect();
-            peers.sort_by(|a, b| {
-                b.rating
-                    .total_cmp(&a.rating)
-                    .then_with(|| a.title.cmp(&b.title))
-            });
-            c.top_peers.peers = peers;
+
+            if let Some((next_offset, next_categories)) = take_next_page_batch(c) {
+                if let Err(reason) = send_page(c, pending.generation, next_offset, &next_categories)
+                {
+                    abort_fetch(c, Some(reason));
+                }
+                return;
+            }
+
+            c.top_peer_store.memberships = std::mem::take(&mut c.top_peer_store.staged);
+            c.top_peers.loading = false;
+            rebuild_display_peers(c);
         }
     }
     c.mark_dirty_slices(DirtySlices::DIALOGS);
 }
 
-pub(crate) fn on_top_peers_error(c: &mut TelegramClient, err: &RpcErrorInfo) {
-    c.top_peers.loading = false;
-    c.top_peers.error = Some(format_rpc_error(err));
-    c.mark_dirty_slices(DirtySlices::DIALOGS);
+pub(crate) fn on_top_peers_error(
+    c: &mut TelegramClient,
+    pending: &TopPeersPagePending,
+    err: &RpcErrorInfo,
+) {
+    if pending.generation != c.top_peer_store.fetch_generation {
+        return;
+    }
+    abort_fetch(c, Some(format_rpc_error(err)));
 }
 
 pub(crate) fn handle_remove_top_peer(
     c: &mut TelegramClient,
     chat: ChatId,
-    category: TopPeerCategoryKind,
+    preferred_category: TopPeerCategoryKind,
 ) {
     if !c.link.is_ready() {
         c.top_peers.error = Some("Reconnect to remove a frequent peer".into());
@@ -141,35 +198,50 @@ pub(crate) fn handle_remove_top_peer(
         c.mark_dirty_slices(DirtySlices::DIALOGS);
         return;
     };
-    let Some(pos) = c.top_peers.peers.iter().position(|p| p.chat_id == chat) else {
+    let mut removed_entries = Vec::new();
+    let mut kept = Vec::with_capacity(c.top_peer_store.memberships.len());
+    for entry in std::mem::take(&mut c.top_peer_store.memberships) {
+        if entry.chat_id == chat {
+            removed_entries.push(entry);
+        } else {
+            kept.push(entry);
+        }
+    }
+    c.top_peer_store.memberships = kept;
+    if removed_entries.is_empty() {
         return;
-    };
-    let removed = c.top_peers.peers.remove(pos);
+    }
+    removed_entries.sort_by_key(|entry| entry.category != preferred_category);
+    invalidate_in_flight_fetch(c);
+    rebuild_display_peers(c);
     c.top_peers.busy = true;
     c.top_peers.error = None;
-    c.mark_dirty_slices(DirtySlices::DIALOGS);
 
-    let req = functions::contacts::ResetTopPeerRating {
-        category: category.to_tl(),
-        peer,
-    };
-    if let Err(reason) = tracked_rpc(
-        &mut c.link,
-        &mut c.pending_rpcs,
-        &req,
-        PendingRpc::ResetTopPeerRating {
-            removed: Box::new(removed.clone()),
-        },
-    ) {
-        restore_entry(c, removed);
-        c.top_peers.busy = has_pending_mutations(c);
-        c.top_peers.error = Some(reason);
-        c.mark_dirty_slices(DirtySlices::DIALOGS);
+    let mut first_error: Option<String> = None;
+    for entry in removed_entries {
+        let req = functions::contacts::ResetTopPeerRating {
+            category: entry.category.to_tl(),
+            peer: peer.clone(),
+        };
+        if let Err(reason) = tracked_rpc(
+            &mut c.link,
+            &mut c.pending_rpcs,
+            &req,
+            PendingRpc::ResetTopPeerRating {
+                removed: Box::new(entry.clone()),
+            },
+        ) {
+            restore_membership(c, entry);
+            first_error.get_or_insert(reason);
+        }
     }
+    c.top_peers.busy = has_pending_mutations(c);
+    c.top_peers.error = first_error;
+    c.mark_dirty_slices(DirtySlices::DIALOGS);
 }
 
 pub(crate) fn handle_clear_all_top_peers(c: &mut TelegramClient) {
-    if c.top_peers.peers.is_empty() {
+    if c.top_peer_store.memberships.is_empty() {
         return;
     }
     if !c.link.is_ready() {
@@ -177,14 +249,16 @@ pub(crate) fn handle_clear_all_top_peers(c: &mut TelegramClient) {
         c.mark_dirty_slices(DirtySlices::DIALOGS);
         return;
     }
-    let entries = std::mem::take(&mut c.top_peers.peers);
+    invalidate_in_flight_fetch(c);
+    let entries = std::mem::take(&mut c.top_peer_store.memberships);
+    c.top_peers.peers.clear();
     c.top_peers.busy = true;
     c.top_peers.error = None;
     let mut first_error: Option<String> = None;
 
     for entry in entries {
         let Some(peer) = c.input_peer_for(entry.chat_id) else {
-            restore_entry(c, entry);
+            restore_membership(c, entry);
             first_error.get_or_insert_with(|| "Some peers could not be resolved".into());
             continue;
         };
@@ -200,7 +274,7 @@ pub(crate) fn handle_clear_all_top_peers(c: &mut TelegramClient) {
                 removed: Box::new(entry.clone()),
             },
         ) {
-            restore_entry(c, entry);
+            restore_membership(c, entry);
             first_error.get_or_insert(reason);
         }
     }
@@ -211,7 +285,7 @@ pub(crate) fn handle_clear_all_top_peers(c: &mut TelegramClient) {
 
 pub(crate) fn on_reset_rating_result(c: &mut TelegramClient, removed: TopPeerEntry, body: &[u8]) {
     if !matches!(bool::from_bytes(body), Ok(true)) {
-        restore_entry(c, removed);
+        restore_membership(c, removed);
         c.top_peers.error = Some("Telegram declined removing the frequent peer".into());
     }
     c.top_peers.busy = has_pending_mutations(c);
@@ -223,7 +297,7 @@ pub(crate) fn on_reset_rating_error(
     removed: TopPeerEntry,
     err: &RpcErrorInfo,
 ) {
-    restore_entry(c, removed);
+    restore_membership(c, removed);
     c.top_peers.busy = has_pending_mutations(c);
     c.top_peers.error = Some(format_rpc_error(err));
     c.mark_dirty_slices(DirtySlices::DIALOGS);
@@ -239,7 +313,7 @@ pub(crate) enum TopPeersToggle {
 pub(crate) struct ToggleTopPeersPending {
     pub(crate) enabled: bool,
     pub(crate) previous_enabled: bool,
-    pub(crate) previous_peers: Vec<TopPeerEntry>,
+    pub(crate) previous_memberships: Vec<TopPeerEntry>,
 }
 
 pub(crate) fn handle_toggle_top_peers(c: &mut TelegramClient, toggle: TopPeersToggle) {
@@ -249,10 +323,12 @@ pub(crate) fn handle_toggle_top_peers(c: &mut TelegramClient, toggle: TopPeersTo
         c.mark_dirty_slices(DirtySlices::DIALOGS);
         return;
     }
+    invalidate_in_flight_fetch(c);
     let previous_enabled = c.top_peers.enabled;
-    let previous_peers = c.top_peers.peers.clone();
+    let previous_memberships = c.top_peer_store.memberships.clone();
     c.top_peers.enabled = enabled;
     if !enabled {
+        c.top_peer_store.memberships.clear();
         c.top_peers.peers.clear();
     }
     c.top_peers.busy = true;
@@ -262,7 +338,7 @@ pub(crate) fn handle_toggle_top_peers(c: &mut TelegramClient, toggle: TopPeersTo
     let pending = ToggleTopPeersPending {
         enabled,
         previous_enabled,
-        previous_peers: previous_peers.clone(),
+        previous_memberships: previous_memberships.clone(),
     };
     let req = functions::contacts::ToggleTopPeers { enabled };
     if let Err(reason) = tracked_rpc(
@@ -272,7 +348,8 @@ pub(crate) fn handle_toggle_top_peers(c: &mut TelegramClient, toggle: TopPeersTo
         PendingRpc::ToggleTopPeers(Box::new(pending)),
     ) {
         c.top_peers.enabled = previous_enabled;
-        c.top_peers.peers = previous_peers;
+        c.top_peer_store.memberships = previous_memberships;
+        rebuild_display_peers(c);
         c.top_peers.busy = has_pending_mutations(c);
         c.top_peers.error = Some(reason);
         c.mark_dirty_slices(DirtySlices::DIALOGS);
@@ -287,7 +364,8 @@ pub(crate) fn on_toggle_top_peers_result(
     c.top_peers.busy = has_pending_mutations(c);
     if !matches!(bool::from_bytes(body), Ok(true)) {
         c.top_peers.enabled = pending.previous_enabled;
-        c.top_peers.peers = pending.previous_peers;
+        c.top_peer_store.memberships = pending.previous_memberships;
+        rebuild_display_peers(c);
         c.top_peers.error = Some("Telegram rejected the frequent peers setting".into());
         c.mark_dirty_slices(DirtySlices::DIALOGS);
         return;
@@ -300,6 +378,9 @@ pub(crate) fn on_toggle_top_peers_result(
     });
     if pending.enabled {
         fetch(c);
+    } else {
+        c.top_peer_store.memberships.clear();
+        c.top_peers.peers.clear();
     }
     c.mark_dirty();
 }
@@ -310,7 +391,8 @@ pub(crate) fn on_toggle_top_peers_error(
     err: &RpcErrorInfo,
 ) {
     c.top_peers.enabled = pending.previous_enabled;
-    c.top_peers.peers = pending.previous_peers;
+    c.top_peer_store.memberships = pending.previous_memberships;
+    rebuild_display_peers(c);
     c.top_peers.busy = has_pending_mutations(c);
     c.top_peers.error = Some(format_rpc_error(err));
     c.mark_dirty_slices(DirtySlices::DIALOGS);
@@ -319,7 +401,7 @@ pub(crate) fn on_toggle_top_peers_error(
 pub(crate) fn on_disconnect(c: &mut TelegramClient) {
     let mut dirty = false;
     if c.top_peers.loading {
-        c.top_peers.loading = false;
+        invalidate_in_flight_fetch(c);
         dirty = true;
     }
     let mut restored_entries = Vec::new();
@@ -330,18 +412,22 @@ pub(crate) fn on_disconnect(c: &mut TelegramClient) {
                 restored_entries.push((**removed).clone());
             }
             PendingRpc::ToggleTopPeers(pending) => {
-                toggle_rollback = Some((pending.previous_enabled, pending.previous_peers.clone()));
+                toggle_rollback = Some((
+                    pending.previous_enabled,
+                    pending.previous_memberships.clone(),
+                ));
             }
             _ => {}
         }
     }
     for entry in restored_entries {
-        restore_entry(c, entry);
+        restore_membership(c, entry);
         dirty = true;
     }
-    if let Some((prev_enabled, prev_peers)) = toggle_rollback {
+    if let Some((prev_enabled, prev_memberships)) = toggle_rollback {
         c.top_peers.enabled = prev_enabled;
-        c.top_peers.peers = prev_peers;
+        c.top_peer_store.memberships = prev_memberships;
+        rebuild_display_peers(c);
         dirty = true;
     }
     if c.top_peers.busy {
@@ -356,6 +442,114 @@ pub(crate) fn on_disconnect(c: &mut TelegramClient) {
 
 pub(crate) fn clear_state(c: &mut TelegramClient) {
     c.top_peers = TopPeersState::default();
+    c.top_peer_store = TopPeerStore::default();
+}
+
+fn send_page(
+    c: &mut TelegramClient,
+    generation: u64,
+    offset: i32,
+    categories: &[TopPeerCategoryKind],
+) -> Result<(), String> {
+    let req = functions::contacts::GetTopPeers {
+        correspondents: categories.contains(&TopPeerCategoryKind::Correspondents),
+        bots_pm: categories.contains(&TopPeerCategoryKind::BotsPm),
+        bots_inline: false,
+        phone_calls: categories.contains(&TopPeerCategoryKind::PhoneCalls),
+        forward_users: categories.contains(&TopPeerCategoryKind::ForwardUsers),
+        forward_chats: categories.contains(&TopPeerCategoryKind::ForwardChats),
+        groups: categories.contains(&TopPeerCategoryKind::Groups),
+        channels: categories.contains(&TopPeerCategoryKind::Channels),
+        bots_app: false,
+        bots_guestchat: false,
+        offset,
+        limit: TOP_PEERS_PAGE_LIMIT,
+        hash: 0,
+    };
+    tracked_rpc(
+        &mut c.link,
+        &mut c.pending_rpcs,
+        &req,
+        PendingRpc::GetTopPeers(TopPeersPagePending { generation, offset }),
+    )
+    .map(|_| ())
+}
+
+fn take_next_page_batch(c: &mut TelegramClient) -> Option<(i32, Vec<TopPeerCategoryKind>)> {
+    let next_offset = c
+        .top_peer_store
+        .queued_pages
+        .iter()
+        .map(|(_, offset)| *offset)
+        .min()?;
+    let mut batch = Vec::new();
+    let mut remaining = Vec::new();
+    for (cat, offset) in std::mem::take(&mut c.top_peer_store.queued_pages) {
+        if offset == next_offset {
+            batch.push(cat);
+        } else {
+            remaining.push((cat, offset));
+        }
+    }
+    c.top_peer_store.queued_pages = remaining;
+    Some((next_offset, batch))
+}
+
+fn invalidate_in_flight_fetch(c: &mut TelegramClient) {
+    c.top_peer_store.fetch_generation = c.top_peer_store.fetch_generation.wrapping_add(1);
+    c.top_peer_store.staged.clear();
+    c.top_peer_store.queued_pages.clear();
+    c.top_peers.loading = false;
+}
+
+fn abort_fetch(c: &mut TelegramClient, error: Option<String>) {
+    c.top_peers.loading = false;
+    c.top_peer_store.staged.clear();
+    c.top_peer_store.queued_pages.clear();
+    c.top_peers.error = error;
+    c.mark_dirty_slices(DirtySlices::DIALOGS);
+}
+
+fn upsert_membership(entries: &mut Vec<TopPeerEntry>, entry: TopPeerEntry) {
+    if let Some(existing) = entries
+        .iter_mut()
+        .find(|e| e.chat_id == entry.chat_id && e.category == entry.category)
+    {
+        if entry.rating > existing.rating {
+            *existing = entry;
+        }
+    } else {
+        entries.push(entry);
+    }
+}
+
+fn restore_membership(c: &mut TelegramClient, entry: TopPeerEntry) {
+    upsert_membership(&mut c.top_peer_store.memberships, entry);
+    rebuild_display_peers(c);
+}
+
+fn rebuild_display_peers(c: &mut TelegramClient) {
+    if !c.top_peers.enabled {
+        c.top_peers.peers.clear();
+        return;
+    }
+    let mut best_by_chat: HashMap<i64, TopPeerEntry> = HashMap::new();
+    for entry in &c.top_peer_store.memberships {
+        let key = entry.chat_id.stable_key();
+        match best_by_chat.get(&key) {
+            Some(existing) if existing.rating >= entry.rating => {}
+            _ => {
+                best_by_chat.insert(key, entry.clone());
+            }
+        }
+    }
+    let mut peers: Vec<TopPeerEntry> = best_by_chat.into_values().collect();
+    peers.sort_by(|a, b| {
+        b.rating
+            .total_cmp(&a.rating)
+            .then_with(|| a.title.cmp(&b.title))
+    });
+    c.top_peers.peers = peers;
 }
 
 fn has_pending_mutations(c: &TelegramClient) -> bool {
@@ -367,15 +561,10 @@ fn has_pending_mutations(c: &TelegramClient) -> bool {
     })
 }
 
-fn restore_entry(c: &mut TelegramClient, entry: TopPeerEntry) {
-    if !c.top_peers.peers.iter().any(|p| p.chat_id == entry.chat_id) {
-        c.top_peers.peers.push(entry);
-        c.top_peers.peers.sort_by(|a, b| {
-            b.rating
-                .total_cmp(&a.rating)
-                .then_with(|| a.title.cmp(&b.title))
-        });
-    }
+fn has_pending_disable(c: &TelegramClient) -> bool {
+    c.pending_rpcs
+        .values()
+        .any(|p| matches!(p, PendingRpc::ToggleTopPeers(pending) if !pending.enabled))
 }
 
 fn peer_display(c: &TelegramClient, chat: ChatId) -> (String, Option<String>) {

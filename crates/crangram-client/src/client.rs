@@ -157,7 +157,7 @@ pub(crate) enum PendingRpc {
         emoji: String,
     },
     WriteSavedTags(i32),
-    GetTopPeers,
+    GetTopPeers(top_peers::TopPeersPagePending),
     ResetTopPeerRating {
         removed: Box<crate::TopPeerEntry>,
     },
@@ -428,6 +428,7 @@ pub struct TelegramClient {
     pub(crate) folders: Vec<FolderTab>,
     pub(crate) dialog_filters: Vec<DialogFilterRule>,
     pub(crate) top_peers: crate::TopPeersState,
+    pub(crate) top_peer_store: top_peers::TopPeerStore,
     pub(crate) active_folder_id: i32,
     pub(crate) active_chat: Option<ChatId>,
     pub(crate) search_results: Vec<DialogSummary>,
@@ -620,6 +621,7 @@ impl TelegramClient {
             folders,
             dialog_filters: Vec::new(),
             top_peers: crate::TopPeersState::default(),
+            top_peer_store: top_peers::TopPeerStore::default(),
             active_folder_id: 0,
             active_chat: None,
             search_results: Vec::new(),
@@ -1316,7 +1318,9 @@ impl TelegramClient {
             PendingRpc::Saved(job) => saved::receive(self, job, body),
             PendingRpc::ReadSavedTags { id, emoji } => saved::update_tag(self, id, emoji, body),
             PendingRpc::WriteSavedTags(_) => sync::handle_updates_bytes(self, body, now_ms),
-            PendingRpc::GetTopPeers => top_peers::on_top_peers_result(self, body),
+            PendingRpc::GetTopPeers(pending) => {
+                top_peers::on_top_peers_result(self, pending, body);
+            }
             PendingRpc::ResetTopPeerRating { removed } => {
                 top_peers::on_reset_rating_result(self, *removed, body);
             }
@@ -1688,8 +1692,8 @@ impl TelegramClient {
                 polls::on_poll_votes_rpc_error(self, request_id, &error);
                 return;
             }
-            PendingRpc::GetTopPeers => {
-                top_peers::on_top_peers_error(self, &error);
+            PendingRpc::GetTopPeers(pending) => {
+                top_peers::on_top_peers_error(self, &pending, &error);
                 return;
             }
             PendingRpc::ResetTopPeerRating { removed } => {
