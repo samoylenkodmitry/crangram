@@ -648,6 +648,17 @@ pub enum MessageAttachment {
         /// Rich formatting spans decoded from `PollResults.solution_entities`.
         solution_entities: Vec<TextSpan>,
     },
+    /// Collaborative checklist (`messageMediaToDo`, `B06`).
+    Checklist {
+        /// Checklist title.
+        title: String,
+        /// Ordered checklist tasks with completion and assignee/completer attribution.
+        items: Vec<crate::ChecklistItemView>,
+        /// Whether other participants may append new tasks.
+        others_can_append: bool,
+        /// Whether other participants may toggle task completion.
+        others_can_complete: bool,
+    },
     /// Shared contact card.
     Contact {
         /// Contact full display name.
@@ -2177,4 +2188,28 @@ pub enum ClientCommand {
     LoadMorePollVoters,
     /// Closes the active voter list modal.
     ClosePollVoters,
+    /// Creates and sends a collaborative checklist (`inputMediaTodo`, `B06`).
+    CreateChecklist(crate::ChecklistDraft),
+    /// Marks one checklist item complete or incomplete (`messages.toggleTodoCompleted`, `B06`).
+    ToggleChecklistItem {
+        /// Owning chat.
+        chat: ChatId,
+        /// Server message ID containing the checklist.
+        message_id: i64,
+        /// Target checklist task ID.
+        item_id: i32,
+        /// Target completion state (`true` = complete, `false` = incomplete).
+        completed: bool,
+    },
+    /// Appends one or more tasks to a collaborative checklist (`messages.appendTodoList`, `B06`).
+    AppendChecklistItems {
+        /// Owning chat.
+        chat: ChatId,
+        /// Server message ID containing the checklist.
+        message_id: i64,
+        /// New task titles to append.
+        items: Vec<String>,
+    },
+    /// Edits the title, tasks, or collaboration permissions of an outgoing checklist (`B06`).
+    EditChecklist(crate::ChecklistEditDraft),
 }

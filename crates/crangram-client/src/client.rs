@@ -4,6 +4,7 @@ mod auth;
 mod blocked;
 mod chat_info;
 mod chat_tools;
+mod checklists;
 mod devices;
 mod dialog_mark;
 mod discussion;
@@ -265,6 +266,11 @@ pub(crate) enum PendingRpc {
     GetPollVotes {
         request_id: u64,
         mode: polls::VoterLoadMode,
+    },
+    ChecklistMutation {
+        chat: ChatId,
+        message_id: i64,
+        action: &'static str,
     },
     SendMedia {
         chat: ChatId,
@@ -1086,6 +1092,32 @@ impl TelegramClient {
             } => polls::handle_open_poll_voters(self, chat, message_id, option),
             ClientCommand::LoadMorePollVoters => polls::handle_load_more_poll_voters(self),
             ClientCommand::ClosePollVoters => polls::handle_close_poll_voters(self),
+            ClientCommand::CreateChecklist(draft) => {
+                checklists::handle_create_checklist(self, draft);
+            }
+            ClientCommand::ToggleChecklistItem {
+                chat,
+                message_id,
+                item_id,
+                completed,
+            } => {
+                let action = if completed {
+                    checklists::ChecklistToggleAction::Complete
+                } else {
+                    checklists::ChecklistToggleAction::Incomplete
+                };
+                checklists::handle_toggle_item(self, chat, message_id, item_id, action);
+            }
+            ClientCommand::AppendChecklistItems {
+                chat,
+                message_id,
+                items,
+            } => {
+                checklists::handle_append_items(self, chat, message_id, items);
+            }
+            ClientCommand::EditChecklist(draft) => {
+                checklists::handle_edit_checklist(self, draft);
+            }
         }
     }
 
@@ -1397,6 +1429,9 @@ impl TelegramClient {
             PendingRpc::GetPollVotes { request_id, mode } => {
                 polls::on_poll_votes(self, request_id, mode, body);
             }
+            PendingRpc::ChecklistMutation { action, .. } => {
+                checklists::on_mutation_result(self, action, body, now_ms);
+            }
             PendingRpc::DownloadPart { job_id } => match enums::upload::File::from_bytes(body) {
                 Ok(file) => self.media.on_download_result(job_id, file),
                 Err(err) => {
@@ -1655,6 +1690,10 @@ impl TelegramClient {
             }
             PendingRpc::GetPollVotes { request_id, .. } => {
                 polls::on_poll_votes_rpc_error(self, request_id, &error);
+                return;
+            }
+            PendingRpc::ChecklistMutation { action, .. } => {
+                checklists::on_mutation_error(self, action, &error);
                 return;
             }
             PendingRpc::GetAllStickers

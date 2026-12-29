@@ -3441,6 +3441,7 @@ pub(crate) fn ComposerArea(
         );
     }
     let show_poll_composer = rememberMutableStateOf(|| false);
+    let show_checklist_composer = rememberMutableStateOf(|| false);
     let can_create_poll = schedule_enabled && !chat_id.is_secret();
     let active_topic_id = vm
         .get()
@@ -3456,6 +3457,15 @@ pub(crate) fn ComposerArea(
             vm,
             palette,
             Callback::new(move || show_poll_composer.set(false)),
+        );
+    }
+    if show_checklist_composer.get() && can_create_poll {
+        crate::checklist_dialogs::ChecklistComposerDialog(
+            chat_id,
+            None,
+            vm,
+            palette,
+            Callback::new(move || show_checklist_composer.set(false)),
         );
     }
     let expression_picker = vm
@@ -3643,6 +3653,21 @@ pub(crate) fn ComposerArea(
                                                 move || {
                                                     show_attach.set(false);
                                                     show_poll_composer.set(true);
+                                                },
+                                            );
+                                        },
+                                    );
+                                    Box(
+                                        Modifier::empty().test_tag("composer-attach-checklist"),
+                                        BoxSpec::new(),
+                                        move || {
+                                            ActionChip(
+                                                IconKind::Check,
+                                                "Checklist",
+                                                palette.text_primary,
+                                                move || {
+                                                    show_attach.set(false);
+                                                    show_checklist_composer.set(true);
                                                 },
                                             );
                                         },

@@ -417,6 +417,7 @@ pub fn load_secret_messages(chat_id: i32) -> Result<Vec<StoredSecretMessage>, Cl
                 MessageAttachment::Sticker { .. }
                 | MessageAttachment::WebPage { .. }
                 | MessageAttachment::Poll { .. }
+                | MessageAttachment::Checklist { .. }
                 | MessageAttachment::Contact { .. }
                 | MessageAttachment::GeoPoint { .. }
                 | MessageAttachment::Venue { .. }
@@ -1146,6 +1147,7 @@ fn write_attachment(out: &mut Vec<u8>, attachment: Option<&MessageAttachment>) {
             | MessageAttachment::Audio { .. }
             | MessageAttachment::WebPage { .. }
             | MessageAttachment::Poll { .. }
+            | MessageAttachment::Checklist { .. }
             | MessageAttachment::Contact { .. }
             | MessageAttachment::Venue { .. }
             | MessageAttachment::GeoLive { .. }
