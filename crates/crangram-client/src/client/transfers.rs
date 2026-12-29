@@ -422,6 +422,10 @@ pub(crate) fn on_upload_payload_error(c: &mut TelegramClient, payload: UploadPay
         | UploadPayload::CloudVoice {
             chat, random_id, ..
         } => (chat, random_id),
+        UploadPayload::ProfileMedia { .. } => {
+            super::profile_media::on_upload_media_failed(c);
+            return;
+        }
         UploadPayload::SecretPhoto {
             chat_id, random_id, ..
         }
@@ -431,6 +435,10 @@ pub(crate) fn on_upload_payload_error(c: &mut TelegramClient, payload: UploadPay
         | UploadPayload::SecretVoice {
             chat_id, random_id, ..
         } => (ChatId::Secret(chat_id), random_id),
+        UploadPayload::ContactProfilePhoto { user_id, .. } => {
+            super::extended_profile::on_contact_photo_upload_failed(c, user_id);
+            return;
+        }
     };
     mark_upload_failed(c, chat, random_id);
 }
@@ -1089,6 +1097,21 @@ fn send_uploaded_cloud_media(
     input_file: enums::InputFile,
     payload: UploadPayload,
 ) {
+    if let UploadPayload::ContactProfilePhoto {
+        user_id,
+        access_hash,
+        action,
+    } = payload
+    {
+        super::extended_profile::on_contact_photo_uploaded(
+            c,
+            user_id,
+            access_hash,
+            action,
+            input_file,
+        );
+        return;
+    }
     let (chat, media, caption, random_id, reply_to_id, top_msg_id, clear_draft) = match payload {
         UploadPayload::CloudPhoto {
             chat,
@@ -1216,6 +1239,10 @@ fn send_uploaded_cloud_media(
             top_msg_id,
             clear_draft,
         ),
+        UploadPayload::ProfileMedia { visibility, kind } => {
+            super::profile_media::send_uploaded_profile_media(c, input_file, visibility, kind);
+            return;
+        }
         _ => return,
     };
     let Some(peer) = c.input_peer_for(chat) else {
@@ -1224,6 +1251,12 @@ fn send_uploaded_cloud_media(
     let reply_to = messaging::reply_header(
         reply_to_id.and_then(|id| i32::try_from(id).ok().filter(|&n| n > 0)),
         top_msg_id,
+    );
+    let parsed_caption = crate::parse_markdown(&caption);
+    let caption_entities = crate::rich_text::encode_entities_with_users(
+        &parsed_caption.text,
+        &parsed_caption.entities,
+        |uid| c.input_user_for(uid),
     );
     let req = functions::messages::SendMedia {
         silent: false,
@@ -1236,13 +1269,13 @@ fn send_uploaded_cloud_media(
         peer,
         reply_to,
         media,
-        message: caption,
+        message: parsed_caption.text,
         random_id,
         reply_markup: None,
-        entities: None,
+        entities: (!caption_entities.is_empty()).then_some(caption_entities),
         schedule_date: None,
         schedule_repeat_period: None,
-        send_as: None,
+        send_as: super::send_as::input_peer_for(c, chat),
         quick_reply_shortcut: None,
         effect: None,
         allow_paid_stars: None,

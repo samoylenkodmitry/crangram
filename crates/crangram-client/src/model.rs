@@ -33,6 +33,21 @@ impl SharedBytes {
         Self { bytes, fingerprint }
     }
 
+    /// Suggested file name for a photo without converting its original format.
+    #[must_use]
+    pub fn photo_file_name(&self, id: i64) -> String {
+        let extension = if self.starts_with(b"\x89PNG\r\n\x1a\n") {
+            "png"
+        } else if self.starts_with(b"RIFF") && self.get(8..12) == Some(b"WEBP") {
+            "webp"
+        } else if self.starts_with(b"GIF8") {
+            "gif"
+        } else {
+            "jpg"
+        };
+        format!("photo_{id}.{extension}")
+    }
+
     /// Returns the underlying byte slice.
     #[must_use]
     pub fn as_slice(&self) -> &[u8] {
@@ -168,8 +183,14 @@ impl DirtySlices {
     pub const SCHEDULED: Self = Self(1 << 14);
     /// History calendar markers changed.
     pub const CALENDAR: Self = Self(1 << 16);
+    /// Deep-link or private-invitation preview modal state changed.
+    pub const DEEP_LINK: Self = Self(1 << 17);
+    /// Instant View reader state changed.
+    pub const INSTANT_VIEW: Self = Self(1 << 17);
     /// A file loaded more of its parts, began or ended.
     pub const DOWNLOADS: Self = Self(1 << 15);
+    /// Voice/video transcription, message/caption translation, or translation preferences changed.
+    pub const TRANSCRIBE_TRANSLATE: Self = Self(1 << 17);
     /// Every snapshot domain changed.
     pub const ALL: Self = Self(u32::MAX);
 
@@ -324,6 +345,15 @@ pub enum AuthStage {
     EnterPassword {
         /// Optional password hint configured by the user.
         hint: String,
+        /// Whether a recovery email is linked for forgotten-password recovery.
+        has_recovery: bool,
+    },
+    /// Forgotten two-step password recovery via emailed code (`auth.recoverPassword`, `A03`).
+    RecoverPassword {
+        /// Optional password hint preserved if the user returns to password entry.
+        hint: String,
+        /// Masked email address pattern where Telegram sent the recovery code.
+        email_pattern: String,
     },
     /// QR login token active; render `token_url` as a QR matrix.
     QrLogin {
@@ -375,6 +405,10 @@ pub struct DialogSummary {
     pub unread_count: u32,
     /// Telegram's manual unread reminder, independent of the message count.
     pub unread_mark: bool,
+    /// Unread mentions count reported by Telegram for this dialog.
+    pub unread_mentions_count: u32,
+    /// Unread reactions count reported by Telegram for this dialog.
+    pub unread_reactions_count: u32,
     /// Whether this chat is pinned to the top.
     pub pinned: bool,
     /// Whether notifications are muted.
@@ -460,6 +494,8 @@ pub enum TextStyleKind {
     Link(String),
     /// `@username` mention.
     Mention,
+    /// Peer-backed mention referencing a user by Telegram ID (`messageEntityMentionName`).
+    MentionName(i64),
     /// `#hashtag`.
     Hashtag,
     /// A Telegram cashtag such as `$ACME`.
@@ -618,6 +654,8 @@ pub enum MessageAttachment {
         description: Option<String>,
         /// Optional preview thumbnail bytes.
         photo_bytes: Option<SharedBytes>,
+        /// Whether Telegram attached an Instant View `cached_page` to this preview.
+        has_instant_view: bool,
     },
     /// Interactive Telegram poll or quiz.
     Poll {
@@ -647,6 +685,17 @@ pub enum MessageAttachment {
         solution: Option<String>,
         /// Rich formatting spans decoded from `PollResults.solution_entities`.
         solution_entities: Vec<TextSpan>,
+    },
+    /// Collaborative checklist (`messageMediaToDo`, `B06`).
+    Checklist {
+        /// Checklist title.
+        title: String,
+        /// Ordered checklist tasks with completion and assignee/completer attribution.
+        items: Vec<crate::ChecklistItemView>,
+        /// Whether other participants may append new tasks.
+        others_can_append: bool,
+        /// Whether other participants may toggle task completion.
+        others_can_complete: bool,
     },
     /// Shared contact card.
     Contact {
@@ -947,7 +996,9 @@ pub struct PinnedMessageSummary {
 pub use crate::{
     deep_link::{TelegramDeepLink, parse_telegram_link},
     pinned::PinnedListState,
+    reporting::{PeerReportReason, ReportFlow, ReportOption, ReportStep, ReportTarget},
     search::{DirectorySearch, SearchPhase},
+    unread_alerts::{UnreadAlertKind, UnreadAlertsState},
 };
 
 /// One matching message returned by in-chat message search.
@@ -1125,6 +1176,8 @@ pub struct ChatInfoView {
     pub avatar_bytes: Option<SharedBytes>,
     /// Fallback avatar palette index.
     pub avatar_color: u8,
+    /// Extended profile details, groups in common, saved music, and contact-photo state (`D07`).
+    pub extended: crate::ExtendedProfileView,
 }
 
 /// A peer returned by Telegram's account block list.
@@ -1382,6 +1435,8 @@ pub enum TopicAction {
     Mute,
     /// Receive alerts even when the parent chat is muted.
     Unmute,
+    /// Remove the topic exception and follow future changes to the parent chat.
+    UseGroupSettings,
 }
 
 /// Forum topic header in a Telegram forum supergroup (`messages.getForumTopics`).
@@ -1397,8 +1452,14 @@ pub struct ForumTopicSummary {
     pub top_message: i32,
     /// Unread message count in this topic.
     pub unread_count: u32,
+    /// Unread mentions count in this topic.
+    pub unread_mentions_count: u32,
+    /// Unread reactions count in this topic.
+    pub unread_reactions_count: u32,
     /// Effective notification setting, including the parent chat.
     pub muted: bool,
+    /// The topic has its own mute setting, even if the parent currently matches it.
+    pub mute_override: bool,
     /// Whether the topic is pinned.
     pub pinned: bool,
     /// Whether the topic is closed to new posts.
@@ -1413,7 +1474,29 @@ pub struct ForumTopicSummary {
     pub time_label: String,
 }
 
-/// A file that waits for the platform Save dialog.
+/// The exact photograph presented by a chat or comment viewer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GalleryPhoto {
+    /// Peer that owns the message.
+    pub chat: ChatId,
+    /// Message ID within the peer.
+    pub message_id: i64,
+    /// Open comment thread, if the viewer belongs to a discussion.
+    pub discussion: Option<DiscussionTarget>,
+    /// Original visible at the time of the gesture. Clones share the buffer.
+    pub original: SharedBytes,
+}
+
+/// Where to send the current photograph.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PhotoDestination {
+    /// Platform document picker.
+    Save,
+    /// Platform share sheet.
+    Share,
+}
+
+/// A file that waits for the platform Save dialog or share sheet.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MediaExport {
     /// The name that the dialog suggests.
@@ -1422,9 +1505,11 @@ pub struct MediaExport {
     pub content: ExportContent,
 }
 
-/// What the platform Save dialog writes.
+/// What the platform receives when the user exports media.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExportContent {
+    /// The gallery checks the source again when the platform accepts the export.
+    Gallery(GalleryPhoto, PhotoDestination),
     /// A photo, a voice note or a file of a secret chat.
     Bytes(SharedBytes),
     /// A whole file on the disk. It stays there at least as long as this handle.
@@ -1463,6 +1548,8 @@ pub struct AppSnapshot {
     pub profile: Option<AccountProfile>,
     /// Folder tabs.
     pub folders: Vec<FolderTab>,
+    /// Shared folder invitations, incoming invite previews, updates, and leave suggestions (`D02`).
+    pub shared_folders: crate::SharedFoldersState,
     /// Active folder ID.
     pub active_folder_id: i32,
     /// The chats of the active folder, sorted.
@@ -1527,26 +1614,66 @@ pub struct AppSnapshot {
     pub saved_browser: Option<crate::SavedBrowser>,
     /// Member results scoped to the open sender picker.
     pub member_directory: Option<MemberDirectory>,
+    /// Active chat participants available for `@` mention autocomplete (including users without usernames).
+    pub active_chat_participants: Vec<crate::MentionCandidate>,
     /// Target message ID requested via [`ClientCommand::JumpToMessage`] once loaded.
     pub jump_target_message_id: Option<i64>,
     /// Open chat/user/channel info sheet state, if any.
     pub chat_info: Option<ChatInfoView>,
+    /// Active interactive spam, message, or peer report flow, if open.
+    pub report_flow: Option<ReportFlow>,
+    /// Open group/channel editable settings dialog state.
+    pub chat_settings: crate::ChatSettingsState,
+    /// Open group/channel invite links and pending join requests state (`G06`).
+    pub chat_invites: Option<crate::ChatInvitesState>,
+    /// Open supergroup/channel admin event log and antispam dialog state (`G07`).
+    pub admin_log: crate::AdminLogState,
+    /// Open group/channel moderation & permissions dialog state.
+    pub group_moderation: crate::GroupModerationState,
+    /// Open group/channel member search, invite, and removal dialog state (`G04`).
+    pub member_actions: crate::MemberActionsState,
     /// Active Telegram sessions loaded for Settings -> Devices.
     pub active_sessions: Vec<ActiveSessionSummary>,
     /// Whether active sessions are currently being fetched from Telegram.
     pub sessions_loading: bool,
+    /// Websites signed in through Telegram Login.
+    pub websites: Arc<crate::WebsiteAccess>,
     /// Account block list, separate from story visibility.
     pub blocked: Arc<BlockedPeers>,
+    /// Logged-in user's extended profile editor state (`D07`).
+    pub self_extended_profile: crate::SelfExtendedProfileState,
+    /// Notification category defaults, per-chat override, and custom exceptions (`C09`).
+    pub notify_settings: crate::NotifySettingsState,
+    /// Two-step verification password and recovery email state (`A03`).
+    pub two_step: crate::TwoStepState,
+    /// Account username and profile photo/video management state (`D06`).
+    pub profile_media: crate::ProfileMediaState,
+    /// Server-backed archive behavior settings (`GlobalPrivacySettings`, `D04`).
+    pub archive_settings: crate::ArchiveSettingsState,
+    /// Archived chats that currently have unread mentions (`D04`).
+    pub archived_mentions: Vec<crate::ArchivedMentionSummary>,
+    /// Active mute/snooze deadlines (`mute_until > now`) for dialogs (`D04`).
+    pub dialog_snooze_deadlines: Vec<crate::DialogSnoozeDeadline>,
     /// Installed sticker sets and saved GIFs for the composer picker.
     pub expression_picker: ExpressionPickerState,
     /// Group read-by receipts for the currently inspected outgoing message.
     pub message_read_by: Option<MessageReadByState>,
     /// Active public-poll voter list modal state, if open.
     pub poll_voters: Option<crate::PollVotersState>,
+    /// Unread mention and unread reaction jump state for the active chat or topic.
+    pub unread_alerts: UnreadAlertsState,
+    /// Active extended deep-link or private-invite preview modal state (`D09`).
+    pub deep_link_preview: crate::DeepLinkPreviewState,
+    /// Active chat's posting identity options and selected default (`channels.getSendAs`).
+    pub send_as: Option<crate::SendAsState>,
+    /// Active Instant View article reader state (`B09`).
+    pub instant_view: crate::InstantViewState,
     /// Forum topics loaded for the active forum supergroup, if any.
     pub forum_topics: Vec<ForumTopicSummary>,
     /// Availability of the next page for the active forum.
     pub forum_paging: crate::ForumPaging,
+    /// Forum management status (create/edit/pin/reorder/delete/hide General).
+    pub forum_manage: crate::ForumManageState,
     /// Selected forum topic ID when filtering a forum supergroup (`None` = All topics).
     pub active_forum_topic_id: Option<i32>,
     /// Remote `@username` / contact search results for `NewChatDialog`.
@@ -1563,6 +1690,10 @@ pub struct AppSnapshot {
     pub has_more_dialogs: bool,
     /// Whether an additional page of dialogs is currently loading.
     pub dialogs_loading: bool,
+    /// Synchronized frequent peers and opt-out state (`contacts.getTopPeers`).
+    pub top_peers: crate::TopPeersState,
+    /// Voice/video transcription and message/caption translation state (`C06`).
+    pub transcribe_translate: crate::TranscribeTranslateState,
     /// Bot command discovery, menu button, reply keyboard, callback feedback, and inline query state (`B01`).
     pub bot_chat: crate::BotChatState,
     /// Inline button grids keyed by message ID for the active conversation (`B01`).
@@ -1624,7 +1755,7 @@ pub enum ClientCommand {
     /// Submits the 2FA cloud password for SRP-6a verification.
     SubmitPassword {
         /// Cloud password string.
-        password: String,
+        password: crate::SensitiveText,
     },
     /// Starts or refreshes QR code login (`auth.exportLoginToken`).
     StartQrLogin,
@@ -1657,6 +1788,8 @@ pub enum ClientCommand {
         /// Restrictions that apply to every page.
         filters: crate::GlobalFilters,
     },
+    /// Spend one free public post search slot for this exact query.
+    ConfirmPublicPostSearch(String),
     /// Continue the current result set at its exact server cursor.
     LoadMoreGlobal(crate::GlobalCursor),
     /// Open a chat picked by name or from recent search history.
@@ -1876,6 +2009,13 @@ pub enum ClientCommand {
     },
     /// Searches users globally by `@username` or name for `NewChatDialog`.
     SearchContacts(String),
+    /// Fetches chat participants for `@` mention autocomplete in a group or supergroup.
+    LoadMentionCandidates {
+        /// Active group or supergroup chat.
+        chat: ChatId,
+        /// Partial query typed after `@`.
+        query: String,
+    },
     /// Brings the bytes of a video or an audio file while its player reads the stream.
     StreamMedia(MediaStream),
     /// Loads the missing parts of a file attachment.
@@ -1899,8 +2039,19 @@ pub enum ClientCommand {
         /// Message ID.
         message_id: i64,
     },
+    /// Exports the same original that the current chat or thread displays.
+    RequestGalleryPhoto(GalleryPhoto, PhotoDestination),
     /// Clears `pending_export` after the platform Save dialog handled it.
     ClearPendingExport,
+    /// Starts a voice note at an absolute position, even if it is already playing.
+    PlayVoiceAt {
+        /// Chat that owns the voice note.
+        chat: ChatId,
+        /// Voice note in the conversation or its discussion.
+        message_id: i64,
+        /// Absolute offset in the source recording.
+        position: std::time::Duration,
+    },
     /// Seeks playback of the currently active voice note (`0.0..=1.0`).
     SeekVoicePlayback {
         /// Target chat.
@@ -1994,6 +2145,20 @@ pub enum ClientCommand {
         /// Target message ID.
         message_id: i64,
     },
+    /// Jumps to the next unread mention or unread reaction and syncs read state across devices.
+    JumpNextUnreadAlert {
+        /// Target chat.
+        chat: ChatId,
+        /// Whether to jump to the next unread mention or unread reaction.
+        kind: UnreadAlertKind,
+    },
+    /// Marks every unread mention or unread reaction read in the active chat or topic.
+    ReadAllUnreadAlerts {
+        /// Target chat.
+        chat: ChatId,
+        /// Whether to mark all unread mentions or all unread reactions read.
+        kind: UnreadAlertKind,
+    },
     /// Consumes a jump after the timeline locates the requested message.
     AcknowledgeJump {
         /// Chat containing the visible target.
@@ -2044,6 +2209,42 @@ pub enum ClientCommand {
     },
     /// Clears local and cloud history for `chat`.
     ClearChatHistory(ChatId),
+    /// Starts reporting specific messages through Telegram's `messages.report` option tree.
+    StartMessageReport {
+        /// Chat containing the messages.
+        chat: ChatId,
+        /// Server message IDs to report.
+        message_ids: Vec<i32>,
+    },
+    /// Opens the peer report flow for a user, group, or channel.
+    StartPeerReport(ChatId),
+    /// Picks one server-returned option token in the active message report flow.
+    ChooseReportOption {
+        /// Opaque option token returned by Telegram.
+        option: Vec<u8>,
+    },
+    /// Submits the comment step of an active message report flow.
+    SubmitMessageReportComment {
+        /// Opaque option token from [`ReportStep::AddComment`].
+        option: Vec<u8>,
+        /// Additional details entered by the user.
+        message: String,
+    },
+    /// Submits a peer report via `account.reportPeer`.
+    SubmitPeerReport {
+        /// Target cloud peer.
+        chat: ChatId,
+        /// Selected peer report category.
+        reason: PeerReportReason,
+        /// Optional details entered by the user.
+        message: String,
+    },
+    /// Reports a peer directly as spam via `messages.reportSpam`.
+    ReportPeerSpam(ChatId),
+    /// Navigates back one level in a multi-step message report flow.
+    ReportBack,
+    /// Closes the active report flow and cancels any pending report request.
+    CloseReport,
     /// Creates a new cloud group chat with optional initial contacts.
     CreateGroup {
         /// Group title.
@@ -2073,6 +2274,10 @@ pub enum ClientCommand {
         /// The sole setting to change.
         setting: DeviceSetting,
     },
+    /// Fetch websites that have access through Telegram Login.
+    LoadWebsites,
+    /// Disconnect a website or all websites after explicit confirmation.
+    RevokeWebsite(crate::WebsiteRevocation),
     /// Refreshes the account block list from its first page.
     LoadBlocked,
     /// Fetches the next page of the account block list.
@@ -2134,6 +2339,35 @@ pub enum ClientCommand {
     RefreshForumTopics(ChatId),
     /// Requests the next topic page or retries a failed request in the visible forum.
     LoadMoreForumTopics(ChatId),
+    /// Creates a new forum topic (`messages.createForumTopic`).
+    CreateForumTopic(crate::CreateTopicDraft),
+    /// Edits a forum topic's title, icon, closed state, or General visibility (`messages.editForumTopic`).
+    EditForumTopic(crate::EditTopicDraft),
+    /// Pins or unpins a forum topic (`messages.updatePinnedForumTopic`).
+    PinForumTopic {
+        /// Target forum supergroup chat.
+        chat: ChatId,
+        /// Topic root ID.
+        topic_id: i32,
+        /// Pin or unpin action.
+        action: crate::TopicPinAction,
+    },
+    /// Moves a pinned forum topic up or down in the pinned list (`messages.reorderPinnedForumTopics`).
+    MovePinnedForumTopic {
+        /// Target forum supergroup chat.
+        chat: ChatId,
+        /// Pinned topic root ID.
+        topic_id: i32,
+        /// Direction to swap in the pinned order.
+        direction: crate::PinnedTopicMove,
+    },
+    /// Deletes a forum topic and its history (`messages.deleteTopicHistory`).
+    DeleteForumTopic {
+        /// Target forum supergroup chat.
+        chat: ChatId,
+        /// Non-General topic root ID.
+        topic_id: i32,
+    },
     /// Accepts a pending incoming Secret Chat request.
     AcceptSecretChat {
         /// Secret chat ID.
@@ -2190,6 +2424,605 @@ pub enum ClientCommand {
     LoadMorePollVoters,
     /// Closes the active voter list modal.
     ClosePollVoters,
+    /// Sends a contact card attachment (`InputMediaContact`) (`M11`).
+    SendContact(crate::ContactShareDraft),
+    /// Sends a static pin (`InputMediaGeoPoint`) or live location (`InputMediaGeoLive`) (`M11`).
+    SendLocation(crate::LocationShareDraft),
+    /// Updates coordinates on or stops an active outgoing live-location message (`messages.editMessage`) (`M11`).
+    UpdateLiveLocation {
+        /// Owning conversation.
+        chat: ChatId,
+        /// Server message ID of the live-location message.
+        message_id: i64,
+        /// Coordinate update or immediate stop.
+        action: crate::LiveLocationAction,
+    },
+    /// Confirms joining a previewed private invitation (`messages.importChatInvite`, `D09`).
+    ConfirmPrivateInviteJoin {
+        /// Private invitation hash previously inspected via `messages.checkChatInvite`.
+        hash: String,
+    },
+    /// Confirms starting a previewed bot (`messages.startBot`, `D09`).
+    ConfirmBotStart {
+        /// Destination group/channel when `scope` is `Group` or `Channel` (`None` for direct).
+        target_chat: Option<ChatId>,
+    },
+    /// Confirms installing a previewed sticker or custom emoji pack (`messages.installStickerSet`, `D09`).
+    ConfirmInstallStickerPack {
+        /// Pack short name.
+        short_name: String,
+    },
+    /// Confirms adding a previewed shareable folder (`chatlists.joinChatlistInvite`, `D09`).
+    ConfirmJoinFolderInvite {
+        /// Folder invite slug.
+        slug: String,
+    },
+    /// Saves the active share-intent link/text as a draft in the chosen chat and opens it (`D09`).
+    ApplyShareIntent {
+        /// Destination chat chosen by the user.
+        chat: ChatId,
+    },
+    /// Closes the active deep-link preview modal (`D09`).
+    CloseDeepLinkPreview,
+    /// Loads the first or next page of groups in common for the open user profile (`messages.getCommonChats`, `D07`).
+    LoadCommonChats {
+        /// Target user chat.
+        chat: ChatId,
+        /// Whether to load from the start or continue pagination.
+        page: crate::CommonChatsPage,
+    },
+    /// Loads a user's saved profile music list (`users.getSavedMusic`, `D07`).
+    LoadSavedMusic {
+        /// Target user chat.
+        chat: ChatId,
+    },
+    /// Saves or removes an audio document on your own profile (`account.saveMusic`, `D07`).
+    UpdateSavedMusic {
+        /// Audio document ID.
+        doc_id: i64,
+        /// Audio document access hash.
+        access_hash: i64,
+        /// Audio document file reference.
+        file_reference: Vec<u8>,
+        /// Whether to save or remove the track.
+        action: crate::ProfileMusicAction,
+    },
+    /// Sets, suggests, or resets a contact-specific profile photo (`photos.uploadContactProfilePhoto`, `D07`).
+    SetContactProfilePhoto {
+        /// Target contact user ID.
+        user_id: i64,
+        /// Save personal photo, suggest photo, or reset personal photo.
+        action: crate::ContactPhotoAction,
+        /// Optional image filename when uploading.
+        file_name: Option<String>,
+        /// Optional image bytes when uploading.
+        bytes: Option<Vec<u8>>,
+    },
+    /// Loads the logged-in user's extended profile settings (`D07`).
+    LoadSelfExtendedProfile,
+    /// Updates or clears the logged-in user's birthday (`account.updateBirthday`, `D07`).
+    UpdateBirthday(Option<crate::ProfileBirthday>),
+    /// Links or removes the logged-in user's personal channel (`account.updatePersonalChannel`, `D07`).
+    UpdatePersonalChannel(Option<i64>),
+    /// Updates the logged-in user's name or profile header color (`account.updateColor`, `D07`).
+    UpdateAccountColor {
+        /// Name accent vs. profile header target.
+        target: crate::PeerColorTarget,
+        /// Palette color index (`None` clears).
+        color_id: Option<i32>,
+        /// Optional background custom emoji document ID.
+        background_emoji_id: Option<i64>,
+    },
+    /// Updates or clears the logged-in user's custom emoji status (`account.updateEmojiStatus`, `D07`).
+    UpdateAccountEmojiStatus {
+        /// Custom emoji document ID (`None` clears).
+        document_id: Option<i64>,
+        /// Optional expiration timestamp in Unix seconds.
+        until: Option<i32>,
+    },
+    /// Opens editable group/channel settings and fetches authoritative `ChatFull` metadata.
+    OpenChatSettings(ChatId),
+    /// Closes the group/channel settings modal.
+    CloseChatSettings,
+    /// Updates a group or channel's title and/or description (`editTitle`/`editChatTitle`/`editChatAbout`).
+    UpdateChatIdentity {
+        /// Target group or channel.
+        chat: ChatId,
+        /// New title (trimmed, non-empty).
+        title: String,
+        /// New description (`about`).
+        about: String,
+    },
+    /// Checks public `@username` availability for a supergroup or channel (`channels.checkUsername`).
+    CheckChatUsername {
+        /// Target supergroup or channel.
+        chat: ChatId,
+        /// Candidate username (with or without leading `@`).
+        username: String,
+    },
+    /// Sets or clears a supergroup/channel public `@username` (`channels.updateUsername`).
+    UpdateChatUsername {
+        /// Target supergroup or channel.
+        chat: ChatId,
+        /// New username, or empty string to make the chat private.
+        username: String,
+    },
+    /// Toggles whether new supergroup members see pre-join history (`channels.togglePreHistoryHidden`).
+    SetPreHistoryHidden {
+        /// Target supergroup.
+        chat: ChatId,
+        /// `true` hides pre-join history for new members.
+        hidden: bool,
+    },
+    /// Toggles author signatures and profile links on broadcast channel posts (`channels.toggleSignatures`).
+    SetChannelSignatures {
+        /// Target broadcast channel.
+        chat: ChatId,
+        /// Whether posts show author names.
+        signatures_enabled: bool,
+        /// Whether author signatures link to author profiles.
+        profiles_enabled: bool,
+    },
+    /// Toggles content protection restricting forwarding and saving (`messages.toggleNoForwards`).
+    SetContentProtection {
+        /// Target group, supergroup, or channel.
+        chat: ChatId,
+        /// `true` restricts forwarding/saving content.
+        protected: bool,
+    },
+    /// Migrates a legacy basic group into a supergroup (`messages.migrateChat`).
+    MigrateGroupToSupergroup {
+        /// Target basic group (`ChatId::Group`).
+        chat: ChatId,
+    },
+    /// Creates and sends a collaborative checklist (`inputMediaTodo`, `B06`).
+    CreateChecklist(crate::ChecklistDraft),
+    /// Marks one checklist item complete or incomplete (`messages.toggleTodoCompleted`, `B06`).
+    ToggleChecklistItem {
+        /// Owning chat.
+        chat: ChatId,
+        /// Server message ID containing the checklist.
+        message_id: i64,
+        /// Target checklist task ID.
+        item_id: i32,
+        /// Target completion state (`true` = complete, `false` = incomplete).
+        completed: bool,
+    },
+    /// Appends one or more tasks to a collaborative checklist (`messages.appendTodoList`, `B06`).
+    AppendChecklistItems {
+        /// Owning chat.
+        chat: ChatId,
+        /// Server message ID containing the checklist.
+        message_id: i64,
+        /// New task titles to append.
+        items: Vec<String>,
+    },
+    /// Edits the title, tasks, or collaboration permissions of an outgoing checklist (`B06`).
+    EditChecklist(crate::ChecklistEditDraft),
+    /// Loads active/revoked invite links and pending join requests for a group or channel (`G06`).
+    LoadChatInvites(ChatId),
+    /// Loads the next cursor page of active or revoked invite links (`messages.getExportedChatInvites`).
+    LoadMoreInviteLinks {
+        /// Target group or channel.
+        chat: ChatId,
+        /// Whether to load the next page of revoked (`true`) or active (`false`) links.
+        revoked: bool,
+    },
+    /// Loads the next cursor page of pending join requests (`messages.getChatInviteImporters`).
+    LoadMoreJoinRequests {
+        /// Target group or channel.
+        chat: ChatId,
+    },
+    /// Closes the active invite links and join requests modal.
+    CloseChatInvites,
+    /// Creates a new invite link with optional title, expiration, usage limit, or approval (`messages.exportChatInvite`).
+    CreateInviteLink(crate::CreateInviteLinkSpec),
+    /// Edits or revokes an existing invite link (`messages.editExportedChatInvite`).
+    EditInviteLink(crate::EditInviteLinkSpec),
+    /// Permanently deletes a revoked invite link (`messages.deleteExportedChatInvite`).
+    DeleteRevokedInviteLink {
+        /// Target group or channel.
+        chat: ChatId,
+        /// Exact revoked invite URL.
+        link: String,
+    },
+    /// Approves or declines a single pending join request (`messages.hideChatJoinRequest`).
+    DecideJoinRequest {
+        /// Target group or channel.
+        chat: ChatId,
+        /// Requesting Telegram user ID.
+        user_id: i64,
+        /// Approve or decline decision.
+        decision: crate::JoinRequestDecision,
+    },
+    /// Approves or declines all pending join requests, optionally scoped to one link (`messages.hideAllChatJoinRequests`).
+    DecideAllJoinRequests {
+        /// Target group or channel.
+        chat: ChatId,
+        /// Optional invite link filter (`None` applies to all pending requests).
+        link: Option<String>,
+        /// Approve or decline decision.
+        decision: crate::JoinRequestDecision,
+    },
+    /// Refreshes synchronized frequent peers (`contacts.getTopPeers`).
+    RefreshTopPeers,
+    /// Removes a single frequent peer from the server-backed ranking (`contacts.resetTopPeerRating`).
+    RemoveTopPeer {
+        /// Peer to remove.
+        chat: ChatId,
+        /// Top-peer category returned by Telegram for this entry.
+        category: crate::TopPeerCategoryKind,
+    },
+    /// Resets every loaded frequent peer rating on the server.
+    ClearAllTopPeers,
+    /// Enables or disables Telegram frequent-peer suggestions (`contacts.toggleTopPeers`).
+    SetTopPeersEnabled(bool),
+    /// Selects and persists the default posting identity for an eligible group or channel.
+    SelectSendAs {
+        /// Target supergroup or channel.
+        chat: ChatId,
+        /// Peer identity to post as (personal account or channel).
+        peer: ChatId,
+    },
+    /// Reloads eligible posting identities from Telegram (`channels.getSendAs`).
+    RefreshSendAs(ChatId),
+    /// Requests speech transcription for a voice message or round video note (`messages.transcribeAudio`).
+    TranscribeAudio {
+        /// Owning cloud chat.
+        chat: ChatId,
+        /// Target voice or round video message ID.
+        message_id: i64,
+    },
+    /// Submits accuracy feedback for a completed transcription (`messages.rateTranscribedAudio`).
+    RateTranscription {
+        /// Owning cloud chat.
+        chat: ChatId,
+        /// Target message ID.
+        message_id: i64,
+        /// Positive or negative feedback.
+        rating: crate::TranscriptionRating,
+    },
+    /// Hides the inline transcription card for a message.
+    DismissTranscription {
+        /// Owning chat.
+        chat: ChatId,
+        /// Target message ID.
+        message_id: i64,
+    },
+    /// Translates a cloud message body or media caption (`messages.translateText`).
+    TranslateMessage {
+        /// Owning cloud chat.
+        chat: ChatId,
+        /// Target message ID.
+        message_id: i64,
+        /// Optional explicit target ISO language code (defaults to preference).
+        to_lang: Option<String>,
+    },
+    /// Dismisses an active translation to restore the original message text or caption.
+    DismissMessageTranslation {
+        /// Owning chat.
+        chat: ChatId,
+        /// Target message ID.
+        message_id: i64,
+    },
+    /// Sets the default target language code for translations.
+    SetTranslationTargetLanguage(String),
+    /// Adds or removes a language code from the "Do Not Translate" exclusion list.
+    UpdateExcludedLanguage {
+        /// ISO-639 language code (e.g. `"en"`, `"ru"`).
+        lang: String,
+        /// Exclude or include this language.
+        action: crate::ExcludedLanguageAction,
+    },
+    /// Toggles whether translation actions appear in message context menus.
+    SetShowTranslateButton(bool),
+    /// Enables or disables translations for a specific peer (`messages.togglePeerTranslations`).
+    TogglePeerTranslations {
+        /// Target cloud chat.
+        chat: ChatId,
+        /// Enable or disable translations for this chat.
+        action: crate::PeerTranslationAction,
+    },
+    /// Loads exported invite links for a shareable folder (`chatlists.getExportedInvites`).
+    LoadFolderInvites(i32),
+    /// Creates a new shared invite link for a folder (`chatlists.exportChatlistInvite`).
+    ExportFolderInvite {
+        /// Target folder filter ID.
+        filter_id: i32,
+        /// Optional invite label (`<= 32` characters).
+        title: String,
+        /// Shareable chats included in the link.
+        peers: Vec<ChatId>,
+    },
+    /// Edits an existing shared folder invite link (`chatlists.editExportedInvite`).
+    EditFolderInvite {
+        /// Target folder filter ID.
+        filter_id: i32,
+        /// Invite slug.
+        slug: String,
+        /// Optional replacement invite label.
+        title: Option<String>,
+        /// Optional replacement included chats.
+        peers: Option<Vec<ChatId>>,
+    },
+    /// Revokes an exported folder invite link (`chatlists.deleteExportedInvite`).
+    DeleteFolderInvite {
+        /// Target folder filter ID.
+        filter_id: i32,
+        /// Invite slug to revoke.
+        slug: String,
+    },
+    /// Previews an incoming shared folder link or slug (`chatlists.checkChatlistInvite`).
+    PreviewFolderInvite(String),
+    /// Joins selected chats from a previewed shared folder invite (`chatlists.joinChatlistInvite`).
+    JoinFolderInvite {
+        /// Invite slug.
+        slug: String,
+        /// Chats selected by the user to join.
+        peers: Vec<ChatId>,
+    },
+    /// Dismisses the active shared folder invite preview modal.
+    DismissFolderInvitePreview,
+    /// Checks for new chats added to a joined shared folder (`chatlists.getChatlistUpdates`).
+    CheckFolderUpdates(i32),
+    /// Joins selected newly added chats from a shared folder update (`chatlists.joinChatlistUpdates`).
+    JoinFolderUpdates {
+        /// Joined shared folder filter ID.
+        filter_id: i32,
+        /// New chats chosen by the user to join.
+        peers: Vec<ChatId>,
+    },
+    /// Dismisses pending updates for a joined shared folder (`chatlists.hideChatlistUpdates`).
+    HideFolderUpdates(i32),
+    /// Loads suggested chats to leave when leaving a shared folder (`chatlists.getLeaveChatlistSuggestions`).
+    LoadLeaveFolderSuggestions(i32),
+    /// Leaves a joined shared folder and optionally the selected chats (`chatlists.leaveChatlist`).
+    LeaveSharedFolder {
+        /// Joined shared folder filter ID.
+        filter_id: i32,
+        /// Selected chats to also leave.
+        peers: Vec<ChatId>,
+    },
+    /// Loads all three account-wide notification category defaults (`Users`, `Chats`, `Broadcasts`).
+    LoadAllNotifyCategories,
+    /// Loads one account-wide notification category default (`account.getNotifySettings`).
+    LoadNotifyCategory(crate::NotifyCategory),
+    /// Opens and loads per-chat notification settings (`account.getNotifySettings`).
+    LoadPeerNotifySettings(ChatId),
+    /// Closes the per-chat notification settings modal.
+    ClosePeerNotifySettings,
+    /// Updates a loaded category default or per-chat notification override (`account.updateNotifySettings`).
+    UpdateNotifySettings {
+        /// Category default or specific chat.
+        target: crate::NotifyTarget,
+        /// Partial patch preserving untouched server fields.
+        patch: crate::NotifySettingsPatch,
+    },
+    /// Loads custom per-chat notification exceptions for `category` (`account.getNotifyExceptions`).
+    LoadNotifyExceptions(crate::NotifyCategory),
+    /// Resets all notification settings and custom exceptions back to Telegram defaults (`account.resetNotifySettings`).
+    ResetAllNotifySettings,
+    /// Opens an Instant View article from cache or via `messages.getWebPage` (`B09`).
+    OpenInstantView {
+        /// Target article URL (may contain a `#anchor` fragment).
+        url: String,
+        /// Optional Telegram `WebPage.id` hint for instant cache lookup.
+        page_id: Option<i64>,
+        /// Optional explicit in-page anchor target to jump to.
+        anchor: Option<String>,
+    },
+    /// Navigates back to the previous article in the Instant View reader stack.
+    InstantViewBack,
+    /// Jumps to an in-page anchor target inside the open Instant View article.
+    InstantViewJumpAnchor {
+        /// Anchor name without leading `#`.
+        anchor: String,
+    },
+    /// Closes the Instant View reader modal and clears navigation history.
+    CloseInstantView,
+    /// Requests a forgotten two-step password recovery email (`auth.requestPasswordRecovery`, `A03`).
+    RequestPasswordRecovery,
+    /// Submits a forgotten two-step password recovery code (`auth.recoverPassword`, `A03`).
+    SubmitPasswordRecoveryCode {
+        /// Recovery code emailed by Telegram.
+        code: crate::SensitiveText,
+    },
+    /// Cancels forgotten password recovery and returns to password entry (`A03`).
+    CancelPasswordRecovery,
+    /// Loads current two-step verification settings (`account.getPassword`, `A03`).
+    LoadTwoStepSettings,
+    /// Creates or changes the account's two-step verification password (`A03`).
+    SaveTwoStepPassword(crate::TwoStepPasswordDraft),
+    /// Disables the account's two-step verification password (`A03`).
+    DisableTwoStepPassword {
+        /// Current two-step password required to turn off 2FA.
+        current_password: crate::SensitiveText,
+    },
+    /// Sets or updates the two-step verification recovery email (`A03`).
+    UpdateTwoStepRecoveryEmail {
+        /// Current two-step password when a password is already enabled.
+        current_password: Option<crate::SensitiveText>,
+        /// New recovery email address.
+        email: String,
+    },
+    /// Confirms a pending two-step recovery email (`account.confirmPasswordEmail`, `A03`).
+    ConfirmTwoStepEmail {
+        /// Verification code sent to the pending recovery email.
+        code: crate::SensitiveText,
+    },
+    /// Resends the confirmation code for a pending recovery email (`account.resendPasswordEmail`, `A03`).
+    ResendTwoStepEmail,
+    /// Cancels a pending unconfirmed recovery email (`account.cancelPasswordEmail`, `A03`).
+    CancelTwoStepEmail,
+    /// Opens or filters the channel/supergroup admin event log (`channels.getAdminLog`).
+    OpenAdminLog {
+        /// Target supergroup or broadcast channel.
+        chat: ChatId,
+        /// Optional text search query.
+        query: String,
+        /// Event category filter bitset.
+        filter: crate::AdminLogFilter,
+        /// Optional administrator user IDs to filter by (empty = all admins).
+        admin_ids: Vec<i64>,
+    },
+    /// Loads the next older page of admin log events using `max_id` pagination.
+    LoadMoreAdminLog {
+        /// Target supergroup or broadcast channel.
+        chat: ChatId,
+    },
+    /// Closes the admin event log modal.
+    CloseAdminLog,
+    /// Toggles Telegram Aggressive Anti-Spam (`channels.toggleAntiSpam`).
+    SetChannelAntiSpam {
+        /// Target supergroup.
+        chat: ChatId,
+        /// `true` enables Aggressive Anti-Spam.
+        enabled: bool,
+    },
+    /// Reports an automated anti-spam message deletion as a false positive (`channels.reportAntiSpamFalsePositive`).
+    ReportAntiSpamFalsePositive {
+        /// Target supergroup.
+        chat: ChatId,
+        /// Deleted message ID from the admin log.
+        msg_id: i32,
+    },
+    /// Opens group/channel moderation and loads authoritative permissions, slow mode, and participants (`G05`).
+    OpenGroupModeration(ChatId),
+    /// Closes the group/channel moderation modal.
+    CloseGroupModeration,
+    /// Loads the next paginated slice of admins, restricted, or banned participants.
+    LoadMoreModerationParticipants {
+        /// Target group or channel.
+        chat: ChatId,
+        /// Participant bucket to advance.
+        kind: crate::ModerationParticipantKind,
+    },
+    /// Updates granular default member permissions (`messages.editChatDefaultBannedRights`).
+    UpdateDefaultPermissions {
+        /// Target group or supergroup.
+        chat: ChatId,
+        /// Complete default restriction bitset.
+        restrictions: crate::MemberRestrictions,
+    },
+    /// Sets supergroup slow-mode interval in seconds (`channels.toggleSlowMode`).
+    SetSlowMode {
+        /// Target supergroup.
+        chat: ChatId,
+        /// Delay in seconds (`0, 10, 30, 60, 300, 900, 3600`).
+        seconds: i32,
+    },
+    /// Promotes, edits rights/custom title, or demotes an administrator (`channels.editAdmin` / `messages.editChatAdmin`).
+    EditAdminRole {
+        /// Target group or channel.
+        chat: ChatId,
+        /// Target user ID.
+        user_id: i64,
+        /// Granular administrator permissions (all false demotes).
+        rights: crate::AdminPermissions,
+        /// Custom title shown beside the administrator's name (`0..=16` chars).
+        rank: String,
+    },
+    /// Restricts, bans (`view_messages = true`), or unbans/unrestricts a member (`channels.editBanned`).
+    EditMemberRestriction {
+        /// Target supergroup or channel.
+        chat: ChatId,
+        /// Target user ID.
+        user_id: i64,
+        /// Restriction bitset and optional expiration timestamp.
+        restrictions: crate::MemberRestrictions,
+    },
+    /// Updates a member's tag/rank (`messages.editChatParticipantRank`).
+    EditMemberRank {
+        /// Target group or supergroup.
+        chat: ChatId,
+        /// Target user ID.
+        user_id: i64,
+        /// Custom member tag (`0..=16` chars).
+        rank: String,
+    },
+    /// Checks whether a candidate account username is available (`account.checkUsername`, `D06`).
+    CheckAccountUsername(String),
+    /// Updates or clears the signed-in account's primary username (`account.updateUsername`, `D06`).
+    UpdateAccountUsername(String),
+    /// Activates or deactivates a public/collectible account username (`account.toggleUsername`, `D06`).
+    TogglePublicUsername {
+        /// Public username without `@`.
+        username: String,
+        /// Target active visibility state.
+        active: bool,
+    },
+    /// Reorders the signed-in account's public usernames (`account.reorderUsernames`, `D06`).
+    ReorderPublicUsernames(Vec<String>),
+    /// Loads or paginates the signed-in account's profile photo/video history (`photos.getUserPhotos`, `D06`).
+    LoadProfilePhotos {
+        /// When true, fetches the next page after the currently loaded photos.
+        load_more: bool,
+    },
+    /// Uploads a new profile photo or profile video (`photos.uploadProfilePhoto`, `D06`).
+    UploadProfileMedia {
+        /// Source file name.
+        file_name: String,
+        /// Source MIME type (image/* or video/*).
+        mime_type: String,
+        /// Raw image or video bytes.
+        bytes: Vec<u8>,
+        /// Primary avatar or public fallback avatar slot.
+        visibility: crate::ProfilePhotoVisibility,
+        /// Optional preview frame timestamp in seconds for profile videos.
+        video_start_ts: Option<f64>,
+    },
+    /// Promotes an existing historical profile photo as main or public fallback (`photos.updateProfilePhoto`, `D06`).
+    SetActiveProfilePhoto {
+        /// Target photo ID from loaded profile photo history.
+        photo_id: i64,
+        /// Primary avatar or public fallback avatar slot.
+        visibility: crate::ProfilePhotoVisibility,
+    },
+    /// Permanently deletes one or more historical profile photos (`photos.deletePhotos`, `D06`).
+    DeleteProfilePhotos(Vec<i64>),
+    /// Fetches authoritative archive behavior flags via `account.getGlobalPrivacySettings`.
+    LoadArchiveSettings,
+    /// Updates archive behavior flags via `account.setGlobalPrivacySettings` preserving untouched privacy fields.
+    UpdateArchiveSettings(crate::ArchiveBehaviorPatch),
+    /// Applies a timed mute snooze duration (`1h`, `8h`, `2d`, `Forever`, or `Off`) to a dialog.
+    SnoozeDialog {
+        /// Target cloud chat.
+        chat: ChatId,
+        /// Timed snooze preset.
+        duration: crate::SnoozeDuration,
+    },
+    /// Opens or searches group/channel members and administrators with pagination (`G04`).
+    SearchGroupMembers {
+        /// Target group or channel.
+        chat: ChatId,
+        /// All members vs administrators filter.
+        filter: crate::MemberSearchFilter,
+        /// Search query (empty string lists default slice).
+        query: String,
+    },
+    /// Loads the next paginated slice of members or administrators.
+    LoadMoreGroupMembers {
+        /// Target group or channel.
+        chat: ChatId,
+    },
+    /// Closes the member management dialog.
+    CloseGroupMembers,
+    /// Invites one or more users into a group or channel (`channels.inviteToChannel` / `messages.addChatUser`).
+    InviteGroupMembers {
+        /// Target group or channel.
+        chat: ChatId,
+        /// User IDs to invite (resolved from cached `access_hash`).
+        user_ids: Vec<i64>,
+    },
+    /// Removes a member from a group or channel (`messages.deleteChatUser` / `channels.editBanned`).
+    RemoveGroupMember {
+        /// Target group or channel.
+        chat: ChatId,
+        /// User ID to remove.
+        user_id: i64,
+        /// Whether to revoke message history in basic groups.
+        revoke_history: bool,
+    },
     /// Starts a bot with an optional deep-link `start_param` (`messages.startBot`).
     StartBot {
         /// Bot user ID.

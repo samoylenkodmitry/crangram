@@ -8,8 +8,8 @@ use crangram_client::{
     ScheduledSend, SearchFilters,
     client::DraftTarget,
     model::{
-        ChatId, ClientCommand, DialogSummary, ExpressionPickerState, FileProgress,
-        MessagePinAction, SendDeliveryMode,
+        ChatId, ClientCommand, DialogSummary, ExpressionPickerState, FileProgress, GalleryPhoto,
+        MessagePinAction, PhotoDestination, SendDeliveryMode, SharedBytes,
     },
     parse_markdown, rebase_spans, schedule_now, scheduled_timestamp,
 };
@@ -268,6 +268,10 @@ impl ChatViewModel {
         self.ui_state.clone()
     }
 
+    pub(crate) fn dialogs_slice(&self) -> StateFlow<DialogsSlice> {
+        self.telegram.dialogs()
+    }
+
     pub(crate) fn composer_mode(&self) -> StateFlow<ComposerMode> {
         self.composer_mode.as_state_flow()
     }
@@ -290,35 +294,89 @@ impl ChatViewModel {
         self.delivery_mode.set(mode);
     }
 
+    pub(crate) fn on_load_mention_candidates(&self, chat: ChatId, query: String) {
+        if matches!(chat, ChatId::Group(_) | ChatId::Channel(_)) {
+            self.telegram
+                .dispatch(ClientCommand::LoadMentionCandidates { chat, query });
+        }
+    }
+
+    pub(crate) fn active_chat(&self) -> Option<ChatId> {
+        self.telegram.active_chat().value()
+    }
+
     pub(crate) fn mention_candidates(&self, query: &str) -> Vec<(String, String)> {
-        let state = self.telegram.dialogs().value();
-        let contacts = state
-            .contacts
-            .iter()
-            .filter_map(|c| Some((c.username.as_deref()?, c.name.as_str())));
-        let dialogs = state
-            .dialogs
-            .iter()
-            .filter(|d| matches!(d.id, ChatId::User(_) | ChatId::Channel(_)))
-            .filter_map(|d| Some((d.username.as_deref()?, d.title.as_str())));
-        let mut seen = std::collections::HashSet::new();
-        // A display name is not a Telegram address. Only server usernames are safe to insert as text.
-        contacts
-            .chain(dialogs)
-            .filter_map(|(username, label)| {
-                if username.is_empty() {
-                    return None;
+        let dialogs_state = self.telegram.dialogs().value();
+        let messages_state = self.telegram.messages().value();
+        let mut seen_users = std::collections::HashSet::new();
+        let mut seen_handles = std::collections::HashSet::new();
+        let mut out = Vec::new();
+
+        let mut push_candidate = |user_id: i64, username: Option<&str>, label: &str| -> bool {
+            if out.len() >= 8 {
+                return true;
+            }
+            let username = username.filter(|u| !u.is_empty());
+            let label = label.trim();
+            if username.is_none() && (user_id <= 0 || label.is_empty()) {
+                return false;
+            }
+            let handle_match = username.is_some_and(|u| u.to_ascii_lowercase().contains(query));
+            let name_match = label.to_lowercase().contains(query);
+            if !query.is_empty() && !handle_match && !name_match {
+                return false;
+            }
+            if user_id > 0 && !seen_users.insert(user_id) {
+                return false;
+            }
+            if let Some(u) = username {
+                if !seen_handles.insert(u.to_ascii_lowercase()) {
+                    return false;
                 }
-                let name = username.to_ascii_lowercase();
-                if !(name.contains(query) || label.to_lowercase().contains(query))
-                    || !seen.insert(name)
-                {
-                    return None;
+                let handle = format!("@{u}");
+                let display = if label.is_empty() || label.eq_ignore_ascii_case(u) {
+                    handle.clone()
+                } else {
+                    format!("{handle} · {label}")
+                };
+                out.push((display, handle));
+            } else {
+                let insertion = crangram_client::format_mention_markdown(label, user_id);
+                out.push((format!("{label} · mention"), insertion));
+            }
+            out.len() >= 8
+        };
+
+        // 1. Current chat participants outside the contact list first.
+        for participant in messages_state.active_chat_participants.iter() {
+            if push_candidate(
+                participant.user_id,
+                participant.username.as_deref(),
+                &participant.display_name,
+            ) {
+                return out;
+            }
+        }
+        // 2. Account contacts (both with and without public usernames).
+        for contact in dialogs_state.contacts.iter() {
+            if push_candidate(contact.user_id, contact.username.as_deref(), &contact.name) {
+                return out;
+            }
+        }
+        // 3. Recent user and public channel dialogs.
+        for dialog in dialogs_state.dialogs.iter() {
+            let full = match dialog.id {
+                ChatId::User(uid) => push_candidate(uid, dialog.username.as_deref(), &dialog.title),
+                ChatId::Channel(_) if dialog.username.is_some() => {
+                    push_candidate(0, dialog.username.as_deref(), &dialog.title)
                 }
-                Some((format!("@{username}"), label.into()))
-            })
-            .take(6)
-            .collect()
+                _ => false,
+            };
+            if full {
+                return out;
+            }
+        }
+        out
     }
 
     pub(crate) fn highlighted_msg_id(&self) -> StateFlow<Option<i64>> {
@@ -726,6 +784,11 @@ impl ChatViewModel {
             .dispatch(ClientCommand::DeleteMessage { chat, message_id });
     }
 
+    pub(crate) fn on_report_messages(&self, chat: ChatId, message_ids: Vec<i32>) {
+        self.telegram
+            .dispatch(ClientCommand::StartMessageReport { chat, message_ids });
+    }
+
     pub(crate) fn on_delete_messages(&self, chat: ChatId, message_ids: Vec<i64>) {
         match message_ids.as_slice() {
             [] => {}
@@ -761,6 +824,27 @@ impl ChatViewModel {
         self.telegram.dispatch(ClientCommand::CreatePoll(draft));
     }
 
+    pub(crate) fn on_send_contact(&self, draft: crangram_client::ContactShareDraft) {
+        self.telegram.dispatch(ClientCommand::SendContact(draft));
+    }
+
+    pub(crate) fn on_send_location(&self, draft: crangram_client::LocationShareDraft) {
+        self.telegram.dispatch(ClientCommand::SendLocation(draft));
+    }
+
+    pub(crate) fn on_update_live_location(
+        &self,
+        chat: ChatId,
+        message_id: i64,
+        action: crangram_client::LiveLocationAction,
+    ) {
+        self.telegram.dispatch(ClientCommand::UpdateLiveLocation {
+            chat,
+            message_id,
+            action,
+        });
+    }
+
     pub(crate) fn on_close_poll(&self, chat: ChatId, message_id: i64) {
         self.telegram
             .dispatch(ClientCommand::ClosePoll { chat, message_id });
@@ -784,6 +868,67 @@ impl ChatViewModel {
         });
     }
 
+    pub(crate) fn on_create_checklist(&self, draft: crangram_client::ChecklistDraft) {
+        self.telegram
+            .dispatch(ClientCommand::CreateChecklist(draft));
+    }
+
+    pub(crate) fn on_complete_checklist_item(&self, chat: ChatId, message_id: i64, item_id: i32) {
+        self.telegram.dispatch(ClientCommand::ToggleChecklistItem {
+            chat,
+            message_id,
+            item_id,
+            completed: true,
+        });
+    }
+
+    pub(crate) fn on_uncomplete_checklist_item(&self, chat: ChatId, message_id: i64, item_id: i32) {
+        self.telegram.dispatch(ClientCommand::ToggleChecklistItem {
+            chat,
+            message_id,
+            item_id,
+            completed: false,
+        });
+    }
+
+    pub(crate) fn on_append_checklist_items(
+        &self,
+        chat: ChatId,
+        message_id: i64,
+        items: Vec<String>,
+    ) {
+        self.telegram.dispatch(ClientCommand::AppendChecklistItems {
+            chat,
+            message_id,
+            items,
+        });
+    }
+
+    pub(crate) fn on_edit_checklist(&self, draft: crangram_client::ChecklistEditDraft) {
+        self.telegram.dispatch(ClientCommand::EditChecklist(draft));
+    }
+
+    pub(crate) fn send_as(&self) -> StateFlow<Option<crangram_client::SendAsState>> {
+        self.telegram.send_as()
+    }
+
+    pub(crate) fn on_select_send_as(&self, chat: ChatId, peer: ChatId) {
+        self.telegram
+            .dispatch(ClientCommand::SelectSendAs { chat, peer });
+    }
+
+    pub(crate) fn on_refresh_send_as(&self, chat: ChatId) {
+        self.telegram.dispatch(ClientCommand::RefreshSendAs(chat));
+    }
+
+    pub(crate) fn on_open_instant_view(&self, url: String, page_id: Option<i64>) {
+        self.telegram.dispatch(ClientCommand::OpenInstantView {
+            url,
+            page_id,
+            anchor: None,
+        });
+    }
+
     pub(crate) fn on_toggle_mute(&self, chat: ChatId) {
         let currently_muted = self
             .ui_state
@@ -795,6 +940,62 @@ impl ChatViewModel {
             chat,
             muted: !currently_muted,
         });
+    }
+
+    pub(crate) fn transcribe_translate(
+        &self,
+    ) -> StateFlow<crangram_client::TranscribeTranslateState> {
+        self.telegram.transcribe_translate()
+    }
+
+    pub(crate) fn on_transcribe_audio(&self, chat: ChatId, message_id: i64) {
+        self.telegram
+            .dispatch(ClientCommand::TranscribeAudio { chat, message_id });
+    }
+
+    pub(crate) fn on_rate_transcription(
+        &self,
+        chat: ChatId,
+        message_id: i64,
+        rating: crangram_client::TranscriptionRating,
+    ) {
+        self.telegram.dispatch(ClientCommand::RateTranscription {
+            chat,
+            message_id,
+            rating,
+        });
+    }
+
+    pub(crate) fn on_dismiss_transcription(&self, chat: ChatId, message_id: i64) {
+        self.telegram
+            .dispatch(ClientCommand::DismissTranscription { chat, message_id });
+    }
+
+    pub(crate) fn on_translate_message(
+        &self,
+        chat: ChatId,
+        message_id: i64,
+        to_lang: Option<String>,
+    ) {
+        self.telegram.dispatch(ClientCommand::TranslateMessage {
+            chat,
+            message_id,
+            to_lang,
+        });
+    }
+
+    pub(crate) fn on_dismiss_translation(&self, chat: ChatId, message_id: i64) {
+        self.telegram
+            .dispatch(ClientCommand::DismissMessageTranslation { chat, message_id });
+    }
+
+    pub(crate) fn on_toggle_peer_translations(
+        &self,
+        chat: ChatId,
+        action: crangram_client::PeerTranslationAction,
+    ) {
+        self.telegram
+            .dispatch(ClientCommand::TogglePeerTranslations { chat, action });
     }
 
     pub(crate) fn on_search_tag(&self, tag: String) {
@@ -1058,6 +1259,25 @@ impl ChatViewModel {
         self.forum_page.set(ForumPage::Messages);
     }
 
+    pub(crate) fn topic_link(&self, chat: ChatId, topic_id: i32) -> Option<String> {
+        let state = self.ui_state.value();
+        if state.active_chat != Some(chat)
+            || !state
+                .messages
+                .forum_topics
+                .iter()
+                .any(|topic| topic.id == topic_id)
+        {
+            return None;
+        }
+        let name = state
+            .dialog
+            .as_ref()
+            .filter(|dialog| dialog.id == chat)
+            .and_then(|dialog| dialog.username.as_deref());
+        crangram_client::TelegramDeepLink::forum_topic_url(chat, name, topic_id)
+    }
+
     pub(crate) fn on_topic_action(
         &self,
         chat: ChatId,
@@ -1069,6 +1289,46 @@ impl ChatViewModel {
             topic_id,
             action,
         });
+    }
+
+    pub(crate) fn on_create_forum_topic(&self, draft: crangram_client::CreateTopicDraft) {
+        self.telegram
+            .dispatch(ClientCommand::CreateForumTopic(draft));
+    }
+
+    pub(crate) fn on_edit_forum_topic(&self, draft: crangram_client::EditTopicDraft) {
+        self.telegram.dispatch(ClientCommand::EditForumTopic(draft));
+    }
+
+    pub(crate) fn on_pin_forum_topic(
+        &self,
+        chat: ChatId,
+        topic_id: i32,
+        action: crangram_client::TopicPinAction,
+    ) {
+        self.telegram.dispatch(ClientCommand::PinForumTopic {
+            chat,
+            topic_id,
+            action,
+        });
+    }
+
+    pub(crate) fn on_move_pinned_forum_topic(
+        &self,
+        chat: ChatId,
+        topic_id: i32,
+        direction: crangram_client::PinnedTopicMove,
+    ) {
+        self.telegram.dispatch(ClientCommand::MovePinnedForumTopic {
+            chat,
+            topic_id,
+            direction,
+        });
+    }
+
+    pub(crate) fn on_delete_forum_topic(&self, chat: ChatId, topic_id: i32) {
+        self.telegram
+            .dispatch(ClientCommand::DeleteForumTopic { chat, topic_id });
     }
 
     pub(crate) fn on_select_forum_topic(&self, chat: ChatId, topic_id: Option<i32>) {
@@ -1133,11 +1393,6 @@ impl ChatViewModel {
         }
         self.telegram
             .dispatch(ClientCommand::StopAndSendVoiceRecording { chat });
-    }
-
-    pub(crate) fn on_toggle_voice_playback(&self, chat: ChatId, message_id: i64) {
-        self.telegram
-            .dispatch(ClientCommand::ToggleVoicePlayback { chat, message_id });
     }
 
     pub(crate) fn on_seek_voice_playback(&self, chat: ChatId, message_id: i64, fraction: f32) {
@@ -1298,6 +1553,24 @@ impl ChatViewModel {
             .dispatch(ClientCommand::JumpToMessage { chat, message_id });
     }
 
+    pub(crate) fn on_jump_next_unread_alert(
+        &self,
+        chat: ChatId,
+        kind: crangram_client::UnreadAlertKind,
+    ) {
+        self.telegram
+            .dispatch(ClientCommand::JumpNextUnreadAlert { chat, kind });
+    }
+
+    pub(crate) fn on_read_all_unread_alerts(
+        &self,
+        chat: ChatId,
+        kind: crangram_client::UnreadAlertKind,
+    ) {
+        self.telegram
+            .dispatch(ClientCommand::ReadAllUnreadAlerts { chat, kind });
+    }
+
     pub(crate) fn on_jump_handled(&self, chat: ChatId, message_id: i64) {
         self.on_highlight_message(message_id);
         self.telegram
@@ -1316,6 +1589,23 @@ impl ChatViewModel {
 
     pub(crate) fn downloads(&self) -> StateFlow<Arc<[FileProgress]>> {
         self.telegram.downloads()
+    }
+
+    pub(crate) fn on_gallery_photo(
+        &self,
+        chat: ChatId,
+        message_id: i64,
+        original: &SharedBytes,
+        destination: PhotoDestination,
+    ) {
+        let photo = GalleryPhoto {
+            chat,
+            message_id,
+            discussion: self.discussion_target,
+            original: original.clone(),
+        };
+        self.telegram
+            .dispatch(ClientCommand::RequestGalleryPhoto(photo, destination));
     }
 
     pub(crate) fn on_export_media(&self, chat: ChatId, message_id: i64) {

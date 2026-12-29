@@ -326,6 +326,11 @@ fn serve(queue: &mut MediaQueue, cdn: &Cdn, spoil: bool) {
 
 fn cdn_film(queue: &mut MediaQueue, folder: &TempDir) -> ProgressiveMedia {
     let media = open(folder, Cdn::FILE as u64);
+    queue_film(queue, &media);
+    media
+}
+
+fn queue_film(queue: &mut MediaQueue, media: &ProgressiveMedia) {
     let target = DownloadTarget::CloudDocument {
         chat: CHAT,
         message_id: 1,
@@ -337,8 +342,35 @@ fn cdn_film(queue: &mut MediaQueue, folder: &TempDir) -> ProgressiveMedia {
         file_name: "film.mp4".to_owned(),
         mime_type: "video/mp4".to_owned(),
     };
-    queue.bring_parts(&media, target, PartsFor::Playback);
-    media
+    queue.bring_parts(media, target, PartsFor::Playback);
+}
+
+#[test]
+fn clearing_a_finished_film_leaves_the_queue_idle_until_replay() {
+    let folder = TempDir::new().expect("a folder");
+    let cache = MediaCache::open(folder.path(), 1 << 30).expect("a cache");
+    let mut queue = MediaQueue::new();
+    let tail = 2 * PART;
+    let mut last = [0; 5];
+    let size = tail + last.len();
+    let bytes = film(0..size);
+    cache.put_bytes("film", &bytes).expect("a cached film");
+    let media = cache.open_media("film", size as u64, PART as u64);
+    queue_film(&mut queue, &media);
+    let count = media
+        .read_at(tail as u64, &mut last, Duration::ZERO)
+        .expect("cached tail");
+    assert_eq!(count, last.len());
+    assert_eq!(last, bytes[tail..]);
+
+    cache.clear();
+    assert!(queue.idle_download_dcs().is_empty());
+    let missing = media
+        .read_at(0, &mut last, Duration::ZERO)
+        .expect_err("replay needs the beginning");
+    assert_eq!(missing.kind(), io::ErrorKind::TimedOut);
+    let part = queue.next_download_part_for_dc(2).expect("replay");
+    assert_eq!(part.request.offset, 0);
 }
 
 #[test]

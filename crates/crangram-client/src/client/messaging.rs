@@ -24,7 +24,7 @@ use crate::{
         ChatId, ChatMessage, DeliveryState, DialogSummary, DirtySlices, ExportContent, MediaExport,
         MessageAttachment, MessageReaction, SendDeliveryMode, SharedBytes, TextSpan,
     },
-    rich_text::{encode_entities, parse_markdown},
+    rich_text::parse_markdown,
     storage::{
         load_cached_message_media, load_media, media_blob_key, message_media_cache_key,
         save_secrets,
@@ -92,7 +92,10 @@ pub(crate) fn handle_send_text(
         return;
     };
     let preview = preview.checked(&body, &adjusted_entities);
-    let tl_entities = encode_entities(&body, &adjusted_entities);
+    let tl_entities =
+        crate::rich_text::encode_entities_with_users(&body, &adjusted_entities, |uid| {
+            c.input_user_for(uid)
+        });
     if schedule.is_none() {
         let reply_preview = quote
             .as_ref()
@@ -131,9 +134,10 @@ pub(crate) fn handle_send_text(
     }
     let mut reply_to = super::DraftTarget::active(c, chat).reply_header(reply_to_id);
     if let Some(quote) = quote {
-        quote.apply(&mut reply_to);
+        quote.apply_with_users(&mut reply_to, |uid| c.input_user_for(uid));
     }
-    let req = text_request(peer, body, tl_entities, reply_to, random_id, delivery_mode);
+    let mut req = text_request(peer, body, tl_entities, reply_to, random_id, delivery_mode);
+    req.send_as = super::send_as::input_peer_for(c, chat);
     let pending = PendingRpc::SendText {
         chat,
         random_id,
@@ -239,10 +243,14 @@ pub(crate) fn handle_edit_message(
     {
         parsed.preserve_quotes(&original.text, &original.entities);
         parsed.preserve_links(&original.text, &original.entities);
+        parsed.preserve_mentions(&original.text, &original.entities);
     }
     let body = parsed.text;
-    let tl_entities = encode_entities(&body, &parsed.entities);
     let preview = preview.checked(&body, &parsed.entities);
+    let tl_entities =
+        crate::rich_text::encode_entities_with_users(&body, &parsed.entities, |uid| {
+            c.input_user_for(uid)
+        });
     let req = functions::messages::EditMessage {
         no_webpage: preview == crate::LinkPreview::Hidden,
         invert_media: preview.above(),
@@ -456,7 +464,12 @@ pub(crate) fn handle_stop_voice_recording(c: &mut TelegramClient, chat: ChatId) 
     c.mark_dirty();
 }
 
-pub(crate) fn handle_toggle_voice_playback(c: &mut TelegramClient, chat: ChatId, message_id: i64) {
+pub(crate) fn handle_voice_playback(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    message_id: i64,
+    position: Option<std::time::Duration>,
+) {
     let msg_opt = if let ChatId::Secret(secret_id) = chat {
         c.secret_messages
             .get(&secret_id)
@@ -467,19 +480,39 @@ pub(crate) fn handle_toggle_voice_playback(c: &mut TelegramClient, chat: ChatId,
             .and_then(|list| list.iter().find(|msg| msg.id == message_id))
             .or_else(|| super::discussion::find_message(c, chat, message_id))
     };
-    let ogg_opt = msg_opt.and_then(|msg| match &msg.attachment {
-        Some(MessageAttachment::VoiceNote { ogg_bytes, .. }) => ogg_bytes.clone(),
+    let ogg_opt = match msg_opt.and_then(|msg| msg.attachment.as_ref()) {
+        Some(MessageAttachment::VoiceNote {
+            ogg_bytes,
+            duration_secs,
+            ..
+        }) => {
+            if position
+                .is_some_and(|at| at.as_secs() >= u64::try_from(*duration_secs).unwrap_or_default())
+            {
+                return;
+            }
+            ogg_bytes.clone()
+        }
         Some(MessageAttachment::Audio {
             downloaded: true, ..
-        }) => load_cached_message_media(chat, message_id),
-        _ => None,
-    });
+        }) if position.is_none() => load_cached_message_media(chat, message_id),
+        _ => return,
+    };
     let Some(ogg) = ogg_opt else {
         c.status_banner = Some("Voice note is still downloading".to_owned());
         c.mark_dirty();
         return;
     };
-    if let Err(err) = c.voice_player.toggle(chat, message_id, &ogg, &mut c.audio) {
+    let result = match position {
+        Some(at) => c
+            .voice_player
+            .play_from(chat, message_id, &ogg, at, &mut c.audio),
+        None => c
+            .voice_player
+            .toggle(chat, message_id, &ogg, &mut c.audio)
+            .map(|_| ()),
+    };
+    if let Err(err) = result {
         c.status_banner = Some(err.to_string());
     }
     c.mark_dirty();
@@ -508,22 +541,20 @@ pub(crate) fn handle_set_voice_playback_speed(c: &mut TelegramClient, speed: f32
 pub(crate) fn handle_stream_media(c: &mut TelegramClient, stream: &MediaStream) {
     let message = (stream.chat(), stream.message_id());
     let stored = message_media_cache_key(stream.chat(), stream.message_id());
-    if c.cached_media_keys.contains(&media_blob_key(&stored)) {
+    if !downloads::uses_document_cache(c, stream.chat(), stream.message_id())
+        && c.cached_media_keys.contains(&media_blob_key(&stored))
+    {
         stream.play_stored(stored);
         return;
     }
     match downloads::open(c, message, stream.size(), PartsFor::Playback) {
-        Ok(media) => stream.play_parts(media),
+        Ok((media, _)) => stream.play_parts(media),
         Err(reason) => stream.fail(reason),
     }
 }
 
 pub(crate) fn handle_download_document(c: &mut TelegramClient, chat: ChatId, message_id: i64) {
-    let by_parts = c.media_cache.is_some()
-        && downloads::cloud_message(c, chat, message_id)
-            .and_then(|message| message.attachment.as_ref())
-            .is_some_and(downloads::loads_by_parts);
-    let refused = if by_parts {
+    let refused = if downloads::uses_document_cache(c, chat, message_id) {
         downloads::start(c, (chat, message_id), None).err()
     } else {
         download_whole(c, chat, message_id).err()
@@ -576,6 +607,7 @@ pub(crate) fn handle_request_export_media(c: &mut TelegramClient, chat: ChatId, 
             ..
         } => Ok(bytes.clone().filter(|bytes| !bytes.is_empty())),
         MessageAttachment::Photo { .. } => Ok(None),
+        _ if downloads::uses_document_cache(c, chat, message_id) => Ok(None),
         _ => load_media(&message_media_cache_key(chat, message_id))
             .map(|bytes| bytes.map(SharedBytes::from)),
     };
@@ -809,7 +841,7 @@ pub(crate) fn on_sent_message(
                 let media_extracted = short
                     .media
                     .as_ref()
-                    .map(|media| extract_media(chat, real_id, media));
+                    .map(|media| extract_media(chat, real_id, media, &c.users, &c.chats));
                 if let Some(list) = c.messages.get_mut(&chat.stable_key())
                     && let Some(msg) = list.iter_mut().find(|m| m.id == real_id)
                 {
@@ -1068,7 +1100,7 @@ pub(crate) fn append_message(
     chat: ChatId,
     mut msg: ChatMessage,
     origin: MessageOrigin,
-) {
+) -> bool {
     let key = chat.stable_key();
     if let Some(reply_id) = msg.reply_to_id
         && msg.reply_preview.is_none()
@@ -1102,7 +1134,7 @@ pub(crate) fn append_message(
         *existing = msg;
         false
     } else {
-        if unread && !c.mutes.muted(chat, topic, now) {
+        if unread && !super::notify_settings::effective_muted(c, chat, topic, now) {
             super::notifications::message(c, chat, msg.id, topic, &msg.sender_name, &preview);
         }
         let list = c.messages.entry(key).or_default();
@@ -1110,8 +1142,9 @@ pub(crate) fn append_message(
         list.sort_by_key(|m| (m.date, m.id));
         unread
     };
+    let dialog_muted = super::notify_settings::effective_muted(c, chat, None, now);
     if let Some(dialog) = c.dialogs.get_mut(&key) {
-        dialog.muted = c.mutes.muted(chat, None, now);
+        dialog.muted = dialog_muted;
         if date >= dialog.last_date {
             dialog.preview = preview;
             dialog.last_date = date;
@@ -1135,8 +1168,10 @@ pub(crate) fn append_message(
                 last_date: date,
                 unread_count: u32::from(should_bump_unread),
                 unread_mark: false,
+                unread_mentions_count: 0,
+                unread_reactions_count: 0,
                 pinned: false,
-                muted: c.mutes.muted(chat, None, now),
+                muted: super::notify_settings::effective_muted(c, chat, None, now),
                 online: false,
                 activity_label: None,
                 is_secret: false,
@@ -1183,6 +1218,7 @@ pub(crate) fn append_message(
         DirtySlices::DIALOGS
     };
     c.mark_dirty_slices(dirty);
+    should_bump_unread
 }
 
 pub(crate) fn remove_cloud_messages(c: &mut TelegramClient, chat: ChatId, message_ids: &[i64]) {
@@ -1442,6 +1478,7 @@ fn export_name_for(msg_id: i64, attachment: Option<&MessageAttachment>) -> Optio
         MessageAttachment::Sticker { .. }
         | MessageAttachment::WebPage { .. }
         | MessageAttachment::Poll { .. }
+        | MessageAttachment::Checklist { .. }
         | MessageAttachment::Contact { .. }
         | MessageAttachment::GeoPoint { .. }
         | MessageAttachment::Venue { .. }

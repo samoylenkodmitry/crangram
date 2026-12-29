@@ -31,11 +31,13 @@ use crate::{
     chat_info_view::ChatInfoSlot,
     comment_thread_view::DiscussionSlot,
     data::{AppServices, TelegramRepository},
+    deep_link_sheet::DeepLinkSlot,
     dialog_list::{DialogListPane, NewChatDialog, SidebarEdgeMode},
     drop_handler::{DropDispatchGate, dropped_text_payload, send_dropped_items},
     glass::soft_indication,
     glass_panel::GlassPanelSlot,
     icons::{IconButtonSpec, IconKind, VectorIconButton},
+    instant_view_sheet::InstantViewSlot,
     live_glass::{LiveGlass, provide_live_glass},
     media_player::{GlobalAudioBar, VideoPlayerSlot},
     message_view::{
@@ -47,6 +49,7 @@ use crate::{
         AppEvent, AppMessages, AttachmentKind, CallPresentation, CallViewModel, GlassPanel,
         GlassViewModel, MediaPlayerViewModel,
     },
+    report_dialog::ReportSlot,
     save_files::SaveExportedFiles,
     scheduled_view::ScheduledSlot,
     secret_sheet::SecretChatSheet,
@@ -199,6 +202,9 @@ fn AuthorizedShell(
     let messages = viewModel((), |_| AppMessages::default());
     let media_vm = viewModel((), move |scope| {
         MediaPlayerViewModel::new(scope, services.get().telegram.clone())
+    });
+    cranpose::DisposableEffect((), move |scope| {
+        scope.on_dispose(move || media_vm.get().on_leave_session())
     });
     let initial_call = if initial_overlays.call_minimized {
         CallPresentation::Minimized
@@ -353,6 +359,12 @@ fn AuthorizedShell(
             target: DiscussionTarget,
             reply_to_id: Option<i64>,
         },
+        ContactPhoto {
+            user_id: i64,
+            action: crangram_client::ContactPhotoAction,
+        },
+        ProfilePhoto(crangram_client::ProfilePhotoVisibility),
+        ProfileVideo(crangram_client::ProfilePhotoVisibility),
     }
     let pick_target = rememberMutableStateOf(|| None::<(PickDestination, AttachmentKind)>);
     let attachment = rememberOpenFileLauncher("crangram.attach-file", move |picked| {
@@ -396,6 +408,36 @@ fn AuthorizedShell(
                             reply_to_id,
                         },
                     )),
+                    PickDestination::ContactPhoto { user_id, action } => {
+                        repo.dispatch(ClientCommand::SetContactProfilePhoto {
+                            user_id,
+                            action,
+                            file_name: Some(file_name),
+                            bytes: Some(bytes),
+                        });
+                    }
+                    PickDestination::ProfilePhoto(visibility) => {
+                        repo.dispatch(ClientCommand::UploadProfileMedia {
+                            file_name,
+                            mime_type,
+                            bytes,
+                            visibility,
+                            video_start_ts: None,
+                        });
+                    }
+                    PickDestination::ProfileVideo(visibility) => {
+                        repo.dispatch(ClientCommand::UploadProfileMedia {
+                            file_name,
+                            mime_type: if mime_type.starts_with("video/") {
+                                mime_type
+                            } else {
+                                "video/mp4".to_owned()
+                            },
+                            bytes,
+                            visibility,
+                            video_start_ts: Some(0.0),
+                        });
+                    }
                 },
                 Err(err) => log::warn!("failed to read picked attachment: {err}"),
             }
@@ -447,6 +489,51 @@ fn AuthorizedShell(
                 }
                 AttachmentKind::File => options.with_title("Choose file"),
             });
+        }
+        AppEvent::PickContactPhoto { user_id, action } => {
+            if attachment.is_in_flight() {
+                return;
+            }
+            pick_target.set(Some((
+                PickDestination::ContactPhoto { user_id, action },
+                AttachmentKind::Photo,
+            )));
+            attachment.launch(
+                FilePickerOptions::default()
+                    .with_title("Choose contact photo")
+                    .with_filter(FileFilter::new(
+                        "Images",
+                        &["jpg", "jpeg", "png", "webp", "bmp"],
+                    )),
+            );
+        }
+        AppEvent::PickProfilePhoto { visibility } => {
+            if attachment.is_in_flight() {
+                return;
+            }
+            pick_target.set(Some((
+                PickDestination::ProfilePhoto(visibility),
+                AttachmentKind::Photo,
+            )));
+            attachment.launch(
+                FilePickerOptions::default()
+                    .with_title("Choose profile photo")
+                    .with_filter(FileFilter::new("Images", &["jpg", "jpeg", "png", "webp"])),
+            );
+        }
+        AppEvent::PickProfileVideo { visibility } => {
+            if attachment.is_in_flight() {
+                return;
+            }
+            pick_target.set(Some((
+                PickDestination::ProfileVideo(visibility),
+                AttachmentKind::File,
+            )));
+            attachment.launch(
+                FilePickerOptions::default()
+                    .with_title("Choose profile video")
+                    .with_filter(FileFilter::new("Videos", &["mp4", "mov"])),
+            );
         }
         AppEvent::OpenSettings => show_settings.set(true),
         AppEvent::OpenNewChat(start) => show_new_chat.set(Some(start)),
@@ -628,11 +715,15 @@ fn AuthorizedShell(
             ChatInfoSlot(services, messages, media_vm, colors);
             ScheduledSlot(services, colors);
             PollVotersSlot(services, colors);
+            ReportSlot(services, colors);
+            DeepLinkSlot(services, colors);
+            InstantViewSlot(services, colors);
             CallOverlaySlot(call_vm, CallPresentation::FullScreen, colors);
             if show_settings.get() {
                 ViewModelStoreOwner(move || {
                     SettingsDialog(
                         services,
+                        messages,
                         colors,
                         Callback::new(move || show_settings.set(false)),
                         Callback::new(move || {

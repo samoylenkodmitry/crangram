@@ -1,6 +1,13 @@
 // Settings dialog showing account profile, edit profile, connection info, theme, and API credentials.
 
+mod archive;
 mod blocked;
+mod websites;
+mod extended_profile;
+mod translation;
+pub(crate) mod notifications;
+mod two_step;
+mod profile_media;
 
 use std::{rc::Rc, sync::Arc};
 
@@ -11,6 +18,7 @@ use cranpose::{
         Alignment, Box, BoxSpec, Column, ColumnSpec, ImeAction, KeyboardOptions, KeyboardType,
         LinearArrangement, Modifier, Point, Row, RowSpec, ScrollState, Text, TextFieldState,
         TextObfuscationMode, VerticalAlignment, composable, remember, rememberMutableStateOf,
+        window_insets,
     },
     text::FontWeight,
     widgets::{CircularProgressIndicator, DialogSpec},
@@ -21,7 +29,7 @@ use crate::{
     data::AppServices,
     icons::{BrandMark, IconButtonSpec, IconKind, VectorIconButton},
     look_picker::LookPicker,
-    presentation::{SettingsViewData, SettingsViewModel},
+    presentation::{AppMessages, SettingsViewData, SettingsViewModel},
     tab_lens::SegmentedChoice,
     theme::{CrangramPalette, text_style},
     widgets::{
@@ -34,6 +42,7 @@ use crate::{
 #[composable]
 pub(crate) fn SettingsDialog(
     services: Handle<AppServices>,
+    messages: Handle<AppMessages>,
     palette: CrangramPalette,
     on_dismiss: Callback,
     on_tune_glass: Callback,
@@ -42,22 +51,60 @@ pub(crate) fn SettingsDialog(
         SettingsViewModel::new(scope, services.get().as_ref())
     });
     let data = vm.get().ui_state().collectAsStateWithLifecycle().get();
+    let top_peers = vm.get().top_peers().collectAsStateWithLifecycle().get();
     let show_api_editor = rememberMutableStateOf(|| false);
     let show_profile_editor = rememberMutableStateOf(|| false);
+    let show_extended_profile = rememberMutableStateOf(|| false);
+    let show_two_step = rememberMutableStateOf(|| false);
+    let show_profile_media = rememberMutableStateOf(|| false);
     let reveal_api_id = rememberMutableStateOf(|| false);
     let show_sessions = rememberMutableStateOf(|| false);
+    let show_translation = rememberMutableStateOf(|| false);
     let confirm_terminate_others = rememberMutableStateOf(|| false);
     let confirm_clear_cache = rememberMutableStateOf(|| false);
     let confirm_logout = rememberMutableStateOf(|| false);
     let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
 
-    if vm
-        .get()
-        .showing_blocked()
-        .collectAsStateWithLifecycle()
-        .get()
-    {
-        blocked::BlockedDialog(vm, palette);
+    match vm.get().page().collectAsStateWithLifecycle().get() {
+        crate::presentation::SettingsPage::Blocked => return blocked::BlockedDialog(vm, palette),
+        crate::presentation::SettingsPage::Websites => {
+            return websites::WebsitesDialog(data.websites, vm, palette);
+        }
+        crate::presentation::SettingsPage::Overview => {}
+    }
+    if show_extended_profile.get() {
+        extended_profile::ExtendedProfileDialog(
+            services,
+            palette,
+            Callback::new(move || show_extended_profile.set(false)),
+        );
+        return;
+    }
+    if show_translation.get() {
+        translation::TranslationSettingsSlot(
+            services,
+            palette,
+            Callback::new(move || show_translation.set(false)),
+        );
+        return;
+    }
+    if show_two_step.get() {
+        two_step::TwoStepDialog(
+            services,
+            palette,
+            Callback::new(move || show_two_step.set(false)),
+        );
+        return;
+    }
+    if show_profile_media.get() {
+        let initial_username = data.profile.as_ref().and_then(|p| p.username.clone());
+        profile_media::ProfileMediaDialog(
+            services,
+            messages,
+            initial_username,
+            palette,
+            Callback::new(move || show_profile_media.set(false)),
+        );
         return;
     }
     let dismiss_bg = on_dismiss.clone();
@@ -66,6 +113,7 @@ pub(crate) fn SettingsDialog(
         move |_| dismiss_bg.call(),
         move || {
             let info = data.clone();
+            let top_peers_dialog = top_peers.clone();
             let close = on_dismiss.clone();
             let tune_glass = on_tune_glass.clone();
             Box(
@@ -81,6 +129,7 @@ pub(crate) fn SettingsDialog(
                 BoxSpec::new(),
                 move || {
                     let info_col = info.clone();
+                    let top_peers_col = top_peers_dialog.clone();
                     let close_col = close.clone();
                     let tune_glass = tune_glass.clone();
                     Column(
@@ -139,6 +188,15 @@ pub(crate) fn SettingsDialog(
                                         show_profile_editor.set(false);
                                     });
                                 }
+                                PillButton(
+                                    "Usernames & Profile Photos".to_string(),
+                                    palette.surface,
+                                    palette.accent_text,
+                                    Modifier::empty()
+                                        .fill_max_width()
+                                        .test_tag("settings-profile-media"),
+                                    move || show_profile_media.set(true),
+                                );
                                 StatusRowsCard(
                                     profile,
                                     &info,
@@ -169,6 +227,15 @@ pub(crate) fn SettingsDialog(
                                 vm,
                             );
                             PillButton(
+                                "Two-Step Verification".into(),
+                                palette.surface,
+                                palette.accent_text,
+                                Modifier::empty()
+                                    .fill_max_width()
+                                    .test_tag("settings-two-step"),
+                                move || show_two_step.set(true),
+                            );
+                            PillButton(
                                 "Blocked users".into(),
                                 palette.surface,
                                 palette.accent_text,
@@ -177,6 +244,40 @@ pub(crate) fn SettingsDialog(
                                     .test_tag("settings-blocked"),
                                 move || vm.get().on_open_blocked(),
                             );
+                            PillButton(
+                                "Connected websites".into(),
+                                palette.surface,
+                                palette.accent_text,
+                                Modifier::empty()
+                                    .fill_max_width()
+                                    .test_tag("settings-websites"),
+                                move || vm.get().on_open_websites(),
+                            );
+                            PillButton(
+                                "Extended Profile".into(),
+                                palette.surface,
+                                palette.accent_text,
+                                Modifier::empty()
+                                    .fill_max_width()
+                                    .test_tag("settings-extended-profile"),
+                                move || show_extended_profile.set(true),
+                            );
+                            crate::top_peers_strip::TopPeersSettingsCard(
+                                top_peers_col.clone(),
+                                palette,
+                                vm,
+                            );
+                            PillButton(
+                                "Language & Translation".into(),
+                                palette.surface,
+                                palette.accent_text,
+                                Modifier::empty()
+                                    .fill_max_width()
+                                    .test_tag("settings-translation"),
+                                move || show_translation.set(true),
+                            );
+                            notifications::NotificationDefaultsSection(services, palette);
+                            archive::ArchiveBehaviorSection(services, palette);
                             if show_api_editor.get() {
                                 ApiReconfigCard(info.saved_api_id, palette, vm, move || {
                                     show_api_editor.set(false);
@@ -1003,4 +1104,67 @@ fn ApiReconfigCard(
             );
         },
     );
+}
+
+#[composable]
+fn AccountPage(
+    title: &'static str,
+    back_tag: &'static str,
+    vm: Handle<SettingsViewModel>,
+    palette: CrangramPalette,
+    content: impl Fn() + Clone + 'static,
+) {
+    cranpose_coroflow::ViewModelStoreOwner(move || {
+        let content = content.clone();
+        crate::glass::GlassDialog(
+            DialogSpec::default().with_window_insets(false),
+            move |_| vm.get().on_overview(),
+            move || {
+                let content = content.clone();
+                let insets = window_insets().safe_area;
+                crate::app::AppPage(palette, move || {
+                    let content = content.clone();
+                    Column(
+                        Modifier::empty()
+                            .width_in(0.0, 600.0)
+                            .fill_max_size()
+                            .padding_each(
+                                insets.left + 12.0,
+                                insets.top + 8.0,
+                                insets.right + 12.0,
+                                insets.bottom + 8.0,
+                            ),
+                        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
+                        move || {
+                            Row(
+                                crate::glass::panel(
+                                    Modifier::empty().fill_max_width(),
+                                    28.0,
+                                    palette.surface,
+                                )
+                                .padding_each(16.0, 6.0, 6.0, 6.0),
+                                RowSpec::new()
+                                    .vertical_alignment(VerticalAlignment::CenterVertically),
+                                move || {
+                                    Text(
+                                        title,
+                                        Modifier::empty().weight(1.0),
+                                        text_style(18.0, FontWeight::BOLD, palette.text_primary),
+                                    );
+                                    PillButton(
+                                        "Back".into(),
+                                        palette.surface,
+                                        palette.accent_text,
+                                        Modifier::empty().test_tag(back_tag),
+                                        move || vm.get().on_overview(),
+                                    );
+                                },
+                            );
+                            content();
+                        },
+                    );
+                });
+            },
+        );
+    });
 }

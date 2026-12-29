@@ -240,7 +240,7 @@ pub(crate) fn handle_send_existing_document_with_reply(
         entities: None,
         schedule_date: None,
         schedule_repeat_period: None,
-        send_as: None,
+        send_as: super::send_as::input_peer_for(c, chat),
         quick_reply_shortcut: None,
         effect: None,
         allow_paid_stars: None,
@@ -377,6 +377,8 @@ pub(crate) fn on_forum_topics(c: &mut TelegramClient, chat: ChatId, body: &[u8])
         unix_time_secs() as i32,
         |id| c.topic_drafts.get(&(key, id)).cloned(),
     );
+    let synced_rows = list.rows().to_vec();
+    super::unread_alerts::sync_forum_topics(c, chat, &synced_rows);
     if c.active_chat == Some(chat) {
         c.mark_dirty_slices(DirtySlices::MESSAGES);
     }
@@ -459,6 +461,7 @@ pub(super) fn show_topic(c: &mut TelegramClient, chat: ChatId, next: Option<Topi
     c.history_error = None;
     if c.topic_id() != next.as_ref().map(|target| target.topic_id) {
         c.active_topic = next;
+        super::scheduled::switch_chat(c, Some(chat));
         let previous = c.in_chat_search.take();
         super::chat_tools::cancel_chat_navigation(c);
         if let Some(search) = previous {

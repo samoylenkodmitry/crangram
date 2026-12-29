@@ -88,6 +88,7 @@ pub struct ForumList {
     seen: HashSet<i32>,
     // A page may have been built before a message arrived on the updates stream.
     live: HashSet<i32>,
+    general_hidden: bool,
     page: Page,
 }
 
@@ -96,6 +97,91 @@ impl ForumList {
     #[must_use]
     pub fn rows(&self) -> &[ForumTopicSummary] {
         &self.rows
+    }
+
+    /// Whether the built-in General topic (`id == 1`) is hidden in this forum.
+    #[must_use]
+    pub const fn is_general_hidden(&self) -> bool {
+        self.general_hidden
+    }
+
+    /// Updates a topic's title, closed state, or hidden state after server acknowledgement or live update.
+    pub fn apply_edit(
+        &mut self,
+        topic_id: i32,
+        title: Option<&str>,
+        closed: Option<crate::TopicClosedState>,
+        hidden: Option<crate::GeneralTopicVisibility>,
+    ) {
+        if topic_id == crate::TopicHistory::GENERAL
+            && let Some(vis) = hidden
+        {
+            self.general_hidden = vis == crate::GeneralTopicVisibility::Hide;
+            if self.general_hidden {
+                self.rows.retain(|r| r.id != topic_id);
+                return;
+            }
+        }
+        if let Some(row) = self.rows.iter_mut().find(|r| r.id == topic_id) {
+            if let Some(new_title) = title {
+                new_title.clone_into(&mut row.title);
+            }
+            if let Some(st) = closed {
+                row.closed = st == crate::TopicClosedState::Close;
+            }
+        }
+    }
+
+    /// Updates a topic's pinned flag and keeps pinned topics grouped at the top of the list.
+    pub fn apply_pin(&mut self, topic_id: i32, action: crate::TopicPinAction) {
+        let Some(pos) = self.rows.iter().position(|r| r.id == topic_id) else {
+            return;
+        };
+        let pinned = action == crate::TopicPinAction::Pin;
+        self.rows[pos].pinned = pinned;
+        let row = self.rows.remove(pos);
+        if pinned {
+            self.rows.insert(0, row);
+        } else {
+            let first_unpinned = self
+                .rows
+                .iter()
+                .position(|r| !r.pinned)
+                .unwrap_or(self.rows.len());
+            self.rows.insert(first_unpinned, row);
+        }
+    }
+
+    /// Reorders pinned topics to match `order`, leaving unpinned topics in place.
+    pub fn apply_pinned_order(&mut self, order: &[i32]) {
+        let mut pinned_map: HashMap<i32, ForumTopicSummary> = HashMap::new();
+        let mut unpinned = Vec::new();
+        for mut row in self.rows.drain(..) {
+            if order.contains(&row.id) {
+                row.pinned = true;
+                pinned_map.insert(row.id, row);
+            } else if row.pinned {
+                pinned_map.insert(row.id, row);
+            } else {
+                unpinned.push(row);
+            }
+        }
+        for &id in order {
+            if let Some(row) = pinned_map.remove(&id) {
+                self.rows.push(row);
+            }
+        }
+        let mut remaining: Vec<ForumTopicSummary> = pinned_map.into_values().collect();
+        remaining.sort_by_key(|r| std::cmp::Reverse(r.top_message));
+        self.rows.extend(remaining);
+        self.rows.extend(unpinned);
+    }
+
+    /// Removes a deleted topic from the list.
+    pub fn remove_topic(&mut self, topic_id: i32) {
+        self.rows.retain(|r| r.id != topic_id);
+        self.seen.remove(&topic_id);
+        self.live.remove(&topic_id);
     }
 
     /// Shows a message from the updates stream while the list is open.
@@ -184,6 +270,11 @@ impl ForumList {
                     }
                     if topic.hidden {
                         removed.insert(topic.id);
+                        if topic.id == crate::TopicHistory::GENERAL {
+                            self.general_hidden = true;
+                        }
+                    } else if topic.id == crate::TopicHistory::GENERAL {
+                        self.general_hidden = false;
                     }
                 }
                 enums::ForumTopic::Deleted(topic) => {

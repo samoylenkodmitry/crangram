@@ -4,13 +4,15 @@ use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
 use coroflow::{MainScope, MutableSharedFlow, MutableStateFlow, SharedFlow, StateFlow};
 use crangram_client::{
-    BlockedPeers, DirectorySearch, Discussion, ScheduledOutbox, ScheduledSend, TelegramClient,
+    ArchiveSettingsState, ArchivedMentionSummary, BlockedPeers, DialogSnoozeDeadline,
+    DirectorySearch, Discussion, NotifySettingsState, ReportFlow, ScheduledOutbox, ScheduledSend,
+    TelegramClient,
     model::{
         AccountProfile, ActiveSessionSummary, AppSnapshot, AuthStage, ChatId, ChatInfoView,
         ChatMessage, ClientCommand, ConnectionStatus, ContactSummary, DialogSummary, DirtySlices,
         ExpressionPickerState, FileProgress, FolderPage, FolderTab, ForumTopicSummary,
         InChatSearchState, MediaExport, MessageReadByState, PinnedListState, PinnedMessageSummary,
-        SecretChatInfo, VoipCallView,
+        SecretChatInfo, UnreadAlertsState, VoipCallView,
     },
 };
 
@@ -31,6 +33,7 @@ pub(crate) struct AuthSlice {
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct DialogsSlice {
     pub(crate) folders: Arc<[FolderTab]>,
+    pub(crate) shared_folders: Arc<crangram_client::SharedFoldersState>,
     pub(crate) active_folder_id: i32,
     pub(crate) dialogs: Arc<[DialogSummary]>,
     pub(crate) folder_pages: Arc<[FolderPage]>,
@@ -42,6 +45,8 @@ pub(crate) struct DialogsSlice {
     pub(crate) contact_search_results: Arc<[ContactSummary]>,
     pub(crate) has_more_dialogs: bool,
     pub(crate) dialogs_loading: bool,
+    pub(crate) archived_mentions: Arc<[ArchivedMentionSummary]>,
+    pub(crate) dialog_snooze_deadlines: Arc<[DialogSnoozeDeadline]>,
 }
 
 impl DialogsSlice {
@@ -56,6 +61,7 @@ impl DialogsSlice {
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct MessagesSlice {
+    pub(crate) source: Option<ChatId>,
     pub(crate) has_discussion: bool,
     pub(crate) active_messages: Arc<[ChatMessage]>,
     pub(crate) active_secret_info: Option<SecretChatInfo>,
@@ -71,16 +77,20 @@ pub(crate) struct MessagesSlice {
     pub(crate) saved_chat: Option<ChatId>,
     pub(crate) saved_browser: Option<crangram_client::SavedBrowser>,
     pub(crate) member_directory: Option<crangram_client::MemberDirectory>,
+    pub(crate) active_chat_participants: Arc<[crangram_client::MentionCandidate]>,
     pub(crate) jump_target_message_id: Option<i64>,
     pub(crate) message_read_by: Option<MessageReadByState>,
+    pub(crate) unread_alerts: UnreadAlertsState,
     pub(crate) forum_topics: Arc<[ForumTopicSummary]>,
     pub(crate) forum_paging: crangram_client::ForumPaging,
+    pub(crate) forum_manage: crangram_client::ForumManageState,
     pub(crate) active_forum_topic_id: Option<i32>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct SessionsSlice {
     pub(crate) sessions: Arc<[ActiveSessionSummary]>,
+    pub(crate) websites: Arc<crangram_client::WebsiteAccess>,
     pub(crate) loading: bool,
 }
 
@@ -88,6 +98,7 @@ fn sessions_slice_from(snap: &AppSnapshot) -> SessionsSlice {
     SessionsSlice {
         sessions: Arc::from(snap.active_sessions.as_slice()),
         loading: snap.sessions_loading,
+        websites: Arc::clone(&snap.websites),
     }
 }
 
@@ -113,6 +124,7 @@ fn auth_slice_from(snap: &AppSnapshot) -> AuthSlice {
 fn dialogs_slice_from(snap: &AppSnapshot) -> DialogsSlice {
     DialogsSlice {
         folders: Arc::from(snap.folders.as_slice()),
+        shared_folders: Arc::new(snap.shared_folders.clone()),
         active_folder_id: snap.active_folder_id,
         dialogs: Arc::from(snap.dialogs.as_slice()),
         folder_pages: Arc::from(snap.folder_pages.as_slice()),
@@ -124,11 +136,14 @@ fn dialogs_slice_from(snap: &AppSnapshot) -> DialogsSlice {
         contact_search_results: Arc::from(snap.contact_search_results.as_slice()),
         has_more_dialogs: snap.has_more_dialogs,
         dialogs_loading: snap.dialogs_loading,
+        archived_mentions: Arc::from(snap.archived_mentions.as_slice()),
+        dialog_snooze_deadlines: Arc::from(snap.dialog_snooze_deadlines.as_slice()),
     }
 }
 
 fn messages_slice_from(snap: &AppSnapshot) -> MessagesSlice {
     MessagesSlice {
+        source: snap.active_chat,
         has_discussion: snap.has_discussion,
         active_messages: Arc::from(snap.active_messages.as_slice()),
         active_secret_info: snap.active_secret_info.clone(),
@@ -147,10 +162,13 @@ fn messages_slice_from(snap: &AppSnapshot) -> MessagesSlice {
             .map(|profile| ChatId::User(profile.user_id)),
         saved_browser: snap.saved_browser.clone(),
         member_directory: snap.member_directory.clone(),
+        active_chat_participants: Arc::from(snap.active_chat_participants.as_slice()),
         jump_target_message_id: snap.jump_target_message_id,
         message_read_by: snap.message_read_by.clone(),
+        unread_alerts: snap.unread_alerts.clone(),
         forum_topics: Arc::from(snap.forum_topics.as_slice()),
         forum_paging: snap.forum_paging,
+        forum_manage: snap.forum_manage.clone(),
         active_forum_topic_id: snap.active_forum_topic_id,
     }
 }
@@ -169,15 +187,29 @@ struct TelegramRepositoryInner {
     connection: MutableStateFlow<ConnectionStatus>,
     profile: MutableStateFlow<Option<AccountProfile>>,
     dialogs: MutableStateFlow<DialogsSlice>,
+    top_peers: MutableStateFlow<crangram_client::TopPeersState>,
     active_chat: MutableStateFlow<Option<ChatId>>,
     discussion: MutableStateFlow<Option<Arc<Discussion>>>,
     outbox: MutableStateFlow<Option<Arc<ScheduledOutbox>>>,
     poll_voters: MutableStateFlow<Option<crangram_client::PollVotersState>>,
+    send_as: MutableStateFlow<Option<crangram_client::SendAsState>>,
+    instant_view: MutableStateFlow<crangram_client::InstantViewState>,
     scheduled_send: MutableStateFlow<ScheduledSend>,
     can_send_when_online: MutableStateFlow<bool>,
     chat_info: MutableStateFlow<Option<ChatInfoView>>,
+    report_flow: MutableStateFlow<Option<ReportFlow>>,
+    chat_settings: MutableStateFlow<crangram_client::ChatSettingsState>,
+    chat_invites: MutableStateFlow<Option<crangram_client::ChatInvitesState>>,
+    admin_log: MutableStateFlow<crangram_client::AdminLogState>,
+    group_moderation: MutableStateFlow<crangram_client::GroupModerationState>,
+    member_actions: MutableStateFlow<crangram_client::MemberActionsState>,
     sessions: MutableStateFlow<SessionsSlice>,
     blocked: MutableStateFlow<Arc<BlockedPeers>>,
+    self_extended_profile: MutableStateFlow<crangram_client::SelfExtendedProfileState>,
+    notify_settings: MutableStateFlow<NotifySettingsState>,
+    two_step: MutableStateFlow<crangram_client::TwoStepState>,
+    profile_media: MutableStateFlow<crangram_client::ProfileMediaState>,
+    archive_settings: MutableStateFlow<ArchiveSettingsState>,
     expression_picker: MutableStateFlow<Arc<ExpressionPickerState>>,
     bot_chat: MutableStateFlow<Arc<crangram_client::BotChatState>>,
     bot_inline_keyboards: MutableStateFlow<Arc<[(i64, crangram_client::MessageInlineKeyboard)]>>,
@@ -188,6 +220,8 @@ struct TelegramRepositoryInner {
     exports: MutableSharedFlow<MediaExport>,
     calendar: MutableStateFlow<Option<Arc<crangram_client::CalendarPage>>>,
     downloads: MutableStateFlow<Arc<[FileProgress]>>,
+    deep_link_preview: MutableStateFlow<crangram_client::DeepLinkPreviewState>,
+    transcribe_translate: MutableStateFlow<crangram_client::TranscribeTranslateState>,
 }
 
 #[derive(Clone)]
@@ -205,15 +239,29 @@ impl TelegramRepository {
         let connection = client.snapshot_ref().connection.clone();
         let profile = client.snapshot_ref().profile.clone();
         let dialogs = dialogs_slice_from(client.snapshot_ref());
+        let top_peers = client.snapshot_ref().top_peers.clone();
         let active_chat = client.snapshot_ref().active_chat;
         let outbox = client.snapshot_ref().outbox.clone();
         let poll_voters = client.snapshot_ref().poll_voters.clone();
+        let send_as = client.snapshot_ref().send_as.clone();
+        let instant_view = client.snapshot_ref().instant_view.clone();
         let scheduled_send = client.snapshot_ref().scheduled_send;
         let can_send_when_online = client.snapshot_ref().can_send_when_online;
         let discussion = client.snapshot_ref().discussion.clone();
         let chat_info = client.snapshot_ref().chat_info.clone();
+        let report_flow = client.snapshot_ref().report_flow.clone();
+        let chat_settings = client.snapshot_ref().chat_settings.clone();
+        let chat_invites = client.snapshot_ref().chat_invites.clone();
+        let admin_log = client.snapshot_ref().admin_log.clone();
+        let group_moderation = client.snapshot_ref().group_moderation.clone();
+        let member_actions = client.snapshot_ref().member_actions.clone();
         let sessions = sessions_slice_from(client.snapshot_ref());
         let blocked = Arc::clone(&client.snapshot_ref().blocked);
+        let self_extended_profile = client.snapshot_ref().self_extended_profile.clone();
+        let notify_settings = client.snapshot_ref().notify_settings.clone();
+        let two_step = client.snapshot_ref().two_step.clone();
+        let profile_media = client.snapshot_ref().profile_media.clone();
+        let archive_settings = client.snapshot_ref().archive_settings.clone();
         let expression_picker = Arc::new(client.snapshot_ref().expression_picker.clone());
         let bot_chat = Arc::new(client.snapshot_ref().bot_chat.clone());
         let bot_inline_keyboards: Arc<[(i64, crangram_client::MessageInlineKeyboard)]> =
@@ -222,6 +270,8 @@ impl TelegramRepository {
         let call = client.snapshot_ref().active_call.clone();
         let recording = recording_slice_from(client.snapshot_ref());
         let banner = client.snapshot_ref().status_banner.clone();
+        let deep_link_preview = client.snapshot_ref().deep_link_preview.clone();
+        let transcribe_translate = client.snapshot_ref().transcribe_translate.clone();
         Self {
             #[cfg(feature = "preview")]
             observer: crate::preview::PreviewCommands::default(),
@@ -231,15 +281,29 @@ impl TelegramRepository {
                 connection: MutableStateFlow::new(connection),
                 profile: MutableStateFlow::new(profile),
                 dialogs: MutableStateFlow::new(dialogs),
+                top_peers: MutableStateFlow::new(top_peers),
                 active_chat: MutableStateFlow::new(active_chat),
                 discussion: MutableStateFlow::new(discussion),
                 outbox: MutableStateFlow::new(outbox),
                 poll_voters: MutableStateFlow::new(poll_voters),
+                send_as: MutableStateFlow::new(send_as),
+                instant_view: MutableStateFlow::new(instant_view),
                 scheduled_send: MutableStateFlow::new(scheduled_send),
                 can_send_when_online: MutableStateFlow::new(can_send_when_online),
                 chat_info: MutableStateFlow::new(chat_info),
+                report_flow: MutableStateFlow::new(report_flow),
+                chat_settings: MutableStateFlow::new(chat_settings),
+                chat_invites: MutableStateFlow::new(chat_invites),
+                admin_log: MutableStateFlow::new(admin_log),
+                group_moderation: MutableStateFlow::new(group_moderation),
+                member_actions: MutableStateFlow::new(member_actions),
                 sessions: MutableStateFlow::new(sessions),
                 blocked: MutableStateFlow::new(blocked),
+                self_extended_profile: MutableStateFlow::new(self_extended_profile),
+                notify_settings: MutableStateFlow::new(notify_settings),
+                two_step: MutableStateFlow::new(two_step),
+                profile_media: MutableStateFlow::new(profile_media),
+                archive_settings: MutableStateFlow::new(archive_settings),
                 expression_picker: MutableStateFlow::new(expression_picker),
                 bot_chat: MutableStateFlow::new(bot_chat),
                 bot_inline_keyboards: MutableStateFlow::new(bot_inline_keyboards),
@@ -250,6 +314,8 @@ impl TelegramRepository {
                 exports: MutableSharedFlow::new(0, EXPORT_BUFFER),
                 calendar: MutableStateFlow::new(None),
                 downloads: MutableStateFlow::new(Arc::default()),
+                deep_link_preview: MutableStateFlow::new(deep_link_preview),
+                transcribe_translate: MutableStateFlow::new(transcribe_translate),
             }),
         }
     }
@@ -267,15 +333,29 @@ impl TelegramRepository {
                 connection: MutableStateFlow::new(initial.connection.clone()),
                 profile: MutableStateFlow::new(initial.profile.clone()),
                 dialogs: MutableStateFlow::new(dialogs_slice_from(&initial)),
+                top_peers: MutableStateFlow::new(initial.top_peers.clone()),
                 active_chat: MutableStateFlow::new(initial.active_chat),
                 discussion: MutableStateFlow::new(initial.discussion.clone()),
                 outbox: MutableStateFlow::new(initial.outbox.clone()),
                 poll_voters: MutableStateFlow::new(initial.poll_voters.clone()),
+                send_as: MutableStateFlow::new(initial.send_as.clone()),
+                instant_view: MutableStateFlow::new(initial.instant_view.clone()),
                 scheduled_send: MutableStateFlow::new(initial.scheduled_send),
                 can_send_when_online: MutableStateFlow::new(initial.can_send_when_online),
                 chat_info: MutableStateFlow::new(initial.chat_info.clone()),
+                report_flow: MutableStateFlow::new(initial.report_flow.clone()),
+                chat_settings: MutableStateFlow::new(initial.chat_settings.clone()),
+                chat_invites: MutableStateFlow::new(initial.chat_invites.clone()),
+                admin_log: MutableStateFlow::new(initial.admin_log.clone()),
+                group_moderation: MutableStateFlow::new(initial.group_moderation.clone()),
+                member_actions: MutableStateFlow::new(initial.member_actions.clone()),
                 sessions: MutableStateFlow::new(sessions_slice_from(&initial)),
                 blocked: MutableStateFlow::new(Arc::clone(&initial.blocked)),
+                self_extended_profile: MutableStateFlow::new(initial.self_extended_profile.clone()),
+                notify_settings: MutableStateFlow::new(initial.notify_settings.clone()),
+                two_step: MutableStateFlow::new(initial.two_step.clone()),
+                profile_media: MutableStateFlow::new(initial.profile_media.clone()),
+                archive_settings: MutableStateFlow::new(initial.archive_settings.clone()),
                 expression_picker: MutableStateFlow::new(Arc::new(
                     initial.expression_picker.clone(),
                 )),
@@ -290,6 +370,8 @@ impl TelegramRepository {
                 exports: MutableSharedFlow::new(0, EXPORT_BUFFER),
                 calendar: MutableStateFlow::new(initial.calendar.clone()),
                 downloads: MutableStateFlow::new(Arc::clone(&initial.downloads)),
+                deep_link_preview: MutableStateFlow::new(initial.deep_link_preview.clone()),
+                transcribe_translate: MutableStateFlow::new(initial.transcribe_translate.clone()),
             }),
         }
     }
@@ -389,6 +471,7 @@ impl TelegramRepository {
         }
         if dirty.intersects(DirtySlices::DIALOGS) {
             self.inner.dialogs.set(dialogs_slice_from(snap));
+            self.inner.top_peers.set(snap.top_peers.clone());
         }
         if dirty.intersects(DirtySlices::ACTIVE_CHAT) {
             self.inner.active_chat.set(snap.active_chat);
@@ -396,6 +479,8 @@ impl TelegramRepository {
         if dirty.intersects(DirtySlices::MESSAGES) {
             self.inner.messages.set(messages_slice_from(snap));
             self.inner.poll_voters.set(snap.poll_voters.clone());
+            self.inner.report_flow.set(snap.report_flow.clone());
+            self.inner.send_as.set(snap.send_as.clone());
             self.inner.bot_chat.set(Arc::new(snap.bot_chat.clone()));
             self.inner
                 .bot_inline_keyboards
@@ -413,10 +498,25 @@ impl TelegramRepository {
         }
         if dirty.intersects(DirtySlices::CHAT_INFO) {
             self.inner.chat_info.set(snap.chat_info.clone());
+            self.inner.chat_settings.set(snap.chat_settings.clone());
+            self.inner.chat_invites.set(snap.chat_invites.clone());
+            self.inner.admin_log.set(snap.admin_log.clone());
+            self.inner
+                .group_moderation
+                .set(snap.group_moderation.clone());
+            self.inner.member_actions.set(snap.member_actions.clone());
         }
         if dirty.intersects(DirtySlices::ACCOUNT_SETTINGS) {
             self.inner.blocked.set(Arc::clone(&snap.blocked));
+            self.inner.two_step.set(snap.two_step.clone());
+            self.inner.profile_media.set(snap.profile_media.clone());
             self.inner.sessions.set(sessions_slice_from(snap));
+            self.inner
+                .self_extended_profile
+                .set(snap.self_extended_profile.clone());
+            self.inner.notify_settings.set(snap.notify_settings.clone());
+                .archive_settings
+                .set(snap.archive_settings.clone());
         }
         if dirty.intersects(DirtySlices::EXPRESSION) {
             self.inner
@@ -435,8 +535,21 @@ impl TelegramRepository {
         if dirty.intersects(DirtySlices::CALENDAR) {
             self.inner.calendar.set(snap.calendar.clone());
         }
+        if dirty.intersects(DirtySlices::INSTANT_VIEW) {
+            self.inner.instant_view.set(snap.instant_view.clone());
+        }
         if dirty.intersects(DirtySlices::DOWNLOADS) {
             self.inner.downloads.set(Arc::clone(&snap.downloads));
+        }
+        if dirty.intersects(DirtySlices::DEEP_LINK) {
+            self.inner
+                .deep_link_preview
+                .set(snap.deep_link_preview.clone());
+        }
+        if dirty.intersects(DirtySlices::TRANSCRIBE_TRANSLATE.union(DirtySlices::ACTIVE_CHAT)) {
+            self.inner
+                .transcribe_translate
+                .set(snap.transcribe_translate.clone());
         }
         if dirty.intersects(DirtySlices::EXPORT) {
             snap.pending_export.clone()
@@ -461,6 +574,10 @@ impl TelegramRepository {
         self.inner.dialogs.as_state_flow()
     }
 
+    pub(crate) fn top_peers(&self) -> StateFlow<crangram_client::TopPeersState> {
+        self.inner.top_peers.as_state_flow()
+    }
+
     pub(crate) fn active_chat(&self) -> StateFlow<Option<ChatId>> {
         self.inner.active_chat.as_state_flow()
     }
@@ -473,6 +590,14 @@ impl TelegramRepository {
         self.inner.poll_voters.as_state_flow()
     }
 
+    pub(crate) fn send_as(&self) -> StateFlow<Option<crangram_client::SendAsState>> {
+        self.inner.send_as.as_state_flow()
+    }
+
+    pub(crate) fn instant_view(&self) -> StateFlow<crangram_client::InstantViewState> {
+        self.inner.instant_view.as_state_flow()
+    }
+
     pub(crate) fn can_send_when_online(&self) -> StateFlow<bool> {
         self.inner.can_send_when_online.as_state_flow()
     }
@@ -482,7 +607,9 @@ impl TelegramRepository {
     }
 
     pub(crate) fn chat_dialog_open(&self) -> bool {
-        self.inner.outbox.value().is_some() || self.inner.discussion.value().is_some()
+        self.inner.outbox.value().is_some()
+            || self.inner.discussion.value().is_some()
+            || self.inner.report_flow.value().is_some()
     }
 
     pub(crate) fn discussion(&self) -> StateFlow<Option<Arc<Discussion>>> {
@@ -493,12 +620,57 @@ impl TelegramRepository {
         self.inner.chat_info.as_state_flow()
     }
 
+    pub(crate) fn chat_settings(&self) -> StateFlow<crangram_client::ChatSettingsState> {
+        self.inner.chat_settings.as_state_flow()
+    }
+
+    pub(crate) fn chat_invites(&self) -> StateFlow<Option<crangram_client::ChatInvitesState>> {
+        self.inner.chat_invites.as_state_flow()
+    }
+
+    pub(crate) fn admin_log(&self) -> StateFlow<crangram_client::AdminLogState> {
+        self.inner.admin_log.as_state_flow()
+    }
+
+    pub(crate) fn group_moderation(&self) -> StateFlow<crangram_client::GroupModerationState> {
+        self.inner.group_moderation.as_state_flow()
+    }
+
+    pub(crate) fn member_actions(&self) -> StateFlow<crangram_client::MemberActionsState> {
+        self.inner.member_actions.as_state_flow()
+    }
+
     pub(crate) fn blocked(&self) -> StateFlow<Arc<BlockedPeers>> {
         self.inner.blocked.as_state_flow()
     }
 
+    pub(crate) fn report_flow(&self) -> StateFlow<Option<ReportFlow>> {
+        self.inner.report_flow.as_state_flow()
+    }
+    pub(crate) fn notify_settings(&self) -> StateFlow<NotifySettingsState> {
+        self.inner.notify_settings.as_state_flow()
+    }
+
+    pub(crate) fn two_step(&self) -> StateFlow<crangram_client::TwoStepState> {
+        self.inner.two_step.as_state_flow()
+    }
+
+    pub(crate) fn profile_media(&self) -> StateFlow<crangram_client::ProfileMediaState> {
+        self.inner.profile_media.as_state_flow()
+    }
+
+    pub(crate) fn archive_settings(&self) -> StateFlow<ArchiveSettingsState> {
+        self.inner.archive_settings.as_state_flow()
+    }
+
     pub(crate) fn sessions(&self) -> StateFlow<SessionsSlice> {
         self.inner.sessions.as_state_flow()
+    }
+
+    pub(crate) fn self_extended_profile(
+        &self,
+    ) -> StateFlow<crangram_client::SelfExtendedProfileState> {
+        self.inner.self_extended_profile.as_state_flow()
     }
 
     pub(crate) fn expression_picker(&self) -> StateFlow<Arc<ExpressionPickerState>> {
@@ -539,7 +711,25 @@ impl TelegramRepository {
         self.inner.downloads.as_state_flow()
     }
 
+    pub(crate) fn can_export_photo(&self, photo: &crangram_client::model::GalleryPhoto) -> bool {
+        self.inner
+            .client
+            .borrow()
+            .as_ref()
+            .is_some_and(|client| client.can_export_photo(photo))
+    }
+
     pub(crate) fn exports(&self) -> SharedFlow<MediaExport> {
         self.inner.exports.as_shared_flow()
+    }
+
+    pub(crate) fn deep_link_preview(&self) -> StateFlow<crangram_client::DeepLinkPreviewState> {
+        self.inner.deep_link_preview.as_state_flow()
+    }
+
+    pub(crate) fn transcribe_translate(
+        &self,
+    ) -> StateFlow<crangram_client::TranscribeTranslateState> {
+        self.inner.transcribe_translate.as_state_flow()
     }
 }
