@@ -127,6 +127,7 @@ pub(crate) fn conversation() -> AppSnapshot {
         blocked: Default::default(),
         self_extended_profile: Default::default(),
         notify_settings: crangram_client::NotifySettingsState::default(),
+        two_step: Default::default(),
         expression_picker: Default::default(),
         message_read_by: None,
         poll_voters: None,

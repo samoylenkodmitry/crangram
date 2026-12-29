@@ -50,6 +50,7 @@ mod topic_actions;
 mod transcribe_translate;
 mod transfers;
 mod unread_alerts;
+mod two_step;
 mod voip;
 mod websites;
 
@@ -531,6 +532,18 @@ pub(crate) enum PendingRpc {
         seq: u64,
     },
     ResetNotifySettings,
+    RequestPasswordRecovery {
+        hint: String,
+    },
+    RecoverPassword,
+    GetTwoStepSettings {
+        seq: u64,
+    },
+    GetPasswordForTwoStepMutation(Box<two_step::PendingTwoStepMutation>),
+    UpdateTwoStepSettings(Box<two_step::TwoStepApplySummary>),
+    ConfirmTwoStepEmail,
+    ResendTwoStepEmail,
+    CancelTwoStepEmail,
     SendMedia {
         chat: ChatId,
         random_id: i64,
@@ -769,6 +782,8 @@ pub struct TelegramClient {
     send_as_defaults: HashMap<i64, ChatId>,
     pub(crate) transcribe_translate: transcribe_translate::TranscribeTranslateStore,
     instant_view: instant_view::InstantViewStore,
+    pub(crate) two_step: crate::TwoStepState,
+    pub(crate) two_step_seq: u64,
     dirty_rebuild: DirtySlices,
     dirty_publish: DirtySlices,
     cached_snapshot: AppSnapshot,
@@ -1032,6 +1047,8 @@ impl TelegramClient {
             send_as_defaults,
             transcribe_translate,
             instant_view: instant_view::InstantViewStore::default(),
+            two_step: crate::TwoStepState::default(),
+            two_step_seq: 0,
             dirty_rebuild: DirtySlices::ALL,
             dirty_publish: DirtySlices::ALL,
             cached_snapshot: empty_snapshot(),
@@ -1853,6 +1870,39 @@ impl TelegramClient {
                 instant_view::handle_jump_anchor(self, anchor);
             }
             ClientCommand::CloseInstantView => instant_view::handle_close(self),
+            ClientCommand::RequestPasswordRecovery => {
+                two_step::handle_request_login_recovery(self);
+            }
+            ClientCommand::SubmitPasswordRecoveryCode { code } => {
+                two_step::handle_submit_recovery_code(self, code);
+            }
+            ClientCommand::CancelPasswordRecovery => {
+                two_step::handle_cancel_login_recovery(self);
+            }
+            ClientCommand::LoadTwoStepSettings => {
+                two_step::handle_load_settings(self);
+            }
+            ClientCommand::SaveTwoStepPassword(draft) => {
+                two_step::handle_save_password(self, draft);
+            }
+            ClientCommand::DisableTwoStepPassword { current_password } => {
+                two_step::handle_disable_password(self, current_password);
+            }
+            ClientCommand::UpdateTwoStepRecoveryEmail {
+                current_password,
+                email,
+            } => {
+                two_step::handle_update_recovery_email(self, current_password, email);
+            }
+            ClientCommand::ConfirmTwoStepEmail { code } => {
+                two_step::handle_confirm_email(self, code);
+            }
+            ClientCommand::ResendTwoStepEmail => {
+                two_step::handle_resend_email(self);
+            }
+            ClientCommand::CancelTwoStepEmail => {
+                two_step::handle_cancel_email(self);
+            }
         }
     }
 
@@ -2011,6 +2061,7 @@ impl TelegramClient {
                 transcribe_translate::on_disconnect(self);
                 notify_settings::on_disconnect(self);
                 instant_view::on_disconnect(self);
+                two_step::on_disconnect(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
                 self.dialogs_loading = false;
@@ -2359,6 +2410,30 @@ impl TelegramClient {
             }
             PendingRpc::ResetNotifySettings => {
                 notify_settings::on_reset_all_result(self, body);
+            }
+            PendingRpc::RequestPasswordRecovery { hint } => {
+                two_step::on_request_login_recovery_result(self, hint, body);
+            }
+            PendingRpc::RecoverPassword => {
+                two_step::on_recover_password_result(self, body);
+            }
+            PendingRpc::GetTwoStepSettings { seq } => {
+                two_step::on_load_settings_result(self, seq, body);
+            }
+            PendingRpc::GetPasswordForTwoStepMutation(mutation) => {
+                two_step::on_mutation_challenge_result(self, *mutation, body);
+            }
+            PendingRpc::UpdateTwoStepSettings(summary) => {
+                two_step::on_update_settings_result(self, *summary, body);
+            }
+            PendingRpc::ConfirmTwoStepEmail => {
+                two_step::on_confirm_email_result(self, body);
+            }
+            PendingRpc::ResendTwoStepEmail => {
+                two_step::on_resend_email_result(self, body);
+            }
+            PendingRpc::CancelTwoStepEmail => {
+                two_step::on_cancel_email_result(self, body);
             }
             PendingRpc::DownloadPart { job_id } => match enums::upload::File::from_bytes(body) {
                 Ok(file) => self.media.on_download_result(job_id, file),
@@ -2903,6 +2978,32 @@ impl TelegramClient {
                     &requested_url,
                     Err(format_rpc_error(&error)),
                 );
+                return;
+            }
+            PendingRpc::RequestPasswordRecovery { .. } => {
+                two_step::on_request_login_recovery_error(self, &error);
+                return;
+            }
+            PendingRpc::RecoverPassword => {
+                two_step::on_recover_password_error(self, &error);
+                return;
+            }
+            PendingRpc::GetTwoStepSettings { seq } => {
+                two_step::on_load_settings_error(self, seq, &error);
+                return;
+            }
+            PendingRpc::GetPasswordForTwoStepMutation(mutation) => {
+                two_step::on_mutation_challenge_error(self, *mutation, &error);
+                return;
+            }
+            PendingRpc::UpdateTwoStepSettings(_) => {
+                two_step::on_update_settings_error(self, &error);
+                return;
+            }
+            PendingRpc::ConfirmTwoStepEmail
+            | PendingRpc::ResendTwoStepEmail
+            | PendingRpc::CancelTwoStepEmail => {
+                two_step::on_email_action_error(self, &error);
                 return;
             }
             PendingRpc::GetAllStickers
@@ -3499,6 +3600,7 @@ impl TelegramClient {
 
         if mask.intersects(DirtySlices::ACCOUNT_SETTINGS) {
             self.cached_snapshot.blocked = Arc::clone(&self.blocked);
+            self.cached_snapshot.two_step = self.two_step.clone();
             self.cached_snapshot.active_sessions = self.active_sessions.clone();
             self.cached_snapshot.sessions_loading = self.sessions_loading;
             self.cached_snapshot.websites = Arc::clone(&self.websites);
@@ -3611,6 +3713,7 @@ fn empty_snapshot() -> AppSnapshot {
         blocked: Default::default(),
         self_extended_profile: crate::SelfExtendedProfileState::default(),
         notify_settings: crate::NotifySettingsState::default(),
+        two_step: crate::TwoStepState::default(),
         expression_picker: ExpressionPickerState::default(),
         message_read_by: None,
         poll_voters: None,

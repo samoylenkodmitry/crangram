@@ -345,6 +345,15 @@ pub enum AuthStage {
     EnterPassword {
         /// Optional password hint configured by the user.
         hint: String,
+        /// Whether a recovery email is linked for forgotten-password recovery.
+        has_recovery: bool,
+    },
+    /// Forgotten two-step password recovery via emailed code (`auth.recoverPassword`, `A03`).
+    RecoverPassword {
+        /// Optional password hint preserved if the user returns to password entry.
+        hint: String,
+        /// Masked email address pattern where Telegram sent the recovery code.
+        email_pattern: String,
     },
     /// QR login token active; render `token_url` as a QR matrix.
     QrLogin {
@@ -1625,6 +1634,8 @@ pub struct AppSnapshot {
     pub self_extended_profile: crate::SelfExtendedProfileState,
     /// Notification category defaults, per-chat override, and custom exceptions (`C09`).
     pub notify_settings: crate::NotifySettingsState,
+    /// Two-step verification password and recovery email state (`A03`).
+    pub two_step: crate::TwoStepState,
     /// Installed sticker sets and saved GIFs for the composer picker.
     pub expression_picker: ExpressionPickerState,
     /// Group read-by receipts for the currently inspected outgoing message.
@@ -1722,7 +1733,7 @@ pub enum ClientCommand {
     /// Submits the 2FA cloud password for SRP-6a verification.
     SubmitPassword {
         /// Cloud password string.
-        password: String,
+        password: crate::SensitiveText,
     },
     /// Starts or refreshes QR code login (`auth.exportLoginToken`).
     StartQrLogin,
@@ -2780,4 +2791,38 @@ pub enum ClientCommand {
     },
     /// Closes the Instant View reader modal and clears navigation history.
     CloseInstantView,
+    /// Requests a forgotten two-step password recovery email (`auth.requestPasswordRecovery`, `A03`).
+    RequestPasswordRecovery,
+    /// Submits a forgotten two-step password recovery code (`auth.recoverPassword`, `A03`).
+    SubmitPasswordRecoveryCode {
+        /// Recovery code emailed by Telegram.
+        code: crate::SensitiveText,
+    },
+    /// Cancels forgotten password recovery and returns to password entry (`A03`).
+    CancelPasswordRecovery,
+    /// Loads current two-step verification settings (`account.getPassword`, `A03`).
+    LoadTwoStepSettings,
+    /// Creates or changes the account's two-step verification password (`A03`).
+    SaveTwoStepPassword(crate::TwoStepPasswordDraft),
+    /// Disables the account's two-step verification password (`A03`).
+    DisableTwoStepPassword {
+        /// Current two-step password required to turn off 2FA.
+        current_password: crate::SensitiveText,
+    },
+    /// Sets or updates the two-step verification recovery email (`A03`).
+    UpdateTwoStepRecoveryEmail {
+        /// Current two-step password when a password is already enabled.
+        current_password: Option<crate::SensitiveText>,
+        /// New recovery email address.
+        email: String,
+    },
+    /// Confirms a pending two-step recovery email (`account.confirmPasswordEmail`, `A03`).
+    ConfirmTwoStepEmail {
+        /// Verification code sent to the pending recovery email.
+        code: crate::SensitiveText,
+    },
+    /// Resends the confirmation code for a pending recovery email (`account.resendPasswordEmail`, `A03`).
+    ResendTwoStepEmail,
+    /// Cancels a pending unconfirmed recovery email (`account.cancelPasswordEmail`, `A03`).
+    CancelTwoStepEmail,
 }

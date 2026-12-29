@@ -109,6 +109,26 @@ pub fn compute_srp_proof(
     Ok(SrpProof { a: g_a, m1 })
 }
 
+/// Computes the Telegram 2FA verifier `v = g^x mod p` (256-byte big-endian) for setting
+/// or changing a two-step verification password (`account.passwordInputSettings`).
+pub fn compute_new_password_hash(
+    salt1: &[u8],
+    salt2: &[u8],
+    g: i32,
+    p_bytes: &[u8],
+    password: &[u8],
+) -> Result<[u8; 256], CryptoError> {
+    let g_u32 = u32::try_from(g).map_err(|_| CryptoError::SrpInvalidParam)?;
+    dh::validate_dh_prime(p_bytes, g_u32).map_err(|_| CryptoError::SrpInvalidParam)?;
+    let p = BigUint::from_bytes_be(p_bytes);
+    let g = BigUint::from(g_u32);
+    let mut x_bytes = compute_ph2(password, salt1, salt2);
+    let x = BigUint::from_bytes_be(&x_bytes);
+    x_bytes.zeroize();
+    let v = g.modpow(&x, &p);
+    dh::biguint_to_256(&v).map_err(|_| CryptoError::SrpInvalidParam)
+}
+
 fn compute_ph2(password: &[u8], salt1: &[u8], salt2: &[u8]) -> [u8; 32] {
     let mut inner = salted_hash(password, salt1);
     let mut ph1 = salted_hash(&inner, salt2);
