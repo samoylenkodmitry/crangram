@@ -1459,13 +1459,20 @@ pub(crate) fn register_extracted_media(
     }
     if let Some(target) = extracted.deferred_download.take() {
         let doc_key = (extracted.chat.stable_key(), extracted.message.id);
-        let is_whole = messaging::mark_media_downloaded_from_cache(
-            c,
-            &cache_key,
-            &mut extracted.message.attachment,
-        );
-        if !is_whole {
+        if c.media_cache.is_some()
+            && extracted
+                .message
+                .attachment
+                .as_ref()
+                .is_some_and(downloads::loads_by_parts)
+        {
             downloads::mark_known(c, &target, extracted.chat, &mut extracted.message);
+        } else {
+            messaging::mark_media_downloaded_from_cache(
+                c,
+                &cache_key,
+                &mut extracted.message.attachment,
+            );
         }
         c.pending_doc_downloads.insert(doc_key, target);
     }
