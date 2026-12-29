@@ -60,18 +60,22 @@ impl ForwardViewModel {
         message_ids: Vec<i32>,
         telegram: TelegramRepository,
     ) -> Self {
-        let active_msgs = telegram.messages().value().active_messages;
-        let resolved_ids = if active_msgs.is_empty() {
-            message_ids.clone()
+        let same_chat = telegram.active_chat().value() == Some(source);
+        let active_msgs = if same_chat {
+            telegram.messages().value().active_messages
         } else {
-            let expanded = expand_album_ids(&active_msgs, source, &message_ids);
-            if expanded.is_empty() {
-                message_ids.clone()
-            } else {
-                expanded
-            }
+            Arc::from([])
         };
-        let album_expanded = resolved_ids.len() > message_ids.len();
+        let mut input_ids = message_ids;
+        input_ids.sort_unstable();
+        input_ids.dedup();
+        let mut resolved_ids = input_ids.clone();
+        if !active_msgs.is_empty() {
+            resolved_ids.extend(expand_album_ids(&active_msgs, source, &input_ids));
+            resolved_ids.sort_unstable();
+            resolved_ids.dedup();
+        }
+        let album_expanded = resolved_ids.len() > input_ids.len();
         let matched: Vec<_> = resolved_ids
             .iter()
             .filter_map(|id| active_msgs.iter().find(|m| m.id == i64::from(*id)))
