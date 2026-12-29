@@ -168,6 +168,14 @@ pub(crate) fn on_full_user(c: &mut TelegramClient, chat: ChatId, body: &[u8]) {
         return;
     };
     sync::ingest_users_chats(c, &resp.users, &resp.chats);
+    if let ChatId::User(uid) = chat
+        && let Some(rec) = c.users.get_mut(&uid)
+    {
+        rec.can_pin = resp.full_user.can_pin_message;
+        if c.active_chat == Some(chat) {
+            c.mark_dirty_slices(DirtySlices::MESSAGES);
+        }
+    }
     let Some(info) = c.chat_info.as_mut().filter(|i| i.chat == chat) else {
         return;
     };
@@ -622,7 +630,7 @@ pub(crate) fn handle_clear_chat_history(c: &mut TelegramClient, chat: ChatId) {
             c.mark_dirty();
         }
         ChatId::Channel(cid) => {
-            let Some(rec) = c.chats.get(&cid) else {
+            let Some(access_hash) = c.chats.get(&cid).map(|rec| rec.access_hash) else {
                 return;
             };
             let max_id = c
@@ -631,7 +639,7 @@ pub(crate) fn handle_clear_chat_history(c: &mut TelegramClient, chat: ChatId) {
                 .and_then(|list| list.last())
                 .map_or(0, |m| m.id as i32);
             c.messages.insert(key, Vec::new());
-            c.pinned_messages.remove(&key);
+            super::pinned::clear_chat(c, key);
             if let Some(d) = c.dialogs.get_mut(&key) {
                 d.preview.clear();
                 d.unread_count = 0;
@@ -640,7 +648,7 @@ pub(crate) fn handle_clear_chat_history(c: &mut TelegramClient, chat: ChatId) {
                 for_everyone: false,
                 channel: enums::InputChannel::InputChannel(types::InputChannel {
                     channel_id: cid,
-                    access_hash: rec.access_hash,
+                    access_hash,
                 }),
                 max_id,
             };
@@ -653,7 +661,7 @@ pub(crate) fn handle_clear_chat_history(c: &mut TelegramClient, chat: ChatId) {
                 return;
             };
             c.messages.insert(key, Vec::new());
-            c.pinned_messages.remove(&key);
+            super::pinned::clear_chat(c, key);
             if let Some(d) = c.dialogs.get_mut(&key) {
                 d.preview.clear();
                 d.unread_count = 0;
