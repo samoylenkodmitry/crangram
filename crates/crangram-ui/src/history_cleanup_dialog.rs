@@ -114,7 +114,9 @@ pub(crate) fn HistoryCleanupDialog(
             DeleteScopeMode::All
         };
         let current_dates = dates.get();
-        let revoke = caps.can_revoke_for_everyone && revoke_everyone.get();
+        let show_revoke = caps.can_revoke_for_everyone
+            && !(matches!(chat, ChatId::Secret(_)) && matches!(mode, DeleteScopeMode::Range));
+        let revoke = show_revoke && revoke_everyone.get();
         let range_valid = !current_dates.is_empty() && current_dates.valid();
         let can_confirm = matches!(mode, DeleteScopeMode::All) || range_valid;
         let peer_label = title.clone();
@@ -313,7 +315,7 @@ pub(crate) fn HistoryCleanupDialog(
                         }
                     }
 
-                    if caps.can_revoke_for_everyone {
+                    if show_revoke {
                         let revoke_label = if matches!(chat, ChatId::User(_)) {
                             format!(
                                 "{} Also delete for {peer_label}",

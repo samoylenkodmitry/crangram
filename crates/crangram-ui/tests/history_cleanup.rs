@@ -3,6 +3,8 @@
 
 #![cfg(feature = "preview")]
 
+#[path = "support/scroll.rs"]
+mod scroll;
 mod support;
 
 use std::{cell::RefCell, rc::Rc};
@@ -11,6 +13,7 @@ use crangram_client::{
     ChatId, ChatInfoView, ClientCommand, DefaultHistoryTtlState, HistoryCleanupCapabilities,
     HistoryDeleteAudience, HistoryDeleteRequest, HistoryDeleteScope, SharedMediaTab,
 };
+use scroll::scroll_to;
 use support::{CHAT, conversation, render};
 
 fn info_snapshot(
@@ -170,6 +173,7 @@ fn settings_auto_delete_defaults_loads_and_saves_global_timer() {
 
     assert!(robot.find_by_tag("open-settings-btn").click());
     robot.wait_for_motion();
+    scroll_to(&mut robot, "settings-auto-delete-toggle", 600.0);
     assert!(robot.find_by_tag("settings-auto-delete-toggle").click());
     robot.wait_for_motion();
     assert!(
@@ -179,6 +183,7 @@ fn settings_auto_delete_defaults_loads_and_saves_global_timer() {
             .any(|cmd| matches!(cmd, ClientCommand::LoadDefaultHistoryTtl))
     );
 
+    scroll_to(&mut robot, "settings-auto-delete-opt-86400", 600.0);
     assert!(robot.find_by_tag("settings-auto-delete-opt-86400").click());
     robot.wait_for_motion();
     assert!(
@@ -187,4 +192,79 @@ fn settings_auto_delete_defaults_loads_and_saves_global_timer() {
             .iter()
             .any(|cmd| matches!(cmd, ClientCommand::SetDefaultHistoryTtl(86_400)))
     );
+}
+
+#[test]
+fn secret_chat_date_range_hides_everyone_toggle_and_group_hides_date_range() {
+    let secret = ChatId::Secret(4242);
+    let commands = Rc::new(RefCell::new(Vec::<ClientCommand>::new()));
+    let sink = Rc::clone(&commands);
+    let snap = info_snapshot(
+        secret,
+        "Secret Alice",
+        false,
+        HistoryCleanupCapabilities {
+            can_revoke_for_everyone: true,
+            can_delete_date_range: true,
+            can_set_auto_delete: true,
+            auto_delete_ttl: 0,
+        },
+    );
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+    assert!(robot.find_by_tag("info-more").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("info-clear-btn").click());
+    robot.wait_for_motion();
+    robot
+        .find_by_tag("history-delete-revoke-toggle")
+        .assert_exists();
+    assert!(robot.find_by_tag("history-delete-revoke-toggle").click());
+    robot.wait_for_motion();
+
+    // Switching a secret chat to Date range hides the Everyone toggle and sends SelfOnly.
+    assert!(robot.find_by_tag("history-delete-scope-range").click());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("history-delete-revoke-toggle").exists());
+    assert!(robot.find_by_tag("history-delete-preset-today").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("info-clear-confirm").click());
+    robot.wait_for_motion();
+    assert!(commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::DeleteChatHistory(HistoryDeleteRequest {
+            chat,
+            scope: HistoryDeleteScope::DateRange(_),
+            audience: HistoryDeleteAudience::SelfOnly,
+        }) if *chat == secret
+    )));
+}
+
+#[test]
+fn basic_group_hides_date_range_but_keeps_everyone_toggle() {
+    // Basic group hides Date range because Telegram rejects CHAT_REVOKE_DATE_UNSUPPORTED.
+    let group = ChatId::Group(707);
+    let snap_group = info_snapshot(
+        group,
+        "Legacy Group",
+        false,
+        HistoryCleanupCapabilities {
+            can_revoke_for_everyone: true,
+            can_delete_date_range: false,
+            can_set_auto_delete: false,
+            auto_delete_ttl: 0,
+        },
+    );
+    let mut robot_group = render(snap_group, |_| {});
+    assert!(robot_group.find_by_tag("info-more").click());
+    robot_group.wait_for_motion();
+    assert!(robot_group.find_by_tag("info-clear-btn").click());
+    robot_group.wait_for_motion();
+    assert!(
+        !robot_group
+            .find_by_tag("history-delete-scope-range")
+            .exists()
+    );
+    robot_group
+        .find_by_tag("history-delete-revoke-toggle")
+        .assert_exists();
 }

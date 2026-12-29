@@ -44,7 +44,7 @@ pub(crate) fn capabilities_for(c: &TelegramClient, chat: ChatId) -> HistoryClean
                 .unwrap_or(0);
             HistoryCleanupCapabilities {
                 can_revoke_for_everyone: can_revoke,
-                can_delete_date_range: true,
+                can_delete_date_range: false,
                 can_set_auto_delete: can_ttl,
                 auto_delete_ttl: ttl,
             }
@@ -66,15 +66,14 @@ pub(crate) fn capabilities_for(c: &TelegramClient, chat: ChatId) -> HistoryClean
             }
         }
         ChatId::Secret(cid) => {
-            let ttl = c
-                .secret_chats
-                .iter()
-                .find(|s| s.id().0 == cid)
-                .map_or(0, crangram_secret::SecretChat::ttl_seconds);
+            let secret = c.secret_chats.iter().find(|s| s.id().0 == cid);
+            let ready = secret
+                .is_some_and(|s| matches!(s.state(), crangram_secret::SecretChatState::Active));
+            let ttl = secret.map_or(0, crangram_secret::SecretChat::ttl_seconds);
             HistoryCleanupCapabilities {
-                can_revoke_for_everyone: false,
+                can_revoke_for_everyone: ready,
                 can_delete_date_range: true,
-                can_set_auto_delete: true,
+                can_set_auto_delete: ready,
                 auto_delete_ttl: ttl,
             }
         }
@@ -123,7 +122,7 @@ pub(crate) fn handle_delete_history(c: &mut TelegramClient, request: HistoryDele
     }
 
     if let ChatId::Secret(cid) = request.chat {
-        delete_secret_history(c, cid, request.scope);
+        delete_secret_history(c, cid, request.scope, request.audience);
         return;
     }
 
@@ -173,14 +172,23 @@ pub(crate) fn handle_delete_history(c: &mut TelegramClient, request: HistoryDele
                 PendingRpc::DeleteChannelHistory {
                     chat: request.chat,
                     audience,
+                    max_id,
                 },
             );
         }
-        ChatId::User(_) | ChatId::Group(_) => {
-            let max_id = match request.scope {
-                HistoryDeleteScope::All => 0,
-                HistoryDeleteScope::DateRange(_) => 0,
-            };
+        ChatId::Group(_) => {
+            if matches!(request.scope, HistoryDeleteScope::DateRange(_)) {
+                c.status_banner = Some(
+                    "Date-range deletion is only supported in private and secret chats".into(),
+                );
+                c.mark_dirty();
+                return;
+            }
+            let max_id = latest_message_id(c, request.chat);
+            send_messages_delete_page(c, request.chat, request.scope, audience, max_id, 0);
+        }
+        ChatId::User(_) => {
+            let max_id = latest_message_id(c, request.chat);
             send_messages_delete_page(c, request.chat, request.scope, audience, max_id, 0);
         }
         ChatId::Secret(_) => {}
@@ -242,11 +250,18 @@ pub(crate) fn on_messages_history_deleted(
         return;
     };
     c.sync.apply_pts(hist.pts);
-    if hist.offset > 0 && page + 1 < MAX_DELETE_HISTORY_PAGES {
-        send_messages_delete_page(c, chat, scope, audience, max_id, page + 1);
+    if hist.offset > 0 {
+        if page + 1 < MAX_DELETE_HISTORY_PAGES {
+            send_messages_delete_page(c, chat, scope, audience, max_id, page + 1);
+        } else {
+            c.status_banner = Some(
+                "History deletion incomplete; retry to continue removing older messages".into(),
+            );
+            c.mark_dirty();
+        }
         return;
     }
-    apply_local_prune(c, chat, scope);
+    apply_local_prune(c, chat, scope, max_id);
     c.status_banner = Some(deletion_summary_banner(scope, audience));
     c.mark_dirty();
 }
@@ -255,12 +270,34 @@ pub(crate) fn on_channel_history_deleted(
     c: &mut TelegramClient,
     chat: ChatId,
     audience: HistoryDeleteAudience,
+    max_id: i32,
     body: &[u8],
     now_ms: u64,
 ) {
+    if enums::Updates::from_bytes(body).is_err() {
+        c.status_banner = Some("Unexpected reply while clearing history".into());
+        c.mark_dirty();
+        return;
+    }
     sync::handle_updates_bytes(c, body, now_ms);
-    apply_local_prune(c, chat, HistoryDeleteScope::All);
+    apply_local_prune(c, chat, HistoryDeleteScope::All, max_id);
     c.status_banner = Some(deletion_summary_banner(HistoryDeleteScope::All, audience));
+    c.mark_dirty();
+}
+
+pub(crate) fn on_secret_history_flushed(
+    c: &mut TelegramClient,
+    cid: i32,
+    snapshot_ids: &[i64],
+    body: &[u8],
+) {
+    if enums::messages::SentEncryptedMessage::from_bytes(body).is_err() {
+        c.status_banner = Some("Unexpected reply while clearing secret chat history".into());
+        c.mark_dirty();
+        return;
+    }
+    prune_secret_local(c, cid, HistoryDeleteScope::All, Some(snapshot_ids));
+    c.status_banner = Some("Secret chat history cleared for both sides".into());
     c.mark_dirty();
 }
 
@@ -412,45 +449,83 @@ pub(crate) fn clear_state(c: &mut TelegramClient) {
     c.default_history_ttl = DefaultHistoryTtlState::default();
 }
 
-fn delete_secret_history(c: &mut TelegramClient, cid: i32, scope: HistoryDeleteScope) {
-    let chat = ChatId::Secret(cid);
-    let key = chat.stable_key();
-    match scope {
-        HistoryDeleteScope::All => {
-            secret::handle_flush_secret_history(c, cid);
-            c.secret_messages.remove(&cid);
-            c.secret_expiry_ms.retain(|(id, _), _| *id != cid);
-            secret::persist_secret_messages(c, cid);
-            if let Some(d) = c.dialogs.get_mut(&key) {
-                d.preview.clear();
-                d.unread_count = 0;
-            }
-            if c.chat_info.as_ref().is_some_and(|i| i.chat == chat) {
-                c.chat_info = None;
-            }
-            c.status_banner = Some("Secret chat history cleared".into());
-            c.mark_dirty();
-        }
-        HistoryDeleteScope::DateRange(dates) => {
-            if let Some(list) = c.secret_messages.get_mut(&cid) {
-                let mut removed = Vec::new();
-                list.retain(|m| {
-                    if dates.matches(m.date) {
-                        removed.push(m.id);
-                        false
-                    } else {
-                        true
-                    }
-                });
-                for id in removed {
-                    c.secret_expiry_ms.remove(&(cid, id));
+fn delete_secret_history(
+    c: &mut TelegramClient,
+    cid: i32,
+    scope: HistoryDeleteScope,
+    audience: HistoryDeleteAudience,
+) {
+    match audience {
+        HistoryDeleteAudience::SelfOnly => {
+            prune_secret_local(c, cid, scope, None);
+            c.status_banner = Some(match scope {
+                HistoryDeleteScope::All => "Secret chat history cleared locally".into(),
+                HistoryDeleteScope::DateRange(_) => {
+                    "Deleted secret chat messages in date range".into()
                 }
-            }
-            secret::persist_secret_messages(c, cid);
-            refresh_secret_dialog_preview(c, cid);
-            c.status_banner = Some("Deleted secret chat messages in date range".into());
+            });
             c.mark_dirty();
         }
+        HistoryDeleteAudience::Everyone => {
+            if matches!(scope, HistoryDeleteScope::DateRange(_)) {
+                c.status_banner =
+                    Some("Peer flush in secret chats only supports clearing all history".into());
+                c.mark_dirty();
+                return;
+            }
+            if !c.link.is_ready() {
+                c.status_banner = Some("Reconnect before clearing secret chat for peer".into());
+                c.mark_dirty();
+                return;
+            }
+            let snapshot_ids: Vec<i64> = c
+                .secret_messages
+                .get(&cid)
+                .map_or_default(|list| list.iter().map(|m| m.id).collect());
+            if !secret::send_flush_secret_history_tracked(c, cid, snapshot_ids) {
+                c.status_banner = Some("Secret chat is not ready to flush peer history".into());
+                c.mark_dirty();
+            }
+        }
+    }
+}
+
+fn prune_secret_local(
+    c: &mut TelegramClient,
+    cid: i32,
+    scope: HistoryDeleteScope,
+    snapshot_ids: Option<&[i64]>,
+) {
+    let chat = ChatId::Secret(cid);
+    let mut removed = Vec::new();
+    let empty_after = if let Some(list) = c.secret_messages.get_mut(&cid) {
+        list.retain(|m| {
+            let in_snapshot = snapshot_ids.is_none_or(|ids| ids.contains(&m.id));
+            let in_scope = match scope {
+                HistoryDeleteScope::All => in_snapshot,
+                HistoryDeleteScope::DateRange(dates) => dates.matches(m.date) && in_snapshot,
+            };
+            if in_scope {
+                removed.push(m.id);
+                false
+            } else {
+                true
+            }
+        });
+        list.is_empty()
+    } else {
+        true
+    };
+    if empty_after {
+        c.secret_messages.remove(&cid);
+    }
+    for id in removed {
+        c.secret_expiry_ms.remove(&(cid, id));
+    }
+    secret::persist_secret_messages(c, cid);
+    refresh_secret_dialog_preview(c, cid);
+    if empty_after && c.chat_info.as_ref().is_some_and(|i| i.chat == chat) {
+        c.chat_info = None;
     }
 }
 
@@ -474,40 +549,40 @@ fn refresh_secret_dialog_preview(c: &mut TelegramClient, cid: i32) {
     }
 }
 
-fn apply_local_prune(c: &mut TelegramClient, chat: ChatId, scope: HistoryDeleteScope) {
+fn apply_local_prune(c: &mut TelegramClient, chat: ChatId, scope: HistoryDeleteScope, max_id: i32) {
     let key = chat.stable_key();
-    match scope {
-        HistoryDeleteScope::All => {
-            c.messages.insert(key, Vec::new());
-            super::pinned::clear_chat(c, key);
-            if let Some(d) = c.dialogs.get_mut(&key) {
-                d.preview.clear();
-                d.unread_count = 0;
+    let max_i64 = i64::from(max_id);
+    let mut removed_ids = Vec::new();
+    let empty_after = if let Some(list) = c.messages.get_mut(&key) {
+        list.retain(|m| {
+            let within_max = max_id <= 0 || m.id <= max_i64;
+            let in_scope = match scope {
+                HistoryDeleteScope::All => within_max,
+                HistoryDeleteScope::DateRange(dates) => within_max && dates.matches(m.date),
+            };
+            if in_scope {
+                removed_ids.push(m.id);
+                false
+            } else {
+                true
             }
-            if c.chat_info.as_ref().is_some_and(|i| i.chat == chat) {
-                c.chat_info = None;
-            }
-        }
-        HistoryDeleteScope::DateRange(dates) => {
-            let mut removed_ids = Vec::new();
-            if let Some(list) = c.messages.get_mut(&key) {
-                list.retain(|m| {
-                    if dates.matches(m.date) {
-                        removed_ids.push(m.id);
-                        false
-                    } else {
-                        true
-                    }
-                });
-            }
-            super::pinned::prune_chat_ids(c, key, &removed_ids);
-            refresh_cloud_dialog_preview(c, key);
-            if let Some(info) = c.chat_info.as_mut().filter(|i| i.chat == chat)
-                && !removed_ids.is_empty()
-            {
-                info.shared_items
-                    .retain(|item| !removed_ids.contains(&item.message_id));
-            }
+        });
+        list.is_empty()
+    } else {
+        true
+    };
+    if empty_after && matches!(scope, HistoryDeleteScope::All) {
+        super::pinned::clear_chat(c, key);
+    } else {
+        super::pinned::prune_chat_ids(c, key, &removed_ids);
+    }
+    refresh_cloud_dialog_preview(c, key);
+    if let Some(info) = c.chat_info.as_mut().filter(|i| i.chat == chat) {
+        if empty_after && matches!(scope, HistoryDeleteScope::All) {
+            c.chat_info = None;
+        } else if !removed_ids.is_empty() {
+            info.shared_items
+                .retain(|item| !removed_ids.contains(&item.message_id));
         }
     }
 }
@@ -534,8 +609,13 @@ fn refresh_cloud_dialog_preview(c: &mut TelegramClient, key: i64) {
 fn latest_message_id(c: &TelegramClient, chat: ChatId) -> i32 {
     c.messages
         .get(&chat.stable_key())
-        .and_then(|list| list.last())
-        .map_or(0, |m| m.id as i32)
+        .and_then(|list| {
+            list.iter()
+                .filter_map(|m| i32::try_from(m.id).ok())
+                .filter(|&id| id > 0)
+                .max()
+        })
+        .unwrap_or(0)
 }
 
 fn deletion_summary_banner(scope: HistoryDeleteScope, audience: HistoryDeleteAudience) -> String {

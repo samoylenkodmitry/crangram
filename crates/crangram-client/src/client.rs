@@ -211,6 +211,11 @@ pub(crate) enum PendingRpc {
     DeleteChannelHistory {
         chat: ChatId,
         audience: crate::HistoryDeleteAudience,
+        max_id: i32,
+    },
+    FlushSecretHistory {
+        chat_id: i32,
+        snapshot_ids: Vec<i64>,
     },
     SetChatHistoryTtl {
         chat: ChatId,
@@ -1345,8 +1350,20 @@ impl TelegramClient {
             } => history_cleanup::on_messages_history_deleted(
                 self, chat, scope, audience, max_id, page, body,
             ),
-            PendingRpc::DeleteChannelHistory { chat, audience } => {
-                history_cleanup::on_channel_history_deleted(self, chat, audience, body, now_ms);
+            PendingRpc::DeleteChannelHistory {
+                chat,
+                audience,
+                max_id,
+            } => {
+                history_cleanup::on_channel_history_deleted(
+                    self, chat, audience, max_id, body, now_ms,
+                );
+            }
+            PendingRpc::FlushSecretHistory {
+                chat_id,
+                snapshot_ids,
+            } => {
+                history_cleanup::on_secret_history_flushed(self, chat_id, &snapshot_ids, body);
             }
             PendingRpc::SetChatHistoryTtl { chat, period } => {
                 history_cleanup::on_chat_ttl_updated(self, chat, period, body, now_ms);
@@ -1634,7 +1651,9 @@ impl TelegramClient {
                 self.mark_dirty();
                 return;
             }
-            PendingRpc::DeleteMessagesHistory { .. } | PendingRpc::DeleteChannelHistory { .. } => {
+            PendingRpc::DeleteMessagesHistory { .. }
+            | PendingRpc::DeleteChannelHistory { .. }
+            | PendingRpc::FlushSecretHistory { .. } => {
                 history_cleanup::on_delete_history_error(self, &error);
                 return;
             }
