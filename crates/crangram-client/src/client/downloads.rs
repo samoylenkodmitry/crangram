@@ -20,6 +20,7 @@ use crate::{
 pub(crate) struct FileDownload {
     chat: ChatId,
     message_id: i64,
+    document: DocumentId,
     download: MediaDownload,
     percent: u8,
     // The Save dialog gets the file under this name as soon as the file is whole.
@@ -47,6 +48,17 @@ impl FileDownload {
         self.chat == chat && self.message_id == message_id
     }
 
+    fn still_attached(&self, c: &TelegramClient) -> bool {
+        c.pending_doc_downloads
+            .get(&(self.chat.stable_key(), self.message_id))
+            .and_then(DocumentId::of)
+            == Some(self.document)
+            && file_size(c, self.chat, self.message_id) == Some(self.download.media().size())
+            && cloud_message(c, self.chat, self.message_id)
+                .and_then(|message| message.attachment.as_ref())
+                .is_some_and(loads_by_parts)
+    }
+
     // Returns whether the number changed.
     fn count(&mut self) -> bool {
         let media = self.download.media();
@@ -71,27 +83,37 @@ pub(super) fn loads_by_parts(attachment: &MessageAttachment) -> bool {
     }
 }
 
+// A legacy message key does not distinguish two different files in the same post.
+pub(super) fn uses_document_cache(c: &TelegramClient, chat: ChatId, message_id: i64) -> bool {
+    c.media_cache.is_some()
+        && c.pending_doc_downloads
+            .contains_key(&(chat.stable_key(), message_id))
+        && cloud_message(c, chat, message_id)
+            .and_then(|message| message.attachment.as_ref())
+            .is_some_and(loads_by_parts)
+}
+
 /// Opens the file of a message, whose missing parts then come for `reader`.
 pub(super) fn open(
     c: &mut TelegramClient,
     (chat, message_id): (ChatId, i64),
     size: u64,
     reader: PartsFor,
-) -> Result<ProgressiveMedia, &'static str> {
+) -> Result<(ProgressiveMedia, DocumentId), &'static str> {
     let target = c
         .pending_doc_downloads
         .get(&(chat.stable_key(), message_id))
         .ok_or("the message has no file")?;
-    let uri = document_uri(target).ok_or("the file has to load whole")?;
+    let document = DocumentId::of(target).ok_or("the file has to load whole")?;
     let cache = c
         .media_cache
         .as_ref()
         .ok_or("this device has no folder for media files")?;
-    let media = cache.open_media(&uri, size, DOWNLOAD_PART_BYTES as u64);
+    let media = cache.open_media(&document.uri(), size, DOWNLOAD_PART_BYTES as u64);
     if !media.is_whole() {
         c.media.bring_parts(&media, target.clone(), reader);
     }
-    Ok(media)
+    Ok((media, document))
 }
 
 /// Loads the parts that are missing on the disk. The Save dialog then gets the file under the
@@ -102,7 +124,10 @@ pub(super) fn start(
     export_as: Option<String>,
 ) -> Result<(), &'static str> {
     let size = file_size(c, chat, message_id).ok_or("the message has no file")?;
-    let media = open(c, (chat, message_id), size, PartsFor::Download)?;
+    let (media, document) = open(c, (chat, message_id), size, PartsFor::Download)?;
+    // An edit can reuse a message ID while its previous download is in flight.
+    c.file_downloads
+        .retain(|file| !file.is_of(chat, message_id) || file.document == document);
     let running = c
         .file_downloads
         .iter_mut()
@@ -117,6 +142,7 @@ pub(super) fn start(
     c.file_downloads.push(FileDownload {
         chat,
         message_id,
+        document,
         download: media.download(),
         percent: 0,
         export_as,
@@ -154,12 +180,14 @@ pub(super) fn tick(c: &mut TelegramClient) {
             let file = c.file_downloads.remove(at);
             finish(c, file);
         } else if let Some(reason) = media.failure() {
-            let FileDownload {
-                chat, message_id, ..
-            } = c.file_downloads.remove(at);
+            let file = c.file_downloads.remove(at);
+            c.mark_dirty_slices(DirtySlices::DOWNLOADS);
+            if !file.still_attached(c) {
+                continue;
+            }
             c.status_banner = Some(format!("The file did not load: {reason}"));
-            c.mark_dirty_slices(DirtySlices::BANNER.union(DirtySlices::DOWNLOADS));
-            mark(c, chat, message_id, FileState::Remote);
+            c.mark_dirty_slices(DirtySlices::BANNER);
+            mark(c, file.chat, file.message_id, FileState::Remote);
         } else {
             at += 1;
         }
@@ -168,17 +196,12 @@ pub(super) fn tick(c: &mut TelegramClient) {
 
 fn finish(c: &mut TelegramClient, file: FileDownload) {
     let media = file.download.media().clone();
-    let by_parts = cloud_message(c, file.chat, file.message_id)
-        .and_then(|message| message.attachment.as_ref())
-        .is_some_and(loads_by_parts);
-    let state = if by_parts {
-        FileState::Here
-    } else {
-        FileState::Remote
-    };
-    mark(c, file.chat, file.message_id, state);
+    let current = file.still_attached(c);
+    if current {
+        mark(c, file.chat, file.message_id, FileState::Here);
+    }
     if let Some(file_name) = file.export_as {
-        if exportable(c, file.chat, file.message_id).is_some() {
+        if current && exportable(c, file.chat, file.message_id).is_some() {
             c.pending_export = Some(MediaExport {
                 file_name,
                 content: ExportContent::File(media),
@@ -199,18 +222,18 @@ pub(super) fn mark_known(
     chat: ChatId,
     message: &mut ChatMessage,
 ) {
-    let (Some(cache), Some(uri)) = (&c.media_cache, document_uri(target)) else {
+    let (Some(cache), Some(document)) = (&c.media_cache, DocumentId::of(target)) else {
         return;
     };
     if !message.attachment.as_ref().is_some_and(loads_by_parts) {
         return;
     }
-    if cache.contains(&uri) {
+    if cache.contains(&document.uri()) {
         set_state(message, FileState::Here);
     } else if c
         .file_downloads
         .iter()
-        .any(|file| file.is_of(chat, message.id))
+        .any(|file| file.is_of(chat, message.id) && file.document == document)
     {
         set_state(message, FileState::Loading);
     }
@@ -344,9 +367,18 @@ pub(super) fn cache() -> Option<MediaCache> {
 }
 
 // A post and its copy in the comments are two messages with one document.
-fn document_uri(target: &DownloadTarget) -> Option<String> {
-    match target {
-        DownloadTarget::CloudDocument { doc_id, .. } => Some(format!("tg-document:{doc_id}")),
-        _ => None,
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct DocumentId(i64);
+
+impl DocumentId {
+    fn of(target: &DownloadTarget) -> Option<Self> {
+        match target {
+            DownloadTarget::CloudDocument { doc_id, .. } => Some(Self(*doc_id)),
+            _ => None,
+        }
+    }
+
+    fn uri(self) -> String {
+        format!("tg-document:{}", self.0)
     }
 }
