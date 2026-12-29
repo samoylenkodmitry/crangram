@@ -98,6 +98,35 @@ fn with_comments(status: DiscussionStatus) -> AppSnapshot {
 }
 
 #[test]
+fn original_post_navigation_belongs_only_to_a_post_thread() {
+    for target in [
+        THREAD,
+        DiscussionTarget {
+            post_id: None,
+            ..THREAD
+        },
+    ] {
+        let mut snap = with_comments(DiscussionStatus::Ready);
+        let view = Arc::make_mut(snap.discussion.as_mut().expect("thread"));
+        view.target = target;
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&opened);
+        let mut robot = render(snap, move |cmd| {
+            if let ClientCommand::Discussion(chat, DiscussionAction::ShowOriginalPost) = cmd {
+                sink.borrow_mut().push(chat);
+            }
+        });
+        if target == THREAD {
+            assert!(robot.find_by_tag("discussion-original-post").click());
+            robot.wait_for_idle();
+            assert_eq!(opened.borrow().as_slice(), [THREAD]);
+        } else {
+            assert!(!robot.find_by_tag("discussion-original-post").exists());
+        }
+    }
+}
+
+#[test]
 fn header_and_footer_open_different_destinations() {
     let actions = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&actions);

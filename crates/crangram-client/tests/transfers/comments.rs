@@ -182,6 +182,30 @@ fn comments(range: std::ops::RangeInclusive<i32>) -> Vec<i64> {
 }
 
 #[test]
+fn returning_to_the_original_post_uses_the_channel_id_even_during_resolution() {
+    for answers in [true, false] {
+        let mut app = open_channel(&Arc::default(), answers);
+        if answers {
+            assert!(app.tick_until(|client| view(client).root_id == Some(ROOT)));
+        }
+        let jump = |target| ClientCommand::Discussion(target, DiscussionAction::ShowOriginalPost);
+        app.client.dispatch(jump(DiscussionTarget {
+            post_id: Some(POST + 1),
+            ..THREAD
+        }));
+        app.client.tick();
+        assert_eq!(view(&app.client).target, THREAD);
+        assert!(app.client.snapshot_ref().jump_target_message_id.is_none());
+        app.client.dispatch(jump(THREAD));
+        app.client.tick();
+        let snapshot = app.client.snapshot_ref();
+        assert!(snapshot.discussion.is_none());
+        assert_eq!(snapshot.active_chat, Some(ChatId::Channel(CHANNEL)));
+        assert_eq!(snapshot.jump_target_message_id, Some(i64::from(POST)));
+    }
+}
+
+#[test]
 fn an_opened_thread_shows_what_the_channel_told_before_any_answer() {
     let app = open_channel(&Arc::default(), false);
     let view = view(&app.client);
