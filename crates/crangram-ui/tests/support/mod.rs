@@ -122,6 +122,8 @@ pub(crate) fn conversation() -> AppSnapshot {
         chat_info: None,
         report_flow: None,
         inactivity: Default::default(),
+        chat_settings: crangram_client::ChatSettingsState::default(),
+        chat_invites: None,
         active_sessions: vec![],
         sessions_loading: false,
         websites: Default::default(),
@@ -146,6 +148,7 @@ pub(crate) fn conversation() -> AppSnapshot {
         dialogs_loading: false,
         deep_link_preview: Default::default(),
         contacts_sync: crangram_client::ContactsSyncState::default(),
+        top_peers: crangram_client::TopPeersState::default(),
     }
 }
 

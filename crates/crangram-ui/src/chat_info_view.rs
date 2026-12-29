@@ -115,7 +115,21 @@ pub(crate) fn ChatInfoSlot(
         move || {
             let current = info.clone();
             ViewModelStoreOwner(move || {
-                ChatInfoContents(current.clone(), services, messages, media, palette);
+                let settings_vm = viewModel(current.chat, move |scope| {
+                    crate::presentation::ChatSettingsViewModel::new(
+                        scope,
+                        services.get().telegram.clone(),
+                    )
+                });
+                ChatInfoContents(
+                    current.clone(),
+                    settings_vm,
+                    services,
+                    messages,
+                    media,
+                    palette,
+                );
+                crate::chat_settings_dialog::ChatSettingsDialog(settings_vm, palette);
             });
         },
     );
@@ -124,6 +138,7 @@ pub(crate) fn ChatInfoSlot(
 #[composable]
 fn ChatInfoContents(
     info: ChatInfoView,
+    settings_vm: Handle<crate::presentation::ChatSettingsViewModel>,
     services: Handle<AppServices>,
     messages: Handle<AppMessages>,
     media: Handle<MediaPlayerViewModel>,
@@ -134,6 +149,9 @@ fn ChatInfoContents(
     let show_avatar_gallery = rememberMutableStateOf(|| false);
     let profile = viewModel(info.chat, move |scope| {
         SharedMediaViewModel::new(scope, info.chat, services.get().telegram.clone())
+    });
+    let invites_vm = viewModel(info.chat, move |scope| {
+        crate::presentation::ChatInvitesViewModel::new(scope, services.get().telegram.clone())
     });
     let tab_mode = profile.get().mode().collectAsStateWithLifecycle();
     let chat = info.chat;
@@ -164,6 +182,13 @@ fn ChatInfoContents(
     } else {
         InfoTabMode::Shared
     };
+    let chat_invites = invites_vm.get().state().collectAsStateWithLifecycle().get();
+    if let Some(invites_state) = chat_invites
+        && invites_state.chat == chat
+    {
+        crate::invite_links_dialog::ChatInvitesDialog(invites_state, invites_vm, palette);
+        return;
+    }
     let active_tab = info.active_tab;
     let action = profile.get().action().collectAsStateWithLifecycle().get();
     match &action {
@@ -562,6 +587,18 @@ fn ChatInfoContents(
                                                     },
                                                 );
                                             }
+                                            if !is_user && !chat.is_secret() {
+                                                PillButton(
+                                                    "Edit Settings".to_string(),
+                                                    palette.accent_soft,
+                                                    palette.accent_text,
+                                                    Modifier::empty()
+                                                        .test_tag("chat-info-edit-settings"),
+                                                    move || {
+                                                        settings_vm.get().on_open(chat);
+                                                    },
+                                                );
+                                            }
                                             if history_cleanup.can_set_auto_delete {
                                                 PillButton(
                                                     format!(
@@ -872,6 +909,20 @@ fn ChatInfoContents(
                                     messages,
                                     palette,
                                 );
+
+                                if !is_user && !chat.is_secret() {
+                                    PillButton(
+                                        "Invite Links & Requests".to_owned(),
+                                        palette.surface,
+                                        palette.accent_text,
+                                        Modifier::empty()
+                                            .fill_max_width()
+                                            .test_tag("chat-info-invites"),
+                                        move || {
+                                            invites_vm.get().on_open(chat);
+                                        },
+                                    );
+                                }
 
                                 SharedTabs(
                                     profile,

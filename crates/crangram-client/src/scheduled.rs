@@ -150,10 +150,11 @@ impl ScheduledMessage {
         let text = if !m.message.is_empty() {
             Arc::from(m.message.as_str())
         } else {
-            let attachment = m
-                .media
-                .as_ref()
-                .and_then(|media| extract_media(chat, i64::from(m.id), media).0);
+            let empty_users = std::collections::HashMap::new();
+            let empty_chats = std::collections::HashMap::new();
+            let attachment = m.media.as_ref().and_then(|media| {
+                extract_media(chat, i64::from(m.id), media, &empty_users, &empty_chats).0
+            });
             let preview = attachment_preview(&attachment);
             if preview.is_empty() {
                 "Attachment".into()

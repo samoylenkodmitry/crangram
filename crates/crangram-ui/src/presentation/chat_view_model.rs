@@ -847,6 +847,46 @@ impl ChatViewModel {
         });
     }
 
+    pub(crate) fn on_create_checklist(&self, draft: crangram_client::ChecklistDraft) {
+        self.telegram
+            .dispatch(ClientCommand::CreateChecklist(draft));
+    }
+
+    pub(crate) fn on_complete_checklist_item(&self, chat: ChatId, message_id: i64, item_id: i32) {
+        self.telegram.dispatch(ClientCommand::ToggleChecklistItem {
+            chat,
+            message_id,
+            item_id,
+            completed: true,
+        });
+    }
+
+    pub(crate) fn on_uncomplete_checklist_item(&self, chat: ChatId, message_id: i64, item_id: i32) {
+        self.telegram.dispatch(ClientCommand::ToggleChecklistItem {
+            chat,
+            message_id,
+            item_id,
+            completed: false,
+        });
+    }
+
+    pub(crate) fn on_append_checklist_items(
+        &self,
+        chat: ChatId,
+        message_id: i64,
+        items: Vec<String>,
+    ) {
+        self.telegram.dispatch(ClientCommand::AppendChecklistItems {
+            chat,
+            message_id,
+            items,
+        });
+    }
+
+    pub(crate) fn on_edit_checklist(&self, draft: crangram_client::ChecklistEditDraft) {
+        self.telegram.dispatch(ClientCommand::EditChecklist(draft));
+    }
+
     pub(crate) fn on_toggle_mute(&self, chat: ChatId) {
         let currently_muted = self
             .ui_state

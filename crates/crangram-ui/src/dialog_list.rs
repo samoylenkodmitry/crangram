@@ -68,6 +68,7 @@ pub(crate) fn DialogListPane(
     });
     let drop_scope = rememberCoroutineScope();
     let state = vm.get().ui_state().collectAsStateWithLifecycle().get();
+    let top_peers = vm.get().top_peers().collectAsStateWithLifecycle().get();
     let quick_actions = rememberMutableStateOf(|| None::<DialogSummary>);
     let selected_chats = rememberMutableStateOf(BTreeSet::<ChatId>::new);
     let search = remember(|| SearchField::new(&vm.get().query())).with(Clone::clone);
@@ -208,6 +209,7 @@ pub(crate) fn DialogListPane(
         }
 
         let state = state.clone();
+        let top_peers = top_peers.clone();
         let search = search.clone();
         Column(
             Modifier::empty()
@@ -227,6 +229,7 @@ pub(crate) fn DialogListPane(
                 if state.showing_search {
                     if state.link.is_none() {
                         crate::global_filters::GlobalFiltersBar(state.filters, palette, vm);
+                        crate::top_peers_strip::TopPeersStrip(top_peers.clone(), palette, vm);
                     }
                     if matches!(
                         state.search_phase,
@@ -244,6 +247,8 @@ pub(crate) fn DialogListPane(
                 }
                 if state.active_folder_id == ARCHIVE {
                     ArchivedFolderBanner(palette, vm);
+                } else {
+                    crate::top_peers_strip::TopPeersStrip(top_peers.clone(), palette, vm);
                 }
                 DialogBatchBar(
                     selected_chats,

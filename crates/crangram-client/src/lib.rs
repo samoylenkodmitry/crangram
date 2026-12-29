@@ -9,6 +9,8 @@ pub mod audio_bridge;
 mod calendar;
 pub use calendar::{CalendarPage, CalendarSource, CalendarStatus, CalendarWindow};
 mod cdn;
+pub mod chat_settings;
+pub mod checklists;
 pub mod client;
 pub mod contacts_manage;
 pub mod dc_link;
@@ -56,6 +58,7 @@ mod history_page;
 pub use history_page::HistoryExtent;
 mod inactivity;
 pub use inactivity::{AccountInactivity, InactivityDays};
+pub mod invite_links;
 mod link_preview;
 pub mod location_contact;
 pub use link_preview::{LinkPreview, PreviewLayout, PreviewSize, preview_links};
@@ -88,8 +91,20 @@ mod topic_history;
 pub use topic_history::TopicHistory;
 mod unread_alerts;
 pub use unread_alerts::{UnreadAlertKind, UnreadAlertsState};
+mod top_peers;
+pub use top_peers::{TopPeerCategoryKind, TopPeerEntry, TopPeersState};
 pub mod updates;
 mod website_access;
+
+pub use chat_settings::{
+    ChatSettingsState, EditableChatKind, MAX_CHAT_ABOUT_LEN, MAX_CHAT_TITLE_LEN,
+    UsernameCheckState, validate_public_username,
+};
+pub use checklists::{
+    ChecklistDraft, ChecklistEditDraft, ChecklistItemView, ChecklistValidationError,
+    MAX_CHECKLIST_ITEM_CHARS, MAX_CHECKLIST_ITEMS, MAX_CHECKLIST_TITLE_CHARS,
+    validate_append_items,
+};
 pub use client::TelegramClient;
 pub use deep_link::{BotStartScope, ProxyKind, StickerPackKind};
 pub use deep_link_preview::{DeepLinkPreview, DeepLinkPreviewState, FolderInvitePeer};
@@ -115,6 +130,10 @@ pub use extended_profile::{
     CommonChatSummary, CommonChatsPage, ContactPhotoAction, EmojiStatusSummary,
     ExtendedProfileView, PeerColorSummary, PeerColorTarget, PersonalChannelSummary,
     ProfileBirthday, ProfileMusicAction, ProfileMusicTrack, SelfExtendedProfileState,
+};
+pub use invite_links::{
+    ChatInviteLinkView, ChatInvitesState, CreateInviteLinkSpec, EditInviteLinkSpec,
+    JoinRequestDecision, PendingJoinRequestView,
 };
 pub use model::*;
 pub use polls::{

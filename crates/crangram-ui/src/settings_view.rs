@@ -47,6 +47,7 @@ pub(crate) fn SettingsDialog(
     });
     let data = vm.get().ui_state().collectAsStateWithLifecycle().get();
     let contacts_sync = vm.get().contacts_sync().collectAsStateWithLifecycle().get();
+    let top_peers = vm.get().top_peers().collectAsStateWithLifecycle().get();
     let show_api_editor = rememberMutableStateOf(|| false);
     let show_profile_editor = rememberMutableStateOf(|| false);
     let show_extended_profile = rememberMutableStateOf(|| false);
@@ -106,6 +107,7 @@ pub(crate) fn SettingsDialog(
         move || {
             let info = data.clone();
             let contacts_sync_dialog = contacts_sync.clone();
+            let top_peers_dialog = top_peers.clone();
             let close = on_dismiss.clone();
             let tune_glass = on_tune_glass.clone();
             Box(
@@ -123,6 +125,7 @@ pub(crate) fn SettingsDialog(
                 move || {
                     let info_col = info.clone();
                     let contacts_sync_col = contacts_sync_dialog.clone();
+                    let top_peers_col = top_peers_dialog.clone();
                     let close_col = close.clone();
                     let tune_glass = tune_glass.clone();
                     Column(
@@ -274,6 +277,11 @@ pub(crate) fn SettingsDialog(
                                     .fill_max_width()
                                     .test_tag("settings-privacy"),
                                 move || vm.get().on_open_privacy(),
+                            );
+                            crate::top_peers_strip::TopPeersSettingsCard(
+                                top_peers_col.clone(),
+                                palette,
+                                vm,
                             );
                             if show_api_editor.get() {
                                 ApiReconfigCard(info.saved_api_id, palette, vm, move || {

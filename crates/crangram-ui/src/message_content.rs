@@ -804,6 +804,24 @@ pub(crate) fn AttachmentView(
             palette,
             vm,
         ),
+        MessageAttachment::Checklist {
+            title,
+            items,
+            others_can_append,
+            others_can_complete,
+        } => crate::checklist_card::ChecklistAttachment(
+            crate::checklist_card::ChecklistViewData {
+                chat: ctx.chat,
+                message_id: ctx.message_id,
+                title,
+                items,
+                others_can_append,
+                others_can_complete,
+                outgoing: ctx.outgoing,
+            },
+            palette,
+            vm,
+        ),
         MessageAttachment::Contact { name, phone } => {
             ContactAttachment(name, phone, ctx.outgoing, palette);
         }

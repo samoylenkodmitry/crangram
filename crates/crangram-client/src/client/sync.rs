@@ -97,6 +97,7 @@ pub(crate) fn request_initial_sync(c: &mut TelegramClient) {
         &functions::contacts::GetContacts { hash: 0 },
         PendingRpc::GetContacts,
     );
+    super::top_peers::fetch(c);
 }
 
 pub(crate) fn handle_load_more_dialogs(c: &mut TelegramClient) {
@@ -1176,6 +1177,9 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
         enums::Update::Privacy(u) => {
             super::privacy::on_update_privacy(c, u);
         }
+        enums::Update::PendingJoinRequests(u) => {
+            super::invite_links::on_update_pending_join_requests(c, u);
+        }
         enums::Update::PinnedDialogs(u) => {
             let folder_id = u.folder_id.unwrap_or(0);
             let pinned_chats: Vec<ChatId> = u
@@ -1461,7 +1465,17 @@ pub(crate) fn ingest_users_chats(
             {
                 continue;
             }
+            let prev_protected = c.chats.get(&rec.id).map(|known| known.protected);
+            let new_protected = rec.protected;
             c.chats.insert(rec.id, rec);
+            if prev_protected != Some(new_protected) {
+                let protection = if new_protected {
+                    super::chat_settings::ContentProtection::Protected
+                } else {
+                    super::chat_settings::ContentProtection::Allowed
+                };
+                super::chat_settings::sync_chat_message_protection(c, cid, protection);
+            }
             if c.dialogs.contains_key(&cid.stable_key()) || c.active_chat == Some(cid) {
                 queue_peer_avatar(c, cid);
             }
@@ -1552,6 +1566,7 @@ pub(crate) fn ingest_message(
     let Some(mut extracted) = extract_chat_message(msg, &c.users, &c.chats, now_secs) else {
         return;
     };
+    super::chat_settings::record_own_protection(c, &extracted);
     if let enums::Message::Message(m) = msg
         && let Some(wp_id) = pending_webpage_id(m.media.as_ref())
     {
