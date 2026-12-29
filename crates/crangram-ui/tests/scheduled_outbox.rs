@@ -22,6 +22,12 @@ fn queue(status: OutboxStatus) -> AppSnapshot {
             id: ScheduledId(42),
             date: ScheduleDate::At(1_893_456_000),
             text: "Check the report".into(),
+            body: Some(crangram_client::ScheduledBody {
+                text: "Check the report".into(),
+                field: crangram_client::ScheduledField::Text,
+                entities: Arc::default(),
+                no_webpage: false,
+            }),
             repeat_period: None,
             invert_media: false,
         }],
@@ -289,4 +295,91 @@ fn offline_user_can_receive_text_on_return() {
         sent.borrow().as_slice(),
         [(CHAT, SendDeliveryMode::WhenOnline)]
     );
+}
+
+#[test]
+fn queued_text_opens_an_editor_instead_of_the_chat_composer() {
+    let snap = queue(OutboxStatus::Ready);
+    let original = snap.outbox.as_ref().expect("queue").messages[0].clone();
+    let (mut robot, actions) = record(snap);
+    robot.set_viewport(320, 640);
+    robot.wait_for_motion();
+    tap(&mut robot, "scheduled-content-42");
+    let _ = robot.find_by_tag("scheduled-save").click();
+    robot.wait_for_motion();
+    assert!(actions.borrow().is_empty());
+    tap(&mut robot, "scheduled-body");
+    assert!(robot.shell_mut().on_paste("🦀"));
+    robot.wait_for_motion();
+    tap(&mut robot, "scheduled-save");
+    assert!(
+        matches!(actions.borrow().as_slice(),[ScheduledAction::Edit{original:row,text}] if row==&original && text.replace("🦀","")==*original.text && text.contains("🦀"))
+    );
+}
+
+#[test]
+fn a_pending_caption_edit_cannot_be_sent_twice_and_a_rejection_keeps_the_field() {
+    let mut snap = queue(OutboxStatus::Ready);
+    let row = &mut Arc::make_mut(snap.outbox.as_mut().expect("queue")).messages[0];
+    row.repeat_period = Some(7 * 86400);
+    row.date = ScheduleDate::WhenOnline;
+    row.text = "Photo".into();
+    let body = row.body.as_mut().expect("caption");
+    body.field = crangram_client::ScheduledField::Caption;
+    body.text = "".into();
+    let updates = coroflow::MutableStateFlow::new(snap.clone());
+    let server = updates.clone();
+    let actions = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&actions);
+    let observer = crangram_ui::PreviewCommands::new(move |cmd| {
+        if let ClientCommand::Scheduled(CHAT, action) = cmd {
+            if let ScheduledAction::Edit { original, text } = &action {
+                assert_eq!(text, "Only caption");
+                assert_eq!(original.id, ScheduledId(42));
+                server.set(queue_with_status(
+                    &server,
+                    OutboxStatus::Updating(original.id),
+                ));
+            }
+            sink.borrow_mut().push(action);
+        }
+    })
+    .with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(snap.clone(), observer, None);
+    tap(&mut robot, "scheduled-content-42");
+    robot.find_by_text("When online · Weekly").assert_exists();
+    tap(&mut robot, "scheduled-body");
+    assert!(robot.shell_mut().on_paste("Only caption"));
+    robot.wait_for_motion();
+    tap(&mut robot, "scheduled-save");
+    robot.find_by_text("Waiting for Telegram…").assert_exists();
+    let _ = robot.find_by_tag("scheduled-save").click();
+    robot.wait_for_motion();
+    assert_eq!(actions.borrow().len(), 1);
+    updates.set(queue_with_status(
+        &updates,
+        OutboxStatus::Failed("Rejected".into()),
+    ));
+    robot.wait_for_motion();
+    tap(&mut robot, "scheduled-refresh");
+    assert_eq!(actions.borrow().last(), Some(&ScheduledAction::Refresh));
+    updates.set(snap.clone());
+    robot.wait_for_motion();
+    tap(&mut robot, "scheduled-save");
+    assert_eq!(actions.borrow().len(), 3);
+    Arc::make_mut(snap.outbox.as_mut().expect("queue"))
+        .messages
+        .clear();
+    updates.set(snap);
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("scheduled-editor").exists());
+}
+
+fn queue_with_status(
+    updates: &coroflow::MutableStateFlow<AppSnapshot>,
+    status: OutboxStatus,
+) -> AppSnapshot {
+    let mut next = updates.value();
+    Arc::make_mut(next.outbox.as_mut().expect("queue")).status = status;
+    next
 }

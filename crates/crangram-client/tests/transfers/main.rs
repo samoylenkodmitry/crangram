@@ -10,6 +10,7 @@ mod fact_check;
 mod member_directory;
 mod notifications;
 mod offline_composer;
+mod outbox_edits;
 mod photos;
 mod pinned_list;
 mod registration;

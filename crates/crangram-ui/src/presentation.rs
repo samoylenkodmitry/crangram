@@ -45,7 +45,7 @@ pub(crate) use media_player_view_model::{
     VideoPlayRequest,
 };
 pub(crate) use new_chat_view_model::NewChatViewModel;
-pub(crate) use outbox_view_model::{OutboxViewModel, Selection};
+pub(crate) use outbox_view_model::{OutboxViewModel, Selection, repeat_label};
 pub(crate) use search_author::SearchAuthor;
 pub(crate) use search_link::SearchLink;
 pub(crate) use search_query::search_queries;

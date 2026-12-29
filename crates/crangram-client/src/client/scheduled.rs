@@ -134,11 +134,12 @@ pub(super) fn dispatch(c: &mut TelegramClient, chat: ChatId, action: ScheduledAc
     if session.pending.is_some() {
         return;
     }
-    let id = match action {
+    let id = match &action {
+        ScheduledAction::Edit { original, .. } => original.id,
         ScheduledAction::Refresh => return load(c, peer),
         ScheduledAction::Delete(id)
         | ScheduledAction::SendNow(id)
-        | ScheduledAction::Reschedule(id, _) => id,
+        | ScheduledAction::Reschedule(id, _) => *id,
         _ => return,
     };
     let Some(row) = session.view.messages.iter().find(|row| row.id == id) else {
@@ -165,13 +166,8 @@ pub(super) fn dispatch(c: &mut TelegramClient, chat: ChatId, action: ScheduledAc
             },
             updating,
         ),
-        ScheduledAction::Reschedule(_, at) => {
-            if scheduled_timestamp(i64::from(at), schedule_now()).is_none() {
-                c.status_banner = Some("Choose a later delivery time.".into());
-                c.mark_dirty_slices(DirtySlices::BANNER);
-                return;
-            }
-            let edit = messages::EditMessage {
+        ScheduledAction::Edit { .. } | ScheduledAction::Reschedule(_, _) => {
+            let mut edit = messages::EditMessage {
                 no_webpage: false,
                 invert_media: row.invert_media,
                 peer,
@@ -180,11 +176,38 @@ pub(super) fn dispatch(c: &mut TelegramClient, chat: ChatId, action: ScheduledAc
                 media: None,
                 reply_markup: None,
                 entities: None,
-                schedule_date: Some(at),
+                schedule_date: Some(row.date.wire_date()),
                 schedule_repeat_period: row.repeat_period,
                 quick_reply_shortcut_id: None,
                 rich_message: None,
             };
+            match action {
+                ScheduledAction::Reschedule(_, at) => {
+                    if scheduled_timestamp(i64::from(at), schedule_now()).is_none() {
+                        c.status_banner = Some("Choose a later delivery time.".into());
+                        c.mark_dirty_slices(DirtySlices::BANNER);
+                        return;
+                    }
+                    edit.schedule_date = Some(at);
+                }
+                ScheduledAction::Edit { original, text } if &original == row => {
+                    if let crate::ScheduleDate::At(at) = row.date
+                        && scheduled_timestamp(i64::from(at), schedule_now()).is_none()
+                    {
+                        load(c, edit.peer);
+                        return;
+                    }
+                    let Some(body) = row.body.as_ref().filter(|body| body.accepts(&text)) else {
+                        return;
+                    };
+                    let spans: Vec<_> =
+                        crate::rich_text::edited_spans(&body.text, &text, &body.entities).collect();
+                    edit.entities = Some(crate::rich_text::encode_entities(&text, &spans));
+                    edit.no_webpage = body.no_webpage;
+                    edit.message = Some(text);
+                }
+                _ => return,
+            }
             request(c, &edit, updating);
         }
         _ => {}
