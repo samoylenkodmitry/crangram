@@ -186,6 +186,7 @@ struct TelegramRepositoryInner {
     exports: MutableSharedFlow<MediaExport>,
     calendar: MutableStateFlow<Option<Arc<crangram_client::CalendarPage>>>,
     downloads: MutableStateFlow<Arc<[FileProgress]>>,
+    transcribe_translate: MutableStateFlow<crangram_client::TranscribeTranslateState>,
 }
 
 #[derive(Clone)]
@@ -217,6 +218,7 @@ impl TelegramRepository {
         let call = client.snapshot_ref().active_call.clone();
         let recording = recording_slice_from(client.snapshot_ref());
         let banner = client.snapshot_ref().status_banner.clone();
+        let transcribe_translate = client.snapshot_ref().transcribe_translate.clone();
         Self {
             #[cfg(feature = "preview")]
             observer: crate::preview::PreviewCommands::default(),
@@ -243,6 +245,7 @@ impl TelegramRepository {
                 exports: MutableSharedFlow::new(0, EXPORT_BUFFER),
                 calendar: MutableStateFlow::new(None),
                 downloads: MutableStateFlow::new(Arc::default()),
+                transcribe_translate: MutableStateFlow::new(transcribe_translate),
             }),
         }
     }
@@ -279,6 +282,7 @@ impl TelegramRepository {
                 exports: MutableSharedFlow::new(0, EXPORT_BUFFER),
                 calendar: MutableStateFlow::new(initial.calendar.clone()),
                 downloads: MutableStateFlow::new(Arc::clone(&initial.downloads)),
+                transcribe_translate: MutableStateFlow::new(initial.transcribe_translate.clone()),
             }),
         }
     }
@@ -423,6 +427,11 @@ impl TelegramRepository {
         if dirty.intersects(DirtySlices::DOWNLOADS) {
             self.inner.downloads.set(Arc::clone(&snap.downloads));
         }
+        if dirty.intersects(DirtySlices::TRANSCRIBE_TRANSLATE.union(DirtySlices::ACTIVE_CHAT)) {
+            self.inner
+                .transcribe_translate
+                .set(snap.transcribe_translate.clone());
+        }
         if dirty.intersects(DirtySlices::EXPORT) {
             snap.pending_export.clone()
         } else {
@@ -516,5 +525,11 @@ impl TelegramRepository {
 
     pub(crate) fn exports(&self) -> SharedFlow<MediaExport> {
         self.inner.exports.as_shared_flow()
+    }
+
+    pub(crate) fn transcribe_translate(
+        &self,
+    ) -> StateFlow<crangram_client::TranscribeTranslateState> {
+        self.inner.transcribe_translate.as_state_flow()
     }
 }

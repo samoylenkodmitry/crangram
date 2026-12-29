@@ -54,6 +54,13 @@ pub mod storage;
 mod stream_queue;
 mod topic_history;
 pub use topic_history::TopicHistory;
+pub mod transcribe_translate;
+pub use transcribe_translate::{
+    ExcludedLanguageAction, PeerTranslationAction, TRANSLATION_LANGUAGES, TranscribeTranslateState,
+    TranscriptionQuota, TranscriptionRating, TranscriptionStatus, TranslationPreferences,
+    TranslationStatus, attachment_supports_transcription, detect_language_hint,
+    language_display_name, normalize_language_code,
+};
 pub mod updates;
 
 pub use client::TelegramClient;

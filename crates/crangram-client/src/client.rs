@@ -34,6 +34,7 @@ mod social;
 mod sync;
 mod text_request;
 mod topic_actions;
+mod transcribe_translate;
 mod transfers;
 mod voip;
 
@@ -329,6 +330,21 @@ pub(crate) enum PendingRpc {
     RegisterDevice {
         token: String,
     },
+    TranscribeAudio {
+        seq: u64,
+        chat: ChatId,
+        message_id: i64,
+    },
+    RateTranscribedAudio,
+    TranslateMessage {
+        chat: ChatId,
+        message_id: i64,
+        target_lang: String,
+    },
+    TogglePeerTranslations {
+        chat: ChatId,
+        action: crate::PeerTranslationAction,
+    },
 }
 
 pub(crate) struct ActiveCall {
@@ -462,6 +478,7 @@ pub struct TelegramClient {
     pending_notification: Option<crate::NotificationLink>,
     poll_voters: Option<crate::PollVotersState>,
     poll_voters_request_seq: u64,
+    pub(crate) transcribe_translate: transcribe_translate::TranscribeTranslateStore,
     dirty_rebuild: DirtySlices,
     dirty_publish: DirtySlices,
     cached_snapshot: AppSnapshot,
@@ -499,6 +516,10 @@ impl TelegramClient {
             log::warn!("failed to load theme override: {err}");
             None
         });
+        let mut transcribe_translate = transcribe_translate::TranscribeTranslateStore::default();
+        if let Ok(Some(prefs)) = crate::storage::load_translation_prefs() {
+            transcribe_translate.load_preferences(prefs);
+        }
         let sync_state = SyncState {
             pts: session.pts,
             qts: session.qts,
@@ -653,6 +674,7 @@ impl TelegramClient {
             pending_notification: None,
             poll_voters: None,
             poll_voters_request_seq: 0,
+            transcribe_translate,
             dirty_rebuild: DirtySlices::ALL,
             dirty_publish: DirtySlices::ALL,
             cached_snapshot: empty_snapshot(),
@@ -1097,6 +1119,46 @@ impl TelegramClient {
             } => polls::handle_open_poll_voters(self, chat, message_id, option),
             ClientCommand::LoadMorePollVoters => polls::handle_load_more_poll_voters(self),
             ClientCommand::ClosePollVoters => polls::handle_close_poll_voters(self),
+            ClientCommand::TranscribeAudio { chat, message_id } => {
+                transcribe_translate::handle_transcribe_audio(self, chat, message_id);
+            }
+            ClientCommand::RateTranscription {
+                chat,
+                message_id,
+                rating,
+            } => {
+                transcribe_translate::handle_rate_transcription(self, chat, message_id, rating);
+            }
+            ClientCommand::DismissTranscription { chat, message_id } => {
+                transcribe_translate::handle_dismiss_transcription(self, chat, message_id);
+            }
+            ClientCommand::TranslateMessage {
+                chat,
+                message_id,
+                to_lang,
+            } => {
+                transcribe_translate::handle_translate_message(self, chat, message_id, to_lang);
+            }
+            ClientCommand::DismissMessageTranslation { chat, message_id } => {
+                transcribe_translate::handle_dismiss_translation(self, chat, message_id);
+            }
+            ClientCommand::SetTranslationTargetLanguage(lang) => {
+                transcribe_translate::handle_set_target_language(self, lang);
+            }
+            ClientCommand::UpdateExcludedLanguage { lang, action } => {
+                transcribe_translate::handle_update_excluded_language(self, lang, action);
+            }
+            ClientCommand::SetShowTranslateButton(show) => {
+                let visibility = if show {
+                    transcribe_translate::TranslateButtonVisibility::Visible
+                } else {
+                    transcribe_translate::TranslateButtonVisibility::Hidden
+                };
+                transcribe_translate::handle_set_show_translate_button(self, visibility);
+            }
+            ClientCommand::TogglePeerTranslations { chat, action } => {
+                transcribe_translate::handle_toggle_peer_translations(self, chat, action);
+            }
         }
     }
 
@@ -1242,6 +1304,7 @@ impl TelegramClient {
                 blocked::disconnected(self);
                 polls::on_disconnect(self);
                 fact_check::on_disconnect(self);
+                transcribe_translate::on_disconnect(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
                 self.dialogs_loading = false;
@@ -1493,6 +1556,30 @@ impl TelegramClient {
                     self.registered_push_token = Some(token);
                 }
             }
+            PendingRpc::TranscribeAudio {
+                seq,
+                chat,
+                message_id,
+            } => {
+                transcribe_translate::on_transcribe_audio_result(self, seq, chat, message_id, body);
+            }
+            PendingRpc::RateTranscribedAudio => {}
+            PendingRpc::TranslateMessage {
+                chat,
+                message_id,
+                target_lang,
+            } => {
+                transcribe_translate::on_translate_message_result(
+                    self,
+                    chat,
+                    message_id,
+                    target_lang,
+                    body,
+                );
+            }
+            PendingRpc::TogglePeerTranslations { chat, action } => {
+                transcribe_translate::on_toggle_peer_translations_result(self, chat, action, body);
+            }
         }
     }
 
@@ -1728,6 +1815,35 @@ impl TelegramClient {
             }
             PendingRpc::RequestCall | PendingRpc::AcceptCall | PendingRpc::ConfirmCall => {
                 voip::on_call_rpc_error(self, format_rpc_error(&error));
+                return;
+            }
+            PendingRpc::TranscribeAudio {
+                chat, message_id, ..
+            } => {
+                transcribe_translate::on_transcribe_audio_error(self, chat, message_id, &error);
+                return;
+            }
+            PendingRpc::RateTranscribedAudio => {
+                log::debug!("messages.rateTranscribedAudio failed: {error}");
+                return;
+            }
+            PendingRpc::TranslateMessage {
+                chat,
+                message_id,
+                target_lang,
+            } => {
+                transcribe_translate::on_translate_message_error(
+                    self,
+                    chat,
+                    message_id,
+                    target_lang,
+                    &error,
+                );
+                return;
+            }
+            PendingRpc::TogglePeerTranslations { .. } => {
+                self.status_banner = Some(format_rpc_error(&error));
+                self.mark_dirty_slices(DirtySlices::BANNER);
                 return;
             }
             _ => {}
@@ -2210,6 +2326,10 @@ impl TelegramClient {
                 .map(FileDownload::progress)
                 .collect();
         }
+        if mask.intersects(DirtySlices::TRANSCRIBE_TRANSLATE.union(DirtySlices::ACTIVE_CHAT)) {
+            self.cached_snapshot.transcribe_translate =
+                self.transcribe_translate.snapshot(self.active_chat);
+        }
     }
 }
 
@@ -2288,6 +2408,7 @@ fn empty_snapshot() -> AppSnapshot {
         dark_theme_override: None,
         has_more_dialogs: false,
         dialogs_loading: false,
+        transcribe_translate: crate::TranscribeTranslateState::default(),
     }
 }
 

@@ -131,6 +131,7 @@ pub(crate) fn conversation() -> AppSnapshot {
         dark_theme_override: None,
         has_more_dialogs: false,
         dialogs_loading: false,
+        transcribe_translate: Default::default(),
     }
 }
 

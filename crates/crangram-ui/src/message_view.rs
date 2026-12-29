@@ -482,6 +482,12 @@ pub(crate) fn MessagePane(
         .highlighted_msg_id()
         .collectAsStateWithLifecycle()
         .get();
+    let translations_disabled = vm
+        .get()
+        .transcribe_translate()
+        .collectAsStateWithLifecycle()
+        .get()
+        .active_chat_translations_disabled;
 
     let target = state.draft_target(chat_id);
     let draft = key(target, || {
@@ -1385,6 +1391,7 @@ pub(crate) fn MessagePane(
                         width: layout.max_width_dp,
                         topics_open,
                         has_pinned: has_pinned_entry,
+                        translations_disabled,
                     },
                     topic_title.clone(),
                     palette,
@@ -1940,6 +1947,7 @@ struct ChatHeaderFlags {
     search_open: bool,
     topics_open: bool,
     has_pinned: bool,
+    translations_disabled: bool,
     width: f32,
 }
 
@@ -2291,6 +2299,7 @@ fn ChatHeader(
                 ChatMenu {
                     chat: chat_id,
                     is_muted,
+                    translations_disabled: flags.translations_disabled,
                     history: !flags.topics_open,
                     pinned: flags.has_pinned,
                     discussion: discussion.filter(|_| !discuss_inline),
@@ -2668,6 +2677,20 @@ pub(crate) fn MessageItemRow(
                                     chat_id, msg_id, fc, palette, vm,
                                 );
                             }
+                            let eligibility = if crangram_client::attachment_supports_transcription(
+                                msg_body.attachment.as_ref(),
+                            ) {
+                                crate::transcribe_translate_ui::TranscriptionEligibility::Eligible
+                            } else {
+                                crate::transcribe_translate_ui::TranscriptionEligibility::Ineligible
+                            };
+                            crate::transcribe_translate_ui::MessageTranscribeTranslateSlot(
+                                chat_id,
+                                msg_id,
+                                eligibility,
+                                palette,
+                                vm,
+                            );
                             if msg_body.text.trim().is_empty() && msg_body.attachment.is_none() {
                                 Text(
                                     "Message unavailable",
@@ -2955,6 +2978,23 @@ pub(crate) fn MessageActionsDialog(
                             let show_copy = can_copy && !source.text.is_empty();
                             let show_edit =
                                 can_post && outgoing && !is_secret && !source.text.is_empty();
+                            let tt_state = vm
+                                .get()
+                                .transcribe_translate()
+                                .collectAsStateWithLifecycle()
+                                .get();
+                            let is_translated =
+                                tt_state.translations.contains_key(&(chat_id, msg_id));
+                            let show_translate = !is_secret
+                                && !tt_state.active_chat_translations_disabled
+                                && (is_translated
+                                    || tt_state
+                                        .preferences
+                                        .should_suggest_translation(&source.text));
+                            let show_transcribe = !is_secret
+                                && crangram_client::attachment_supports_transcription(
+                                    source.attachment.as_ref(),
+                                );
                             Column(
                                 glass_modal_modifier(
                                     entering(Modifier::empty(), Entrance::Piece(2))
@@ -3015,6 +3055,61 @@ pub(crate) fn MessageActionsDialog(
                                                     clipboard_write_text(&content);
                                                 }
                                                 selected_msg.set(None);
+                                            },
+                                        );
+                                    }
+                                    if show_translate {
+                                        if shown {
+                                            GlassHairline(palette, 10.0, 10.0);
+                                        }
+                                        shown = true;
+                                        Box(
+                                            Modifier::empty().test_tag("msg-action-translate"),
+                                            BoxSpec::new(),
+                                            move || {
+                                                ActionChip(
+                                                    IconKind::Document,
+                                                    if is_translated {
+                                                        "Show original"
+                                                    } else {
+                                                        "Translate"
+                                                    },
+                                                    palette.accent_text,
+                                                    move || {
+                                                        if is_translated {
+                                                            vm.get().on_dismiss_translation(
+                                                                chat_id, msg_id,
+                                                            );
+                                                        } else {
+                                                            vm.get().on_translate_message(
+                                                                chat_id, msg_id, None,
+                                                            );
+                                                        }
+                                                        selected_msg.set(None);
+                                                    },
+                                                );
+                                            },
+                                        );
+                                    }
+                                    if show_transcribe {
+                                        if shown {
+                                            GlassHairline(palette, 10.0, 10.0);
+                                        }
+                                        shown = true;
+                                        Box(
+                                            Modifier::empty().test_tag("msg-action-transcribe"),
+                                            BoxSpec::new(),
+                                            move || {
+                                                ActionChip(
+                                                    IconKind::Mic,
+                                                    "Transcribe",
+                                                    palette.accent_text,
+                                                    move || {
+                                                        vm.get()
+                                                            .on_transcribe_audio(chat_id, msg_id);
+                                                        selected_msg.set(None);
+                                                    },
+                                                );
                                             },
                                         );
                                     }

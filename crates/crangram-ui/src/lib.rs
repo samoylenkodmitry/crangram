@@ -62,6 +62,7 @@ mod settings_view;
 mod tab_lens;
 mod theme;
 mod tide;
+mod transcribe_translate_ui;
 mod verification_form;
 mod wallpaper;
 mod widgets;

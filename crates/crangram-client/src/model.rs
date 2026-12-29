@@ -170,6 +170,8 @@ impl DirtySlices {
     pub const CALENDAR: Self = Self(1 << 16);
     /// A file loaded more of its parts, began or ended.
     pub const DOWNLOADS: Self = Self(1 << 15);
+    /// Voice/video transcription, message/caption translation, or translation preferences changed.
+    pub const TRANSCRIBE_TRANSLATE: Self = Self(1 << 17);
     /// Every snapshot domain changed.
     pub const ALL: Self = Self(u32::MAX);
 
@@ -1563,6 +1565,8 @@ pub struct AppSnapshot {
     pub has_more_dialogs: bool,
     /// Whether an additional page of dialogs is currently loading.
     pub dialogs_loading: bool,
+    /// Voice/video transcription and message/caption translation state (`C06`).
+    pub transcribe_translate: crate::TranscribeTranslateState,
 }
 
 /// User actions dispatched from `crangram-ui` into `TelegramClient`.
@@ -2186,4 +2190,61 @@ pub enum ClientCommand {
     LoadMorePollVoters,
     /// Closes the active voter list modal.
     ClosePollVoters,
+    /// Requests speech transcription for a voice message or round video note (`messages.transcribeAudio`).
+    TranscribeAudio {
+        /// Owning cloud chat.
+        chat: ChatId,
+        /// Target voice or round video message ID.
+        message_id: i64,
+    },
+    /// Submits accuracy feedback for a completed transcription (`messages.rateTranscribedAudio`).
+    RateTranscription {
+        /// Owning cloud chat.
+        chat: ChatId,
+        /// Target message ID.
+        message_id: i64,
+        /// Positive or negative feedback.
+        rating: crate::TranscriptionRating,
+    },
+    /// Hides the inline transcription card for a message.
+    DismissTranscription {
+        /// Owning chat.
+        chat: ChatId,
+        /// Target message ID.
+        message_id: i64,
+    },
+    /// Translates a cloud message body or media caption (`messages.translateText`).
+    TranslateMessage {
+        /// Owning cloud chat.
+        chat: ChatId,
+        /// Target message ID.
+        message_id: i64,
+        /// Optional explicit target ISO language code (defaults to preference).
+        to_lang: Option<String>,
+    },
+    /// Dismisses an active translation to restore the original message text or caption.
+    DismissMessageTranslation {
+        /// Owning chat.
+        chat: ChatId,
+        /// Target message ID.
+        message_id: i64,
+    },
+    /// Sets the default target language code for translations.
+    SetTranslationTargetLanguage(String),
+    /// Adds or removes a language code from the "Do Not Translate" exclusion list.
+    UpdateExcludedLanguage {
+        /// ISO-639 language code (e.g. `"en"`, `"ru"`).
+        lang: String,
+        /// Exclude or include this language.
+        action: crate::ExcludedLanguageAction,
+    },
+    /// Toggles whether translation actions appear in message context menus.
+    SetShowTranslateButton(bool),
+    /// Enables or disables translations for a specific peer (`messages.togglePeerTranslations`).
+    TogglePeerTranslations {
+        /// Target cloud chat.
+        chat: ChatId,
+        /// Enable or disable translations for this chat.
+        action: crate::PeerTranslationAction,
+    },
 }
