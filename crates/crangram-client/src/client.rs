@@ -163,6 +163,7 @@ fn tracked_rpc(
 
 pub(crate) enum PendingRpc {
     Discussion(discussion::Request),
+    DiscussionSearch(discussion::search::Request),
     ScheduledHistory,
     ScheduledChange,
     ScheduleText {
@@ -2874,6 +2875,9 @@ impl TelegramClient {
             PendingRpc::ScheduleText { target, text } => {
                 scheduled_text::on_result(self, target, &text, body, now_ms);
             }
+            PendingRpc::DiscussionSearch(request) => {
+                discussion::search::receive(self, request, body);
+            }
             PendingRpc::Discussion(request) => discussion::on_result(self, request, body, now_ms),
             PendingRpc::Verification(request) => auth::on_verification(self, request, body),
             PendingRpc::SendCode { phone } => auth::on_send_code(self, phone, body),
@@ -3670,6 +3674,10 @@ impl TelegramClient {
             }
             PendingRpc::ScheduleText { target, .. } => {
                 scheduled_text::fail_for(self, target, format_rpc_error(&error));
+                return;
+            }
+            PendingRpc::DiscussionSearch(_) => {
+                discussion::search::fail(self, crate::model::SearchPhase::Failed);
                 return;
             }
             PendingRpc::Discussion(_) => {

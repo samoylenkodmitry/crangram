@@ -91,6 +91,8 @@ fn with_comments(status: DiscussionStatus) -> AppSnapshot {
         has_older: true,
         has_newer: false,
         posting: Posting::Allowed,
+        search: None,
+        search_focus: None,
         sent: 0,
         status,
     }));
@@ -680,4 +682,70 @@ fn comment_and_channel_post_with_the_same_id_keep_their_own_permissions() {
     assert!(!robot.find_by_tag("selection-copy").exists());
     assert!(!robot.find_by_tag("selection-forward").exists());
     assert!(!robot.find_by_tag("selection-delete").exists());
+}
+
+#[test]
+fn search_comments_keeps_the_channel_query_and_draft_separate() {
+    use coroflow::TestScheduler;
+    use crangram_client::model::InChatSearchState;
+    let mut snap = with_comments(DiscussionStatus::Ready);
+    let time = Rc::new(TestScheduler::new());
+    let updates = MutableStateFlow::new(snap.clone());
+    let actions = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&actions);
+    let commands = crangram_ui::PreviewCommands::new(move |cmd| sink.borrow_mut().push(cmd))
+        .with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(snap.clone(), commands, Some(Rc::clone(&time)));
+    assert!(robot.find_by_tag("discussion-input").click());
+    assert!(robot.shell_mut().on_paste("Draft comment"));
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("discussion-search").click());
+    time.run_current();
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("search-calendar").exists());
+    assert!(robot.find_by_tag("in-chat-search-input").click());
+    assert!(robot.shell_mut().on_paste("reply"));
+    time.run_current();
+    robot.wait_for_motion();
+    assert!(!actions.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::Discussion(_, DiscussionAction::Search(_))
+    )));
+    time.advance_until_idle();
+    robot.wait_for_motion();
+    assert!(actions.borrow().iter().any(|cmd| matches!(cmd, ClientCommand::Discussion(THREAD, DiscussionAction::Search(query)) if query.text=="reply")));
+    let view = thread(&mut snap);
+    view.search = Some(InChatSearchState::filtered(
+        "reply".into(),
+        &view.messages,
+        None,
+    ));
+    updates.set(snap.clone());
+    time.run_current();
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("search-hit-71").click());
+    time.run_current();
+    assert!(actions.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::Discussion(THREAD, DiscussionAction::ShowMatch(71))
+    )));
+    thread(&mut snap).search_focus = Some(71);
+    updates.set(snap);
+    time.run_current();
+    robot.wait_for_motion();
+    time.advance_until_idle();
+    robot.wait_for_motion();
+    robot.find_by_tag("discussion-search").assert_exists();
+    assert!(robot.find_by_tag("discussion-input").click());
+    assert_eq!(
+        robot.shell_mut().ime_editor_state().expect("draft").text,
+        "Draft comment"
+    );
+    assert!(actions.borrow().iter().any(|cmd| matches!(cmd, ClientCommand::Discussion(THREAD, DiscussionAction::Search(query)) if query.is_empty())));
+    assert!(!actions.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::SearchChatMessages { .. }
+            | ClientCommand::JumpToMessage { .. }
+            | ClientCommand::Discussion(_, DiscussionAction::Close)
+    )));
 }

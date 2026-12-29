@@ -167,7 +167,24 @@ fn request_search_page(c: &mut TelegramClient, chat: ChatId) {
         search.phase = SearchPhase::Failed;
         return;
     }
-    let req = functions::messages::Search {
+    let req = search_request(search, peer, from_id, topic_id);
+    let rpc = PendingRpc::SearchChatMessages {
+        chat,
+        query: search.query.clone(),
+    };
+    search.phase = match super::tracked_rpc(&mut c.link, &mut c.pending_rpcs, &req, rpc) {
+        Ok(_) => SearchPhase::Loading,
+        Err(_) => SearchPhase::Failed,
+    };
+}
+
+pub(super) fn search_request(
+    search: &InChatSearchState,
+    peer: enums::InputPeer,
+    from_id: Option<enums::InputPeer>,
+    topic_id: Option<i32>,
+) -> functions::messages::Search {
+    functions::messages::Search {
         peer,
         q: search.query.text.clone(),
         from_id,
@@ -183,15 +200,48 @@ fn request_search_page(c: &mut TelegramClient, chat: ChatId) {
         max_id: 0,
         min_id: 0,
         hash: 0,
+    }
+}
+
+pub(super) fn search_results(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    body: &[u8],
+    accepts: impl Fn(&enums::Message) -> bool,
+) -> Option<(Vec<ChatSearchHit>, u32)> {
+    let resp = enums::messages::Messages::from_bytes(body).ok()?;
+    let (messages, chats, users, total_count) = match resp {
+        enums::messages::Messages::Messages(m) => {
+            let count = m.messages.len() as u32;
+            (m.messages, m.chats, m.users, count)
+        }
+        enums::messages::Messages::Slice(m) => {
+            let count = u32::try_from(m.count.max(0)).unwrap_or(m.messages.len() as u32);
+            (m.messages, m.chats, m.users, count)
+        }
+        enums::messages::Messages::ChannelMessages(m) => {
+            let count = u32::try_from(m.count.max(0)).unwrap_or(m.messages.len() as u32);
+            (m.messages, m.chats, m.users, count)
+        }
+        enums::messages::Messages::NotModified(_) => return None,
     };
-    let rpc = PendingRpc::SearchChatMessages {
-        chat,
-        query: search.query.clone(),
-    };
-    search.phase = match super::tracked_rpc(&mut c.link, &mut c.pending_rpcs, &req, rpc) {
-        Ok(_) => SearchPhase::Loading,
-        Err(_) => SearchPhase::Failed,
-    };
+    sync::ingest_users_chats(c, &users, &chats);
+    let now_secs = unix_time_secs() as i32;
+    let mut hits = Vec::with_capacity(messages.len());
+    for raw in messages.iter().filter(|raw| accepts(raw)) {
+        if let Some(extracted) = extract_chat_message(raw, &c.users, &c.chats, now_secs) {
+            if extracted.chat != chat {
+                continue;
+            }
+            hits.push(ChatSearchHit {
+                message_id: extracted.message.id,
+                sender_name: extracted.message.sender_name.clone(),
+                preview: message_preview(&extracted.message),
+                time_label: extracted.message.time_label,
+            });
+        }
+    }
+    Some((hits, total_count))
 }
 
 pub(crate) fn on_chat_search_results(
@@ -206,44 +256,10 @@ pub(crate) fn on_chat_search_results(
     if c.in_chat_search.as_ref().map(|s| &s.query) != Some(query) {
         return;
     }
-    let Ok(resp) = enums::messages::Messages::from_bytes(body) else {
+    let Some((hits, total_count)) = search_results(c, chat, body, |_| true) else {
         on_chat_search_error(c, chat, query);
         return;
     };
-    let (messages, chats, users, total_count) = match resp {
-        enums::messages::Messages::Messages(m) => {
-            let count = m.messages.len() as u32;
-            (m.messages, m.chats, m.users, count)
-        }
-        enums::messages::Messages::Slice(m) => {
-            let count = u32::try_from(m.count.max(0)).unwrap_or(m.messages.len() as u32);
-            (m.messages, m.chats, m.users, count)
-        }
-        enums::messages::Messages::ChannelMessages(m) => {
-            let count = u32::try_from(m.count.max(0)).unwrap_or(m.messages.len() as u32);
-            (m.messages, m.chats, m.users, count)
-        }
-        enums::messages::Messages::NotModified(_) => {
-            on_chat_search_error(c, chat, query);
-            return;
-        }
-    };
-    sync::ingest_users_chats(c, &users, &chats);
-    let now_secs = unix_time_secs() as i32;
-    let mut hits = Vec::with_capacity(messages.len());
-    for raw in &messages {
-        if let Some(extracted) = extract_chat_message(raw, &c.users, &c.chats, now_secs) {
-            if extracted.chat != chat {
-                continue;
-            }
-            hits.push(ChatSearchHit {
-                message_id: extracted.message.id,
-                sender_name: extracted.message.sender_name.clone(),
-                preview: message_preview(&extracted.message),
-                time_label: extracted.message.time_label,
-            });
-        }
-    }
     if let Some(search) = &mut c.in_chat_search {
         search.apply_page(hits, total_count);
     }

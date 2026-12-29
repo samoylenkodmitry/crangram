@@ -1064,12 +1064,11 @@ impl ChatViewModel {
     }
 
     pub(crate) fn on_search_tag(&self, tag: String) {
-        if self.discussion_target.is_some() {
-            // The comment overlay has its own history and no chat search bar.
+        if self.discussion_target.is_some() && !self.is_comment_thread() {
             self.messages.send(AppEvent::SearchQuery(tag));
             return;
         }
-        if self.telegram.active_chat().value() != Some(self.chat) {
+        if !self.is_comment_thread() && self.telegram.active_chat().value() != Some(self.chat) {
             return;
         }
         self.pending_tag.set(Some(tag.clone()));
@@ -1619,7 +1618,15 @@ impl ChatViewModel {
         self.search_open.as_state_flow()
     }
 
+    pub(crate) fn is_comment_thread(&self) -> bool {
+        self.discussion_target.is_some_and(|t| t.post_id.is_some())
+    }
+
     pub(crate) fn on_open_search(&self, chat: ChatId) {
+        if self.is_comment_thread() {
+            self.search_open.set(true);
+            return;
+        }
         self.on_close_pinned_list();
         // Back keeps the previous topic and its draft alive. A search from
         // the topics list belongs to All messages, even after that back step.
@@ -1641,10 +1648,7 @@ impl ChatViewModel {
             self.search_open.set(false);
             self.pending_tag.set(None);
             self.applied_search.set(ChatQuery::default());
-            self.telegram.dispatch(ClientCommand::SearchChatMessages {
-                chat,
-                query: ChatQuery::default(),
-            });
+            self.request_search(chat, ChatQuery::default());
         }
     }
 
@@ -1690,17 +1694,20 @@ impl ChatViewModel {
         let query = ChatQuery { text, filters };
         if self.search_open.value() && query != self.applied_search.value() {
             self.applied_search.set(query.clone());
-            self.telegram
-                .dispatch(ClientCommand::SearchChatMessages { chat, query });
+            self.request_search(chat, query);
         }
+    }
+
+    fn request_search(&self, chat: ChatId, query: ChatQuery) {
+        self.telegram.dispatch(match self.discussion_target {
+            Some(target) => ClientCommand::Discussion(target, DiscussionAction::Search(query)),
+            None => ClientCommand::SearchChatMessages { chat, query },
+        });
     }
 
     pub(crate) fn on_retry_search(&self, chat: ChatId) {
         if self.search_open.value() {
-            self.telegram.dispatch(ClientCommand::SearchChatMessages {
-                chat,
-                query: self.applied_search.value(),
-            });
+            self.request_search(chat, self.applied_search.value());
         }
     }
 
@@ -1709,8 +1716,10 @@ impl ChatViewModel {
             text,
             filters: self.applied_search.value().filters,
         };
-        self.telegram
-            .dispatch(ClientCommand::LoadOlderSearchMatches { chat, query });
+        self.telegram.dispatch(match self.discussion_target {
+            Some(target) => ClientCommand::Discussion(target, DiscussionAction::MoreMatches(query)),
+            None => ClientCommand::LoadOlderSearchMatches { chat, query },
+        });
     }
 
     pub(crate) fn on_saved(&self, action: crangram_client::SavedAction) {

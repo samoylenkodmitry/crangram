@@ -295,7 +295,7 @@ pub(crate) fn InChatSearchBar(
         move || {
             let hits_ctrl = Arc::clone(&hits);
             let jump_ctrl = on_jump.clone();
-            let calendar_visible = status_text.is_empty();
+            let calendar_visible = status_text.is_empty() && !vm.get().is_comment_thread();
             Row(
                 Modifier::empty()
                     .fill_max_width()
@@ -403,20 +403,29 @@ pub(crate) fn InChatSearchBar(
             // the text field while the user is typing.
             if !status_text.is_empty() {
                 let status = status_text.clone();
-                let label = crate::search_filters::description(filters, author_label.get());
-                Row(
-                    Modifier::empty()
-                        .fill_max_width()
-                        .height_in(44.0, f32::INFINITY)
+                let comments = vm.get().is_comment_thread();
+                let row = Modifier::empty()
+                    .fill_max_width()
+                    .height_in(44.0, f32::INFINITY);
+                let (label, row) = if comments {
+                    ("Comments".to_owned(), row.test_tag("comment-search-status"))
+                } else {
+                    let label = crate::search_filters::description(filters, author_label.get());
+                    let row = row
                         .test_tag("search-filters")
                         .content_description(format!("Search filters, {label}"))
-                        .clickable(move |_: Point| show_filters.set(true))
-                        .padding_symmetric(14.0, 4.0),
+                        .clickable(move |_: Point| show_filters.set(true));
+                    (label, row)
+                };
+                Row(
+                    row.padding_symmetric(14.0, 4.0),
                     RowSpec::new()
                         .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
                         .vertical_alignment(VerticalAlignment::CenterVertically),
                     move || {
-                        VectorIcon(IconKind::Filter, palette.accent_text, 18.0);
+                        if !comments {
+                            VectorIcon(IconKind::Filter, palette.accent_text, 18.0);
+                        }
                         TextWithOptions(
                             label.clone(),
                             Modifier::empty().weight(1.0),
