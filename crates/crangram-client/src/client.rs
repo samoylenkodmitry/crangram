@@ -10,8 +10,9 @@ mod chat_settings;
 mod chat_stats;
 mod chat_tools;
 mod checklists;
-mod deep_link_preview;
+mod community_discovery;
 mod contacts_manage;
+mod deep_link_preview;
 mod devices;
 mod dialog_batch;
 mod dialog_mark;
@@ -731,6 +732,26 @@ pub(crate) enum PendingRpc {
         seq: u64,
         mode: chat_stats::ForwardsPageMode,
     },
+    GetChannelRecommendations {
+        seq: u64,
+    },
+    GetJoinedCommunities {
+        seq: u64,
+    },
+    GetCommunityFull {
+        community_id: i64,
+        seq: u64,
+    },
+    ToggleDiscoveryMembership {
+        channel_id: i64,
+        action: ChannelMembershipAction,
+        seq: u64,
+    },
+    ToggleCommunityCollapsed {
+        community_id: i64,
+        state: crate::CommunityCollapseState,
+        seq: u64,
+    },
     ToggleAntiSpam {
         chat: ChatId,
         setting: admin_log::AntiSpamSetting,
@@ -1012,6 +1033,7 @@ pub struct TelegramClient {
     pub(crate) admin_log_user_cache: HashMap<i64, i64>,
     pub(crate) admin_log_load_gen: u64,
     pub(crate) chat_stats: chat_stats::ChatStatsStore,
+    pub(crate) community_discovery: community_discovery::CommunityDiscoveryStore,
     pub(crate) group_moderation: crate::GroupModerationState,
     pub(crate) moderation_user_cache: HashMap<i64, i64>,
     pub(crate) member_actions: crate::MemberActionsState,
@@ -1368,6 +1390,7 @@ impl TelegramClient {
             admin_log_user_cache: HashMap::new(),
             admin_log_load_gen: 0,
             chat_stats: chat_stats::ChatStatsStore::default(),
+            community_discovery: community_discovery::CommunityDiscoveryStore::default(),
             group_moderation: crate::GroupModerationState::default(),
             moderation_user_cache: HashMap::new(),
             member_actions: crate::MemberActionsState::default(),
@@ -2514,6 +2537,30 @@ impl TelegramClient {
                 chat_stats::handle_load_more_public_forwards(self, chat, message_id);
             }
             ClientCommand::CloseMessageStats => chat_stats::handle_close_message_stats(self),
+            ClientCommand::OpenSimilarChannels { channel } => {
+                community_discovery::handle_open_similar_channels(self, channel);
+            }
+            ClientCommand::OpenJoinedCommunities => {
+                community_discovery::handle_open_joined_communities(self);
+            }
+            ClientCommand::OpenCommunity { community_id } => {
+                community_discovery::handle_open_community(self, community_id);
+            }
+            ClientCommand::ToggleCommunityMembership { channel_id, action } => {
+                community_discovery::handle_toggle_membership(self, channel_id, action);
+            }
+            ClientCommand::SetCommunityCollapsed {
+                community_id,
+                state,
+            } => {
+                community_discovery::handle_set_collapsed(self, community_id, state);
+            }
+            ClientCommand::CloseCommunityDetail => {
+                community_discovery::handle_close_community_detail(self);
+            }
+            ClientCommand::CloseCommunityDiscovery => {
+                community_discovery::handle_close(self);
+            }
             ClientCommand::SetChannelAntiSpam { chat, enabled } => {
                 let setting = if enabled {
                     admin_log::AntiSpamSetting::Enabled
@@ -3023,6 +3070,7 @@ impl TelegramClient {
                 bot_interactions::on_disconnect(self);
                 stickers_gifs::on_disconnect(self);
                 chat_stats::on_disconnect(self);
+                community_discovery::on_disconnect(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
                 self.dialogs_loading = false;
@@ -3586,6 +3634,38 @@ impl TelegramClient {
                 mode,
             } => {
                 chat_stats::on_public_forwards(self, chat, message_id, seq, mode, body);
+            }
+            PendingRpc::GetChannelRecommendations { seq } => {
+                community_discovery::on_channel_recommendations(self, seq, body);
+            }
+            PendingRpc::GetJoinedCommunities { seq } => {
+                community_discovery::on_joined_communities(self, seq, body);
+            }
+            PendingRpc::GetCommunityFull { community_id, seq } => {
+                community_discovery::on_community_full(self, community_id, seq, body);
+            }
+            PendingRpc::ToggleDiscoveryMembership {
+                channel_id,
+                action,
+                seq,
+            } => {
+                community_discovery::on_membership_updated(
+                    self, channel_id, action, seq, body, now_ms,
+                );
+            }
+            PendingRpc::ToggleCommunityCollapsed {
+                community_id,
+                state,
+                seq,
+            } => {
+                community_discovery::on_collapse_updated(
+                    self,
+                    community_id,
+                    state,
+                    seq,
+                    body,
+                    now_ms,
+                );
             }
             PendingRpc::ToggleAntiSpam { chat, setting } => {
                 admin_log::on_toggle_antispam_result(self, chat, setting, body, now_ms);
@@ -4423,6 +4503,23 @@ impl TelegramClient {
                 ..
             } => {
                 chat_stats::on_message_stats_error(self, chat, message_id, seq, &error);
+                return;
+            }
+            PendingRpc::GetChannelRecommendations { seq } => {
+                community_discovery::on_recommendations_error(self, seq, &error);
+                return;
+            }
+            PendingRpc::GetJoinedCommunities { seq } => {
+                community_discovery::on_communities_error(self, seq, &error);
+                return;
+            }
+            PendingRpc::GetCommunityFull { community_id, seq } => {
+                community_discovery::on_community_detail_error(self, community_id, seq, &error);
+                return;
+            }
+            PendingRpc::ToggleDiscoveryMembership { seq, .. }
+            | PendingRpc::ToggleCommunityCollapsed { seq, .. } => {
+                community_discovery::on_action_error(self, seq, &error);
                 return;
             }
             PendingRpc::ToggleAntiSpam { chat, .. }
@@ -5323,6 +5420,9 @@ impl TelegramClient {
         if mask.intersects(DirtySlices::CHAT_STATS) {
             self.cached_snapshot.chat_stats = self.chat_stats.state.clone();
         }
+        if mask.intersects(DirtySlices::COMMUNITY_DISCOVERY) {
+            self.cached_snapshot.community_discovery = self.community_discovery.state.clone();
+        }
     }
 }
 
@@ -5396,6 +5496,7 @@ fn empty_snapshot() -> AppSnapshot {
         chat_invites: None,
         admin_log: crate::AdminLogState::default(),
         chat_stats: crate::ChatStatsState::default(),
+        community_discovery: crate::CommunityDiscoveryState::default(),
         group_moderation: crate::GroupModerationState::default(),
         member_actions: crate::MemberActionsState::default(),
         active_sessions: Vec::new(),

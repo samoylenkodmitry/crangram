@@ -474,6 +474,20 @@ fn ChatInfoContents(
                                             );
                                             GlassVerticalDivider(palette, 26.0);
                                             ProfileAction(
+                                                IconKind::Search,
+                                                "Similar",
+                                                "chat-info-similar-btn",
+                                                palette,
+                                                move || {
+                                                    services.get().telegram.dispatch(
+                                                        ClientCommand::OpenSimilarChannels {
+                                                            channel: Some(chat),
+                                                        },
+                                                    );
+                                                },
+                                            );
+                                            GlassVerticalDivider(palette, 26.0);
+                                            ProfileAction(
                                                 IconKind::Shield,
                                                 "Admin Log",
                                                 "chat-info-admin-log",
@@ -758,6 +772,15 @@ fn ChatInfoContents(
                                 let phone = info.phone.clone().filter(|p| !p.is_empty());
                                 let invite = info.invite_link.clone().filter(|l| !l.is_empty());
                                 let linked_id = info.linked_chat_id;
+                                let linked_community = services
+                                    .get()
+                                    .telegram
+                                    .community_discovery()
+                                    .collectAsStateWithLifecycle()
+                                    .get()
+                                    .linked_community
+                                    .clone()
+                                    .filter(|link| link.for_chat == chat);
                                 let linked_label = info
                                     .linked_chat_title
                                     .clone()
@@ -771,7 +794,8 @@ fn ChatInfoContents(
                                     || username.is_some()
                                     || phone.is_some()
                                     || invite.is_some()
-                                    || linked_id.is_some();
+                                    || linked_id.is_some()
+                                    || linked_community.is_some();
                                 if has_info_card {
                                     Column(
                                         glass_modal_modifier(
@@ -937,6 +961,7 @@ fn ChatInfoContents(
                                                 if has_prev {
                                                     GlassHairline(palette, 0.0, 0.0);
                                                 }
+                                                has_prev = true;
                                                 let lbl = linked_label.clone();
                                                 Row(
                                                     Modifier::empty()
@@ -967,6 +992,70 @@ fn ChatInfoContents(
                                                             move || {
                                                                 Text(
                                                                     linked_kind,
+                                                                    Modifier::empty(),
+                                                                    text_style(
+                                                                        12.0,
+                                                                        FontWeight::SEMI_BOLD,
+                                                                        palette.accent_text,
+                                                                    ),
+                                                                );
+                                                                TextWithOptions(
+                                                                    lbl_inner.clone(),
+                                                                    Modifier::empty(),
+                                                                    text_style(
+                                                                        14.5,
+                                                                        FontWeight::BOLD,
+                                                                        palette.text_primary,
+                                                                    ),
+                                                                    single_line_options(),
+                                                                );
+                                                            },
+                                                        );
+                                                        VectorIcon(
+                                                            IconKind::ChevronRight,
+                                                            palette.text_secondary,
+                                                            17.0,
+                                                        );
+                                                    },
+                                                );
+                                            }
+                                            if let Some(comm) = linked_community.clone() {
+                                                if has_prev {
+                                                    GlassHairline(palette, 0.0, 0.0);
+                                                }
+                                                let cid = comm.community_id;
+                                                let comm_label = comm.title.unwrap_or_else(|| {
+                                                    format!("Community #{cid}")
+                                                });
+                                                Row(
+                                                    Modifier::empty()
+                                                        .fill_max_width()
+                                                        .test_tag("chat-info-linked-community")
+                                                        .clickable(move |_: Point| {
+                                                            services.get().telegram.dispatch(
+                                                                ClientCommand::OpenCommunity {
+                                                                    community_id: cid,
+                                                                },
+                                                            );
+                                                        })
+                                                        .padding_vertical(10.0),
+                                                    RowSpec::new()
+                                                        .horizontal_arrangement(
+                                                            LinearArrangement::SpaceBetween,
+                                                        )
+                                                        .vertical_alignment(
+                                                            VerticalAlignment::CenterVertically,
+                                                        ),
+                                                    move || {
+                                                        let lbl_inner = comm_label.clone();
+                                                        Column(
+                                                            Modifier::empty().weight(1.0),
+                                                            ColumnSpec::new().vertical_arrangement(
+                                                                LinearArrangement::SpacedBy(2.0),
+                                                            ),
+                                                            move || {
+                                                                Text(
+                                                                    "Linked community",
                                                                     Modifier::empty(),
                                                                     text_style(
                                                                         12.0,

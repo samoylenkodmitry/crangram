@@ -352,6 +352,7 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     c.saved_browser = None;
     super::admin_log::clear_state(c);
     c.chat_stats.clear();
+    c.community_discovery.clear();
     c.member_directory = None;
     c.calendar = None;
     c.jump_target_message_id = None;
@@ -477,6 +478,7 @@ pub(crate) fn migrate_home_dc(c: &mut TelegramClient, target_dc: DcId) {
     super::bot_interactions::on_disconnect(c);
     super::stickers_gifs::on_disconnect(c);
     super::chat_stats::on_disconnect(c);
+    super::community_discovery::on_disconnect(c);
     c.pending_rpcs.clear();
     c.connection = ConnectionStatus::Connecting;
     if let Err(err) = save_session(&c.session) {

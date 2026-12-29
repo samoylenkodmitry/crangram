@@ -634,6 +634,7 @@ fn AuthorizedShell(
             VideoPlayerSlot(media_vm, colors);
             ChatInfoSlot(services, messages, media_vm, colors);
             crate::chat_stats_dialog::ChatStatsSlot(services, colors);
+            crate::community_discovery_dialog::CommunityDiscoverySlot(services, colors);
             ScheduledSlot(services, colors);
             PollVotersSlot(services, colors);
             ReportSlot(services, colors);
