@@ -3061,6 +3061,31 @@ pub(crate) fn MessageActionsDialog(
                                             },
                                         );
                                     }
+                                    if !is_secret
+                                        && !outgoing
+                                        && let Ok(tl_id) = i32::try_from(msg_id)
+                                        && tl_id > 0
+                                    {
+                                        GlassHairline(palette, 10.0, 10.0);
+                                        Box(
+                                            Modifier::empty().test_tag("msg-action-report"),
+                                            BoxSpec::new(),
+                                            move || {
+                                                ActionChip(
+                                                    IconKind::Alert,
+                                                    "Report",
+                                                    palette.danger_red,
+                                                    move || {
+                                                        vm.get().on_report_messages(
+                                                            chat_id,
+                                                            vec![tl_id],
+                                                        );
+                                                        selected_msg.set(None);
+                                                    },
+                                                );
+                                            },
+                                        );
+                                    }
                                     if show_delete {
                                         GlassHairline(palette, 10.0, 10.0);
                                         ActionChip(

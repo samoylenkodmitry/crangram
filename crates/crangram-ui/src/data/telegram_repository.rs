@@ -10,7 +10,7 @@ use crangram_client::{
         ChatMessage, ClientCommand, ConnectionStatus, ContactSummary, DialogSummary, DirtySlices,
         ExpressionPickerState, FileProgress, FolderPage, FolderTab, ForumTopicSummary,
         InChatSearchState, MediaExport, MessageReadByState, PinnedListState, PinnedMessageSummary,
-        SecretChatInfo, VoipCallView,
+        ReportFlow, SecretChatInfo, VoipCallView,
     },
 };
 
@@ -167,6 +167,7 @@ struct TelegramRepositoryInner {
     scheduled_send: MutableStateFlow<ScheduledSend>,
     can_send_when_online: MutableStateFlow<bool>,
     chat_info: MutableStateFlow<Option<ChatInfoView>>,
+    report_flow: MutableStateFlow<Option<ReportFlow>>,
     sessions: MutableStateFlow<SessionsSlice>,
     blocked: MutableStateFlow<Arc<BlockedPeers>>,
     expression_picker: MutableStateFlow<Arc<ExpressionPickerState>>,
@@ -200,6 +201,7 @@ impl TelegramRepository {
         let can_send_when_online = client.snapshot_ref().can_send_when_online;
         let discussion = client.snapshot_ref().discussion.clone();
         let chat_info = client.snapshot_ref().chat_info.clone();
+        let report_flow = client.snapshot_ref().report_flow.clone();
         let sessions = sessions_slice_from(client.snapshot_ref());
         let blocked = Arc::clone(&client.snapshot_ref().blocked);
         let expression_picker = Arc::new(client.snapshot_ref().expression_picker.clone());
@@ -223,6 +225,7 @@ impl TelegramRepository {
                 scheduled_send: MutableStateFlow::new(scheduled_send),
                 can_send_when_online: MutableStateFlow::new(can_send_when_online),
                 chat_info: MutableStateFlow::new(chat_info),
+                report_flow: MutableStateFlow::new(report_flow),
                 sessions: MutableStateFlow::new(sessions),
                 blocked: MutableStateFlow::new(blocked),
                 expression_picker: MutableStateFlow::new(expression_picker),
@@ -256,6 +259,7 @@ impl TelegramRepository {
                 scheduled_send: MutableStateFlow::new(initial.scheduled_send),
                 can_send_when_online: MutableStateFlow::new(initial.can_send_when_online),
                 chat_info: MutableStateFlow::new(initial.chat_info.clone()),
+                report_flow: MutableStateFlow::new(initial.report_flow.clone()),
                 sessions: MutableStateFlow::new(sessions_slice_from(&initial)),
                 blocked: MutableStateFlow::new(Arc::clone(&initial.blocked)),
                 expression_picker: MutableStateFlow::new(Arc::new(
@@ -373,6 +377,7 @@ impl TelegramRepository {
         if dirty.intersects(DirtySlices::MESSAGES) {
             self.inner.messages.set(messages_slice_from(snap));
             self.inner.poll_voters.set(snap.poll_voters.clone());
+            self.inner.report_flow.set(snap.report_flow.clone());
         }
         if dirty.intersects(DirtySlices::SCHEDULED) {
             self.inner.outbox.set(snap.outbox.clone());
@@ -452,7 +457,9 @@ impl TelegramRepository {
     }
 
     pub(crate) fn chat_dialog_open(&self) -> bool {
-        self.inner.outbox.value().is_some() || self.inner.discussion.value().is_some()
+        self.inner.outbox.value().is_some()
+            || self.inner.discussion.value().is_some()
+            || self.inner.report_flow.value().is_some()
     }
 
     pub(crate) fn discussion(&self) -> StateFlow<Option<Arc<Discussion>>> {
@@ -467,6 +474,9 @@ impl TelegramRepository {
         self.inner.blocked.as_state_flow()
     }
 
+    pub(crate) fn report_flow(&self) -> StateFlow<Option<ReportFlow>> {
+        self.inner.report_flow.as_state_flow()
+    }
     pub(crate) fn sessions(&self) -> StateFlow<SessionsSlice> {
         self.inner.sessions.as_state_flow()
     }

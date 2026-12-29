@@ -629,6 +629,11 @@ impl ChatViewModel {
             .dispatch(ClientCommand::DeleteMessage { chat, message_id });
     }
 
+    pub(crate) fn on_report_messages(&self, chat: ChatId, message_ids: Vec<i32>) {
+        self.telegram
+            .dispatch(ClientCommand::StartMessageReport { chat, message_ids });
+    }
+
     pub(crate) fn on_delete_messages(&self, chat: ChatId, message_ids: Vec<i64>) {
         match message_ids.as_slice() {
             [] => {}

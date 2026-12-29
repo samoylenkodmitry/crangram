@@ -915,6 +915,7 @@ pub struct PinnedMessageSummary {
 pub use crate::{
     deep_link::{TelegramDeepLink, parse_telegram_link},
     pinned::PinnedListState,
+    reporting::{PeerReportReason, ReportFlow, ReportOption, ReportStep, ReportTarget},
     search::{DirectorySearch, SearchPhase},
 };
 
@@ -1495,6 +1496,8 @@ pub struct AppSnapshot {
     pub jump_target_message_id: Option<i64>,
     /// Open chat/user/channel info sheet state, if any.
     pub chat_info: Option<ChatInfoView>,
+    /// Active interactive spam, message, or peer report flow, if open.
+    pub report_flow: Option<ReportFlow>,
     /// Active Telegram sessions loaded for Settings -> Devices.
     pub active_sessions: Vec<ActiveSessionSummary>,
     /// Whether active sessions are currently being fetched from Telegram.
@@ -1977,6 +1980,42 @@ pub enum ClientCommand {
     },
     /// Clears local and cloud history for `chat`.
     ClearChatHistory(ChatId),
+    /// Starts reporting specific messages through Telegram's `messages.report` option tree.
+    StartMessageReport {
+        /// Chat containing the messages.
+        chat: ChatId,
+        /// Server message IDs to report.
+        message_ids: Vec<i32>,
+    },
+    /// Opens the peer report flow for a user, group, or channel.
+    StartPeerReport(ChatId),
+    /// Picks one server-returned option token in the active message report flow.
+    ChooseReportOption {
+        /// Opaque option token returned by Telegram.
+        option: Vec<u8>,
+    },
+    /// Submits the comment step of an active message report flow.
+    SubmitMessageReportComment {
+        /// Opaque option token from [`ReportStep::AddComment`].
+        option: Vec<u8>,
+        /// Additional details entered by the user.
+        message: String,
+    },
+    /// Submits a peer report via `account.reportPeer`.
+    SubmitPeerReport {
+        /// Target cloud peer.
+        chat: ChatId,
+        /// Selected peer report category.
+        reason: PeerReportReason,
+        /// Optional details entered by the user.
+        message: String,
+    },
+    /// Reports a peer directly as spam via `messages.reportSpam`.
+    ReportPeerSpam(ChatId),
+    /// Navigates back one level in a multi-step message report flow.
+    ReportBack,
+    /// Closes the active report flow and cancels any pending report request.
+    CloseReport,
     /// Creates a new cloud group chat with optional initial contacts.
     CreateGroup {
         /// Group title.

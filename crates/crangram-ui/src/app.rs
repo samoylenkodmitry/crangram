@@ -47,6 +47,7 @@ use crate::{
         AppEvent, AppMessages, AttachmentKind, CallPresentation, CallViewModel, GlassPanel,
         GlassViewModel, MediaPlayerViewModel,
     },
+    report_dialog::ReportSlot,
     save_files::SaveExportedFiles,
     scheduled_view::ScheduledSlot,
     secret_sheet::SecretChatSheet,
@@ -628,6 +629,7 @@ fn AuthorizedShell(
             ChatInfoSlot(services, messages, media_vm, colors);
             ScheduledSlot(services, colors);
             PollVotersSlot(services, colors);
+            ReportSlot(services, colors);
             CallOverlaySlot(call_vm, CallPresentation::FullScreen, colors);
             if show_settings.get() {
                 ViewModelStoreOwner(move || {

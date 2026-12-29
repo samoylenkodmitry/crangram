@@ -23,6 +23,7 @@ mod mutes;
 mod notifications;
 mod pinned;
 mod polls;
+mod reporting;
 mod scheduled;
 mod scheduled_text;
 mod secret;
@@ -70,7 +71,8 @@ use crate::{
         ChatInfoView, ChatMessage, ClientCommand, ConnectionStatus, ContactSummary, DeliveryState,
         DialogSummary, DirtySlices, ExpressionPickerState, FolderPage, FolderTab,
         InChatSearchState, MediaExport, MessageAttachment, MessageReadByState, PinnedListState,
-        RemoteVideoStream, SharedBytes, SharedMediaTab, TextSpan, VoipCallView,
+        RemoteVideoStream, ReportFlow, ReportStep, SharedBytes, SharedMediaTab, TextSpan,
+        VoipCallView,
     },
     pinned::{PinnedBucket, PinnedScope},
     storage::{
@@ -201,6 +203,14 @@ pub(crate) enum PendingRpc {
         action: ChannelMembershipAction,
     },
     ClearChatHistory,
+    ReportMessages {
+        chat: ChatId,
+        message_ids: Vec<i32>,
+    },
+    ReportPeer {
+        chat: ChatId,
+        kind: reporting::PeerReportKind,
+    },
     CreateChat,
     ResolveUsername {
         destination: social::Destination,
@@ -380,6 +390,8 @@ pub struct TelegramClient {
     pub(crate) member_directory: Option<crate::MemberDirectory>,
     pub(crate) jump_target_message_id: Option<i64>,
     pub(crate) chat_info: Option<ChatInfoView>,
+    pub(crate) report_flow: Option<ReportFlow>,
+    pub(crate) report_history: Vec<ReportStep>,
     pub(crate) active_sessions: Vec<ActiveSessionSummary>,
     pub(crate) sessions_loading: bool,
     pub(crate) blocked: Arc<crate::model::BlockedPeers>,
@@ -564,6 +576,8 @@ impl TelegramClient {
             member_directory: None,
             jump_target_message_id: None,
             chat_info: None,
+            report_flow: None,
+            report_history: Vec::new(),
             active_sessions: Vec::new(),
             sessions_loading: false,
             blocked: Default::default(),
@@ -848,6 +862,22 @@ impl TelegramClient {
             ClientCommand::ClearChatHistory(chat) => {
                 chat_info::handle_clear_chat_history(self, chat);
             }
+            ClientCommand::StartMessageReport { chat, message_ids } => {
+                reporting::start_message_report(self, chat, message_ids);
+            }
+            ClientCommand::StartPeerReport(chat) => reporting::start_peer_report(self, chat),
+            ClientCommand::ChooseReportOption { option } => reporting::choose_option(self, option),
+            ClientCommand::SubmitMessageReportComment { option, message } => {
+                reporting::submit_message_comment(self, option, message);
+            }
+            ClientCommand::SubmitPeerReport {
+                chat,
+                reason,
+                message,
+            } => reporting::submit_peer_report(self, chat, reason, message),
+            ClientCommand::ReportPeerSpam(chat) => reporting::report_peer_spam(self, chat),
+            ClientCommand::ReportBack => reporting::go_back(self),
+            ClientCommand::CloseReport => reporting::close(self),
             ClientCommand::CreateGroup {
                 title,
                 member_user_ids,
@@ -1301,6 +1331,12 @@ impl TelegramClient {
             }
             PendingRpc::AccountBlock(request) => request.on_result(self, body),
             PendingRpc::ClearChatHistory => {}
+            PendingRpc::ReportMessages { chat, message_ids } => {
+                reporting::on_message_report_result(self, chat, &message_ids, body);
+            }
+            PendingRpc::ReportPeer { chat, kind } => {
+                reporting::on_peer_report_result(self, chat, kind, body);
+            }
             PendingRpc::CreateChat => social::on_chat_created(self, body, now_ms),
             PendingRpc::ResolveUsername { destination } => {
                 social::on_resolved_username(self, destination, body);
@@ -1593,6 +1629,14 @@ impl TelegramClient {
             }
             PendingRpc::GetPollVotes { request_id, .. } => {
                 polls::on_poll_votes_rpc_error(self, request_id, &error);
+                return;
+            }
+            PendingRpc::ReportMessages { chat, message_ids } => {
+                reporting::on_message_report_error(self, chat, &message_ids, &error);
+                return;
+            }
+            PendingRpc::ReportPeer { chat, .. } => {
+                reporting::on_peer_report_error(self, chat, &error);
                 return;
             }
             PendingRpc::GetAllStickers
@@ -1939,6 +1983,7 @@ impl TelegramClient {
             self.cached_snapshot.jump_target_message_id = self.jump_target_message_id;
             self.cached_snapshot.message_read_by = self.message_read_by.clone();
             self.cached_snapshot.poll_voters = self.poll_voters.clone();
+            self.cached_snapshot.report_flow = self.report_flow.clone();
             let forum = self
                 .active_chat
                 .and_then(|chat| self.forum_topics.get(&chat.stable_key()));
@@ -2172,6 +2217,7 @@ fn empty_snapshot() -> AppSnapshot {
         member_directory: None,
         jump_target_message_id: None,
         chat_info: None,
+        report_flow: None,
         active_sessions: Vec::new(),
         sessions_loading: false,
         blocked: Default::default(),

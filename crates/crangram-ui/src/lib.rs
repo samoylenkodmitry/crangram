@@ -47,6 +47,7 @@ mod presentation;
 mod preview;
 mod reading_order;
 mod registration_form;
+mod report_dialog;
 mod save_files;
 mod schedule_picker;
 mod scheduled_view;

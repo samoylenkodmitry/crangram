@@ -35,6 +35,8 @@ mod pinned;
 pub use pinned::PinnedListState;
 pub mod polls;
 pub mod qr;
+mod reporting;
+pub use reporting::{PeerReportReason, ReportFlow, ReportOption, ReportStep, ReportTarget};
 mod rich_message;
 pub mod rich_text;
 pub mod scheduled;
