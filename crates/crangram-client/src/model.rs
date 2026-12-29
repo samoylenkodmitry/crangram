@@ -1156,6 +1156,17 @@ pub struct MessageReadByState {
     pub readers: Vec<ReadReceiptParticipant>,
 }
 
+/// Actions that target one row on the forum page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TopicAction {
+    /// Read through the latest message of this topic.
+    MarkRead,
+    /// Silence alerts for this topic.
+    Mute,
+    /// Receive alerts even when the parent chat is muted.
+    Unmute,
+}
+
 /// Forum topic header in a Telegram forum supergroup (`messages.getForumTopics`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ForumTopicSummary {
@@ -1169,6 +1180,8 @@ pub struct ForumTopicSummary {
     pub top_message: i32,
     /// Unread message count in this topic.
     pub unread_count: u32,
+    /// Effective notification setting, including the parent chat.
+    pub muted: bool,
     /// Whether the topic is pinned.
     pub pinned: bool,
     /// Whether the topic is closed to new posts.
@@ -1696,6 +1709,15 @@ pub enum ClientCommand {
         chat: ChatId,
         /// Topic root ID (`None` shows all messages).
         topic_id: Option<i32>,
+    },
+    /// Applies a forum row action without navigating into the thread.
+    TopicAction {
+        /// The forum containing this topic.
+        chat: ChatId,
+        /// Topic root ID, including General.
+        topic_id: i32,
+        /// Operation on this topic.
+        action: TopicAction,
     },
     /// Asks Telegram again for the topics of a forum supergroup.
     RefreshForumTopics(ChatId),

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use crangram_client::{
-    ForumPaging, TopicHistory,
+    ForumPaging, TopicAction, TopicHistory,
     model::{ChatId, ForumTopicSummary},
 };
 use cranpose::{
@@ -11,6 +11,7 @@ use cranpose::{
         Alignment, Box, BoxSpec, Brush, Color, Column, ColumnSpec, CornerRadii, LazyColumn,
         LazyColumnSpec, LazyItems, LazyListScope, LazyListState, LinearArrangement, Modifier,
         PaddingValues, Point, Row, RowSpec, Text, TextWithOptions, VerticalAlignment, composable,
+        rememberMutableStateOf,
     },
     text::FontWeight,
 };
@@ -18,6 +19,7 @@ use cranpose_coroflow::Handle;
 
 use crate::{
     icons::{IconKind, VectorIcon},
+    list_actions::{QuickMenu, QuickMenuItem, context_actions},
     motion::{CountBadge, Entrance, entering, rememberTouch},
     presentation::ChatViewModel,
     theme::{CrangramPalette, avatar_color, text_style},
@@ -45,6 +47,46 @@ pub(crate) fn ForumTopicsPage(
     palette: CrangramPalette,
     vm: Handle<ChatViewModel>,
 ) {
+    let menu = rememberMutableStateOf(|| None::<(ChatId, i32)>);
+    if let Some((owner, id)) = menu.get()
+        && owner == chat_id
+        && let Some(row) = topics.iter().find(|r| r.id == id)
+    {
+        let unread = row.unread_count > 0;
+        let muted = row.muted;
+        QuickMenu(
+            row.title.clone(),
+            palette,
+            crate::widgets::Callback::new(move || menu.set(None)),
+            move || {
+                let run = move |action| {
+                    vm.get().on_topic_action(chat_id, id, action);
+                    menu.set(None);
+                };
+                QuickMenuItem(
+                    if muted {
+                        IconKind::Speaker
+                    } else {
+                        IconKind::Muted
+                    },
+                    if muted { "Unmute topic" } else { "Mute topic" },
+                    palette,
+                    move || {
+                        run(if muted {
+                            TopicAction::Unmute
+                        } else {
+                            TopicAction::Mute
+                        });
+                    },
+                );
+                if unread {
+                    QuickMenuItem(IconKind::DoubleCheck, "Mark as read", palette, move || {
+                        run(TopicAction::MarkRead);
+                    });
+                }
+            },
+        );
+    }
     Box(
         crate::glass::list_veil(Modifier::empty(), palette)
             .fill_max_size()
@@ -75,9 +117,15 @@ pub(crate) fn ForumTopicsPage(
                                 Some(topic) => TopicLine::of(&rows[topic], palette),
                                 None => TopicLine::all_messages(palette),
                             };
-                            TopicRow(at, line, palette, move |topic_id| {
-                                vm.get().on_select_forum_topic(chat_id, topic_id);
-                            });
+                            TopicRow(
+                                at,
+                                line,
+                                palette,
+                                move |id| menu.set(Some((chat_id, id))),
+                                move |topic_id| {
+                                    vm.get().on_select_forum_topic(chat_id, topic_id);
+                                },
+                            );
                             if at + 1 < count {
                                 GlassHairline(palette, 68.0, 14.0);
                             }
@@ -152,6 +200,7 @@ struct TopicLine {
     time: String,
     unread: u32,
     pinned: bool,
+    muted: bool,
     closed: bool,
 }
 
@@ -167,6 +216,7 @@ impl TopicLine {
             time: String::new(),
             unread: 0,
             pinned: false,
+            muted: false,
             closed: false,
         }
     }
@@ -203,6 +253,7 @@ impl TopicLine {
             time: topic.time_label.clone(),
             unread: topic.unread_count,
             pinned: topic.pinned,
+            muted: topic.muted,
             closed: topic.closed,
         }
     }
@@ -211,6 +262,9 @@ impl TopicLine {
         let mut label = self.title.clone();
         if self.pinned {
             label.push_str(", pinned");
+        }
+        if self.muted {
+            label.push_str(", muted");
         }
         if self.closed {
             label.push_str(", closed");
@@ -235,6 +289,7 @@ fn TopicRow(
     at: usize,
     line: TopicLine,
     palette: CrangramPalette,
+    on_menu: impl Fn(i32) + 'static,
     on_open: impl Fn(Option<i32>) + 'static,
 ) {
     let touch = rememberTouch();
@@ -250,9 +305,14 @@ fn TopicRow(
     };
     let place = place.fill_max_width().padding_symmetric(4.0, 1.0);
     let id = line.id;
+    let place = touch.wash(place, ROW_RADIUS, light);
+    let place = match id {
+        Some(topic) => context_actions(place, topic, "Topic actions", move || on_menu(topic)),
+        None => place,
+    };
     Row(
         touch
-            .clickable(touch.wash(place, ROW_RADIUS, light), move |_: Point| {
+            .clickable(place, move |_: Point| {
                 on_open(id);
             })
             .test_tag(line.tag())
@@ -317,6 +377,9 @@ fn TopicTitle(line: TopicLine, palette: CrangramPalette) {
                 text_style(15.5, FontWeight::SEMI_BOLD, palette.text_primary),
                 single_line_options(),
             );
+            if line.muted {
+                VectorIcon(IconKind::Muted, palette.text_muted, 13.0);
+            }
             if line.closed {
                 VectorIcon(IconKind::Lock, palette.text_muted, 12.0);
             }
@@ -353,7 +416,15 @@ fn TopicPreview(line: TopicLine, palette: CrangramPalette) {
                 text_style(14.0, FontWeight::NORMAL, palette.text_secondary),
                 single_line_options(),
             );
-            CountBadge(line.unread, palette.accent, palette.text_on_accent);
+            CountBadge(
+                line.unread,
+                if line.muted {
+                    palette.badge_muted
+                } else {
+                    palette.accent
+                },
+                palette.text_on_accent,
+            );
         },
     );
 }

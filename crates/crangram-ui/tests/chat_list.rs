@@ -410,6 +410,14 @@ fn a_long_press_opens_chat_actions_without_entering_the_chat() {
             .set_pointer_source(cranpose::prelude::PointerSource::Touch);
         assert!(robot.find_by_text("Chat").long_press());
         robot.wait_for_motion();
+        let menu = robot
+            .find_by_tag("row-action-menu")
+            .bounds()
+            .expect("row menu");
+        assert!(
+            menu.x > 0.0 && menu.x + menu.width < 320.0,
+            "menu fits inside the narrow screen: {menu:?}"
+        );
         let read = count > 0 || mark;
         let action = if read {
             "Mark as read"

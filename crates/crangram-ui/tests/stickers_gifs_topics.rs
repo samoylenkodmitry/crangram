@@ -127,6 +127,7 @@ fn a_forum_topic_and_group_seen_by_dispatch_commands() {
     snap.active_chat = Some(forum_chat);
     snap.forum_topics = vec![
         ForumTopicSummary {
+            muted: false,
             draft: None,
             id: 1,
             title: "General".into(),
@@ -140,6 +141,7 @@ fn a_forum_topic_and_group_seen_by_dispatch_commands() {
             time_label: "11:58".into(),
         },
         ForumTopicSummary {
+            muted: false,
             draft: None,
             id: 42,
             title: "Announcements".into(),

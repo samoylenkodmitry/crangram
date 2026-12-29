@@ -26,6 +26,7 @@ use crate::{
     dialog_rows::{DialogRows, DialogRowsContext, DialogRowsSpec},
     folder_tabs::{FolderTabsRow, FolderTurn, TABS_HEIGHT, rememberFolderTurn},
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButton},
+    list_actions::QuickMenuItem,
     message_view::MessagePaneDrop,
     motion::{Entrance, entering},
     presentation::{
@@ -374,141 +375,86 @@ fn DialogQuickActionsModal(
 ) {
     let chat_id = dialog.id;
     let is_archived = dialog.folder_id == 1;
-    let dismiss_bg = on_dismiss.clone();
-    crate::glass::GlassDialog(
-        DialogSpec::default().with_alignment(Alignment::CENTER),
-        move |_| dismiss_bg.call(),
-        move || {
-            let dlg = dialog.clone();
-            let close = on_dismiss.clone();
-            Column(
-                glass_modal_modifier(Modifier::empty().width_in(260.0, 320.0), 18.0, palette)
-                    .padding(14.0),
-                ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(6.0)),
-                move || {
-                    TextWithOptions(
-                        dlg.title.clone(),
-                        Modifier::empty()
-                            .padding_horizontal(6.0)
-                            .padding_vertical(4.0),
-                        text_style(15.0, FontWeight::BOLD, palette.text_primary),
-                        single_line_options(),
-                    );
-                    let c_info = close.clone();
-                    Box(
-                        Modifier::empty().test_tag("dialog-action-info"),
-                        BoxSpec::new(),
-                        move || {
-                            let ci = c_info.clone();
-                            QuickMenuItem(
-                                IconKind::Eye,
-                                "View profile / info",
-                                palette,
-                                move || {
-                                    vm.get().on_open_chat_info(chat_id);
-                                    ci.call();
-                                },
-                            );
-                        },
-                    );
-                    if dlg.pending_secret_request
-                        && let ChatId::Secret(secret_id) = chat_id
-                    {
-                        let c_acc = close.clone();
-                        QuickMenuItem(IconKind::Lock, "Accept secret chat", palette, move || {
-                            vm.get().on_accept_secret(secret_id);
-                            c_acc.call();
-                        });
-                        let c_dec = close.clone();
-                        QuickMenuItem(IconKind::Close, "Decline secret chat", palette, move || {
-                            vm.get().on_decline_secret(secret_id);
-                            c_dec.call();
-                        });
-                    }
-                    let c1 = close.clone();
-                    QuickMenuItem(
-                        IconKind::Pin,
-                        if dlg.pinned { "Unpin chat" } else { "Pin chat" },
-                        palette,
-                        move || {
-                            vm.get().on_toggle_pin(chat_id);
-                            c1.call();
-                        },
-                    );
-                    let c2 = close.clone();
-                    QuickMenuItem(
-                        IconKind::Muted,
-                        if dlg.muted {
-                            "Unmute notifications"
-                        } else {
-                            "Mute notifications"
-                        },
-                        palette,
-                        move || {
-                            vm.get().on_toggle_mute(chat_id);
-                            c2.call();
-                        },
-                    );
-                    let c3 = close.clone();
-                    QuickMenuItem(
-                        IconKind::Archive,
-                        if is_archived {
-                            "Unarchive chat"
-                        } else {
-                            "Archive chat"
-                        },
-                        palette,
-                        move || {
-                            vm.get().on_toggle_archive(chat_id);
-                            c3.call();
-                        },
-                    );
-                    let c4 = close.clone();
-                    if dlg.is_unread() {
-                        QuickMenuItem(IconKind::DoubleCheck, "Mark as read", palette, move || {
-                            vm.get().on_mark_read(chat_id);
-                            c4.call();
-                        });
-                    } else if !chat_id.is_secret() {
-                        QuickMenuItem(IconKind::Unread, "Mark as unread", palette, move || {
-                            vm.get().on_mark_unread(chat_id);
-                            c4.call();
-                        });
-                    }
-                },
-            );
-        },
-    );
-}
-
-#[composable]
-fn QuickMenuItem(
-    icon: IconKind,
-    label: &'static str,
-    palette: CrangramPalette,
-    on_click: impl Fn() + 'static,
-) {
-    let click = Rc::new(on_click);
-    Row(
-        Modifier::empty()
-            .fill_max_width()
-            .height_in(44.0, f32::INFINITY)
-            .background(palette.surface)
-            .rounded_corners(10.0)
-            .clickable(move |_: Point| click())
-            .padding_symmetric(12.0, 10.0),
-        RowSpec::new()
-            .horizontal_arrangement(LinearArrangement::SpacedBy(10.0))
-            .vertical_alignment(VerticalAlignment::CenterVertically),
-        move || {
-            VectorIcon(icon, palette.accent_text, 16.0);
-            Text(
-                label,
-                Modifier::empty(),
-                text_style(14.0, FontWeight::MEDIUM, palette.text_primary),
-            );
-        },
-    );
+    let dlg = dialog;
+    let close = on_dismiss.clone();
+    crate::list_actions::QuickMenu(dlg.title.clone(), palette, on_dismiss, move || {
+        let c_info = close.clone();
+        Box(
+            Modifier::empty().test_tag("dialog-action-info"),
+            BoxSpec::new(),
+            move || {
+                let ci = c_info.clone();
+                QuickMenuItem(IconKind::Eye, "View profile / info", palette, move || {
+                    vm.get().on_open_chat_info(chat_id);
+                    ci.call();
+                });
+            },
+        );
+        if dlg.pending_secret_request
+            && let ChatId::Secret(secret_id) = chat_id
+        {
+            let c_acc = close.clone();
+            QuickMenuItem(IconKind::Lock, "Accept secret chat", palette, move || {
+                vm.get().on_accept_secret(secret_id);
+                c_acc.call();
+            });
+            let c_dec = close.clone();
+            QuickMenuItem(IconKind::Close, "Decline secret chat", palette, move || {
+                vm.get().on_decline_secret(secret_id);
+                c_dec.call();
+            });
+        }
+        let c1 = close.clone();
+        QuickMenuItem(
+            IconKind::Pin,
+            if dlg.pinned { "Unpin chat" } else { "Pin chat" },
+            palette,
+            move || {
+                vm.get().on_toggle_pin(chat_id);
+                c1.call();
+            },
+        );
+        let c2 = close.clone();
+        QuickMenuItem(
+            IconKind::Muted,
+            if dlg.muted {
+                "Unmute notifications"
+            } else {
+                "Mute notifications"
+            },
+            palette,
+            move || {
+                vm.get().on_toggle_mute(chat_id);
+                c2.call();
+            },
+        );
+        let c3 = close.clone();
+        QuickMenuItem(
+            IconKind::Archive,
+            if is_archived {
+                "Unarchive chat"
+            } else {
+                "Archive chat"
+            },
+            palette,
+            move || {
+                vm.get().on_toggle_archive(chat_id);
+                c3.call();
+            },
+        );
+        let c4 = close.clone();
+        if dlg.is_unread() {
+            QuickMenuItem(IconKind::DoubleCheck, "Mark as read", palette, move || {
+                vm.get().on_mark_read(chat_id);
+                c4.call();
+            });
+        } else if !chat_id.is_secret() {
+            QuickMenuItem(IconKind::Unread, "Mark as unread", palette, move || {
+                vm.get().on_mark_unread(chat_id);
+                c4.call();
+            });
+        }
+    });
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

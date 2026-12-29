@@ -735,6 +735,19 @@ impl ChatViewModel {
         self.forum_page.set(ForumPage::Messages);
     }
 
+    pub(crate) fn on_topic_action(
+        &self,
+        chat: ChatId,
+        topic_id: i32,
+        action: crangram_client::TopicAction,
+    ) {
+        self.telegram.dispatch(ClientCommand::TopicAction {
+            chat,
+            topic_id,
+            action,
+        });
+    }
+
     pub(crate) fn on_select_forum_topic(&self, chat: ChatId, topic_id: Option<i32>) {
         self.forum_page.set(ForumPage::Messages);
         if self.ui_state.value().draft_target(chat).topic_id != topic_id {

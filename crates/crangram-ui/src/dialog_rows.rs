@@ -9,9 +9,9 @@ use cranpose::{
     prelude::{
         Alignment, Box, BoxSpec, Color, Column, ColumnSpec, DragAndDropTarget, DragHover,
         DroppedData, LazyColumn, LazyColumnSpec, LazyItems, LazyListScope, LazyListState,
-        LinearArrangement, Modifier, PaddingValues, Point, PointerButton, PointerEventKind,
-        RoundedCornerShape, Row, RowSpec, Text, TextWithOptions, VerticalAlignment, composable,
-        key, local_focus_manager, remember, rememberMutableStateOf,
+        LinearArrangement, Modifier, PaddingValues, Point, RoundedCornerShape, Row, RowSpec, Text,
+        TextWithOptions, VerticalAlignment, composable, key, local_focus_manager, remember,
+        rememberMutableStateOf,
     },
     text::FontWeight,
     widgets::CircularProgressIndicator,
@@ -424,8 +424,6 @@ fn DialogRow(
     } else {
         palette.danger_red
     };
-    let menu_cb = Rc::new(on_menu);
-    let menu_secondary = Rc::clone(&menu_cb);
     let place = gliding(Modifier::empty(), ctx.index, ctx.order);
     let entrance = remember(|| ctx.entrance).with(|entrance| *entrance);
     let place = match entrance {
@@ -437,35 +435,18 @@ fn DialogRow(
     } else {
         Color::from_rgba_u8(0, 120, 212, 34)
     };
-    let mut row_modifier = touch
-        .wash(
-            crate::glass::selection(
-                place.fill_max_width().padding_symmetric(4.0, 1.0),
-                ROW_RADIUS,
-                bg,
-                presence,
-            ),
+    let row_modifier = touch.wash(
+        crate::glass::selection(
+            place.fill_max_width().padding_symmetric(4.0, 1.0),
             ROW_RADIUS,
-            light,
-        )
-        .on_long_press("Chat actions", move || menu_cb())
-        .pointer_input(chat_id, move |scope| {
-            let menu = Rc::clone(&menu_secondary);
-            async move {
-                scope
-                    .await_pointer_event_scope(|await_scope| async move {
-                        loop {
-                            let ev = await_scope.await_pointer_event().await;
-                            if ev.kind == PointerEventKind::Down
-                                && ev.buttons.contains(PointerButton::Secondary)
-                            {
-                                menu();
-                            }
-                        }
-                    })
-                    .await;
-            }
-        });
+            bg,
+            presence,
+        ),
+        ROW_RADIUS,
+        light,
+    );
+    let mut row_modifier =
+        crate::list_actions::context_actions(row_modifier, chat_id, "Chat actions", on_menu);
     if is_drop_hover {
         row_modifier =
             row_modifier.border(1.5, palette.accent, RoundedCornerShape::uniform(ROW_RADIUS));

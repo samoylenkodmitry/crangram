@@ -716,6 +716,12 @@ pub(crate) fn handle_mark_read(c: &mut TelegramClient, chat: ChatId, max_id: Opt
 fn update_local_read_state(c: &mut TelegramClient, chat: ChatId, mark_all: bool, tl_max_id: i32) {
     let key = chat.stable_key();
     if mark_all {
+        if let Some(forum) = c.forum_topics.get_mut(&key) {
+            for row in &mut forum.rows {
+                row.read_max_id = row.read_max_id.max(row.top_message);
+                row.unread_count = 0;
+            }
+        }
         if let Some(latest_id) = c
             .messages
             .get(&key)

@@ -938,18 +938,8 @@ pub(crate) fn handle_mute_dialog(c: &mut TelegramClient, chat: ChatId, state: Mu
     if !chat.is_secret()
         && let Some(peer) = c.input_peer_for(chat)
     {
-        let req = functions::account::UpdateNotifySettings {
-            peer: enums::InputNotifyPeer::InputNotifyPeer(types::InputNotifyPeer { peer }),
-            settings: types::InputPeerNotifySettings {
-                show_previews: None,
-                silent: None,
-                mute_until: Some(until),
-                sound: None,
-                stories_muted: None,
-                stories_hide_sender: None,
-                stories_sound: None,
-            },
-        };
+        let target = enums::InputNotifyPeer::InputNotifyPeer(types::InputNotifyPeer { peer });
+        let req = super::mutes::request(target, until);
         if let Err(err) = c.link.send_rpc(&req) {
             log::debug!("failed to update notify settings: {err}");
         }
@@ -1145,6 +1135,14 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
     match upd {
         enums::Update::NewScheduledMessage(_) | enums::Update::DeleteScheduledMessages(_) => {
             super::scheduled::on_update(c, upd);
+        }
+        enums::Update::ReadChannelDiscussionInbox(u) => {
+            super::expressions::apply_topic_read(
+                c,
+                ChatId::Channel(u.channel_id),
+                u.top_msg_id,
+                u.read_max_id,
+            );
         }
         enums::Update::DialogUnreadMark(u) => super::dialog_mark::on_update(c, u),
         enums::Update::NotifySettings(u) => super::mutes::on_update(c, u, now_secs),

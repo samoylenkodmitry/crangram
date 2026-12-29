@@ -24,6 +24,7 @@ mod glass;
 mod glass_panel;
 mod header_blur;
 mod icons;
+mod list_actions;
 mod live_glass;
 mod media_album;
 mod media_cards;

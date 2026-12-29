@@ -59,6 +59,7 @@ use crate::{
         AccentIconButton, BrandMark, IconButtonSpec, IconKind, VectorIcon, VectorIconButton,
         VectorIconButtonWithModifier,
     },
+    list_actions::ActionChip,
     media_album::{AlbumBubbleData, MediaAlbumBubble},
     media_gallery::{
         MediaGalleryDialog, PhotoSaveCallback, collect_gallery_items, single_photo_gallery_item,
@@ -2699,7 +2700,7 @@ pub(crate) fn MessageActionsDialog(
             let read_by = read_by.clone();
             let preview = Rc::clone(&preview);
             Box(
-                Modifier::empty().fill_max_size().backdrop_blur(10.0.into()),
+                crate::list_actions::action_backdrop(),
                 BoxSpec::new().content_alignment(Alignment::CENTER),
                 move || {
                     Box(
@@ -3173,36 +3174,6 @@ pub(crate) fn rememberEntrance(
             })
     })
     .with(|entrance| *entrance)
-}
-
-#[composable]
-fn ActionChip(icon: IconKind, label: &'static str, fg: Color, on_click: impl Fn() + 'static) {
-    let touch = rememberTouch();
-    let row = touch.wash(
-        Modifier::empty()
-            .fill_max_width()
-            .height_in(44.0, f32::INFINITY),
-        14.0,
-        Color(fg.0, fg.1, fg.2, 0.15),
-    );
-    Row(
-        touch
-            .clickable(row, move |_: Point| on_click())
-            .padding_symmetric(10.0, 6.0),
-        RowSpec::new().vertical_alignment(VerticalAlignment::CenterVertically),
-        move || {
-            Text(
-                label,
-                Modifier::empty().weight(1.0),
-                text_style(15.0, FontWeight::MEDIUM, fg),
-            );
-            Box(
-                touch.lift(Modifier::empty(), 0.22),
-                BoxSpec::new(),
-                move || VectorIcon(icon, fg, 18.0),
-            );
-        },
-    );
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
