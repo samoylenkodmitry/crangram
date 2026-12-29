@@ -113,6 +113,7 @@ pub(crate) fn conversation() -> AppSnapshot {
         member_directory: None,
         jump_target_message_id: None,
         chat_info: None,
+        admin_log: Default::default(),
         active_sessions: vec![],
         sessions_loading: false,
         blocked: Default::default(),

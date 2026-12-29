@@ -1,5 +1,6 @@
 //! Cooperative pure-Rust Telegram client wired exclusively to Cranpose unified services.
 
+mod admin_log;
 mod auth;
 mod blocked;
 mod chat_info;
@@ -263,6 +264,18 @@ pub(crate) enum PendingRpc {
         request_id: u64,
         mode: polls::VoterLoadMode,
     },
+    GetAdminLogFull {
+        chat: ChatId,
+    },
+    GetAdminLog(Box<admin_log::AdminLogQueryPending>),
+    ToggleAntiSpam {
+        chat: ChatId,
+        setting: admin_log::AntiSpamSetting,
+    },
+    ReportAntiSpamFalsePositive {
+        chat: ChatId,
+        msg_id: i32,
+    },
     SendMedia {
         chat: ChatId,
         random_id: i64,
@@ -394,6 +407,8 @@ pub struct TelegramClient {
     pub(crate) jump_target_message_id: Option<i64>,
     calendar: Option<Arc<crate::CalendarPage>>,
     pub(crate) chat_info: Option<ChatInfoView>,
+    pub(crate) admin_log: crate::AdminLogState,
+    pub(crate) admin_log_user_cache: HashMap<i64, i64>,
     pub(crate) active_sessions: Vec<ActiveSessionSummary>,
     pub(crate) sessions_loading: bool,
     pub(crate) blocked: Arc<crate::model::BlockedPeers>,
@@ -580,6 +595,8 @@ impl TelegramClient {
             jump_target_message_id: None,
             calendar: None,
             chat_info: None,
+            admin_log: crate::AdminLogState::default(),
+            admin_log_user_cache: HashMap::new(),
             active_sessions: Vec::new(),
             sessions_loading: false,
             blocked: Default::default(),
@@ -1076,6 +1093,25 @@ impl TelegramClient {
             } => polls::handle_open_poll_voters(self, chat, message_id, option),
             ClientCommand::LoadMorePollVoters => polls::handle_load_more_poll_voters(self),
             ClientCommand::ClosePollVoters => polls::handle_close_poll_voters(self),
+            ClientCommand::OpenAdminLog {
+                chat,
+                query,
+                filter,
+                admin_ids,
+            } => admin_log::handle_open_or_filter(self, chat, query, filter, admin_ids),
+            ClientCommand::LoadMoreAdminLog { chat } => admin_log::handle_load_more(self, chat),
+            ClientCommand::CloseAdminLog => admin_log::handle_close(self),
+            ClientCommand::SetChannelAntiSpam { chat, enabled } => {
+                let setting = if enabled {
+                    admin_log::AntiSpamSetting::Enabled
+                } else {
+                    admin_log::AntiSpamSetting::Disabled
+                };
+                admin_log::handle_set_antispam(self, chat, setting);
+            }
+            ClientCommand::ReportAntiSpamFalsePositive { chat, msg_id } => {
+                admin_log::handle_report_false_positive(self, chat, msg_id);
+            }
         }
     }
 
@@ -1220,6 +1256,7 @@ impl TelegramClient {
                 dialog_mark::disconnected(self);
                 blocked::disconnected(self);
                 polls::on_disconnect(self);
+                admin_log::on_disconnect(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
                 self.dialogs_loading = false;
@@ -1379,6 +1416,18 @@ impl TelegramClient {
             }
             PendingRpc::GetPollVotes { request_id, mode } => {
                 polls::on_poll_votes(self, request_id, mode, body);
+            }
+            PendingRpc::GetAdminLogFull { chat } => {
+                admin_log::on_full_result(self, chat, body);
+            }
+            PendingRpc::GetAdminLog(pending) => {
+                admin_log::on_admin_log_result(self, *pending, body);
+            }
+            PendingRpc::ToggleAntiSpam { chat, setting } => {
+                admin_log::on_toggle_antispam_result(self, chat, setting, body, now_ms);
+            }
+            PendingRpc::ReportAntiSpamFalsePositive { chat, msg_id } => {
+                admin_log::on_report_false_positive_result(self, chat, msg_id, body);
             }
             PendingRpc::DownloadPart { job_id } => match enums::upload::File::from_bytes(body) {
                 Ok(file) => self.media.on_download_result(job_id, file),
@@ -1638,6 +1687,19 @@ impl TelegramClient {
             }
             PendingRpc::GetPollVotes { request_id, .. } => {
                 polls::on_poll_votes_rpc_error(self, request_id, &error);
+                return;
+            }
+            PendingRpc::GetAdminLogFull { chat } => {
+                admin_log::on_load_error(self, chat, &error);
+                return;
+            }
+            PendingRpc::GetAdminLog(pending) => {
+                admin_log::on_load_error(self, pending.chat, &error);
+                return;
+            }
+            PendingRpc::ToggleAntiSpam { chat, .. }
+            | PendingRpc::ReportAntiSpamFalsePositive { chat, .. } => {
+                admin_log::on_mutation_error(self, chat, &error);
                 return;
             }
             PendingRpc::GetAllStickers
@@ -2136,6 +2198,7 @@ impl TelegramClient {
 
         if mask.intersects(DirtySlices::CHAT_INFO) {
             self.cached_snapshot.chat_info = self.chat_info.clone();
+            self.cached_snapshot.admin_log = self.admin_log.clone();
         }
 
         if mask.intersects(DirtySlices::ACCOUNT_SETTINGS) {
@@ -2227,6 +2290,7 @@ fn empty_snapshot() -> AppSnapshot {
         member_directory: None,
         jump_target_message_id: None,
         chat_info: None,
+        admin_log: crate::AdminLogState::default(),
         active_sessions: Vec::new(),
         sessions_loading: false,
         blocked: Default::default(),

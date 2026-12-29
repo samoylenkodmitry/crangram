@@ -3,6 +3,7 @@
 #![deny(unsafe_code)]
 #![deny(missing_docs)]
 
+mod admin_log_dialog;
 mod app;
 mod arrivals;
 mod auth_view;

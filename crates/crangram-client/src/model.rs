@@ -1499,6 +1499,8 @@ pub struct AppSnapshot {
     pub jump_target_message_id: Option<i64>,
     /// Open chat/user/channel info sheet state, if any.
     pub chat_info: Option<ChatInfoView>,
+    /// Open supergroup/channel admin event log and antispam dialog state (`G07`).
+    pub admin_log: crate::AdminLogState,
     /// Active Telegram sessions loaded for Settings -> Devices.
     pub active_sessions: Vec<ActiveSessionSummary>,
     /// Whether active sessions are currently being fetched from Telegram.
@@ -2137,4 +2139,36 @@ pub enum ClientCommand {
     LoadMorePollVoters,
     /// Closes the active voter list modal.
     ClosePollVoters,
+    /// Opens or filters the channel/supergroup admin event log (`channels.getAdminLog`).
+    OpenAdminLog {
+        /// Target supergroup or broadcast channel.
+        chat: ChatId,
+        /// Optional text search query.
+        query: String,
+        /// Event category filter bitset.
+        filter: crate::AdminLogFilter,
+        /// Optional administrator user IDs to filter by (empty = all admins).
+        admin_ids: Vec<i64>,
+    },
+    /// Loads the next older page of admin log events using `max_id` pagination.
+    LoadMoreAdminLog {
+        /// Target supergroup or broadcast channel.
+        chat: ChatId,
+    },
+    /// Closes the admin event log modal.
+    CloseAdminLog,
+    /// Toggles Telegram Aggressive Anti-Spam (`channels.toggleAntiSpam`).
+    SetChannelAntiSpam {
+        /// Target supergroup.
+        chat: ChatId,
+        /// `true` enables Aggressive Anti-Spam.
+        enabled: bool,
+    },
+    /// Reports an automated anti-spam message deletion as a false positive (`channels.reportAntiSpamFalsePositive`).
+    ReportAntiSpamFalsePositive {
+        /// Target supergroup.
+        chat: ChatId,
+        /// Deleted message ID from the admin log.
+        msg_id: i32,
+    },
 }

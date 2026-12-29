@@ -16,6 +16,7 @@ mod support;
 mod tags;
 mod verification;
 
+mod admin_log;
 mod blocked;
 mod calendar;
 mod dialog_mark;
