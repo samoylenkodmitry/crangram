@@ -1,5 +1,7 @@
 // Conversation timeline pane with reversed layout, grouping, dividers, popovers, drafts, and composer.
 
+mod saved_sheet;
+
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeSet,
@@ -540,8 +542,16 @@ pub(crate) fn MessagePane(
         .collectAsStateWithLifecycle()
         .get()
         .is_some();
+    let profile_open = services
+        .get()
+        .telegram
+        .chat_info()
+        .collectAsStateWithLifecycle()
+        .get()
+        .is_some();
+    let conversation_visible = !discussion_open && !profile_open;
     let auto_focus = layout.auto_focus_composer
-        && !discussion_open
+        && conversation_visible
         && dialog.as_ref().is_none_or(|d| d.can_post);
     let cf_launch = composer_focus.clone();
     CollectFlow(
@@ -650,6 +660,8 @@ pub(crate) fn MessagePane(
 
     let is_active = state.active_chat == Some(chat_id);
     let msgs_slice = state.messages;
+    let saved_chat = is_active && msgs_slice.saved_chat == Some(chat_id);
+    let saved_browser = msgs_slice.saved_browser;
     let messages_arc = msgs_slice.active_messages;
     let is_group = matches!(chat_id, ChatId::Group(_) | ChatId::Channel(_));
     let is_broadcast_channel = dialog.as_ref().is_some_and(|d| d.is_channel);
@@ -693,6 +705,7 @@ pub(crate) fn MessagePane(
         .get();
     if let Some(day) = selected_day {
         crate::schedule_picker::HistoryCalendar(
+            crate::calendar_days::CalendarOwner::Chat(chat_id, vm),
             day,
             palette,
             move || vm.get().on_history_calendar(None),
@@ -847,7 +860,7 @@ pub(crate) fn MessagePane(
     // Viewport-based debounced read receipts: only advance read_inbox_max_id for messages
     // actually visible in the viewport after a brief dwell.
     let timeline_read = Rc::clone(&timeline);
-    let is_reading = is_active && !topics_open && !discussion_open;
+    let is_reading = is_active && !topics_open && conversation_visible;
     CollectFlow(
         (
             target,
@@ -1119,7 +1132,7 @@ pub(crate) fn MessagePane(
 
         Box(
             timeline_surface(
-                (!discussion_open).then_some(chat_id),
+                conversation_visible.then_some(chat_id),
                 top_chrome_h,
                 bottom_chrome_h,
             ),
@@ -1374,6 +1387,9 @@ pub(crate) fn MessagePane(
                     palette,
                     vm,
                 );
+                if saved_chat && !search_open {
+                    saved_sheet::SavedButton(vm, palette);
+                }
                 let last_error = rememberLatest(history_error.clone());
                 Unfolding(history_error.is_some(), move || {
                     let Some(message) = last_error.clone() else {
@@ -1552,6 +1568,9 @@ pub(crate) fn MessagePane(
         }
     });
 
+    if saved_chat && let Some(browser) = saved_browser {
+        saved_sheet::SavedSheet(browser, vm, palette);
+    }
     if pinned_list_open {
         crate::pinned_sheet::PinnedMessagesDialog(
             chat_id,
@@ -2616,6 +2635,17 @@ pub(crate) fn MessageItemRow(
                                     },
                                 );
                             }
+                            let text_first = matches!(&msg_body.attachment,Some(MessageAttachment::WebPage{layout,..}) if !layout.above);
+                            if text_first && !msg_body.text.is_empty() {
+                                RichMessageBody(
+                                    chat_id,
+                                    &msg_body,
+                                    revealed_spoilers,
+                                    palette,
+                                    vm,
+                                    media_vm,
+                                );
+                            }
                             if let Some(attachment) = msg_body.attachment.clone() {
                                 AttachmentView(
                                     AttachmentContext {
@@ -2634,7 +2664,7 @@ pub(crate) fn MessageItemRow(
                                     vm,
                                 );
                             }
-                            if !msg_body.text.is_empty() {
+                            if !text_first && !msg_body.text.is_empty() {
                                 RichMessageBody(
                                     chat_id,
                                     &msg_body,
@@ -3465,6 +3495,15 @@ pub(crate) fn ComposerArea(
         ColumnSpec::new(),
         move || {
             ComposerAutocompleteBar(composer_state, vm, palette);
+            if !chat_id.is_secret() {
+                crate::composer_preview::PreviewBar(
+                    chat_id,
+                    composer_state,
+                    has_pasted_rich,
+                    palette,
+                    vm,
+                );
+            }
             let editing = matches!(composer_mode, ComposerMode::Edit { .. });
             let delivery =
                 (delivery_mode != SendDeliveryMode::Normal && !editing).then_some(delivery_mode);

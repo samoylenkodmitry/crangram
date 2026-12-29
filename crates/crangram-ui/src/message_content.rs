@@ -717,13 +717,16 @@ pub(crate) fn AttachmentView(
             StickerAttachment(ctx.chat, ctx.message_id, alt, animated, bytes, palette);
         }
         MessageAttachment::WebPage {
+            layout,
             url,
             site_name,
             title,
             description,
             photo_bytes,
+            ..
         } => WebPageAttachment(
             WebPageViewData {
+                size: layout.size,
                 chat: ctx.chat,
                 message_id: ctx.message_id,
                 url,
