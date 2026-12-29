@@ -49,6 +49,7 @@ pub(crate) fn handle_set_api_credentials(
         c.mark_dirty();
         return;
     }
+    super::search_history::clear(c);
     c.phone_challenge = None;
     c.session.api_id = api_id;
     api_hash.trim().clone_into(&mut c.session.api_hash);
@@ -294,6 +295,7 @@ pub(crate) fn handle_log_out(c: &mut TelegramClient) {
 }
 
 pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
+    super::search_history::clear(c);
     c.phone_challenge = None;
     super::voip::handle_hangup_call(c);
     c.active_call = None;
@@ -339,7 +341,9 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     c.pinned_messages.clear();
     c.pinned_loaded.clear();
     c.in_chat_search = None;
+    c.saved_browser = None;
     c.member_directory = None;
+    c.calendar = None;
     c.jump_target_message_id = None;
     c.chat_info = None;
     c.inactivity = Default::default();
@@ -378,6 +382,7 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     c.registered_push_token = None;
     super::discussion::close(c);
     super::scheduled::switch_chat(c, None);
+    super::polls::clear_state(c);
     c.active_chat = None;
     if let Err(err) = clear_secrets() {
         log::warn!("failed to clear secret chats: {err}");
@@ -418,7 +423,9 @@ pub(crate) fn migrate_home_dc(c: &mut TelegramClient, target_dc: DcId) {
     super::chat_tools::disconnect_searches(c);
     super::expressions::disconnect_forums(c);
     super::dialog_mark::disconnected(c);
+    super::devices::disconnected(c);
     super::blocked::disconnected(c);
+    super::polls::on_disconnect(c);
     c.pending_rpcs.clear();
     c.connection = ConnectionStatus::Connecting;
     if let Err(err) = save_session(&c.session) {
@@ -731,6 +738,7 @@ fn finish_authorization(c: &mut TelegramClient, auth: enums::auth::Authorization
         return;
     };
     c.session.user_id = Some(rec.id);
+    c.recent_searches = super::search_history::RecentSearches::restore(&c.session);
     c.users.insert(rec.id, rec);
     c.phone_challenge = None;
     c.pending_password.zeroize();

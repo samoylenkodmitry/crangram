@@ -128,6 +128,32 @@ fn profile() -> crangram_client::AppSnapshot {
 }
 
 #[test]
+fn only_an_uncovered_conversation_marks_visible_messages_read() {
+    for (snapshot, visible) in [(profile(), false), (conversation(), true)] {
+        let time = Rc::new(coroflow::TestScheduler::new());
+        let receipts = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&receipts);
+        let mut robot = support::render_with_scheduler(
+            snapshot,
+            move |cmd| {
+                if let ClientCommand::MarkRead { chat: CHAT, max_id } = cmd {
+                    sink.borrow_mut().push(max_id);
+                }
+            },
+            Some(Rc::clone(&time)),
+        );
+        robot.wait_for_motion();
+        time.advance_until_idle();
+        robot.wait_for_idle();
+        assert_eq!(
+            !receipts.borrow().is_empty(),
+            visible,
+            "receipts: {receipts:?}"
+        );
+    }
+}
+
+#[test]
 fn profile_search_opens_the_visible_chat_search() {
     let snap = profile();
     let updates = coroflow::MutableStateFlow::new(snap.clone());

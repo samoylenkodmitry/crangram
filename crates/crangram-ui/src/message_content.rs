@@ -673,13 +673,16 @@ pub(crate) fn AttachmentView(
             StickerAttachment(ctx.chat, ctx.message_id, alt, animated, bytes, palette);
         }
         MessageAttachment::WebPage {
+            layout,
             url,
             site_name,
             title,
             description,
             photo_bytes,
+            ..
         } => WebPageAttachment(
             WebPageViewData {
+                size: layout.size,
                 chat: ctx.chat,
                 message_id: ctx.message_id,
                 url,
@@ -693,24 +696,32 @@ pub(crate) fn AttachmentView(
         ),
         MessageAttachment::Poll {
             question,
+            question_entities,
             options,
             total_voters,
             closed,
+            public_voters,
             quiz,
             multiple_choice,
+            creator,
             solution,
+            solution_entities,
             ..
         } => PollAttachment(
             PollViewData {
                 chat: ctx.chat,
                 message_id: ctx.message_id,
                 question,
+                question_entities,
                 options,
                 total_voters,
                 closed,
+                public_voters,
                 quiz,
                 multiple_choice,
+                creator,
                 solution,
+                solution_entities,
                 outgoing: ctx.outgoing,
             },
             palette,

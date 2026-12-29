@@ -78,8 +78,7 @@ fn new_chat_dialog_creates_group_channel_and_opens_telegram_link() {
     )));
 }
 
-#[test]
-fn settings_active_sessions_loads_and_terminates_remote_device() {
+fn settings_devices() -> crangram_client::AppSnapshot {
     let mut snap = conversation();
     snap.active_chat = None;
     snap.profile = Some(AccountProfile {
@@ -99,6 +98,9 @@ fn settings_active_sessions_loads_and_terminates_remote_device() {
         ActiveSessionSummary {
             hash: 0,
             current: true,
+            unconfirmed: false,
+            accepts_calls: true,
+            accepts_secret_chats: false,
             device_model: "MacBook Pro".into(),
             platform: "macOS".into(),
             app_name: "CranGram".into(),
@@ -110,6 +112,9 @@ fn settings_active_sessions_loads_and_terminates_remote_device() {
         ActiveSessionSummary {
             hash: 99_887,
             current: false,
+            unconfirmed: false,
+            accepts_calls: true,
+            accepts_secret_chats: false,
             device_model: "Old Laptop".into(),
             platform: "Linux".into(),
             app_name: "Telegram Desktop".into(),
@@ -119,6 +124,47 @@ fn settings_active_sessions_loads_and_terminates_remote_device() {
             date_active: 1_700_000_000,
         },
     ];
+    snap
+}
+
+#[test]
+fn a_new_login_needs_explicit_review_before_permissions_appear() {
+    let mut snap = settings_devices();
+    snap.active_sessions[1].unconfirmed = true;
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+
+    assert!(robot.find_by_tag("open-settings-btn").click());
+    robot.wait_for_motion();
+    tap_setting(&mut robot, "settings-sessions-toggle");
+
+    tap_setting(&mut robot, "session-manage-99887");
+    robot
+        .find_by_text("Do you recognize this login?")
+        .assert_exists();
+    assert!(!robot.find_by_tag("device-calls").exists());
+    assert!(!robot.find_by_tag("device-secret-chats").exists());
+    assert!(
+        !commands
+            .borrow()
+            .iter()
+            .any(|c| matches!(c, ClientCommand::ChangeDevice { .. }))
+    );
+    assert!(robot.find_by_tag("device-confirm-login").click());
+    robot.wait_for_motion();
+    assert!(commands.borrow().iter().any(|c| matches!(
+        c,
+        ClientCommand::ChangeDevice {
+            hash: 99_887,
+            setting: crangram_client::DeviceSetting::ConfirmLogin
+        }
+    )));
+}
+
+#[test]
+fn settings_active_sessions_loads_and_terminates_remote_device() {
+    let snap = settings_devices();
     let commands = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&commands);
     let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
@@ -135,9 +181,31 @@ fn settings_active_sessions_loads_and_terminates_remote_device() {
             .iter()
             .any(|cmd| matches!(cmd, ClientCommand::LoadActiveSessions))
     );
+    assert!(!robot.find_by_tag("session-manage-0").exists());
+    tap_setting(&mut robot, "session-manage-99887");
+    assert!(robot.find_by_tag("device-calls").click());
+    assert!(robot.find_by_tag("device-secret-chats").click());
+    robot.wait_for_motion();
+    for expected in [
+        crangram_client::DeviceSetting::Calls(false),
+        crangram_client::DeviceSetting::SecretChats(true),
+    ] {
+        assert!(commands.borrow().iter().any(
+            |c| matches!(c,ClientCommand::ChangeDevice{hash:99_887,setting} if *setting==expected)
+        ));
+    }
+    assert!(!robot.find_by_tag("device-confirm-login").exists());
     robot.find_by_text("Current").assert_exists();
     scroll_to(&mut robot, "session-terminate-99887", 600.0);
     assert!(robot.find_by_tag("session-terminate-99887").click());
+    robot.wait_for_motion();
+    assert!(
+        !commands
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::TerminateSession(_)))
+    );
+    assert!(robot.find_by_text("Sign out").click());
     robot.wait_for_motion();
 
     assert!(

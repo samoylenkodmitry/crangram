@@ -172,6 +172,11 @@ impl SettingsViewModel {
         self.telegram.dispatch(ClientCommand::LoadActiveSessions);
     }
 
+    pub(crate) fn on_device_setting(&self, hash: i64, setting: crangram_client::DeviceSetting) {
+        self.telegram
+            .dispatch(ClientCommand::ChangeDevice { hash, setting });
+    }
+
     pub(crate) fn on_terminate_session(&self, hash: i64) {
         self.telegram
             .dispatch(ClientCommand::TerminateSession(hash));
