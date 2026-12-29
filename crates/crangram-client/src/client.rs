@@ -263,6 +263,7 @@ pub(crate) enum PendingRpc {
         chat: ChatId,
         action: crate::DialogBatchAction,
     },
+    BatchClearChunk(Box<dialog_batch::BatchClearPending>),
     SendMedia {
         chat: ChatId,
         random_id: i64,
@@ -1412,6 +1413,9 @@ impl TelegramClient {
             } => {
                 dialog_batch::on_batch_item_result(self, batch_id, chat, action, body);
             }
+            PendingRpc::BatchClearChunk(pending) => {
+                dialog_batch::on_batch_clear_result(self, *pending, body, now_ms);
+            }
             PendingRpc::DownloadPart { job_id } => match enums::upload::File::from_bytes(body) {
                 Ok(file) => self.media.on_download_result(job_id, file),
                 Err(err) => {
@@ -1670,6 +1674,10 @@ impl TelegramClient {
             }
             PendingRpc::BatchDialogItem { batch_id, chat, .. } => {
                 dialog_batch::on_batch_item_error(self, batch_id, chat, &error);
+                return;
+            }
+            PendingRpc::BatchClearChunk(pending) => {
+                dialog_batch::on_batch_item_error(self, pending.batch_id, pending.chat, &error);
                 return;
             }
             PendingRpc::GetAllStickers

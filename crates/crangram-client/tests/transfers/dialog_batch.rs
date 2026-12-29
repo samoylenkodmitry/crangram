@@ -9,7 +9,7 @@ use crangram_tl::{
     api::{enums, functions, types},
 };
 
-use super::support::{Reply, SignedIn};
+use super::support::{Reply, SignedIn, blobs::lock};
 
 fn sample_user(id: i64, first_name: &str) -> enums::User {
     enums::User::User(Box::new(types::User {
@@ -503,4 +503,125 @@ fn pinned_reorder_limit_guard_and_batch_partial_failures() {
         .dispatch(ClientCommand::DismissDialogBatchSummary);
     app.client.tick();
     assert!(app.client.snapshot().dialog_batch.is_none());
+}
+
+#[test]
+fn batch_clear_loops_positive_offset_updates_pts_and_retains_newer_messages() {
+    type ClearBounds = Arc<Mutex<Vec<(i32, Option<i32>)>>>;
+    let delete_boundaries: ClearBounds = Arc::new(Mutex::new(Vec::new()));
+    let chunk_calls = Arc::new(Mutex::new(0usize));
+
+    let boundaries_dc = Arc::clone(&delete_boundaries);
+    let calls_dc = Arc::clone(&chunk_calls);
+
+    let mut app = SignedIn::new(move |body| {
+        if let Ok(req) = functions::messages::GetDialogs::from_bytes(body)
+            && req.folder_id != Some(1)
+        {
+            return Reply::Result(
+                enums::messages::Dialogs::Dialogs(Box::new(types::messages::Dialogs {
+                    dialogs: vec![sample_dialog(30, false, 0, 103)],
+                    messages: vec![sample_message(30, 103, 1_700_000_050, "Old message")],
+                    topics: None,
+                    chats: vec![],
+                    users: vec![sample_user(30, "Carol")],
+                }))
+                .to_bytes(),
+            );
+        }
+        if functions::messages::GetHistory::from_bytes(body).is_ok() {
+            return Reply::Result(
+                enums::messages::Messages::Messages(Box::new(types::messages::Messages {
+                    messages: vec![sample_message(30, 103, 1_700_000_050, "Old message")],
+                    topics: vec![],
+                    chats: vec![],
+                    users: vec![sample_user(30, "Carol")],
+                }))
+                .to_bytes(),
+            );
+        }
+        if let Ok(req) = functions::messages::DeleteHistory::from_bytes(body) {
+            lock(&boundaries_dc).push((req.max_id, req.max_date));
+            let mut calls = lock(&calls_dc);
+            *calls += 1;
+            if *calls == 1 {
+                // Deliver a newer message (ID 105) while chunk 1 returns a positive offset!
+                let arriving = enums::Updates::Updates(Box::new(types::Updates {
+                    updates: vec![enums::Update::NewMessage(types::UpdateNewMessage {
+                        message: sample_message(30, 105, 1_700_000_999, "Arrived mid-clear"),
+                        pts: 42,
+                        pts_count: 1,
+                    })],
+                    users: vec![sample_user(30, "Carol")],
+                    chats: vec![],
+                    date: 1_700_000_999,
+                    seq: 0,
+                }))
+                .to_bytes();
+                let first_chunk = types::messages::AffectedHistory {
+                    pts: 43,
+                    pts_count: 1,
+                    offset: 5,
+                }
+                .to_bytes();
+                return Reply::UpdateAndResult(arriving, first_chunk);
+            }
+            return Reply::Result(
+                types::messages::AffectedHistory {
+                    pts: 44,
+                    pts_count: 1,
+                    offset: 0,
+                }
+                .to_bytes(),
+            );
+        }
+        Reply::Silence
+    });
+
+    assert!(app.tick_until(|c| !c.snapshot().dialogs.is_empty()));
+    app.client
+        .dispatch(ClientCommand::OpenChat(Some(ChatId::User(30))));
+    app.client.tick();
+    assert!(app.tick_until(|c| { c.snapshot().active_messages.iter().any(|m| m.id == 103) }));
+
+    app.client.dispatch(ClientCommand::BatchDialogs {
+        action: DialogBatchAction::ClearHistory,
+        chats: vec![ChatId::User(30)],
+    });
+    app.client.tick();
+    assert!(app.tick_until(|c| {
+        c.snapshot()
+            .dialog_batch
+            .as_ref()
+            .is_some_and(|s| s.action == DialogBatchAction::ClearHistory && !s.in_progress)
+    }));
+
+    // Both chunks must use the exact fixed boundary captured at request time (max_id = 103, max_date = None).
+    assert_eq!(
+        *lock(&delete_boundaries),
+        vec![(103, None), (103, None)],
+        "chunked DeleteHistory must loop positive offset with fixed boundary"
+    );
+    let summary = app.client.snapshot().dialog_batch.expect("batch summary");
+    assert_eq!(summary.succeeded, 1);
+    assert!(summary.failed.is_empty());
+
+    // Old message 103 was removed, while newer message 105 that arrived mid-clear is retained!
+    let msgs = app.client.snapshot().active_messages;
+    assert!(!msgs.iter().any(|m| m.id == 103));
+    assert!(
+        msgs.iter()
+            .any(|m| m.id == 105 && m.text == "Arrived mid-clear"),
+        "newer message arriving during chunked clear must be retained: {msgs:?}"
+    );
+    assert_eq!(
+        app.client
+            .snapshot()
+            .dialogs
+            .iter()
+            .find(|d| d.id == ChatId::User(30))
+            .expect("carol dialog")
+            .preview,
+        "Arrived mid-clear"
+    );
 }

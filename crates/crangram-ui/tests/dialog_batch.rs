@@ -130,3 +130,66 @@ fn batch_partial_failure_summary_renders_reasons_and_dismisses() {
             .any(|cmd| matches!(cmd, ClientCommand::DismissDialogBatchSummary))
     );
 }
+
+#[test]
+fn swapping_selection_resets_clear_confirmation_even_at_same_count() {
+    let commands = Rc::new(RefCell::new(Vec::<ClientCommand>::new()));
+    let sink = Rc::clone(&commands);
+
+    let alice = ChatId::User(10);
+    let bob = ChatId::User(20);
+
+    let mut snap = conversation();
+    snap.active_chat = None;
+    snap.folders = vec![FolderTab {
+        id: 0,
+        title: "All Chats".into(),
+        unread_count: 0,
+    }];
+    snap.dialogs = vec![
+        dialog_row(alice, "Alice", false, 0),
+        dialog_row(bob, "Bob", false, 0),
+    ];
+
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+
+    // Enter multi-select with Alice selected (count = 1), arm Clear confirmation.
+    assert!(robot.find_by_text("Alice").long_press());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("dialog-action-select").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("dialog-batch-clear").click());
+    robot.wait_for_motion();
+    robot
+        .find_by_tag("dialog-batch-clear-confirm")
+        .assert_exists();
+
+    // Swap selection from {Alice} to {Bob} (same selection size 1 -> 2 -> 1):
+    // confirmation must reset so Bob cannot inherit Alice's Clear confirmation.
+    assert!(robot.find_by_text("Bob").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_text("Alice").click());
+    robot.wait_for_motion();
+    robot.find_by_text("1 selected").assert_exists();
+    assert!(!robot.find_by_tag("dialog-batch-clear-confirm").exists());
+    robot.find_by_tag("dialog-batch-clear").assert_exists();
+
+    // Arming Clear on Bob now requires a fresh click before confirmation appears.
+    assert!(robot.find_by_tag("dialog-batch-clear").click());
+    robot.wait_for_motion();
+    assert!(
+        !commands
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::BatchDialogs { .. }))
+    );
+    assert!(robot.find_by_tag("dialog-batch-clear-confirm").click());
+    robot.wait_for_motion();
+    assert!(commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::BatchDialogs {
+            action: DialogBatchAction::ClearHistory,
+            chats,
+        } if chats == &[bob]
+    )));
+}

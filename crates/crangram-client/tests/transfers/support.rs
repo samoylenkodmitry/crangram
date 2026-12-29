@@ -40,6 +40,8 @@ const INIT_LEN: usize = 64;
 pub(crate) enum Reply {
     /// A server update rather than an RPC result.
     Update(Vec<u8>),
+    /// Sends a server update before the RPC result on the same response frame.
+    UpdateAndResult(Vec<u8>, Vec<u8>),
     /// It sends the bytes of a result.
     Result(Vec<u8>),
     /// It sends an error with this code and this name.
@@ -182,6 +184,10 @@ impl Connection {
         let reply = (self.answer.lock().unwrap_or_else(PoisonError::into_inner))(query);
         let result = match reply {
             Reply::Update(bytes) => return self.reply(salt, session, &bytes),
+            Reply::UpdateAndResult(update, bytes) => {
+                self.reply(salt, session, &update);
+                bytes
+            }
             Reply::Result(bytes) => bytes,
             Reply::Error(code, name) => {
                 let mut error = TlWriter::new();

@@ -34,7 +34,9 @@ pub(crate) fn DialogBatchBar(
     if selected.is_empty() {
         return;
     }
-    let confirm_clear = rememberMutableStateOf(|| false);
+    let confirmed_clear_for = rememberMutableStateOf(|| None::<BTreeSet<ChatId>>);
+    let is_clear_confirmed = confirmed_clear_for.get().as_ref() == Some(&selected);
+    let selected_for_confirm = selected.clone();
     let count = selected.len();
     let ordered: Vec<ChatId> = visible_dialogs
         .iter()
@@ -102,7 +104,7 @@ pub(crate) fn DialogBatchBar(
                         palette.text_secondary,
                         Modifier::empty().test_tag("dialog-batch-cancel"),
                         move || {
-                            confirm_clear.set(false);
+                            confirmed_clear_for.set(None);
                             selected_chats.set(BTreeSet::new());
                         },
                     );
@@ -113,6 +115,7 @@ pub(crate) fn DialogBatchBar(
             let mute_chats = ordered_mute.clone();
             let read_chats = ordered_read.clone();
             let clear_chats = ordered_clear.clone();
+            let confirm_selection = selected_for_confirm.clone();
             FlowRow(
                 Modifier::empty().fill_max_width(),
                 FlowSpec::new()
@@ -127,7 +130,7 @@ pub(crate) fn DialogBatchBar(
                         !busy,
                         Modifier::empty().test_tag("dialog-batch-archive"),
                         move || {
-                            confirm_clear.set(false);
+                            confirmed_clear_for.set(None);
                             vm.get()
                                 .on_batch_dialogs(archive_action, archive_click.clone());
                             selected_chats.set(BTreeSet::new());
@@ -141,7 +144,7 @@ pub(crate) fn DialogBatchBar(
                         !busy,
                         Modifier::empty().test_tag("dialog-batch-mute"),
                         move || {
-                            confirm_clear.set(false);
+                            confirmed_clear_for.set(None);
                             vm.get().on_batch_dialogs(mute_action, mute_click.clone());
                             selected_chats.set(BTreeSet::new());
                         },
@@ -154,13 +157,13 @@ pub(crate) fn DialogBatchBar(
                         !busy,
                         Modifier::empty().test_tag("dialog-batch-mark-read"),
                         move || {
-                            confirm_clear.set(false);
+                            confirmed_clear_for.set(None);
                             vm.get()
                                 .on_batch_dialogs(DialogBatchAction::MarkRead, read_click.clone());
                             selected_chats.set(BTreeSet::new());
                         },
                     );
-                    if confirm_clear.get() {
+                    if is_clear_confirmed {
                         let clear_click = clear_chats.clone();
                         PillButtonEnabled(
                             format!("Confirm clear ({count})"),
@@ -169,7 +172,7 @@ pub(crate) fn DialogBatchBar(
                             !busy,
                             Modifier::empty().test_tag("dialog-batch-clear-confirm"),
                             move || {
-                                confirm_clear.set(false);
+                                confirmed_clear_for.set(None);
                                 vm.get().on_batch_dialogs(
                                     DialogBatchAction::ClearHistory,
                                     clear_click.clone(),
@@ -178,13 +181,14 @@ pub(crate) fn DialogBatchBar(
                             },
                         );
                     } else {
+                        let target_selection = confirm_selection.clone();
                         PillButtonEnabled(
                             "Clear".to_owned(),
                             palette.sidebar_bg,
                             palette.danger_red,
                             !busy,
                             Modifier::empty().test_tag("dialog-batch-clear"),
-                            move || confirm_clear.set(true),
+                            move || confirmed_clear_for.set(Some(target_selection.clone())),
                         );
                     }
                 },

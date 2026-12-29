@@ -158,6 +158,17 @@ pub(crate) struct BatchArchivePending {
     pub(crate) can_split: bool,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct BatchClearPending {
+    pub(crate) batch_id: u64,
+    pub(crate) chat: ChatId,
+    pub(crate) max_id: i32,
+    pub(crate) max_date: Option<i32>,
+    pub(crate) step: u16,
+}
+
+const MAX_CLEAR_HISTORY_CHUNKS: u16 = 64;
+
 pub(crate) fn on_toggle_pin_result(c: &mut TelegramClient, pending: TogglePinPending, body: &[u8]) {
     if matches!(bool::from_bytes(body), Ok(true)) {
         return;
@@ -456,7 +467,7 @@ pub(crate) fn handle_batch_dialogs(
         DialogBatchAction::ClearHistory => {
             for chat in targets {
                 if chat.is_secret() {
-                    apply_local_clear_history(c, chat);
+                    apply_local_clear_history(c, chat, None, None);
                     batch.succeeded += 1;
                     continue;
                 }
@@ -614,7 +625,7 @@ pub(crate) fn on_batch_item_result(
                 let _ = c.link.send_rpc(&clear_mark);
             }
         }
-        DialogBatchAction::ClearHistory => apply_local_clear_history(c, chat),
+        DialogBatchAction::ClearHistory => apply_local_clear_history(c, chat, None, None),
         DialogBatchAction::Archive | DialogBatchAction::Unarchive => {}
     }
 
@@ -635,6 +646,67 @@ pub(crate) fn on_batch_item_error(
     error: &RpcErrorInfo,
 ) {
     record_item_failure(c, batch_id, chat, format_rpc_error(error));
+}
+
+pub(crate) fn on_batch_clear_result(
+    c: &mut TelegramClient,
+    pending: BatchClearPending,
+    body: &[u8],
+    now_ms: u64,
+) {
+    if let Ok(hist) = types::messages::AffectedHistory::from_bytes(body) {
+        match pending.chat {
+            ChatId::Channel(channel_id) => sync::record_channel_pts(c, channel_id, hist.pts),
+            _ => c.sync.apply_pts(hist.pts),
+        }
+        if hist.offset > 0 {
+            if pending.step.saturating_add(1) >= MAX_CLEAR_HISTORY_CHUNKS {
+                record_item_failure(
+                    c,
+                    pending.batch_id,
+                    pending.chat,
+                    "Clear history exceeded server chunk limit; retry to finish".into(),
+                );
+                return;
+            }
+            let next = BatchClearPending {
+                step: pending.step.saturating_add(1),
+                ..pending
+            };
+            if let Err(reason) = send_clear_chunk(c, next.clone()) {
+                record_item_failure(c, next.batch_id, next.chat, reason);
+            }
+            return;
+        }
+        finish_batch_clear(c, pending);
+        return;
+    }
+
+    if enums::Updates::from_bytes(body).is_ok() {
+        sync::handle_updates_bytes(c, body, now_ms);
+        finish_batch_clear(c, pending);
+        return;
+    }
+
+    record_item_failure(
+        c,
+        pending.batch_id,
+        pending.chat,
+        "Telegram rejected the clear history request".into(),
+    );
+}
+
+fn finish_batch_clear(c: &mut TelegramClient, pending: BatchClearPending) {
+    let max_id_bound = (pending.max_id > 0).then_some(i64::from(pending.max_id));
+    apply_local_clear_history(c, pending.chat, max_id_bound, pending.max_date);
+    sync::recompute_folder_unreads(c);
+    if let Some(batch) = c.dialog_batch.as_mut()
+        && batch.id == pending.batch_id
+    {
+        batch.pending = batch.pending.saturating_sub(1);
+        batch.succeeded += 1;
+    }
+    c.mark_dirty_slices(DirtySlices::DIALOGS.union(DirtySlices::MESSAGES));
 }
 
 pub(crate) fn handle_dismiss_summary(c: &mut TelegramClient) {
@@ -671,6 +743,9 @@ pub(crate) fn on_disconnect(c: &mut TelegramClient) {
             }
             PendingRpc::BatchDialogItem { batch_id, chat, .. } => {
                 batch_failures.push((*batch_id, *chat));
+            }
+            PendingRpc::BatchClearChunk(pending) => {
+                batch_failures.push((pending.batch_id, pending.chat));
             }
             _ => {}
         }
@@ -786,77 +861,92 @@ fn dispatch_batch_clear_history(
     batch: &mut ActiveDialogBatch,
 ) {
     let key = chat.stable_key();
-    match chat {
+    if matches!(chat, ChatId::Channel(_))
+        && c.dialogs
+            .get(&key)
+            .is_some_and(|d| d.is_channel && !d.can_post)
+    {
+        batch.failed.push(DialogBatchFailure {
+            chat_id: chat,
+            title: chat_title(c, chat),
+            reason: "Broadcast channel history cannot be cleared".into(),
+        });
+        return;
+    }
+
+    let max_msg_id = c
+        .messages
+        .get(&key)
+        .and_then(|list| list.iter().filter_map(|m| i32::try_from(m.id).ok()).max())
+        .unwrap_or(0)
+        .max(c.dialog_read_inbox_max_id.get(&key).copied().unwrap_or(0));
+    let max_date = (max_msg_id == 0).then(|| {
+        let now_secs = cranpose_services::unix_time_secs() as i32;
+        c.dialogs
+            .get(&key)
+            .map_or(now_secs, |d| d.last_date.max(now_secs))
+    });
+
+    let pending = BatchClearPending {
+        batch_id,
+        chat,
+        max_id: max_msg_id,
+        max_date,
+        step: 0,
+    };
+    match send_clear_chunk(c, pending) {
+        Ok(()) => batch.pending += 1,
+        Err(reason) => batch.failed.push(DialogBatchFailure {
+            chat_id: chat,
+            title: chat_title(c, chat),
+            reason,
+        }),
+    }
+}
+
+fn send_clear_chunk(c: &mut TelegramClient, pending: BatchClearPending) -> Result<(), String> {
+    match pending.chat {
         ChatId::Channel(cid) => {
-            let is_broadcast_readonly = c
-                .dialogs
-                .get(&key)
-                .is_some_and(|d| d.is_channel && !d.can_post);
-            if is_broadcast_readonly {
-                batch.failed.push(DialogBatchFailure {
-                    chat_id: chat,
-                    title: chat_title(c, chat),
-                    reason: "Broadcast channel history cannot be cleared".into(),
-                });
-                return;
-            }
             let Some(access_hash) = c.chats.get(&cid).map(|r| r.access_hash) else {
-                batch.failed.push(DialogBatchFailure {
-                    chat_id: chat,
-                    title: chat_title(c, chat),
-                    reason: "Channel peer is unavailable".into(),
-                });
-                return;
+                return Err("Channel peer is unavailable".into());
             };
-            let max_id = c
-                .messages
-                .get(&key)
-                .and_then(|list| list.last())
-                .map_or(0, |m| m.id as i32);
             let req = functions::channels::DeleteHistory {
                 for_everyone: false,
                 channel: enums::InputChannel::InputChannel(types::InputChannel {
                     channel_id: cid,
                     access_hash,
                 }),
-                max_id,
+                max_id: pending.max_id,
             };
-            send_batch_item(
-                c,
-                batch_id,
-                chat,
-                DialogBatchAction::ClearHistory,
+            tracked_rpc(
+                &mut c.link,
+                &mut c.pending_rpcs,
                 &req,
-                batch,
-            );
+                PendingRpc::BatchClearChunk(Box::new(pending)),
+            )
+            .map(|_| ())
         }
         ChatId::User(_) | ChatId::Group(_) => {
-            let Some(peer) = c.input_peer_for(chat) else {
-                batch.failed.push(DialogBatchFailure {
-                    chat_id: chat,
-                    title: chat_title(c, chat),
-                    reason: "Chat peer is unavailable".into(),
-                });
-                return;
+            let Some(peer) = c.input_peer_for(pending.chat) else {
+                return Err("Chat peer is unavailable".into());
             };
             let req = functions::messages::DeleteHistory {
                 just_clear: true,
                 revoke: false,
                 peer,
-                max_id: 0,
+                max_id: pending.max_id,
                 min_date: None,
-                max_date: None,
+                max_date: pending.max_date,
             };
-            send_batch_item(
-                c,
-                batch_id,
-                chat,
-                DialogBatchAction::ClearHistory,
+            tracked_rpc(
+                &mut c.link,
+                &mut c.pending_rpcs,
                 &req,
-                batch,
-            );
+                PendingRpc::BatchClearChunk(Box::new(pending)),
+            )
+            .map(|_| ())
         }
-        ChatId::Secret(_) => {}
+        ChatId::Secret(_) => Ok(()),
     }
 }
 
@@ -923,14 +1013,41 @@ fn apply_local_mark_read(c: &mut TelegramClient, chat: ChatId) {
     }
 }
 
-fn apply_local_clear_history(c: &mut TelegramClient, chat: ChatId) {
+fn apply_local_clear_history(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    max_id_bound: Option<i64>,
+    max_date_bound: Option<i32>,
+) {
     let key = chat.stable_key();
-    c.messages.insert(key, Vec::new());
-    super::pinned::clear_chat(c, key);
+    let retained_preview: Option<(String, i32)> = match (max_id_bound, max_date_bound) {
+        (Some(max_id), _) => {
+            let list = c.messages.entry(key).or_default();
+            list.retain(|msg| msg.id > max_id);
+            list.last().map(|m| (m.text.clone(), m.date))
+        }
+        (None, Some(max_date)) => {
+            let list = c.messages.entry(key).or_default();
+            list.retain(|msg| msg.date > max_date);
+            list.last().map(|m| (m.text.clone(), m.date))
+        }
+        (None, None) => {
+            c.messages.insert(key, Vec::new());
+            None
+        }
+    };
+    if retained_preview.is_none() {
+        super::pinned::clear_chat(c, key);
+    }
     if let Some(dialog) = c.dialogs.get_mut(&key) {
-        dialog.preview.clear();
-        dialog.unread_count = 0;
-        dialog.unread_mark = false;
+        if let Some((preview, date)) = retained_preview {
+            dialog.preview = preview;
+            dialog.last_date = date;
+        } else {
+            dialog.preview.clear();
+            dialog.unread_count = 0;
+            dialog.unread_mark = false;
+        }
     }
 }
 
