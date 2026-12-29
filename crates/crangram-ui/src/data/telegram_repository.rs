@@ -163,6 +163,7 @@ struct TelegramRepositoryInner {
     active_chat: MutableStateFlow<Option<ChatId>>,
     discussion: MutableStateFlow<Option<Arc<Discussion>>>,
     outbox: MutableStateFlow<Option<Arc<ScheduledOutbox>>>,
+    poll_voters: MutableStateFlow<Option<crangram_client::PollVotersState>>,
     scheduled_send: MutableStateFlow<ScheduledSend>,
     can_send_when_online: MutableStateFlow<bool>,
     chat_info: MutableStateFlow<Option<ChatInfoView>>,
@@ -194,6 +195,7 @@ impl TelegramRepository {
         let dialogs = dialogs_slice_from(client.snapshot_ref());
         let active_chat = client.snapshot_ref().active_chat;
         let outbox = client.snapshot_ref().outbox.clone();
+        let poll_voters = client.snapshot_ref().poll_voters.clone();
         let scheduled_send = client.snapshot_ref().scheduled_send;
         let can_send_when_online = client.snapshot_ref().can_send_when_online;
         let discussion = client.snapshot_ref().discussion.clone();
@@ -217,6 +219,7 @@ impl TelegramRepository {
                 active_chat: MutableStateFlow::new(active_chat),
                 discussion: MutableStateFlow::new(discussion),
                 outbox: MutableStateFlow::new(outbox),
+                poll_voters: MutableStateFlow::new(poll_voters),
                 scheduled_send: MutableStateFlow::new(scheduled_send),
                 can_send_when_online: MutableStateFlow::new(can_send_when_online),
                 chat_info: MutableStateFlow::new(chat_info),
@@ -249,6 +252,7 @@ impl TelegramRepository {
                 active_chat: MutableStateFlow::new(initial.active_chat),
                 discussion: MutableStateFlow::new(initial.discussion.clone()),
                 outbox: MutableStateFlow::new(initial.outbox.clone()),
+                poll_voters: MutableStateFlow::new(initial.poll_voters.clone()),
                 scheduled_send: MutableStateFlow::new(initial.scheduled_send),
                 can_send_when_online: MutableStateFlow::new(initial.can_send_when_online),
                 chat_info: MutableStateFlow::new(initial.chat_info.clone()),
@@ -368,6 +372,7 @@ impl TelegramRepository {
         }
         if dirty.intersects(DirtySlices::MESSAGES) {
             self.inner.messages.set(messages_slice_from(snap));
+            self.inner.poll_voters.set(snap.poll_voters.clone());
         }
         if dirty.intersects(DirtySlices::SCHEDULED) {
             self.inner.outbox.set(snap.outbox.clone());
@@ -432,6 +437,10 @@ impl TelegramRepository {
 
     pub(crate) fn outbox(&self) -> StateFlow<Option<Arc<ScheduledOutbox>>> {
         self.inner.outbox.as_state_flow()
+    }
+
+    pub(crate) fn poll_voters(&self) -> StateFlow<Option<crangram_client::PollVotersState>> {
+        self.inner.poll_voters.as_state_flow()
     }
 
     pub(crate) fn can_send_when_online(&self) -> StateFlow<bool> {

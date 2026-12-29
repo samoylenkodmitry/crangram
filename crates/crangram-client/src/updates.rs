@@ -2039,14 +2039,17 @@ pub fn build_poll_attachment(
     results: &types::PollResults,
 ) -> MessageAttachment {
     let voters_list = results.results.as_deref().unwrap_or(&[]);
+    let question_entities = parse_entities(&poll.question.text, &poll.question.entities);
     let options = poll
         .answers
         .iter()
         .filter_map(|ans| match ans {
             enums::PollAnswer::PollAnswer(a) => {
                 let tally = voters_list.iter().find(|v| v.option == a.option);
+                let entities = parse_entities(&a.text.text, &a.text.entities);
                 Some(PollOptionView {
                     text: a.text.text.clone(),
+                    entities,
                     option: a.option.clone(),
                     voters: tally.and_then(|v| v.voters),
                     chosen: tally.is_some_and(|v| v.chosen),
@@ -2056,15 +2059,25 @@ pub fn build_poll_attachment(
             enums::PollAnswer::InputPollAnswer(_) => None,
         })
         .collect();
+    let solution = results.solution.clone().filter(|s| !s.is_empty());
+    let solution_entities = solution
+        .as_deref()
+        .zip(results.solution_entities.as_deref())
+        .map_or_else(Vec::new, |(text, ents)| parse_entities(text, ents));
     MessageAttachment::Poll {
         poll_id: poll.id,
         question: poll.question.text.clone(),
+        question_entities,
         options,
         total_voters: results.total_voters.unwrap_or(0),
         closed: poll.closed,
+        public_voters: poll.public_voters,
         quiz: poll.quiz,
         multiple_choice: poll.multiple_choice,
-        solution: results.solution.clone().filter(|s| !s.is_empty()),
+        creator: poll.creator,
+        poll_hash: poll.hash,
+        solution,
+        solution_entities,
     }
 }
 

@@ -42,6 +42,7 @@ use crate::{
         EmptyChatPlaceholder, MessagePane, MessagePaneDeps, MessagePaneDrop, MessagePaneLayout,
     },
     motion::{Entrance, Unfolding, entering, rememberLatest, screen_fade},
+    poll_dialogs::PollVotersSlot,
     presentation::{
         AppEvent, AppMessages, AttachmentKind, CallPresentation, CallViewModel, GlassPanel,
         GlassViewModel, MediaPlayerViewModel,
@@ -626,6 +627,7 @@ fn AuthorizedShell(
             VideoPlayerSlot(media_vm, colors);
             ChatInfoSlot(services, messages, media_vm, colors);
             ScheduledSlot(services, colors);
+            PollVotersSlot(services, colors);
             CallOverlaySlot(call_vm, CallPresentation::FullScreen, colors);
             if show_settings.get() {
                 ViewModelStoreOwner(move || {

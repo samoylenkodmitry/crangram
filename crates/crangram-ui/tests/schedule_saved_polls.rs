@@ -7,7 +7,8 @@ use std::{cell::RefCell, rc::Rc};
 mod support;
 
 use crangram_client::{
-    AccountProfile, ChatId, ClientCommand, MessageAttachment, PollOptionView, SendDeliveryMode,
+    AccountProfile, ChatId, ClientCommand, MessageAttachment, PollOptionView, PollVoterEntry,
+    PollVotersState, SendDeliveryMode, TextSpan, TextStyleKind,
 };
 use cranpose::prelude::ImeAction;
 use support::{CHAT, conversation, render};
@@ -65,9 +66,15 @@ fn multi_choice_poll_submits_all_picked_options_and_quiz_shows_explanation() {
     snap.active_messages[0].attachment = Some(MessageAttachment::Poll {
         poll_id: 77,
         question: "Pick languages".into(),
+        question_entities: vec![],
         options: vec![
             PollOptionView {
                 text: "Rust".into(),
+                entities: vec![TextSpan {
+                    start: 0,
+                    end: 4,
+                    kind: TextStyleKind::Bold,
+                }],
                 option: b"0".to_vec(),
                 voters: None,
                 chosen: false,
@@ -75,6 +82,7 @@ fn multi_choice_poll_submits_all_picked_options_and_quiz_shows_explanation() {
             },
             PollOptionView {
                 text: "WGSL".into(),
+                entities: vec![],
                 option: b"1".to_vec(),
                 voters: None,
                 chosen: false,
@@ -83,9 +91,13 @@ fn multi_choice_poll_submits_all_picked_options_and_quiz_shows_explanation() {
         ],
         total_voters: 0,
         closed: false,
+        public_voters: true,
         quiz: false,
         multiple_choice: true,
+        creator: true,
+        poll_hash: 42,
         solution: None,
+        solution_entities: vec![],
     });
     let commands = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&commands);
@@ -114,8 +126,10 @@ fn answered_quiz_shows_explanation_and_hides_retract() {
     quiz_snap.active_messages[0].attachment = Some(MessageAttachment::Poll {
         poll_id: 78,
         question: "2 + 2?".into(),
+        question_entities: vec![],
         options: vec![PollOptionView {
             text: "4".into(),
+            entities: vec![],
             option: b"0".to_vec(),
             voters: Some(5),
             chosen: true,
@@ -123,14 +137,201 @@ fn answered_quiz_shows_explanation_and_hides_retract() {
         }],
         total_voters: 5,
         closed: false,
+        public_voters: true,
         quiz: true,
         multiple_choice: false,
+        creator: true,
+        poll_hash: 55,
         solution: Some("Basic arithmetic!".into()),
+        solution_entities: vec![TextSpan {
+            start: 0,
+            end: 5,
+            kind: TextStyleKind::Bold,
+        }],
     });
-    let mut quiz_robot = render(quiz_snap, |_| {});
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut quiz_robot = render(quiz_snap, move |cmd| sink.borrow_mut().push(cmd));
     quiz_robot.find_by_tag("poll-quiz-solution").assert_exists();
     quiz_robot.find_by_text("Basic arithmetic!").assert_exists();
     assert!(!quiz_robot.find_by_tag("poll-retract-vote").exists());
+    assert!(quiz_robot.find_by_tag("poll-voters-btn").click());
+    quiz_robot.wait_for_motion();
+    assert!(quiz_robot.find_by_tag("poll-refresh-btn").click());
+    quiz_robot.wait_for_motion();
+    // First tap on Stop poll asks for confirmation without dispatching ClosePoll.
+    assert!(quiz_robot.find_by_tag("poll-close-btn").click());
+    quiz_robot.wait_for_motion();
+    assert!(
+        !commands
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::ClosePoll { .. }))
+    );
+    assert!(quiz_robot.find_by_tag("poll-close-cancel-btn").click());
+    quiz_robot.wait_for_motion();
+    assert!(quiz_robot.find_by_tag("poll-close-btn").click());
+    quiz_robot.wait_for_motion();
+    assert!(quiz_robot.find_by_tag("poll-close-confirm-btn").click());
+    quiz_robot.wait_for_motion();
+    assert!(commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::OpenPollVoters {
+            chat,
+            message_id: 1,
+            option: None,
+        } if *chat == CHAT
+    )));
+    assert!(commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::RefreshPollResults {
+            chat,
+            message_id: 1,
+        } if *chat == CHAT
+    )));
+    assert!(commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::ClosePoll {
+            chat,
+            message_id: 1,
+        } if *chat == CHAT
+    )));
+}
+
+#[test]
+fn poll_composer_validates_and_creates_quiz_from_attach_tray_on_narrow_screen() {
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(conversation(), move |cmd| sink.borrow_mut().push(cmd));
+    robot.set_viewport(320, 640);
+    robot.wait_for_motion();
+
+    assert!(robot.find_by_tag("composer-attach-btn").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("composer-attach-poll").click());
+    robot.wait_for_motion();
+    robot.find_by_tag("poll-composer-dialog").assert_exists();
+
+    // Tapping disabled submit with empty question must neither submit nor dismiss modal.
+    let before = commands.borrow().len();
+    let _ = robot.find_by_tag("poll-create-submit").click();
+    robot.wait_for_motion();
+    assert_eq!(commands.borrow().len(), before);
+    robot.find_by_tag("poll-composer-dialog").assert_exists();
+
+    // Fill question, two options, toggle public + quiz mode, mark option 1, enter explanation.
+    assert!(robot.find_by_tag("poll-question-input").click());
+    assert!(robot.shell_mut().on_paste("Best UI toolkit?"));
+    assert!(robot.find_by_tag("poll-option-input-0").click());
+    assert!(robot.shell_mut().on_paste("Other"));
+    assert!(robot.find_by_tag("poll-option-input-1").click());
+    assert!(robot.shell_mut().on_paste("**Cranpose**"));
+    assert!(robot.find_by_tag("poll-toggle-anonymous").click());
+    assert!(robot.find_by_tag("poll-toggle-quiz").click());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("poll-toggle-multiple").exists());
+    assert!(robot.find_by_tag("poll-correct-1").click());
+    assert!(robot.find_by_tag("poll-solution-input").click());
+    assert!(robot.shell_mut().on_paste("Pure Rust!"));
+    robot.wait_for_motion();
+
+    assert!(robot.find_by_tag("poll-create-submit").click());
+    robot.wait_for_motion();
+
+    assert!(
+        commands.borrow().iter().any(|cmd| matches!(
+            cmd,
+            ClientCommand::CreatePoll(draft)
+                if draft.chat == CHAT
+                    && draft.question == "Best UI toolkit?"
+                    && draft.options == ["Other", "**Cranpose**"]
+                    && !draft.anonymous
+                    && draft.quiz
+                    && !draft.multiple_choice
+                    && draft.correct_option == Some(1)
+                    && draft.solution == "Pure Rust!"
+        )),
+        "expected CreatePoll draft, got: {:?}",
+        commands.borrow()
+    );
+}
+
+#[test]
+fn poll_voters_dialog_filters_paginates_and_opens_voter_profile() {
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut snap = conversation();
+    snap.poll_voters = Some(PollVotersState {
+        chat: CHAT,
+        message_id: 9,
+        poll_id: 99,
+        question: "Ship tonight?".into(),
+        options: vec![
+            PollOptionView {
+                text: "Yes".into(),
+                entities: vec![],
+                option: b"0".to_vec(),
+                voters: Some(2),
+                chosen: true,
+                correct: false,
+            },
+            PollOptionView {
+                text: "Later".into(),
+                entities: vec![],
+                option: b"1".to_vec(),
+                voters: Some(1),
+                chosen: false,
+                correct: false,
+            },
+        ],
+        selected_option: None,
+        total_count: 3,
+        voters: vec![PollVoterEntry {
+            chat: ChatId::User(501),
+            name: "Alice".into(),
+            username: Some("alice".into()),
+            option_labels: vec!["Yes".into()],
+            date_label: "12:05".into(),
+            avatar_color: 1,
+            avatar_bytes: None,
+        }],
+        next_offset: Some("cur-2".into()),
+        loading: false,
+        error: None,
+    });
+
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+    robot.set_viewport(320, 640);
+    robot.wait_for_motion();
+
+    robot.find_by_tag("poll-voters-dialog").assert_exists();
+    assert!(robot.find_by_tag("poll-voters-filter-1").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("poll-voters-load-more").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("poll-voter-row-0").click());
+    robot.wait_for_motion();
+
+    assert!(commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::OpenPollVoters {
+            chat,
+            message_id: 9,
+            option: Some(tok),
+        } if *chat == CHAT && tok == b"1"
+    )));
+    assert!(
+        commands
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::LoadMorePollVoters))
+    );
+    assert!(
+        commands
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::OpenChatInfo(ChatId::User(501))))
+    );
 }
 
 #[test]

@@ -2,19 +2,19 @@
 
 use std::rc::Rc;
 
-use crangram_client::model::{ChatId, PollOptionView, SharedBytes};
+use crangram_client::model::{ChatId, PollOptionView, SharedBytes, TextSpan, TextStyleKind};
 use cranpose::{
     AsyncImage,
     liquid::LiquidMotion,
     prelude::{
         Alignment, AnimatedVisibility, Box, BoxSpec, Brush, Canvas, Color, Column, ColumnSpec,
-        ContentScale, CornerRadii, ImageRequest, LinearArrangement, Modifier, Point, Rect, Row,
-        RowSpec, Size, Text, TextOptions, TextOverflow, TextWithOptions, VerticalAlignment,
-        composable, expand_horizontally, fade_in, fade_out, local_uri_handler,
+        ContentScale, CornerRadii, ImageRequest, LinearArrangement, LinkedText, Modifier, Point,
+        Rect, Row, RowSpec, Size, Text, TextOptions, TextOverflow, TextWithOptions,
+        VerticalAlignment, composable, expand_horizontally, fade_in, fade_out, local_uri_handler,
         rememberMutableStateOf, scale_in, scale_out, shrink_horizontally,
     },
-    text::FontWeight,
-    widgets::CircularProgressIndicator,
+    text::{AnnotatedString, FontWeight, LinkAnnotation},
+    widgets::{CircularProgressIndicator, FlowRow, FlowSpec},
 };
 use cranpose_animation::{animateColorAsState, animateFloatAsState};
 use cranpose_coroflow::{Handle, StateFlowCollect};
@@ -97,12 +97,16 @@ pub(crate) struct PollViewData {
     pub(crate) chat: ChatId,
     pub(crate) message_id: i64,
     pub(crate) question: String,
+    pub(crate) question_entities: Vec<TextSpan>,
     pub(crate) options: Vec<PollOptionView>,
     pub(crate) total_voters: i32,
     pub(crate) closed: bool,
+    pub(crate) public_voters: bool,
     pub(crate) quiz: bool,
     pub(crate) multiple_choice: bool,
+    pub(crate) creator: bool,
     pub(crate) solution: Option<String>,
+    pub(crate) solution_entities: Vec<TextSpan>,
     pub(crate) outgoing: bool,
 }
 
@@ -656,13 +660,22 @@ pub(crate) fn PollAttachment(
     vm: Handle<ChatViewModel>,
 ) {
     let pending_multi = rememberMutableStateOf(Vec::<Vec<u8>>::new);
+    let confirm_close = rememberMutableStateOf(|| false);
     let has_voted = data.options.iter().any(|o| o.chosen);
-    let kind_label = match (data.closed, data.quiz, data.multiple_choice) {
-        (true, true, _) => "Final quiz results",
-        (true, false, _) => "Final results",
-        (false, true, _) => "Quiz",
-        (false, false, true) => "Multi-choice poll",
-        (false, false, false) => "Poll",
+    let kind_label = match (
+        data.closed,
+        data.quiz,
+        data.multiple_choice,
+        data.public_voters,
+    ) {
+        (true, true, _, _) => "Final quiz results",
+        (true, false, _, _) => "Final results",
+        (false, true, _, true) => "Public quiz",
+        (false, true, _, false) => "Anonymous quiz",
+        (false, false, true, true) => "Public multi-choice poll",
+        (false, false, true, false) => "Multi-choice poll",
+        (false, false, false, true) => "Public poll",
+        (false, false, false, false) => "Anonymous poll",
     };
     let show_results = data.closed || has_voted;
     let multi_pick_mode = data.multiple_choice && !data.closed && !has_voted && !data.quiz;
@@ -680,18 +693,26 @@ pub(crate) fn PollAttachment(
     let chat = data.chat;
     let message_id = data.message_id;
     let closed = data.closed;
+    let public_voters = data.public_voters;
     let quiz = data.quiz;
+    let can_close = !closed && (data.outgoing || data.creator);
+    let question_entities = data.question_entities.clone();
     let solution = data.solution.clone();
+    let solution_entities = data.solution_entities.clone();
 
     Column(
         Modifier::empty().width_in(220.0, 320.0),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(6.0)),
         move || {
             let pending_list = pending_multi.get();
-            Text(
+            PollRichText(
                 data.question.clone(),
-                Modifier::empty(),
+                question_entities.clone(),
+                PollTextInteraction::InteractiveLinks,
+                Modifier::empty().test_tag("poll-question-text"),
                 text_style(14.0, FontWeight::BOLD, palette.text_primary),
+                palette,
+                vm,
             );
             Text(
                 format!("{kind_label} · {} votes", format_compact_u32(total as u32)),
@@ -701,6 +722,7 @@ pub(crate) fn PollAttachment(
             for (opt_idx, opt) in data.options.iter().enumerate() {
                 let opt_bytes = opt.option.clone();
                 let opt_text = opt.text.clone();
+                let opt_entities = opt.entities.clone();
                 let chosen = opt.chosen;
                 let correct = opt.correct;
                 let picked_multi = multi_pick_mode && pending_list.iter().any(|o| o == &opt_bytes);
@@ -759,6 +781,7 @@ pub(crate) fn PollAttachment(
                     ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(4.0)),
                     move || {
                         let lbl = opt_text.clone();
+                        let lbl_entities = opt_entities.clone();
                         Row(
                             Modifier::empty().fill_max_width(),
                             RowSpec::new().vertical_alignment(VerticalAlignment::CenterVertically),
@@ -779,10 +802,14 @@ pub(crate) fn PollAttachment(
                                         );
                                     },
                                 );
-                                Text(
+                                PollRichText(
                                     lbl.clone(),
+                                    lbl_entities.clone(),
+                                    PollTextInteraction::Static,
                                     Modifier::empty().weight(1.0),
                                     text_style(13.0, FontWeight::MEDIUM, palette.text_primary),
+                                    palette,
+                                    vm,
                                 );
                                 if show_results {
                                     Text(
@@ -845,19 +872,80 @@ pub(crate) fn PollAttachment(
                     },
                 );
             }
-            if has_voted && !closed && !quiz {
-                PillButton(
-                    "Retract vote".to_string(),
-                    palette.surface,
-                    palette.text_secondary,
-                    Modifier::empty().test_tag("poll-retract-vote"),
-                    move || vm.get().on_vote_poll(chat, message_id, Vec::new()),
+            let show_voters = public_voters && show_results && total > 0;
+            let show_retract = has_voted && !closed && !quiz;
+            let show_refresh = !closed;
+            if show_retract || show_voters || show_refresh || can_close {
+                FlowRow(
+                    Modifier::empty().fill_max_width(),
+                    FlowSpec::new()
+                        .main_axis_spacing(6.0)
+                        .cross_axis_spacing(6.0),
+                    move || {
+                        if show_retract {
+                            PillButton(
+                                "Retract vote".to_string(),
+                                palette.surface,
+                                palette.text_secondary,
+                                Modifier::empty().test_tag("poll-retract-vote"),
+                                move || vm.get().on_vote_poll(chat, message_id, Vec::new()),
+                            );
+                        }
+                        if show_voters {
+                            PillButton(
+                                "Voters".to_string(),
+                                palette.accent_soft,
+                                palette.accent_text,
+                                Modifier::empty().test_tag("poll-voters-btn"),
+                                move || vm.get().on_open_poll_voters(chat, message_id, None),
+                            );
+                        }
+                        if show_refresh {
+                            PillButton(
+                                "Refresh".to_string(),
+                                palette.surface,
+                                palette.text_secondary,
+                                Modifier::empty().test_tag("poll-refresh-btn"),
+                                move || vm.get().on_refresh_poll_results(chat, message_id),
+                            );
+                        }
+                        if can_close {
+                            if confirm_close.get() {
+                                PillButton(
+                                    "Confirm stop".to_string(),
+                                    palette.danger_red,
+                                    palette.text_on_accent,
+                                    Modifier::empty().test_tag("poll-close-confirm-btn"),
+                                    move || {
+                                        confirm_close.set(false);
+                                        vm.get().on_close_poll(chat, message_id);
+                                    },
+                                );
+                                PillButton(
+                                    "Cancel".to_string(),
+                                    palette.surface,
+                                    palette.text_secondary,
+                                    Modifier::empty().test_tag("poll-close-cancel-btn"),
+                                    move || confirm_close.set(false),
+                                );
+                            } else {
+                                PillButton(
+                                    "Stop poll".to_string(),
+                                    palette.danger_soft,
+                                    palette.danger_red,
+                                    Modifier::empty().test_tag("poll-close-btn"),
+                                    move || confirm_close.set(true),
+                                );
+                            }
+                        }
+                    },
                 );
             }
             if show_results
                 && quiz
                 && let Some(expl) = solution.clone()
             {
+                let expl_entities = solution_entities.clone();
                 Column(
                     Modifier::empty()
                         .fill_max_width()
@@ -872,16 +960,122 @@ pub(crate) fn PollAttachment(
                             Modifier::empty(),
                             text_style(11.0, FontWeight::BOLD, palette.accent_text),
                         );
-                        Text(
+                        PollRichText(
                             expl.clone(),
+                            expl_entities.clone(),
+                            PollTextInteraction::InteractiveLinks,
                             Modifier::empty(),
                             text_style(12.0, FontWeight::NORMAL, palette.text_primary),
+                            palette,
+                            vm,
                         );
                     },
                 );
             }
         },
     );
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PollTextInteraction {
+    Static,
+    InteractiveLinks,
+}
+
+#[composable]
+fn PollRichText(
+    text: String,
+    entities: Vec<TextSpan>,
+    interaction: PollTextInteraction,
+    modifier: Modifier,
+    style: cranpose::text::TextStyle,
+    palette: CrangramPalette,
+    vm: Handle<ChatViewModel>,
+) {
+    if entities.is_empty() {
+        Text(text, modifier, style);
+        return;
+    }
+    let has_links = interaction == PollTextInteraction::InteractiveLinks
+        && entities
+            .iter()
+            .any(|span| matches!(span.kind, TextStyleKind::Link(_)));
+    let annotated = build_poll_annotated(&text, &entities, palette, vm);
+    if !has_links {
+        Text(annotated, modifier, style);
+        return;
+    }
+    let uri = local_uri_handler().current();
+    LinkedText(annotated, modifier, style, move |url| {
+        if url.starts_with("https://") || url.starts_with("http://") {
+            let _ = uri.open_uri(url);
+        }
+    });
+}
+
+fn build_poll_annotated(
+    text: &str,
+    entities: &[TextSpan],
+    palette: CrangramPalette,
+    vm: Handle<ChatViewModel>,
+) -> AnnotatedString {
+    let mut links: Vec<(usize, usize, LinkAnnotation)> = entities
+        .iter()
+        .filter_map(|span| {
+            let end = span.end.min(text.len());
+            let start = span.start.min(end);
+            if start >= end || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+                return None;
+            }
+            match &span.kind {
+                TextStyleKind::Link(url) => {
+                    if crangram_client::parse_telegram_link(url).is_some() {
+                        let target = url.clone();
+                        Some((
+                            start,
+                            end,
+                            LinkAnnotation::Clickable {
+                                tag: format!("poll-tglink-{start}"),
+                                handler: Rc::new(move || {
+                                    vm.get().on_open_telegram_link(target.clone());
+                                }),
+                            },
+                        ))
+                    } else {
+                        Some((start, end, LinkAnnotation::Url(url.clone())))
+                    }
+                }
+                _ => None,
+            }
+        })
+        .collect();
+    links.sort_by_key(|(start, _, _)| *start);
+
+    let mut builder = AnnotatedString::builder();
+    let mut cursor = 0usize;
+    for (start, end, annotation) in links {
+        if start < cursor {
+            continue;
+        }
+        if start > cursor {
+            builder = builder.append(&text[cursor..start]);
+        }
+        builder = builder.with_link(annotation, |b| b.append(&text[start..end]));
+        cursor = end;
+    }
+    if cursor < text.len() {
+        builder = builder.append(&text[cursor..]);
+    }
+    for span in entities {
+        let end = span.end.min(text.len());
+        let start = span.start.min(end);
+        if start >= end || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+            continue;
+        }
+        let span_style = crate::message_content::document_entity_style(&span.kind, palette);
+        builder = builder.add_style(span_style, start..end);
+    }
+    builder.to_annotated_string()
 }
 
 #[composable]

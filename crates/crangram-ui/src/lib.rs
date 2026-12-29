@@ -41,6 +41,7 @@ mod motion;
 mod paste_handler;
 mod photo_request;
 mod pinned_sheet;
+mod poll_dialogs;
 mod presentation;
 #[cfg(feature = "preview")]
 mod preview;
