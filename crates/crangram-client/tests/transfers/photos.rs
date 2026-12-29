@@ -64,3 +64,54 @@ fn the_photos_of_a_chat_arrive_whole_and_are_kept_without_a_flush() {
         );
     }
 }
+
+#[test]
+fn an_export_requires_a_current_source_even_with_a_cached_file() {
+    use crangram_client::{
+        ChatId, ClientCommand,
+        storage::{message_media_cache_key, save_media},
+    };
+    let mut app = SignedIn::new(|_| Reply::Silence);
+    for chat in [CHAT, ChatId::Secret(6)] {
+        let key = message_media_cache_key(chat, 44);
+        save_media(&key, b"test file").expect("cache");
+        app.client.dispatch(ClientCommand::RequestExportMedia {
+            chat,
+            message_id: 44,
+        });
+        app.client.tick();
+        assert!(
+            app.client.snapshot_ref().pending_export.is_none(),
+            "A stale cache entry cannot authorize an export"
+        );
+    }
+}
+
+#[test]
+fn an_available_photo_can_be_exported_but_a_protected_photo_cannot() {
+    use crangram_client::ClientCommand;
+    use crangram_tl::{
+        TlDeserialize, TlSerialize,
+        api::{enums, types},
+    };
+    let mut app = SignedIn::new(|data| {
+        if calls::<functions::messages::GetHistory>(data) {
+            let bytes = history(&[(2, photo(2, PHOTO_BYTES)), (1, photo(1, PHOTO_BYTES))]);
+            let mut response = types::messages::Messages::from_bytes(&bytes).expect("history");
+            if let enums::Message::Message(m) = &mut response.messages[0] {
+                m.noforwards = true;
+            }
+            return Reply::Result(response.to_bytes());
+        }
+        answer(data)
+    });
+    assert!(app.tick_until(|client| shown_photos(client) == 2));
+    for (id, allowed) in [(2, false), (1, true)] {
+        app.client.dispatch(ClientCommand::RequestExportMedia {
+            chat: CHAT,
+            message_id: id,
+        });
+        app.client.tick();
+        assert_eq!(app.client.snapshot_ref().pending_export.is_some(), allowed);
+    }
+}

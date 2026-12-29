@@ -581,7 +581,10 @@ pub(crate) fn handle_request_export_media(c: &mut TelegramClient, chat: ChatId, 
             .and_then(|rows| rows.iter().find(|m| m.id == message_id))
             .or_else(|| super::discussion::find_message(c, other, message_id)),
     };
-    if message.is_some_and(|m| m.protected) {
+    // The local media cache can outlive a message or a change to chat permissions.
+    if message.is_none_or(|m| m.protected || m.attachment.is_none())
+        || crate::updates::chat_protected(chat, &c.chats)
+    {
         return;
     }
     let attachment = message.and_then(|m| m.attachment.as_ref());
