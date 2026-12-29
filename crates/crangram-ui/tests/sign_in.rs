@@ -116,6 +116,7 @@ fn explicit_logout_still_works_on_the_password_screen() {
     let mut snapshot = phone_screen();
     snapshot.auth = AuthStage::EnterPassword {
         hint: String::new(),
+        has_recovery: false,
     };
     snapshot.connection = ConnectionStatus::Error("Offline".into());
     let logouts = Rc::new(Cell::new(0));
