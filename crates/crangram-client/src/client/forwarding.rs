@@ -5,7 +5,7 @@ use crangram_tl::{
     api::{enums, functions},
 };
 
-use super::{ChatId, PendingRpc, TelegramClient, random_i64, sync};
+use super::{ChatId, PendingRpc, TelegramClient, discussion, random_i64, sync};
 use crate::updates::chat_protected;
 
 pub(super) fn send(c: &mut TelegramClient, source: ChatId, message_id: i32, destination: ChatId) {
@@ -53,16 +53,19 @@ fn request(
         .iter()
         .copied()
         .filter(|id| {
-            list.iter().find(|m| m.id == i64::from(*id)).map_or_else(
-                || {
-                    profile.is_some_and(|info| {
-                        info.shared_items.iter().any(|item| {
-                            item.message_id == i64::from(*id) && item.forward_id == Some(*id)
+            let message_id = i64::from(*id);
+            discussion::find_message(c, source, message_id)
+                .or_else(|| list.iter().find(|m| m.id == message_id))
+                .map_or_else(
+                    || {
+                        profile.is_some_and(|info| {
+                            info.shared_items.iter().any(|item| {
+                                item.message_id == i64::from(*id) && item.forward_id == Some(*id)
+                            })
                         })
-                    })
-                },
-                |m| m.forward_id(source) == Some(*id),
-            )
+                    },
+                    |m| m.forward_id(source) == Some(*id),
+                )
         })
         .collect();
     ids.sort_unstable();
@@ -90,7 +93,7 @@ fn request(
             reply_to: None,
             schedule_date: None,
             schedule_repeat_period: None,
-            send_as: None,
+            send_as: super::send_as::input_peer_for(c, destination),
             quick_reply_shortcut: None,
             effect: None,
             video_timestamp: None,

@@ -68,6 +68,7 @@ pub(crate) fn DialogListPane(
     });
     let drop_scope = rememberCoroutineScope();
     let state = vm.get().ui_state().collectAsStateWithLifecycle().get();
+    let top_peers = vm.get().top_peers().collectAsStateWithLifecycle().get();
     let quick_actions = rememberMutableStateOf(|| None::<DialogSummary>);
     let shared_folder_modal = rememberMutableStateOf(|| None::<Option<i32>>);
     let search = remember(|| SearchField::new(&vm.get().query())).with(Clone::clone);
@@ -178,6 +179,19 @@ pub(crate) fn DialogListPane(
                 BoxSpec::new(),
                 move || SearchLinkRow(link.clone(), palette, vm),
             );
+        } else if state.showing_search
+            && state.filters.peers == crangram_client::SearchPeers::PublicPosts
+            && state.hits.is_empty()
+        {
+            let prompt = state.public_prompt;
+            let phase = state.search_phase;
+            Box(
+                Modifier::empty()
+                    .fill_max_size()
+                    .padding_each(16.0, rows.top, 16.0, bottom),
+                BoxSpec::new().content_alignment(Alignment::CENTER),
+                move || crate::public_post_prompt::PublicPostPromptView(prompt, phase, palette, vm),
+            );
         } else if state.showing_search {
             DialogRows(found_chats(&state), rows);
         } else if recent {
@@ -192,6 +206,7 @@ pub(crate) fn DialogListPane(
         }
 
         let state = state.clone();
+        let top_peers = top_peers.clone();
         let search = search.clone();
         Column(
             Modifier::empty()
@@ -211,6 +226,7 @@ pub(crate) fn DialogListPane(
                 if state.showing_search {
                     if state.link.is_none() {
                         crate::global_filters::GlobalFiltersBar(state.filters, palette, vm);
+                        crate::top_peers_strip::TopPeersStrip(top_peers.clone(), palette, vm);
                     }
                     if matches!(
                         state.search_phase,
@@ -240,6 +256,8 @@ pub(crate) fn DialogListPane(
                 }
                 if state.active_folder_id == ARCHIVE {
                     ArchivedFolderBanner(palette, vm);
+                } else {
+                    crate::top_peers_strip::TopPeersStrip(top_peers.clone(), palette, vm);
                 } else if state.active_folder_id > ARCHIVE
                     && state
                         .shared_folders
