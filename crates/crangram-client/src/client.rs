@@ -71,8 +71,7 @@ use crate::{
         ChatInfoView, ChatMessage, ClientCommand, ConnectionStatus, ContactSummary, DeliveryState,
         DialogSummary, DirtySlices, ExpressionPickerState, FolderPage, FolderTab,
         InChatSearchState, MediaExport, MessageAttachment, MessageReadByState, PinnedListState,
-        RemoteVideoStream, ReportFlow, ReportStep, SharedBytes, SharedMediaTab, TextSpan,
-        VoipCallView,
+        RemoteVideoStream, SharedBytes, SharedMediaTab, TextSpan, VoipCallView,
     },
     pinned::{PinnedBucket, PinnedScope},
     storage::{
@@ -390,8 +389,8 @@ pub struct TelegramClient {
     pub(crate) member_directory: Option<crate::MemberDirectory>,
     pub(crate) jump_target_message_id: Option<i64>,
     pub(crate) chat_info: Option<ChatInfoView>,
-    pub(crate) report_flow: Option<ReportFlow>,
-    pub(crate) report_history: Vec<ReportStep>,
+    pub(crate) report_flow: Option<crate::ReportFlow>,
+    pub(crate) report_history: Vec<crate::ReportStep>,
     pub(crate) active_sessions: Vec<ActiveSessionSummary>,
     pub(crate) sessions_loading: bool,
     pub(crate) blocked: Arc<crate::model::BlockedPeers>,
@@ -1223,6 +1222,7 @@ impl TelegramClient {
                 self.connection = ConnectionStatus::Error(reason);
                 auth::disconnected(self);
                 devices::disconnected(self);
+                reporting::disconnect(self);
                 discussion::disconnected(self);
                 scheduled::disconnected(self);
                 chat_tools::disconnect_searches(self);
@@ -1329,14 +1329,14 @@ impl TelegramClient {
             PendingRpc::LoadSharedMedia { chat, tab, before } => {
                 chat_info::on_shared_media(self, chat, tab, before, body);
             }
-            PendingRpc::AccountBlock(request) => request.on_result(self, body),
-            PendingRpc::ClearChatHistory => {}
             PendingRpc::ReportMessages { chat, message_ids } => {
                 reporting::on_message_report_result(self, chat, &message_ids, body);
             }
             PendingRpc::ReportPeer { chat, kind } => {
                 reporting::on_peer_report_result(self, chat, kind, body);
             }
+            PendingRpc::AccountBlock(request) => request.on_result(self, body),
+            PendingRpc::ClearChatHistory => {}
             PendingRpc::CreateChat => social::on_chat_created(self, body, now_ms),
             PendingRpc::ResolveUsername { destination } => {
                 social::on_resolved_username(self, destination, body);
@@ -1602,6 +1602,14 @@ impl TelegramClient {
                 chat_info::finish_shared_loading(self, chat, tab, before);
                 return;
             }
+            PendingRpc::ReportMessages { chat, message_ids } => {
+                reporting::on_message_report_error(self, chat, &message_ids, &error);
+                return;
+            }
+            PendingRpc::ReportPeer { chat, .. } => {
+                reporting::on_peer_report_error(self, chat, &error);
+                return;
+            }
             PendingRpc::AccountBlock(request) => {
                 request.fail(self);
                 return;
@@ -1629,14 +1637,6 @@ impl TelegramClient {
             }
             PendingRpc::GetPollVotes { request_id, .. } => {
                 polls::on_poll_votes_rpc_error(self, request_id, &error);
-                return;
-            }
-            PendingRpc::ReportMessages { chat, message_ids } => {
-                reporting::on_message_report_error(self, chat, &message_ids, &error);
-                return;
-            }
-            PendingRpc::ReportPeer { chat, .. } => {
-                reporting::on_peer_report_error(self, chat, &error);
                 return;
             }
             PendingRpc::GetAllStickers
@@ -1976,6 +1976,7 @@ impl TelegramClient {
                 pinned::snapshot(self, self.active_chat, self.topic_id());
             self.cached_snapshot.pinned_messages = pinned_messages;
             self.cached_snapshot.pinned_list = pinned_list;
+            self.cached_snapshot.report_flow = self.report_flow.clone();
             self.cached_snapshot.in_chat_search = self.in_chat_search.clone();
             self.cached_snapshot
                 .member_directory
@@ -1983,7 +1984,6 @@ impl TelegramClient {
             self.cached_snapshot.jump_target_message_id = self.jump_target_message_id;
             self.cached_snapshot.message_read_by = self.message_read_by.clone();
             self.cached_snapshot.poll_voters = self.poll_voters.clone();
-            self.cached_snapshot.report_flow = self.report_flow.clone();
             let forum = self
                 .active_chat
                 .and_then(|chat| self.forum_topics.get(&chat.stable_key()));

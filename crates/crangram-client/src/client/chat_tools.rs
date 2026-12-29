@@ -36,7 +36,6 @@ pub(super) fn cancel_chat_navigation(c: &mut TelegramClient) {
 
 pub(super) fn disconnect_searches(c: &mut TelegramClient) {
     super::pinned::disconnect(c);
-    super::reporting::disconnect(c);
     for phase in [&mut c.dialog_search.phase, &mut c.contact_search.phase]
         .into_iter()
         .chain(c.in_chat_search.as_mut().map(|s| &mut s.phase))
