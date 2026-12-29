@@ -293,6 +293,10 @@ fn request_search_page(c: &mut TelegramClient, chat: ChatId) {
         search.phase = SearchPhase::Failed;
         return;
     };
+    if !search.query.filters.dates.valid() {
+        search.phase = SearchPhase::Failed;
+        return;
+    }
     let req = functions::messages::Search {
         peer,
         q: search.query.text.clone(),
@@ -301,8 +305,8 @@ fn request_search_page(c: &mut TelegramClient, chat: ChatId) {
         saved_reaction: None,
         top_msg_id: topic_id,
         filter: search.query.filters.kind.telegram(),
-        min_date: 0,
-        max_date: 0,
+        min_date: search.query.filters.dates.min_date(),
+        max_date: search.query.filters.dates.max_date(),
         offset_id: search.next_offset.map_or(0, core::num::NonZeroI32::get),
         add_offset: 0,
         limit: IN_CHAT_SEARCH_LIMIT,

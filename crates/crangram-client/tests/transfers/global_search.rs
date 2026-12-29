@@ -51,8 +51,10 @@ fn matching() -> ClientCommand {
             peers: SearchPeers::People,
             folder: SearchFolder::Archive,
             kind: SearchKind::Photos,
-            from: HistoryDay::from_unix_days(20_600),
-            through: HistoryDay::from_unix_days(20_610),
+            dates: crangram_client::SearchDates {
+                from: HistoryDay::from_unix_days(20_600),
+                through: HistoryDay::from_unix_days(20_610),
+            },
         },
     }
 }

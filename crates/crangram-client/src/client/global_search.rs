@@ -29,7 +29,7 @@ pub(super) fn start(c: &mut TelegramClient, query: String, filters: GlobalFilter
     if c.dialog_search.query.is_empty() {
         return;
     }
-    if !filters.valid() {
+    if !filters.dates.valid() {
         c.dialog_search.phase = SearchPhase::Failed;
         return;
     }
@@ -81,8 +81,8 @@ fn request(c: &mut TelegramClient) {
         community: None,
         q: c.dialog_search.query.clone(),
         filter: filters.kind.telegram(),
-        min_date: filters.from.map_or(0, crate::HistoryDay::after),
-        max_date: filters.through.map_or(0, crate::HistoryDay::before),
+        min_date: filters.dates.min_date(),
+        max_date: filters.dates.max_date(),
         offset_rate,
         offset_peer,
         offset_id,

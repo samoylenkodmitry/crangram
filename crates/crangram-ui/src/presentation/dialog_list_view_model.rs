@@ -250,7 +250,7 @@ impl DialogListViewModel {
 
     pub(crate) fn on_filters(&self, filters: GlobalFilters) {
         let (text, previous) = self.query.value();
-        if previous != filters && filters.valid() {
+        if previous != filters && filters.dates.valid() {
             self.places.borrow_mut().remove(&ChatList::Search);
             self.query.set((text, filters));
         }

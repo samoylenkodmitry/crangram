@@ -379,9 +379,9 @@ fn global_filters_restart_the_same_text_and_dates_use_the_calendar() {
         "global-kind",
         "global-option-photos",
         "global-dates",
-        "global-from",
+        "search-date-from",
         "history-date-apply",
-        "global-dates-apply",
+        "search-dates-apply",
     ] {
         assert!(robot.find_by_tag(tag).click(), "{tag}");
         time.run_current();
@@ -395,5 +395,5 @@ fn global_filters_restart_the_same_text_and_dates_use_the_calendar() {
     assert_eq!(last.peers, SearchPeers::Groups);
     assert_eq!(last.folder, SearchFolder::Archive);
     assert_eq!(last.kind, SearchKind::Photos);
-    assert!(last.from.is_some() && last.through.is_none());
+    assert!(last.dates.from.is_some() && last.dates.through.is_none());
 }

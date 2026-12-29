@@ -43,6 +43,7 @@ mod reading_order;
 mod registration_form;
 mod schedule_picker;
 mod scheduled_view;
+mod search_dates;
 mod search_filters;
 mod search_header;
 mod secret_sheet;

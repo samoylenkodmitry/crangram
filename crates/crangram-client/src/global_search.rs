@@ -1,7 +1,7 @@
 //! Query scope and page state for Telegram message search across chats.
 use std::sync::Arc;
 
-use crate::{ChatId, DialogSummary, HistoryDay, SearchKind, SearchPhase};
+use crate::{ChatId, DialogSummary, SearchDates, SearchKind, SearchPhase};
 
 /// Telegram peer categories. Supergroups belong to Groups.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -38,25 +38,15 @@ pub struct GlobalFilters {
     pub folder: SearchFolder,
     /// Message content type.
     pub kind: SearchKind,
-    /// First included UTC day.
-    pub from: Option<HistoryDay>,
-    /// Last included UTC day.
-    pub through: Option<HistoryDay>,
+    /// UTC date bounds.
+    pub dates: SearchDates,
 }
 
 impl GlobalFilters {
-    /// Whether the selected days are in chronological order.
-    #[must_use]
-    pub fn valid(self) -> bool {
-        self.from
-            .zip(self.through)
-            .is_none_or(|(a, b)| a.unix_days() <= b.unix_days())
-    }
-
     /// Only chat-level restrictions apply to local chat names.
     #[must_use]
     pub fn includes_dialog(self, dialog: &DialogSummary) -> bool {
-        if self.kind != SearchKind::All || self.from.is_some() || self.through.is_some() {
+        if self.kind != SearchKind::All || !self.dates.is_empty() {
             return false;
         }
         if self.folder_id().is_some_and(|id| id != dialog.folder_id) {
