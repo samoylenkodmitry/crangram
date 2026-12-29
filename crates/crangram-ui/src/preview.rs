@@ -28,6 +28,7 @@ pub fn CrangramPreview(snapshot: AppSnapshot, overlays: PreviewOverlays) {
 #[derive(Clone)]
 pub struct PreviewCommands {
     observer: Option<Rc<dyn Fn(ClientCommand)>>,
+    pub(crate) app_lock: Option<crangram_client::AppLock>,
     pub(crate) snapshots: Option<StateFlow<AppSnapshot>>,
     pub(crate) glass: MutableStateFlow<String>,
     pub(crate) appearance: MutableStateFlow<String>,
@@ -37,6 +38,7 @@ impl Default for PreviewCommands {
     fn default() -> Self {
         Self {
             observer: None,
+            app_lock: None,
             snapshots: None,
             glass: MutableStateFlow::new(String::new()),
             appearance: MutableStateFlow::new(String::new()),
@@ -51,6 +53,13 @@ impl PreviewCommands {
             observer: Some(Rc::new(record)),
             ..Self::default()
         }
+    }
+
+    /// Installs a device lock backed by the test host. The default preview never opens a prompt.
+    #[must_use]
+    pub fn with_app_lock(mut self, gate: crangram_client::AppLock) -> Self {
+        self.app_lock = Some(gate);
+        self
     }
 
     /// Publishes offline server updates through the same repository flows as live chat.

@@ -430,6 +430,18 @@ impl TelegramRepository {
         }
     }
 
+    pub(crate) fn app_lock(&self) -> Option<crangram_client::AppLock> {
+        #[cfg(feature = "preview")]
+        if self.inner.client.borrow().is_none() {
+            return self.observer.app_lock.clone();
+        }
+        self.inner
+            .client
+            .borrow()
+            .as_ref()
+            .map(TelegramClient::app_lock)
+    }
+
     pub(crate) fn auth(&self) -> StateFlow<AuthSlice> {
         self.inner.auth.as_state_flow()
     }

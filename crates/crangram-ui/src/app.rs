@@ -134,6 +134,13 @@ fn CrangramRoot(services: Handle<AppServices>, initial_overlays: InitialOverlays
         GlassViewModel::new(scope, services.get().as_ref())
     });
 
+    let gate = services.get().telegram.app_lock().map(|gate| {
+        viewModel((), move |scope| {
+            crate::presentation::LockViewModel::new(scope, gate)
+        })
+    });
+    let lock_state = gate.map(|vm| vm.get().state().collectAsState().get());
+
     let auth_slice = services
         .get()
         .telegram
@@ -161,10 +168,15 @@ fn CrangramRoot(services: Handle<AppServices>, initial_overlays: InitialOverlays
                     [
                         local_indication().provides(soft_indication(colors)),
                         local_appearance().provides(look),
+                        crate::device_lock::local_lock().provides(gate),
                     ],
                     move || {
                         Wallpaper(colors);
-                        if signed_in {
+                        if let (Some(vm), Some(state)) = (gate, lock_state)
+                            && !state.admits_content()
+                        {
+                            crate::device_lock::LockScreen(vm, state, colors);
+                        } else if signed_in {
                             AuthorizedShell(services, glass_vm, initial_overlays, colors);
                         } else {
                             ViewModelStoreOwner(move || AuthView(services, colors));

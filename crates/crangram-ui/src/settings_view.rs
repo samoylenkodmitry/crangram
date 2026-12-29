@@ -13,7 +13,7 @@ use cranpose::{
         TextObfuscationMode, VerticalAlignment, composable, remember, rememberMutableStateOf,
     },
     text::FontWeight,
-    widgets::{CircularProgressIndicator, DialogSpec},
+    widgets::CircularProgressIndicator,
 };
 use cranpose_coroflow::{Handle, StateFlowCollect, viewModel};
 
@@ -60,19 +60,20 @@ pub(crate) fn SettingsDialog(
         blocked::BlockedDialog(vm, palette);
         return;
     }
-    let dismiss_bg = on_dismiss.clone();
-    crate::glass::GlassDialog(
-        DialogSpec::default().with_alignment(Alignment::CENTER),
-        move |_| dismiss_bg.call(),
-        move || {
-            let info = data.clone();
-            let close = on_dismiss.clone();
-            let tune_glass = on_tune_glass.clone();
+    crate::list_actions::ActionDialog(on_dismiss.clone(), move |place| {
+        let info = data.clone();
+        let close = on_dismiss.clone();
+        let tune_glass = on_tune_glass.clone();
+        cranpose::liquid::LiquidTheme(palette.liquid_theme(), move || {
+            let info = info.clone();
+            let close = close.clone();
+            let tune_glass = tune_glass.clone();
             Box(
                 glass_modal_modifier(
-                    Modifier::empty()
+                    place
+                        .padding_symmetric(8.0, 0.0)
                         .test_tag("settings-sheet")
-                        .width_in(300.0, 440.0)
+                        .width_in(0.0, 440.0)
                         .height_in(0.0, 640.0),
                     20.0,
                     palette,
@@ -148,6 +149,7 @@ pub(crate) fn SettingsDialog(
                                     vm,
                                 );
                             }
+                            crate::device_lock::LockSettings(palette);
                             ThemeSelector(info.dark_theme_override, palette, vm);
                             LookPicker(vm, palette);
                             let tune = tune_glass.clone();
@@ -240,8 +242,8 @@ pub(crate) fn SettingsDialog(
                     );
                 },
             );
-        },
-    );
+        });
+    });
 }
 
 #[composable]

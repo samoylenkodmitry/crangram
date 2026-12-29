@@ -10,6 +10,8 @@ mod discussion_view_model;
 mod forward_view_model;
 mod glass_view_model;
 mod link_editor;
+mod lock_view_model;
+pub(crate) use lock_view_model::{LockPrompt, LockViewModel};
 mod media_player_view_model;
 mod new_chat_view_model;
 mod outbox_view_model;

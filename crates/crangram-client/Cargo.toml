@@ -14,6 +14,7 @@ description = "Cooperative pure-Rust Telegram client built strictly on Cranpose 
 workspace = true
 
 [dependencies]
+coroflow.workspace = true
 crangram-crypto.workspace = true
 crangram-mtproto.workspace = true
 crangram-secret.workspace = true

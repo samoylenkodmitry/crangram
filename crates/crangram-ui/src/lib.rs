@@ -16,6 +16,7 @@ mod composer_assist;
 mod composer_preview;
 mod data;
 mod device_dialog;
+mod device_lock;
 mod dialog_list;
 mod dialog_rows;
 mod drop_handler;

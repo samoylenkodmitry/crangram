@@ -13,7 +13,7 @@ use cranpose::{
     text::FontWeight,
 };
 use cranpose_animation::animateFloatAsState;
-use cranpose_coroflow::Handle;
+use cranpose_coroflow::{Handle, StateFlowCollect};
 
 use crate::{
     icons::{IconButtonSpec, IconKind, VectorIconButton, VectorIconButtonWithModifier},
@@ -184,11 +184,22 @@ fn HeaderButtons(
             }
             Spacer(Modifier::empty().weight(1.0));
             if has_lock {
-                VectorIconButton(
-                    IconKind::Lock,
-                    IconButtonSpec::round(Color::TRANSPARENT, palette.text_primary, 30.0),
-                    move || vm.get().on_open_new_chat(true),
-                );
+                if let Some(lock) = crate::device_lock::local_lock().current()
+                    && lock.get().state().collectAsState().get() == crangram_client::LockState::Open
+                {
+                    VectorIconButtonWithModifier(
+                        IconKind::LockApp,
+                        round(palette.surface),
+                        Modifier::empty().test_tag("lock-app-btn"),
+                        move || lock.get().on_lock_now(),
+                    );
+                } else {
+                    VectorIconButton(
+                        IconKind::Lock,
+                        IconButtonSpec::round(Color::TRANSPARENT, palette.text_primary, 30.0),
+                        move || vm.get().on_open_new_chat(true),
+                    );
+                }
             }
             VectorIconButtonWithModifier(
                 IconKind::Compose,

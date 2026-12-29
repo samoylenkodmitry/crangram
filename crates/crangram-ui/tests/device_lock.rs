@@ -1,0 +1,153 @@
+//! The system prompt and lifecycle are shared by this test binary.
+#![cfg(feature = "preview")]
+
+mod support;
+
+use std::sync::{Arc, Mutex};
+
+use crangram_client::AppLock;
+use crangram_ui::PreviewCommands;
+use cranpose_services::{
+    BlobStore, BlobStoreError, clear_platform_blob_store, set_platform_blob_store,
+};
+
+#[derive(Default)]
+struct Prefs(Mutex<Option<Vec<u8>>>);
+
+impl BlobStore for Prefs {
+    fn read(&self, _: &str, _: &str) -> Result<Option<Vec<u8>>, BlobStoreError> {
+        Ok(self.0.lock().expect("storage").clone())
+    }
+    fn write(&self, _: &str, _: &str, bytes: &[u8]) -> Result<(), BlobStoreError> {
+        *self.0.lock().expect("storage") = Some(bytes.to_vec());
+        Ok(())
+    }
+    fn remove(&self, _: &str, _: &str) -> Result<(), BlobStoreError> {
+        self.0.lock().expect("storage").take();
+        Ok(())
+    }
+    fn list_keys(&self, _: &str) -> Result<Vec<String>, BlobStoreError> {
+        Ok(Vec::new())
+    }
+}
+use cranpose_services::{
+    DeviceAuthAvailability, DeviceAuthOutcome, DeviceAuthRequest, DeviceAuthenticator,
+    LifecycleState, dispatch_lifecycle_state, finish_device_auth,
+    set_platform_device_authenticator,
+};
+use support::{Robot, conversation, render_commands};
+
+#[derive(Default)]
+struct Phone(Mutex<Option<DeviceAuthRequest>>);
+
+impl DeviceAuthenticator for Phone {
+    fn availability(&self) -> DeviceAuthAvailability {
+        DeviceAuthAvailability::Credential
+    }
+    fn authenticate(&self, request: DeviceAuthRequest, reason: &str) {
+        assert!(!reason.is_empty());
+        assert!(self.0.lock().expect("requests").replace(request).is_none());
+    }
+}
+
+impl Phone {
+    fn answer(&self, outcome: DeviceAuthOutcome, robot: &mut Robot) {
+        let request = self
+            .0
+            .lock()
+            .expect("requests")
+            .take()
+            .expect("open prompt");
+        finish_device_auth(request, outcome);
+        robot.wait_for_motion();
+    }
+}
+
+fn launch() -> Robot {
+    let mut snap = conversation();
+    snap.active_chat = None;
+    render_commands(
+        snap,
+        PreviewCommands::default().with_app_lock(AppLock::restore()),
+        None,
+    )
+}
+
+fn tap(robot: &mut Robot, tag: &str) {
+    assert!(robot.find_by_tag(tag).click(), "{tag}");
+    robot.wait_for_motion();
+}
+
+#[test]
+fn app_lock_requires_the_owner_after_a_restart_or_loss_of_focus() {
+    let mut preview = support::render(conversation(), |_| {});
+    assert!(!preview.find_by_tag("app-locked").exists());
+    drop(preview);
+    let prefs = Arc::new(Prefs::default());
+    set_platform_blob_store(Arc::<Prefs>::clone(&prefs));
+    let phone = Arc::new(Phone::default());
+    set_platform_device_authenticator(Some(Arc::<Phone>::clone(&phone)));
+    dispatch_lifecycle_state(LifecycleState::Resumed);
+    let mut robot = launch();
+    tap(&mut robot, "open-settings-btn");
+    tap(&mut robot, "enable-device-lock");
+    phone.answer(DeviceAuthOutcome::Cancelled, &mut robot);
+    tap(&mut robot, "enable-device-lock");
+    phone.answer(DeviceAuthOutcome::Unlocked, &mut robot);
+    tap(&mut robot, "lock-now");
+    robot.find_by_tag("unlock-device").assert_exists();
+    assert!(!robot.find_by_tag("settings-sheet").exists());
+    assert!(!robot.find_by_tag("open-settings-btn").exists());
+    tap(&mut robot, "unlock-device");
+    phone.answer(DeviceAuthOutcome::Failed, &mut robot);
+    assert!(!robot.find_by_tag("open-settings-btn").exists());
+    tap(&mut robot, "unlock-device");
+    phone.answer(DeviceAuthOutcome::Unlocked, &mut robot);
+    robot.find_by_tag("open-settings-btn").assert_exists();
+    tap(&mut robot, "lock-app-btn");
+    robot.find_by_tag("app-locked").assert_exists();
+    tap(&mut robot, "unlock-device");
+    phone.answer(DeviceAuthOutcome::Unlocked, &mut robot);
+
+    dispatch_lifecycle_state(LifecycleState::Paused);
+    dispatch_lifecycle_state(LifecycleState::Stopped);
+    dispatch_lifecycle_state(LifecycleState::Resumed);
+    robot.wait_for_motion();
+    robot.find_by_tag("unlock-device").assert_exists();
+    assert!(!robot.find_by_tag("open-settings-btn").exists());
+    drop(robot);
+    let mut robot = launch();
+    robot.find_by_tag("app-locked").assert_exists();
+    tap(&mut robot, "unlock-device");
+    dispatch_lifecycle_state(LifecycleState::Paused);
+    phone.answer(DeviceAuthOutcome::Unlocked, &mut robot);
+    dispatch_lifecycle_state(LifecycleState::Stopped);
+    dispatch_lifecycle_state(LifecycleState::Resumed);
+    robot.wait_for_motion();
+    robot.find_by_tag("app-locked").assert_exists();
+    tap(&mut robot, "unlock-device");
+    dispatch_lifecycle_state(LifecycleState::Paused);
+    phone.answer(DeviceAuthOutcome::Unlocked, &mut robot);
+    robot.find_by_tag("app-locked").assert_exists();
+    dispatch_lifecycle_state(LifecycleState::Resumed);
+    robot.wait_for_motion();
+    tap(&mut robot, "open-settings-btn");
+    tap(&mut robot, "disable-device-lock");
+    phone.answer(DeviceAuthOutcome::Cancelled, &mut robot);
+    tap(&mut robot, "disable-device-lock");
+    phone.answer(DeviceAuthOutcome::Unlocked, &mut robot);
+    drop(robot);
+    let mut robot = launch();
+    robot.find_by_tag("open-settings-btn").assert_exists();
+    drop(robot);
+    let disabled = prefs.0.lock().expect("storage").replace(vec![0xff]);
+    let mut robot = launch();
+    assert!(!robot.find_by_tag("open-settings-btn").exists());
+    robot.find_by_tag("retry-device-lock").assert_exists();
+    *prefs.0.lock().expect("storage") = disabled;
+    tap(&mut robot, "retry-device-lock");
+    robot.find_by_tag("open-settings-btn").assert_exists();
+    drop(robot);
+    set_platform_device_authenticator(None);
+    clear_platform_blob_store();
+}

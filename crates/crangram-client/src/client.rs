@@ -348,6 +348,7 @@ pub(crate) struct ActiveCall {
 
 /// Pure-Rust cooperative Telegram client exposing an immutable [`AppSnapshot`] for Cranpose UI.
 pub struct TelegramClient {
+    app_lock: crate::AppLock,
     discussion: Option<discussion::Session>,
     outbox: Option<scheduled::Session>,
     scheduled_send: crate::ScheduledSend,
@@ -467,6 +468,15 @@ impl Default for TelegramClient {
 }
 
 impl TelegramClient {
+    /// Shares the system lock gate between the root UI and the client's alerts.
+    pub fn app_lock(&self) -> crate::AppLock {
+        self.app_lock.clone()
+    }
+
+    fn viewing(&self, chat: ChatId) -> bool {
+        self.active_chat == Some(chat) && self.app_lock.admits_content()
+    }
+
     pub(crate) fn topic_id(&self) -> Option<i32> {
         self.active_topic.as_ref().map(|topic| topic.topic_id)
     }
@@ -633,6 +643,7 @@ impl TelegramClient {
             pending_rpcs: HashMap::new(),
             typing_labels: HashMap::new(),
             pending_export: None,
+            app_lock: crate::AppLock::restore(),
             media_cache: downloads::cache(),
             file_downloads: Vec::new(),
             registered_push_token: None,
