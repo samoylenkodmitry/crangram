@@ -30,6 +30,7 @@ mod forum;
 mod global_search;
 mod polls;
 mod saved_sources;
+mod shared_folders;
 mod topic_actions;
 
 mod devices;

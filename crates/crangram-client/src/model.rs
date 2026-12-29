@@ -1463,6 +1463,8 @@ pub struct AppSnapshot {
     pub profile: Option<AccountProfile>,
     /// Folder tabs.
     pub folders: Vec<FolderTab>,
+    /// Shared folder invitations, incoming invite previews, updates, and leave suggestions (`D02`).
+    pub shared_folders: crate::SharedFoldersState,
     /// Active folder ID.
     pub active_folder_id: i32,
     /// The chats of the active folder, sorted.
@@ -2186,4 +2188,64 @@ pub enum ClientCommand {
     LoadMorePollVoters,
     /// Closes the active voter list modal.
     ClosePollVoters,
+    /// Loads exported invite links for a shareable folder (`chatlists.getExportedInvites`).
+    LoadFolderInvites(i32),
+    /// Creates a new shared invite link for a folder (`chatlists.exportChatlistInvite`).
+    ExportFolderInvite {
+        /// Target folder filter ID.
+        filter_id: i32,
+        /// Optional invite label (`<= 32` characters).
+        title: String,
+        /// Shareable chats included in the link.
+        peers: Vec<ChatId>,
+    },
+    /// Edits an existing shared folder invite link (`chatlists.editExportedInvite`).
+    EditFolderInvite {
+        /// Target folder filter ID.
+        filter_id: i32,
+        /// Invite slug.
+        slug: String,
+        /// Optional replacement invite label.
+        title: Option<String>,
+        /// Optional replacement included chats.
+        peers: Option<Vec<ChatId>>,
+    },
+    /// Revokes an exported folder invite link (`chatlists.deleteExportedInvite`).
+    DeleteFolderInvite {
+        /// Target folder filter ID.
+        filter_id: i32,
+        /// Invite slug to revoke.
+        slug: String,
+    },
+    /// Previews an incoming shared folder link or slug (`chatlists.checkChatlistInvite`).
+    PreviewFolderInvite(String),
+    /// Joins selected chats from a previewed shared folder invite (`chatlists.joinChatlistInvite`).
+    JoinFolderInvite {
+        /// Invite slug.
+        slug: String,
+        /// Chats selected by the user to join.
+        peers: Vec<ChatId>,
+    },
+    /// Dismisses the active shared folder invite preview modal.
+    DismissFolderInvitePreview,
+    /// Checks for new chats added to a joined shared folder (`chatlists.getChatlistUpdates`).
+    CheckFolderUpdates(i32),
+    /// Joins selected newly added chats from a shared folder update (`chatlists.joinChatlistUpdates`).
+    JoinFolderUpdates {
+        /// Joined shared folder filter ID.
+        filter_id: i32,
+        /// New chats chosen by the user to join.
+        peers: Vec<ChatId>,
+    },
+    /// Dismisses pending updates for a joined shared folder (`chatlists.hideChatlistUpdates`).
+    HideFolderUpdates(i32),
+    /// Loads suggested chats to leave when leaving a shared folder (`chatlists.getLeaveChatlistSuggestions`).
+    LoadLeaveFolderSuggestions(i32),
+    /// Leaves a joined shared folder and optionally the selected chats (`chatlists.leaveChatlist`).
+    LeaveSharedFolder {
+        /// Joined shared folder filter ID.
+        filter_id: i32,
+        /// Selected chats to also leave.
+        peers: Vec<ChatId>,
+    },
 }

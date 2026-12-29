@@ -654,6 +654,7 @@ pub(crate) fn on_dialog_filters(c: &mut TelegramClient, body: &[u8]) {
         c.send_rpc_tracked(&req, PendingRpc::GetPeerDialogs);
     }
     c.folders = tabs;
+    super::shared_folders::refresh_chatlist_filter_ids(c);
     recompute_folder_unreads(c);
     c.mark_dirty();
 }

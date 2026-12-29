@@ -30,6 +30,7 @@ mod scheduled;
 mod scheduled_text;
 mod search_history;
 mod secret;
+mod shared_folders;
 mod social;
 mod sync;
 mod text_request;
@@ -151,6 +152,42 @@ pub(crate) enum PendingRpc {
     DialogMark(dialog_mark::Request),
     SaveDraft(draft_target::Write),
     GetDialogFilters,
+    GetFolderInvites {
+        filter_id: i32,
+        seq: u64,
+    },
+    ExportFolderInvite {
+        filter_id: i32,
+    },
+    EditFolderInvite {
+        filter_id: i32,
+    },
+    DeleteFolderInvite {
+        filter_id: i32,
+        slug: String,
+    },
+    CheckFolderInvite {
+        slug: String,
+        seq: u64,
+    },
+    JoinFolderInvite,
+    GetFolderUpdates {
+        filter_id: i32,
+        seq: u64,
+    },
+    JoinFolderUpdates {
+        filter_id: i32,
+    },
+    HideFolderUpdates {
+        filter_id: i32,
+    },
+    GetLeaveFolderSuggestions {
+        filter_id: i32,
+        seq: u64,
+    },
+    LeaveSharedFolder {
+        filter_id: i32,
+    },
     GetContacts,
     Saved(saved::Request),
     ReadSavedTags {
@@ -427,6 +464,11 @@ pub struct TelegramClient {
     pub(crate) contacts: Vec<ContactSummary>,
     pub(crate) contact_search_results: Vec<ContactSummary>,
     pub(crate) folders: Vec<FolderTab>,
+    pub(crate) shared_folders: crate::SharedFoldersState,
+    pub(crate) shared_folder_seq: u64,
+    pub(crate) shared_folder_preview_seq: u64,
+    pub(crate) shared_folder_updates_seq: u64,
+    pub(crate) shared_folder_leave_seq: u64,
     pub(crate) dialog_filters: Vec<DialogFilterRule>,
     pub(crate) active_folder_id: i32,
     pub(crate) active_chat: Option<ChatId>,
@@ -619,6 +661,11 @@ impl TelegramClient {
             contacts: Vec::new(),
             contact_search_results: Vec::new(),
             folders,
+            shared_folders: crate::SharedFoldersState::default(),
+            shared_folder_seq: 0,
+            shared_folder_preview_seq: 0,
+            shared_folder_updates_seq: 0,
+            shared_folder_leave_seq: 0,
             dialog_filters: Vec::new(),
             active_folder_id: 0,
             active_chat: None,
@@ -1097,6 +1144,51 @@ impl TelegramClient {
             } => polls::handle_open_poll_voters(self, chat, message_id, option),
             ClientCommand::LoadMorePollVoters => polls::handle_load_more_poll_voters(self),
             ClientCommand::ClosePollVoters => polls::handle_close_poll_voters(self),
+            ClientCommand::LoadFolderInvites(filter_id) => {
+                shared_folders::handle_load_folder_invites(self, filter_id);
+            }
+            ClientCommand::ExportFolderInvite {
+                filter_id,
+                title,
+                peers,
+            } => {
+                shared_folders::handle_export_folder_invite(self, filter_id, title, peers);
+            }
+            ClientCommand::EditFolderInvite {
+                filter_id,
+                slug,
+                title,
+                peers,
+            } => {
+                shared_folders::handle_edit_folder_invite(self, filter_id, slug, title, peers);
+            }
+            ClientCommand::DeleteFolderInvite { filter_id, slug } => {
+                shared_folders::handle_delete_folder_invite(self, filter_id, slug);
+            }
+            ClientCommand::PreviewFolderInvite(raw) => {
+                shared_folders::handle_preview_folder_invite(self, raw);
+            }
+            ClientCommand::JoinFolderInvite { slug, peers } => {
+                shared_folders::handle_join_folder_invite(self, slug, peers);
+            }
+            ClientCommand::DismissFolderInvitePreview => {
+                shared_folders::handle_dismiss_folder_invite_preview(self);
+            }
+            ClientCommand::CheckFolderUpdates(filter_id) => {
+                shared_folders::handle_check_folder_updates(self, filter_id);
+            }
+            ClientCommand::JoinFolderUpdates { filter_id, peers } => {
+                shared_folders::handle_join_folder_updates(self, filter_id, peers);
+            }
+            ClientCommand::HideFolderUpdates(filter_id) => {
+                shared_folders::handle_hide_folder_updates(self, filter_id);
+            }
+            ClientCommand::LoadLeaveFolderSuggestions(filter_id) => {
+                shared_folders::handle_load_leave_folder_suggestions(self, filter_id);
+            }
+            ClientCommand::LeaveSharedFolder { filter_id, peers } => {
+                shared_folders::handle_leave_shared_folder(self, filter_id, peers);
+            }
         }
     }
 
@@ -1241,6 +1333,7 @@ impl TelegramClient {
                 dialog_mark::disconnected(self);
                 blocked::disconnected(self);
                 polls::on_disconnect(self);
+                shared_folders::on_disconnect(self);
                 fact_check::on_disconnect(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
@@ -1301,6 +1394,39 @@ impl TelegramClient {
             PendingRpc::SaveDraft(write) => write.on_result(self, body),
             PendingRpc::GetPeerDialogs => sync::on_peer_dialogs(self, body),
             PendingRpc::GetDialogFilters => sync::on_dialog_filters(self, body),
+            PendingRpc::GetFolderInvites { filter_id, seq } => {
+                shared_folders::on_folder_invites(self, filter_id, seq, body);
+            }
+            PendingRpc::ExportFolderInvite { filter_id } => {
+                shared_folders::on_folder_invite_exported(self, filter_id, body);
+            }
+            PendingRpc::EditFolderInvite { filter_id } => {
+                shared_folders::on_folder_invite_edited(self, filter_id, body);
+            }
+            PendingRpc::DeleteFolderInvite { filter_id, slug } => {
+                shared_folders::on_folder_invite_deleted(self, filter_id, &slug, body);
+            }
+            PendingRpc::CheckFolderInvite { slug, seq } => {
+                shared_folders::on_folder_invite_preview(self, slug, seq, body);
+            }
+            PendingRpc::JoinFolderInvite => {
+                shared_folders::on_folder_invite_joined(self, body, now_ms);
+            }
+            PendingRpc::GetFolderUpdates { filter_id, seq } => {
+                shared_folders::on_folder_updates(self, filter_id, seq, body);
+            }
+            PendingRpc::JoinFolderUpdates { filter_id } => {
+                shared_folders::on_folder_updates_joined(self, filter_id, body, now_ms);
+            }
+            PendingRpc::HideFolderUpdates { filter_id } => {
+                shared_folders::on_folder_updates_hidden(self, filter_id, body);
+            }
+            PendingRpc::GetLeaveFolderSuggestions { filter_id, seq } => {
+                shared_folders::on_leave_folder_suggestions(self, filter_id, seq, body);
+            }
+            PendingRpc::LeaveSharedFolder { filter_id } => {
+                shared_folders::on_shared_folder_left(self, filter_id, body, now_ms);
+            }
             PendingRpc::GetContacts => sync::on_contacts(self, body),
             PendingRpc::Saved(job) => saved::receive(self, job, body),
             PendingRpc::ReadSavedTags { id, emoji } => saved::update_tag(self, id, emoji, body),
@@ -1691,6 +1817,24 @@ impl TelegramClient {
                 topic_actions::failed(self);
                 return;
             }
+            PendingRpc::GetFolderInvites { .. }
+            | PendingRpc::ExportFolderInvite { .. }
+            | PendingRpc::EditFolderInvite { .. }
+            | PendingRpc::DeleteFolderInvite { .. }
+            | PendingRpc::CheckFolderInvite { .. }
+            | PendingRpc::JoinFolderInvite
+            | PendingRpc::GetFolderUpdates { .. }
+            | PendingRpc::JoinFolderUpdates { .. }
+            | PendingRpc::HideFolderUpdates { .. }
+            | PendingRpc::GetLeaveFolderSuggestions { .. }
+            | PendingRpc::LeaveSharedFolder { .. } => {
+                if let Some(target_dc) = error.migrate_dc() {
+                    auth::handle_migration_error(self, &pending, target_dc);
+                } else {
+                    shared_folders::on_rpc_error(self, &error);
+                }
+                return;
+            }
             PendingRpc::GetForumTopics { chat } => {
                 expressions::fail_forum_page(self, chat);
                 return;
@@ -1912,6 +2056,9 @@ impl TelegramClient {
                 .collect();
             self.cached_snapshot.folder_pages = folder_pages;
             self.cached_snapshot.folders = self.folders.clone();
+            self.cached_snapshot
+                .shared_folders
+                .clone_from(&self.shared_folders);
             self.cached_snapshot.active_folder_id = self.active_folder_id;
             self.cached_snapshot.dialogs = dialogs;
             self.cached_snapshot.contacts = self.contacts.clone();
@@ -2233,6 +2380,7 @@ fn empty_snapshot() -> AppSnapshot {
         },
         profile: None,
         folders: Vec::new(),
+        shared_folders: crate::SharedFoldersState::default(),
         active_folder_id: 0,
         dialogs: Vec::new(),
         folder_pages: Vec::new(),

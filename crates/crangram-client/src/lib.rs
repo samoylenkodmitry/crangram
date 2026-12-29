@@ -50,6 +50,12 @@ mod rich_message;
 pub mod rich_text;
 pub mod scheduled;
 mod search;
+pub mod shared_folders;
+pub use shared_folders::{
+    ExportedFolderInvite, FolderInvitePreview, FolderUpdatePeers, LeaveFolderSuggestions,
+    MAX_SHARED_FOLDER_INVITE_TITLE_CHARS, SharedFolderPeerSummary, SharedFoldersState,
+    extract_chatlist_slug, slug_from_invite_url, validate_invite_title,
+};
 pub mod storage;
 mod stream_queue;
 mod topic_history;

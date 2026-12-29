@@ -34,6 +34,7 @@ pub(crate) struct ListPlace {
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct DialogListUiState {
     pub(crate) folders: Arc<[FolderTab]>,
+    pub(crate) shared_folders: Arc<crangram_client::SharedFoldersState>,
     pub(crate) active_folder_id: i32,
     /// The chats of the active folder or the results of the search.
     pub(crate) visible_dialogs: Arc<[DialogSummary]>,
@@ -94,6 +95,7 @@ fn build_dialog_list_state(
     };
     DialogListUiState {
         folders: Arc::clone(&dialogs.folders),
+        shared_folders: Arc::clone(&dialogs.shared_folders),
         active_folder_id: dialogs.active_folder_id,
         visible_dialogs,
         recent_searches: Arc::clone(&dialogs.recent_searches),
@@ -378,5 +380,68 @@ impl DialogListViewModel {
             } else {
                 NewChatStart::Contacts
             }));
+    }
+
+    pub(crate) fn on_load_folder_invites(&self, filter_id: i32) {
+        self.telegram
+            .dispatch(ClientCommand::LoadFolderInvites(filter_id));
+    }
+
+    pub(crate) fn on_export_folder_invite(
+        &self,
+        filter_id: i32,
+        title: String,
+        peers: Vec<ChatId>,
+    ) {
+        self.telegram.dispatch(ClientCommand::ExportFolderInvite {
+            filter_id,
+            title,
+            peers,
+        });
+    }
+
+    pub(crate) fn on_delete_folder_invite(&self, filter_id: i32, slug: String) {
+        self.telegram
+            .dispatch(ClientCommand::DeleteFolderInvite { filter_id, slug });
+    }
+
+    pub(crate) fn on_preview_folder_invite(&self, raw: String) {
+        self.telegram
+            .dispatch(ClientCommand::PreviewFolderInvite(raw));
+    }
+
+    pub(crate) fn on_join_folder_invite(&self, slug: String, peers: Vec<ChatId>) {
+        self.telegram
+            .dispatch(ClientCommand::JoinFolderInvite { slug, peers });
+    }
+
+    pub(crate) fn on_dismiss_folder_invite_preview(&self) {
+        self.telegram
+            .dispatch(ClientCommand::DismissFolderInvitePreview);
+    }
+
+    pub(crate) fn on_check_folder_updates(&self, filter_id: i32) {
+        self.telegram
+            .dispatch(ClientCommand::CheckFolderUpdates(filter_id));
+    }
+
+    pub(crate) fn on_join_folder_updates(&self, filter_id: i32, peers: Vec<ChatId>) {
+        self.telegram
+            .dispatch(ClientCommand::JoinFolderUpdates { filter_id, peers });
+    }
+
+    pub(crate) fn on_hide_folder_updates(&self, filter_id: i32) {
+        self.telegram
+            .dispatch(ClientCommand::HideFolderUpdates(filter_id));
+    }
+
+    pub(crate) fn on_load_leave_folder_suggestions(&self, filter_id: i32) {
+        self.telegram
+            .dispatch(ClientCommand::LoadLeaveFolderSuggestions(filter_id));
+    }
+
+    pub(crate) fn on_leave_shared_folder(&self, filter_id: i32, peers: Vec<ChatId>) {
+        self.telegram
+            .dispatch(ClientCommand::LeaveSharedFolder { filter_id, peers });
     }
 }
