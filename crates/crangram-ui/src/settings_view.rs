@@ -4,6 +4,7 @@ mod blocked;
 mod websites;
 mod extended_profile;
 mod translation;
+pub(crate) mod notifications;
 
 use std::{rc::Rc, sync::Arc};
 
@@ -232,6 +233,7 @@ pub(crate) fn SettingsDialog(
                                     .test_tag("settings-translation"),
                                 move || show_translation.set(true),
                             );
+                            notifications::NotificationDefaultsSection(services, palette);
                             if show_api_editor.get() {
                                 ApiReconfigCard(info.saved_api_id, palette, vm, move || {
                                     show_api_editor.set(false);

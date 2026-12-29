@@ -398,6 +398,7 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     super::chat_settings::clear_state(c);
     super::send_as::clear_state(c);
     super::shared_folders::clear_state(c);
+    super::notify_settings::clear_state(c);
     c.active_chat = None;
     if let Err(err) = clear_secrets() {
         log::warn!("failed to clear secret chats: {err}");

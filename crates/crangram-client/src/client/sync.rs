@@ -585,7 +585,12 @@ fn ingest_dialog_entries(
                 }
                 last_any = Some(cursor);
             }
-            c.mutes.set(chat_id, None, raw.notify_settings.mute_until);
+            super::notify_settings::observe_dialog_settings(
+                c,
+                chat_id,
+                raw.notify_settings.clone(),
+            );
+            summary.muted = super::notify_settings::effective_muted(c, chat_id, None, now_secs);
             if let Some(existing) = c.dialogs.get(&key)
                 && summary.unread_mark != existing.unread_mark
                 && super::dialog_mark::pending(c, chat_id)
@@ -894,7 +899,7 @@ pub(crate) fn handle_pin_dialog(c: &mut TelegramClient, chat: ChatId, state: Pin
 pub(crate) fn handle_mute_dialog(c: &mut TelegramClient, chat: ChatId, state: MuteState) {
     let muted = state == MuteState::Muted;
     let until = if muted { i32::MAX } else { 0 };
-    c.mutes.set(chat, None, Some(until));
+    super::notify_settings::record_quick_mute(c, chat, until);
     if let Some(dialog) = c.dialogs.get_mut(&chat.stable_key()) {
         dialog.muted = muted;
     }

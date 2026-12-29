@@ -19,6 +19,7 @@ mod media_player_view_model;
 mod media_target;
 pub(crate) use media_target::MediaTarget;
 mod new_chat_view_model;
+mod notify_settings_view_model;
 mod outbox_view_model;
 mod search_author;
 mod search_link;
@@ -52,6 +53,7 @@ pub(crate) use media_player_view_model::{
     VideoPlayRequest,
 };
 pub(crate) use new_chat_view_model::NewChatViewModel;
+pub(crate) use notify_settings_view_model::NotifySettingsViewModel;
 pub(crate) use outbox_view_model::{OutboxViewModel, Selection};
 pub(crate) use search_author::SearchAuthor;
 pub(crate) use search_link::SearchLink;

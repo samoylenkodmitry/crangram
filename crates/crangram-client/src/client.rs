@@ -32,6 +32,7 @@ mod location_contact;
 mod messaging;
 mod mutes;
 mod notifications;
+mod notify_settings;
 mod pinned;
 mod polls;
 mod reporting;
@@ -523,6 +524,13 @@ pub(crate) enum PendingRpc {
         send_as: ChatId,
         previous: Option<ChatId>,
     },
+    GetNotifySettings(Box<notify_settings::NotifyLoadPending>),
+    UpdateNotifyConfig(Box<notify_settings::NotifyUpdatePending>),
+    GetNotifyExceptions {
+        category: crate::NotifyCategory,
+        seq: u64,
+    },
+    ResetNotifySettings,
     SendMedia {
         chat: ChatId,
         random_id: i64,
@@ -681,6 +689,10 @@ pub struct TelegramClient {
     pub(crate) sessions_loading: bool,
     websites: Arc<crate::WebsiteAccess>,
     pub(crate) blocked: Arc<crate::model::BlockedPeers>,
+    pub(crate) notify_settings: crate::NotifySettingsState,
+    pub(crate) raw_notify_settings: HashMap<crate::NotifyTarget, types::PeerNotifySettings>,
+    pub(crate) notify_peer_seq: u64,
+    pub(crate) notify_exceptions_seq: u64,
     pub(crate) expression_picker: ExpressionPickerState,
     pub(crate) message_read_by: Option<MessageReadByState>,
     pub(crate) unread_alerts: HashMap<UnreadAlertScope, UnreadAlertBucket>,
@@ -938,6 +950,10 @@ impl TelegramClient {
             sessions_loading: false,
             websites: Arc::default(),
             blocked: Default::default(),
+            notify_settings: crate::NotifySettingsState::default(),
+            raw_notify_settings: HashMap::new(),
+            notify_peer_seq: 0,
+            notify_exceptions_seq: 0,
             expression_picker: ExpressionPickerState::default(),
             message_read_by: None,
             unread_alerts: HashMap::new(),
@@ -1806,6 +1822,27 @@ impl TelegramClient {
             ClientCommand::LeaveSharedFolder { filter_id, peers } => {
                 shared_folders::handle_leave_shared_folder(self, filter_id, peers);
             }
+            ClientCommand::LoadAllNotifyCategories => {
+                notify_settings::handle_load_all_categories(self);
+            }
+            ClientCommand::LoadNotifyCategory(category) => {
+                notify_settings::handle_load_category(self, category);
+            }
+            ClientCommand::LoadPeerNotifySettings(chat) => {
+                notify_settings::handle_load_peer(self, chat);
+            }
+            ClientCommand::ClosePeerNotifySettings => {
+                notify_settings::handle_close_peer(self);
+            }
+            ClientCommand::UpdateNotifySettings { target, patch } => {
+                notify_settings::handle_update(self, target, patch);
+            }
+            ClientCommand::LoadNotifyExceptions(category) => {
+                notify_settings::handle_load_exceptions(self, category);
+            }
+            ClientCommand::ResetAllNotifySettings => {
+                notify_settings::handle_reset_all(self);
+            }
             ClientCommand::OpenInstantView {
                 url,
                 page_id,
@@ -1972,6 +2009,7 @@ impl TelegramClient {
                 top_peers::on_disconnect(self);
                 send_as::on_disconnect(self);
                 transcribe_translate::on_disconnect(self);
+                notify_settings::on_disconnect(self);
                 instant_view::on_disconnect(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
@@ -2310,6 +2348,18 @@ impl TelegramClient {
                 send_as: identity,
                 previous,
             } => send_as::on_save_default_result(self, chat, identity, previous, body),
+            PendingRpc::GetNotifySettings(pending) => {
+                notify_settings::on_load_result(self, *pending, body);
+            }
+            PendingRpc::UpdateNotifyConfig(pending) => {
+                notify_settings::on_update_result(self, *pending, body);
+            }
+            PendingRpc::GetNotifyExceptions { category, seq } => {
+                notify_settings::on_exceptions_result(self, category, seq, body);
+            }
+            PendingRpc::ResetNotifySettings => {
+                notify_settings::on_reset_all_result(self, body);
+            }
             PendingRpc::DownloadPart { job_id } => match enums::upload::File::from_bytes(body) {
                 Ok(file) => self.media.on_download_result(job_id, file),
                 Err(err) => {
@@ -2828,6 +2878,22 @@ impl TelegramClient {
             }
             PendingRpc::SaveDefaultSendAs { chat, previous, .. } => {
                 send_as::on_save_default_error(self, chat, previous, &error);
+                return;
+            }
+            PendingRpc::GetNotifySettings(pending) => {
+                notify_settings::on_load_error(self, *pending, &error);
+                return;
+            }
+            PendingRpc::UpdateNotifyConfig(pending) => {
+                notify_settings::on_update_error(self, *pending, &error);
+                return;
+            }
+            PendingRpc::GetNotifyExceptions { category, seq } => {
+                notify_settings::on_exceptions_error(self, category, seq, &error);
+                return;
+            }
+            PendingRpc::ResetNotifySettings => {
+                notify_settings::on_reset_all_error(self, &error);
                 return;
             }
             PendingRpc::GetWebPage { seq, requested_url } => {
@@ -3437,6 +3503,9 @@ impl TelegramClient {
             self.cached_snapshot.sessions_loading = self.sessions_loading;
             self.cached_snapshot.websites = Arc::clone(&self.websites);
             self.cached_snapshot.self_extended_profile = self.self_extended_profile.clone();
+            self.cached_snapshot
+                .notify_settings
+                .clone_from(&self.notify_settings);
         }
 
         if mask.intersects(DirtySlices::EXPRESSION) {
@@ -3541,6 +3610,7 @@ fn empty_snapshot() -> AppSnapshot {
         websites: Arc::default(),
         blocked: Default::default(),
         self_extended_profile: crate::SelfExtendedProfileState::default(),
+        notify_settings: crate::NotifySettingsState::default(),
         expression_picker: ExpressionPickerState::default(),
         message_read_by: None,
         poll_voters: None,

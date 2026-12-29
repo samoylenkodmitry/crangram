@@ -9,6 +9,7 @@ mod downloads;
 mod fact_check;
 mod member_directory;
 mod notifications;
+mod notify_settings;
 mod photos;
 mod pinned_list;
 mod registration;
