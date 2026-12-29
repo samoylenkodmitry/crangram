@@ -62,6 +62,7 @@ pub(crate) fn SettingsDialog(
     let reveal_api_id = rememberMutableStateOf(|| false);
     let show_sessions = rememberMutableStateOf(|| false);
     let show_translation = rememberMutableStateOf(|| false);
+    let show_mini_apps = rememberMutableStateOf(|| false);
     let confirm_terminate_others = rememberMutableStateOf(|| false);
     let confirm_clear_cache = rememberMutableStateOf(|| false);
     let confirm_logout = rememberMutableStateOf(|| false);
@@ -114,6 +115,16 @@ pub(crate) fn SettingsDialog(
             services,
             palette,
             Callback::new(move || show_translation.set(false)),
+        );
+        return;
+    }
+    if show_mini_apps.get() {
+        let active_chat = services.get().telegram.active_chat().value();
+        crate::mini_apps_ui::AttachMenuBotsDialog(
+            services,
+            active_chat,
+            palette,
+            Callback::new(move || show_mini_apps.set(false)),
         );
         return;
     }
@@ -345,6 +356,15 @@ pub(crate) fn SettingsDialog(
                                     .fill_max_width()
                                     .test_tag("settings-translation"),
                                 move || show_translation.set(true),
+                            );
+                            PillButton(
+                                "Mini Apps & Attachment Menu".into(),
+                                palette.surface,
+                                palette.accent_text,
+                                Modifier::empty()
+                                    .fill_max_width()
+                                    .test_tag("settings-mini-apps"),
+                                move || show_mini_apps.set(true),
                             );
                             notifications::NotificationDefaultsSection(services, palette);
                             archive::ArchiveBehaviorSection(services, palette);

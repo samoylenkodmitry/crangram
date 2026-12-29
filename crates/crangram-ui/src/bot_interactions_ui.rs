@@ -55,6 +55,7 @@ pub(crate) fn MessageInlineKeyboardView(
                     move || {
                         for (c_idx, btn) in row_btns.iter().enumerate() {
                             let label = btn.text.clone();
+                            let title_for_app = btn.text.clone();
                             let action = btn.action.clone();
                             let disabled = matches!(action, InlineButtonAction::Disabled);
                             let tag = format!("inline-btn-{message_id}-{r_idx}-{c_idx}");
@@ -86,10 +87,23 @@ pub(crate) fn MessageInlineKeyboardView(
                                             );
                                         }
                                     }
-                                    InlineButtonAction::Url(url)
-                                    | InlineButtonAction::WebView(url) => {
+                                    InlineButtonAction::Url(url) => {
                                         local_notice.set(None);
                                         vm.get().on_open_telegram_link(url.clone());
+                                    }
+                                    InlineButtonAction::WebView(url) => {
+                                        local_notice.set(None);
+                                        vm.get().on_prompt_mini_app(
+                                            crangram_client::MiniAppLaunchRequest {
+                                                chat,
+                                                bot_id: 0,
+                                                bot_name: String::new(),
+                                                title: title_for_app.clone(),
+                                                url: Some(url.clone()),
+                                                start_param: None,
+                                                source: crangram_client::MiniAppLaunchSource::InlineButton,
+                                            },
+                                        );
                                     }
                                     InlineButtonAction::CopyText(text) => {
                                         clipboard_write_text(text);
@@ -240,12 +254,24 @@ pub(crate) fn BotComposerPanel(
                     );
                 }
                 if let Some((text, url)) = webapp_menu.clone() {
+                    let app_title = text.clone();
                     PillButton(
                         text,
                         palette.accent_soft,
                         palette.accent_text,
                         Modifier::empty().test_tag("bot-menu-webapp"),
-                        move || vm.get().on_open_telegram_link(url.clone()),
+                        move || {
+                            vm.get()
+                                .on_prompt_mini_app(crangram_client::MiniAppLaunchRequest {
+                                    chat,
+                                    bot_id: 0,
+                                    bot_name: String::new(),
+                                    title: app_title.clone(),
+                                    url: Some(url.clone()),
+                                    start_param: None,
+                                    source: crangram_client::MiniAppLaunchSource::BotMenuButton,
+                                });
+                        },
                     );
                 }
                 if let Some((bot, query)) = inline_trigger.clone() {

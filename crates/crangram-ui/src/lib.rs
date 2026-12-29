@@ -60,6 +60,7 @@ mod member_actions_dialog;
 mod message_content;
 mod message_selection;
 mod message_view;
+mod mini_apps_ui;
 mod motion;
 mod paste_handler;
 mod peer_notify_dialog;

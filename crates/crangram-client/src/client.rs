@@ -41,6 +41,7 @@ mod location_contact;
 mod member_actions;
 mod mentions;
 mod messaging;
+mod mini_apps;
 mod mutes;
 mod notifications;
 mod notify_settings;
@@ -532,6 +533,13 @@ pub(crate) enum PendingRpc {
         page: stickers_gifs::GifSearchPage,
     },
     SendInlineGif,
+    GetAttachMenuBots,
+    ToggleAttachMenuBot {
+        bot_id: i64,
+        action: crate::AttachMenuToggleAction,
+    },
+    RequestMiniApp(mini_apps::PendingMiniAppLaunch),
+    ProlongMiniApp,
     GetMessageReadBy {
         chat: ChatId,
         message_id: i64,
@@ -1052,6 +1060,7 @@ pub struct TelegramClient {
     _push_observer: InboxObserver,
     pub(crate) status_banner: Option<String>,
     pub(crate) dark_theme_override: Option<bool>,
+    pub(crate) mini_apps: crate::MiniAppsState,
     last_ttl_tick_ms: u64,
     mutes: mutes::Mutes,
     pending_notification: Option<crate::NotificationLink>,
@@ -1390,6 +1399,7 @@ impl TelegramClient {
             _push_observer: push_observer,
             status_banner: None,
             dark_theme_override,
+            mini_apps: crate::MiniAppsState::default(),
             last_ttl_tick_ms: 0,
             mutes: mutes::Mutes::default(),
             pending_notification: None,
@@ -2652,6 +2662,36 @@ impl TelegramClient {
             } => {
                 stickers_gifs::handle_send_inline_gif(self, chat, query_id, result_id, reply_to_id);
             }
+            ClientCommand::LoadAttachMenuBots => {
+                mini_apps::load_attach_menu_bots(self);
+            }
+            ClientCommand::ToggleAttachMenuBot { bot_id, action } => {
+                mini_apps::toggle_attach_menu_bot(self, bot_id, action);
+            }
+            ClientCommand::PromptMiniAppLaunch(request) => {
+                mini_apps::prompt_launch(self, request);
+            }
+            ClientCommand::ConfirmMiniAppLaunch(consent) => {
+                mini_apps::confirm_launch(self, consent);
+            }
+            ClientCommand::CancelMiniAppPrompt => {
+                mini_apps::cancel_prompt(self);
+            }
+            ClientCommand::RequestCloseMiniApp => {
+                mini_apps::request_close(self);
+            }
+            ClientCommand::ConfirmCloseMiniApp => {
+                mini_apps::confirm_close(self);
+            }
+            ClientCommand::CancelCloseMiniApp => {
+                mini_apps::cancel_close(self);
+            }
+            ClientCommand::SetMiniAppCloseGuard(guard) => {
+                mini_apps::set_close_guard(self, guard);
+            }
+            ClientCommand::ProlongMiniAppSession => {
+                mini_apps::prolong_session(self);
+            }
         }
         DispatchFeedback::Handled
     }
@@ -2829,6 +2869,7 @@ impl TelegramClient {
                 reactions::on_disconnect(self);
                 bot_interactions::on_disconnect(self);
                 stickers_gifs::on_disconnect(self);
+                mini_apps::clear_on_disconnect(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
                 self.dialogs_loading = false;
@@ -3141,6 +3182,14 @@ impl TelegramClient {
             PendingRpc::SendInlineGif => {
                 stickers_gifs::on_inline_gif_sent(self, body, now_ms);
             }
+            PendingRpc::GetAttachMenuBots => mini_apps::on_attach_menu_loaded(self, body),
+            PendingRpc::ToggleAttachMenuBot { bot_id, action } => {
+                mini_apps::on_attach_menu_toggled(self, bot_id, action);
+            }
+            PendingRpc::RequestMiniApp(pending) => {
+                mini_apps::on_mini_app_launched(self, pending, body);
+            }
+            PendingRpc::ProlongMiniApp => mini_apps::on_prolonged(self),
             PendingRpc::GetMessageReadBy { chat, message_id } => {
                 expressions::on_message_read_by(self, chat, message_id, body);
             }
@@ -4234,6 +4283,17 @@ impl TelegramClient {
                 }
                 return;
             }
+            PendingRpc::GetAttachMenuBots
+            | PendingRpc::ToggleAttachMenuBot { .. }
+            | PendingRpc::RequestMiniApp(_)
+            | PendingRpc::ProlongMiniApp => {
+                if let Some(target_dc) = error.migrate_dc() {
+                    auth::handle_migration_error(self, &pending, target_dc);
+                } else {
+                    mini_apps::on_rpc_error(self, &error.message);
+                }
+                return;
+            }
             PendingRpc::GetMessageReadBy { chat, message_id } => {
                 expressions::finish_message_read_by_loading(self, chat, message_id);
                 return;
@@ -4932,6 +4992,7 @@ impl TelegramClient {
             self.cached_snapshot
                 .archive_settings
                 .clone_from(&self.archive_settings);
+            self.cached_snapshot.mini_apps.clone_from(&self.mini_apps);
         }
 
         if mask.intersects(DirtySlices::EXPRESSION) {
@@ -5099,6 +5160,7 @@ fn empty_snapshot() -> AppSnapshot {
         transcribe_translate: crate::TranscribeTranslateState::default(),
         bot_chat: crate::BotChatState::default(),
         bot_inline_keyboards: Vec::new(),
+        mini_apps: crate::MiniAppsState::default(),
     }
 }
 

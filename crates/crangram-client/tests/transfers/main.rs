@@ -53,6 +53,7 @@ mod instant_view;
 mod invite_links;
 mod location_contact;
 mod member_actions;
+mod mini_apps;
 mod peer_mentions;
 mod polls;
 mod privacy;

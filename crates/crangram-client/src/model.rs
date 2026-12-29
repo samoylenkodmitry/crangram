@@ -1784,6 +1784,8 @@ pub struct AppSnapshot {
     pub bot_chat: crate::BotChatState,
     /// Inline button grids keyed by message ID for the active conversation (`B01`).
     pub bot_inline_keyboards: Vec<(i64, crate::MessageInlineKeyboard)>,
+    /// Telegram Mini Apps, permission prompts, close confirmation, and attach-menu bots (`B02`).
+    pub mini_apps: crate::MiniAppsState,
 }
 
 /// User actions dispatched from `crangram-ui` into `TelegramClient`.
@@ -3354,4 +3356,29 @@ pub enum ClientCommand {
         /// Optional replied message ID.
         reply_to_id: Option<i64>,
     },
+    /// Loads attachment-menu Mini App bots (`messages.getAttachMenuBots`).
+    LoadAttachMenuBots,
+    /// Installs or removes a bot in the chat attachment menu (`messages.toggleBotInAttachMenu`).
+    ToggleAttachMenuBot {
+        /// Target bot user ID.
+        bot_id: i64,
+        /// Install (with write-access consent) or remove action.
+        action: crate::AttachMenuToggleAction,
+    },
+    /// Opens the explicit Mini App launch permission prompt (validating URL & free-only rules).
+    PromptMiniAppLaunch(crate::MiniAppLaunchRequest),
+    /// Confirms the active permission prompt and launches the Mini App via Telegram RPC.
+    ConfirmMiniAppLaunch(crate::WriteAccessConsent),
+    /// Cancels the active Mini App permission prompt without launching.
+    CancelMiniAppPrompt,
+    /// Requests closing the active Mini App (prompts for confirmation when close guard is enabled).
+    RequestCloseMiniApp,
+    /// Confirms closing the active Mini App and discards session state.
+    ConfirmCloseMiniApp,
+    /// Cancels a pending Mini App close confirmation prompt.
+    CancelCloseMiniApp,
+    /// Updates the close confirmation guard on the active Mini App session.
+    SetMiniAppCloseGuard(crate::MiniAppCloseGuard),
+    /// Extends the active Mini App session (`messages.prolongWebView`).
+    ProlongMiniAppSession,
 }

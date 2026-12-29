@@ -5,6 +5,12 @@
 
 mod app_lock;
 pub use app_lock::{AppLock, LockAction, LockFailure, LockState};
+mod mini_apps;
+pub use mini_apps::{
+    ActiveMiniAppSession, AttachMenuBotEntry, AttachMenuPeerScope, AttachMenuToggleAction,
+    MiniAppCloseGuard, MiniAppLaunchRequest, MiniAppLaunchSource, MiniAppPermissionPrompt,
+    MiniAppsState, WriteAccessConsent, mini_app_display_host, validate_mini_app_url,
+};
 pub mod archive_snooze;
 pub mod audio_bridge;
 mod bot_interactions;
