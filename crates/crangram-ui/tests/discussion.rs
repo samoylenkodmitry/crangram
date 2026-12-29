@@ -723,6 +723,9 @@ fn search_comments_keeps_the_channel_query_and_draft_separate() {
     updates.set(snap.clone());
     time.run_current();
     robot.wait_for_motion();
+    assert!(!robot.find_by_tag("search-results-scrollbar").exists());
+    robot.find_by_tag("comment-search-status").assert_exists();
+    assert!(!robot.find_by_tag("search-filters").exists());
     assert!(robot.find_by_tag("search-hit-71").click());
     time.run_current();
     assert!(actions.borrow().iter().any(|cmd| matches!(

@@ -10,8 +10,8 @@ use cranpose::{
     prelude::{
         Alignment, Box, BoxSpec, Color, Column, ColumnSpec, Key, KeyEventType, LazyColumn,
         LazyColumnSpec, LazyItems, LazyListScope, LinearArrangement, Modifier, Point, Row, RowSpec,
-        SpanStyle, Text, TextFieldState, TextWithOptions, VerticalAlignment, composable, key,
-        remember, rememberLazyListState, rememberMutableStateOf,
+        SpanStyle, Text, TextFieldState, TextWithOptions, VerticalAlignment, composable,
+        derivedStateOf, key, remember, rememberLazyListState, rememberMutableStateOf,
     },
     text::{AnnotatedString, FontWeight},
     widgets::CircularProgressIndicator,
@@ -182,6 +182,8 @@ pub(crate) fn PinnedMessageBanner(
         },
     );
 }
+
+const SEARCH_ROW_HEIGHT: f32 = 48.0;
 
 #[composable]
 pub(crate) fn InChatSearchBar(
@@ -450,7 +452,7 @@ pub(crate) fn InChatSearchBar(
             if hit_count > 0 {
                 let hits_list = Arc::clone(&hits);
                 let jump_list = on_jump.clone();
-                let list_height = ((hit_count.min(4) as f32) * 44.0).clamp(44.0, 176.0);
+                let list_height = (hit_count.min(4) as f32) * SEARCH_ROW_HEIGHT;
                 Box(
                     Modifier::empty()
                         .fill_max_width()
@@ -481,22 +483,23 @@ pub(crate) fn InChatSearchBar(
                                         let preview = hit.preview.clone();
                                         let time = hit.time_label.clone();
                                         let jump_click = jump_item.clone();
+                                        let row = Modifier::empty()
+                                            .test_tag(format!("search-hit-{msg_id}"))
+                                            .fill_max_width()
+                                            .height_in(SEARCH_ROW_HEIGHT, f32::INFINITY)
+                                            .padding_symmetric(6.0, 4.0);
+                                        let row = if is_selected {
+                                            crate::glass::row(row, 18.0, palette.accent_soft)
+                                        } else {
+                                            row
+                                        };
                                         Row(
-                                            Modifier::empty()
-                                                .test_tag(format!("search-hit-{msg_id}"))
-                                                .fill_max_width()
-                                                .height_in(44.0, f32::INFINITY)
-                                                .background(if is_selected {
-                                                    palette.accent_soft
-                                                } else {
-                                                    Color::TRANSPARENT
-                                                })
-                                                .clickable(move |_: Point| {
-                                                    requested_index.set(None);
-                                                    selected_idx.set(i);
-                                                    jump_click.call(msg_id);
-                                                })
-                                                .padding_symmetric(14.0, 6.0),
+                                            row.clickable(move |_: Point| {
+                                                requested_index.set(None);
+                                                selected_idx.set(i);
+                                                jump_click.call(msg_id);
+                                            })
+                                            .padding_symmetric(8.0, 4.0),
                                             RowSpec::new()
                                                 .horizontal_arrangement(
                                                     LinearArrangement::SpaceBetween,
@@ -549,11 +552,18 @@ pub(crate) fn InChatSearchBar(
                                 );
                             },
                         );
-                        CrangramVerticalScrollbar(
-                            list_state,
-                            palette,
-                            Modifier::empty().align(Alignment::CENTER_END),
-                        );
+                        let scrollable = derivedStateOf(move || {
+                            list_state.can_scroll_forward() || list_state.can_scroll_backward()
+                        });
+                        if scrollable.get() {
+                            CrangramVerticalScrollbar(
+                                list_state,
+                                palette,
+                                Modifier::empty()
+                                    .align(Alignment::CENTER_END)
+                                    .test_tag("search-results-scrollbar"),
+                            );
+                        }
                     },
                 );
             }
