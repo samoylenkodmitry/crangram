@@ -1165,6 +1165,11 @@ impl ChatViewModel {
         self.telegram.bot_inline_keyboards()
     }
 
+    pub(crate) fn on_open_album_composer(&self, chat: ChatId) {
+        self.telegram
+            .dispatch(ClientCommand::OpenAlbumComposer { chat });
+    }
+
     pub(crate) fn on_start_bot(
         &self,
         bot_user_id: i64,

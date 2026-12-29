@@ -2,6 +2,7 @@
 
 mod account_lifecycle_view_model;
 mod admin_log_view_model;
+mod album_composer_view_model;
 mod app_messages;
 mod appearance_prefs_view_model;
 mod archive_settings_view_model;
@@ -52,6 +53,7 @@ mod two_step_view_model;
 
 pub(crate) use account_lifecycle_view_model::AccountLifecycleViewModel;
 pub(crate) use admin_log_view_model::AdminLogViewModel;
+pub(crate) use album_composer_view_model::AlbumComposerViewModel;
 pub(crate) use app_messages::{
     AppEvent, AppMessages, AttachmentKind, AttachmentTarget, NewChatStart,
 };

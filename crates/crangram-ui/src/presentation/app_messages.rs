@@ -29,6 +29,7 @@ pub(crate) enum AttachmentTarget {
         user_id: i64,
         action: ContactPhotoAction,
     },
+    Album(ChatId),
 }
 
 impl AttachmentTarget {
@@ -74,6 +75,14 @@ impl AttachmentTarget {
                     caption,
                 },
             ),
+            Self::Album(chat) => ClientCommand::AddAlbumItem {
+                chat,
+                file_name,
+                mime_type,
+                bytes,
+                caption,
+                spoiler: crangram_client::AlbumSpoilerMode::Visible,
+            },
         }
     }
 }
@@ -91,6 +100,7 @@ pub(crate) enum AppEvent {
     PickProfileVideo {
         visibility: ProfilePhotoVisibility,
     },
+    PickAlbumMedia(ChatId),
     OpenSettings,
     OpenNewChat(NewChatStart),
     OpenSecretSheet,

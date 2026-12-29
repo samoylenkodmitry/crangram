@@ -1,0 +1,601 @@
+// Cooperative album upload & `messages.sendMultiMedia` orchestration (`M01`).
+
+use std::collections::HashMap;
+
+use crangram_mtproto::RpcErrorInfo;
+use crangram_tl::{
+    TlDeserialize,
+    api::{enums, functions, types},
+};
+
+use super::{PendingRpc, TelegramClient, random_i64, sync};
+use crate::{
+    album_composer::{
+        AlbumCaptionPosition, AlbumComposerItem, AlbumComposerState, AlbumMediaKind,
+        AlbumMoveDirection, AlbumSendSilence, AlbumSpoilerMode, AlbumUploadSpec, MAX_ALBUM_ITEMS,
+    },
+    media::{NewUpload, UploadPayload},
+    model::{ChatId, DirtySlices, SharedBytes},
+    rich_text::{encode_entities_with_users, parse_markdown},
+    updates::format_rpc_error,
+};
+
+struct InFlightAlbum {
+    batch_id: u64,
+    chat: ChatId,
+    ordered_item_ids: Vec<u64>,
+    captions: HashMap<u64, String>,
+    media_by_item: HashMap<u64, enums::InputMedia>,
+    caption_position: AlbumCaptionPosition,
+    silence: AlbumSendSilence,
+}
+
+#[derive(Default)]
+pub(crate) struct AlbumComposerStore {
+    pub(crate) state: AlbumComposerState,
+    raw_bytes: HashMap<u64, Vec<u8>>,
+    next_item_id: u64,
+    next_batch_id: u64,
+    in_flight: Option<InFlightAlbum>,
+}
+
+pub(super) fn open_composer(c: &mut TelegramClient, chat: ChatId) {
+    c.album_store.state.error = None;
+    c.album_store.state.status_message = None;
+    if chat.is_secret() {
+        c.album_store.state.error =
+            Some("Media albums are not supported in secret chats.".to_owned());
+        c.mark_dirty_slices(DirtySlices::MESSAGES);
+        return;
+    }
+    if c.album_store.state.chat != Some(chat) {
+        c.album_store.raw_bytes.clear();
+        c.album_store.in_flight = None;
+        c.album_store.state = AlbumComposerState {
+            chat: Some(chat),
+            ..AlbumComposerState::default()
+        };
+    }
+    c.mark_dirty_slices(DirtySlices::MESSAGES);
+}
+
+pub(super) fn close_composer(c: &mut TelegramClient) {
+    if c.album_store.state.chat.is_some()
+        || !c.album_store.state.items.is_empty()
+        || c.album_store.state.error.is_some()
+    {
+        c.album_store.raw_bytes.clear();
+        c.album_store.in_flight = None;
+        c.album_store.state = AlbumComposerState::default();
+        c.mark_dirty_slices(DirtySlices::MESSAGES);
+    }
+}
+
+pub(super) fn add_item(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    file_name: String,
+    mime_type: String,
+    bytes: Vec<u8>,
+    caption: String,
+    spoiler: AlbumSpoilerMode,
+) {
+    if chat.is_secret() {
+        c.album_store.state.error =
+            Some("Media albums are not supported in secret chats.".to_owned());
+        c.mark_dirty_slices(DirtySlices::MESSAGES);
+        return;
+    }
+    if c.album_store.state.sending {
+        c.album_store.state.error =
+            Some("Wait for the current album send to finish before adding items.".to_owned());
+        c.mark_dirty_slices(DirtySlices::MESSAGES);
+        return;
+    }
+    if bytes.is_empty() {
+        c.album_store.state.error = Some("Cannot add an empty media file to an album.".to_owned());
+        c.mark_dirty_slices(DirtySlices::MESSAGES);
+        return;
+    }
+    let Some(kind) = AlbumMediaKind::from_mime_and_name(&mime_type, &file_name) else {
+        c.album_store.state.error =
+            Some("Albums only support photo and video attachments.".to_owned());
+        c.mark_dirty_slices(DirtySlices::MESSAGES);
+        return;
+    };
+    if c.album_store.state.chat != Some(chat) {
+        c.album_store.raw_bytes.clear();
+        c.album_store.in_flight = None;
+        c.album_store.state = AlbumComposerState {
+            chat: Some(chat),
+            ..AlbumComposerState::default()
+        };
+    }
+    if c.album_store.state.items.len() >= MAX_ALBUM_ITEMS {
+        c.album_store.state.error =
+            Some(format!("Albums support at most {MAX_ALBUM_ITEMS} items."));
+        c.mark_dirty_slices(DirtySlices::MESSAGES);
+        return;
+    }
+    c.album_store.next_item_id = c.album_store.next_item_id.wrapping_add(1).max(1);
+    let id = c.album_store.next_item_id;
+    let size_bytes = bytes.len();
+    let preview_bytes = (kind == AlbumMediaKind::Photo).then(|| SharedBytes::from(bytes.clone()));
+    c.album_store.raw_bytes.insert(id, bytes);
+    c.album_store.state.items.push(AlbumComposerItem {
+        id,
+        kind,
+        file_name,
+        mime_type,
+        size_bytes,
+        preview_bytes,
+        caption,
+        spoiler,
+    });
+    c.album_store.state.error = None;
+    c.album_store.state.status_message = None;
+    c.mark_dirty_slices(DirtySlices::MESSAGES);
+}
+
+pub(super) fn move_item(c: &mut TelegramClient, item_id: u64, direction: AlbumMoveDirection) {
+    if c.album_store.state.sending {
+        return;
+    }
+    let Some(idx) = c
+        .album_store
+        .state
+        .items
+        .iter()
+        .position(|item| item.id == item_id)
+    else {
+        return;
+    };
+    let target = match direction {
+        AlbumMoveDirection::Up => idx.checked_sub(1),
+        AlbumMoveDirection::Down => {
+            let next = idx + 1;
+            (next < c.album_store.state.items.len()).then_some(next)
+        }
+    };
+    if let Some(new_idx) = target {
+        c.album_store.state.items.swap(idx, new_idx);
+        c.mark_dirty_slices(DirtySlices::MESSAGES);
+    }
+}
+
+pub(super) fn remove_item(c: &mut TelegramClient, item_id: u64) {
+    if c.album_store.state.sending {
+        return;
+    }
+    let before = c.album_store.state.items.len();
+    c.album_store.state.items.retain(|item| item.id != item_id);
+    c.album_store.raw_bytes.remove(&item_id);
+    if c.album_store.state.items.len() != before {
+        c.album_store.state.error = None;
+        c.mark_dirty_slices(DirtySlices::MESSAGES);
+    }
+}
+
+pub(super) fn update_item_caption(c: &mut TelegramClient, item_id: u64, caption: String) {
+    if c.album_store.state.sending {
+        return;
+    }
+    if let Some(item) = c
+        .album_store
+        .state
+        .items
+        .iter_mut()
+        .find(|it| it.id == item_id)
+    {
+        item.caption = caption;
+        c.mark_dirty_slices(DirtySlices::MESSAGES);
+    }
+}
+
+pub(super) fn set_item_spoiler(c: &mut TelegramClient, item_id: u64, spoiler: AlbumSpoilerMode) {
+    if c.album_store.state.sending {
+        return;
+    }
+    if let Some(item) = c
+        .album_store
+        .state
+        .items
+        .iter_mut()
+        .find(|it| it.id == item_id)
+    {
+        item.spoiler = spoiler;
+        c.mark_dirty_slices(DirtySlices::MESSAGES);
+    }
+}
+
+pub(super) fn set_caption_position(c: &mut TelegramClient, position: AlbumCaptionPosition) {
+    if c.album_store.state.caption_position != position {
+        c.album_store.state.caption_position = position;
+        c.mark_dirty_slices(DirtySlices::MESSAGES);
+    }
+}
+
+pub(super) fn set_silence(c: &mut TelegramClient, silence: AlbumSendSilence) {
+    if c.album_store.state.silence != silence {
+        c.album_store.state.silence = silence;
+        c.mark_dirty_slices(DirtySlices::MESSAGES);
+    }
+}
+
+pub(super) fn send_album(c: &mut TelegramClient) {
+    if c.album_store.state.sending {
+        return;
+    }
+    let Some(chat) = c.album_store.state.chat else {
+        return;
+    };
+    if chat.is_secret() {
+        c.album_store.state.error =
+            Some("Media albums are not supported in secret chats.".to_owned());
+        c.mark_dirty_slices(DirtySlices::MESSAGES);
+        return;
+    }
+    if c.album_store.state.items.is_empty() {
+        c.album_store.state.error =
+            Some("Add at least one photo or video to send an album.".to_owned());
+        c.mark_dirty_slices(DirtySlices::MESSAGES);
+        return;
+    }
+    if !c.link.is_ready() {
+        c.album_store.state.error = Some("Connect to Telegram before sending an album.".to_owned());
+        c.mark_dirty_slices(DirtySlices::MESSAGES);
+        return;
+    }
+    c.album_store.next_batch_id = c.album_store.next_batch_id.wrapping_add(1).max(1);
+    let batch_id = c.album_store.next_batch_id;
+    let items: Vec<AlbumComposerItem> = c.album_store.state.items.clone();
+    let mut ordered_item_ids = Vec::with_capacity(items.len());
+    let mut captions = HashMap::with_capacity(items.len());
+    let mut queued = Vec::with_capacity(items.len());
+    for item in &items {
+        let Some(bytes) = c.album_store.raw_bytes.get(&item.id).cloned() else {
+            c.album_store.state.error = Some(format!(
+                "Missing local bytes for album item \"{}\".",
+                item.file_name
+            ));
+            c.mark_dirty_slices(DirtySlices::MESSAGES);
+            return;
+        };
+        ordered_item_ids.push(item.id);
+        captions.insert(item.id, item.caption.clone());
+        queued.push((item.clone(), bytes));
+    }
+
+    c.album_store.in_flight = Some(InFlightAlbum {
+        batch_id,
+        chat,
+        ordered_item_ids,
+        captions,
+        media_by_item: HashMap::with_capacity(items.len()),
+        caption_position: c.album_store.state.caption_position,
+        silence: c.album_store.state.silence,
+    });
+    c.album_store.state.sending = true;
+    c.album_store.state.uploaded_count = 0;
+    c.album_store.state.total_count = items.len();
+    c.album_store.state.error = None;
+    c.album_store.state.status_message = None;
+
+    for (item, bytes) in queued {
+        let spec = AlbumUploadSpec {
+            batch_id,
+            item_id: item.id,
+            chat,
+            kind: item.kind,
+            file_name: item.file_name.clone(),
+            mime_type: item.mime_type.clone(),
+            spoiler: item.spoiler,
+        };
+        if let Err(err) = c.media.enqueue_upload(NewUpload {
+            file_name: item.file_name,
+            bytes,
+            payload: UploadPayload::AlbumItem(Box::new(spec)),
+        }) {
+            fail_batch(c, batch_id, err.to_string());
+            return;
+        }
+    }
+    c.mark_dirty_slices(DirtySlices::MESSAGES);
+}
+
+pub(crate) fn on_file_uploaded(
+    c: &mut TelegramClient,
+    input_file: enums::InputFile,
+    spec: AlbumUploadSpec,
+) {
+    let active_match = c
+        .album_store
+        .in_flight
+        .as_ref()
+        .is_some_and(|f| f.batch_id == spec.batch_id);
+    if !active_match {
+        return;
+    }
+    let Some(peer) = c.input_peer_for(spec.chat) else {
+        fail_batch(
+            c,
+            spec.batch_id,
+            "Unable to resolve destination chat for album upload.".to_owned(),
+        );
+        return;
+    };
+    let spoiler = spec.spoiler == AlbumSpoilerMode::Spoiler;
+    let media = match spec.kind {
+        AlbumMediaKind::Photo => {
+            enums::InputMedia::UploadedPhoto(Box::new(types::InputMediaUploadedPhoto {
+                spoiler,
+                live_photo: false,
+                file: input_file,
+                stickers: None,
+                ttl_seconds: None,
+                video: None,
+            }))
+        }
+        AlbumMediaKind::Video => {
+            enums::InputMedia::UploadedDocument(Box::new(types::InputMediaUploadedDocument {
+                nosound_video: false,
+                force_file: false,
+                spoiler,
+                file: input_file,
+                thumb: None,
+                mime_type: spec.mime_type,
+                attributes: vec![
+                    enums::DocumentAttribute::Filename(types::DocumentAttributeFilename {
+                        file_name: spec.file_name,
+                    }),
+                    enums::DocumentAttribute::Video(Box::new(types::DocumentAttributeVideo {
+                        round_message: false,
+                        supports_streaming: true,
+                        nosound: false,
+                        duration: 0.0,
+                        w: 0,
+                        h: 0,
+                        preload_prefix_size: None,
+                        video_start_ts: None,
+                        video_codec: None,
+                    })),
+                ],
+                stickers: None,
+                video_cover: None,
+                video_timestamp: None,
+                ttl_seconds: None,
+            }))
+        }
+    };
+    let req = functions::messages::UploadMedia {
+        business_connection_id: None,
+        peer,
+        media,
+    };
+    c.send_rpc_tracked(
+        &req,
+        PendingRpc::UploadAlbumMedia {
+            batch_id: spec.batch_id,
+            item_id: spec.item_id,
+            spoiler: spec.spoiler,
+        },
+    );
+}
+
+pub(super) fn on_upload_media_result(
+    c: &mut TelegramClient,
+    batch_id: u64,
+    item_id: u64,
+    spoiler_mode: AlbumSpoilerMode,
+    body: &[u8],
+) {
+    let active_match = c
+        .album_store
+        .in_flight
+        .as_ref()
+        .is_some_and(|f| f.batch_id == batch_id);
+    if !active_match {
+        return;
+    }
+    let spoiler = spoiler_mode == AlbumSpoilerMode::Spoiler;
+    let resolved_media = match enums::MessageMedia::from_bytes(body) {
+        Ok(enums::MessageMedia::Photo(p)) => match p.photo {
+            Some(enums::Photo::Photo(photo)) => enums::InputMedia::Photo(types::InputMediaPhoto {
+                spoiler,
+                live_photo: false,
+                id: enums::InputPhoto::InputPhoto(types::InputPhoto {
+                    id: photo.id,
+                    access_hash: photo.access_hash,
+                    file_reference: photo.file_reference,
+                }),
+                ttl_seconds: None,
+                video: None,
+            }),
+            _ => {
+                fail_batch(
+                    c,
+                    batch_id,
+                    "Telegram returned an empty photo reference for an album item.".to_owned(),
+                );
+                return;
+            }
+        },
+        Ok(enums::MessageMedia::Document(d)) => match d.document {
+            Some(enums::Document::Document(doc)) => {
+                enums::InputMedia::Document(Box::new(types::InputMediaDocument {
+                    spoiler,
+                    id: enums::InputDocument::InputDocument(types::InputDocument {
+                        id: doc.id,
+                        access_hash: doc.access_hash,
+                        file_reference: doc.file_reference,
+                    }),
+                    video_cover: None,
+                    video_timestamp: None,
+                    ttl_seconds: None,
+                    query: None,
+                }))
+            }
+            _ => {
+                fail_batch(
+                    c,
+                    batch_id,
+                    "Telegram returned an empty video reference for an album item.".to_owned(),
+                );
+                return;
+            }
+        },
+        Ok(_) => {
+            fail_batch(
+                c,
+                batch_id,
+                "Unexpected media type returned by messages.uploadMedia.".to_owned(),
+            );
+            return;
+        }
+        Err(err) => {
+            fail_batch(
+                c,
+                batch_id,
+                format!("Failed to decode messages.uploadMedia response: {err}"),
+            );
+            return;
+        }
+    };
+
+    let ready_to_send = if let Some(in_flight) = c.album_store.in_flight.as_mut() {
+        in_flight.media_by_item.insert(item_id, resolved_media);
+        c.album_store.state.uploaded_count = in_flight.media_by_item.len();
+        in_flight.media_by_item.len() == in_flight.ordered_item_ids.len()
+    } else {
+        false
+    };
+    c.mark_dirty_slices(DirtySlices::MESSAGES);
+
+    if ready_to_send {
+        dispatch_send_multi_media(c, batch_id);
+    }
+}
+
+fn dispatch_send_multi_media(c: &mut TelegramClient, batch_id: u64) {
+    let Some(in_flight) = c.album_store.in_flight.as_ref() else {
+        return;
+    };
+    if in_flight.batch_id != batch_id {
+        return;
+    }
+    let chat = in_flight.chat;
+    let Some(peer) = c.input_peer_for(chat) else {
+        fail_batch(
+            c,
+            batch_id,
+            "Unable to resolve destination chat for album.".to_owned(),
+        );
+        return;
+    };
+    let mut multi_media = Vec::with_capacity(in_flight.ordered_item_ids.len());
+    for &item_id in &in_flight.ordered_item_ids {
+        let Some(media) = in_flight.media_by_item.get(&item_id).cloned() else {
+            fail_batch(
+                c,
+                batch_id,
+                "Missing uploaded media for album item.".to_owned(),
+            );
+            return;
+        };
+        let raw_caption = in_flight.captions.get(&item_id).map_or("", String::as_str);
+        let parsed = parse_markdown(raw_caption);
+        let tl_entities =
+            encode_entities_with_users(&parsed.text, &parsed.entities, |uid| c.input_user_for(uid));
+        multi_media.push(types::InputSingleMedia {
+            media,
+            random_id: random_i64(),
+            message: parsed.text,
+            entities: (!tl_entities.is_empty()).then_some(tl_entities),
+        });
+    }
+    let req = functions::messages::SendMultiMedia {
+        silent: in_flight.silence == AlbumSendSilence::Silent,
+        background: false,
+        clear_draft: false,
+        noforwards: false,
+        update_stickersets_order: false,
+        invert_media: in_flight.caption_position == AlbumCaptionPosition::Above,
+        allow_paid_floodskip: false,
+        peer,
+        reply_to: None,
+        multi_media,
+        schedule_date: None,
+        send_as: super::send_as::input_peer_for(c, chat),
+        quick_reply_shortcut: None,
+        effect: None,
+        allow_paid_stars: None,
+    };
+    c.send_rpc_tracked(&req, PendingRpc::SendAlbum { batch_id });
+}
+
+pub(super) fn on_send_album_result(
+    c: &mut TelegramClient,
+    batch_id: u64,
+    body: &[u8],
+    now_ms: u64,
+) {
+    let count = c
+        .album_store
+        .in_flight
+        .as_ref()
+        .filter(|f| f.batch_id == batch_id)
+        .map_or(0, |f| f.ordered_item_ids.len());
+    if count == 0 {
+        return;
+    }
+    sync::handle_updates_bytes(c, body, now_ms);
+    c.album_store.in_flight = None;
+    c.album_store.raw_bytes.clear();
+    c.album_store.state = AlbumComposerState {
+        status_message: Some(format!("Album sent ({count} items).")),
+        ..AlbumComposerState::default()
+    };
+    c.mark_dirty_slices(DirtySlices::MESSAGES);
+}
+
+pub(crate) fn on_upload_failed(c: &mut TelegramClient, batch_id: u64) {
+    fail_batch(
+        c,
+        batch_id,
+        "Album item upload failed. Please try sending the album again.".to_owned(),
+    );
+}
+
+pub(super) fn on_rpc_error(c: &mut TelegramClient, batch_id: u64, error: &RpcErrorInfo) {
+    fail_batch(c, batch_id, format_rpc_error(error));
+}
+
+pub(crate) fn on_disconnect(c: &mut TelegramClient) {
+    if c.album_store.in_flight.take().is_some() || c.album_store.state.sending {
+        c.album_store.state.sending = false;
+        c.album_store.state.uploaded_count = 0;
+        c.album_store.state.total_count = 0;
+        c.album_store.state.error =
+            Some("Connection lost while uploading album. Tap Send to retry.".to_owned());
+        c.mark_dirty_slices(DirtySlices::MESSAGES);
+    }
+}
+
+pub(crate) fn clear_state(c: &mut TelegramClient) {
+    c.album_store = AlbumComposerStore::default();
+}
+
+fn fail_batch(c: &mut TelegramClient, batch_id: u64, msg: String) {
+    if c.album_store
+        .in_flight
+        .as_ref()
+        .is_some_and(|f| f.batch_id == batch_id)
+    {
+        c.album_store.in_flight = None;
+        c.album_store.state.sending = false;
+        c.album_store.state.uploaded_count = 0;
+        c.album_store.state.total_count = 0;
+        c.album_store.state.error = Some(msg);
+        c.mark_dirty_slices(DirtySlices::MESSAGES);
+    }
+}

@@ -4063,6 +4063,23 @@ pub(crate) fn ComposerArea(
                                         vm.get().on_pick_attachment(chat_id, AttachmentKind::Media);
                                     },
                                 );
+                                if !chat_id.is_secret() {
+                                    Box(
+                                        Modifier::empty().test_tag("composer-attach-album"),
+                                        BoxSpec::new(),
+                                        move || {
+                                            ActionChip(
+                                                IconKind::Photo,
+                                                "Album",
+                                                palette.text_primary,
+                                                move || {
+                                                    show_attach.set(false);
+                                                    vm.get().on_open_album_composer(chat_id);
+                                                },
+                                            );
+                                        },
+                                    );
+                                }
                                 ActionChip(
                                     IconKind::Document,
                                     "File",

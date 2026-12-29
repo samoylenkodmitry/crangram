@@ -8,6 +8,11 @@ pub use account_lifecycle::{
     AccountLifecycleState, DELETE_CONFIRMATION_PHRASE, PhoneChangeStage,
     is_delete_confirmation_valid, validate_change_phone_number,
 };
+mod album_composer;
+pub use album_composer::{
+    AlbumCaptionPosition, AlbumComposerItem, AlbumComposerState, AlbumMediaKind,
+    AlbumMoveDirection, AlbumSendSilence, AlbumSpoilerMode, AlbumUploadSpec, MAX_ALBUM_ITEMS,
+};
 mod app_lock;
 pub use app_lock::{AppLock, LockAction, LockFailure, LockState};
 mod appearance_prefs;

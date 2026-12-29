@@ -183,6 +183,7 @@ pub(crate) fn conversation() -> AppSnapshot {
         appearance_prefs: crangram_client::AppearancePrefsState::default(),
         localization: crangram_client::LocalizationState::default(),
         mini_apps: crangram_client::MiniAppsState::default(),
+        album_composer: crangram_client::AlbumComposerState::default(),
     }
 }
 

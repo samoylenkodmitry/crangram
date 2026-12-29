@@ -33,6 +33,7 @@ pub mod storage_usage;
 pub use discussion_peer::DiscussionPeer;
 mod draft_target;
 pub use draft_target::DraftTarget;
+mod album_composer;
 mod calendar;
 mod expressions;
 mod extended_profile;
@@ -567,6 +568,14 @@ pub(crate) enum PendingRpc {
     },
     RequestMiniApp(mini_apps::PendingMiniAppLaunch),
     ProlongMiniApp,
+    UploadAlbumMedia {
+        batch_id: u64,
+        item_id: u64,
+        spoiler: crate::AlbumSpoilerMode,
+    },
+    SendAlbum {
+        batch_id: u64,
+    },
     GetMessageReadBy {
         chat: ChatId,
         message_id: i64,
@@ -1292,6 +1301,7 @@ pub struct TelegramClient {
     pub(crate) appearance_prefs: crate::AppearancePrefsState,
     pub(crate) localization: crate::LocalizationState,
     pub(crate) mini_apps: crate::MiniAppsState,
+    pub(crate) album_store: album_composer::AlbumComposerStore,
     last_ttl_tick_ms: u64,
     mutes: mutes::Mutes,
     pending_notification: Option<crate::NotificationLink>,
@@ -1678,6 +1688,7 @@ impl TelegramClient {
             appearance_prefs,
             localization,
             mini_apps: crate::MiniAppsState::default(),
+            album_store: album_composer::AlbumComposerStore::default(),
             last_ttl_tick_ms: 0,
             mutes: mutes::Mutes::default(),
             pending_notification: None,
@@ -3309,6 +3320,43 @@ impl TelegramClient {
             ClientCommand::ProlongMiniAppSession => {
                 mini_apps::prolong_session(self);
             }
+            ClientCommand::OpenAlbumComposer { chat } => {
+                album_composer::open_composer(self, chat);
+            }
+            ClientCommand::CloseAlbumComposer => {
+                album_composer::close_composer(self);
+            }
+            ClientCommand::AddAlbumItem {
+                chat,
+                file_name,
+                mime_type,
+                bytes,
+                caption,
+                spoiler,
+            } => {
+                album_composer::add_item(self, chat, file_name, mime_type, bytes, caption, spoiler);
+            }
+            ClientCommand::MoveAlbumItem { item_id, direction } => {
+                album_composer::move_item(self, item_id, direction);
+            }
+            ClientCommand::RemoveAlbumItem { item_id } => {
+                album_composer::remove_item(self, item_id);
+            }
+            ClientCommand::UpdateAlbumItemCaption { item_id, caption } => {
+                album_composer::update_item_caption(self, item_id, caption);
+            }
+            ClientCommand::SetAlbumItemSpoiler { item_id, spoiler } => {
+                album_composer::set_item_spoiler(self, item_id, spoiler);
+            }
+            ClientCommand::SetAlbumCaptionPosition(position) => {
+                album_composer::set_caption_position(self, position);
+            }
+            ClientCommand::SetAlbumSendSilence(silence) => {
+                album_composer::set_silence(self, silence);
+            }
+            ClientCommand::SendAlbum => {
+                album_composer::send_album(self);
+            }
         }
         DispatchFeedback::Handled
     }
@@ -3505,6 +3553,7 @@ impl TelegramClient {
                 appearance_prefs::clear_on_disconnect(self);
                 localization::clear_on_disconnect(self);
                 mini_apps::clear_on_disconnect(self);
+                album_composer::on_disconnect(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
                 self.dialogs_loading = false;
@@ -3840,6 +3889,16 @@ impl TelegramClient {
                 mini_apps::on_mini_app_launched(self, pending, body);
             }
             PendingRpc::ProlongMiniApp => mini_apps::on_prolonged(self),
+            PendingRpc::UploadAlbumMedia {
+                batch_id,
+                item_id,
+                spoiler,
+            } => {
+                album_composer::on_upload_media_result(self, batch_id, item_id, spoiler, body);
+            }
+            PendingRpc::SendAlbum { batch_id } => {
+                album_composer::on_send_album_result(self, batch_id, body, now_ms);
+            }
             PendingRpc::GetMessageReadBy { chat, message_id } => {
                 expressions::on_message_read_by(self, chat, message_id, body);
             }
@@ -5267,6 +5326,14 @@ impl TelegramClient {
                 }
                 return;
             }
+            PendingRpc::UploadAlbumMedia { batch_id, .. } | PendingRpc::SendAlbum { batch_id } => {
+                if let Some(target_dc) = error.migrate_dc() {
+                    auth::handle_migration_error(self, &pending, target_dc);
+                } else {
+                    album_composer::on_rpc_error(self, batch_id, &error);
+                }
+                return;
+            }
             PendingRpc::GetMessageReadBy { chat, message_id } => {
                 expressions::finish_message_read_by_loading(self, chat, message_id);
                 return;
@@ -5857,6 +5924,9 @@ impl TelegramClient {
             let (bot_chat, bot_inline_keyboards) = bot_interactions::snapshot_for_active(self);
             self.cached_snapshot.bot_chat = bot_chat;
             self.cached_snapshot.bot_inline_keyboards = bot_inline_keyboards;
+            self.cached_snapshot
+                .album_composer
+                .clone_from(&self.album_store.state);
             let forum = self
                 .active_chat
                 .and_then(|chat| self.forum_topics.get(&chat.stable_key()));
@@ -6258,6 +6328,7 @@ fn empty_snapshot() -> AppSnapshot {
         appearance_prefs: crate::AppearancePrefsState::default(),
         localization: crate::LocalizationState::default(),
         mini_apps: crate::MiniAppsState::default(),
+        album_composer: crate::AlbumComposerState::default(),
     }
 }
 
