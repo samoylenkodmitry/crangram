@@ -123,13 +123,11 @@ fn composer_autocomplete_replaces_emoji_shortcode_and_mention() {
     assert!(robot.find_by_tag("composer-suggest-0").click());
     robot.wait_for_motion();
 
-    assert!(robot.find_by_tag("composer").click());
     assert!(robot.shell_mut().on_paste("@ali"));
     robot.wait_for_motion();
     assert!(robot.find_by_tag("composer-suggest-0").click());
     robot.wait_for_motion();
 
-    assert!(robot.find_by_tag("composer").click());
     assert!(robot.shell_mut().on_ime_action(ImeAction::Send));
     robot.wait_for_motion();
 
@@ -260,10 +258,11 @@ fn a_contact_mention_at_the_caret_preserves_the_rest_of_the_draft() {
     move_left(&mut robot, " tomorrow", cranpose::Modifiers::NONE);
     assert!(robot.find_by_tag("composer-suggest-0").click());
     robot.wait_for_motion();
-    assert!(robot.find_by_tag("composer").click());
+    assert!(!robot.find_by_tag("composer-autocomplete").exists());
+    assert!(robot.shell_mut().on_paste("early "));
     assert_eq!(
         robot.shell_mut().ime_editor_state().expect("draft").text,
-        "Hi 👋 @real_handle tomorrow"
+        "Hi 👋 @real_handle early tomorrow"
     );
 }
 
@@ -300,5 +299,53 @@ fn formatting_a_reverse_selection_wraps_only_the_selected_text() {
     assert_eq!(
         robot.shell_mut().ime_editor_state().expect("draft").text,
         "Hi 👋 **до встречи**!"
+    );
+}
+
+#[test]
+fn suggestions_keep_a_single_touch_row_and_scroll_to_later_matches() {
+    let mut snap = conversation();
+    snap.dialogs[0].draft = None;
+    for index in 1..=6 {
+        snap.contacts.push(crangram_client::ContactSummary {
+            user_id: index,
+            username: Some(format!("editor_{index}")),
+            name: format!("Editor number {index}"),
+            phone: None,
+            online: false,
+            access_hash: 1,
+        });
+    }
+    let mut robot = render(snap, |_| {});
+    robot.shell_mut().set_buffer_size(320, 640);
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("composer").click());
+    assert!(robot.shell_mut().on_paste("@edit"));
+    robot.wait_for_motion();
+    let first = robot
+        .find_by_tag("composer-suggest-0")
+        .bounds()
+        .expect("first");
+    let second = robot
+        .find_by_tag("composer-suggest-1")
+        .bounds()
+        .expect("second");
+    assert_eq!(first.y, second.y);
+    assert!(first.height >= 44.0);
+    let row = robot
+        .find_by_tag("composer-autocomplete")
+        .bounds()
+        .expect("strip");
+    let y = first.y + first.height * 0.5;
+    robot.drag(row.x + row.width * 0.9, y, row.x + row.width * 0.1, y);
+    robot.wait_for_motion();
+    let moved = robot
+        .find_by_tag("composer-suggest-1")
+        .bounds()
+        .expect("scrolled");
+    assert!(moved.x < second.x);
+    assert_eq!(
+        robot.shell_mut().ime_editor_state().expect("draft").text,
+        "@edit"
     );
 }
