@@ -500,6 +500,7 @@ pub struct TelegramClient {
     saved_music_seq: u64,
     self_extended_seq: u64,
     pub(crate) self_extended_profile: crate::SelfExtendedProfileState,
+    pub(crate) active_contact_photo_users: HashSet<i64>,
     dirty_rebuild: DirtySlices,
     dirty_publish: DirtySlices,
     cached_snapshot: AppSnapshot,
@@ -695,6 +696,7 @@ impl TelegramClient {
             saved_music_seq: 0,
             self_extended_seq: 0,
             self_extended_profile: crate::SelfExtendedProfileState::default(),
+            active_contact_photo_users: HashSet::new(),
             dirty_rebuild: DirtySlices::ALL,
             dirty_publish: DirtySlices::ALL,
             cached_snapshot: empty_snapshot(),
@@ -1759,6 +1761,22 @@ impl TelegramClient {
             | PendingRpc::GetFullChat { chat }
             | PendingRpc::GetFullChannelInfo { chat } => {
                 chat_info::finish_info_loading(self, chat);
+                return;
+            }
+            PendingRpc::GetCommonChats { .. }
+            | PendingRpc::GetSavedMusic { .. }
+            | PendingRpc::UploadContactProfilePhoto { .. }
+            | PendingRpc::GetSelfExtendedProfile { .. }
+            | PendingRpc::SaveProfileMusic { .. }
+            | PendingRpc::UpdateBirthday { .. }
+            | PendingRpc::UpdatePersonalChannel { .. }
+            | PendingRpc::UpdateAccountColor { .. }
+            | PendingRpc::UpdateAccountEmojiStatus { .. }
+                if error.migrate_dc().is_some() =>
+            {
+                if let Some(target_dc) = error.migrate_dc() {
+                    auth::handle_migration_error(self, &pending, target_dc);
+                }
                 return;
             }
             PendingRpc::GetCommonChats { chat, seq, .. } => {

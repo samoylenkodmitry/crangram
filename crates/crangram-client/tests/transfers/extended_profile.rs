@@ -847,3 +847,253 @@ fn self_extended_profile_guards_unloaded_validates_birthday_links_channel_music_
             .is_some_and(|e| e.contains("Telegram Premium"))
     );
 }
+
+#[test]
+fn contact_photo_guard_survives_profile_reopen_and_home_dc_migration() {
+    let alice_peer = enums::Peer::User(types::PeerUser { user_id: 405 });
+    let save_parts = Arc::new(Mutex::new(0usize));
+    let save_parts_srv = Arc::clone(&save_parts);
+    let upload_rpcs = Arc::new(Mutex::new(0usize));
+    let upload_rpcs_srv = Arc::clone(&upload_rpcs);
+    let migrate_once = Arc::new(Mutex::new(true));
+    let migrate_srv = Arc::clone(&migrate_once);
+
+    let mut app = SignedIn::new(move |query| {
+        if let Ok(req) = GetDialogs::from_bytes(query) {
+            if req.folder_id == Some(1) {
+                let empty = enums::messages::Dialogs::Dialogs(Box::new(types::messages::Dialogs {
+                    dialogs: vec![],
+                    messages: vec![],
+                    chats: vec![],
+                    users: vec![],
+                    topics: None,
+                }));
+                return Reply::Result(empty.to_bytes());
+            }
+            let dialogs = enums::messages::Dialogs::Dialogs(Box::new(types::messages::Dialogs {
+                dialogs: vec![sample_dialog(alice_peer.clone())],
+                messages: vec![],
+                chats: vec![],
+                users: vec![sample_user(405, 4050, "Alice", false, None, None)],
+                topics: None,
+            }));
+            return Reply::Result(dialogs.to_bytes());
+        }
+
+        if GetFullUser::from_bytes(query).is_ok() {
+            let full = types::users::UserFull {
+                full_user: sample_user_full(405, None, None, None, None, 0),
+                chats: vec![],
+                users: vec![sample_user(405, 4050, "Alice", false, None, None)],
+            };
+            return Reply::Result(full.to_bytes());
+        }
+
+        if GetCommonChats::from_bytes(query).is_ok() {
+            let mut do_migrate = lock(&migrate_srv);
+            if *do_migrate {
+                *do_migrate = false;
+                return Reply::Error(303, "USER_MIGRATE_3".into());
+            }
+            let resp = enums::messages::Chats::Slice(types::messages::ChatsSlice {
+                count: 0,
+                chats: vec![],
+            });
+            return Reply::Result(resp.to_bytes());
+        }
+
+        if SaveFilePart::from_bytes(query).is_ok() {
+            // Hold the first upload in flight while we close & reopen the profile.
+            *lock(&save_parts_srv) += 1;
+            return Reply::Silence;
+        }
+
+        if UploadContactProfilePhoto::from_bytes(query).is_ok() {
+            *lock(&upload_rpcs_srv) += 1;
+            let resp = types::photos::Photo {
+                photo: sample_photo(778),
+                users: vec![sample_user(405, 4050, "Alice", false, None, None)],
+            };
+            return Reply::Result(resp.to_bytes());
+        }
+
+        Reply::Silence
+    });
+
+    let alice = ChatId::User(405);
+    assert!(app.tick_until(|c| c.snapshot_ref().dialogs.iter().any(|d| d.id == alice)));
+
+    // 1. Open Alice's profile and start Suggest upload (part 0 stays unacked).
+    app.client.dispatch(ClientCommand::OpenChatInfo(alice));
+    assert!(app.tick_until(|c| c.snapshot_ref().chat_info.is_some()));
+    app.client.dispatch(ClientCommand::SetContactProfilePhoto {
+        user_id: 405,
+        action: ContactPhotoAction::Suggest,
+        file_name: Some("first.jpg".into()),
+        bytes: Some(vec![0xff, 0xd8, 0xff, 0xd9]),
+    });
+    assert!(app.tick_until(|_| *lock(&save_parts) == 1));
+    assert!(
+        app.client
+            .snapshot_ref()
+            .chat_info
+            .as_ref()
+            .is_some_and(|i| i.extended.contact_photo_busy)
+    );
+
+    // 2. Close and reopen Alice's profile while upload is still queued in MediaQueue.
+    app.client.dispatch(ClientCommand::CloseChatInfo);
+    app.client.tick();
+    assert!(app.client.snapshot_ref().chat_info.is_none());
+
+    app.client.dispatch(ClientCommand::OpenChatInfo(alice));
+    app.client.tick();
+    assert!(
+        app.client
+            .snapshot_ref()
+            .chat_info
+            .as_ref()
+            .is_some_and(|i| i.extended.contact_photo_busy),
+        "reopened profile must preserve contact_photo_busy while upload is queued"
+    );
+
+    // 3. Second Suggest while first upload is still queued in MediaQueue MUST be ignored.
+    app.client.dispatch(ClientCommand::SetContactProfilePhoto {
+        user_id: 405,
+        action: ContactPhotoAction::Suggest,
+        file_name: Some("duplicate.jpg".into()),
+        bytes: Some(vec![0xff, 0xd8, 0x01, 0xd9]),
+    });
+    for _ in 0..10 {
+        app.client.tick();
+    }
+    assert_eq!(
+        *lock(&save_parts),
+        1,
+        "duplicate suggest queued a second upload part"
+    );
+
+    // 4. Trigger home DC migration via USER_MIGRATE_3 on GetCommonChats:
+    //    - common_chats_loading resets to false via extended_profile::on_disconnect
+    //    - contact_photo_busy remains true because the queued upload survives reset_uploads()
+    //    - a follow-up Suggest after migration is still rejected!
+    app.client.dispatch(ClientCommand::LoadCommonChats {
+        chat: alice,
+        page: CommonChatsPage::First,
+    });
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .chat_info
+            .as_ref()
+            .is_some_and(|i| !i.extended.common_chats_loading)
+            && c.snapshot_ref().active_dc_id == 3
+    }));
+    assert!(
+        app.client
+            .snapshot_ref()
+            .chat_info
+            .as_ref()
+            .is_some_and(|i| i.extended.contact_photo_busy),
+        "queued contact photo upload remains guarded across home DC migration"
+    );
+
+    app.client.dispatch(ClientCommand::SetContactProfilePhoto {
+        user_id: 405,
+        action: ContactPhotoAction::Suggest,
+        file_name: Some("third.jpg".into()),
+        bytes: Some(vec![0xff, 0xd8, 0x02, 0xd9]),
+    });
+    for _ in 0..5 {
+        app.client.tick();
+    }
+    assert_eq!(*lock(&upload_rpcs), 0);
+
+    // 5. Final RPC phase: drop the first harness and verify that when SaveFilePart finishes
+    //    and UploadContactProfilePhoto is in flight, closing/reopening the profile STILL
+    //    guards user 405 via active_contact_photo_users and rejects a second Suggest.
+    drop(app);
+    let final_parts = Arc::new(Mutex::new(0usize));
+    let final_rpcs = Arc::new(Mutex::new(0usize));
+    let final_parts_srv = Arc::clone(&final_parts);
+    let final_rpcs_srv = Arc::clone(&final_rpcs);
+    let alice_peer2 = enums::Peer::User(types::PeerUser { user_id: 405 });
+    let mut app2 = SignedIn::new(move |query| {
+        if let Ok(req) = GetDialogs::from_bytes(query) {
+            if req.folder_id == Some(1) {
+                return Reply::Result(
+                    enums::messages::Dialogs::Dialogs(Box::new(types::messages::Dialogs {
+                        dialogs: vec![],
+                        messages: vec![],
+                        chats: vec![],
+                        users: vec![],
+                        topics: None,
+                    }))
+                    .to_bytes(),
+                );
+            }
+            return Reply::Result(
+                enums::messages::Dialogs::Dialogs(Box::new(types::messages::Dialogs {
+                    dialogs: vec![sample_dialog(alice_peer2.clone())],
+                    messages: vec![],
+                    chats: vec![],
+                    users: vec![sample_user(405, 4050, "Alice", false, None, None)],
+                    topics: None,
+                }))
+                .to_bytes(),
+            );
+        }
+        if GetFullUser::from_bytes(query).is_ok() {
+            return Reply::Result(
+                types::users::UserFull {
+                    full_user: sample_user_full(405, None, None, None, None, 0),
+                    chats: vec![],
+                    users: vec![sample_user(405, 4050, "Alice", false, None, None)],
+                }
+                .to_bytes(),
+            );
+        }
+        if SaveFilePart::from_bytes(query).is_ok() {
+            *lock(&final_parts_srv) += 1;
+            return Reply::Result(true.to_bytes());
+        }
+        if UploadContactProfilePhoto::from_bytes(query).is_ok() {
+            *lock(&final_rpcs_srv) += 1;
+            // Hold the final RPC in flight.
+            return Reply::Silence;
+        }
+        Reply::Silence
+    });
+    assert!(app2.tick_until(|c| c.snapshot_ref().dialogs.iter().any(|d| d.id == alice)));
+    app2.client.dispatch(ClientCommand::OpenChatInfo(alice));
+    assert!(app2.tick_until(|c| c.snapshot_ref().chat_info.is_some()));
+    app2.client.dispatch(ClientCommand::SetContactProfilePhoto {
+        user_id: 405,
+        action: ContactPhotoAction::Suggest,
+        file_name: Some("final_rpc.jpg".into()),
+        bytes: Some(vec![0xff, 0xd8, 0xff, 0xd9]),
+    });
+    assert!(app2.tick_until(|_| *lock(&final_rpcs) == 1));
+    app2.client.dispatch(ClientCommand::CloseChatInfo);
+    app2.client.tick();
+    app2.client.dispatch(ClientCommand::OpenChatInfo(alice));
+    app2.client.tick();
+    assert!(
+        app2.client
+            .snapshot_ref()
+            .chat_info
+            .as_ref()
+            .is_some_and(|i| i.extended.contact_photo_busy),
+        "reopened profile must preserve contact_photo_busy while final RPC is in flight"
+    );
+    app2.client.dispatch(ClientCommand::SetContactProfilePhoto {
+        user_id: 405,
+        action: ContactPhotoAction::Suggest,
+        file_name: Some("dup_during_rpc.jpg".into()),
+        bytes: Some(vec![0xff, 0xd8, 0x05, 0xd9]),
+    });
+    for _ in 0..10 {
+        app2.client.tick();
+    }
+    assert_eq!(*lock(&final_parts), 1);
+    assert_eq!(*lock(&final_rpcs), 1);
+}

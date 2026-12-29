@@ -121,7 +121,13 @@ pub(crate) fn handle_open_chat_info(c: &mut TelegramClient, chat: ChatId) {
         shared_items: initial_shared,
         avatar_bytes,
         avatar_color,
-        extended: crate::ExtendedProfileView::default(),
+        extended: crate::ExtendedProfileView {
+            contact_photo_busy: matches!(
+                chat,
+                ChatId::User(uid) if super::extended_profile::is_contact_photo_busy(c, uid)
+            ),
+            ..crate::ExtendedProfileView::default()
+        },
     });
     c.mark_dirty_slices(DirtySlices::CHAT_INFO);
 

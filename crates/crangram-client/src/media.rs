@@ -1260,6 +1260,25 @@ impl MediaQueue {
         }
     }
 
+    /// Whether a contact-profile-photo upload is currently queued or awaiting submission for `user_id`.
+    #[must_use]
+    pub fn has_pending_contact_photo_upload(&self, user_id: i64) -> bool {
+        self.uploads.iter().any(|job| {
+            matches!(
+                job.payload,
+                UploadPayload::ContactProfilePhoto { user_id: uid, .. } if uid == user_id
+            )
+        }) || self.ready_uploads.iter().any(|ready| {
+            matches!(
+                ready,
+                ReadyUpload::Cloud {
+                    payload: UploadPayload::ContactProfilePhoto { user_id: uid, .. },
+                    ..
+                } if *uid == user_id
+            )
+        })
+    }
+
     /// Resets every in-flight upload after the main DC disconnects so dropped parts resend.
     pub fn reset_uploads(&mut self) {
         for job in &mut self.uploads {

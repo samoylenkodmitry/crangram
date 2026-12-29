@@ -50,7 +50,7 @@ pub(crate) fn populate_user_extended(
         has_personal_photo: full.personal_photo.is_some(),
         personal_photo_bytes: extract_photo_preview(full.personal_photo.as_ref()),
         has_fallback_photo: full.fallback_photo.is_some(),
-        contact_photo_busy: false,
+        contact_photo_busy: is_contact_photo_busy(c, uid),
         contact_photo_status: None,
         common_chats: Vec::new(),
         common_chats_loaded: false,
@@ -350,6 +350,11 @@ pub(crate) fn on_save_music_result(
     c.mark_dirty_slices(DirtySlices::ACCOUNT_SETTINGS);
 }
 
+pub(crate) fn is_contact_photo_busy(c: &TelegramClient, user_id: i64) -> bool {
+    c.active_contact_photo_users.contains(&user_id)
+        || c.media.has_pending_contact_photo_upload(user_id)
+}
+
 pub(crate) fn handle_set_contact_photo(
     c: &mut TelegramClient,
     user_id: i64,
@@ -369,10 +374,7 @@ pub(crate) fn handle_set_contact_photo(
         set_contact_photo_status(c, user_id, "Contact details are not loaded yet.");
         return;
     };
-    if c.chat_info
-        .as_ref()
-        .is_some_and(|i| i.chat == ChatId::User(user_id) && i.extended.contact_photo_busy)
-    {
+    if is_contact_photo_busy(c, user_id) {
         return;
     }
     match action {
@@ -848,10 +850,17 @@ pub(crate) fn on_disconnect(c: &mut TelegramClient) {
     c.common_chats_seq = c.common_chats_seq.wrapping_add(1);
     c.saved_music_seq = c.saved_music_seq.wrapping_add(1);
     c.self_extended_seq = c.self_extended_seq.wrapping_add(1);
+    // Keep the busy guard for any contact-photo upload that remains queued in MediaQueue
+    // across reconnect; only drop guards for RPCs cleared with pending_rpcs.
+    c.active_contact_photo_users
+        .retain(|&uid| c.media.has_pending_contact_photo_upload(uid));
     if let Some(info) = c.chat_info.as_mut() {
         info.extended.common_chats_loading = false;
         info.extended.saved_music_loading = false;
-        info.extended.contact_photo_busy = false;
+        info.extended.contact_photo_busy = matches!(
+            info.chat,
+            ChatId::User(uid) if c.active_contact_photo_users.contains(&uid)
+        );
         c.mark_dirty_slices(DirtySlices::CHAT_INFO);
     }
     if c.self_extended_profile.loading || c.self_extended_profile.busy {
@@ -866,6 +875,7 @@ pub(crate) fn clear_state(c: &mut TelegramClient) {
     c.common_chats_seq = c.common_chats_seq.wrapping_add(1);
     c.saved_music_seq = c.saved_music_seq.wrapping_add(1);
     c.self_extended_seq = c.self_extended_seq.wrapping_add(1);
+    c.active_contact_photo_users.clear();
     c.self_extended_profile = SelfExtendedProfileState::default();
 }
 
@@ -895,6 +905,11 @@ fn refresh_eligible_channels(c: &mut TelegramClient) {
 }
 
 fn set_contact_photo_busy(c: &mut TelegramClient, user_id: i64, busy: bool) {
+    if busy {
+        c.active_contact_photo_users.insert(user_id);
+    } else {
+        c.active_contact_photo_users.remove(&user_id);
+    }
     if let Some(info) = c
         .chat_info
         .as_mut()
