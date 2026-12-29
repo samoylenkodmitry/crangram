@@ -59,6 +59,7 @@ mod search_filters;
 mod search_header;
 mod secret_sheet;
 mod settings_view;
+mod stickers_gifs_ui;
 mod tab_lens;
 mod theme;
 mod tide;

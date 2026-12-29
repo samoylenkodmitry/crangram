@@ -119,6 +119,7 @@ pub(crate) fn conversation() -> AppSnapshot {
         sessions_loading: false,
         blocked: Default::default(),
         expression_picker: Default::default(),
+        sticker_gif_catalog: Default::default(),
         message_read_by: None,
         poll_voters: None,
         forum_topics: vec![],

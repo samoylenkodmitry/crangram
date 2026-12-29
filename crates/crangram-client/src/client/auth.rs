@@ -383,6 +383,7 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     super::discussion::close(c);
     super::scheduled::switch_chat(c, None);
     super::polls::clear_state(c);
+    super::stickers_gifs::clear_state(c);
     c.active_chat = None;
     if let Err(err) = clear_secrets() {
         log::warn!("failed to clear secret chats: {err}");
@@ -426,6 +427,8 @@ pub(crate) fn migrate_home_dc(c: &mut TelegramClient, target_dc: DcId) {
     super::devices::disconnected(c);
     super::blocked::disconnected(c);
     super::polls::on_disconnect(c);
+    super::stickers_gifs::on_disconnect(c);
+    c.media.reset_uploads();
     c.pending_rpcs.clear();
     c.connection = ConnectionStatus::Connecting;
     if let Err(err) = save_session(&c.session) {

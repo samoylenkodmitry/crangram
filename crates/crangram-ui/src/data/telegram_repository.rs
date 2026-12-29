@@ -179,6 +179,7 @@ struct TelegramRepositoryInner {
     sessions: MutableStateFlow<SessionsSlice>,
     blocked: MutableStateFlow<Arc<BlockedPeers>>,
     expression_picker: MutableStateFlow<Arc<ExpressionPickerState>>,
+    sticker_gif_catalog: MutableStateFlow<Arc<crangram_client::StickerGifCatalogState>>,
     messages: MutableStateFlow<MessagesSlice>,
     call: MutableStateFlow<Option<VoipCallView>>,
     recording: MutableStateFlow<RecordingSlice>,
@@ -213,6 +214,7 @@ impl TelegramRepository {
         let sessions = sessions_slice_from(client.snapshot_ref());
         let blocked = Arc::clone(&client.snapshot_ref().blocked);
         let expression_picker = Arc::new(client.snapshot_ref().expression_picker.clone());
+        let sticker_gif_catalog = Arc::new(client.snapshot_ref().sticker_gif_catalog.clone());
         let messages = messages_slice_from(client.snapshot_ref());
         let call = client.snapshot_ref().active_call.clone();
         let recording = recording_slice_from(client.snapshot_ref());
@@ -236,6 +238,7 @@ impl TelegramRepository {
                 sessions: MutableStateFlow::new(sessions),
                 blocked: MutableStateFlow::new(blocked),
                 expression_picker: MutableStateFlow::new(expression_picker),
+                sticker_gif_catalog: MutableStateFlow::new(sticker_gif_catalog),
                 messages: MutableStateFlow::new(messages),
                 call: MutableStateFlow::new(call),
                 recording: MutableStateFlow::new(recording),
@@ -271,6 +274,9 @@ impl TelegramRepository {
                 blocked: MutableStateFlow::new(Arc::clone(&initial.blocked)),
                 expression_picker: MutableStateFlow::new(Arc::new(
                     initial.expression_picker.clone(),
+                )),
+                sticker_gif_catalog: MutableStateFlow::new(Arc::new(
+                    initial.sticker_gif_catalog.clone(),
                 )),
                 messages: MutableStateFlow::new(messages_slice_from(&initial)),
                 call: MutableStateFlow::new(initial.active_call.clone()),
@@ -407,6 +413,9 @@ impl TelegramRepository {
             self.inner
                 .expression_picker
                 .set(Arc::new(snap.expression_picker.clone()));
+            self.inner
+                .sticker_gif_catalog
+                .set(Arc::new(snap.sticker_gif_catalog.clone()));
         }
         if dirty.intersects(DirtySlices::CALL) {
             self.inner.call.set(snap.active_call.clone());
@@ -488,6 +497,12 @@ impl TelegramRepository {
 
     pub(crate) fn expression_picker(&self) -> StateFlow<Arc<ExpressionPickerState>> {
         self.inner.expression_picker.as_state_flow()
+    }
+
+    pub(crate) fn sticker_gif_catalog(
+        &self,
+    ) -> StateFlow<Arc<crangram_client::StickerGifCatalogState>> {
+        self.inner.sticker_gif_catalog.as_state_flow()
     }
 
     pub(crate) fn messages(&self) -> StateFlow<MessagesSlice> {

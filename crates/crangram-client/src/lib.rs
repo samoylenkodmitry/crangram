@@ -50,6 +50,13 @@ mod rich_message;
 pub mod rich_text;
 pub mod scheduled;
 mod search;
+pub mod stickers_gifs;
+pub use stickers_gifs::{
+    CreateStickerPackDraft, DiscoveredStickerSet, GifSaveAction, GifSearchResultItem,
+    MAX_STICKER_PACK_SHORT_NAME_CHARS, MAX_STICKER_PACK_TITLE_CHARS, MAX_STICKER_UPLOAD_BYTES,
+    StickerFavoriteAction, StickerGifCatalogState, StickerSetMove, ValidatedStickerPackDraft,
+    move_sticker_set_order, validate_sticker_pack_draft,
+};
 pub mod storage;
 mod stream_queue;
 mod topic_history;

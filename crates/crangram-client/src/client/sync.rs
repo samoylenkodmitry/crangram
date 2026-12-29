@@ -1310,6 +1310,15 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
         enums::Update::PhoneCallSignalingData(u) => {
             voip::handle_signaling_data(c, u.phone_call_id, &u.data, now_ms);
         }
+        enums::Update::ReadFeaturedStickers(_) => {
+            super::stickers_gifs::on_update_read_featured_stickers(c);
+        }
+        enums::Update::RecentStickers(_) => {
+            super::stickers_gifs::on_update_recent_stickers(c);
+        }
+        enums::Update::FavedStickers(_) => {
+            super::stickers_gifs::on_update_faved_stickers(c);
+        }
         _ => {}
     }
 }

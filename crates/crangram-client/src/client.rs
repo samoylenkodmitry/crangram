@@ -31,6 +31,7 @@ mod scheduled_text;
 mod search_history;
 mod secret;
 mod social;
+mod stickers_gifs;
 mod sync;
 mod text_request;
 mod topic_actions;
@@ -228,6 +229,47 @@ pub(crate) enum PendingRpc {
         set_id: i64,
     },
     GetSavedGifs,
+    GetFavedStickers,
+    GetRecentStickers,
+    FaveSticker {
+        doc_id: i64,
+        action: crate::StickerFavoriteAction,
+    },
+    ClearRecentStickers,
+    GetFeaturedStickers,
+    ReadFeaturedStickers,
+    SearchStickerSets {
+        seq: u64,
+    },
+    InstallStickerSet {
+        set_id: i64,
+    },
+    UninstallStickerSet {
+        set_id: i64,
+    },
+    ReorderStickerSets {
+        order: Vec<i64>,
+    },
+    UploadStickerPackMedia {
+        title: String,
+        short_name: String,
+        emoji: String,
+    },
+    CreateStickerSet {
+        title: String,
+    },
+    SaveGif {
+        doc_id: i64,
+        action: crate::GifSaveAction,
+    },
+    ResolveGifBot {
+        seq: u64,
+    },
+    SearchGifs {
+        seq: u64,
+        page: stickers_gifs::GifSearchPage,
+    },
+    SendInlineGif,
     GetMessageReadBy {
         chat: ChatId,
         message_id: i64,
@@ -407,6 +449,11 @@ pub struct TelegramClient {
     pub(crate) sessions_loading: bool,
     pub(crate) blocked: Arc<crate::model::BlockedPeers>,
     pub(crate) expression_picker: ExpressionPickerState,
+    pub(crate) sticker_gif_catalog: crate::StickerGifCatalogState,
+    pub(crate) sticker_search_seq: u64,
+    pub(crate) gif_search_seq: u64,
+    pub(crate) gif_bot_user: Option<types::InputUser>,
+    pub(crate) pending_gif_search: Option<(u64, ChatId, String, String)>,
     pub(crate) message_read_by: Option<MessageReadByState>,
     pub(crate) forum_topics: HashMap<i64, crate::ForumList>,
     pub(crate) active_topic: Option<crate::TopicHistory>,
@@ -596,6 +643,11 @@ impl TelegramClient {
             sessions_loading: false,
             blocked: Default::default(),
             expression_picker: ExpressionPickerState::default(),
+            sticker_gif_catalog: crate::StickerGifCatalogState::default(),
+            sticker_search_seq: 0,
+            gif_search_seq: 0,
+            gif_bot_user: None,
+            pending_gif_search: None,
             message_read_by: None,
             forum_topics: HashMap::new(),
             active_topic: None,
@@ -1097,6 +1149,74 @@ impl TelegramClient {
             } => polls::handle_open_poll_voters(self, chat, message_id, option),
             ClientCommand::LoadMorePollVoters => polls::handle_load_more_poll_voters(self),
             ClientCommand::ClosePollVoters => polls::handle_close_poll_voters(self),
+            ClientCommand::LoadFavedAndRecentStickers => {
+                stickers_gifs::handle_load_faved_and_recent_stickers(self);
+            }
+            ClientCommand::FaveSticker {
+                doc_id,
+                access_hash,
+                file_reference,
+                action,
+            } => {
+                stickers_gifs::handle_fave_sticker(
+                    self,
+                    doc_id,
+                    access_hash,
+                    file_reference,
+                    action,
+                );
+            }
+            ClientCommand::ClearRecentStickers => {
+                stickers_gifs::handle_clear_recent_stickers(self);
+            }
+            ClientCommand::LoadFeaturedStickers => {
+                stickers_gifs::handle_load_featured_stickers(self);
+            }
+            ClientCommand::SearchStickerSets(query) => {
+                stickers_gifs::handle_search_sticker_sets(self, query);
+            }
+            ClientCommand::InstallStickerSet {
+                set_id,
+                access_hash,
+                short_name,
+            } => {
+                stickers_gifs::handle_install_sticker_set(self, set_id, access_hash, short_name);
+            }
+            ClientCommand::UninstallStickerSet {
+                set_id,
+                access_hash,
+            } => {
+                stickers_gifs::handle_uninstall_sticker_set(self, set_id, access_hash);
+            }
+            ClientCommand::MoveStickerSet { set_id, direction } => {
+                stickers_gifs::handle_move_sticker_set(self, set_id, direction);
+            }
+            ClientCommand::CreateStickerPack(draft) => {
+                stickers_gifs::handle_create_sticker_pack(self, draft);
+            }
+            ClientCommand::SaveGif {
+                doc_id,
+                access_hash,
+                file_reference,
+                action,
+            } => {
+                stickers_gifs::handle_save_gif(self, doc_id, access_hash, file_reference, action);
+            }
+            ClientCommand::SearchGifs {
+                chat,
+                query,
+                offset,
+            } => {
+                stickers_gifs::handle_search_gifs(self, chat, query, offset);
+            }
+            ClientCommand::SendInlineGif {
+                chat,
+                query_id,
+                result_id,
+                reply_to_id,
+            } => {
+                stickers_gifs::handle_send_inline_gif(self, chat, query_id, result_id, reply_to_id);
+            }
         }
     }
 
@@ -1242,6 +1362,7 @@ impl TelegramClient {
                 blocked::disconnected(self);
                 polls::on_disconnect(self);
                 fact_check::on_disconnect(self);
+                stickers_gifs::on_disconnect(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
                 self.dialogs_loading = false;
@@ -1361,6 +1482,50 @@ impl TelegramClient {
                 expressions::on_sticker_set(self, set_id, body);
             }
             PendingRpc::GetSavedGifs => expressions::on_saved_gifs(self, body),
+            PendingRpc::GetFavedStickers => stickers_gifs::on_faved_stickers(self, body),
+            PendingRpc::GetRecentStickers => stickers_gifs::on_recent_stickers(self, body),
+            PendingRpc::FaveSticker { doc_id, action } => {
+                stickers_gifs::on_fave_sticker(self, doc_id, action, body);
+            }
+            PendingRpc::ClearRecentStickers => {
+                stickers_gifs::on_recent_stickers_cleared(self, body);
+            }
+            PendingRpc::GetFeaturedStickers => stickers_gifs::on_featured_stickers(self, body),
+            PendingRpc::ReadFeaturedStickers => {}
+            PendingRpc::SearchStickerSets { seq } => {
+                stickers_gifs::on_search_sticker_sets(self, seq, body);
+            }
+            PendingRpc::InstallStickerSet { set_id } => {
+                stickers_gifs::on_sticker_set_installed(self, set_id, body);
+            }
+            PendingRpc::UninstallStickerSet { set_id } => {
+                stickers_gifs::on_sticker_set_uninstalled(self, set_id, body);
+            }
+            PendingRpc::ReorderStickerSets { order } => {
+                stickers_gifs::on_sticker_sets_reordered(self, &order, body);
+            }
+            PendingRpc::UploadStickerPackMedia {
+                title,
+                short_name,
+                emoji,
+            } => {
+                stickers_gifs::on_sticker_media_uploaded(self, title, short_name, emoji, body);
+            }
+            PendingRpc::CreateStickerSet { title } => {
+                stickers_gifs::on_sticker_pack_created(self, title, body);
+            }
+            PendingRpc::SaveGif { doc_id, action } => {
+                stickers_gifs::on_gif_saved(self, doc_id, action, body);
+            }
+            PendingRpc::ResolveGifBot { seq } => {
+                stickers_gifs::on_gif_bot_resolved(self, seq, body);
+            }
+            PendingRpc::SearchGifs { seq, page } => {
+                stickers_gifs::on_gif_search_results(self, seq, page, body);
+            }
+            PendingRpc::SendInlineGif => {
+                stickers_gifs::on_inline_gif_sent(self, body, now_ms);
+            }
             PendingRpc::GetMessageReadBy { chat, message_id } => {
                 expressions::on_message_read_by(self, chat, message_id, body);
             }
@@ -1681,6 +1846,29 @@ impl TelegramClient {
             | PendingRpc::GetStickerSet { .. }
             | PendingRpc::GetSavedGifs => {
                 expressions::finish_expression_loading(self);
+                return;
+            }
+            PendingRpc::GetFavedStickers
+            | PendingRpc::GetRecentStickers
+            | PendingRpc::FaveSticker { .. }
+            | PendingRpc::ClearRecentStickers
+            | PendingRpc::GetFeaturedStickers
+            | PendingRpc::ReadFeaturedStickers
+            | PendingRpc::SearchStickerSets { .. }
+            | PendingRpc::InstallStickerSet { .. }
+            | PendingRpc::UninstallStickerSet { .. }
+            | PendingRpc::ReorderStickerSets { .. }
+            | PendingRpc::UploadStickerPackMedia { .. }
+            | PendingRpc::CreateStickerSet { .. }
+            | PendingRpc::SaveGif { .. }
+            | PendingRpc::ResolveGifBot { .. }
+            | PendingRpc::SearchGifs { .. }
+            | PendingRpc::SendInlineGif => {
+                if let Some(target_dc) = error.migrate_dc() {
+                    auth::handle_migration_error(self, &pending, target_dc);
+                } else {
+                    stickers_gifs::on_rpc_error(self, &error);
+                }
                 return;
             }
             PendingRpc::GetMessageReadBy { chat, message_id } => {
@@ -2190,6 +2378,9 @@ impl TelegramClient {
 
         if mask.intersects(DirtySlices::EXPRESSION) {
             self.cached_snapshot.expression_picker = self.expression_picker.clone();
+            self.cached_snapshot
+                .sticker_gif_catalog
+                .clone_from(&self.sticker_gif_catalog);
         }
 
         if mask.intersects(DirtySlices::BANNER) {
@@ -2276,6 +2467,7 @@ fn empty_snapshot() -> AppSnapshot {
         sessions_loading: false,
         blocked: Default::default(),
         expression_picker: ExpressionPickerState::default(),
+        sticker_gif_catalog: crate::StickerGifCatalogState::default(),
         message_read_by: None,
         poll_voters: None,
         forum_topics: Vec::new(),
