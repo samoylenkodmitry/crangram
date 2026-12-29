@@ -12,11 +12,23 @@ use cranpose_services::{BlobStore, BlobStoreError};
 pub(crate) struct Blobs {
     kept: Mutex<HashMap<(String, String), Vec<u8>>>,
     pub(crate) flushed: Mutex<Vec<String>>,
+    pub(crate) unavailable_size: Mutex<Option<String>>,
+    pub(crate) reads: Mutex<usize>,
 }
 
 impl BlobStore for Blobs {
     fn read(&self, namespace: &str, key: &str) -> Result<Option<Vec<u8>>, BlobStoreError> {
+        *lock(&self.reads) += 1;
         Ok(lock(&self.kept).get(&name(namespace, key)).cloned())
+    }
+
+    fn stored_bytes(&self, namespace: &str, key: &str) -> Result<Option<u64>, BlobStoreError> {
+        if lock(&self.unavailable_size).as_deref() == Some(key) {
+            return Err(BlobStoreError::Unavailable);
+        }
+        Ok(lock(&self.kept)
+            .get(&name(namespace, key))
+            .map(|data| data.len() as u64))
     }
 
     fn write(&self, namespace: &str, key: &str, data: &[u8]) -> Result<(), BlobStoreError> {

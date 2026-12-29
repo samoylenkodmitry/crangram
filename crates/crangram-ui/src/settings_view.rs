@@ -7,6 +7,7 @@ mod extended_profile;
 mod inactivity;
 pub(crate) mod notifications;
 mod profile_media;
+mod storage_usage;
 mod translation;
 mod two_step;
 mod websites;
@@ -75,6 +76,9 @@ pub(crate) fn SettingsDialog(
         }
         crate::presentation::SettingsPage::Downloads => {
             return downloads::DownloadsDialog(vm, palette);
+        }
+        crate::presentation::SettingsPage::Storage => {
+            return storage_usage::StorageDialog(vm, palette);
         }
         crate::presentation::SettingsPage::Overview => {}
     }
@@ -291,6 +295,15 @@ pub(crate) fn SettingsDialog(
                                     .fill_max_width()
                                     .test_tag("settings-downloads"),
                                 move || vm.get().on_open_downloads(),
+                            );
+                            PillButton(
+                                "Storage usage".into(),
+                                palette.surface,
+                                palette.accent_text,
+                                Modifier::empty()
+                                    .fill_max_width()
+                                    .test_tag("settings-storage"),
+                                move || vm.get().on_open_storage(),
                             );
                             PillButton(
                                 "Blocked users".into(),

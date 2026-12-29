@@ -109,8 +109,13 @@ fn a_cleared_cache_shows_in_the_message_and_the_file_loads_again() {
     download(&mut app);
     wait_for_whole_film(&mut app);
 
+    assert_eq!(
+        app.client.storage_scan().measure().total_bytes(),
+        size as u64
+    );
     app.client.dispatch(ClientCommand::ClearCache);
     wait_for_film(&mut app);
+    assert_eq!(app.client.storage_scan().measure().total_bytes(), 0);
 
     download(&mut app);
     wait_for_whole_film(&mut app);
@@ -273,6 +278,9 @@ fn a_stopped_download_goes_on_from_its_last_part() {
         matches!(&**state, [file] if file.status == DownloadStatus::Paused && file.percent > 0)
     );
     let document_id = state[0].document_id;
+    let usage = app.client.storage_scan().measure();
+    assert!(usage.total_bytes() > 0 && usage.total_bytes() < size as u64);
+    assert_eq!(usage.total_bytes(), usage.chats[0].bytes);
     wait_for_film(&mut app);
     drop(stream);
 
@@ -302,6 +310,12 @@ fn a_post_and_its_copy_share_one_file() {
     read(&mut app, &post, 0, size).unwrap();
 
     assert!(save(&mut app, COPY) == film(0..size));
+    let usage = app.client.storage_scan().measure();
+    assert_eq!(usage.total_bytes(), size as u64);
+    assert_eq!(usage.shared_bytes, 0);
+    assert_eq!(usage.chats.len(), 1);
+    assert_eq!(usage.chats[0].chat, CHAT);
+    assert_eq!(usage.chats[0].bytes, size as u64);
 
     assert_each_part_once(&asked, size);
 }
@@ -513,4 +527,64 @@ fn deleting_a_message_drops_its_paused_download_and_save_request() {
         .dispatch(queue_action(id, DownloadAction::Resume));
     settle(&mut app);
     assert!(app.client.snapshot_ref().pending_export.is_none());
+}
+
+#[test]
+fn storage_usage_measures_cached_variants_and_ignores_account_records() {
+    use crangram_client::storage::save_media;
+    let app = SignedIn::new(|_| Reply::Silence);
+    let id = CHAT.stable_key();
+    save_media(&message_media_cache_key(CHAT, 1), &[0; 10]).expect("file");
+    save_media(&format!("photo_{id}_2_9_x"), &[1; 14]).expect("photo");
+    save_media(&format!("cloud_thumb_{id}_3"), &[2; 5]).expect("thumbnail");
+    save_media("unassigned", &[3; 4]).expect("older format");
+    let report = app.client.storage_scan().measure();
+    assert!(!report.incomplete);
+    assert_eq!(report.total_bytes(), 33);
+    assert_eq!(report.other_bytes, 4);
+    assert_eq!(report.chats.len(), 1);
+    assert_eq!(report.chats[0].chat, CHAT);
+    assert_eq!(report.chats[0].bytes, 29);
+
+    *lock(&app.blobs.unavailable_size) = Some(media_blob_key(&message_media_cache_key(CHAT, 1)));
+    let before = *lock(&app.blobs.reads);
+    let partial = app.client.storage_scan().measure();
+    assert!(partial.incomplete);
+    assert_eq!(partial.total_bytes(), 23);
+    assert_eq!(partial.chats[0].bytes, 19);
+    assert_eq!(*lock(&app.blobs.reads), before, "metadata only");
+}
+
+#[test]
+fn a_forward_in_another_conversation_moves_a_single_document_into_shared_files() {
+    let size = PART + 19;
+    let (_, answer) = cinema(size, |_| None);
+    let mut app = SignedIn::new(answer);
+    wait_for_film(&mut app);
+    download(&mut app);
+    wait_for_whole_film(&mut app);
+    let before = app.client.storage_scan();
+    let bytes = history(&[(COPY, film_message_of(FILM, size))]);
+    let mut page = types::messages::Messages::from_bytes(&bytes).expect("page");
+    let mut message = page.messages.pop().expect("copy");
+    if let enums::Message::Message(row) = &mut message {
+        row.peer_id = enums::Peer::User(types::PeerUser { user_id: 78 });
+        row.from_id = Some(row.peer_id.clone());
+    }
+    app.deliver(
+        types::UpdateShort {
+            update: enums::Update::NewMessage(types::UpdateNewMessage {
+                message,
+                pts: 1,
+                pts_count: 1,
+            }),
+            date: 1,
+        }
+        .to_bytes(),
+    );
+    let usage = app.client.storage_scan().measure();
+    assert_eq!(before.measure().chats[0].bytes, size as u64);
+    assert_eq!(usage.total_bytes(), size as u64);
+    assert_eq!(usage.shared_bytes, size as u64);
+    assert!(usage.chats.is_empty());
 }
