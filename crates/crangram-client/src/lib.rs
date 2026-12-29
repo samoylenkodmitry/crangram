@@ -13,6 +13,8 @@ pub mod error;
 pub mod forum;
 mod forum_list;
 pub use forum_list::{ForumList, ForumPaging, ForumRequest};
+mod saved;
+pub use saved::{SavedAction, SavedBrowser, SavedHistory, SavedOffset, SavedSource};
 mod global_search;
 pub use global_search::{
     GlobalCursor, GlobalFilters, GlobalHit, GlobalSearch, SearchFolder, SearchPeers,

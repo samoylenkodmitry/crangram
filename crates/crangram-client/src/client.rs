@@ -7,6 +7,7 @@ mod dialog_mark;
 mod discussion;
 mod discussion_peer;
 mod member_directory;
+mod saved;
 pub use discussion_peer::DiscussionPeer;
 mod draft_target;
 pub use draft_target::DraftTarget;
@@ -142,6 +143,7 @@ pub(crate) enum PendingRpc {
     DialogMark(dialog_mark::Request),
     GetDialogFilters,
     GetContacts,
+    Saved(saved::Request),
     SearchContacts,
     SearchMembers {
         chat: ChatId,
@@ -369,6 +371,7 @@ pub struct TelegramClient {
     pub(crate) pinned_messages: HashMap<PinnedScope, PinnedBucket>,
     pub(crate) pinned_loaded: HashSet<PinnedScope>,
     pub(crate) in_chat_search: Option<InChatSearchState>,
+    pub(crate) saved_browser: Option<crate::SavedBrowser>,
     pub(crate) member_directory: Option<crate::MemberDirectory>,
     pub(crate) jump_target_message_id: Option<i64>,
     pub(crate) chat_info: Option<ChatInfoView>,
@@ -551,6 +554,7 @@ impl TelegramClient {
             pinned_messages: HashMap::new(),
             pinned_loaded: HashSet::new(),
             in_chat_search: None,
+            saved_browser: None,
             member_directory: None,
             jump_target_message_id: None,
             chat_info: None,
@@ -782,6 +786,7 @@ impl TelegramClient {
             ClientCommand::UnpinAllMessages { chat } => pinned::unpin_all(self, chat),
             ClientCommand::DismissPinnedBanner { chat } => pinned::dismiss_banner(self, chat),
             ClientCommand::RestorePinnedBanner { chat } => pinned::restore_banner(self, chat),
+            ClientCommand::Saved(action) => saved::perform(self, action),
             ClientCommand::SearchMembers { chat, query } => {
                 member_directory::search(self, chat, &query, member_directory::Page::First);
             }
@@ -1215,6 +1220,7 @@ impl TelegramClient {
             PendingRpc::GetPeerDialogs => sync::on_peer_dialogs(self, body),
             PendingRpc::GetDialogFilters => sync::on_dialog_filters(self, body),
             PendingRpc::GetContacts => sync::on_contacts(self, body),
+            PendingRpc::Saved(job) => saved::receive(self, job, body),
             PendingRpc::SearchMembers { chat } => member_directory::receive(self, chat, body),
             PendingRpc::SearchContacts => sync::on_contact_search(self, body),
             PendingRpc::UpdateProfile {
@@ -1484,6 +1490,7 @@ impl TelegramClient {
                 pinned::on_unpin_all_error(self, chat, topic_id, step, &error);
                 return;
             }
+            PendingRpc::Saved(job) => saved::failed(self, job),
             PendingRpc::SearchMembers { chat } => {
                 if matches!(
                     error.message.as_str(),
@@ -1643,6 +1650,9 @@ impl TelegramClient {
 
     pub(crate) fn input_peer_for(&self, chat: ChatId) -> Option<enums::InputPeer> {
         match chat {
+            ChatId::User(id) if self.session.user_id == Some(id) => {
+                Some(enums::InputPeer::Self_(types::InputPeerSelf))
+            }
             ChatId::User(id) => Some(enums::InputPeer::User(types::InputPeerUser {
                 user_id: id,
                 access_hash: self.access_hash_for(chat),
@@ -1864,6 +1874,9 @@ impl TelegramClient {
                 pinned::snapshot(self, self.active_chat, self.topic_id());
             self.cached_snapshot.pinned_messages = pinned_messages;
             self.cached_snapshot.pinned_list = pinned_list;
+            self.cached_snapshot
+                .saved_browser
+                .clone_from(&self.saved_browser);
             self.cached_snapshot.in_chat_search = self.in_chat_search.clone();
             self.cached_snapshot
                 .member_directory
@@ -2091,6 +2104,7 @@ fn empty_snapshot() -> AppSnapshot {
         pinned_messages: Vec::new(),
         pinned_list: PinnedListState::default(),
         in_chat_search: None,
+        saved_browser: None,
         member_directory: None,
         jump_target_message_id: None,
         chat_info: None,

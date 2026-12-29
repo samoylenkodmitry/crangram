@@ -1,0 +1,248 @@
+//! Offline Saved Messages contract against a scripted Telegram data center.
+use crangram_client::{ChatId, ClientCommand, SavedAction, SavedBrowser, SearchPhase};
+use crangram_tl::{
+    TlDeserialize, TlSerialize,
+    api::{enums, functions::messages, types},
+};
+
+use super::{
+    member_directory::user,
+    support::{CHAT, Reply, SignedIn, history, photo},
+};
+
+const ME: ChatId = ChatId::User(5);
+const SOURCE: ChatId = ChatId::User(71);
+const DATE: i32 = 1_750_000_000;
+
+fn peer(user_id: i64) -> enums::Peer {
+    enums::Peer::User(types::PeerUser { user_id })
+}
+
+fn message(id: i32, origin: i64) -> enums::Message {
+    let body = history(&[(id, photo(id, 512))]);
+    let mut page = types::messages::Messages::from_bytes(&body).expect("sample");
+    let mut msg = page.messages.remove(0);
+    if let enums::Message::Message(m) = &mut msg {
+        m.peer_id = peer(5);
+        m.saved_peer_id = Some(peer(origin));
+        m.date = DATE + id;
+        m.message = format!("Plan {id}");
+    }
+    msg
+}
+
+fn sources(rows: &[(i64, i32)], count: i32) -> Reply {
+    Reply::Result(
+        types::messages::SavedDialogsSlice {
+            count,
+            dialogs: rows
+                .iter()
+                .map(|&(uid, id)| {
+                    enums::SavedDialog::SavedDialog(types::SavedDialog {
+                        pinned: false,
+                        peer: peer(uid),
+                        top_message: id,
+                    })
+                })
+                .collect(),
+            messages: rows.iter().map(|&(uid, id)| message(id, uid)).collect(),
+            users: vec![user(71)],
+            chats: vec![],
+        }
+        .to_bytes(),
+    )
+}
+
+fn page(rows: &[(i64, i32)], count: i32) -> Reply {
+    Reply::Result(
+        types::messages::MessagesSlice {
+            inexact: false,
+            count,
+            next_rate: None,
+            offset_id_offset: None,
+            search_flood: None,
+            messages: rows.iter().map(|&(uid, id)| message(id, uid)).collect(),
+            chats: vec![],
+            users: vec![],
+            topics: vec![],
+        }
+        .to_bytes(),
+    )
+}
+
+fn source_peer(peer: &enums::InputPeer) {
+    assert!(matches!(peer,enums::InputPeer::User(u) if u.user_id==71 && u.access_hash==971));
+}
+
+fn send(app: &mut SignedIn, action: SavedAction) -> &SavedBrowser {
+    app.client.dispatch(ClientCommand::Saved(action));
+    app.client.tick();
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .saved_browser
+            .as_ref()
+            .is_some_and(|s| s.phase != SearchPhase::Loading)
+    }));
+    app.client
+        .snapshot_ref()
+        .saved_browser
+        .as_ref()
+        .expect("browser")
+}
+
+fn open(app: &mut SignedIn) -> &SavedBrowser {
+    app.client.dispatch(ClientCommand::OpenChat(Some(ME)));
+    send(app, SavedAction::Browse)
+}
+
+#[test]
+fn source_pages_keep_offsets_and_history_jumps_only_to_the_accounts_own_copy() {
+    let mut app = SignedIn::new(move |wire| {
+        if let Ok(r) = messages::GetSavedDialogs::from_bytes(wire) {
+            assert!(r.parent_peer.is_none());
+            if r.offset_id == 0 {
+                assert!(!r.exclude_pinned);
+                assert!(matches!(r.offset_peer, enums::InputPeer::Empty(_)));
+                return sources(&[(71, 80)], 2);
+            }
+            source_peer(&r.offset_peer);
+            assert!(r.exclude_pinned);
+            assert_eq!((r.offset_id, r.offset_date), (80, DATE + 80));
+            return sources(&[(71, 80), (5, 30)], 2);
+        }
+        if let Ok(r) = messages::GetSavedHistory::from_bytes(wire) {
+            assert!(r.parent_peer.is_none());
+            if matches!(r.peer, enums::InputPeer::Self_(_)) {
+                return page(&[(5, 30)], 1);
+            }
+            source_peer(&r.peer);
+            return match r.offset_id {
+                0 => page(&[(71, 80), (5, 76)], 2),
+                80 => page(&[(71, 80), (71, 63)], 2),
+                _ => panic!("bad history cursor"),
+            };
+        }
+        if let Ok(r) = messages::GetHistory::from_bytes(wire)
+            && r.offset_id == 64
+        {
+            assert!(matches!(r.peer, enums::InputPeer::Self_(_)));
+            return page(&[(71, 63)], 1);
+        }
+        Reply::Silence
+    });
+    app.client
+        .dispatch(ClientCommand::Saved(SavedAction::Browse));
+    app.client.tick();
+    assert!(app.client.snapshot_ref().saved_browser.is_none());
+    let b = open(&mut app);
+    assert_eq!(b.sources[0].name, "Editor");
+    assert_eq!(b.next.expect("offset").id, 80);
+    let b = send(&mut app, SavedAction::More);
+    assert_eq!(b.sources.len(), 2);
+    assert!(b.next.is_none());
+    assert_eq!(b.sources[1].name, "My Notes");
+    let notes = send(&mut app, SavedAction::Select(ME))
+        .history
+        .as_ref()
+        .expect("notes");
+    assert_eq!(notes.rows[0].message_id, 30);
+    assert!(send(&mut app, SavedAction::Back).history.is_none());
+    let first = send(&mut app, SavedAction::Select(SOURCE))
+        .history
+        .as_ref()
+        .expect("history");
+    assert_eq!(first.rows.len(), 1);
+    assert_eq!(first.next.expect("cursor").get(), 80);
+    let all = send(&mut app, SavedAction::More)
+        .history
+        .as_ref()
+        .expect("history");
+    assert_eq!(
+        all.rows.iter().map(|r| r.message_id).collect::<Vec<_>>(),
+        [80, 63]
+    );
+    assert!(all.next.is_none());
+    app.client
+        .dispatch(ClientCommand::Saved(SavedAction::Jump(76)));
+    app.client.tick();
+    assert!(app.client.snapshot_ref().saved_browser.is_some());
+    app.client
+        .dispatch(ClientCommand::Saved(SavedAction::Jump(63)));
+    assert!(app.tick_until(|c| c.snapshot_ref().jump_target_message_id == Some(63)));
+    assert!(app.client.snapshot_ref().saved_browser.is_none());
+    assert_eq!(app.client.snapshot_ref().active_chat, Some(ME));
+}
+
+#[test]
+fn source_pins_wait_for_confirmation_and_leave_the_regular_dialog_alone() {
+    let mut pins = 0;
+    let mut app = SignedIn::new(move |wire| {
+        assert!(messages::ToggleDialogPin::from_bytes(wire).is_err());
+        if messages::GetSavedDialogs::from_bytes(wire).is_ok() {
+            return sources(&[(5, 99), (71, 60)], 2);
+        }
+        if let Ok(r) = messages::ToggleSavedDialogPin::from_bytes(wire) {
+            let enums::InputDialogPeer::InputDialogPeer(p) = r.peer else {
+                panic!("source")
+            };
+            source_peer(&p.peer);
+            pins += 1;
+            assert_eq!(r.pinned, pins < 3);
+            return Reply::Result((pins > 1).to_bytes());
+        }
+        Reply::Silence
+    });
+    open(&mut app);
+    let pin = SavedAction::Pin {
+        peer: SOURCE,
+        pinned: true,
+    };
+    app.client.dispatch(ClientCommand::Saved(pin));
+    let rejected = send(&mut app, pin);
+    assert!(rejected.pin_failed);
+    assert!(!rejected.sources[1].pinned);
+    let confirmed = send(&mut app, pin);
+    assert_eq!(confirmed.sources[0].peer, SOURCE);
+    assert!(confirmed.sources[0].pinned);
+    assert!(!confirmed.pin_failed);
+    let unpinned = send(
+        &mut app,
+        SavedAction::Pin {
+            peer: SOURCE,
+            pinned: false,
+        },
+    );
+    assert_eq!(unpinned.sources[1].peer, SOURCE);
+    assert!(!unpinned.sources[1].pinned);
+    app.client.dispatch(ClientCommand::OpenChat(Some(CHAT)));
+    app.client.tick();
+    assert!(app.client.snapshot_ref().saved_browser.is_none());
+}
+
+#[test]
+fn failed_pages_retry_in_place_and_back_cancels_unanswered_history() {
+    let mut first = true;
+    let mut app = SignedIn::new(move |wire| {
+        if messages::GetSavedDialogs::from_bytes(wire).is_ok() {
+            if first {
+                first = false;
+                return Reply::Error(400, "REQUEST_FAILED".into());
+            }
+            return sources(&[(71, 20)], 1);
+        }
+        Reply::Silence
+    });
+    assert_eq!(open(&mut app).phase, SearchPhase::Failed);
+    assert_eq!(send(&mut app, SavedAction::More).sources.len(), 1);
+    app.client
+        .dispatch(ClientCommand::Saved(SavedAction::Select(SOURCE)));
+    app.client.tick();
+    let list = send(&mut app, SavedAction::Back);
+    assert_eq!(list.phase, SearchPhase::Ready);
+    assert!(list.history.is_none());
+    assert_eq!(list.sources.len(), 1);
+    app.client
+        .dispatch(ClientCommand::Saved(SavedAction::Close));
+    app.client.tick();
+    assert!(app.client.snapshot_ref().saved_browser.is_none());
+}

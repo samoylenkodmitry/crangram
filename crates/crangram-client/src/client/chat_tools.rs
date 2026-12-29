@@ -29,12 +29,14 @@ pub(super) fn cancel_chat_navigation(c: &mut TelegramClient) {
                 | PendingRpc::GetForumTopicMessages { .. }
         )
     });
+    super::saved::close(c);
     super::member_directory::close(c);
     c.in_chat_search = None;
     c.jump_target_message_id = None;
 }
 
 pub(super) fn disconnect_searches(c: &mut TelegramClient) {
+    super::saved::disconnect(c);
     super::pinned::disconnect(c);
     for phase in [&mut c.dialog_search.phase, &mut c.contact_search.phase]
         .into_iter()
@@ -112,7 +114,14 @@ fn search_sender(c: &TelegramClient, chat: ChatId, sender: ChatId) -> Option<enu
         .rev()
         .filter(|m| m.sender_id == Some(sender))
         .find_map(|m| i32::try_from(m.id).ok().filter(|id| *id > 0))?;
-    let peer = c.input_peer_for(chat)?;
+    peer_from_message(c.input_peer_for(chat)?, msg_id, sender)
+}
+
+pub(super) fn peer_from_message(
+    peer: enums::InputPeer,
+    msg_id: i32,
+    sender: ChatId,
+) -> Option<enums::InputPeer> {
     match sender {
         ChatId::User(user_id) => Some(enums::InputPeer::UserFromMessage(Box::new(
             types::InputPeerUserFromMessage {

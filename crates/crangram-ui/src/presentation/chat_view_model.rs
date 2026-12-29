@@ -1038,6 +1038,10 @@ impl ChatViewModel {
             .dispatch(ClientCommand::LoadOlderSearchMatches { chat, query });
     }
 
+    pub(crate) fn on_saved(&self, action: crangram_client::SavedAction) {
+        self.telegram.dispatch(ClientCommand::Saved(action));
+    }
+
     pub(crate) fn on_jump_to_message(&self, chat: ChatId, message_id: i64) {
         self.telegram
             .dispatch(ClientCommand::JumpToMessage { chat, message_id });
