@@ -132,7 +132,8 @@ jobs:
 
   ios:
     name: iOS (device and simulator)
-    runs-on: macos-latest
+    # These are cross-checks. Reserve the native arm64 runner pool for desktop builds.
+    runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@master
