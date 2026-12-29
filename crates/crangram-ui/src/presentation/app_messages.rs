@@ -30,6 +30,7 @@ pub(crate) enum AttachmentTarget {
         action: ContactPhotoAction,
     },
     Ringtone,
+    Album(ChatId),
 }
 
 impl AttachmentTarget {
@@ -80,6 +81,14 @@ impl AttachmentTarget {
                 mime_type,
                 bytes,
             },
+            Self::Album(chat) => ClientCommand::AddAlbumItem {
+                chat,
+                file_name,
+                mime_type,
+                bytes,
+                caption,
+                spoiler: crangram_client::AlbumSpoilerMode::Visible,
+            },
         }
     }
 }
@@ -98,6 +107,7 @@ pub(crate) enum AppEvent {
         visibility: ProfilePhotoVisibility,
     },
     PickRingtone,
+    PickAlbumMedia(ChatId),
     OpenSettings,
     OpenNewChat(NewChatStart),
     OpenSecretSheet,

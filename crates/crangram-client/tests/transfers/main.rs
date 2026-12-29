@@ -30,6 +30,7 @@ mod verification;
 
 mod account_lifecycle;
 mod admin_log;
+mod album_composer;
 mod appearance_prefs;
 mod archive_snooze;
 mod blocked;

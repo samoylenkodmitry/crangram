@@ -187,6 +187,7 @@ pub(crate) fn conversation() -> AppSnapshot {
         mini_apps: crangram_client::MiniAppsState::default(),
         passkeys: crangram_client::PasskeysState::default(),
         rich_documents: crangram_client::RichDocumentsState::default(),
+        album_composer: crangram_client::AlbumComposerState::default(),
     }
 }
 

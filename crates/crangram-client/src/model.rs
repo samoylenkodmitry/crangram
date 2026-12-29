@@ -2000,6 +2000,8 @@ pub struct AppSnapshot {
     pub passkeys: crate::PasskeysState,
     /// Inline rich documents, rich document editor, and editable message buttons (`B07`).
     pub rich_documents: crate::RichDocumentsState,
+    /// Multi-photo/video album composer state (`M01`).
+    pub album_composer: crate::AlbumComposerState,
 }
 
 /// User actions dispatched from `crangram-ui` into `TelegramClient`.
@@ -4175,4 +4177,58 @@ pub enum ClientCommand {
         /// Updated rich document & inline buttons draft.
         draft: crate::RichDocumentDraft,
     },
+    /// Opens the multi-photo/video album composer for a cloud chat (`M01`).
+    OpenAlbumComposer {
+        /// Destination cloud chat.
+        chat: ChatId,
+    },
+    /// Closes the album composer and discards queued items.
+    CloseAlbumComposer,
+    /// Adds one photo or video item to the album composer (at most 10 items).
+    AddAlbumItem {
+        /// Destination cloud chat.
+        chat: ChatId,
+        /// Original filename.
+        file_name: String,
+        /// MIME type (`image/*` or `video/*`).
+        mime_type: String,
+        /// Raw media payload bytes.
+        bytes: Vec<u8>,
+        /// Optional per-item Markdown caption.
+        caption: String,
+        /// Spoiler cover setting for this item.
+        spoiler: crate::AlbumSpoilerMode,
+    },
+    /// Reorders an item up or down inside the album preview.
+    MoveAlbumItem {
+        /// Composer item ID.
+        item_id: u64,
+        /// Target move direction.
+        direction: crate::AlbumMoveDirection,
+    },
+    /// Removes an item from the album composer.
+    RemoveAlbumItem {
+        /// Composer item ID.
+        item_id: u64,
+    },
+    /// Updates the Markdown caption of a specific album item.
+    UpdateAlbumItemCaption {
+        /// Composer item ID.
+        item_id: u64,
+        /// Updated caption string.
+        caption: String,
+    },
+    /// Updates the spoiler overlay setting for a specific album item.
+    SetAlbumItemSpoiler {
+        /// Composer item ID.
+        item_id: u64,
+        /// Desired spoiler mode.
+        spoiler: crate::AlbumSpoilerMode,
+    },
+    /// Sets caption placement above or below the album grid (`invert_media`).
+    SetAlbumCaptionPosition(crate::AlbumCaptionPosition),
+    /// Sets normal or silent album delivery (`silent`).
+    SetAlbumSendSilence(crate::AlbumSendSilence),
+    /// Uploads all queued items via `messages.uploadMedia` and sends them as one album (`messages.sendMultiMedia`).
+    SendAlbum,
 }

@@ -4,6 +4,7 @@
 #![deny(missing_docs)]
 
 mod admin_log_dialog;
+mod album_composer_dialog;
 mod app;
 mod arrivals;
 mod auth_view;

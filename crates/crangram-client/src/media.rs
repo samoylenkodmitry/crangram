@@ -336,6 +336,8 @@ pub enum UploadPayload {
     },
     /// Personal story photo or video upload (`stories.sendStory`, `B05`).
     StoryMedia(Box<crate::StoryPublishUpload>),
+    /// One photo or video item inside an outgoing multi-media album (`M01`).
+    AlbumItem(Box<crate::AlbumUploadSpec>),
     /// Secret Chat encrypted photo.
     SecretPhoto {
         /// Target secret chat ID.
@@ -1276,6 +1278,7 @@ impl MediaQueue {
             | UploadPayload::ContactProfilePhoto { .. }
             | UploadPayload::ProfileMedia { .. }
             | UploadPayload::StoryMedia(_)
+            | UploadPayload::AlbumItem(_)
             | UploadPayload::CreateStickerPack { .. }
             | UploadPayload::HistoryImport { .. }
             | UploadPayload::Ringtone { .. } => {

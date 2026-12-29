@@ -497,6 +497,23 @@ fn AuthorizedShell(
                     )),
             );
         }
+        AppEvent::PickAlbumMedia(chat) => {
+            if attachment.is_in_flight() {
+                return;
+            }
+            pick_target.set(Some((
+                AttachmentTarget::Album(chat),
+                AttachmentOptions::default(),
+            )));
+            attachment.launch(
+                FilePickerOptions::default()
+                    .with_title("Add photo or video to album")
+                    .with_filter(FileFilter::new(
+                        "Photos & Videos",
+                        &["jpg", "jpeg", "png", "webp", "mp4", "mov", "webm"],
+                    )),
+            );
+        }
         AppEvent::OpenSettings => show_settings.set(true),
         AppEvent::OpenNewChat(start) => show_new_chat.set(Some(start)),
         AppEvent::OpenSecretSheet => show_secret_sheet.set(true),
@@ -687,6 +704,7 @@ fn AuthorizedShell(
             InstantViewSlot(services, colors);
             crate::mini_apps_ui::MiniAppsSlot(services, colors);
             crate::rich_documents_ui::RichDocumentsSlot(services, colors);
+            crate::album_composer_dialog::AlbumComposerSlot(services, messages, colors);
             CallOverlaySlot(call_vm, CallPresentation::FullScreen, colors);
             if show_settings.get() {
                 ViewModelStoreOwner(move || {
