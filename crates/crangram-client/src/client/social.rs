@@ -228,11 +228,16 @@ pub(super) fn open_destination(c: &mut TelegramClient, chat: ChatId, destination
     }
 }
 
-pub(crate) fn on_invite_imported(c: &mut TelegramClient, body: &[u8], now_ms: u64) {
-    super::deep_link_preview::handle_close(c);
+pub(crate) fn on_invite_imported(c: &mut TelegramClient, seq: u64, body: &[u8], now_ms: u64) {
+    let still_current = seq == c.deep_link_seq;
+    if still_current {
+        super::deep_link_preview::handle_close(c);
+    }
     let Ok(updates) = enums::Updates::from_bytes(body) else {
-        c.status_banner = Some("Joined invite — refreshing chats".into());
-        c.mark_dirty_slices(DirtySlices::BANNER);
+        if still_current {
+            c.status_banner = Some("Joined invite — refreshing chats".into());
+            c.mark_dirty_slices(DirtySlices::BANNER);
+        }
         sync::request_initial_sync(c);
         return;
     };
@@ -242,7 +247,9 @@ pub(crate) fn on_invite_imported(c: &mut TelegramClient, body: &[u8], now_ms: u6
         ensure_dialog_exists(c, chat_id);
         c.status_banner = Some("Joined chat".into());
         c.mark_dirty_slices(DirtySlices::DIALOGS.union(DirtySlices::BANNER));
-        sync::handle_open_chat(c, Some(chat_id));
+        if still_current {
+            sync::handle_open_chat(c, Some(chat_id));
+        }
     } else {
         sync::request_initial_sync(c);
     }

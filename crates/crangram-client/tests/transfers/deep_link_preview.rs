@@ -15,7 +15,7 @@ use crangram_tl::{
             contacts::ResolveUsername,
             messages::{
                 CheckChatInvite, GetDialogs, GetStickerSet, ImportChatInvite, InstallStickerSet,
-                StartBot,
+                SaveDraft, StartBot, ToggleDialogPin,
             },
             stories::GetStoriesById,
         },
@@ -673,4 +673,144 @@ fn extended_deep_links_resolve_bot_sticker_folder_story_share_and_proxy() {
     app.client.tick();
     assert_eq!(app.client.snapshot_ref().active_chat, Some(alice));
     assert!(!app.client.snapshot_ref().deep_link_preview.is_open());
+}
+
+#[test]
+fn share_intent_protects_existing_draft_via_draft_target_and_late_start_bot_cannot_clobber_newer_preview()
+ {
+    let alice_peer = enums::Peer::User(types::PeerUser { user_id: 702 });
+    let saved_drafts = Arc::new(Mutex::new(Vec::<String>::new()));
+    let saved_drafts_srv = Arc::clone(&saved_drafts);
+    let start_bot_seen = Arc::new(Mutex::new(0usize));
+    let start_bot_srv = Arc::clone(&start_bot_seen);
+    let flushed = Arc::new(Mutex::new(false));
+    let flushed_srv = Arc::clone(&flushed);
+
+    let mut app = SignedIn::new(move |query| {
+        if let Ok(req) = GetDialogs::from_bytes(query) {
+            if req.folder_id == Some(1) {
+                let empty = enums::messages::Dialogs::Dialogs(Box::new(types::messages::Dialogs {
+                    dialogs: vec![],
+                    messages: vec![],
+                    chats: vec![],
+                    users: vec![],
+                    topics: None,
+                }));
+                return Reply::Result(empty.to_bytes());
+            }
+            let dialogs = enums::messages::Dialogs::Dialogs(Box::new(types::messages::Dialogs {
+                dialogs: vec![sample_dialog(alice_peer.clone())],
+                messages: vec![],
+                chats: vec![],
+                users: vec![sample_user(702, 7002, "Alice", Some("alice"), false)],
+                topics: None,
+            }));
+            return Reply::Result(dialogs.to_bytes());
+        }
+
+        if let Ok(req) = SaveDraft::from_bytes(query) {
+            lock(&saved_drafts_srv).push(req.message);
+            return Reply::Result(true.to_bytes());
+        }
+
+        if let Ok(req) = ResolveUsername::from_bytes(query) {
+            let _ = req;
+            let resp = types::contacts::ResolvedPeer {
+                peer: enums::Peer::User(types::PeerUser { user_id: 802 }),
+                chats: vec![],
+                users: vec![sample_user(802, 8002, "Slow Bot", Some("slow_bot"), true)],
+            };
+            return Reply::Result(resp.to_bytes());
+        }
+
+        if StartBot::from_bytes(query).is_ok() {
+            *lock(&start_bot_srv) += 1;
+            return Reply::Hold;
+        }
+
+        if ToggleDialogPin::from_bytes(query).is_ok() {
+            *lock(&flushed_srv) = true;
+            let updates = enums::Updates::Updates(Box::new(types::Updates {
+                updates: vec![],
+                users: vec![],
+                chats: vec![],
+                date: 1_700_000_040,
+                seq: 4,
+            }));
+            return Reply::FlushOldestHeldResult(updates.to_bytes());
+        }
+
+        Reply::Silence
+    });
+
+    let alice = ChatId::User(702);
+    assert!(app.tick_until(|c| c.snapshot_ref().dialogs.iter().any(|d| d.id == alice)));
+
+    // 1. Pre-populate an existing draft on Alice, then apply a share intent.
+    app.client.dispatch(ClientCommand::SaveDraft {
+        chat: alice,
+        text: "Existing unsent note".into(),
+    });
+    assert!(app.tick_until(|_| lock(&saved_drafts).len() == 1));
+
+    app.client.dispatch(ClientCommand::OpenTelegramLink(
+        "https://t.me/share/url?url=https%3A%2F%2Fcranpose.dev&text=Check+this".into(),
+    ));
+    app.client.tick();
+    app.client
+        .dispatch(ClientCommand::ApplyShareIntent { chat: alice });
+    assert!(app.tick_until(|_| lock(&saved_drafts).len() == 2));
+    assert_eq!(
+        lock(&saved_drafts)[1],
+        "Existing unsent note\nCheck this\nhttps://cranpose.dev"
+    );
+    assert_eq!(
+        app.client
+            .snapshot_ref()
+            .dialogs
+            .iter()
+            .find(|d| d.id == alice)
+            .and_then(|d| d.draft.as_deref()),
+        Some("Existing unsent note\nCheck this\nhttps://cranpose.dev")
+    );
+    assert_eq!(app.client.snapshot_ref().active_chat, Some(alice));
+
+    // 2. StartBot is sent and held; user opens a newer preview before StartBot returns.
+    app.client.dispatch(ClientCommand::OpenTelegramLink(
+        "https://t.me/slow_bot?start=late_token".into(),
+    ));
+    assert!(app.tick_until(|c| {
+        matches!(
+            c.snapshot_ref().deep_link_preview.preview,
+            Some(DeepLinkPreview::BotStart { bot_id: 802, .. })
+        )
+    }));
+    app.client
+        .dispatch(ClientCommand::ConfirmBotStart { target_chat: None });
+    assert!(app.tick_until(|_| *lock(&start_bot_seen) == 1));
+
+    // Open a different preview while StartBot is still in flight.
+    app.client.dispatch(ClientCommand::OpenTelegramLink(
+        "https://t.me/proxy?server=10.0.0.2&port=8443&secret=ddother".into(),
+    ));
+    app.client.tick();
+    assert!(matches!(
+        app.client.snapshot_ref().deep_link_preview.preview,
+        Some(DeepLinkPreview::Proxy { port: 8443, .. })
+    ));
+
+    // Flush the late StartBot response: MUST NOT close the Proxy preview or switch to ChatId::User(802)!
+    app.client.dispatch(ClientCommand::PinDialog {
+        chat: alice,
+        pinned: true,
+    });
+    assert!(app.tick_until(|_| *lock(&flushed)));
+    for _ in 0..8 {
+        app.client.tick();
+    }
+    assert!(matches!(
+        app.client.snapshot_ref().deep_link_preview.preview,
+        Some(DeepLinkPreview::Proxy { port: 8443, .. })
+    ));
+    assert_eq!(app.client.snapshot_ref().active_chat, Some(alice));
 }

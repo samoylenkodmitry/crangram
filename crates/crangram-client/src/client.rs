@@ -222,7 +222,9 @@ pub(crate) enum PendingRpc {
     ResolveUsername {
         destination: social::Destination,
     },
-    ImportChatInvite,
+    ImportChatInvite {
+        seq: u64,
+    },
     CheckChatInvite {
         seq: u64,
         hash: String,
@@ -247,12 +249,15 @@ pub(crate) enum PendingRpc {
         story_id: i32,
     },
     StartBot {
+        seq: u64,
         peer_chat: ChatId,
     },
     InstallStickerPack {
+        seq: u64,
         short_name: String,
     },
     JoinFolderInvite {
+        seq: u64,
         slug: String,
     },
     Devices(devices::Request),
@@ -1408,7 +1413,9 @@ impl TelegramClient {
             PendingRpc::ResolveUsername { destination } => {
                 social::on_resolved_username(self, destination, body);
             }
-            PendingRpc::ImportChatInvite => social::on_invite_imported(self, body, now_ms),
+            PendingRpc::ImportChatInvite { seq } => {
+                social::on_invite_imported(self, seq, body, now_ms);
+            }
             PendingRpc::Devices(request) => devices::receive(self, request, body),
             PendingRpc::GetAllStickers => expressions::on_all_stickers(self, body),
             PendingRpc::GetStickerSet { set_id } => {
@@ -1573,14 +1580,14 @@ impl TelegramClient {
                     self, seq, username, peer_chat, story_id, body,
                 );
             }
-            PendingRpc::StartBot { peer_chat } => {
-                deep_link_preview::on_bot_started(self, peer_chat, body, now_ms);
+            PendingRpc::StartBot { seq, peer_chat } => {
+                deep_link_preview::on_bot_started(self, seq, peer_chat, body, now_ms);
             }
-            PendingRpc::InstallStickerPack { short_name } => {
-                deep_link_preview::on_sticker_pack_installed(self, &short_name, body);
+            PendingRpc::InstallStickerPack { seq, short_name } => {
+                deep_link_preview::on_sticker_pack_installed(self, seq, &short_name, body);
             }
-            PendingRpc::JoinFolderInvite { slug } => {
-                deep_link_preview::on_folder_invite_joined(self, &slug, body, now_ms);
+            PendingRpc::JoinFolderInvite { seq, slug } => {
+                deep_link_preview::on_folder_invite_joined(self, seq, &slug, body, now_ms);
             }
         }
     }
@@ -1749,13 +1756,15 @@ impl TelegramClient {
                 self.mark_dirty();
                 return;
             }
-            PendingRpc::ImportChatInvite
-            | PendingRpc::StartBot { .. }
-            | PendingRpc::InstallStickerPack { .. }
-            | PendingRpc::JoinFolderInvite { .. } => {
+            PendingRpc::ImportChatInvite { seq }
+            | PendingRpc::StartBot { seq, .. }
+            | PendingRpc::InstallStickerPack { seq, .. }
+            | PendingRpc::JoinFolderInvite { seq, .. }
+                if error.migrate_dc().is_none() =>
+            {
                 if self.deep_link_preview.is_open() {
-                    deep_link_preview::on_action_error(self, &error);
-                } else {
+                    deep_link_preview::on_action_error(self, seq, &error);
+                } else if seq == self.deep_link_seq {
                     self.status_banner = Some(format_rpc_error(&error));
                     self.mark_dirty();
                 }
@@ -1765,7 +1774,9 @@ impl TelegramClient {
             | PendingRpc::ResolveDeepLink { seq, .. }
             | PendingRpc::CheckStickerPack { seq, .. }
             | PendingRpc::CheckFolderInvite { seq, .. }
-            | PendingRpc::CheckStoryLink { seq, .. } => {
+            | PendingRpc::CheckStoryLink { seq, .. }
+                if error.migrate_dc().is_none() =>
+            {
                 deep_link_preview::on_load_error(self, seq, &error);
                 return;
             }

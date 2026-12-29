@@ -552,6 +552,7 @@ pub(crate) fn handle_confirm_private_invite(c: &mut TelegramClient, hash: String
         c.mark_dirty_slices(DirtySlices::DEEP_LINK);
         return;
     }
+    let seq = c.deep_link_seq;
     c.deep_link_preview.busy = true;
     c.deep_link_preview.error = None;
     let req = functions::messages::ImportChatInvite { hash };
@@ -559,7 +560,7 @@ pub(crate) fn handle_confirm_private_invite(c: &mut TelegramClient, hash: String
         &mut c.link,
         &mut c.pending_rpcs,
         &req,
-        PendingRpc::ImportChatInvite,
+        PendingRpc::ImportChatInvite { seq },
     ) {
         c.deep_link_preview.busy = false;
         c.deep_link_preview.error = Some(err);
@@ -605,6 +606,7 @@ pub(crate) fn handle_confirm_bot_start(c: &mut TelegramClient, target_chat: Opti
         user_id: bot_id,
         access_hash: bot_rec.access_hash,
     });
+    let seq = c.deep_link_seq;
     c.deep_link_preview.busy = true;
     c.deep_link_preview.error = None;
     let req = functions::messages::StartBot {
@@ -617,7 +619,7 @@ pub(crate) fn handle_confirm_bot_start(c: &mut TelegramClient, target_chat: Opti
         &mut c.link,
         &mut c.pending_rpcs,
         &req,
-        PendingRpc::StartBot { peer_chat },
+        PendingRpc::StartBot { seq, peer_chat },
     ) {
         c.deep_link_preview.busy = false;
         c.deep_link_preview.error = Some(err);
@@ -625,11 +627,20 @@ pub(crate) fn handle_confirm_bot_start(c: &mut TelegramClient, target_chat: Opti
     c.mark_dirty_slices(DirtySlices::DEEP_LINK);
 }
 
-pub(crate) fn on_bot_started(c: &mut TelegramClient, peer_chat: ChatId, body: &[u8], now_ms: u64) {
-    c.deep_link_preview.busy = false;
+pub(crate) fn on_bot_started(
+    c: &mut TelegramClient,
+    seq: u64,
+    peer_chat: ChatId,
+    body: &[u8],
+    now_ms: u64,
+) {
     if let Ok(updates) = enums::Updates::from_bytes(body) {
         sync::process_updates(c, updates, now_ms);
     }
+    if seq != c.deep_link_seq {
+        return;
+    }
+    c.deep_link_preview.busy = false;
     handle_close(c);
     social::open_destination(c, peer_chat, social::Destination::Chat);
 }
@@ -638,6 +649,7 @@ pub(crate) fn handle_confirm_install_sticker_pack(c: &mut TelegramClient, short_
     if c.deep_link_preview.busy {
         return;
     }
+    let seq = c.deep_link_seq;
     c.deep_link_preview.busy = true;
     c.deep_link_preview.error = None;
     let req = functions::messages::InstallStickerSet {
@@ -650,7 +662,7 @@ pub(crate) fn handle_confirm_install_sticker_pack(c: &mut TelegramClient, short_
         &mut c.link,
         &mut c.pending_rpcs,
         &req,
-        PendingRpc::InstallStickerPack { short_name },
+        PendingRpc::InstallStickerPack { seq, short_name },
     ) {
         c.deep_link_preview.busy = false;
         c.deep_link_preview.error = Some(err);
@@ -658,7 +670,15 @@ pub(crate) fn handle_confirm_install_sticker_pack(c: &mut TelegramClient, short_
     c.mark_dirty_slices(DirtySlices::DEEP_LINK);
 }
 
-pub(crate) fn on_sticker_pack_installed(c: &mut TelegramClient, short_name: &str, body: &[u8]) {
+pub(crate) fn on_sticker_pack_installed(
+    c: &mut TelegramClient,
+    seq: u64,
+    short_name: &str,
+    body: &[u8],
+) {
+    if seq != c.deep_link_seq {
+        return;
+    }
     c.deep_link_preview.busy = false;
     if enums::messages::StickerSetInstallResult::from_bytes(body).is_err() {
         c.deep_link_preview.error = Some("Unexpected sticker install reply from Telegram.".into());
@@ -689,6 +709,7 @@ pub(crate) fn handle_confirm_join_folder_invite(c: &mut TelegramClient, slug: St
             .collect(),
         _ => Vec::new(),
     };
+    let seq = c.deep_link_seq;
     c.deep_link_preview.busy = true;
     c.deep_link_preview.error = None;
     let req = functions::chatlists::JoinChatlistInvite {
@@ -699,7 +720,7 @@ pub(crate) fn handle_confirm_join_folder_invite(c: &mut TelegramClient, slug: St
         &mut c.link,
         &mut c.pending_rpcs,
         &req,
-        PendingRpc::JoinFolderInvite { slug },
+        PendingRpc::JoinFolderInvite { seq, slug },
     ) {
         c.deep_link_preview.busy = false;
         c.deep_link_preview.error = Some(err);
@@ -709,14 +730,18 @@ pub(crate) fn handle_confirm_join_folder_invite(c: &mut TelegramClient, slug: St
 
 pub(crate) fn on_folder_invite_joined(
     c: &mut TelegramClient,
+    seq: u64,
     slug: &str,
     body: &[u8],
     now_ms: u64,
 ) {
-    c.deep_link_preview.busy = false;
     if let Ok(updates) = enums::Updates::from_bytes(body) {
         sync::process_updates(c, updates, now_ms);
     }
+    if seq != c.deep_link_seq {
+        return;
+    }
+    c.deep_link_preview.busy = false;
     if let Some(DeepLinkPreview::FolderInvite {
         slug: cur,
         already_added,
@@ -735,9 +760,18 @@ pub(crate) fn handle_apply_share_intent(c: &mut TelegramClient, chat: ChatId) {
     else {
         return;
     };
-    if !composed.trim().is_empty() {
-        c.drafts.insert(chat.stable_key(), composed);
-        let _ = crate::storage::save_drafts(&c.drafts);
+    let shared = composed.trim();
+    if !shared.is_empty() {
+        let target = super::DraftTarget::active(c, chat);
+        let existing = target.text(c).unwrap_or_default().trim();
+        let next = if existing.is_empty() {
+            shared.to_owned()
+        } else if existing.contains(shared) {
+            existing.to_owned()
+        } else {
+            format!("{existing}\n{shared}")
+        };
+        target.save(c, next);
     }
     handle_close(c);
     social::open_destination(c, chat, social::Destination::Chat);
@@ -753,7 +787,10 @@ pub(crate) fn on_load_error(c: &mut TelegramClient, seq: u64, err: &RpcErrorInfo
     fail_load(c, seq, format_rpc_error(err));
 }
 
-pub(crate) fn on_action_error(c: &mut TelegramClient, err: &RpcErrorInfo) {
+pub(crate) fn on_action_error(c: &mut TelegramClient, seq: u64, err: &RpcErrorInfo) {
+    if seq != c.deep_link_seq {
+        return;
+    }
     c.deep_link_preview.busy = false;
     c.deep_link_preview.error = Some(format_rpc_error(err));
     c.mark_dirty_slices(DirtySlices::DEEP_LINK);

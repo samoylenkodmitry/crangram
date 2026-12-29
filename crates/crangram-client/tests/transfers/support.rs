@@ -48,6 +48,10 @@ pub(crate) enum Reply {
     Error(i32, String),
     /// It sends nothing.
     Silence,
+    /// Holds the request metadata so a later call can flush its reply out of order.
+    Hold,
+    /// Flushes the oldest held request with this result bytes payload and sends nothing for the trigger.
+    FlushOldestHeldResult(Vec<u8>),
 }
 
 impl Reply {
@@ -84,6 +88,7 @@ impl SocketProvider for FakeDc {
             received: Vec::new(),
             ciphers: None,
             replies: VecDeque::new(),
+            held: VecDeque::new(),
             next_message: 0,
         }))
     }
@@ -124,6 +129,7 @@ struct Connection {
     received: Vec<u8>,
     ciphers: Option<Ciphers>,
     replies: VecDeque<u8>,
+    held: VecDeque<(i64, i64, i64)>,
     next_message: i64,
 }
 
@@ -197,6 +203,24 @@ impl Connection {
                 error.into_bytes()
             }
             Reply::Silence => return,
+            Reply::Hold => {
+                self.held.push_back((salt, session, request));
+                return;
+            }
+            Reply::FlushOldestHeldResult(bytes) => {
+                if let Some((h_salt, h_session, h_req)) = self.held.pop_front() {
+                    self.reply(
+                        h_salt,
+                        h_session,
+                        &RpcResult {
+                            req_msg_id: h_req,
+                            result: bytes,
+                        }
+                        .to_bytes(),
+                    );
+                }
+                return;
+            }
         };
         self.reply(
             salt,
