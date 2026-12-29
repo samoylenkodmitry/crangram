@@ -20,7 +20,7 @@ use cranpose_coroflow::{CollectFlow, Handle, snapshotFlow};
 
 use crate::{
     glass::floating_bar,
-    icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButton},
+    icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButton, VectorIconButtonWithModifier},
     motion::{Entrance, entering},
     presentation::{ChatViewModel, search_queries},
     theme::{CrangramPalette, text_style},
@@ -158,7 +158,6 @@ pub(crate) fn InChatSearchBar(
     chat_id: ChatId,
     search: Option<InChatSearchState>,
     on_jump: IdCallback,
-    on_close: Callback,
     palette: CrangramPalette,
     vm: Handle<ChatViewModel>,
 ) {
@@ -220,18 +219,23 @@ pub(crate) fn InChatSearchBar(
         move || {
             let hits_ctrl = Arc::clone(&hits);
             let jump_ctrl = on_jump.clone();
-            let close_ctrl = on_close.clone();
-            let status_row = status_text.clone();
+            let calendar_visible = status_text.is_empty();
             Row(
                 Modifier::empty()
                     .fill_max_width()
-                    .padding_symmetric(12.0, 6.0),
+                    .padding_symmetric(8.0, 6.0),
                 RowSpec::new()
-                    .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
+                    .horizontal_arrangement(LinearArrangement::SpacedBy(4.0))
                     .vertical_alignment(VerticalAlignment::CenterVertically),
                 move || {
-                    VectorIcon(IconKind::Search, palette.text_muted, 16.0);
-                    let close_key = close_ctrl.clone();
+                    if calendar_visible {
+                        VectorIconButtonWithModifier(
+                            IconKind::Calendar,
+                            IconButtonSpec::round(palette.surface, palette.accent_text, 36.0),
+                            Modifier::empty().test_tag("search-calendar"),
+                            move || vm.get().on_open_history_calendar(),
+                        );
+                    }
                     let hits_key = Arc::clone(&hits_ctrl);
                     let jump_key = jump_ctrl.clone();
                     StyledTextField(
@@ -246,8 +250,7 @@ pub(crate) fn InChatSearchBar(
                                 }
                                 match event.key() {
                                     Key::Escape => {
-                                        vm.get().on_search_chat_messages(chat_id, String::new());
-                                        close_key.call();
+                                        vm.get().on_close_search(chat_id);
                                         true
                                     }
                                     Key::Enter if !hits_key.is_empty() => {
@@ -261,27 +264,12 @@ pub(crate) fn InChatSearchBar(
                             }),
                         palette,
                     );
-                    if loading {
-                        CircularProgressIndicator(
-                            Modifier::empty().size_points(14.0, 14.0),
-                            palette.accent,
-                            2.0,
-                        );
-                    }
-                    if !status_row.is_empty() {
-                        Text(
-                            status_row.clone(),
-                            Modifier::empty(),
-                            text_style(11.5, FontWeight::MEDIUM, palette.text_secondary),
-                        );
-                    }
                     if hit_count > 0 {
                         let hits_prev = Arc::clone(&hits_ctrl);
                         let jump_prev = jump_ctrl.clone();
-                        PillButton(
-                            "Prev".to_string(),
-                            palette.surface,
-                            palette.text_primary,
+                        VectorIconButtonWithModifier(
+                            IconKind::OlderMatch,
+                            IconButtonSpec::round(palette.surface, palette.accent_text, 36.0),
                             Modifier::empty().test_tag("search-prev"),
                             move || {
                                 if cur_idx + 1 == hit_count && has_older {
@@ -303,10 +291,9 @@ pub(crate) fn InChatSearchBar(
                         );
                         let hits_next = Arc::clone(&hits_ctrl);
                         let jump_next = jump_ctrl.clone();
-                        PillButton(
-                            "Next".to_string(),
-                            palette.surface,
-                            palette.text_primary,
+                        VectorIconButtonWithModifier(
+                            IconKind::NewerMatch,
+                            IconButtonSpec::round(palette.surface, palette.accent_text, 36.0),
                             Modifier::empty().test_tag("search-next"),
                             move || {
                                 let next_i = if cur_idx == 0 {
@@ -321,29 +308,42 @@ pub(crate) fn InChatSearchBar(
                             },
                         );
                     }
-                    let close_btn = close_ctrl.clone();
-                    Box(
+                    VectorIconButtonWithModifier(
+                        IconKind::Close,
+                        IconButtonSpec::round(palette.surface, palette.text_secondary, 32.0),
                         Modifier::empty().test_tag("in-chat-search-close"),
-                        BoxSpec::new(),
-                        move || {
-                            let close_click = close_btn.clone();
-                            VectorIconButton(
-                                IconKind::Close,
-                                IconButtonSpec::compact(
-                                    palette.surface,
-                                    palette.text_secondary,
-                                    30.0,
-                                ),
-                                move || {
-                                    vm.get().on_search_chat_messages(chat_id, String::new());
-                                    close_click.call();
-                                },
-                            );
-                        },
+                        move || vm.get().on_close_search(chat_id),
                     );
                 },
             );
 
+            // Match counts can grow as pages arrive. They should never resize
+            // the text field while the user is typing.
+            if !status_text.is_empty() {
+                let status = status_text.clone();
+                Row(
+                    Modifier::empty()
+                        .fill_max_width()
+                        .padding_each(14.0, 0.0, 14.0, 6.0),
+                    RowSpec::new()
+                        .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
+                        .vertical_alignment(VerticalAlignment::CenterVertically),
+                    move || {
+                        if loading {
+                            CircularProgressIndicator(
+                                Modifier::empty().size_points(14.0, 14.0),
+                                palette.accent,
+                                2.0,
+                            );
+                        }
+                        Text(
+                            status.clone(),
+                            Modifier::empty(),
+                            text_style(11.5, FontWeight::MEDIUM, palette.text_secondary),
+                        );
+                    },
+                );
+            }
             if hit_count > 0 {
                 let hits_list = Arc::clone(&hits);
                 let jump_list = on_jump.clone();
@@ -351,8 +351,8 @@ pub(crate) fn InChatSearchBar(
                 Box(
                     Modifier::empty()
                         .fill_max_width()
+                        .weight_with_fill(1.0, false)
                         .height(list_height)
-                        .background(palette.window_bg)
                         .clip_to_bounds(),
                     BoxSpec::new(),
                     move || {
@@ -382,10 +382,11 @@ pub(crate) fn InChatSearchBar(
                                             Modifier::empty()
                                                 .test_tag(format!("search-hit-{msg_id}"))
                                                 .fill_max_width()
+                                                .height_in(44.0, f32::INFINITY)
                                                 .background(if is_selected {
                                                     palette.accent_soft
                                                 } else {
-                                                    palette.sidebar_bg
+                                                    Color::TRANSPARENT
                                                 })
                                                 .clickable(move |_: Point| {
                                                     requested_index.set(None);
@@ -478,15 +479,6 @@ pub(crate) fn InChatSearchBar(
                     },
                 );
             }
-
-            Box(
-                Modifier::empty()
-                    .fill_max_width()
-                    .height(1.0)
-                    .background(palette.divider),
-                BoxSpec::new(),
-                || {},
-            );
         },
     );
 }

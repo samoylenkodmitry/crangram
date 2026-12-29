@@ -1579,6 +1579,15 @@ pub enum ClientCommand {
         /// Search query text.
         query: String,
     },
+    /// Drops a pending calendar or message jump when the user leaves the timeline.
+    CancelHistoryJump(ChatId),
+    /// Jumps to the last message on a selected UTC day in the current conversation or topic.
+    JumpToDate {
+        /// Chat owning the visible timeline.
+        chat: ChatId,
+        /// Day from the history calendar.
+        day: crate::HistoryDay,
+    },
     /// Ensures the history window around `message_id` is loaded so the timeline can jump to it.
     JumpToMessage {
         /// Target chat.

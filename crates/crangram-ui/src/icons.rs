@@ -42,6 +42,9 @@ pub(crate) enum IconKind {
     Check,
     DoubleCheck,
     Clock,
+    Calendar,
+    OlderMatch,
+    NewerMatch,
     Alert,
     Download,
     Share,
@@ -93,6 +96,9 @@ impl IconKind {
             Self::Check => "Sent",
             Self::DoubleCheck => "Read",
             Self::Clock => "Pending",
+            Self::Calendar => "Jump to date",
+            Self::OlderMatch => "Older match",
+            Self::NewerMatch => "Newer match",
             Self::Alert => "Alert",
             Self::Share => "Share",
             Self::Refresh => "Refresh",
@@ -601,6 +607,19 @@ fn draw_icon(scope: &mut dyn DrawScope, kind: IconKind, color: Color) {
             scope.draw_line(brush.clone(), pt(s, 0.38, 0.62), pt(s, 0.48, 0.72), thin);
             scope.draw_line(brush, pt(s, 0.48, 0.72), pt(s, 0.88, 0.28), thin);
         }
+        IconKind::Calendar => {
+            scope.draw_round_rect_at_stroked(
+                rect_of(s, 0.13, 0.20, 0.74, 0.66),
+                brush.clone(),
+                radii,
+                thin,
+            );
+            for x in [0.32, 0.68] {
+                scope.draw_line(brush.clone(), pt(s, x, 0.11), pt(s, x, 0.28), thin);
+            }
+            scope.draw_line(brush.clone(), pt(s, 0.13, 0.42), pt(s, 0.87, 0.42), thin);
+            scope.draw_circle(brush, pt(s, 0.38, 0.63), s * 0.07);
+        }
         IconKind::Clock => {
             scope.draw_circle_stroked(brush.clone(), pt(s, 0.50, 0.50), s * 0.35, thin);
             scope.draw_line(brush.clone(), pt(s, 0.50, 0.50), pt(s, 0.50, 0.28), thin);
@@ -728,7 +747,11 @@ fn draw_icon(scope: &mut dyn DrawScope, kind: IconKind, color: Color) {
             scope.draw_line(brush.clone(), pt(s, 0.36, 0.24), pt(s, 0.64, 0.50), stroke);
             scope.draw_line(brush, pt(s, 0.64, 0.50), pt(s, 0.36, 0.76), stroke);
         }
-        IconKind::ChevronDown => {
+        IconKind::OlderMatch => {
+            scope.draw_line(brush.clone(), pt(s, 0.24, 0.62), pt(s, 0.50, 0.36), stroke);
+            scope.draw_line(brush, pt(s, 0.50, 0.36), pt(s, 0.76, 0.62), stroke);
+        }
+        IconKind::NewerMatch | IconKind::ChevronDown => {
             scope.draw_line(brush.clone(), pt(s, 0.24, 0.38), pt(s, 0.50, 0.64), stroke);
             scope.draw_line(brush, pt(s, 0.50, 0.64), pt(s, 0.76, 0.38), stroke);
         }

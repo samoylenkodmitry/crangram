@@ -166,6 +166,7 @@ pub(super) fn cancel_chat_navigation(c: &mut TelegramClient) {
         !matches!(
             rpc,
             PendingRpc::SearchChatMessages { .. }
+                | PendingRpc::JumpToDate(_)
                 | PendingRpc::JumpToMessage { .. }
                 | PendingRpc::ResolveUsername { .. }
                 | PendingRpc::GetForumTopicMessages { .. }
@@ -333,12 +334,28 @@ pub(crate) fn on_chat_search_error(c: &mut TelegramClient, chat: ChatId, query: 
     }
 }
 
+pub(super) fn cancel_jump(c: &mut TelegramClient) {
+    c.pending_rpcs.retain(|_, rpc| {
+        !matches!(
+            rpc,
+            PendingRpc::JumpToDate(_) | PendingRpc::JumpToMessage { .. }
+        )
+    });
+    // A topic uses its regular history request to fetch a jump target. A newer
+    // selection must not scroll to that old target when its page arrives.
+    if let Some(topic) = &mut c.active_topic {
+        topic.cancel_seek();
+    }
+    if c.jump_target_message_id.take().is_some() {
+        c.mark_dirty_slices(DirtySlices::MESSAGES);
+    }
+}
+
 pub(crate) fn handle_jump_to_message(c: &mut TelegramClient, chat: ChatId, message_id: i64) {
     if c.active_chat != Some(chat) {
         return;
     }
-    c.pending_rpcs
-        .retain(|_, rpc| !matches!(rpc, PendingRpc::JumpToMessage { .. }));
+    cancel_jump(c);
     if let Some(topic) = &mut c.active_topic
         && !topic.contains(message_id)
     {

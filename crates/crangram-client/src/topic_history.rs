@@ -75,6 +75,10 @@ impl TopicHistory {
         self.page = HistoryPage::Latest;
     }
 
+    pub(crate) fn cancel_seek(&mut self) {
+        self.anchor = None;
+    }
+
     pub(crate) fn anchor(&self) -> Option<i32> {
         self.anchor
     }
