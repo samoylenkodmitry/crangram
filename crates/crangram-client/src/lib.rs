@@ -55,6 +55,8 @@ pub mod storage;
 mod stream_queue;
 mod topic_history;
 pub use topic_history::TopicHistory;
+mod unread_alerts;
+pub use unread_alerts::{UnreadAlertKind, UnreadAlertsState};
 pub mod updates;
 
 pub use client::TelegramClient;

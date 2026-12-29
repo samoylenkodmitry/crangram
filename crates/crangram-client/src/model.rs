@@ -375,6 +375,10 @@ pub struct DialogSummary {
     pub unread_count: u32,
     /// Telegram's manual unread reminder, independent of the message count.
     pub unread_mark: bool,
+    /// Unread mentions count reported by Telegram for this dialog.
+    pub unread_mentions_count: u32,
+    /// Unread reactions count reported by Telegram for this dialog.
+    pub unread_reactions_count: u32,
     /// Whether this chat is pinned to the top.
     pub pinned: bool,
     /// Whether notifications are muted.
@@ -948,6 +952,7 @@ pub use crate::{
     deep_link::{TelegramDeepLink, parse_telegram_link},
     pinned::PinnedListState,
     search::{DirectorySearch, SearchPhase},
+    unread_alerts::{UnreadAlertKind, UnreadAlertsState},
 };
 
 /// One matching message returned by in-chat message search.
@@ -1397,6 +1402,10 @@ pub struct ForumTopicSummary {
     pub top_message: i32,
     /// Unread message count in this topic.
     pub unread_count: u32,
+    /// Unread mentions count in this topic.
+    pub unread_mentions_count: u32,
+    /// Unread reactions count in this topic.
+    pub unread_reactions_count: u32,
     /// Effective notification setting, including the parent chat.
     pub muted: bool,
     /// Whether the topic is pinned.
@@ -1543,6 +1552,8 @@ pub struct AppSnapshot {
     pub message_read_by: Option<MessageReadByState>,
     /// Active public-poll voter list modal state, if open.
     pub poll_voters: Option<crate::PollVotersState>,
+    /// Unread mention and unread reaction jump state for the active chat or topic.
+    pub unread_alerts: UnreadAlertsState,
     /// Forum topics loaded for the active forum supergroup, if any.
     pub forum_topics: Vec<ForumTopicSummary>,
     /// Availability of the next page for the active forum.
@@ -1991,6 +2002,20 @@ pub enum ClientCommand {
         chat: ChatId,
         /// Target message ID.
         message_id: i64,
+    },
+    /// Jumps to the next unread mention or unread reaction and syncs read state across devices.
+    JumpNextUnreadAlert {
+        /// Target chat.
+        chat: ChatId,
+        /// Whether to jump to the next unread mention or unread reaction.
+        kind: UnreadAlertKind,
+    },
+    /// Marks every unread mention or unread reaction read in the active chat or topic.
+    ReadAllUnreadAlerts {
+        /// Target chat.
+        chat: ChatId,
+        /// Whether to mark all unread mentions or all unread reactions read.
+        kind: UnreadAlertKind,
     },
     /// Consumes a jump after the timeline locates the requested message.
     AcknowledgeJump {

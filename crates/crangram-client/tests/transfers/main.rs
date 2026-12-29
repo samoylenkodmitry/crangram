@@ -18,6 +18,7 @@ mod shared_media;
 mod streams;
 mod support;
 mod tags;
+mod unread_alerts;
 mod verification;
 
 mod blocked;

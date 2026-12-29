@@ -43,6 +43,10 @@ pub fn topic_rows(
                 top_message: topic.top_message,
                 read_max_id: topic.read_inbox_max_id,
                 unread_count: u32::try_from(topic.unread_count).unwrap_or(0),
+                unread_mentions_count: u32::try_from(topic.unread_mentions_count.max(0))
+                    .unwrap_or(0),
+                unread_reactions_count: u32::try_from(topic.unread_reactions_count.max(0))
+                    .unwrap_or(0),
                 muted: topic
                     .notify_settings
                     .mute_until

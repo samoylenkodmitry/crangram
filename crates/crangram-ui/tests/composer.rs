@@ -176,6 +176,8 @@ fn forum() -> crangram_client::AppSnapshot {
             title: name.into(),
             top_message: id,
             unread_count: 0,
+            unread_mentions_count: 0,
+            unread_reactions_count: 0,
             pinned: false,
             closed: false,
             read_max_id: id,

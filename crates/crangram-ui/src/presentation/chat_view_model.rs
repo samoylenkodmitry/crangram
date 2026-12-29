@@ -1210,6 +1210,24 @@ impl ChatViewModel {
             .dispatch(ClientCommand::JumpToMessage { chat, message_id });
     }
 
+    pub(crate) fn on_jump_next_unread_alert(
+        &self,
+        chat: ChatId,
+        kind: crangram_client::UnreadAlertKind,
+    ) {
+        self.telegram
+            .dispatch(ClientCommand::JumpNextUnreadAlert { chat, kind });
+    }
+
+    pub(crate) fn on_read_all_unread_alerts(
+        &self,
+        chat: ChatId,
+        kind: crangram_client::UnreadAlertKind,
+    ) {
+        self.telegram
+            .dispatch(ClientCommand::ReadAllUnreadAlerts { chat, kind });
+    }
+
     pub(crate) fn on_jump_handled(&self, chat: ChatId, message_id: i64) {
         self.on_highlight_message(message_id);
         self.telegram

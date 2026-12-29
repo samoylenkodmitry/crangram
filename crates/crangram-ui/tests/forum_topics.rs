@@ -26,6 +26,8 @@ fn topic(id: i32, title: &str) -> ForumTopicSummary {
         title: title.into(),
         top_message: 90,
         unread_count: 0,
+        unread_mentions_count: 0,
+        unread_reactions_count: 0,
         pinned: false,
         closed: false,
         read_max_id: 90,

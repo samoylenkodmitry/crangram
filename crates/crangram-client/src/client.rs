@@ -35,6 +35,7 @@ mod sync;
 mod text_request;
 mod topic_actions;
 mod transfers;
+mod unread_alerts;
 mod voip;
 
 use core::net::SocketAddr;
@@ -75,13 +76,15 @@ use crate::{
         ChatInfoView, ChatMessage, ClientCommand, ConnectionStatus, ContactSummary, DeliveryState,
         DialogSummary, DirtySlices, ExpressionPickerState, FolderPage, FolderTab,
         InChatSearchState, MediaExport, MessageAttachment, MessageReadByState, PinnedListState,
-        RemoteVideoStream, SharedBytes, SharedMediaTab, TextSpan, VoipCallView,
+        RemoteVideoStream, SharedBytes, SharedMediaTab, TextSpan, UnreadAlertKind,
+        UnreadAlertsState, VoipCallView,
     },
     pinned::{PinnedBucket, PinnedScope},
     storage::{
         SessionRecord, clear_media_cache, list_media_keys, load_drafts, load_secrets, load_session,
         load_theme_override, save_session, save_theme_override,
     },
+    unread_alerts::{UnreadAlertBucket, UnreadAlertScope},
     updates::{
         ChatRecord, DialogFilterRule, SyncState, UserRecord, extract_account_profile,
         format_rpc_error,
@@ -193,6 +196,23 @@ pub(crate) enum PendingRpc {
     JumpToMessage {
         chat: ChatId,
         target_id: i64,
+    },
+    LoadUnreadAlerts {
+        chat: ChatId,
+        topic_id: Option<i32>,
+        kind: UnreadAlertKind,
+        offset_id: i32,
+    },
+    ReadMessageContents {
+        chat: ChatId,
+        topic_id: Option<i32>,
+        message_id: i32,
+    },
+    ReadAllUnreadAlerts {
+        chat: ChatId,
+        topic_id: Option<i32>,
+        kind: UnreadAlertKind,
+        step: u16,
     },
     GetFullUser {
         chat: ChatId,
@@ -409,6 +429,7 @@ pub struct TelegramClient {
     pub(crate) blocked: Arc<crate::model::BlockedPeers>,
     pub(crate) expression_picker: ExpressionPickerState,
     pub(crate) message_read_by: Option<MessageReadByState>,
+    pub(crate) unread_alerts: HashMap<UnreadAlertScope, UnreadAlertBucket>,
     pub(crate) forum_topics: HashMap<i64, crate::ForumList>,
     pub(crate) active_topic: Option<crate::TopicHistory>,
     pub(crate) history_pages: HashMap<i64, crate::history_page::HistoryPage>,
@@ -598,6 +619,7 @@ impl TelegramClient {
             blocked: Default::default(),
             expression_picker: ExpressionPickerState::default(),
             message_read_by: None,
+            unread_alerts: HashMap::new(),
             forum_topics: HashMap::new(),
             active_topic: None,
             history_pages: HashMap::new(),
@@ -863,6 +885,12 @@ impl TelegramClient {
             ClientCommand::JumpToDate { chat, day } => jump_date::start(self, chat, day),
             ClientCommand::JumpToMessage { chat, message_id } => {
                 chat_tools::handle_jump_to_message(self, chat, message_id);
+            }
+            ClientCommand::JumpNextUnreadAlert { chat, kind } => {
+                unread_alerts::jump_next(self, chat, kind);
+            }
+            ClientCommand::ReadAllUnreadAlerts { chat, kind } => {
+                unread_alerts::read_all(self, chat, kind);
             }
             ClientCommand::AcknowledgeJump { chat, message_id } => {
                 if self.active_chat == Some(chat) && self.jump_target_message_id == Some(message_id)
@@ -1341,6 +1369,21 @@ impl TelegramClient {
             PendingRpc::JumpToMessage { chat, target_id } => {
                 chat_tools::on_jump_history(self, chat, target_id, body);
             }
+            PendingRpc::LoadUnreadAlerts {
+                chat,
+                topic_id,
+                kind,
+                offset_id,
+            } => unread_alerts::on_load_page_result(self, chat, topic_id, kind, offset_id, body),
+            PendingRpc::ReadMessageContents { chat, topic_id, .. } => {
+                unread_alerts::on_read_contents_result(self, chat, topic_id, body);
+            }
+            PendingRpc::ReadAllUnreadAlerts {
+                chat,
+                topic_id,
+                kind,
+                step,
+            } => unread_alerts::on_read_all_result(self, chat, topic_id, kind, step, body),
             PendingRpc::GetFullUser { chat } => chat_info::on_full_user(self, chat, body),
             PendingRpc::GetFullChat { chat } => chat_info::on_full_chat(self, chat, body),
             PendingRpc::GetFullChannelInfo { chat } => chat_info::on_full_channel(self, chat, body),
@@ -1643,6 +1686,32 @@ impl TelegramClient {
             PendingRpc::JumpToDate(_) | PendingRpc::JumpToMessage { .. } => {
                 self.status_banner = Some(format_rpc_error(&error));
                 self.mark_dirty();
+                return;
+            }
+            PendingRpc::LoadUnreadAlerts {
+                chat,
+                topic_id,
+                kind,
+                ..
+            } => {
+                unread_alerts::on_load_page_error(self, chat, topic_id, kind, &error);
+                return;
+            }
+            PendingRpc::ReadMessageContents {
+                chat,
+                topic_id,
+                message_id,
+            } => {
+                unread_alerts::on_read_contents_error(self, chat, topic_id, message_id, &error);
+                return;
+            }
+            PendingRpc::ReadAllUnreadAlerts {
+                chat,
+                topic_id,
+                kind,
+                ..
+            } => {
+                unread_alerts::on_read_all_error(self, chat, topic_id, kind, &error);
                 return;
             }
             PendingRpc::GetFullUser { chat }
@@ -2041,6 +2110,8 @@ impl TelegramClient {
             self.cached_snapshot.jump_target_message_id = self.jump_target_message_id;
             self.cached_snapshot.message_read_by = self.message_read_by.clone();
             self.cached_snapshot.poll_voters = self.poll_voters.clone();
+            self.cached_snapshot.unread_alerts =
+                unread_alerts::snapshot(self, self.active_chat, self.topic_id());
             let forum = self
                 .active_chat
                 .and_then(|chat| self.forum_topics.get(&chat.stable_key()));
@@ -2285,6 +2356,7 @@ fn empty_snapshot() -> AppSnapshot {
         expression_picker: ExpressionPickerState::default(),
         message_read_by: None,
         poll_voters: None,
+        unread_alerts: UnreadAlertsState::default(),
         forum_topics: Vec::new(),
         forum_paging: crate::ForumPaging::Complete,
         active_forum_topic_id: None,

@@ -40,6 +40,7 @@ pub(super) fn disconnect_searches(c: &mut TelegramClient) {
     super::saved::disconnect(c);
     super::pinned::disconnect(c);
     super::calendar::disconnect(c);
+    super::unread_alerts::disconnect(c);
     for phase in [&mut c.dialog_search.phase, &mut c.contact_search.phase]
         .into_iter()
         .chain(c.in_chat_search.as_mut().map(|s| &mut s.phase))
