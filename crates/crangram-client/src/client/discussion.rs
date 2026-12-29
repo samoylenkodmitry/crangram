@@ -841,27 +841,11 @@ pub(crate) fn on_local_reaction(
     c: &mut TelegramClient,
     chat: ChatId,
     message_id: i64,
-    emoji: &str,
+    reaction: &crate::ReactionKind,
+    label: &str,
 ) {
     if for_message_mut(c, chat, message_id, |msg| {
-        if let Some(pos) = msg.reactions.iter().position(|r| r.emoji == emoji) {
-            if msg.reactions[pos].chosen {
-                msg.reactions[pos].chosen = false;
-                msg.reactions[pos].count = msg.reactions[pos].count.saturating_sub(1);
-                if msg.reactions[pos].count == 0 {
-                    msg.reactions.remove(pos);
-                }
-            } else {
-                msg.reactions[pos].chosen = true;
-                msg.reactions[pos].count += 1;
-            }
-        } else {
-            msg.reactions.push(MessageReaction {
-                emoji: emoji.to_owned(),
-                count: 1,
-                chosen: true,
-            });
-        }
+        super::reactions::toggle_reaction_list(&mut msg.reactions, reaction, label);
     }) {
         c.mark_dirty_slices(DirtySlices::DISCUSSION);
     }

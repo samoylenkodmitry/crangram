@@ -241,6 +241,7 @@ pub(crate) fn on_full_chat(c: &mut TelegramClient, chat: ChatId, body: &[u8]) {
                 },
             );
             c.mark_dirty_slices(DirtySlices::TRANSCRIBE_TRANSLATE);
+            super::reactions::record_chat_reactions(c, chat, full.available_reactions.as_ref());
             let invite_link = full.exported_invite.and_then(extract_invite_link);
             let (member_count, members) =
                 if let enums::ChatParticipants::ChatParticipants(p) = full.participants {
@@ -305,6 +306,7 @@ fn apply_channel_full(c: &mut TelegramClient, chat: ChatId, full: types::Channel
         },
     );
     c.mark_dirty_slices(DirtySlices::TRANSCRIBE_TRANSLATE);
+    super::reactions::record_chat_reactions(c, chat, full.available_reactions.as_ref());
     let linked_id = full.linked_chat_id.filter(|&id| id > 0);
     let linked_title = linked_id.and_then(|id| c.chats.get(&id).map(|r| r.title.clone()));
     let can_view_participants = full.can_view_participants;

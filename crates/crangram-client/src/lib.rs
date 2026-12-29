@@ -77,6 +77,11 @@ pub mod profile_media;
 pub mod qr;
 mod reporting;
 pub use reporting::{PeerReportReason, ReportFlow, ReportOption, ReportStep, ReportTarget};
+mod reactions;
+pub use reactions::{
+    AllowedReactions, CUSTOM_EMOJI_FALLBACK, DEFAULT_QUICK_REACTIONS, MessageReactionsListView,
+    ReactionCatalogView, ReactionKind, ReactionOption, ReactionPeerView,
+};
 mod rich_message;
 pub mod rich_text;
 pub mod scheduled;

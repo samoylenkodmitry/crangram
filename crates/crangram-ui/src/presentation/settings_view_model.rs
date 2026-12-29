@@ -184,6 +184,19 @@ impl SettingsViewModel {
         }
     }
 
+    pub(crate) fn reactions(&self) -> StateFlow<crate::data::ReactionsSlice> {
+        self.telegram.reactions()
+    }
+
+    pub(crate) fn on_load_reaction_catalog(&self) {
+        self.telegram.dispatch(ClientCommand::LoadReactionCatalog);
+    }
+
+    pub(crate) fn on_set_default_reaction(&self, reaction: crangram_client::ReactionKind) {
+        self.telegram
+            .dispatch(ClientCommand::SetDefaultReaction(reaction));
+    }
+
     pub(crate) fn on_load_sessions(&self) {
         self.telegram.dispatch(ClientCommand::LoadActiveSessions);
     }

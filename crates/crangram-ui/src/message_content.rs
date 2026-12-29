@@ -1397,7 +1397,7 @@ pub(crate) fn rememberFirstReactions(reactions: &[MessageReaction]) -> Rc<[Strin
     remember(|| {
         reactions
             .iter()
-            .map(|reaction| reaction.emoji.clone())
+            .map(|reaction| reaction.reaction_kind().stable_key())
             .collect::<Rc<[String]>>()
     })
     .with(Rc::clone)
@@ -1422,11 +1422,12 @@ pub(crate) fn ReactionsStrip(
             .cross_axis_spacing(4.0),
         move || {
             for reaction in &reactions {
-                let emoji = reaction.emoji.clone();
-                let is_new = !present_before.contains(&emoji);
-                key(reaction.emoji.clone(), || {
+                let kind = reaction.reaction_kind();
+                let stable = kind.stable_key();
+                let is_new = !present_before.contains(&stable);
+                key(stable, || {
                     ReactionChip(reaction.clone(), is_new, palette, move || {
-                        vm.get().on_toggle_reaction(chat, message_id, emoji.clone());
+                        vm.get().on_toggle_reaction(chat, message_id, kind.clone());
                     });
                 });
             }
@@ -1444,6 +1445,7 @@ fn ReactionChip(
     let touch = rememberTouch();
     let MessageReaction {
         emoji,
+        custom_emoji_id: _,
         count,
         chosen,
     } = reaction;

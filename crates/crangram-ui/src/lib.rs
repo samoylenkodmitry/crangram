@@ -64,6 +64,7 @@ mod presentation;
 #[cfg(feature = "preview")]
 mod preview;
 mod public_post_prompt;
+mod reaction_picker;
 mod reading_order;
 mod recent_searches;
 mod registration_form;
