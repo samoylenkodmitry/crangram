@@ -40,6 +40,7 @@ cranpose-coroflow = { git = "https://github.com/samoylenkodmitry/Cranpose.git", 
 cranpose-navigation = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "3355ce25268c723483323eac49f03db48c82f47f" }
 cranpose-testing = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "3355ce25268c723483323eac49f03db48c82f47f" }
 cranpose-ui-graphics = { git = "https://github.com/samoylenkodmitry/Cranpose.git", rev = "3355ce25268c723483323eac49f03db48c82f47f" }
+naga = { package = "cranpose-naga", version = "31", default-features = false, features = ["wgsl-in", "glsl-out"] }
 
 thiserror = "2.0"
 anyhow = "1.0"

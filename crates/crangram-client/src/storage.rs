@@ -44,6 +44,8 @@ pub const PREFS_KEY: &str = "prefs";
 /// Blob key for the glass that the user tuned, as UTF-8 text. Version 0.1.13 kept numbers with
 /// another meaning under `glass`. That record stays where it is.
 pub const GLASS_KEY: &str = "glass_optics";
+/// Key of the text that names the look of the app.
+pub const APPEARANCE_KEY: &str = "appearance";
 
 /// Key prefix for cached downloaded media blobs.
 pub const MEDIA_KEY_PREFIX: &str = "media_";
@@ -524,17 +526,31 @@ pub fn load_theme_override() -> Result<Option<bool>, ClientError> {
 
 /// Loads the text of the glass settings, or `None` when the user never changed them.
 pub fn load_glass_tuning() -> Result<Option<String>, ClientError> {
-    let Some(bytes) = blob_store().read(STORE_NAMESPACE, GLASS_KEY)? else {
-        return Ok(None);
-    };
-    String::from_utf8(bytes)
-        .map(Some)
-        .map_err(|_| ClientError::InvalidState("glass settings are not text"))
+    load_text(GLASS_KEY)
 }
 
 /// Persists the text of the glass settings and flushes durable storage.
 pub fn save_glass_tuning(text: &str) -> Result<(), ClientError> {
     write_and_flush(GLASS_KEY, text.as_bytes())
+}
+
+/// Loads the text that names the look of the app, or `None` when the user never chose one.
+pub fn load_appearance() -> Result<Option<String>, ClientError> {
+    load_text(APPEARANCE_KEY)
+}
+
+/// Persists the text that names the look of the app and flushes durable storage.
+pub fn save_appearance(text: &str) -> Result<(), ClientError> {
+    write_and_flush(APPEARANCE_KEY, text.as_bytes())
+}
+
+fn load_text(key: &str) -> Result<Option<String>, ClientError> {
+    let Some(bytes) = blob_store().read(STORE_NAMESPACE, key)? else {
+        return Ok(None);
+    };
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|_| ClientError::InvalidState("a saved setting is not text"))
 }
 
 /// Persists the dark theme override (`CGPR` v1) and flushes durable storage.

@@ -30,6 +30,7 @@ pub struct PreviewCommands {
     observer: Option<Rc<dyn Fn(ClientCommand)>>,
     pub(crate) snapshots: Option<StateFlow<AppSnapshot>>,
     pub(crate) glass: MutableStateFlow<String>,
+    pub(crate) appearance: MutableStateFlow<String>,
 }
 
 impl Default for PreviewCommands {
@@ -38,6 +39,7 @@ impl Default for PreviewCommands {
             observer: None,
             snapshots: None,
             glass: MutableStateFlow::new(String::new()),
+            appearance: MutableStateFlow::new(String::new()),
         }
     }
 }
@@ -63,6 +65,15 @@ impl PreviewCommands {
     #[must_use]
     pub fn with_glass(mut self, glass: MutableStateFlow<String>) -> Self {
         self.glass = glass;
+        self
+    }
+
+    /// Reads the saved look of the app from `appearance` and saves it there. The text names the
+    /// material behind the glass and the colour of the glass, for example `backdrop = marble`
+    /// and `tint = rose` on two lines.
+    #[must_use]
+    pub fn with_appearance(mut self, appearance: MutableStateFlow<String>) -> Self {
+        self.appearance = appearance;
         self
     }
 

@@ -8,7 +8,10 @@ use crangram_client::model::{
 };
 use crangram_mtproto::Environment;
 
-use crate::data::{AuthSlice, SessionsSlice, TelegramRepository};
+use crate::data::{
+    AppServices, Appearance, AppearanceRepository, AuthSlice, Backdrop, GlassTint, SessionsSlice,
+    TelegramRepository,
+};
 
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -44,12 +47,14 @@ fn build_settings_state(
 
 pub(crate) struct SettingsViewModel {
     telegram: TelegramRepository,
+    appearance: AppearanceRepository,
     ui_state: StateFlow<SettingsViewData>,
     _scope: MainScope,
 }
 
 impl SettingsViewModel {
-    pub(crate) fn new(scope: MainScope, telegram: TelegramRepository) -> Self {
+    pub(crate) fn new(scope: MainScope, services: &AppServices) -> Self {
+        let telegram = services.telegram.clone();
         let initial = build_settings_state(
             &telegram.profile().value(),
             &telegram.connection().value(),
@@ -71,6 +76,7 @@ impl SettingsViewModel {
 
         Self {
             telegram,
+            appearance: services.appearance.clone(),
             ui_state,
             _scope: scope,
         }
@@ -78,6 +84,20 @@ impl SettingsViewModel {
 
     pub(crate) fn ui_state(&self) -> StateFlow<SettingsViewData> {
         self.ui_state.clone()
+    }
+
+    pub(crate) fn appearance(&self) -> StateFlow<Appearance> {
+        self.appearance.look()
+    }
+
+    pub(crate) fn on_backdrop(&self, backdrop: Backdrop) {
+        let look = self.appearance.look().value();
+        self.appearance.choose(Appearance { backdrop, ..look });
+    }
+
+    pub(crate) fn on_tint(&self, tint: GlassTint) {
+        let look = self.appearance.look().value();
+        self.appearance.choose(Appearance { tint, ..look });
     }
 
     pub(crate) fn on_set_theme(&self, override_dark: Option<bool>) {

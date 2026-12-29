@@ -1,0 +1,249 @@
+//! Exercises the choice of the background and of the glass colour, and the tiles that a tap turns.
+
+#![cfg(feature = "preview")]
+
+#[path = "support/glass.rs"]
+mod glass;
+mod support;
+
+use std::{rc::Rc, sync::Arc};
+
+use coroflow::{MutableStateFlow, TestScheduler};
+use crangram_ui::PreviewCommands;
+use cranpose::{LayoutBox, prelude::Point};
+use cranpose_ui_graphics::{RenderEffect, RuntimeShader};
+use glass::glass_number;
+use naga::{
+    ShaderStage,
+    back::glsl,
+    proc::BoundsCheckPolicies,
+    valid::{Capabilities, ValidationFlags, Validator},
+};
+use support::{Robot, SENT, conversation, render, render_commands};
+
+const FRAME: u64 = 16_666_667;
+const WIDTH: f32 = 400.0;
+const HEIGHT: f32 = 800.0;
+
+const BACKGROUNDS: [&str; 16] = [
+    "water",
+    "silk",
+    "marble",
+    "mercury",
+    "pearl",
+    "walnut",
+    "leather",
+    "sand",
+    "amethyst",
+    "ice",
+    "lava",
+    "rain",
+    "tiles",
+    "mosaic",
+    "snow",
+    "christmas",
+];
+
+// Where a wallpaper counts the taps on its squares: five in a row, each 80 points wide here.
+const FIRST_SQUARE: usize = 24;
+const SQUARE: f32 = 80.0;
+
+// The slots of the tint in the shader of a glass.
+const GLASS_TINT: [usize; 3] = [14, 15, 16];
+
+struct Screen {
+    robot: Robot,
+    saved: MutableStateFlow<String>,
+    time: Rc<TestScheduler>,
+}
+
+/// A phone with an open chat. The app starts with the look of `saved`.
+fn app(saved: &str) -> Screen {
+    let saved = MutableStateFlow::new(saved.to_owned());
+    let time = Rc::new(TestScheduler::new());
+    let commands = PreviewCommands::new(|_| {}).with_appearance(saved.clone());
+    let mut robot = render_commands(conversation(), commands, Some(Rc::clone(&time)));
+    robot.set_viewport(WIDTH as u32, HEIGHT as u32);
+    let mut screen = Screen { robot, saved, time };
+    screen.settle();
+    screen
+}
+
+impl Screen {
+    fn tap(&mut self, tag: &str) {
+        assert!(self.robot.find_by_tag(tag).click(), "no {tag} on screen");
+        self.settle();
+    }
+
+    /// Opens the settings and taps `tag` there, however far down it lies.
+    fn choose(&mut self, tag: &str) {
+        self.tap("chat-back");
+        self.tap("open-settings-btn");
+        self.robot.mouse_move(WIDTH * 0.5, HEIGHT * 0.5);
+        for _ in 0..20 {
+            let choice = self.robot.find_by_tag(tag).center().expect("a choice");
+            if choice.y < HEIGHT * 0.75 {
+                break;
+            }
+            self.robot.shell_mut().pointer_scrolled(0.0, -80.0);
+            self.settle();
+        }
+        self.tap(tag);
+    }
+
+    fn wallpaper(&mut self) -> Arc<RuntimeShader> {
+        wallpaper(&mut self.robot)
+    }
+
+    /// The squares that taps changed, with their counts.
+    fn turned(&mut self) -> Vec<(usize, f32)> {
+        let shader = self.wallpaper();
+        let squares = shader.uniforms().iter().skip(FIRST_SQUARE).take(80);
+        squares
+            .copied()
+            .enumerate()
+            .filter(|(_, taps)| *taps > 0.0)
+            .collect()
+    }
+
+    fn bubble_tint(&mut self) -> [f32; 3] {
+        let at = self.robot.find_by_text(SENT).center().expect("a message");
+        GLASS_TINT.map(|slot| glass_number(&mut self.robot, at, slot))
+    }
+
+    fn settle(&mut self) {
+        for _ in 0..600 {
+            self.time.advance_until_idle();
+            self.robot.advance_time(FRAME);
+            if !self.robot.shell_mut().has_active_animations() {
+                return;
+            }
+        }
+        panic!("the app still moves after ten seconds");
+    }
+}
+
+/// The shader of the wallpaper behind the open page.
+fn wallpaper(robot: &mut Robot) -> Arc<RuntimeShader> {
+    let mut found = Vec::new();
+    robot.shell_mut().with_layout_tree(|tree| {
+        collect(tree.expect("a laid out screen").root(), &mut found);
+    });
+    let first = Arc::clone(found.first().expect("a wallpaper"));
+    assert!(
+        found.iter().all(|other| other.source() == first.source()),
+        "one background at a time"
+    );
+    first
+}
+
+// The wallpapers that fill the window. The small pictures in the settings are not among them.
+fn collect(node: &LayoutBox, found: &mut Vec<Arc<RuntimeShader>>) {
+    let layer = node.node_data.modifier_slices().graphics_layer();
+    if let Some(RenderEffect::Shader { shader }) = layer
+        .as_ref()
+        .and_then(|layer| layer.render_effect.as_ref())
+        && shader.source().contains("fn surface(place: Place)")
+        && node.rect.width >= WIDTH
+    {
+        found.push(Arc::clone(shader));
+    }
+    for child in &node.children {
+        collect(child, found);
+    }
+}
+
+#[test]
+fn a_chosen_background_shows_at_once_and_after_a_restart() {
+    let mut screen = app("");
+    let shipped = screen.wallpaper();
+    screen.choose("backdrop-marble");
+    let marble = screen.wallpaper();
+    assert_ne!(marble.source(), shipped.source());
+    let saved = screen.saved.value();
+    assert_eq!(saved, "backdrop = marble\ntint = blue\n");
+    drop(screen);
+    assert_eq!(app(&saved).wallpaper().source(), marble.source());
+}
+
+#[test]
+fn a_tint_colours_the_glass_and_stays_after_a_restart() {
+    let [red, _, blue] = app("").bubble_tint();
+    assert!(blue > red, "the shipped glass is blue");
+
+    let mut screen = app("backdrop = sand");
+    screen.choose("glass-tint-coral");
+    let saved = screen.saved.value();
+    assert_eq!(saved, "backdrop = sand\ntint = coral\n");
+    drop(screen);
+    let [red, _, blue] = app(&saved).bubble_tint();
+    assert!(red > blue, "coral glass is red");
+}
+
+#[test]
+fn an_unknown_background_leaves_the_known_tint() {
+    let shipped = wallpaper(&mut render(conversation(), |_| {}));
+    let rose = app("tint = rose").bubble_tint();
+    let mut screen = app("backdrop = plasma\ntint = rose\nwords");
+    assert_eq!(screen.wallpaper().source(), shipped.source());
+    assert_eq!(screen.bubble_tint(), rose);
+}
+
+#[test]
+fn a_tap_on_a_free_tile_turns_this_tile_alone() {
+    let mut screen = app("backdrop = tiles");
+    assert_eq!(screen.turned(), []);
+    // The third tile of the fifth row.
+    let tile = Point::new(2.5 * SQUARE, 4.5 * SQUARE);
+    screen.robot.click_at(tile.x, tile.y);
+    screen.settle();
+    assert_eq!(screen.turned(), [(22, 1.0)]);
+    screen.robot.click_at(tile.x, tile.y);
+    screen.robot.click_at(tile.x, tile.y);
+    screen.settle();
+    assert_eq!(screen.turned(), [(22, 3.0)]);
+}
+
+#[test]
+fn a_button_and_a_scroll_turn_no_tile() {
+    let mut screen = app("backdrop = tiles");
+    screen.robot.drag(200.0, 360.0, 200.0, 240.0);
+    screen.settle();
+    assert_eq!(screen.turned(), [], "a scroll");
+    screen.tap("chat-menu-btn");
+    assert_eq!(screen.turned(), [], "a button");
+}
+
+// The app draws with Vulkan, Metal, Direct3D or OpenGL. The last one refuses most.
+#[test]
+fn every_background_is_a_shader_that_opengl_takes() {
+    for name in BACKGROUNDS {
+        let shader = app(&format!("backdrop = {name}")).wallpaper();
+        let module = naga::front::wgsl::parse_str(shader.source())
+            .unwrap_or_else(|error| panic!("{name}: {}", error.emit_to_string(shader.source())));
+        let info = Validator::new(ValidationFlags::all(), Capabilities::empty())
+            .validate(&module)
+            .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+        let options = glsl::Options {
+            version: glsl::Version::new_gles(300),
+            ..glsl::Options::default()
+        };
+        let entry = glsl::PipelineOptions {
+            shader_stage: ShaderStage::Fragment,
+            entry_point: "effect_fs".into(),
+            multiview: None,
+        };
+        let mut text = String::new();
+        glsl::Writer::new(
+            &mut text,
+            &module,
+            &info,
+            &options,
+            &entry,
+            BoundsCheckPolicies::default(),
+        )
+        .and_then(|mut writer| writer.write())
+        .unwrap_or_else(|error| panic!("{name}: {error}"));
+        assert!(text.contains("void main"), "{name}");
+    }
+}

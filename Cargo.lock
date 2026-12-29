@@ -855,6 +855,7 @@ dependencies = [
  "cranpose",
  "cranpose-animation",
  "cranpose-coroflow",
+ "cranpose-naga",
  "cranpose-navigation",
  "cranpose-services",
  "cranpose-testing",

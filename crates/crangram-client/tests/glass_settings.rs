@@ -1,4 +1,4 @@
-//! Keeps the glass settings of the user in the store of the platform.
+//! Keeps the glass and the look of the app in the store of the platform.
 
 use std::{
     collections::BTreeMap,
@@ -35,7 +35,7 @@ impl BlobStore for MemoryStore {
 }
 
 #[test]
-fn the_store_returns_the_saved_glass_and_reports_a_damaged_record() {
+fn the_store_returns_the_saved_glass_and_look_and_reports_a_damaged_record() {
     let store = Arc::new(MemoryStore::default());
     let shared: Arc<dyn BlobStore> = Arc::<MemoryStore>::clone(&store);
     set_platform_blob_store(shared);
@@ -54,5 +54,14 @@ fn the_store_returns_the_saved_glass_and_reports_a_damaged_record() {
         .write(storage::STORE_NAMESPACE, storage::GLASS_KEY, &[0xff, 0xfe])
         .expect("damage the record");
     assert!(storage::load_glass_tuning().is_err());
+
+    assert_eq!(storage::load_appearance().expect("a new user"), None);
+    storage::save_appearance("backdrop = tiles\ntint = gold\n").expect("save the look");
+    assert_eq!(
+        storage::load_appearance()
+            .expect("load the look")
+            .as_deref(),
+        Some("backdrop = tiles\ntint = gold\n")
+    );
     clear_platform_blob_store();
 }

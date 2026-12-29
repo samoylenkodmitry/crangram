@@ -1,9 +1,6 @@
-//! Shared Liquid Glass wallpaper, materials, and fullscreen scroll-edge treatments.
+//! Shared Liquid Glass materials and fullscreen scroll-edge treatments.
 
-use std::{
-    rc::Rc,
-    sync::{Arc, Once, OnceLock},
-};
+use std::rc::Rc;
 
 use cranpose::{
     liquid::{
@@ -13,65 +10,14 @@ use cranpose::{
     prelude::*,
     widgets::{DialogSpec, DialogWithFadingScrim, DismissReason},
 };
-use cranpose_animation::{Easing, animate_float_as_state_with_initial, animateFloatAsState, tween};
-use cranpose_ui_graphics::{RUNTIME_SHADER_PRELUDE_WGSL, request_shader_warm_ups};
+use cranpose_animation::animate_float_as_state_with_initial;
 
 use crate::{
     data::GlassSurface,
     live_glass::material,
     motion::{Entrance, colour_shift, entering},
     theme::CrangramPalette,
-    tide::local_tide,
 };
-
-pub(crate) fn ocean() -> Arc<str> {
-    static SOURCE: OnceLock<Arc<str>> = OnceLock::new();
-    Arc::clone(SOURCE.get_or_init(|| {
-        Arc::from(format!(
-            "{RUNTIME_SHADER_PRELUDE_WGSL}{}",
-            include_str!("ocean.wgsl")
-        ))
-    }))
-}
-
-pub(crate) fn warm_up_wallpaper_shader() {
-    static WARMED: Once = Once::new();
-    WARMED.call_once(|| {
-        let mut shader = RuntimeShader::from_shared_source(ocean());
-        shader.set_position_independent(true);
-        request_shader_warm_ups([shader]);
-    });
-}
-
-#[composable]
-pub(crate) fn Wallpaper(palette: CrangramPalette) {
-    warm_up_wallpaper_shader();
-    let tide = local_tide();
-    let day = animateFloatAsState(
-        if palette.is_dark { 0.0 } else { 1.0 },
-        tween(520, Easing::FastOutSlowInEasing),
-        "wallpaper day",
-    );
-    Box(
-        Modifier::empty()
-            .fill_max_size()
-            .background(palette.window_bg)
-            .graphics_layer(move || {
-                let mut shader = RuntimeShader::from_shared_source(ocean());
-                shader.set_position_independent(true);
-                shader.set_float(0, day.get());
-                if let Some(tide) = &tide {
-                    tide.frame().write(&mut shader);
-                }
-                GraphicsLayer {
-                    render_effect: Some(RenderEffect::runtime_shader(shader)),
-                    ..Default::default()
-                }
-            }),
-        BoxSpec::new(),
-        || {},
-    );
-}
 
 #[composable]
 pub(crate) fn ScrollEdgeOverlay(edge: LiquidScrollEdge, height: f32) {

@@ -33,7 +33,7 @@ use crate::{
     data::{AppServices, TelegramRepository},
     dialog_list::{DialogListPane, NewChatDialog, SidebarEdgeMode},
     drop_handler::{DropDispatchGate, dropped_text_payload, send_dropped_items},
-    glass::{Wallpaper, soft_indication},
+    glass::soft_indication,
     glass_panel::GlassPanelSlot,
     icons::{IconButtonSpec, IconKind, VectorIconButton},
     live_glass::{LiveGlass, provide_live_glass},
@@ -52,6 +52,7 @@ use crate::{
     settings_view::SettingsDialog,
     theme::{ApplySystemBars, CrangramPalette, palette, text_style},
     tide::TideSurface,
+    wallpaper::{Wallpaper, local_appearance},
     widgets::Callback,
 };
 
@@ -138,7 +139,13 @@ fn CrangramRoot(services: Handle<AppServices>, initial_overlays: InitialOverlays
         .auth()
         .collectAsStateWithLifecycle()
         .get();
-    let colors = palette(auth_slice.dark_theme_override);
+    let look = services
+        .get()
+        .appearance
+        .look()
+        .collectAsStateWithLifecycle()
+        .get();
+    let colors = palette(auth_slice.dark_theme_override, look);
     ApplySystemBars(colors.is_dark);
 
     LiquidTheme(colors.liquid_theme(), move || {
@@ -148,11 +155,14 @@ fn CrangramRoot(services: Handle<AppServices>, initial_overlays: InitialOverlays
             is_dark: colors.is_dark,
         };
         TideSurface(move || {
-            Wallpaper(colors);
             provide_live_glass(live, || {
                 CompositionLocalProvider(
-                    [local_indication().provides(soft_indication(colors))],
+                    [
+                        local_indication().provides(soft_indication(colors)),
+                        local_appearance().provides(look),
+                    ],
                     move || {
+                        Wallpaper(colors);
                         if signed_in {
                             AuthorizedShell(services, glass_vm, initial_overlays, colors);
                         } else {

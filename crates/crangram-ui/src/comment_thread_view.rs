@@ -650,7 +650,7 @@ fn DiscussionPane(
     });
 
     Box(root_modifier, BoxSpec::new(), move || {
-        crate::glass::Wallpaper(palette);
+        crate::wallpaper::Wallpaper(palette);
         let view_hdr = Arc::clone(&view_col);
         let entries_list = Rc::clone(&entries_col);
         let arrivals_list = Rc::clone(&arrivals);
