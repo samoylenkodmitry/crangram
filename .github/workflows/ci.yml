@@ -21,6 +21,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+      - name: Test CI recovery rules
+        run: python3 -B scripts/ci/test_recover_hosted.py
       - name: Install Linux desktop headers
         run: |
           sudo apt-get update
