@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use crangram_tl::api::enums;
 
-use crate::{TextSpan, rich_text::encode_entities};
+use crate::{TextSpan, TextStyleKind, rich_text::encode_entities};
 
 /// An exact excerpt and its position in the original message.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,6 +55,24 @@ impl MessageQuote {
         &self.text
     }
 
+    /// Returns a unique link destination when the entire excerpt is part of one label.
+    #[must_use]
+    pub fn link_target(&self) -> Option<&str> {
+        let mut links = self
+            .spans
+            .iter()
+            .filter_map(|span| destination(&self.text, span));
+        let (span, url) = links.next()?;
+        (span.start == 0 && span.end == self.text.len() && links.all(|(_, other)| other == url))
+            .then_some(url)
+    }
+
+    /// Plain text with labeled links expanded for the clipboard.
+    #[must_use]
+    pub fn text_with_links(&self) -> String {
+        expand_links(&self.text, &self.spans)
+    }
+
     /// Returns the starting offset in Telegram's UTF-16 code units.
     #[must_use]
     pub fn offset(&self) -> i32 {
@@ -87,4 +105,41 @@ impl TextSpan {
             kind: span.kind.clone(),
         })
     }
+}
+
+fn destination<'a>(text: &str, span: &'a TextSpan) -> Option<(&'a TextSpan, &'a str)> {
+    let TextStyleKind::Link(url) = &span.kind else {
+        return None;
+    };
+    let label = text.get(span.start..span.end)?;
+    if label.is_empty() || url.trim().is_empty() || url.chars().any(char::is_control) {
+        return None;
+    }
+    Some((span, url.as_str()))
+}
+
+pub(crate) fn expand_links(text: &str, spans: &[TextSpan]) -> String {
+    let mut links: Vec<_> = spans
+        .iter()
+        .filter_map(|span| destination(text, span))
+        .filter(|(span, target)| &text[span.start..span.end] != *target)
+        .collect();
+    if links.is_empty() {
+        return text.to_owned();
+    }
+    links.sort_by_key(|(s, _)| (s.start, core::cmp::Reverse(s.end)));
+    let mut result = String::with_capacity(text.len());
+    let mut offset = 0;
+    for (span, url) in links {
+        if span.start < offset {
+            continue;
+        }
+        result.push_str(&text[offset..span.end]);
+        result.push_str(" (");
+        result.push_str(url);
+        result.push(')');
+        offset = span.end;
+    }
+    result.push_str(&text[offset..]);
+    result
 }

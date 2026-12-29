@@ -1,5 +1,7 @@
 // Settings dialog showing account profile, edit profile, connection info, theme, and API credentials.
 
+mod blocked;
+
 use std::{rc::Rc, sync::Arc};
 
 use crangram_client::model::{AccountProfile, ActiveSessionSummary};
@@ -49,6 +51,15 @@ pub(crate) fn SettingsDialog(
     let confirm_logout = rememberMutableStateOf(|| false);
     let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
 
+    if vm
+        .get()
+        .showing_blocked()
+        .collectAsStateWithLifecycle()
+        .get()
+    {
+        blocked::BlockedDialog(vm, palette);
+        return;
+    }
     let dismiss_bg = on_dismiss.clone();
     crate::glass::GlassDialog(
         DialogSpec::default().with_alignment(Alignment::CENTER),
@@ -60,6 +71,7 @@ pub(crate) fn SettingsDialog(
             Box(
                 glass_modal_modifier(
                     Modifier::empty()
+                        .test_tag("settings-sheet")
                         .width_in(300.0, 440.0)
                         .height_in(0.0, 640.0),
                     20.0,
@@ -155,6 +167,15 @@ pub(crate) fn SettingsDialog(
                                 confirm_terminate_others,
                                 palette,
                                 vm,
+                            );
+                            PillButton(
+                                "Blocked users".into(),
+                                palette.surface,
+                                palette.accent_text,
+                                Modifier::empty()
+                                    .fill_max_width()
+                                    .test_tag("settings-blocked"),
+                                move || vm.get().on_open_blocked(),
                             );
                             if show_api_editor.get() {
                                 ApiReconfigCard(info.saved_api_id, palette, vm, move || {

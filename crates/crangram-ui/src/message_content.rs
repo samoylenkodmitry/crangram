@@ -7,6 +7,7 @@ use crangram_client::model::{
 };
 use cranpose::{
     AsyncImage, MutableState,
+    clipboard_session::clipboard_write_text,
     prelude::{
         Alignment, Box, BoxSpec, Brush, Canvas, Color, Column, ColumnSpec, ContentScale,
         CornerRadii, LinearArrangement, LinkAnnotation, LinkedText, Modifier, Point, Rect, Row,
@@ -141,7 +142,7 @@ fn build_rich_text(
     enum InteractiveSpan<'a> {
         Url(&'a str),
         TelegramLink(&'a str),
-        Hashtag(&'a str),
+        SearchTag(&'a str),
         Spoiler,
     }
 
@@ -164,8 +165,8 @@ fn build_rich_text(
                 TextStyleKind::Mention => {
                     Some((start, end, InteractiveSpan::TelegramLink(&text[start..end])))
                 }
-                TextStyleKind::Hashtag => {
-                    Some((start, end, InteractiveSpan::Hashtag(&text[start..end])))
+                TextStyleKind::Hashtag | TextStyleKind::Cashtag => {
+                    Some((start, end, InteractiveSpan::SearchTag(&text[start..end])))
                 }
                 TextStyleKind::Spoiler if !revealed => Some((start, end, InteractiveSpan::Spoiler)),
                 _ => None,
@@ -195,12 +196,12 @@ fn build_rich_text(
                     }),
                 }
             }
-            InteractiveSpan::Hashtag(tag) => {
+            InteractiveSpan::SearchTag(tag) => {
                 let tag_owned = tag.to_string();
                 LinkAnnotation::Clickable {
-                    tag: format!("hashtag-{message_id}-{start}"),
+                    tag: format!("search-tag-{message_id}-{start}"),
                     handler: Rc::new(move || {
-                        vm.get().on_search_hashtag(tag_owned.clone());
+                        vm.get().on_search_tag(tag_owned.clone());
                     }),
                 }
             }
@@ -300,7 +301,7 @@ fn entity_style(
             text_decoration: Some(TextDecoration::UNDERLINE),
             ..SpanStyle::default()
         },
-        TextStyleKind::Mention | TextStyleKind::Hashtag => SpanStyle {
+        TextStyleKind::Mention | TextStyleKind::Hashtag | TextStyleKind::Cashtag => SpanStyle {
             color: Some(link_color),
             ..SpanStyle::default()
         },
@@ -489,9 +490,6 @@ fn MessagePart(
             format!("message-text-{message_id}-{}", range.start)
         }),
         move |selection| {
-            let Some(id) = vm.get().quote_target(chat, message_id) else {
-                return Vec::new();
-            };
             let Some(quote) = crangram_client::MessageQuote::selected_in(
                 &text,
                 &entities,
@@ -501,9 +499,26 @@ fn MessagePart(
             ) else {
                 return Vec::new();
             };
-            vec![TextMenuItem::new("Quote", move || {
-                vm.get().on_quote(id, quote.clone());
-            })]
+            let mut actions = Vec::new();
+            if let Some(url) = quote.link_target() {
+                let target = url.to_owned();
+                actions.push(TextMenuItem::new("Copy link", move || {
+                    clipboard_write_text(&target);
+                }));
+            } else {
+                let expanded = quote.text_with_links();
+                if expanded != quote.text() {
+                    actions.push(TextMenuItem::new("Copy with links", move || {
+                        clipboard_write_text(&expanded);
+                    }));
+                }
+            }
+            if let Some(id) = vm.get().quote_target(chat, message_id) {
+                actions.push(TextMenuItem::new("Quote", move || {
+                    vm.get().on_quote(id, quote.clone());
+                }));
+            }
+            actions
         },
         body,
     );

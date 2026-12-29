@@ -1,6 +1,7 @@
 //! Cooperative pure-Rust Telegram client wired exclusively to Cranpose unified services.
 
 mod auth;
+mod blocked;
 mod chat_info;
 mod chat_tools;
 mod dialog_mark;
@@ -192,7 +193,7 @@ pub(crate) enum PendingRpc {
         chat: ChatId,
         tab: SharedMediaTab,
     },
-    UpdateUserBlock,
+    AccountBlock(blocked::Request),
     UpdateChannelMembership {
         chat: ChatId,
         action: ChannelMembershipAction,
@@ -375,6 +376,7 @@ pub struct TelegramClient {
     pub(crate) chat_info: Option<ChatInfoView>,
     pub(crate) active_sessions: Vec<ActiveSessionSummary>,
     pub(crate) sessions_loading: bool,
+    pub(crate) blocked: Arc<crate::model::BlockedPeers>,
     pub(crate) expression_picker: ExpressionPickerState,
     pub(crate) message_read_by: Option<MessageReadByState>,
     pub(crate) forum_topics: HashMap<i64, crate::ForumList>,
@@ -556,6 +558,7 @@ impl TelegramClient {
             chat_info: None,
             active_sessions: Vec::new(),
             sessions_loading: false,
+            blocked: Default::default(),
             expression_picker: ExpressionPickerState::default(),
             message_read_by: None,
             forum_topics: HashMap::new(),
@@ -817,6 +820,9 @@ impl TelegramClient {
             }
             ClientCommand::OpenChatInfo(chat) => chat_info::handle_open_chat_info(self, chat),
             ClientCommand::CloseChatInfo => chat_info::handle_close_chat_info(self),
+            ClientCommand::SharedMediaThrough { chat, tab, through } => {
+                chat_info::through(self, chat, tab, through);
+            }
             ClientCommand::LoadOlderSharedMedia { chat, tab } => {
                 chat_info::load_older(self, chat, tab);
             }
@@ -824,7 +830,7 @@ impl TelegramClient {
                 chat_info::handle_load_shared_media(self, chat, tab);
             }
             ClientCommand::UpdateUserBlock { chat, action } => {
-                chat_info::handle_update_user_block(self, chat, action);
+                blocked::change(self, chat, action);
             }
             ClientCommand::UpdateChannelMembership { chat, action } => {
                 chat_info::handle_update_channel_membership(self, chat, action);
@@ -842,6 +848,12 @@ impl TelegramClient {
             ClientCommand::OpenTelegramLink(link) => {
                 self.pending_notification = None;
                 social::handle_open_telegram_link(self, link);
+            }
+            ClientCommand::LoadBlocked => blocked::load(self, None),
+            ClientCommand::LoadMoreBlocked => {
+                if let Some(offset) = self.blocked.next {
+                    blocked::load(self, Some(offset));
+                }
             }
             ClientCommand::LoadActiveSessions => social::handle_load_active_sessions(self),
             ClientCommand::TerminateSession(hash) => social::handle_terminate_session(self, hash),
@@ -1160,6 +1172,7 @@ impl TelegramClient {
                 chat_tools::disconnect_searches(self);
                 expressions::disconnect_forums(self);
                 dialog_mark::disconnected(self);
+                blocked::disconnected(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
                 self.dialogs_loading = false;
@@ -1259,8 +1272,8 @@ impl TelegramClient {
             PendingRpc::LoadSharedMedia { chat, tab, before } => {
                 chat_info::on_shared_media(self, chat, tab, before, body);
             }
-            PendingRpc::UpdateUserBlock
-            | PendingRpc::ClearChatHistory
+            PendingRpc::AccountBlock(request) => request.on_result(self, body),
+            PendingRpc::ClearChatHistory
             | PendingRpc::ResetAuthorization
             | PendingRpc::ResetAuthorizations => {}
             PendingRpc::CreateChat => social::on_chat_created(self, body, now_ms),
@@ -1522,8 +1535,11 @@ impl TelegramClient {
                 chat_info::finish_shared_loading(self, chat, tab, before);
                 return;
             }
-            PendingRpc::UpdateUserBlock
-            | PendingRpc::UpdateChannelMembership { .. }
+            PendingRpc::AccountBlock(request) => {
+                request.fail(self);
+                return;
+            }
+            PendingRpc::UpdateChannelMembership { .. }
             | PendingRpc::ClearChatHistory
             | PendingRpc::CreateChat
             | PendingRpc::ResolveUsername { .. }
@@ -2031,7 +2047,8 @@ impl TelegramClient {
             self.cached_snapshot.chat_info = self.chat_info.clone();
         }
 
-        if mask.intersects(DirtySlices::SESSIONS) {
+        if mask.intersects(DirtySlices::ACCOUNT_SETTINGS) {
+            self.cached_snapshot.blocked = Arc::clone(&self.blocked);
             self.cached_snapshot.active_sessions = self.active_sessions.clone();
             self.cached_snapshot.sessions_loading = self.sessions_loading;
         }
@@ -2117,6 +2134,7 @@ fn empty_snapshot() -> AppSnapshot {
         chat_info: None,
         active_sessions: Vec::new(),
         sessions_loading: false,
+        blocked: Default::default(),
         expression_picker: ExpressionPickerState::default(),
         message_read_by: None,
         forum_topics: Vec::new(),

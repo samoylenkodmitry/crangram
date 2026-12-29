@@ -1023,6 +1023,7 @@ fn write_entities(out: &mut Vec<u8>, entities: &[TextSpan]) {
             TextStyleKind::Hashtag => out.push(9),
             TextStyleKind::Blockquote => out.push(10),
             TextStyleKind::ExpandableBlockquote => out.push(11),
+            TextStyleKind::Cashtag => out.push(12),
         }
     }
 }
@@ -1050,6 +1051,7 @@ fn read_entities(r: &mut SliceReader<'_>) -> Result<Vec<TextSpan>, ClientError> 
             9 => TextStyleKind::Hashtag,
             10 => TextStyleKind::Blockquote,
             11 => TextStyleKind::ExpandableBlockquote,
+            12 => TextStyleKind::Cashtag,
             _ => return Err(ClientError::InvalidState("invalid text style kind")),
         };
         out.push(TextSpan { start, end, kind });
