@@ -741,8 +741,12 @@ pub fn flush_store() -> Result<(), ClientError> {
 pub fn message_media_cache_key(chat: ChatId, message_id: i64) -> String {
     match chat {
         ChatId::Secret(chat_id) => format!("sec_{chat_id}_{message_id}"),
-        other => format!("cloud_{}_{}", other.stable_key(), message_id),
+        other => cloud_media_cache_key(other.stable_key(), message_id),
     }
+}
+
+pub(crate) fn cloud_media_cache_key(chat_key: i64, message_id: i64) -> String {
+    format!("cloud_{chat_key}_{message_id}")
 }
 
 /// Loads cached media bytes for `(chat, message_id)` if already downloaded locally.
@@ -921,11 +925,15 @@ pub fn cached_blob_count() -> usize {
 
 /// Removes every cached `media_*` blob without touching session or Secret Chat records.
 pub fn clear_media_cache() -> Result<(), ClientError> {
+    clear_media_cache_except(&HashSet::new())
+}
+
+pub(crate) fn clear_media_cache_except(keep: &HashSet<String>) -> Result<(), ClientError> {
     let store = blob_store();
     let keys = store.list_keys(STORE_NAMESPACE)?;
     let mut removed = false;
     for key in keys {
-        if key.starts_with(MEDIA_KEY_PREFIX) {
+        if key.starts_with(MEDIA_KEY_PREFIX) && !keep.contains(&key) {
             store.remove(STORE_NAMESPACE, &key)?;
             removed = true;
         }

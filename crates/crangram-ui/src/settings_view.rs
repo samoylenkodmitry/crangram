@@ -749,39 +749,34 @@ fn StatusRowsCard(
                 profile.secret_chat_count.to_string(),
                 palette,
             );
-            if confirm_clear_cache.get() {
-                ConfirmActionRow(
-                    "Remove cached media files?",
-                    "Confirm Clear",
-                    palette,
-                    move || {
-                        vm.get().on_clear_cache();
-                        confirm_clear_cache.set(false);
-                    },
-                    move || confirm_clear_cache.set(false),
-                );
-            } else {
-                Row(
-                    Modifier::empty().fill_max_width(),
-                    RowSpec::new()
-                        .horizontal_arrangement(LinearArrangement::SpaceBetween)
-                        .vertical_alignment(VerticalAlignment::CenterVertically),
-                    move || {
-                        Text(
-                            format!("Cached Blobs: {}", profile.cached_blobs),
-                            Modifier::empty(),
-                            text_style(13.0, FontWeight::NORMAL, palette.text_secondary),
-                        );
-                        PillButton(
-                            "Clear Cache".to_string(),
-                            palette.surface_elevated,
-                            palette.accent_text,
-                            Modifier::empty(),
-                            move || confirm_clear_cache.set(true),
-                        );
-                    },
-                );
-            }
+            Row(
+                Modifier::empty().fill_max_width(),
+                RowSpec::new()
+                    .horizontal_arrangement(LinearArrangement::SpaceBetween)
+                    .vertical_alignment(VerticalAlignment::CenterVertically),
+                move || {
+                    Text(
+                        format!("Cached files: {}", profile.cached_blobs),
+                        Modifier::empty(),
+                        text_style(13.0, FontWeight::NORMAL, palette.text_secondary),
+                    );
+                    PillButton(
+                        "Clear Cache".to_string(),
+                        palette.surface_elevated,
+                        palette.accent_text,
+                        Modifier::empty().test_tag("settings-clear-cache"),
+                        move || confirm_clear_cache.set(true),
+                    );
+                },
+            );
+            crate::widgets::ConfirmActionDialog(
+                confirm_clear_cache,
+                "cache-clear",
+                "Clear cached media? Unsent attachments will stay on this device.",
+                "Confirm Clear",
+                palette,
+                move || vm.get().on_clear_cache(),
+            );
         },
     );
 }

@@ -10,7 +10,7 @@ use crangram_client::{
     MessageRecovery,
     client::DraftTarget,
     media::UPLOAD_PART_BYTES,
-    storage::{load_cached_message_media, load_drafts},
+    storage::{load_cached_message_media, load_drafts, message_media_cache_key, save_media},
 };
 use crangram_tl::{
     TlDeserialize, TlSerialize,
@@ -66,6 +66,19 @@ fn media_lost_receipt_reuses_the_upload_and_keeps_the_document_exportable() {
     let row = &app.client.snapshot_ref().active_messages[0];
     assert_eq!(row.delivery, DeliveryState::Unconfirmed);
     let random_id = row.id;
+    let other = crangram_client::ChatId::Channel(72);
+    save_media(&message_media_cache_key(other, random_id), b"download").expect("cache");
+    app.client.dispatch(ClientCommand::ClearCache);
+    app.client.tick();
+    assert!(load_cached_message_media(other, random_id).is_none());
+    assert!(load_cached_message_media(CHAT, random_id).is_some());
+    assert!(matches!(
+        app.client.snapshot_ref().active_messages[0].attachment,
+        Some(crangram_client::MessageAttachment::Document {
+            downloaded: true,
+            ..
+        })
+    ));
     let _clock = AfterReconnect::advance();
     assert!(app.tick_until(|c| c.snapshot_ref().connection.can_submit_message()));
     app.client.dispatch(ClientCommand::SaveDraft {
@@ -125,10 +138,11 @@ fn media_lost_receipt_a_rejected_part_cannot_leave_the_clock_running() {
     app.client.dispatch(send_document());
     assert!(app.tick_until(|_| parts.load(Ordering::SeqCst) > 0));
     app.client.tick();
-    assert_eq!(
-        app.client.snapshot_ref().active_messages[0].delivery,
-        DeliveryState::Failed
-    );
+    let row = &app.client.snapshot_ref().active_messages[0];
+    assert_eq!(row.delivery, DeliveryState::Failed);
+    let id = row.id;
+    app.client.dispatch(ClientCommand::ClearCache);
+    assert!(load_cached_message_media(CHAT, id).is_some());
 }
 
 #[test]
@@ -159,6 +173,8 @@ fn media_lost_receipt_before_the_final_part_only_resumes_unacknowledged_bytes() 
     let row = &app.client.snapshot_ref().active_messages[0];
     assert_eq!(row.delivery, DeliveryState::Pending);
     let random_id = row.id;
+    app.client.dispatch(ClientCommand::ClearCache);
+    assert!(load_cached_message_media(CHAT, random_id).is_some());
     let _clock = AfterReconnect::advance();
     assert!(app.tick_until(|c| {
         c.snapshot_ref()
@@ -172,6 +188,8 @@ fn media_lost_receipt_before_the_final_part_only_resumes_unacknowledged_bytes() 
     );
     assert!(load_cached_message_media(CHAT, random_id).is_none());
     assert!(load_cached_message_media(CHAT, 91).is_some());
+    app.client.dispatch(ClientCommand::ClearCache);
+    assert!(load_cached_message_media(CHAT, 91).is_none());
 }
 
 #[test]
@@ -194,6 +212,7 @@ fn media_lost_receipt_dismissal_discards_only_the_pending_file() {
         ConnectionStatus::Error(_)
     )));
     let random_id = app.client.snapshot_ref().active_messages[0].id;
+    app.client.dispatch(ClientCommand::ClearCache);
     assert!(load_cached_message_media(CHAT, random_id).is_some());
     app.client.dispatch(ClientCommand::RecoverMessage {
         chat: CHAT,

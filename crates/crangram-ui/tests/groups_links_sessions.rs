@@ -678,3 +678,28 @@ fn download_queue_targets_the_displayed_document_across_chats() {
         ]
     );
 }
+
+#[test]
+fn clearing_media_in_settings_requires_confirmation_and_can_be_cancelled() {
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(account_settings(), move |cmd| sink.borrow_mut().push(cmd));
+    let clears = || {
+        commands
+            .borrow()
+            .iter()
+            .filter(|cmd| matches!(cmd, ClientCommand::ClearCache))
+            .count()
+    };
+    assert!(robot.find_by_tag("open-settings-btn").click());
+    robot.wait_for_motion();
+    tap_setting(&mut robot, "settings-clear-cache");
+    robot.find_by_tag("cache-clear-dialog").assert_exists();
+    assert!(robot.find_by_tag("cache-clear-cancel").click());
+    robot.wait_for_motion();
+    assert_eq!(clears(), 0);
+    tap_setting(&mut robot, "settings-clear-cache");
+    assert!(robot.find_by_text("Confirm Clear").click());
+    robot.wait_for_motion();
+    assert_eq!(clears(), 1);
+}
