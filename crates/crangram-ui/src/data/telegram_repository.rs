@@ -186,6 +186,7 @@ struct TelegramRepositoryInner {
     exports: MutableSharedFlow<MediaExport>,
     calendar: MutableStateFlow<Option<Arc<crangram_client::CalendarPage>>>,
     downloads: MutableStateFlow<Arc<[FileProgress]>>,
+    deep_link_preview: MutableStateFlow<crangram_client::DeepLinkPreviewState>,
 }
 
 #[derive(Clone)]
@@ -217,6 +218,7 @@ impl TelegramRepository {
         let call = client.snapshot_ref().active_call.clone();
         let recording = recording_slice_from(client.snapshot_ref());
         let banner = client.snapshot_ref().status_banner.clone();
+        let deep_link_preview = client.snapshot_ref().deep_link_preview.clone();
         Self {
             #[cfg(feature = "preview")]
             observer: crate::preview::PreviewCommands::default(),
@@ -243,6 +245,7 @@ impl TelegramRepository {
                 exports: MutableSharedFlow::new(0, EXPORT_BUFFER),
                 calendar: MutableStateFlow::new(None),
                 downloads: MutableStateFlow::new(Arc::default()),
+                deep_link_preview: MutableStateFlow::new(deep_link_preview),
             }),
         }
     }
@@ -279,6 +282,7 @@ impl TelegramRepository {
                 exports: MutableSharedFlow::new(0, EXPORT_BUFFER),
                 calendar: MutableStateFlow::new(initial.calendar.clone()),
                 downloads: MutableStateFlow::new(Arc::clone(&initial.downloads)),
+                deep_link_preview: MutableStateFlow::new(initial.deep_link_preview.clone()),
             }),
         }
     }
@@ -423,6 +427,11 @@ impl TelegramRepository {
         if dirty.intersects(DirtySlices::DOWNLOADS) {
             self.inner.downloads.set(Arc::clone(&snap.downloads));
         }
+        if dirty.intersects(DirtySlices::DEEP_LINK) {
+            self.inner
+                .deep_link_preview
+                .set(snap.deep_link_preview.clone());
+        }
         if dirty.intersects(DirtySlices::EXPORT) {
             snap.pending_export.clone()
         } else {
@@ -516,5 +525,9 @@ impl TelegramRepository {
 
     pub(crate) fn exports(&self) -> SharedFlow<MediaExport> {
         self.inner.exports.as_shared_flow()
+    }
+
+    pub(crate) fn deep_link_preview(&self) -> StateFlow<crangram_client::DeepLinkPreviewState> {
+        self.inner.deep_link_preview.as_state_flow()
     }
 }

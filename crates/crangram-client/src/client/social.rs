@@ -154,9 +154,15 @@ pub(crate) fn handle_open_telegram_link(c: &mut TelegramClient, raw: String) {
             };
             open_destination(c, chat, target);
         }
-        TelegramDeepLink::Invite { hash } => {
-            let req = functions::messages::ImportChatInvite { hash };
-            c.send_rpc_tracked(&req, PendingRpc::ImportChatInvite);
+        TelegramDeepLink::Invite { .. }
+        | TelegramDeepLink::BotStart { .. }
+        | TelegramDeepLink::Share { .. }
+        | TelegramDeepLink::Proxy { .. }
+        | TelegramDeepLink::StickerPack { .. }
+        | TelegramDeepLink::Story { .. }
+        | TelegramDeepLink::FolderInvite { .. }
+        | TelegramDeepLink::Call { .. } => {
+            super::deep_link_preview::open_extended_link(c, raw, link);
         }
     }
 }
@@ -223,6 +229,7 @@ pub(super) fn open_destination(c: &mut TelegramClient, chat: ChatId, destination
 }
 
 pub(crate) fn on_invite_imported(c: &mut TelegramClient, body: &[u8], now_ms: u64) {
+    super::deep_link_preview::handle_close(c);
     let Ok(updates) = enums::Updates::from_bytes(body) else {
         c.status_banner = Some("Joined invite — refreshing chats".into());
         c.mark_dirty_slices(DirtySlices::BANNER);

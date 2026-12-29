@@ -10,6 +10,7 @@ mod cdn;
 pub mod client;
 pub mod dc_link;
 mod deep_link;
+pub mod deep_link_preview;
 pub mod discussion;
 pub mod error;
 mod fact_check;
@@ -57,6 +58,8 @@ pub use topic_history::TopicHistory;
 pub mod updates;
 
 pub use client::TelegramClient;
+pub use deep_link::{BotStartScope, ProxyKind, StickerPackKind};
+pub use deep_link_preview::{DeepLinkPreview, DeepLinkPreviewState, FolderInvitePeer};
 pub use discussion::{
     Discussion, DiscussionAction, DiscussionStatus, DiscussionTarget, PageSpan, PostComments,
     Posting,
