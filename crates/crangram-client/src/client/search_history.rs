@@ -16,6 +16,7 @@ struct Entry {
     peer: Option<RecentPeer>,
 }
 
+#[derive(Default)]
 pub(super) struct RecentSearches(Vec<Entry>);
 
 impl RecentSearches {

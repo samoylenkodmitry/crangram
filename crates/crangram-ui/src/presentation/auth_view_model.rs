@@ -104,6 +104,14 @@ impl AuthViewModel {
         self.telegram.passkeys()
     }
 
+    pub(crate) fn accounts(&self) -> StateFlow<crangram_client::AccountsState> {
+        self.telegram.accounts()
+    }
+
+    pub(crate) fn on_cancel_add_account(&self) {
+        self.telegram.dispatch(ClientCommand::CancelAddAccount);
+    }
+
     pub(crate) fn on_init_passkey_login(&self) {
         self.telegram.dispatch(ClientCommand::InitPasskeyLogin);
     }
@@ -231,6 +239,8 @@ impl AuthViewModel {
             self.telegram.dispatch(ClientCommand::CancelQrLogin);
         } else if state.can_go_back() {
             self.telegram.dispatch(ClientCommand::CancelSignIn);
+        } else if self.telegram.accounts().value().is_adding_account() {
+            self.telegram.dispatch(ClientCommand::CancelAddAccount);
         }
     }
 

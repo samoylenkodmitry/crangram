@@ -25,7 +25,7 @@ use crate::{
     rich_text::parse_markdown,
     storage::{
         load_cached_message_media, load_media, media_blob_key, message_media_cache_key,
-        save_secrets,
+        save_secrets_for_session,
     },
     updates::{
         UserRecord, extract_forwarded_from, extract_media, format_time_label, message_preview,
@@ -339,7 +339,7 @@ pub(crate) fn handle_delete_messages(
                 if let Ok(data) = sc.encrypt_action(action, act_id, &entropy, now_secs) {
                     let access_hash = sc.access_hash();
                     secret::send_encrypted_service(c, secret_id, access_hash, act_id, data);
-                    if let Err(err) = save_secrets(&c.secret_chats) {
+                    if let Err(err) = save_secrets_for_session(&c.session, &c.secret_chats) {
                         log::warn!("failed to save secret chats after delete: {err}");
                     }
                 }
@@ -755,7 +755,7 @@ pub(crate) fn mark_secret_chat_read(c: &mut TelegramClient, secret_id: i32) {
             if let Ok(data) = sc.encrypt_action(action, act_id, &entropy, now_secs) {
                 let access_hash = sc.access_hash();
                 secret::send_encrypted_service(c, secret_id, access_hash, act_id, data);
-                if let Err(err) = save_secrets(&c.secret_chats) {
+                if let Err(err) = save_secrets_for_session(&c.session, &c.secret_chats) {
                     log::warn!("failed to save secret chats after read ack: {err}");
                 }
             }

@@ -10,7 +10,7 @@ use crangram_tl::{
 use super::{PendingRpc, TelegramClient, messaging};
 use crate::{
     AuthStage, ChatId, ClientCommand, DirtySlices,
-    storage::{save_drafts, save_topic_drafts},
+    storage::{save_drafts_for_session, save_topic_drafts_for_session},
 };
 
 // The server date orders updates from different devices. The edit revision
@@ -266,7 +266,7 @@ impl DraftTarget {
                     topic.draft = draft;
                 }
                 c.mark_dirty_slices(DirtySlices::MESSAGES);
-                save_topic_drafts(&c.topic_drafts)
+                save_topic_drafts_for_session(&c.session, &c.topic_drafts)
             }
             None => {
                 update(&mut c.drafts, key, &draft);
@@ -274,7 +274,7 @@ impl DraftTarget {
                     dialog.draft = draft;
                 }
                 c.mark_dirty_slices(DirtySlices::DIALOGS);
-                save_drafts(&c.drafts)
+                save_drafts_for_session(&c.session, &c.drafts)
             }
         };
         if let Err(err) = result {

@@ -29,9 +29,9 @@ pub struct NotificationLink {
 }
 
 impl NotificationLink {
-    /// Resolves a tap for this signed-in account. A link cannot issue a Telegram action.
+    /// Parses a CranGram notification URI without matching against any account.
     #[must_use]
-    pub fn for_profile(input: &str, profile: &AccountProfile) -> Option<Self> {
+    pub fn parse(input: &str) -> Option<Self> {
         let mut path = input.strip_prefix(PREFIX)?.split('/');
         let environment = match path.next()? {
             "test" => Environment::Test,
@@ -39,9 +39,6 @@ impl NotificationLink {
             _ => return None,
         };
         let owner = positive(path.next()?)?;
-        if owner != profile.user_id || environment_name(environment) != profile.environment {
-            return None;
-        }
         let kind = path.next()?;
         let peer = path.next()?;
         let target = match kind {
@@ -76,6 +73,35 @@ impl NotificationLink {
         })
     }
 
+    /// Resolves a tap for this signed-in account. A link cannot issue a Telegram action.
+    #[must_use]
+    pub fn for_profile(input: &str, profile: &AccountProfile) -> Option<Self> {
+        let link = Self::parse(input)?;
+        if link.owner != profile.user_id
+            || environment_name(link.environment) != profile.environment
+        {
+            return None;
+        }
+        Some(link)
+    }
+
+    /// Resolves a tap against any signed-in account in the local multi-account registry (`A05`).
+    #[must_use]
+    pub fn for_accounts(input: &str, accounts: &[crate::AccountSummary]) -> Option<Self> {
+        let link = Self::parse(input)?;
+        let key = link.account_key();
+        accounts
+            .iter()
+            .any(|entry| entry.key == key)
+            .then_some(link)
+    }
+
+    /// Returns the account identity that owns this notification destination.
+    #[must_use]
+    pub const fn account_key(self) -> crate::AccountKey {
+        crate::AccountKey::new(self.environment, self.owner)
+    }
+
     /// The incoming call to expand, if this notification is for a call.
     #[must_use]
     pub fn call_id(self) -> Option<CallId> {
@@ -87,7 +113,7 @@ impl NotificationLink {
     }
 }
 
-pub(crate) fn environment_name(env: Environment) -> &'static str {
+pub(crate) const fn environment_name(env: Environment) -> &'static str {
     match env {
         Environment::Production => "Production",
         Environment::Test => "Test",

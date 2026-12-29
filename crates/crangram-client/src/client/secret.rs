@@ -25,8 +25,8 @@ use crate::{
     media::{DownloadTarget, UploadPayload},
     model::{ChatId, ChatMessage, DeliveryState, DialogSummary, MessageAttachment, SecretChatInfo},
     storage::{
-        StoredSecretMessage, clear_secret_messages, load_secret_messages, save_secret_messages,
-        save_secrets,
+        StoredSecretMessage, clear_secret_messages_for_session, load_secret_messages_for_session,
+        save_secret_messages_for_session, save_secrets,
     },
     updates::{UserRecord, format_time_label, message_preview},
 };
@@ -35,7 +35,7 @@ pub(crate) fn restore_secret_messages(c: &mut TelegramClient) {
     let now_ms = unix_time_ms();
     let chat_ids: Vec<i32> = c.secret_chats.iter().map(|s| s.id().0).collect();
     for chat_id in chat_ids {
-        let items = match load_secret_messages(chat_id) {
+        let items = match load_secret_messages_for_session(&c.session, chat_id) {
             Ok(list) => list,
             Err(err) => {
                 log::warn!("failed to load secret messages for chat {chat_id}: {err}");
@@ -70,7 +70,7 @@ pub(crate) fn restore_secret_messages(c: &mut TelegramClient) {
 
 pub(crate) fn persist_secret_messages(c: &TelegramClient, chat_id: i32) {
     let Some(list) = c.secret_messages.get(&chat_id) else {
-        if let Err(err) = clear_secret_messages(chat_id) {
+        if let Err(err) = clear_secret_messages_for_session(&c.session, chat_id) {
             log::warn!("failed to clear secret messages for chat {chat_id}: {err}");
         }
         return;
@@ -82,7 +82,7 @@ pub(crate) fn persist_secret_messages(c: &TelegramClient, chat_id: i32) {
             expires_at_ms: c.secret_expiry_ms.get(&(chat_id, msg.id)).copied(),
         })
         .collect();
-    if let Err(err) = save_secret_messages(chat_id, &stored) {
+    if let Err(err) = save_secret_messages_for_session(&c.session, chat_id, &stored) {
         log::warn!("failed to save secret messages for chat {chat_id}: {err}");
     }
 }

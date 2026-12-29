@@ -247,6 +247,7 @@ struct TelegramRepositoryInner {
     localization: MutableStateFlow<crangram_client::LocalizationState>,
     mini_apps: MutableStateFlow<crangram_client::MiniAppsState>,
     passkeys: MutableStateFlow<crangram_client::PasskeysState>,
+    accounts: MutableStateFlow<crangram_client::AccountsState>,
     rich_documents: MutableStateFlow<Arc<crangram_client::RichDocumentsState>>,
     album_composer: MutableStateFlow<Arc<crangram_client::AlbumComposerState>>,
     channel_direct_messages: MutableStateFlow<Arc<crangram_client::ChannelDirectMessagesState>>,
@@ -324,6 +325,7 @@ impl TelegramRepository {
         let localization = client.snapshot_ref().localization.clone();
         let mini_apps = client.snapshot_ref().mini_apps.clone();
         let passkeys = client.snapshot_ref().passkeys.clone();
+        let accounts = client.snapshot_ref().accounts.clone();
         let rich_documents = Arc::new(client.snapshot_ref().rich_documents.clone());
         let album_composer = Arc::new(client.snapshot_ref().album_composer.clone());
         let channel_direct_messages =
@@ -390,6 +392,7 @@ impl TelegramRepository {
                 localization: MutableStateFlow::new(localization),
                 mini_apps: MutableStateFlow::new(mini_apps),
                 passkeys: MutableStateFlow::new(passkeys),
+                accounts: MutableStateFlow::new(accounts),
                 rich_documents: MutableStateFlow::new(rich_documents),
                 album_composer: MutableStateFlow::new(album_composer),
                 channel_direct_messages: MutableStateFlow::new(channel_direct_messages),
@@ -473,6 +476,7 @@ impl TelegramRepository {
                 localization: MutableStateFlow::new(initial.localization.clone()),
                 mini_apps: MutableStateFlow::new(initial.mini_apps.clone()),
                 passkeys: MutableStateFlow::new(initial.passkeys.clone()),
+                accounts: MutableStateFlow::new(initial.accounts.clone()),
                 rich_documents: MutableStateFlow::new(Arc::new(initial.rich_documents.clone())),
                 album_composer: MutableStateFlow::new(Arc::new(initial.album_composer.clone())),
                 channel_direct_messages: MutableStateFlow::new(Arc::new(
@@ -611,12 +615,14 @@ impl TelegramRepository {
         if dirty.intersects(DirtySlices::AUTH) {
             self.inner.auth.set(auth_slice_from(snap));
             self.inner.passkeys.set(snap.passkeys.clone());
+            self.inner.accounts.set(snap.accounts.clone());
         }
         if dirty.intersects(DirtySlices::CONNECTION) {
             self.inner.connection.set(snap.connection.clone());
         }
         if dirty.intersects(DirtySlices::PROFILE) {
             self.inner.profile.set(snap.profile.clone());
+            self.inner.accounts.set(snap.accounts.clone());
         }
         if dirty.intersects(DirtySlices::DIALOGS) {
             self.inner.dialogs.set(dialogs_slice_from(snap));
@@ -1115,5 +1121,9 @@ impl TelegramRepository {
 
     pub(crate) fn effects_dice_emoji(&self) -> StateFlow<Arc<EffectsDiceEmojiState>> {
         self.inner.effects_dice_emoji.as_state_flow()
+    }
+
+    pub(crate) fn accounts(&self) -> StateFlow<crangram_client::AccountsState> {
+        self.inner.accounts.as_state_flow()
     }
 }

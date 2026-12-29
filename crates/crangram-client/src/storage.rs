@@ -12,6 +12,7 @@ use cranpose_services::{MediaCache, application_directories, blob_store};
 use zeroize::Zeroize;
 
 use crate::{
+    AccountKey,
     error::ClientError,
     model::{
         ChatId, ChatMessage, DeliveryState, MessageAttachment, MessageReaction, SharedBytes,
@@ -22,11 +23,31 @@ use crate::{
 /// Blob store namespace owning all CranGram persisted records.
 pub const STORE_NAMESPACE: &str = "crangram";
 
+pub(crate) fn account_blob_key(key: AccountKey, prefix: &str) -> String {
+    format!("{prefix}_{}", key.storage_suffix())
+}
+
+pub(crate) fn scoped_key_for_session(session: &SessionRecord, prefix: &str) -> String {
+    session
+        .account_key()
+        .map_or_else(|| prefix.to_owned(), |key| account_blob_key(key, prefix))
+}
+
 fn account_key(session: &SessionRecord, prefix: &str) -> Option<String> {
-    let owner = session.user_id?;
-    session.auth_key.as_ref()?;
-    let env = crate::notification_link::environment_name(session.env);
-    Some(format!("{prefix}_{env}_{owner}"))
+    session
+        .account_key()
+        .map(|key| account_blob_key(key, prefix))
+}
+
+fn active_account_key() -> Option<AccountKey> {
+    load_session()
+        .ok()
+        .flatten()
+        .and_then(|session| session.account_key())
+}
+
+fn scoped_key_for_active(prefix: &str) -> String {
+    active_account_key().map_or_else(|| prefix.to_owned(), |key| account_blob_key(key, prefix))
 }
 
 const APP_LOCK_KEY: &str = "app_lock";
@@ -343,24 +364,25 @@ impl SessionRecord {
     pub const fn has_api_credentials(&self) -> bool {
         self.api_id > 0 && !self.api_hash.is_empty()
     }
+
+    /// Returns this session's unique [`AccountKey`] once both `user_id` and `auth_key` exist.
+    #[must_use]
+    pub const fn account_key(&self) -> Option<AccountKey> {
+        match (self.user_id, self.auth_key.as_ref()) {
+            (Some(user_id), Some(_)) => Some(AccountKey::new(self.env, user_id)),
+            _ => None,
+        }
+    }
 }
 
 /// Loads the persisted [`SessionRecord`], returning `Ok(None)` when absent.
 pub fn load_session() -> Result<Option<SessionRecord>, ClientError> {
-    let Some(mut bytes) = blob_store().read(STORE_NAMESPACE, SESSION_KEY)? else {
-        return Ok(None);
-    };
-    let decoded = SessionRecord::decode(&bytes);
-    bytes.zeroize();
-    decoded.map(Some)
+    load_session_at_key(SESSION_KEY)
 }
 
 /// Persists `record` atomically in the platform blob store and zeroizes the temporary buffer.
 pub fn save_session(record: &SessionRecord) -> Result<(), ClientError> {
-    let mut encoded = record.encode();
-    let res = write_and_flush(SESSION_KEY, &encoded);
-    encoded.zeroize();
-    res
+    save_session_at_key(SESSION_KEY, record)
 }
 
 /// Removes the stored session record.
@@ -368,9 +390,158 @@ pub fn clear_session() -> Result<(), ClientError> {
     remove_and_flush(SESSION_KEY)
 }
 
+/// Loads the persisted [`SessionRecord`] for one specific multi-account entry (`A05`).
+pub fn load_account_session(key: AccountKey) -> Result<Option<SessionRecord>, ClientError> {
+    load_session_at_key(&account_blob_key(key, SESSION_KEY))
+}
+
+/// Persists one account's [`SessionRecord`] under its isolated key (`A05`).
+pub fn save_account_session(key: AccountKey, record: &SessionRecord) -> Result<(), ClientError> {
+    save_session_at_key(&account_blob_key(key, SESSION_KEY), record)
+}
+
+/// Removes one account's stored [`SessionRecord`] without touching other accounts (`A05`).
+pub fn clear_account_session(key: AccountKey) -> Result<(), ClientError> {
+    remove_and_flush(&account_blob_key(key, SESSION_KEY))
+}
+
+fn load_session_at_key(key: &str) -> Result<Option<SessionRecord>, ClientError> {
+    let Some(mut bytes) = blob_store().read(STORE_NAMESPACE, key)? else {
+        return Ok(None);
+    };
+    let decoded = SessionRecord::decode(&bytes);
+    bytes.zeroize();
+    decoded.map(Some)
+}
+
+fn save_session_at_key(key: &str, record: &SessionRecord) -> Result<(), ClientError> {
+    let mut encoded = record.encode();
+    let res = write_and_flush(key, &encoded);
+    encoded.zeroize();
+    res
+}
+
+/// Migrates legacy single-account unscoped blobs into `key`'s isolated store once (`A05`).
+pub fn migrate_legacy_account_blobs(key: AccountKey) -> Result<(), ClientError> {
+    const LEGACY_KEYS: &[&str] = &[
+        DRAFTS_KEY,
+        TOPIC_DRAFTS_KEY,
+        SECRETS_KEY,
+        SEND_AS_KEY,
+        TRANSLATION_PREFS_KEY,
+        DEFAULT_REACTION_KEY,
+        "data_usage_v1",
+        "contacts_sync_opt_in",
+    ];
+    let store = blob_store();
+    let mut changed = false;
+    for &legacy in LEGACY_KEYS {
+        if let Some(mut bytes) = store.read(STORE_NAMESPACE, legacy)? {
+            let scoped = account_blob_key(key, legacy);
+            if store.read(STORE_NAMESPACE, &scoped)?.is_none() {
+                store.write(STORE_NAMESPACE, &scoped, &bytes)?;
+            }
+            bytes.zeroize();
+            store.remove(STORE_NAMESPACE, legacy)?;
+            changed = true;
+        }
+    }
+    let suffix = key.storage_suffix();
+    for existing in store.list_keys(STORE_NAMESPACE)? {
+        let Some(tail) = existing.strip_prefix(SECRET_MSGS_KEY_PREFIX) else {
+            continue;
+        };
+        if tail.parse::<i32>().is_err() {
+            continue;
+        }
+        if let Some(mut bytes) = store.read(STORE_NAMESPACE, &existing)? {
+            let scoped = format!("{SECRET_MSGS_KEY_PREFIX}{suffix}_{tail}");
+            if store.read(STORE_NAMESPACE, &scoped)?.is_none() {
+                store.write(STORE_NAMESPACE, &scoped, &bytes)?;
+            }
+            bytes.zeroize();
+            store.remove(STORE_NAMESPACE, &existing)?;
+            changed = true;
+        }
+    }
+    if changed {
+        store.flush()?;
+    }
+    Ok(())
+}
+
+/// Controls whether per-user audio queue storage should also be wiped when clearing an account.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudioQueueCleanup {
+    /// Remove the persisted audio queue for this user ID.
+    Remove,
+    /// Keep the persisted audio queue because another environment still uses the same user ID.
+    KeepShared,
+}
+
+/// Clears every local persisted store owned by `key` without affecting other accounts (`A05`).
+pub fn clear_account_blobs(
+    key: AccountKey,
+    audio_queue: AudioQueueCleanup,
+) -> Result<(), ClientError> {
+    const SCOPED_PREFIXES: &[&str] = &[
+        SESSION_KEY,
+        DRAFTS_KEY,
+        TOPIC_DRAFTS_KEY,
+        SECRETS_KEY,
+        SEND_AS_KEY,
+        TRANSLATION_PREFS_KEY,
+        DEFAULT_REACTION_KEY,
+        "downloads_v1",
+        "recent_v1",
+        "data_usage_v1",
+        "contacts_sync_opt_in",
+    ];
+    let secret_ids: Vec<i32> = load_secrets_at_key(&account_blob_key(key, SECRETS_KEY))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|chat| chat.id().0)
+        .collect();
+    let store = blob_store();
+    let mut removed = false;
+    for &prefix in SCOPED_PREFIXES {
+        let scoped = account_blob_key(key, prefix);
+        store.remove(STORE_NAMESPACE, &scoped)?;
+        removed = true;
+    }
+    let secret_msg_prefix = format!("{SECRET_MSGS_KEY_PREFIX}{}_", key.storage_suffix());
+    for blob_key in store.list_keys(STORE_NAMESPACE)? {
+        let matches_secret_msgs = blob_key.starts_with(&secret_msg_prefix);
+        let matches_secret_media = secret_ids
+            .iter()
+            .any(|chat_id| blob_key.starts_with(&format!("{MEDIA_KEY_PREFIX}sec_{chat_id}_")));
+        if matches_secret_msgs || matches_secret_media {
+            store.remove(STORE_NAMESPACE, &blob_key)?;
+            removed = true;
+        }
+    }
+    if removed {
+        store.flush()?;
+    }
+    if audio_queue == AudioQueueCleanup::Remove {
+        crate::audio_queue::clear_audio_queue_storage(key.user_id);
+    }
+    Ok(())
+}
+
 /// Loads persisted Secret Chats (`CGSC` v1), returning an empty list when absent.
 pub fn load_secrets() -> Result<Vec<SecretChat>, ClientError> {
-    let Some(mut bytes) = blob_store().read(STORE_NAMESPACE, SECRETS_KEY)? else {
+    load_secrets_at_key(&scoped_key_for_active(SECRETS_KEY))
+}
+
+pub(crate) fn load_secrets_for_session(
+    session: &SessionRecord,
+) -> Result<Vec<SecretChat>, ClientError> {
+    load_secrets_at_key(&scoped_key_for_session(session, SECRETS_KEY))
+}
+
+fn load_secrets_at_key(key: &str) -> Result<Vec<SecretChat>, ClientError> {
+    let Some(mut bytes) = blob_store().read(STORE_NAMESPACE, key)? else {
         return Ok(Vec::new());
     };
     let decoded = decode_chats(&bytes);
@@ -380,20 +551,45 @@ pub fn load_secrets() -> Result<Vec<SecretChat>, ClientError> {
 
 /// Persists all Secret Chats atomically and zeroizes the temporary serialized buffer.
 pub fn save_secrets(chats: &[SecretChat]) -> Result<(), ClientError> {
+    save_secrets_at_key(&scoped_key_for_active(SECRETS_KEY), chats)
+}
+
+pub(crate) fn save_secrets_for_session(
+    session: &SessionRecord,
+    chats: &[SecretChat],
+) -> Result<(), ClientError> {
+    save_secrets_at_key(&scoped_key_for_session(session, SECRETS_KEY), chats)
+}
+
+fn save_secrets_at_key(key: &str, chats: &[SecretChat]) -> Result<(), ClientError> {
     let mut encoded = encode_chats(chats);
-    let res = write_and_flush(SECRETS_KEY, &encoded);
+    let res = write_and_flush(key, &encoded);
     encoded.zeroize();
     res
 }
 
-/// Removes all persisted Secret Chat sessions.
+/// Removes all persisted Secret Chat sessions for the active account.
 pub fn clear_secrets() -> Result<(), ClientError> {
-    remove_and_flush(SECRETS_KEY)
+    remove_and_flush(&scoped_key_for_active(SECRETS_KEY))
 }
 
 /// Loads persisted decrypted messages for one Secret Chat (`CGSM` v1).
 pub fn load_secret_messages(chat_id: i32) -> Result<Vec<StoredSecretMessage>, ClientError> {
-    let key = secret_msgs_key(chat_id);
+    load_secret_messages_at_key(active_account_key(), chat_id)
+}
+
+pub(crate) fn load_secret_messages_for_session(
+    session: &SessionRecord,
+    chat_id: i32,
+) -> Result<Vec<StoredSecretMessage>, ClientError> {
+    load_secret_messages_at_key(session.account_key(), chat_id)
+}
+
+fn load_secret_messages_at_key(
+    account: Option<AccountKey>,
+    chat_id: i32,
+) -> Result<Vec<StoredSecretMessage>, ClientError> {
+    let key = secret_msgs_key_for(account, chat_id);
     let Some(mut bytes) = blob_store().read(STORE_NAMESPACE, &key)? else {
         return Ok(Vec::new());
     };
@@ -466,7 +662,23 @@ pub fn save_secret_messages(
     chat_id: i32,
     messages: &[StoredSecretMessage],
 ) -> Result<(), ClientError> {
-    let key = secret_msgs_key(chat_id);
+    save_secret_messages_at_key(active_account_key(), chat_id, messages)
+}
+
+pub(crate) fn save_secret_messages_for_session(
+    session: &SessionRecord,
+    chat_id: i32,
+    messages: &[StoredSecretMessage],
+) -> Result<(), ClientError> {
+    save_secret_messages_at_key(session.account_key(), chat_id, messages)
+}
+
+fn save_secret_messages_at_key(
+    account: Option<AccountKey>,
+    chat_id: i32,
+    messages: &[StoredSecretMessage],
+) -> Result<(), ClientError> {
+    let key = secret_msgs_key_for(account, chat_id);
     let mut encoded = encode_secret_messages(messages);
     let res = write_and_flush(&key, &encoded);
     encoded.zeroize();
@@ -475,16 +687,31 @@ pub fn save_secret_messages(
 
 /// Removes persisted decrypted messages for one Secret Chat.
 pub fn clear_secret_messages(chat_id: i32) -> Result<(), ClientError> {
-    remove_and_flush(&secret_msgs_key(chat_id))
+    remove_and_flush(&secret_msgs_key_for(active_account_key(), chat_id))
 }
 
-/// Removes every persisted `secret_msgs_*` record across all Secret Chats.
+pub(crate) fn clear_secret_messages_for_session(
+    session: &SessionRecord,
+    chat_id: i32,
+) -> Result<(), ClientError> {
+    remove_and_flush(&secret_msgs_key_for(session.account_key(), chat_id))
+}
+
+/// Removes every persisted `secret_msgs_*` record belonging to the active account.
 pub fn clear_all_secret_messages() -> Result<(), ClientError> {
     let store = blob_store();
     let keys = store.list_keys(STORE_NAMESPACE)?;
+    let active = active_account_key();
+    let scoped_prefix = active.map(|k| format!("{SECRET_MSGS_KEY_PREFIX}{}_", k.storage_suffix()));
     let mut removed = false;
     for key in keys {
-        if key.starts_with(SECRET_MSGS_KEY_PREFIX) {
+        let should_remove = match &scoped_prefix {
+            Some(prefix) => key.starts_with(prefix),
+            None => key
+                .strip_prefix(SECRET_MSGS_KEY_PREFIX)
+                .is_some_and(|tail| tail.parse::<i32>().is_ok()),
+        };
+        if should_remove {
             store.remove(STORE_NAMESPACE, &key)?;
             removed = true;
         }
@@ -497,16 +724,37 @@ pub fn clear_all_secret_messages() -> Result<(), ClientError> {
 
 /// Loads persisted chat drafts in the original CGDR format.
 pub fn load_drafts() -> Result<HashMap<i64, String>, ClientError> {
+    load_drafts_at_key(&scoped_key_for_active(DRAFTS_KEY))
+}
+
+pub(crate) fn load_drafts_for_session(
+    session: &SessionRecord,
+) -> Result<HashMap<i64, String>, ClientError> {
+    load_drafts_at_key(&scoped_key_for_session(session, DRAFTS_KEY))
+}
+
+fn load_drafts_at_key(key: &str) -> Result<HashMap<i64, String>, ClientError> {
     #[expect(
         clippy::redundant_closure_for_method_calls,
         reason = "SliceReader::i64 alone fixes the buffer lifetime before the blob is read"
     )]
-    load_draft_map(DRAFTS_KEY, DRAFTS_MAGIC, |r| r.i64())
+    load_draft_map(key, DRAFTS_MAGIC, |r| r.i64())
 }
 
 /// Persists chat drafts without touching forum topics.
 pub fn save_drafts(drafts: &HashMap<i64, String>) -> Result<(), ClientError> {
-    save_draft_map(DRAFTS_KEY, DRAFTS_MAGIC, drafts, |out, chat| {
+    save_drafts_at_key(&scoped_key_for_active(DRAFTS_KEY), drafts)
+}
+
+pub(crate) fn save_drafts_for_session(
+    session: &SessionRecord,
+    drafts: &HashMap<i64, String>,
+) -> Result<(), ClientError> {
+    save_drafts_at_key(&scoped_key_for_session(session, DRAFTS_KEY), drafts)
+}
+
+fn save_drafts_at_key(key: &str, drafts: &HashMap<i64, String>) -> Result<(), ClientError> {
+    save_draft_map(key, DRAFTS_MAGIC, drafts, |out, chat| {
         out.extend_from_slice(&chat.to_le_bytes());
     })
 }
@@ -516,28 +764,42 @@ pub type TopicDrafts = HashMap<(i64, i32), String>;
 
 /// Loads forum drafts independently of chat drafts.
 pub fn load_topic_drafts() -> Result<TopicDrafts, ClientError> {
-    load_draft_map(TOPIC_DRAFTS_KEY, TOPIC_DRAFTS_MAGIC, |r| {
-        Ok((r.i64()?, r.i32()?))
-    })
+    load_topic_drafts_at_key(&scoped_key_for_active(TOPIC_DRAFTS_KEY))
+}
+
+pub(crate) fn load_topic_drafts_for_session(
+    session: &SessionRecord,
+) -> Result<TopicDrafts, ClientError> {
+    load_topic_drafts_at_key(&scoped_key_for_session(session, TOPIC_DRAFTS_KEY))
+}
+
+fn load_topic_drafts_at_key(key: &str) -> Result<TopicDrafts, ClientError> {
+    load_draft_map(key, TOPIC_DRAFTS_MAGIC, |r| Ok((r.i64()?, r.i32()?)))
 }
 
 /// Persists the exact text of unsent forum messages.
 pub fn save_topic_drafts(drafts: &TopicDrafts) -> Result<(), ClientError> {
-    save_draft_map(
-        TOPIC_DRAFTS_KEY,
-        TOPIC_DRAFTS_MAGIC,
-        drafts,
-        |out, (chat, topic)| {
-            out.extend_from_slice(&chat.to_le_bytes());
-            out.extend_from_slice(&topic.to_le_bytes());
-        },
-    )
+    save_topic_drafts_at_key(&scoped_key_for_active(TOPIC_DRAFTS_KEY), drafts)
+}
+
+pub(crate) fn save_topic_drafts_for_session(
+    session: &SessionRecord,
+    drafts: &TopicDrafts,
+) -> Result<(), ClientError> {
+    save_topic_drafts_at_key(&scoped_key_for_session(session, TOPIC_DRAFTS_KEY), drafts)
+}
+
+fn save_topic_drafts_at_key(key: &str, drafts: &TopicDrafts) -> Result<(), ClientError> {
+    save_draft_map(key, TOPIC_DRAFTS_MAGIC, drafts, |out, (chat, topic)| {
+        out.extend_from_slice(&chat.to_le_bytes());
+        out.extend_from_slice(&topic.to_le_bytes());
+    })
 }
 
 /// Removes persisted chat and forum drafts on logout.
 pub fn clear_drafts() -> Result<(), ClientError> {
-    let chats = remove_and_flush(DRAFTS_KEY);
-    let topics = remove_and_flush(TOPIC_DRAFTS_KEY);
+    let chats = remove_and_flush(&scoped_key_for_active(DRAFTS_KEY));
+    let topics = remove_and_flush(&scoped_key_for_active(TOPIC_DRAFTS_KEY));
     chats.and(topics)
 }
 
@@ -581,7 +843,17 @@ pub fn save_appearance(text: &str) -> Result<(), ClientError> {
 
 /// Loads the persisted default quick reaction, or `None` when not saved yet.
 pub fn load_default_reaction() -> Result<Option<crate::ReactionKind>, ClientError> {
-    let Some(bytes) = blob_store().read(STORE_NAMESPACE, DEFAULT_REACTION_KEY)? else {
+    load_default_reaction_at_key(&scoped_key_for_active(DEFAULT_REACTION_KEY))
+}
+
+pub(crate) fn load_default_reaction_for_session(
+    session: &SessionRecord,
+) -> Result<Option<crate::ReactionKind>, ClientError> {
+    load_default_reaction_at_key(&scoped_key_for_session(session, DEFAULT_REACTION_KEY))
+}
+
+fn load_default_reaction_at_key(key: &str) -> Result<Option<crate::ReactionKind>, ClientError> {
+    let Some(bytes) = blob_store().read(STORE_NAMESPACE, key)? else {
         return Ok(None);
     };
     let mut r = SliceReader::new(&bytes);
@@ -594,6 +866,23 @@ pub fn load_default_reaction() -> Result<Option<crate::ReactionKind>, ClientErro
 
 /// Persists the account's default quick reaction and flushes durable storage.
 pub fn save_default_reaction(reaction: &crate::ReactionKind) -> Result<(), ClientError> {
+    save_default_reaction_at_key(&scoped_key_for_active(DEFAULT_REACTION_KEY), reaction)
+}
+
+pub(crate) fn save_default_reaction_for_session(
+    session: &SessionRecord,
+    reaction: &crate::ReactionKind,
+) -> Result<(), ClientError> {
+    save_default_reaction_at_key(
+        &scoped_key_for_session(session, DEFAULT_REACTION_KEY),
+        reaction,
+    )
+}
+
+fn save_default_reaction_at_key(
+    key: &str,
+    reaction: &crate::ReactionKind,
+) -> Result<(), ClientError> {
     let mut out = Vec::with_capacity(16);
     match reaction {
         crate::ReactionKind::Emoji(emoji) => {
@@ -605,12 +894,12 @@ pub fn save_default_reaction(reaction: &crate::ReactionKind) -> Result<(), Clien
             out.extend_from_slice(&id.to_le_bytes());
         }
     }
-    write_and_flush(DEFAULT_REACTION_KEY, &out)
+    write_and_flush(key, &out)
 }
 
 /// Removes the persisted default quick reaction on logout.
 pub fn clear_default_reaction() -> Result<(), ClientError> {
-    remove_and_flush(DEFAULT_REACTION_KEY)
+    remove_and_flush(&scoped_key_for_active(DEFAULT_REACTION_KEY))
 }
 
 fn load_text(key: &str) -> Result<Option<String>, ClientError> {
@@ -638,7 +927,17 @@ pub fn save_theme_override(value: Option<bool>) -> Result<(), ClientError> {
 
 /// Loads persisted default posting identities per chat (`CGSA` v1).
 pub fn load_send_as_defaults() -> Result<HashMap<i64, ChatId>, ClientError> {
-    let Some(bytes) = blob_store().read(STORE_NAMESPACE, SEND_AS_KEY)? else {
+    load_send_as_defaults_at_key(&scoped_key_for_active(SEND_AS_KEY))
+}
+
+pub(crate) fn load_send_as_defaults_for_session(
+    session: &SessionRecord,
+) -> Result<HashMap<i64, ChatId>, ClientError> {
+    load_send_as_defaults_at_key(&scoped_key_for_session(session, SEND_AS_KEY))
+}
+
+fn load_send_as_defaults_at_key(key: &str) -> Result<HashMap<i64, ChatId>, ClientError> {
+    let Some(bytes) = blob_store().read(STORE_NAMESPACE, key)? else {
         return Ok(HashMap::new());
     };
     let mut r = SliceReader::new(&bytes);
@@ -664,6 +963,20 @@ pub fn load_send_as_defaults() -> Result<HashMap<i64, ChatId>, ClientError> {
 
 /// Persists default posting identities per chat (`CGSA` v1) and flushes durable storage.
 pub fn save_send_as_defaults(defaults: &HashMap<i64, ChatId>) -> Result<(), ClientError> {
+    save_send_as_defaults_at_key(&scoped_key_for_active(SEND_AS_KEY), defaults)
+}
+
+pub(crate) fn save_send_as_defaults_for_session(
+    session: &SessionRecord,
+    defaults: &HashMap<i64, ChatId>,
+) -> Result<(), ClientError> {
+    save_send_as_defaults_at_key(&scoped_key_for_session(session, SEND_AS_KEY), defaults)
+}
+
+fn save_send_as_defaults_at_key(
+    key: &str,
+    defaults: &HashMap<i64, ChatId>,
+) -> Result<(), ClientError> {
     let entries: Vec<(i64, u8, i64)> = defaults
         .iter()
         .filter_map(|(&chat_key, &peer)| {
@@ -685,17 +998,29 @@ pub fn save_send_as_defaults(defaults: &HashMap<i64, ChatId>) -> Result<(), Clie
         out.push(kind);
         out.extend_from_slice(&id.to_le_bytes());
     }
-    write_and_flush(SEND_AS_KEY, &out)
+    write_and_flush(key, &out)
 }
 
 /// Clears persisted default posting identities on logout.
 pub fn clear_send_as_defaults() -> Result<(), ClientError> {
-    remove_and_flush(SEND_AS_KEY)
+    remove_and_flush(&scoped_key_for_active(SEND_AS_KEY))
 }
 
 /// Loads persisted translation language and exclusion preferences (`CGTR` v1).
 pub fn load_translation_prefs() -> Result<Option<crate::TranslationPreferences>, ClientError> {
-    let Some(bytes) = blob_store().read(STORE_NAMESPACE, TRANSLATION_PREFS_KEY)? else {
+    load_translation_prefs_at_key(&scoped_key_for_active(TRANSLATION_PREFS_KEY))
+}
+
+pub(crate) fn load_translation_prefs_for_session(
+    session: &SessionRecord,
+) -> Result<Option<crate::TranslationPreferences>, ClientError> {
+    load_translation_prefs_at_key(&scoped_key_for_session(session, TRANSLATION_PREFS_KEY))
+}
+
+fn load_translation_prefs_at_key(
+    key: &str,
+) -> Result<Option<crate::TranslationPreferences>, ClientError> {
+    let Some(bytes) = blob_store().read(STORE_NAMESPACE, key)? else {
         return Ok(None);
     };
     let mut r = SliceReader::new(&bytes);
@@ -727,6 +1052,23 @@ pub fn load_translation_prefs() -> Result<Option<crate::TranslationPreferences>,
 
 /// Persists translation language and exclusion preferences (`CGTR` v1) and flushes storage.
 pub fn save_translation_prefs(prefs: &crate::TranslationPreferences) -> Result<(), ClientError> {
+    save_translation_prefs_at_key(&scoped_key_for_active(TRANSLATION_PREFS_KEY), prefs)
+}
+
+pub(crate) fn save_translation_prefs_for_session(
+    session: &SessionRecord,
+    prefs: &crate::TranslationPreferences,
+) -> Result<(), ClientError> {
+    save_translation_prefs_at_key(
+        &scoped_key_for_session(session, TRANSLATION_PREFS_KEY),
+        prefs,
+    )
+}
+
+fn save_translation_prefs_at_key(
+    key: &str,
+    prefs: &crate::TranslationPreferences,
+) -> Result<(), ClientError> {
     let mut out = Vec::with_capacity(64);
     out.extend_from_slice(&TRANSLATION_PREFS_MAGIC);
     out.push(TRANSLATION_PREFS_VERSION);
@@ -737,7 +1079,7 @@ pub fn save_translation_prefs(prefs: &crate::TranslationPreferences) -> Result<(
     for lang in prefs.excluded_langs.iter().take(count) {
         write_string(&mut out, lang);
     }
-    write_and_flush(TRANSLATION_PREFS_KEY, &out)
+    write_and_flush(key, &out)
 }
 
 /// Flushes pending writes to durable storage.
@@ -969,8 +1311,11 @@ pub fn media_blob_key(raw: &str) -> String {
     out
 }
 
-fn secret_msgs_key(chat_id: i32) -> String {
-    format!("{SECRET_MSGS_KEY_PREFIX}{chat_id}")
+fn secret_msgs_key_for(account: Option<AccountKey>, chat_id: i32) -> String {
+    account.map_or_else(
+        || format!("{SECRET_MSGS_KEY_PREFIX}{chat_id}"),
+        |key| format!("{SECRET_MSGS_KEY_PREFIX}{}_{chat_id}", key.storage_suffix()),
+    )
 }
 
 fn write_and_flush(key: &str, bytes: &[u8]) -> Result<(), ClientError> {
