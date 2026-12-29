@@ -206,12 +206,15 @@ pub(super) fn open_destination(c: &mut TelegramClient, chat: ChatId, destination
             sync::open_chat(c, Some(chat), Some(topic));
         }
         Destination::Post(post) => {
-            if let Some(topic) = c
-                .forum_topics
-                .get(&chat.stable_key())
-                .and_then(|topics| topics.rows().iter().find(|t| i64::from(t.id) == post))
+            let general = post == i64::from(crate::TopicHistory::GENERAL)
+                && matches!(chat, ChatId::Channel(id) if c.chats.get(&id).is_some_and(|peer| peer.is_forum));
+            if let Ok(id) = i32::try_from(post)
+                && (general
+                    || c.forum_topics
+                        .get(&chat.stable_key())
+                        .is_some_and(|topics| topics.rows().iter().any(|t| t.id == id)))
             {
-                let topic = crate::TopicHistory::new(chat, topic.id, None);
+                let topic = crate::TopicHistory::new(chat, id, None);
                 sync::open_chat(c, Some(chat), Some(topic));
                 return;
             }
@@ -307,6 +310,8 @@ fn ensure_dialog_exists(c: &mut TelegramClient, chat_id: ChatId) {
             last_date: 0,
             unread_count: 0,
             unread_mark: false,
+            unread_mentions_count: 0,
+            unread_reactions_count: 0,
             pinned: false,
             muted: false,
             online: u.online,
@@ -334,6 +339,8 @@ fn ensure_dialog_exists(c: &mut TelegramClient, chat_id: ChatId) {
             last_date: 0,
             unread_count: 0,
             unread_mark: false,
+            unread_mentions_count: 0,
+            unread_reactions_count: 0,
             pinned: false,
             muted: false,
             online: false,

@@ -2,15 +2,18 @@
 
 use std::sync::Arc;
 
-use crangram_client::{OutboxStatus, ScheduleDate, ScheduledMessage, ScheduledOutbox};
+use crangram_client::{
+    OutboxStatus, ScheduleDate, ScheduledMessage, ScheduledOutbox, TopicHistory,
+    client::DraftTarget,
+};
 use cranpose::{
     prelude::{
         Alignment, Box, BoxSpec, Column, ColumnSpec, LazyColumn, LazyColumnSpec, LazyItems,
-        LazyListScope, LinearArrangement, Modifier, Row, RowSpec, Text, VerticalAlignment,
-        composable, key, rememberLazyListState,
+        LazyListScope, LinearArrangement, Modifier, Row, RowSpec, Text, TextWithOptions,
+        VerticalAlignment, composable, key, rememberLazyListState,
     },
     text::FontWeight,
-    widgets::{DialogSpec, FlowRow, FlowSpec},
+    widgets::{FlowRow, FlowSpec},
 };
 use cranpose_coroflow::{Handle, StateFlowCollect, ViewModelStoreOwner, viewModel};
 
@@ -20,7 +23,7 @@ use crate::{
     presentation::{OutboxViewModel, Selection},
     schedule_picker::{SchedulePicker, delivery_label},
     theme::{CrangramPalette, text_style},
-    widgets::{CrangramVerticalScrollbar, PillButton, PillButtonEnabled},
+    widgets::{CrangramVerticalScrollbar, PillButton, PillButtonEnabled, single_line_options},
 };
 
 #[composable]
@@ -34,11 +37,29 @@ pub(crate) fn ScheduledSlot(services: Handle<AppServices>, palette: CrangramPale
     else {
         return;
     };
-    let chat = view.chat;
-    key(chat, move || {
+    let target = DraftTarget {
+        chat: view.chat,
+        topic_id: view.topic_id,
+    };
+    let topic = if let Some(id) = target.topic_id {
+        let messages = services
+            .get()
+            .telegram
+            .messages()
+            .collectAsStateWithLifecycle()
+            .get();
+        Some(match messages.forum_topics.iter().find(|r| r.id == id) {
+            Some(row) => format!("Topic · {}", row.title),
+            None if id == TopicHistory::GENERAL => "Topic · General".into(),
+            None => "Current topic".into(),
+        })
+    } else {
+        None
+    };
+    key(target, move || {
         ViewModelStoreOwner(move || {
-            let vm = viewModel(chat, move |scope| {
-                OutboxViewModel::new(scope, chat, services.get().telegram.clone())
+            let vm = viewModel(target, move |scope| {
+                OutboxViewModel::new(scope, target, services.get().telegram.clone())
             });
             let selection = vm
                 .get()
@@ -58,11 +79,17 @@ pub(crate) fn ScheduledSlot(services: Handle<AppServices>, palette: CrangramPale
                     move |at| vm.get().on_confirm(Some(at)),
                 );
             } else {
-                crate::glass::GlassDialog(
-                    DialogSpec::default().with_alignment(Alignment::CENTER),
-                    move |_| vm.get().on_close(),
-                    move || {
-                        Queue(Arc::clone(&view), selection.clone(), palette, vm);
+                crate::list_actions::ActionDialog(
+                    crate::widgets::Callback::new(move || vm.get().on_close()),
+                    move |place| {
+                        Queue(
+                            place,
+                            Arc::clone(&view),
+                            topic.clone(),
+                            selection.clone(),
+                            palette,
+                            vm,
+                        );
                     },
                 );
             }
@@ -72,7 +99,9 @@ pub(crate) fn ScheduledSlot(services: Handle<AppServices>, palette: CrangramPale
 
 #[composable]
 fn Queue(
+    place: Modifier,
     view: Arc<ScheduledOutbox>,
+    topic: Option<String>,
     selection: Option<Selection>,
     palette: CrangramPalette,
     vm: Handle<OutboxViewModel>,
@@ -82,14 +111,17 @@ fn Queue(
         OutboxStatus::Loading | OutboxStatus::Updating(_)
     );
     Column(
-        Modifier::empty()
-            .width_in(0.0, 580.0)
-            .height_in(0.0, 720.0)
-            .fill_max_size()
-            .background(palette.sidebar_bg)
-            .rounded_corners(18.0)
-            .padding(14.0)
-            .test_tag("scheduled-outbox"),
+        crate::glass::card(
+            place
+                .padding(6.0)
+                .width_in(0.0, 580.0)
+                .height_in(0.0, 720.0)
+                .fill_max_size(),
+            18.0,
+            palette,
+        )
+        .padding(14.0)
+        .test_tag("scheduled-outbox"),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
         move || {
             Row(
@@ -99,7 +131,7 @@ fn Queue(
                     .horizontal_arrangement(LinearArrangement::SpacedBy(8.0)),
                 move || {
                     Text(
-                        "Scheduled messages",
+                        "Scheduled",
                         Modifier::empty().weight(1.0),
                         text_style(18.0, FontWeight::BOLD, palette.text_primary),
                     );
@@ -118,6 +150,16 @@ fn Queue(
                     );
                 },
             );
+            if let Some(ref label) = topic {
+                TextWithOptions(
+                    label.clone(),
+                    Modifier::empty()
+                        .fill_max_width()
+                        .test_tag("scheduled-topic"),
+                    text_style(14.0, FontWeight::SEMI_BOLD, palette.accent_text),
+                    single_line_options(),
+                );
+            }
             let status = match &view.status {
                 OutboxStatus::Failed(error) => Some((error.as_str(), palette.danger_red)),
                 OutboxStatus::Loading => {
@@ -207,12 +249,14 @@ fn ScheduledRow(
         date.push_str(" · Repeats");
     }
     Column(
-        Modifier::empty()
-            .fill_max_width()
-            .padding_symmetric(0.0, 4.0)
-            .background(palette.surface)
-            .rounded_corners(12.0)
-            .padding(12.0),
+        crate::glass::row(
+            Modifier::empty()
+                .fill_max_width()
+                .padding_symmetric(0.0, 4.0),
+            12.0,
+            palette.surface,
+        )
+        .padding(12.0),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(6.0)),
         move || {
             Text(

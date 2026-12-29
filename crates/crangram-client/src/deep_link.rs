@@ -159,6 +159,28 @@ fn telegram_host(host: &str) -> bool {
 }
 
 impl TelegramDeepLink {
+    /// Returns the link to the creation message of a forum topic. General uses
+    /// its reserved ID. A private address grants no access to nonmembers.
+    /// See <https://core.telegram.org/api/links#forum-topic-links>.
+    #[must_use]
+    pub fn forum_topic_url(
+        chat: crate::ChatId,
+        public_name: Option<&str>,
+        topic_id: i32,
+    ) -> Option<String> {
+        let crate::ChatId::Channel(channel_id) = chat else {
+            return None;
+        };
+        if channel_id <= 0 || topic_id <= 0 {
+            return None;
+        }
+        match public_name.filter(|name| !name.is_empty()) {
+            Some(name) if valid_username(name) => Some(format!("https://t.me/{name}/{topic_id}")),
+            Some(_) => None,
+            None => Some(format!("https://t.me/c/{channel_id}/{topic_id}")),
+        }
+    }
+
     /// Identifies Telegram URLs even while the user edits their paths. Search
     /// clients must keep unfinished invitation links out of directory queries.
     #[must_use]

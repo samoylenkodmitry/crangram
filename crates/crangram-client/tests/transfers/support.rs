@@ -160,6 +160,9 @@ impl Connection {
     }
 
     fn serve(&mut self, packet: &[u8]) {
+        if packet.first_chunk::<8>() == Some(&[0u8; 8]) {
+            return;
+        }
         let key = packet[8..24].try_into().expect("a message key");
         let sealed = &packet[24..];
         let plain = mtproto2_decrypt(
