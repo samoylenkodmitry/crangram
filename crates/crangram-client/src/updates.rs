@@ -1113,6 +1113,8 @@ pub fn extract_dialog_summary(
         last_date,
         unread_count: u32::try_from(d.unread_count.max(0)).unwrap_or(0),
         unread_mark: d.unread_mark,
+        unread_mentions_count: u32::try_from(d.unread_mentions_count.max(0)).unwrap_or(0),
+        unread_reactions_count: u32::try_from(d.unread_reactions_count.max(0)).unwrap_or(0),
         pinned: d.pinned,
         muted,
         online,

@@ -33,6 +33,21 @@ impl SharedBytes {
         Self { bytes, fingerprint }
     }
 
+    /// Suggested file name for a photo without converting its original format.
+    #[must_use]
+    pub fn photo_file_name(&self, id: i64) -> String {
+        let extension = if self.starts_with(b"\x89PNG\r\n\x1a\n") {
+            "png"
+        } else if self.starts_with(b"RIFF") && self.get(8..12) == Some(b"WEBP") {
+            "webp"
+        } else if self.starts_with(b"GIF8") {
+            "gif"
+        } else {
+            "jpg"
+        };
+        format!("photo_{id}.{extension}")
+    }
+
     /// Returns the underlying byte slice.
     #[must_use]
     pub fn as_slice(&self) -> &[u8] {
@@ -375,6 +390,10 @@ pub struct DialogSummary {
     pub unread_count: u32,
     /// Telegram's manual unread reminder, independent of the message count.
     pub unread_mark: bool,
+    /// Unread mentions count reported by Telegram for this dialog.
+    pub unread_mentions_count: u32,
+    /// Unread reactions count reported by Telegram for this dialog.
+    pub unread_reactions_count: u32,
     /// Whether this chat is pinned to the top.
     pub pinned: bool,
     /// Whether notifications are muted.
@@ -947,7 +966,9 @@ pub struct PinnedMessageSummary {
 pub use crate::{
     deep_link::{TelegramDeepLink, parse_telegram_link},
     pinned::PinnedListState,
+    reporting::{PeerReportReason, ReportFlow, ReportOption, ReportStep, ReportTarget},
     search::{DirectorySearch, SearchPhase},
+    unread_alerts::{UnreadAlertKind, UnreadAlertsState},
 };
 
 /// One matching message returned by in-chat message search.
@@ -1382,6 +1403,8 @@ pub enum TopicAction {
     Mute,
     /// Receive alerts even when the parent chat is muted.
     Unmute,
+    /// Remove the topic exception and follow future changes to the parent chat.
+    UseGroupSettings,
 }
 
 /// Forum topic header in a Telegram forum supergroup (`messages.getForumTopics`).
@@ -1397,8 +1420,14 @@ pub struct ForumTopicSummary {
     pub top_message: i32,
     /// Unread message count in this topic.
     pub unread_count: u32,
+    /// Unread mentions count in this topic.
+    pub unread_mentions_count: u32,
+    /// Unread reactions count in this topic.
+    pub unread_reactions_count: u32,
     /// Effective notification setting, including the parent chat.
     pub muted: bool,
+    /// The topic has its own mute setting, even if the parent currently matches it.
+    pub mute_override: bool,
     /// Whether the topic is pinned.
     pub pinned: bool,
     /// Whether the topic is closed to new posts.
@@ -1413,7 +1442,29 @@ pub struct ForumTopicSummary {
     pub time_label: String,
 }
 
-/// A file that waits for the platform Save dialog.
+/// The exact photograph presented by a chat or comment viewer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GalleryPhoto {
+    /// Peer that owns the message.
+    pub chat: ChatId,
+    /// Message ID within the peer.
+    pub message_id: i64,
+    /// Open comment thread, if the viewer belongs to a discussion.
+    pub discussion: Option<DiscussionTarget>,
+    /// Original visible at the time of the gesture. Clones share the buffer.
+    pub original: SharedBytes,
+}
+
+/// Where to send the current photograph.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PhotoDestination {
+    /// Platform document picker.
+    Save,
+    /// Platform share sheet.
+    Share,
+}
+
+/// A file that waits for the platform Save dialog or share sheet.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MediaExport {
     /// The name that the dialog suggests.
@@ -1422,9 +1473,11 @@ pub struct MediaExport {
     pub content: ExportContent,
 }
 
-/// What the platform Save dialog writes.
+/// What the platform receives when the user exports media.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExportContent {
+    /// The gallery checks the source again when the platform accepts the export.
+    Gallery(GalleryPhoto, PhotoDestination),
     /// A photo, a voice note or a file of a secret chat.
     Bytes(SharedBytes),
     /// A whole file on the disk. It stays there at least as long as this handle.
@@ -1531,10 +1584,14 @@ pub struct AppSnapshot {
     pub jump_target_message_id: Option<i64>,
     /// Open chat/user/channel info sheet state, if any.
     pub chat_info: Option<ChatInfoView>,
+    /// Active interactive spam, message, or peer report flow, if open.
+    pub report_flow: Option<ReportFlow>,
     /// Active Telegram sessions loaded for Settings -> Devices.
     pub active_sessions: Vec<ActiveSessionSummary>,
     /// Whether active sessions are currently being fetched from Telegram.
     pub sessions_loading: bool,
+    /// Websites signed in through Telegram Login.
+    pub websites: Arc<crate::WebsiteAccess>,
     /// Account block list, separate from story visibility.
     pub blocked: Arc<BlockedPeers>,
     /// Installed sticker sets and saved GIFs for the composer picker.
@@ -1543,6 +1600,8 @@ pub struct AppSnapshot {
     pub message_read_by: Option<MessageReadByState>,
     /// Active public-poll voter list modal state, if open.
     pub poll_voters: Option<crate::PollVotersState>,
+    /// Unread mention and unread reaction jump state for the active chat or topic.
+    pub unread_alerts: UnreadAlertsState,
     /// Forum topics loaded for the active forum supergroup, if any.
     pub forum_topics: Vec<ForumTopicSummary>,
     /// Availability of the next page for the active forum.
@@ -1653,6 +1712,8 @@ pub enum ClientCommand {
         /// Restrictions that apply to every page.
         filters: crate::GlobalFilters,
     },
+    /// Spend one free public post search slot for this exact query.
+    ConfirmPublicPostSearch(String),
     /// Continue the current result set at its exact server cursor.
     LoadMoreGlobal(crate::GlobalCursor),
     /// Open a chat picked by name or from recent search history.
@@ -1895,8 +1956,19 @@ pub enum ClientCommand {
         /// Message ID.
         message_id: i64,
     },
+    /// Exports the same original that the current chat or thread displays.
+    RequestGalleryPhoto(GalleryPhoto, PhotoDestination),
     /// Clears `pending_export` after the platform Save dialog handled it.
     ClearPendingExport,
+    /// Starts a voice note at an absolute position, even if it is already playing.
+    PlayVoiceAt {
+        /// Chat that owns the voice note.
+        chat: ChatId,
+        /// Voice note in the conversation or its discussion.
+        message_id: i64,
+        /// Absolute offset in the source recording.
+        position: std::time::Duration,
+    },
     /// Seeks playback of the currently active voice note (`0.0..=1.0`).
     SeekVoicePlayback {
         /// Target chat.
@@ -1990,6 +2062,20 @@ pub enum ClientCommand {
         /// Target message ID.
         message_id: i64,
     },
+    /// Jumps to the next unread mention or unread reaction and syncs read state across devices.
+    JumpNextUnreadAlert {
+        /// Target chat.
+        chat: ChatId,
+        /// Whether to jump to the next unread mention or unread reaction.
+        kind: UnreadAlertKind,
+    },
+    /// Marks every unread mention or unread reaction read in the active chat or topic.
+    ReadAllUnreadAlerts {
+        /// Target chat.
+        chat: ChatId,
+        /// Whether to mark all unread mentions or all unread reactions read.
+        kind: UnreadAlertKind,
+    },
     /// Consumes a jump after the timeline locates the requested message.
     AcknowledgeJump {
         /// Chat containing the visible target.
@@ -2040,6 +2126,42 @@ pub enum ClientCommand {
     },
     /// Clears local and cloud history for `chat`.
     ClearChatHistory(ChatId),
+    /// Starts reporting specific messages through Telegram's `messages.report` option tree.
+    StartMessageReport {
+        /// Chat containing the messages.
+        chat: ChatId,
+        /// Server message IDs to report.
+        message_ids: Vec<i32>,
+    },
+    /// Opens the peer report flow for a user, group, or channel.
+    StartPeerReport(ChatId),
+    /// Picks one server-returned option token in the active message report flow.
+    ChooseReportOption {
+        /// Opaque option token returned by Telegram.
+        option: Vec<u8>,
+    },
+    /// Submits the comment step of an active message report flow.
+    SubmitMessageReportComment {
+        /// Opaque option token from [`ReportStep::AddComment`].
+        option: Vec<u8>,
+        /// Additional details entered by the user.
+        message: String,
+    },
+    /// Submits a peer report via `account.reportPeer`.
+    SubmitPeerReport {
+        /// Target cloud peer.
+        chat: ChatId,
+        /// Selected peer report category.
+        reason: PeerReportReason,
+        /// Optional details entered by the user.
+        message: String,
+    },
+    /// Reports a peer directly as spam via `messages.reportSpam`.
+    ReportPeerSpam(ChatId),
+    /// Navigates back one level in a multi-step message report flow.
+    ReportBack,
+    /// Closes the active report flow and cancels any pending report request.
+    CloseReport,
     /// Creates a new cloud group chat with optional initial contacts.
     CreateGroup {
         /// Group title.
@@ -2069,6 +2191,10 @@ pub enum ClientCommand {
         /// The sole setting to change.
         setting: DeviceSetting,
     },
+    /// Fetch websites that have access through Telegram Login.
+    LoadWebsites,
+    /// Disconnect a website or all websites after explicit confirmation.
+    RevokeWebsite(crate::WebsiteRevocation),
     /// Refreshes the account block list from its first page.
     LoadBlocked,
     /// Fetches the next page of the account block list.
@@ -2186,4 +2312,17 @@ pub enum ClientCommand {
     LoadMorePollVoters,
     /// Closes the active voter list modal.
     ClosePollVoters,
+    /// Sends a contact card attachment (`InputMediaContact`) (`M11`).
+    SendContact(crate::ContactShareDraft),
+    /// Sends a static pin (`InputMediaGeoPoint`) or live location (`InputMediaGeoLive`) (`M11`).
+    SendLocation(crate::LocationShareDraft),
+    /// Updates coordinates on or stops an active outgoing live-location message (`messages.editMessage`) (`M11`).
+    UpdateLiveLocation {
+        /// Owning conversation.
+        chat: ChatId,
+        /// Server message ID of the live-location message.
+        message_id: i64,
+        /// Coordinate update or immediate stop.
+        action: crate::LiveLocationAction,
+    },
 }
