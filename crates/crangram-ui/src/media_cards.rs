@@ -82,6 +82,7 @@ pub(crate) struct AudioViewData {
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct WebPageViewData {
+    pub(crate) size: crangram_client::PreviewSize,
     pub(crate) chat: ChatId,
     pub(crate) message_id: i64,
     pub(crate) url: String,
@@ -555,6 +556,10 @@ pub(crate) fn WebPageAttachment(data: WebPageViewData, palette: CrangramPalette)
     } else {
         palette.accent_text
     };
+    if data.url.is_empty() {
+        return;
+    }
+    let small = data.size == crangram_client::PreviewSize::Small;
     let url_click = data.url.clone();
     let chat = data.chat;
     let message_id = data.message_id;
@@ -582,7 +587,9 @@ pub(crate) fn WebPageAttachment(data: WebPageViewData, palette: CrangramPalette)
                 || {},
             );
             let site = data.site_name.clone();
-            let title = data.title.clone();
+            let title = data.title.clone().or_else(|| {
+                (site.is_none() && data.description.is_none()).then(|| data.url.clone())
+            });
             let desc = data.description.clone();
             let photo = data.photo_bytes.clone();
             Column(
@@ -623,31 +630,52 @@ pub(crate) fn WebPageAttachment(data: WebPageViewData, palette: CrangramPalette)
                             },
                         );
                     }
-                    if let Some(raw) = photo.clone().filter(|b| !b.is_empty()) {
-                        let prefix = format!("wp-{}-{message_id}", chat.stable_key());
-                        let key = content_image_key(&prefix, &raw);
-                        let request = ImageRequest::bytes(key, raw.to_arc());
-                        Box(
+                    if !small {
+                        WebPhoto(
+                            chat,
+                            message_id,
+                            &photo,
                             Modifier::empty()
                                 .padding_each(0.0, 4.0, 0.0, 0.0)
                                 .fill_max_width()
-                                .height(136.0)
-                                .rounded_corners(7.0)
-                                .clip_to_bounds(),
-                            BoxSpec::new(),
-                            move || {
-                                AsyncImage(
-                                    request.clone(),
-                                    Some("Link preview".to_string()),
-                                    Modifier::empty().fill_max_size(),
-                                    ContentScale::Crop,
-                                    || {},
-                                    |_| {},
-                                );
-                            },
+                                .height(136.0),
                         );
                     }
                 },
+            );
+            if small {
+                WebPhoto(
+                    chat,
+                    message_id,
+                    &data.photo_bytes,
+                    Modifier::empty().width(60.0).height(60.0),
+                );
+            }
+        },
+    );
+}
+
+#[composable]
+fn WebPhoto(chat: ChatId, message_id: i64, photo: &Option<SharedBytes>, modifier: Modifier) {
+    let Some(raw) = photo.as_ref().filter(|raw| !raw.is_empty()) else {
+        return;
+    };
+    let prefix = format!("wp-{}-{message_id}", chat.stable_key());
+    let request = ImageRequest::bytes(content_image_key(&prefix, raw), raw.to_arc());
+    Box(
+        modifier
+            .test_tag(format!("link-photo-{message_id}"))
+            .rounded_corners(7.0)
+            .clip_to_bounds(),
+        BoxSpec::new(),
+        move || {
+            AsyncImage(
+                request.clone(),
+                Some("Link preview".to_string()),
+                Modifier::empty().fill_max_size(),
+                ContentScale::Crop,
+                || {},
+                |_| {},
             );
         },
     );

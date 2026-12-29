@@ -2,12 +2,14 @@
 
 mod app_messages;
 mod auth_view_model;
+mod calendar_view_model;
 mod call_view_model;
 mod chat_view_model;
 mod dialog_list_view_model;
 mod discussion_view_model;
 mod forward_view_model;
 mod glass_view_model;
+mod link_editor;
 mod media_player_view_model;
 mod new_chat_view_model;
 mod outbox_view_model;
@@ -20,6 +22,7 @@ mod shared_media_view_model;
 
 pub(crate) use app_messages::{AppEvent, AppMessages, AttachmentKind, NewChatStart};
 pub(crate) use auth_view_model::{AuthViewModel, AuthViewState};
+pub(crate) use calendar_view_model::CalendarViewModel;
 pub(crate) use call_view_model::{CallPresentation, CallViewModel};
 pub(crate) use chat_view_model::{ChatViewModel, ComposerMode, ForumPage, ReplyPreview};
 pub(crate) use dialog_list_view_model::{

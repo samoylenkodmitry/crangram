@@ -1,5 +1,7 @@
 //! Durable session, Secret Chat, and media cache persistence via `cranpose_services::blob_store`.
 
+pub(crate) mod recent_searches;
+
 use core::fmt;
 use std::collections::{HashMap, HashSet};
 
@@ -958,6 +960,7 @@ fn decode_stored_secret_msg(r: &mut SliceReader<'_>) -> Result<StoredSecretMessa
             views: None,
             post_author: None,
             grouped_id: None,
+            fact_check: None,
         },
         expires_at_ms,
     })

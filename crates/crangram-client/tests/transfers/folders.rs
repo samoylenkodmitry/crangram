@@ -236,6 +236,7 @@ fn folders_create_edit_reorder_delete_and_sync_live_updates() {
         text: "trigger folder updates".into(),
         entities: Vec::new(),
         reply_to_id: None,
+        preview: crangram_client::LinkPreview::Automatic,
         quote: None,
         delivery_mode: crangram_client::SendDeliveryMode::Normal,
     });

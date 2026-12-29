@@ -4,17 +4,26 @@
 #![deny(missing_docs)]
 
 pub mod audio_bridge;
+mod calendar;
+pub use calendar::{CalendarPage, CalendarSource, CalendarStatus, CalendarWindow};
 mod cdn;
 pub mod client;
 pub mod dc_link;
 mod deep_link;
 pub mod discussion;
 pub mod error;
+mod fact_check;
+pub use fact_check::MessageFactCheck;
 mod folders;
 pub use folders::{FolderEditorState, FolderRule, MAX_FOLDER_TITLE_CHARS};
 pub mod forum;
 mod forum_list;
 pub use forum_list::{ForumList, ForumPaging, ForumRequest};
+mod saved;
+pub use saved::{
+    SavedAction, SavedBrowser, SavedFilter, SavedHistory, SavedOffset, SavedReaction, SavedSource,
+    SavedTag,
+};
 mod global_search;
 pub use global_search::{
     GlobalCursor, GlobalFilters, GlobalHit, GlobalSearch, SearchFolder, SearchPeers,
@@ -23,6 +32,8 @@ mod history_day;
 pub use history_day::{HistoryDay, SearchDates};
 mod history_page;
 pub use history_page::HistoryExtent;
+mod link_preview;
+pub use link_preview::{LinkPreview, PreviewLayout, PreviewSize, preview_links};
 pub mod media;
 mod media_stream;
 pub use media_stream::MediaStream;
