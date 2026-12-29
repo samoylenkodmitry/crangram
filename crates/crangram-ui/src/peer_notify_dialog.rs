@@ -122,6 +122,7 @@ pub(crate) fn PeerNotifyDialog(vm: Handle<NotifySettingsViewModel>, palette: Cra
                         CategoryControls(
                             NotifyTarget::Peer(chat),
                             &state.peer,
+                            &state.ringtones,
                             if !state.peer.busy && !state.resetting {
                                 NotifyEditMode::Interactive
                             } else {

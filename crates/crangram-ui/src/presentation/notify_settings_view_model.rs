@@ -1,13 +1,13 @@
 //! Store-scoped ViewModel for notification category defaults, per-chat notification settings,
-//! and custom notification exceptions (`C09`).
+//! custom notification exceptions, and custom notification sounds (`C09`, `C10`).
 
 use coroflow::{MainScope, StateFlow};
 use crangram_client::{
     ChatId, NotifyCategory, NotifySettingsPatch, NotifySettingsState, NotifyTarget,
-    model::ClientCommand,
+    RingtoneSaveAction, model::ClientCommand,
 };
 
-use crate::data::TelegramRepository;
+use crate::data::{DialogsSlice, TelegramRepository};
 
 pub(crate) struct NotifySettingsViewModel {
     telegram: TelegramRepository,
@@ -24,6 +24,10 @@ impl NotifySettingsViewModel {
 
     pub(crate) fn state(&self) -> StateFlow<NotifySettingsState> {
         self.telegram.notify_settings()
+    }
+
+    pub(crate) fn dialogs(&self) -> StateFlow<DialogsSlice> {
+        self.telegram.dialogs()
     }
 
     pub(crate) fn on_load_all(&self) {
@@ -56,8 +60,32 @@ impl NotifySettingsViewModel {
             .dispatch(ClientCommand::LoadNotifyExceptions(category));
     }
 
+    pub(crate) fn on_reset_peer_exception(&self, chat: ChatId) {
+        self.telegram
+            .dispatch(ClientCommand::ResetPeerNotifyException(chat));
+    }
+
     pub(crate) fn on_reset_all(&self) {
         self.telegram
             .dispatch(ClientCommand::ResetAllNotifySettings);
+    }
+
+    pub(crate) fn on_load_ringtones(&self) {
+        self.telegram.dispatch(ClientCommand::LoadSavedRingtones);
+    }
+
+    pub(crate) fn on_save_ringtone(
+        &self,
+        id: i64,
+        access_hash: i64,
+        file_reference: Vec<u8>,
+        action: RingtoneSaveAction,
+    ) {
+        self.telegram.dispatch(ClientCommand::SaveRingtone {
+            id,
+            access_hash,
+            file_reference,
+            action,
+        });
     }
 }

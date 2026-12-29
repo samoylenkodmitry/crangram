@@ -3187,8 +3187,39 @@ pub enum ClientCommand {
     },
     /// Loads custom per-chat notification exceptions for `category` (`account.getNotifyExceptions`).
     LoadNotifyExceptions(crate::NotifyCategory),
+    /// Clears a single chat's custom notification exception back to its category default (`C10`).
+    ResetPeerNotifyException(ChatId),
     /// Resets all notification settings and custom exceptions back to Telegram defaults (`account.resetNotifySettings`).
     ResetAllNotifySettings,
+    /// Loads saved custom notification sounds (`account.getSavedRingtones`, `C10`).
+    LoadSavedRingtones,
+    /// Uploads an audio clip as a custom Telegram notification sound (`account.uploadRingtone`, `C10`).
+    UploadRingtone {
+        /// Source audio filename.
+        file_name: String,
+        /// Audio MIME type (inferred from extension if empty).
+        mime_type: String,
+        /// Encoded audio payload bytes.
+        bytes: Vec<u8>,
+    },
+    /// Saves or removes a custom notification sound (`account.saveRingtone`, `C10`).
+    SaveRingtone {
+        /// Telegram document ID.
+        id: i64,
+        /// Telegram document access hash.
+        access_hash: i64,
+        /// Telegram document file reference.
+        file_reference: Vec<u8>,
+        /// Whether to save or remove the ringtone.
+        action: crate::RingtoneSaveAction,
+    },
+    /// Executes an inline reply, mark-read, or mute action triggered from a delivered OS notification (`C10`).
+    HandleNotificationAction {
+        /// Validated account-scoped notification destination.
+        link: crate::NotificationLink,
+        /// Quick action chosen by the user on the notification surface.
+        action: crate::NotificationQuickAction,
+    },
     /// Opens an Instant View article from cache or via `messages.getWebPage` (`B09`).
     OpenInstantView {
         /// Target article URL (may contain a `#anchor` fragment).

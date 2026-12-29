@@ -12,7 +12,7 @@ mod support;
 use crangram_client::{
     AccountProfile, ChatId, ChatInfoView, ClientCommand, NotifyCategory, NotifyExceptionEntry,
     NotifyMutePreset, NotifySettingsPatch, NotifySettingsSlot, NotifySettingsState, NotifySound,
-    NotifyTarget, PeerNotifyConfig, SharedMediaTab,
+    NotifyTarget, PeerNotifyConfig, RingtoneSaveAction, SavedRingtone, SharedMediaTab,
 };
 use scroll::scroll_to;
 use support::{CHAT, conversation, render};
@@ -231,5 +231,148 @@ fn chat_info_peer_notify_dialog_guards_unloaded_and_dispatches_per_chat_patch() 
                 ..
             }
         } if *chat == CHAT
+    )));
+}
+
+#[test]
+fn settings_custom_ringtones_sound_selection_and_exception_management() {
+    let tone = SavedRingtone {
+        id: 7771,
+        access_hash: 88_123,
+        file_reference: vec![3, 4],
+        title: "Ocean Chime".into(),
+        mime_type: "audio/mpeg".into(),
+        size: 16_384,
+        duration_ms: Some(2_400),
+    };
+    let loaded = NotifySettingsState {
+        users: NotifySettingsSlot {
+            loaded: true,
+            config: PeerNotifyConfig::default(),
+            ..NotifySettingsSlot::default()
+        },
+        chats: NotifySettingsSlot {
+            loaded: true,
+            config: PeerNotifyConfig::default(),
+            ..NotifySettingsSlot::default()
+        },
+        broadcasts: NotifySettingsSlot {
+            loaded: true,
+            config: PeerNotifyConfig::default(),
+            ..NotifySettingsSlot::default()
+        },
+        exceptions_category: Some(NotifyCategory::Users),
+        exceptions: vec![NotifyExceptionEntry {
+            chat: ChatId::User(909),
+            title: "Bob".into(),
+            config: PeerNotifyConfig {
+                sound: NotifySound::Ringtone(7771),
+                ..PeerNotifyConfig::default()
+            },
+        }],
+        ringtones_loaded: true,
+        ringtones: vec![tone],
+        ..NotifySettingsState::default()
+    };
+
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(settings_snapshot(loaded), move |cmd| {
+        sink.borrow_mut().push(cmd);
+    });
+    assert!(robot.find_by_tag("open-settings-btn").click());
+    robot.wait_for_motion();
+
+    // 1. Assign uploaded ringtone 7771 as the Private Chats default sound.
+    scroll_to(&mut robot, "notify-sound-ringtone-7771", 700.0);
+    assert!(robot.find_by_tag("notify-sound-ringtone-7771").click());
+    robot.wait_for_motion();
+    assert!(commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::UpdateNotifySettings {
+            target: NotifyTarget::Category(NotifyCategory::Users),
+            patch: NotifySettingsPatch {
+                sound: Some(NotifySound::Ringtone(7771)),
+                ..
+            }
+        }
+    )));
+
+    // 2. Refresh saved ringtones and remove tone 7771.
+    scroll_to(&mut robot, "settings-ringtones-load", 700.0);
+    assert!(robot.find_by_tag("settings-ringtones-load").click());
+    robot.wait_for_motion();
+    assert!(
+        commands
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::LoadSavedRingtones))
+    );
+
+    scroll_to(&mut robot, "settings-ringtone-remove-7771", 700.0);
+    assert!(robot.find_by_tag("settings-ringtone-remove-7771").click());
+    robot.wait_for_motion();
+    assert!(commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::SaveRingtone {
+            id: 7771,
+            access_hash: 88_123,
+            action: RingtoneSaveAction::Remove,
+            ..
+        }
+    )));
+
+    // 3. Edit and reset an existing per-chat exception from Settings.
+    let bob_key = ChatId::User(909).stable_key();
+    scroll_to(
+        &mut robot,
+        &format!("settings-notify-exception-edit-{bob_key}"),
+        700.0,
+    );
+    assert!(
+        robot
+            .find_by_tag(&format!("settings-notify-exception-edit-{bob_key}"))
+            .click()
+    );
+    robot.wait_for_motion();
+    assert!(commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::LoadPeerNotifySettings(chat) if *chat == ChatId::User(909)
+    )));
+
+    assert!(
+        robot
+            .find_by_tag(&format!("settings-notify-exception-reset-{bob_key}"))
+            .click()
+    );
+    robot.wait_for_motion();
+    assert!(commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::ResetPeerNotifyException(chat) if *chat == ChatId::User(909)
+    )));
+
+    // 4. Add Exception picker lists candidate chats in Private Chats and opens PeerNotifyDialog.
+    scroll_to(&mut robot, "settings-notify-exception-add-toggle", 700.0);
+    assert!(
+        robot
+            .find_by_tag("settings-notify-exception-add-toggle")
+            .click()
+    );
+    robot.wait_for_motion();
+    let alice_key = CHAT.stable_key();
+    scroll_to(
+        &mut robot,
+        &format!("settings-notify-exception-pick-{alice_key}"),
+        700.0,
+    );
+    assert!(
+        robot
+            .find_by_tag(&format!("settings-notify-exception-pick-{alice_key}"))
+            .click()
+    );
+    robot.wait_for_motion();
+    assert!(commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::LoadPeerNotifySettings(chat) if *chat == CHAT
     )));
 }

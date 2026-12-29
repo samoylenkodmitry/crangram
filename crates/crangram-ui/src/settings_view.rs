@@ -226,6 +226,24 @@ pub(crate) fn SettingsDialog(
         );
         return;
     }
+    let notify_vm = viewModel((), move |scope| {
+        crate::presentation::NotifySettingsViewModel::new(scope, services.get().telegram.clone())
+    });
+    let notify_peer_open = notify_vm
+        .get()
+        .state()
+        .collectAsStateWithLifecycle()
+        .read(|s| s.peer_target.is_some());
+    let chat_info_open = services
+        .get()
+        .telegram
+        .chat_info()
+        .collectAsStateWithLifecycle()
+        .read(Option::is_some);
+    if notify_peer_open && !chat_info_open {
+        crate::peer_notify_dialog::PeerNotifyDialog(notify_vm, palette);
+        return;
+    }
     let dismiss_bg = on_dismiss.clone();
     crate::glass::GlassDialog(
         DialogSpec::default().with_alignment(Alignment::CENTER),
@@ -517,7 +535,7 @@ pub(crate) fn SettingsDialog(
                                     .test_tag("settings-mini-apps"),
                                 move || show_mini_apps.set(true),
                             );
-                            notifications::NotificationDefaultsSection(services, palette);
+                            notifications::NotificationDefaultsSection(services, messages, palette);
                             archive::ArchiveBehaviorSection(services, palette);
                             crate::reaction_picker::DefaultQuickReactionCard(vm, palette);
                             if show_api_editor.get() {

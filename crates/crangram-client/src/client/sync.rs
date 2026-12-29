@@ -1056,6 +1056,7 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
         enums::Update::DraftMessage(update) => super::DraftTarget::receive(c, update),
         enums::Update::DialogUnreadMark(u) => super::dialog_mark::on_update(c, u),
         enums::Update::NotifySettings(u) => super::mutes::on_update(c, u, now_secs),
+        enums::Update::SavedRingtones(_) => super::ringtones::on_live_saved_ringtones(c),
         enums::Update::MessageId(u) => {
             messaging::on_message_id(c, u.random_id, i64::from(u.id));
         }
