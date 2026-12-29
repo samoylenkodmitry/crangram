@@ -792,6 +792,7 @@ dependencies = [
  "cranpose-services",
  "linkify",
  "log",
+ "miniz_oxide 0.8.9",
  "tempfile",
  "thiserror 2.0.24",
  "zeroize",

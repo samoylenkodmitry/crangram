@@ -2121,6 +2121,13 @@ pub enum ClientCommand {
         /// Caption text.
         caption: String,
     },
+    /// Sends media edited with crop, rotation, drawing, spoiler, caption placement, and quality (`M02`).
+    SendEditedMedia {
+        /// Destination captured when the editor opened.
+        target: crate::client::DraftTarget,
+        /// Edited media payload and edit specification.
+        request: Box<crate::EditedMediaRequest>,
+    },
     /// Starts recording a voice note through `cranpose_audio::open_microphone`.
     StartVoiceRecording,
     /// Stops recording and sends the `.ogg` Opus voice note.

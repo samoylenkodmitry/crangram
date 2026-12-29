@@ -63,6 +63,7 @@ mod instant_view;
 mod invite_links;
 mod localization;
 mod location_contact;
+mod media_editor;
 mod member_actions;
 mod mini_apps;
 mod peer_mentions;

@@ -29,6 +29,7 @@ mod link_editor;
 mod localization_view_model;
 mod lock_view_model;
 pub(crate) use lock_view_model::{LockPrompt, LockViewModel};
+mod media_editor_view_model;
 mod media_player_view_model;
 mod media_target;
 pub(crate) use media_target::MediaTarget;
@@ -82,6 +83,9 @@ pub(crate) use group_moderation_view_model::GroupModerationViewModel;
 pub(crate) use inactivity_editor::InactivityEditor;
 pub(crate) use instant_view_view_model::InstantViewViewModel;
 pub(crate) use localization_view_model::LocalizationViewModel;
+pub(crate) use media_editor_view_model::{
+    MediaEditorSession, MediaEditorViewModel, summary_badge as media_editor_summary_badge,
+};
 pub(crate) use media_player_view_model::{
     ActiveAudio, ActiveRoundVideo, ActiveVideo, AudioPlayRequest, MediaPlayerViewModel,
     VideoPlayRequest,

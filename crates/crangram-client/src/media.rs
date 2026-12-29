@@ -397,6 +397,27 @@ pub enum UploadPayload {
         /// Number of referenced media items (0 for text-only).
         media_count: i32,
     },
+    /// Pre-send edited photo/file with spoiler and caption placement options (`M02`).
+    EditedMedia {
+        /// Target chat.
+        chat: ChatId,
+        /// Final filename.
+        file_name: String,
+        /// Final MIME type.
+        mime_type: String,
+        /// Optional Markdown caption.
+        caption: String,
+        /// Optional reply/quote header.
+        reply_to: Option<enums::InputReplyTo>,
+        /// Client random correlation ID.
+        random_id: i64,
+        /// Compressed photo vs uncompressed original file.
+        delivery: crate::MediaDeliveryFormat,
+        /// Spoiler veil setting.
+        spoiler: crate::MediaSpoilerMode,
+        /// Caption below vs above media (`invert_media`).
+        caption_placement: crate::CaptionPlacement,
+    },
 }
 
 /// Completed upload descriptor ready to be sent via `messages.sendMedia` or `messages.sendEncryptedFile`.
@@ -1270,7 +1291,8 @@ impl MediaQueue {
             | UploadPayload::ProfileMedia { .. }
             | UploadPayload::StoryMedia(_)
             | UploadPayload::CreateStickerPack { .. }
-            | UploadPayload::HistoryImport { .. } => {
+            | UploadPayload::HistoryImport { .. }
+            | UploadPayload::EditedMedia { .. } => {
                 let input_file = if finished.is_big {
                     enums::InputFile::Big(types::InputFileBig {
                         id: finished.file_id,

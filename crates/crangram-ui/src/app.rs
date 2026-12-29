@@ -238,6 +238,9 @@ fn AuthorizedShell(
     colors: CrangramPalette,
 ) {
     let messages = viewModel((), |_| AppMessages::default());
+    let media_editor_vm = viewModel((), move |_| {
+        crate::presentation::MediaEditorViewModel::new(services.get().telegram.clone())
+    });
     let media_vm = viewModel((), move |scope| {
         MediaPlayerViewModel::new(scope, services.get().telegram.clone())
     });
@@ -410,7 +413,19 @@ fn AuthorizedShell(
             };
             let mime_type = meta.mime_type.unwrap_or_else(|| mime.into());
             match handle.read_all().await {
-                Ok(bytes) => repo.dispatch(dest.send(options, file_name, mime_type, bytes)),
+                Ok(bytes) => {
+                    if let AttachmentTarget::MediaEditor(draft_target, reply) = dest {
+                        media_editor_vm.get().on_open(
+                            draft_target,
+                            reply,
+                            file_name,
+                            mime_type,
+                            bytes,
+                        );
+                    } else {
+                        repo.dispatch(dest.send(options, file_name, mime_type, bytes));
+                    }
+                }
                 Err(err) => log::warn!("failed to read picked attachment: {err}"),
             }
         });
@@ -434,6 +449,23 @@ fn AuthorizedShell(
                 }
                 AttachmentKind::File => picker.with_title("Choose file"),
             });
+        }
+        AppEvent::PickEditedMedia(draft_target, reply) => {
+            if attachment.is_in_flight() {
+                return;
+            }
+            pick_target.set(Some((
+                AttachmentTarget::MediaEditor(draft_target, reply),
+                AttachmentOptions::default(),
+            )));
+            attachment.launch(
+                FilePickerOptions::default()
+                    .with_title("Edit photo before sending")
+                    .with_filter(FileFilter::new(
+                        "Images",
+                        &["jpg", "jpeg", "png", "webp", "bmp"],
+                    )),
+            );
         }
         AppEvent::PickContactPhoto { user_id, action } => {
             if attachment.is_in_flight() {
@@ -552,6 +584,10 @@ fn AuthorizedShell(
             media_vm.get().on_close_video();
             return true;
         }
+        if media_editor_vm.get().session().value().is_some() {
+            media_editor_vm.get().on_close();
+            return true;
+        }
         if glass_vm.get().state().value().panel != GlassPanel::Closed {
             glass_vm.get().on_show(GlassPanel::Closed);
             return true;
@@ -657,6 +693,7 @@ fn AuthorizedShell(
             );
 
             VideoPlayerSlot(media_vm, colors);
+            crate::media_editor_dialog::MediaEditorSlot(media_editor_vm, colors);
             ChatInfoSlot(services, messages, media_vm, colors);
             crate::chat_stats_dialog::ChatStatsSlot(services, colors);
             crate::community_discovery_dialog::CommunityDiscoverySlot(services, colors);
