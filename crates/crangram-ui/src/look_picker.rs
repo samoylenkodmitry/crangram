@@ -56,7 +56,7 @@ pub(crate) fn LookPicker(vm: Handle<SettingsViewModel>, palette: CrangramPalette
                 move || {
                     for tint in GlassTint::ALL {
                         key(tint as usize, move || {
-                            TintSwatch(vm, tint, look.tint, palette)
+                            TintSwatch(vm, tint, look.tint, palette);
                         });
                     }
                 },

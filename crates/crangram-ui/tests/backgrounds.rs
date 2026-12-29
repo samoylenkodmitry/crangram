@@ -214,6 +214,14 @@ fn a_button_and_a_scroll_turn_no_tile() {
     assert_eq!(screen.turned(), [], "a button");
 }
 
+#[test]
+fn a_tap_on_a_message_turns_no_tile() {
+    let mut screen = app("backdrop = tiles");
+    assert!(screen.robot.find_by_text(SENT).click(), "no message");
+    screen.settle();
+    assert_eq!(screen.turned(), [], "a message");
+}
+
 // The app draws with Vulkan, Metal, Direct3D or OpenGL. The last one refuses most.
 #[test]
 fn every_background_is_a_shader_that_opengl_takes() {
