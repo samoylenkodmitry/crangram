@@ -148,7 +148,8 @@ pub(crate) fn PickerDialog(
                     22.0,
                     palette,
                 );
-                content(panel.vertical_scroll(scroll, false));
+                // The scrim must ignore taps on labels and disabled actions inside the sheet.
+                content(panel.clickable(|_| {}).vertical_scroll(scroll, false));
             });
         });
     });

@@ -666,51 +666,62 @@ impl RichText {
         if !entities.iter().any(is_quote) {
             return;
         }
-        // The unchanged prefix and suffix delimit the replacement in each
-        // string. Count full scalars to avoid splitting a UTF-8 code point.
-        let prefix = original
-            .chars()
-            .zip(self.text.chars())
-            .take_while(|(a, b)| a == b)
-            .map(|(c, _)| c.len_utf8())
-            .sum::<usize>();
-        let suffix = original[prefix..]
-            .chars()
-            .rev()
-            .zip(self.text[prefix..].chars().rev())
-            .take_while(|(a, b)| a == b)
-            .map(|(c, _)| c.len_utf8())
-            .sum::<usize>();
-        let before = original.len() - suffix;
-        let after = self.text.len() - suffix;
-        for span in entities.iter().filter(|s| is_quote(s)) {
-            if original.get(span.start..span.end).is_none() {
-                continue;
-            }
-            let (start, end) = if span.end <= prefix {
-                (span.start, span.end)
-            } else if span.start >= before {
-                (after + (span.start - before), after + (span.end - before))
-            } else if span.start <= prefix && span.end >= before {
-                (span.start, after + (span.end - before))
-            } else {
-                // Edits crossing a boundary do not turn unrelated prose into a quote.
-                continue;
-            };
-            if start < end
-                && !self
-                    .entities
-                    .iter()
-                    .any(|s| is_quote(s) && s.start < end && start < s.end)
+        for span in edited_spans(original, &self.text, entities).filter(is_quote) {
+            if !self
+                .entities
+                .iter()
+                .any(|s| is_quote(s) && s.start < span.end && span.start < s.end)
             {
-                self.entities.push(TextSpan {
-                    start,
-                    end,
-                    kind: span.kind.clone(),
-                });
+                self.entities.push(span);
             }
         }
         self.entities
             .sort_by_key(|span| (span.start, std::cmp::Reverse(span.end)));
     }
+}
+
+/// Remaps spans around one plain text replacement on Unicode scalar boundaries.
+pub(crate) fn edited_spans<'a>(
+    original: &'a str,
+    replacement: &'a str,
+    entities: &'a [TextSpan],
+) -> impl Iterator<Item = TextSpan> + 'a {
+    // The unchanged prefix and suffix delimit the replacement in each
+    // string. Count full scalars to avoid splitting a UTF-8 code point.
+    let prefix = original
+        .chars()
+        .zip(replacement.chars())
+        .take_while(|(a, b)| a == b)
+        .map(|(c, _)| c.len_utf8())
+        .sum::<usize>();
+    let suffix = original[prefix..]
+        .chars()
+        .rev()
+        .zip(replacement[prefix..].chars().rev())
+        .take_while(|(a, b)| a == b)
+        .map(|(c, _)| c.len_utf8())
+        .sum::<usize>();
+    let before = original.len() - suffix;
+    let after = replacement.len() - suffix;
+    entities.iter().filter_map(move |span| {
+        original.get(span.start..span.end)?;
+        let (start, end) = if span.end <= prefix {
+            (span.start, span.end)
+        } else if span.start >= before {
+            (after + (span.start - before), after + (span.end - before))
+        } else if matches!(span.kind, TextStyleKind::Link(_)) {
+            // A changed label must not silently point at its previous URL.
+            return None;
+        } else if span.start <= prefix && span.end >= before {
+            (span.start, after + (span.end - before))
+        } else {
+            // Edits crossing a boundary do not turn unrelated prose into a quote.
+            return None;
+        };
+        (start < end).then(|| TextSpan {
+            start,
+            end,
+            kind: span.kind.clone(),
+        })
+    })
 }

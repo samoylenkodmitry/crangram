@@ -4,6 +4,7 @@ mod comments;
 mod downloads;
 mod member_directory;
 mod notifications;
+mod outbox_edits;
 mod photos;
 mod pinned_list;
 mod quotes;

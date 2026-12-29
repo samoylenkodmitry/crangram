@@ -3,27 +3,33 @@
 use std::sync::Arc;
 
 use crangram_client::{
-    OutboxStatus, ScheduleDate, ScheduledMessage, ScheduledOutbox, TopicHistory,
+    OutboxStatus, ScheduleDate, ScheduledField, ScheduledMessage, ScheduledOutbox, TopicHistory,
     client::DraftTarget,
 };
 use cranpose::{
     prelude::{
         Alignment, Box, BoxSpec, Column, ColumnSpec, LazyColumn, LazyColumnSpec, LazyItems,
-        LazyListScope, LinearArrangement, Modifier, Row, RowSpec, Text, TextWithOptions,
-        VerticalAlignment, composable, key, rememberLazyListState,
+        LazyListScope, LinearArrangement, Modifier, Row, RowSpec, Text, TextFieldState,
+        TextWithOptions, VerticalAlignment, composable, key, remember, rememberLazyListState,
+        rememberMutableStateOf,
     },
     text::FontWeight,
     widgets::{FlowRow, FlowSpec},
 };
-use cranpose_coroflow::{Handle, StateFlowCollect, ViewModelStoreOwner, viewModel};
+use cranpose_coroflow::{
+    CollectFlow, Handle, StateFlowCollect, ViewModelStoreOwner, snapshotFlow, viewModel,
+};
 
 use crate::{
     data::AppServices,
     icons::{IconButtonSpec, IconKind, VectorIconButton},
     presentation::{OutboxViewModel, Selection},
-    schedule_picker::{SchedulePicker, delivery_label},
+    schedule_picker::{PickerDialog, SchedulePicker, delivery_label},
     theme::{CrangramPalette, text_style},
-    widgets::{CrangramVerticalScrollbar, PillButton, PillButtonEnabled, single_line_options},
+    widgets::{
+        CrangramVerticalScrollbar, InputFieldSpec, PillButton, PillButtonEnabled, StyledTextField,
+        single_line_options,
+    },
 };
 
 #[composable]
@@ -67,7 +73,9 @@ pub(crate) fn ScheduledSlot(services: Handle<AppServices>, palette: CrangramPale
                 .collectAsStateWithLifecycle()
                 .get()
                 .filter(|s| view.messages.contains(s.message()));
-            if let Some(Selection::Reschedule(row)) = &selection {
+            if let Some(Selection::Edit(row)) = &selection {
+                key(row.id, || EditContent(row, &view.status, palette, vm));
+            } else if let Some(Selection::Reschedule(row)) = &selection {
                 let initial = match row.date {
                     ScheduleDate::At(at) => Some(at),
                     ScheduleDate::WhenOnline => None,
@@ -241,13 +249,7 @@ fn ScheduledRow(
     palette: CrangramPalette,
     vm: Handle<OutboxViewModel>,
 ) {
-    let mut date = match row.date {
-        ScheduleDate::At(at) => delivery_label(at),
-        ScheduleDate::WhenOnline => "When online".to_string(),
-    };
-    if row.repeat_period.is_some() {
-        date.push_str(" · Repeats");
-    }
+    let date = schedule_label(row.date, row.repeat_period);
     Column(
         crate::glass::row(
             Modifier::empty()
@@ -301,6 +303,22 @@ fn ScheduledRow(
                             );
                         } else {
                             let id = item.id.0;
+                            if let Some(body) = &item.body {
+                                let original = item.clone();
+                                let title = match body.field {
+                                    ScheduledField::Text => "Edit text",
+                                    ScheduledField::Caption => "Edit caption",
+                                };
+                                PillButton(
+                                    title.into(),
+                                    palette.accent_soft,
+                                    palette.accent_text,
+                                    Modifier::empty().test_tag(format!("scheduled-content-{id}")),
+                                    move || {
+                                        vm.get().on_select(Some(Selection::Edit(original.clone())));
+                                    },
+                                );
+                            }
                             let send = item.clone();
                             let edit = item.clone();
                             let delete = item.clone();
@@ -334,4 +352,118 @@ fn ScheduledRow(
             }
         },
     );
+}
+
+fn schedule_label(date: ScheduleDate, repeat_period: Option<i32>) -> String {
+    let mut label = match date {
+        ScheduleDate::At(at) => delivery_label(at),
+        ScheduleDate::WhenOnline => "When online".into(),
+    };
+    if let Some(period) = repeat_period {
+        label.push_str(" · ");
+        label.push_str(crate::presentation::repeat_label(period));
+    }
+    label
+}
+
+#[composable]
+fn EditContent(
+    row: &ScheduledMessage,
+    status: &OutboxStatus,
+    palette: CrangramPalette,
+    vm: Handle<OutboxViewModel>,
+) {
+    let Some(body) = row.body.as_ref() else {
+        return;
+    };
+    let field = remember(|| TextFieldState::new(body.text.as_ref())).with(|s| *s);
+    let valid = rememberMutableStateOf(|| false);
+    let content = body.clone();
+    CollectFlow(field, snapshotFlow(move || field.text()), move |text| {
+        valid.set(content.accepts(&text));
+    });
+    let title = match body.field {
+        ScheduledField::Text => "Edit scheduled text",
+        ScheduledField::Caption => "Edit caption",
+    };
+    let (date, repeat_period) = (row.date, row.repeat_period);
+    let ready = *status == OutboxStatus::Ready;
+    let failed = matches!(status, OutboxStatus::Failed(_));
+    let cancel = move || vm.get().on_select(None);
+    PickerDialog(palette, cancel, move |panel| {
+        Column(
+            panel.padding(14.0).test_tag("scheduled-editor"),
+            ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
+            move || {
+                Text(
+                    title,
+                    Modifier::empty(),
+                    text_style(18.0, FontWeight::BOLD, palette.text_primary),
+                );
+                Text(
+                    schedule_label(date, repeat_period),
+                    Modifier::empty(),
+                    text_style(13.0, FontWeight::MEDIUM, palette.accent_text),
+                );
+                StyledTextField(
+                    field,
+                    InputFieldSpec::multiline("Message", 6),
+                    Modifier::empty()
+                        .fill_max_width()
+                        .test_tag("scheduled-body"),
+                    palette,
+                );
+                if !ready {
+                    Text(
+                        if failed {
+                            "Edit not confirmed. Refresh before retrying."
+                        } else {
+                            "Waiting for Telegram…"
+                        },
+                        Modifier::empty(),
+                        text_style(
+                            13.0,
+                            FontWeight::MEDIUM,
+                            if failed {
+                                palette.danger_red
+                            } else {
+                                palette.text_secondary
+                            },
+                        ),
+                    );
+                }
+                Row(
+                    Modifier::empty().fill_max_width(),
+                    RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(8.0)),
+                    move || {
+                        PillButton(
+                            "Cancel".into(),
+                            palette.surface,
+                            palette.text_secondary,
+                            Modifier::empty().test_tag("scheduled-cancel"),
+                            cancel,
+                        );
+                        if failed {
+                            PillButton(
+                                "Refresh".into(),
+                                palette.accent_soft,
+                                palette.accent_text,
+                                Modifier::empty().test_tag("scheduled-refresh"),
+                                move || vm.get().on_refresh(),
+                            );
+                        } else {
+                            PillButtonEnabled(
+                                "Save".into(),
+                                palette.accent,
+                                palette.text_on_accent,
+                                ready && valid.get(),
+                                Modifier::empty().test_tag("scheduled-save"),
+                                move || vm.get().on_edit(field.text()),
+                            );
+                        }
+                    },
+                );
+            },
+        );
+    });
 }

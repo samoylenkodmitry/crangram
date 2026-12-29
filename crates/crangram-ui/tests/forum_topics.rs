@@ -438,6 +438,7 @@ fn the_schedule_labels_its_topic_and_drops_stale_confirmation_on_switch() {
             id: ScheduledId(6),
             date: ScheduleDate::At(100),
             text: "Reminder".into(),
+            body: None,
             repeat_period: None,
             invert_media: false,
         });

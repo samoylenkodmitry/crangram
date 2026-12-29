@@ -9,6 +9,7 @@ use crate::data::TelegramRepository;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Selection {
+    Edit(ScheduledMessage),
     SendNow(ScheduledMessage),
     Delete(ScheduledMessage),
     Reschedule(ScheduledMessage),
@@ -17,7 +18,7 @@ pub(crate) enum Selection {
 impl Selection {
     pub(crate) fn message(&self) -> &ScheduledMessage {
         match self {
-            Self::SendNow(row) | Self::Delete(row) | Self::Reschedule(row) => row,
+            Self::Edit(row) | Self::SendNow(row) | Self::Delete(row) | Self::Reschedule(row) => row,
         }
     }
 }
@@ -52,8 +53,32 @@ impl OutboxViewModel {
     }
 
     pub(crate) fn on_refresh(&self) {
-        self.selection.set(None);
+        if !matches!(self.selection.value(), Some(Selection::Edit(_))) {
+            self.selection.set(None);
+        }
         self.dispatch(ScheduledAction::Refresh);
+    }
+
+    fn ready(&self, row: &ScheduledMessage) -> bool {
+        self.telegram.outbox().value().is_some_and(|view| {
+            view.chat == self.target.chat
+                && view.topic_id == self.target.topic_id
+                && view.status == OutboxStatus::Ready
+                && view.messages.contains(row)
+        })
+    }
+
+    pub(crate) fn on_edit(&self, text: String) {
+        if let Some(Selection::Edit(original)) = self.selection.value()
+            && original
+                .body
+                .as_ref()
+                .is_some_and(|body| body.accepts(&text))
+            && self.ready(&original)
+        {
+            // Keep the field until Telegram replaces the original. A failed save can be retried.
+            self.dispatch(ScheduledAction::Edit { original, text });
+        }
     }
 
     pub(crate) fn on_confirm(&self, time: Option<i32>) {
@@ -61,12 +86,7 @@ impl OutboxViewModel {
             return;
         };
         self.selection.set(None);
-        if !self.telegram.outbox().value().is_some_and(|view| {
-            view.chat == self.target.chat
-                && view.topic_id == self.target.topic_id
-                && view.status == OutboxStatus::Ready
-                && view.messages.contains(choice.message())
-        }) {
+        if !self.ready(choice.message()) {
             return;
         }
         let id = choice.message().id;
@@ -87,5 +107,24 @@ impl OutboxViewModel {
             self.telegram
                 .dispatch(ClientCommand::Scheduled(self.target.chat, action));
         }
+    }
+}
+
+/// Telegram encodes recurring schedules as fixed intervals in seconds.
+/// See <https://core.telegram.org/api/scheduled-messages#repeating-scheduled-messages>.
+pub(crate) fn repeat_label(seconds: i32) -> &'static str {
+    const DAY: i32 = 24 * 60 * 60;
+    if seconds % DAY != 0 {
+        return "Repeats";
+    }
+    match seconds / DAY {
+        1 => "Daily",
+        7 => "Weekly",
+        14 => "Every two weeks",
+        30 => "Monthly",
+        91 => "Every three months",
+        182 => "Twice a year",
+        365 => "Yearly",
+        _ => "Repeats",
     }
 }
