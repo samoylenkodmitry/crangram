@@ -917,6 +917,7 @@ pub fn parse_entities(text: &str, entities: &[enums::MessageEntity]) -> Vec<Text
             }
             enums::MessageEntity::Mention(e) => (e.offset, e.length, TextStyleKind::Mention),
             enums::MessageEntity::Hashtag(e) => (e.offset, e.length, TextStyleKind::Hashtag),
+            enums::MessageEntity::Cashtag(e) => (e.offset, e.length, TextStyleKind::Cashtag),
             enums::MessageEntity::Blockquote(e) => (
                 e.offset,
                 e.length,

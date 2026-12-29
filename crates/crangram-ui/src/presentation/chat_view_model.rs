@@ -112,6 +112,8 @@ fn build_chat_state(
 }
 
 pub(crate) struct ChatViewModel {
+    chat: ChatId,
+    pending_tag: MutableStateFlow<Option<String>>,
     telegram: TelegramRepository,
     messages: Rc<AppMessages>,
     discussion_target: Option<DiscussionTarget>,
@@ -232,6 +234,8 @@ impl ChatViewModel {
         });
 
         Self {
+            chat: chat_id,
+            pending_tag: MutableStateFlow::new(None),
             telegram,
             messages,
             discussion_target,
@@ -664,8 +668,28 @@ impl ChatViewModel {
         });
     }
 
-    pub(crate) fn on_search_hashtag(&self, hashtag: String) {
-        self.messages.send(AppEvent::SearchQuery(hashtag));
+    pub(crate) fn on_search_tag(&self, tag: String) {
+        if self.discussion_target.is_some() {
+            // The comment overlay has its own history and no chat search bar.
+            self.messages.send(AppEvent::SearchQuery(tag));
+            return;
+        }
+        if self.telegram.active_chat().value() != Some(self.chat) {
+            return;
+        }
+        self.pending_tag.set(Some(tag.clone()));
+        self.on_open_search(self.chat);
+        self.on_search_filters(self.chat, tag, SearchFilters::default());
+    }
+
+    pub(crate) fn pending_tag(&self) -> StateFlow<Option<String>> {
+        self.pending_tag.as_state_flow()
+    }
+
+    pub(crate) fn on_tag_shown(&self, tag: &str) {
+        if self.pending_tag.value().as_deref() == Some(tag) {
+            self.pending_tag.set(None);
+        }
     }
 
     pub(crate) fn on_open_telegram_link(&self, link: String) {
@@ -965,6 +989,7 @@ impl ChatViewModel {
     pub(crate) fn on_close_search(&self, chat: ChatId) {
         if self.search_open.value() {
             self.search_open.set(false);
+            self.pending_tag.set(None);
             self.applied_search.set(ChatQuery::default());
             self.telegram.dispatch(ClientCommand::SearchChatMessages {
                 chat,
