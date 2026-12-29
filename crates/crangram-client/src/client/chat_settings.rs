@@ -782,6 +782,18 @@ pub(crate) fn on_toggle_no_forwards_result(
     c.mark_dirty_slices(DirtySlices::CHAT_INFO.union(DirtySlices::MESSAGES));
 }
 
+pub(crate) fn record_own_protection(
+    c: &mut TelegramClient,
+    extracted: &crate::updates::ExtractedMessage,
+) {
+    let msg_key = (extracted.chat.stable_key(), extracted.message.id);
+    if extracted.own_protected {
+        c.individually_protected_messages.insert(msg_key);
+    } else {
+        c.individually_protected_messages.remove(&msg_key);
+    }
+}
+
 pub(crate) fn sync_chat_message_protection(
     c: &mut TelegramClient,
     chat: ChatId,
@@ -801,6 +813,7 @@ pub(crate) fn sync_chat_message_protection(
             }
         }
     }
+    super::discussion::sync_chat_protection(c, chat, protection);
     if changed && c.active_chat == Some(chat) {
         c.mark_dirty_slices(DirtySlices::MESSAGES);
     }

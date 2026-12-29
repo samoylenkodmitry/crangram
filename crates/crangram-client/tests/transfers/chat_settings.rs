@@ -4,7 +4,8 @@
 use std::sync::{Arc, Mutex};
 
 use crangram_client::{
-    ChatId, ClientCommand, EditableChatKind, UsernameCheckState, validate_public_username,
+    ChatId, ClientCommand, DiscussionAction, DiscussionTarget, EditableChatKind,
+    UsernameCheckState, validate_public_username,
 };
 use crangram_tl::{
     TlDeserialize, TlSerialize,
@@ -16,8 +17,8 @@ use crangram_tl::{
                 UpdateUsername,
             },
             messages::{
-                EditChatAbout, EditChatTitle, GetDialogs, GetFullChat, GetHistory, MigrateChat,
-                ToggleNoForwards,
+                EditChatAbout, EditChatTitle, GetDialogs, GetDiscussionMessage, GetFullChat,
+                GetHistory, GetReplies, MigrateChat, ToggleNoForwards,
             },
         },
         types,
@@ -1144,4 +1145,446 @@ fn chat_settings_toggle_protection_updates_loaded_messages_and_preserves_per_mes
     }));
     assert!(!msg_protected(&app.client, 10));
     assert!(msg_protected(&app.client, 11));
+}
+
+#[test]
+fn chat_settings_toggle_protection_updates_open_discussion_rows_and_root_by_peer_id() {
+    let channel_id = 720i64;
+    let group_id = 721i64;
+    let channel_rec = sample_channel(channel_id, 72_000, "News Channel", true, false, None);
+    let group_rec = sample_channel(group_id, 72_100, "News Discussion", false, true, None);
+
+    let make_msg = move |peer_id: i64,
+                         id: i32,
+                         text: &str,
+                         noforwards: bool,
+                         replies: Option<types::MessageReplies>| {
+        enums::Message::Message(Box::new(types::Message {
+            out: false,
+            mentioned: false,
+            media_unread: false,
+            silent: false,
+            post: peer_id == channel_id,
+            from_scheduled: false,
+            legacy: false,
+            edit_hide: false,
+            pinned: false,
+            noforwards,
+            invert_media: false,
+            offline: false,
+            video_processing_pending: false,
+            paid_suggested_post_stars: false,
+            paid_suggested_post_ton: false,
+            id,
+            from_id: None,
+            from_boosts_applied: None,
+            from_rank: None,
+            peer_id: enums::Peer::Channel(types::PeerChannel {
+                channel_id: peer_id,
+            }),
+            saved_peer_id: None,
+            fwd_from: None,
+            via_bot_id: None,
+            via_business_bot_id: None,
+            reply_to: None,
+            date: 1_700_000_000 + id,
+            message: text.into(),
+            media: None,
+            reply_markup: None,
+            entities: None,
+            views: None,
+            forwards: None,
+            replies,
+            edit_date: None,
+            post_author: None,
+            grouped_id: None,
+            reactions: None,
+            restriction_reason: None,
+            ttl_period: None,
+            quick_reply_shortcut_id: None,
+            effect: None,
+            factcheck: None,
+            report_delivery_until_date: None,
+            paid_message_stars: None,
+            suggested_post: None,
+            schedule_repeat_period: None,
+            summary_from_language: None,
+            rich_message: None,
+            guestchat_via_from: None,
+        }))
+    };
+
+    let ch_copy = channel_rec;
+    let gr_copy = group_rec;
+    let mut app = SignedIn::new(move |data| {
+        if let Ok(req) = GetDialogs::from_bytes(data)
+            && req.folder_id != Some(1)
+        {
+            return Reply::Result(
+                enums::messages::Dialogs::Dialogs(Box::new(types::messages::Dialogs {
+                    dialogs: vec![
+                        enums::Dialog::Dialog(Box::new(types::Dialog {
+                            pinned: false,
+                            unread_mark: false,
+                            view_forum_as_messages: false,
+                            spam: false,
+                            peer: enums::Peer::Channel(types::PeerChannel { channel_id }),
+                            top_message: 11,
+                            read_inbox_max_id: 11,
+                            read_outbox_max_id: 11,
+                            unread_count: 0,
+                            unread_mentions_count: 0,
+                            unread_reactions_count: 0,
+                            unread_poll_votes_count: 0,
+                            notify_settings: types::PeerNotifySettings {
+                                show_previews: None,
+                                silent: None,
+                                mute_until: None,
+                                ios_sound: None,
+                                android_sound: None,
+                                other_sound: None,
+                                stories_muted: None,
+                                stories_hide_sender: None,
+                                stories_ios_sound: None,
+                                stories_android_sound: None,
+                                stories_other_sound: None,
+                            },
+                            pts: Some(1),
+                            draft: None,
+                            folder_id: None,
+                            ttl_period: None,
+                        })),
+                        enums::Dialog::Dialog(Box::new(types::Dialog {
+                            pinned: false,
+                            unread_mark: false,
+                            view_forum_as_messages: false,
+                            spam: false,
+                            peer: enums::Peer::Channel(types::PeerChannel {
+                                channel_id: group_id,
+                            }),
+                            top_message: 101,
+                            read_inbox_max_id: 101,
+                            read_outbox_max_id: 101,
+                            unread_count: 0,
+                            unread_mentions_count: 0,
+                            unread_reactions_count: 0,
+                            unread_poll_votes_count: 0,
+                            notify_settings: types::PeerNotifySettings {
+                                show_previews: None,
+                                silent: None,
+                                mute_until: None,
+                                ios_sound: None,
+                                android_sound: None,
+                                other_sound: None,
+                                stories_muted: None,
+                                stories_hide_sender: None,
+                                stories_ios_sound: None,
+                                stories_android_sound: None,
+                                stories_other_sound: None,
+                            },
+                            pts: Some(1),
+                            draft: None,
+                            folder_id: None,
+                            ttl_period: None,
+                        })),
+                    ],
+                    messages: vec![],
+                    topics: None,
+                    chats: vec![ch_copy.clone(), gr_copy.clone()],
+                    users: vec![],
+                }))
+                .to_bytes(),
+            );
+        }
+
+        if GetHistory::from_bytes(data).is_ok() {
+            let replies_info = types::MessageReplies {
+                comments: true,
+                channel_id: Some(group_id),
+                replies: 2,
+                replies_pts: 1,
+                recent_repliers: None,
+                max_id: None,
+                read_max_id: None,
+            };
+            return Reply::Result(
+                enums::messages::Messages::ChannelMessages(Box::new(
+                    types::messages::ChannelMessages {
+                        inexact: false,
+                        pts: 1,
+                        count: 2,
+                        offset_id_offset: None,
+                        messages: vec![
+                            make_msg(channel_id, 10, "Channel post", false, Some(replies_info)),
+                            make_msg(channel_id, 11, "Private post", true, None),
+                        ],
+                        topics: vec![],
+                        chats: vec![ch_copy.clone(), gr_copy.clone()],
+                        users: vec![],
+                    },
+                ))
+                .to_bytes(),
+            );
+        }
+
+        if GetDiscussionMessage::from_bytes(data).is_ok() {
+            return Reply::Result(
+                types::messages::DiscussionMessage {
+                    messages: vec![make_msg(group_id, 50, "Forwarded root", false, None)],
+                    max_id: Some(101),
+                    read_inbox_max_id: Some(101),
+                    read_outbox_max_id: Some(101),
+                    unread_count: 0,
+                    chats: vec![ch_copy.clone(), gr_copy.clone()],
+                    users: vec![],
+                }
+                .to_bytes(),
+            );
+        }
+
+        if GetReplies::from_bytes(data).is_ok() {
+            return Reply::Result(
+                enums::messages::Messages::ChannelMessages(Box::new(
+                    types::messages::ChannelMessages {
+                        inexact: false,
+                        pts: 1,
+                        count: 2,
+                        offset_id_offset: None,
+                        messages: vec![
+                            make_msg(group_id, 100, "Ordinary comment", false, None),
+                            make_msg(group_id, 101, "Restricted comment", true, None),
+                        ],
+                        topics: vec![],
+                        chats: vec![ch_copy.clone(), gr_copy.clone()],
+                        users: vec![],
+                    },
+                ))
+                .to_bytes(),
+            );
+        }
+
+        if let Ok(req) = GetFullChannel::from_bytes(data) {
+            let cid = match req.channel {
+                enums::InputChannel::InputChannel(ic) => ic.channel_id,
+                _ => channel_id,
+            };
+            let chat_obj = if cid == channel_id {
+                ch_copy.clone()
+            } else {
+                gr_copy.clone()
+            };
+            return Reply::Result(
+                types::messages::ChatFull {
+                    full_chat: enums::ChatFull::ChannelFull(Box::new(types::ChannelFull {
+                        can_view_participants: true,
+                        can_set_username: true,
+                        can_set_stickers: false,
+                        hidden_prehistory: false,
+                        can_set_location: false,
+                        has_scheduled: false,
+                        can_view_stats: false,
+                        blocked: false,
+                        can_delete_channel: true,
+                        antispam: false,
+                        participants_hidden: false,
+                        translations_disabled: false,
+                        stories_pinned_available: false,
+                        view_forum_as_messages: false,
+                        restricted_sponsored: false,
+                        can_view_revenue: false,
+                        paid_media_allowed: false,
+                        can_view_stars_revenue: false,
+                        paid_reactions_available: false,
+                        stargifts_available: false,
+                        paid_messages_available: false,
+                        has_welcome_messages: false,
+                        id: cid,
+                        about: String::new(),
+                        participants_count: Some(10),
+                        admins_count: None,
+                        kicked_count: None,
+                        banned_count: None,
+                        online_count: None,
+                        read_inbox_max_id: 0,
+                        read_outbox_max_id: 0,
+                        unread_count: 0,
+                        chat_photo: enums::Photo::Empty(types::PhotoEmpty { id: 0 }),
+                        notify_settings: types::PeerNotifySettings {
+                            show_previews: None,
+                            silent: None,
+                            mute_until: None,
+                            ios_sound: None,
+                            android_sound: None,
+                            other_sound: None,
+                            stories_muted: None,
+                            stories_hide_sender: None,
+                            stories_ios_sound: None,
+                            stories_android_sound: None,
+                            stories_other_sound: None,
+                        },
+                        exported_invite: None,
+                        bot_info: vec![],
+                        migrated_from_chat_id: None,
+                        migrated_from_max_id: None,
+                        pinned_msg_id: None,
+                        stickerset: None,
+                        available_min_id: None,
+                        folder_id: None,
+                        linked_chat_id: (cid == channel_id).then_some(group_id),
+                        location: None,
+                        slowmode_seconds: None,
+                        slowmode_next_send_date: None,
+                        stats_dc: None,
+                        pts: 1,
+                        call: None,
+                        ttl_period: None,
+                        pending_suggestions: None,
+                        groupcall_default_join_as: None,
+                        theme_emoticon: None,
+                        requests_pending: None,
+                        recent_requesters: None,
+                        default_send_as: None,
+                        available_reactions: None,
+                        reactions_limit: None,
+                        stories: None,
+                        wallpaper: None,
+                        boosts_applied: None,
+                        boosts_unrestrict: None,
+                        emojiset: None,
+                        bot_verification: None,
+                        send_paid_messages_stars: None,
+                        main_tab: None,
+                        guard_bot_id: None,
+                        share_theme: None,
+                        stargifts_count: None,
+                    })),
+                    chats: vec![chat_obj],
+                    users: vec![],
+                }
+                .to_bytes(),
+            );
+        }
+
+        if ToggleNoForwards::from_bytes(data).is_ok() {
+            return Reply::Result(empty_updates_bytes());
+        }
+
+        Reply::Silence
+    });
+
+    assert!(app.tick_until(|c| c.snapshot_ref().dialogs.len() >= 2));
+    let channel = ChatId::Channel(channel_id);
+    let group = ChatId::Channel(group_id);
+
+    // 1. Load channel posts and open the discussion for post 10.
+    app.client.dispatch(ClientCommand::OpenChat(Some(channel)));
+    app.client.tick();
+    assert!(app.tick_until(|c| c.snapshot_ref().active_messages.len() == 2));
+
+    let target = DiscussionTarget {
+        channel_id,
+        post_id: Some(10),
+    };
+    app.client
+        .dispatch(ClientCommand::Discussion(target, DiscussionAction::Open));
+    app.client.tick();
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .discussion
+            .as_ref()
+            .is_some_and(|d| d.messages.len() == 2 && !d.root_messages.is_empty())
+    }));
+
+    let comment_protected = |c: &crangram_client::TelegramClient, id: i64| -> bool {
+        c.snapshot_ref()
+            .discussion
+            .as_ref()
+            .expect("discussion open")
+            .messages
+            .iter()
+            .find(|m| m.id == id)
+            .expect("comment present")
+            .protected
+    };
+    let root_protected = |c: &crangram_client::TelegramClient| -> bool {
+        c.snapshot_ref()
+            .discussion
+            .as_ref()
+            .expect("discussion open")
+            .root_messages
+            .iter()
+            .find(|m| m.id == 10)
+            .expect("root present")
+            .protected
+    };
+
+    assert!(!root_protected(&app.client));
+    assert!(!comment_protected(&app.client, 100));
+    assert!(comment_protected(&app.client, 101));
+
+    // 2. Toggle protection ON for the linked discussion group -> comments protect, channel-owned root stays unprotected.
+    app.client.dispatch(ClientCommand::OpenChatSettings(group));
+    app.client.tick();
+    assert!(app.tick_until(|c| {
+        let s = &c.snapshot_ref().chat_settings;
+        s.chat == Some(group) && s.loaded
+    }));
+    app.client.dispatch(ClientCommand::SetContentProtection {
+        chat: group,
+        protected: true,
+    });
+    app.client.tick();
+    assert!(app.tick_until(|c| {
+        let s = &c.snapshot_ref().chat_settings;
+        !s.busy && s.no_forwards
+    }));
+    assert!(comment_protected(&app.client, 100));
+    assert!(comment_protected(&app.client, 101));
+    assert!(!root_protected(&app.client));
+
+    // 3. Toggle protection OFF for the discussion group -> ordinary comment unprotects, individually restricted stays protected!
+    app.client.dispatch(ClientCommand::SetContentProtection {
+        chat: group,
+        protected: false,
+    });
+    app.client.tick();
+    assert!(app.tick_until(|c| {
+        let s = &c.snapshot_ref().chat_settings;
+        !s.busy && !s.no_forwards
+    }));
+    assert!(!comment_protected(&app.client, 100));
+    assert!(comment_protected(&app.client, 101));
+
+    // 4. Toggle protection ON then OFF for the channel -> open discussion root updates under channel peer ID without affecting group comments!
+    app.client
+        .dispatch(ClientCommand::OpenChatSettings(channel));
+    app.client.tick();
+    assert!(app.tick_until(|c| {
+        let s = &c.snapshot_ref().chat_settings;
+        s.chat == Some(channel) && s.loaded
+    }));
+    app.client.dispatch(ClientCommand::SetContentProtection {
+        chat: channel,
+        protected: true,
+    });
+    app.client.tick();
+    assert!(app.tick_until(|c| {
+        let s = &c.snapshot_ref().chat_settings;
+        !s.busy && s.no_forwards
+    }));
+    assert!(root_protected(&app.client));
+    assert!(!comment_protected(&app.client, 100));
+    assert!(comment_protected(&app.client, 101));
+
+    app.client.dispatch(ClientCommand::SetContentProtection {
+        chat: channel,
+        protected: false,
+    });
+    app.client.tick();
+    assert!(app.tick_until(|c| {
+        let s = &c.snapshot_ref().chat_settings;
+        !s.busy && !s.no_forwards
+    }));
+    assert!(!root_protected(&app.client));
+    assert!(comment_protected(&app.client, 101));
 }

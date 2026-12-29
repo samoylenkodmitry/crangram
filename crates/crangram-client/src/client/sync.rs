@@ -1513,12 +1513,7 @@ pub(crate) fn ingest_message(
     let Some(mut extracted) = extract_chat_message(msg, &c.users, &c.chats, now_secs) else {
         return;
     };
-    let msg_key = (extracted.chat.stable_key(), extracted.message.id);
-    if extracted.own_protected {
-        c.individually_protected_messages.insert(msg_key);
-    } else {
-        c.individually_protected_messages.remove(&msg_key);
-    }
+    super::chat_settings::record_own_protection(c, &extracted);
     if let enums::Message::Message(m) = msg
         && let Some(wp_id) = pending_webpage_id(m.media.as_ref())
     {
