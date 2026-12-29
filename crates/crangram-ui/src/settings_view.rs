@@ -1,6 +1,8 @@
 // Settings dialog showing account profile, edit profile, connection info, theme, and API credentials.
 
 mod blocked;
+mod websites;
+mod extended_profile;
 mod translation;
 
 use std::{rc::Rc, sync::Arc};
@@ -12,6 +14,7 @@ use cranpose::{
         Alignment, Box, BoxSpec, Column, ColumnSpec, ImeAction, KeyboardOptions, KeyboardType,
         LinearArrangement, Modifier, Point, Row, RowSpec, ScrollState, Text, TextFieldState,
         TextObfuscationMode, VerticalAlignment, composable, remember, rememberMutableStateOf,
+        window_insets,
     },
     text::FontWeight,
     widgets::{CircularProgressIndicator, DialogSpec},
@@ -45,6 +48,7 @@ pub(crate) fn SettingsDialog(
     let data = vm.get().ui_state().collectAsStateWithLifecycle().get();
     let show_api_editor = rememberMutableStateOf(|| false);
     let show_profile_editor = rememberMutableStateOf(|| false);
+    let show_extended_profile = rememberMutableStateOf(|| false);
     let reveal_api_id = rememberMutableStateOf(|| false);
     let show_sessions = rememberMutableStateOf(|| false);
     let show_translation = rememberMutableStateOf(|| false);
@@ -53,13 +57,19 @@ pub(crate) fn SettingsDialog(
     let confirm_logout = rememberMutableStateOf(|| false);
     let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
 
-    if vm
-        .get()
-        .showing_blocked()
-        .collectAsStateWithLifecycle()
-        .get()
-    {
-        blocked::BlockedDialog(vm, palette);
+    match vm.get().page().collectAsStateWithLifecycle().get() {
+        crate::presentation::SettingsPage::Blocked => return blocked::BlockedDialog(vm, palette),
+        crate::presentation::SettingsPage::Websites => {
+            return websites::WebsitesDialog(data.websites, vm, palette);
+        }
+        crate::presentation::SettingsPage::Overview => {}
+    }
+    if show_extended_profile.get() {
+        extended_profile::ExtendedProfileDialog(
+            services,
+            palette,
+            Callback::new(move || show_extended_profile.set(false)),
+        );
         return;
     }
     if show_translation.get() {
@@ -186,6 +196,24 @@ pub(crate) fn SettingsDialog(
                                     .fill_max_width()
                                     .test_tag("settings-blocked"),
                                 move || vm.get().on_open_blocked(),
+                            );
+                            PillButton(
+                                "Connected websites".into(),
+                                palette.surface,
+                                palette.accent_text,
+                                Modifier::empty()
+                                    .fill_max_width()
+                                    .test_tag("settings-websites"),
+                                move || vm.get().on_open_websites(),
+                            );
+                            PillButton(
+                                "Extended Profile".into(),
+                                palette.surface,
+                                palette.accent_text,
+                                Modifier::empty()
+                                    .fill_max_width()
+                                    .test_tag("settings-extended-profile"),
+                                move || show_extended_profile.set(true),
                             );
                             PillButton(
                                 "Language & Translation".into(),
@@ -1022,4 +1050,67 @@ fn ApiReconfigCard(
             );
         },
     );
+}
+
+#[composable]
+fn AccountPage(
+    title: &'static str,
+    back_tag: &'static str,
+    vm: Handle<SettingsViewModel>,
+    palette: CrangramPalette,
+    content: impl Fn() + Clone + 'static,
+) {
+    cranpose_coroflow::ViewModelStoreOwner(move || {
+        let content = content.clone();
+        crate::glass::GlassDialog(
+            DialogSpec::default().with_window_insets(false),
+            move |_| vm.get().on_overview(),
+            move || {
+                let content = content.clone();
+                let insets = window_insets().safe_area;
+                crate::app::AppPage(palette, move || {
+                    let content = content.clone();
+                    Column(
+                        Modifier::empty()
+                            .width_in(0.0, 600.0)
+                            .fill_max_size()
+                            .padding_each(
+                                insets.left + 12.0,
+                                insets.top + 8.0,
+                                insets.right + 12.0,
+                                insets.bottom + 8.0,
+                            ),
+                        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
+                        move || {
+                            Row(
+                                crate::glass::panel(
+                                    Modifier::empty().fill_max_width(),
+                                    28.0,
+                                    palette.surface,
+                                )
+                                .padding_each(16.0, 6.0, 6.0, 6.0),
+                                RowSpec::new()
+                                    .vertical_alignment(VerticalAlignment::CenterVertically),
+                                move || {
+                                    Text(
+                                        title,
+                                        Modifier::empty().weight(1.0),
+                                        text_style(18.0, FontWeight::BOLD, palette.text_primary),
+                                    );
+                                    PillButton(
+                                        "Back".into(),
+                                        palette.surface,
+                                        palette.accent_text,
+                                        Modifier::empty().test_tag(back_tag),
+                                        move || vm.get().on_overview(),
+                                    );
+                                },
+                            );
+                            content();
+                        },
+                    );
+                });
+            },
+        );
+    });
 }

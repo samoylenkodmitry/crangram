@@ -68,6 +68,8 @@ pub(crate) enum IconKind {
     SwitchCamera,
     ChevronRight,
     ChevronDown,
+    At,
+    Heart,
 }
 
 impl IconKind {
@@ -124,6 +126,8 @@ impl IconKind {
             Self::SwitchCamera => "Switch camera",
             Self::ChevronRight => "Open",
             Self::ChevronDown => "More",
+            Self::At => "Mentions",
+            Self::Heart => "Reactions",
         }
     }
 }
@@ -812,6 +816,35 @@ fn draw_icon(scope: &mut dyn DrawScope, kind: IconKind, color: Color) {
             );
             scope.draw_line(brush.clone(), pt(s, 0.22, 0.76), pt(s, 0.22, 0.58), thin);
             scope.draw_line(brush, pt(s, 0.38, 0.60), pt(s, 0.22, 0.58), thin);
+        }
+        IconKind::At => {
+            // Inner letter ring and open outer sweep of '@'.
+            scope.draw_circle_stroked(brush.clone(), pt(s, 0.49, 0.51), s * 0.14, thin);
+            scope.draw_line(brush.clone(), pt(s, 0.63, 0.37), pt(s, 0.63, 0.58), thin);
+            scope.draw_arc(brush.clone(), pt(s, 0.71, 0.58), s * 0.08, 0.0, PI, thin);
+            scope.draw_arc(
+                brush,
+                pt(s, 0.50, 0.50),
+                s * 0.32,
+                PI * 0.28,
+                -PI * 1.72,
+                thin,
+            );
+        }
+        IconKind::Heart => {
+            let mut heart = Path::new();
+            heart.move_to(pt(s, 0.50, 0.80));
+            heart.line_to(pt(s, 0.22, 0.52));
+            heart.line_to(pt(s, 0.19, 0.37));
+            heart.line_to(pt(s, 0.29, 0.24));
+            heart.line_to(pt(s, 0.43, 0.26));
+            heart.line_to(pt(s, 0.50, 0.35));
+            heart.line_to(pt(s, 0.57, 0.26));
+            heart.line_to(pt(s, 0.71, 0.24));
+            heart.line_to(pt(s, 0.81, 0.37));
+            heart.line_to(pt(s, 0.78, 0.52));
+            heart.close();
+            scope.draw_path(&heart, brush, DrawStyle::Fill);
         }
     }
 }

@@ -1,0 +1,162 @@
+//! Preview models for extended Telegram deep links and private invitation inspection (`D09`).
+
+use crate::{BotStartScope, ChatId, SharedBytes, StickerPackKind};
+
+/// One included chat listed in a shareable folder invitation (`chatlists.checkChatlistInvite`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FolderInvitePeer {
+    /// Target chat identifier.
+    pub chat: ChatId,
+    /// Display title.
+    pub title: String,
+    /// Optional public `@username` without leading `@`.
+    pub username: Option<String>,
+    /// Whether the user is already a member of this peer.
+    pub already_member: bool,
+}
+
+/// Preview payload rendered in the Liquid Glass deep-link confirmation sheet (`D09`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DeepLinkPreview {
+    /// Private chat/channel invitation preview returned by `messages.checkChatInvite`.
+    PrivateInvite {
+        /// Invite hash used when confirming join.
+        hash: String,
+        /// Target chat or channel title.
+        title: String,
+        /// Optional description / about text.
+        about: Option<String>,
+        /// Member or subscriber count.
+        participants_count: i32,
+        /// Sample participant display names shown in the preview.
+        sample_participants: Vec<String>,
+        /// Whether this invite targets a channel/supergroup.
+        is_channel: bool,
+        /// Whether this invite targets a broadcast channel.
+        is_broadcast: bool,
+        /// Whether Telegram verified this chat.
+        verified: bool,
+        /// Whether Telegram flagged this chat as scam or fake.
+        scam_or_fake: bool,
+        /// Whether admins must approve join requests.
+        request_needed: bool,
+        /// Set when the account is already a member (`chatInviteAlready` or `chatInvitePeek`).
+        already_joined_chat: Option<ChatId>,
+        /// True when joining requires a paid Telegram Stars subscription (disabled in CranGram).
+        paid_subscription_required: bool,
+        /// Optional inline thumbnail bytes for the chat photo.
+        photo_bytes: Option<SharedBytes>,
+    },
+    /// Bot deep link preview before invoking `messages.startBot`.
+    BotStart {
+        /// Bot username without `@`.
+        username: String,
+        /// Resolved bot user ID.
+        bot_id: i64,
+        /// Bot display name.
+        display_name: String,
+        /// Optional start payload parameter.
+        param: Option<String>,
+        /// Direct chat, group, or channel start mode.
+        scope: BotStartScope,
+    },
+    /// Share intent preview (`t.me/share/url` / `tg://msg_url`).
+    ShareIntent {
+        /// Optional shared URL.
+        url: Option<String>,
+        /// Optional accompanying text.
+        text: Option<String>,
+        /// Composed message text ready to send or draft into a chosen chat.
+        composed: String,
+    },
+    /// Proxy link inspection card (`t.me/proxy` / `t.me/socks`).
+    ///
+    /// Proxy secrets and passwords are never exposed in UI state.
+    Proxy {
+        /// Proxy hostname or IP address.
+        server: String,
+        /// Proxy TCP port.
+        port: u16,
+        /// Protocol label (`"MTProto"` or `"SOCKS5"`).
+        protocol: String,
+        /// Whether credentials/secret were supplied in the link.
+        has_credentials: bool,
+    },
+    /// Sticker or custom emoji pack preview (`messages.getStickerSet`).
+    StickerPack {
+        /// Pack short name.
+        short_name: String,
+        /// Stickers vs. custom emoji pack.
+        kind: StickerPackKind,
+        /// Human-readable pack title.
+        title: String,
+        /// Number of stickers/emoji in the pack.
+        count: i32,
+        /// Whether the pack is already installed on this account.
+        installed: bool,
+        /// Whether the pack contains animated/video stickers.
+        animated: bool,
+    },
+    /// Shareable folder preview (`chatlists.checkChatlistInvite`).
+    FolderInvite {
+        /// Folder invite slug.
+        slug: String,
+        /// Folder display title.
+        title: String,
+        /// Chats included in this shared folder.
+        peers: Vec<FolderInvitePeer>,
+        /// Whether this shared folder is already added to the account.
+        already_added: bool,
+    },
+    /// Public story preview (`stories.getStoriesByID`).
+    Story {
+        /// Author username without `@`.
+        username: String,
+        /// Resolved peer chat ID.
+        peer_chat: ChatId,
+        /// Story ID.
+        story_id: i32,
+        /// Story caption, if present.
+        caption: Option<String>,
+        /// View count, if available.
+        views: Option<i32>,
+        /// True when the story expired or is no longer accessible.
+        expired_or_missing: bool,
+    },
+    /// Voice chat / group call / livestream link preview.
+    Call {
+        /// Host username, when present in the link.
+        username: Option<String>,
+        /// Call slug, when present in the link.
+        slug: Option<String>,
+        /// True when the link targets a video chat or livestream.
+        video: bool,
+        /// Resolved host chat ID if known.
+        resolved_chat: Option<ChatId>,
+    },
+}
+
+/// Public snapshot slice for the active deep-link preview modal (`D09`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DeepLinkPreviewState {
+    /// Whether preview metadata is currently loading from Telegram.
+    pub loading: bool,
+    /// Whether a confirm action (join invite, start bot, install pack, add folder) is in flight.
+    pub busy: bool,
+    /// Original raw link string that opened this preview.
+    pub raw_link: Option<String>,
+    /// Loaded preview payload, if ready.
+    pub preview: Option<DeepLinkPreview>,
+    /// Transient confirmation status line.
+    pub status_message: Option<String>,
+    /// Inline error message if checking or confirming the link failed.
+    pub error: Option<String>,
+}
+
+impl DeepLinkPreviewState {
+    /// Whether the deep-link preview modal should be displayed.
+    #[must_use]
+    pub const fn is_open(&self) -> bool {
+        self.loading || self.preview.is_some() || self.error.is_some()
+    }
+}
