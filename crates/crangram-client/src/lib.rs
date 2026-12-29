@@ -37,6 +37,7 @@ pub use global_search::{
     GlobalCursor, GlobalFilters, GlobalHit, GlobalSearch, PublicPostPrompt, SearchFolder,
     SearchPeers,
 };
+pub mod group_moderation;
 mod history_day;
 pub use history_day::{HistoryDay, SearchDates};
 mod history_page;
@@ -134,6 +135,11 @@ pub use instant_view::{
     InstantViewBlock, InstantViewButton, InstantViewCaption, InstantViewLink,
     InstantViewLinkTarget, InstantViewListItem, InstantViewNavEntry, InstantViewPage,
     InstantViewRelatedArticle, InstantViewState, InstantViewTableCell, InstantViewText,
+};
+pub use group_moderation::{
+    AdminMemberEntry, AdminPermissions, GroupModerationState, MAX_CUSTOM_TITLE_LEN,
+    MemberRestrictions, ModerationParticipantKind, RestrictedMemberEntry, SLOW_MODE_PRESETS,
+    validate_custom_title, validate_slow_mode_seconds,
 };
 pub use model::*;
 pub use notify_settings::{

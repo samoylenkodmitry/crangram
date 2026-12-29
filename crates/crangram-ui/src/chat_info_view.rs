@@ -152,6 +152,10 @@ fn ChatInfoContents(
     media: Handle<MediaPlayerViewModel>,
     palette: CrangramPalette,
 ) {
+    let mod_vm = viewModel(info.chat, move |scope| {
+        crate::presentation::GroupModerationViewModel::new(scope, services.get().telegram.clone())
+    });
+    crate::group_moderation_dialog::GroupModerationDialog(mod_vm, palette);
     let confirm_clear = rememberMutableStateOf(|| false);
     let show_avatar_gallery = rememberMutableStateOf(|| false);
     let profile = viewModel(info.chat, move |scope| {
@@ -614,6 +618,16 @@ fn ChatInfoContents(
                                                     move || {
                                                         settings_vm.get().on_open(chat);
                                                     },
+                                                );
+                                            }
+                                            if !is_user && !chat.is_secret() {
+                                                PillButton(
+                                                    "Moderation".to_string(),
+                                                    palette.accent_soft,
+                                                    palette.accent_text,
+                                                    Modifier::empty()
+                                                        .test_tag("chat-info-moderation"),
+                                                    move || mod_vm.get().on_open(chat),
                                                 );
                                             }
                                             if confirming {

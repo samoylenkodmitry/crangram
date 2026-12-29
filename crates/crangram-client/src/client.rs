@@ -28,6 +28,7 @@ mod forwarding;
 mod global_search;
 mod invite_links;
 mod instant_view;
+mod group_moderation;
 mod jump_date;
 mod location_contact;
 mod messaging;
@@ -558,6 +559,30 @@ pub(crate) enum PendingRpc {
         chat: ChatId,
         msg_id: i32,
     },
+    GetModerationFull {
+        chat: ChatId,
+    },
+    GetModerationParticipants {
+        chat: ChatId,
+        kind: crate::ModerationParticipantKind,
+        mode: group_moderation::ParticipantPageMode,
+    },
+    EditDefaultBannedRights {
+        chat: ChatId,
+        restrictions: crate::MemberRestrictions,
+    },
+    ToggleSlowMode {
+        chat: ChatId,
+        seconds: i32,
+    },
+    EditAdminRole(Box<group_moderation::EditAdminPending>),
+    EditBasicGroupAdmin(Box<group_moderation::EditAdminPending>),
+    EditMemberBanned(group_moderation::EditBannedPending),
+    EditMemberRank {
+        chat: ChatId,
+        user_id: i64,
+        rank: String,
+    },
     SendMedia {
         chat: ChatId,
         random_id: i64,
@@ -715,6 +740,8 @@ pub struct TelegramClient {
     pub(crate) admin_log: crate::AdminLogState,
     pub(crate) admin_log_user_cache: HashMap<i64, i64>,
     pub(crate) admin_log_load_gen: u64,
+    pub(crate) group_moderation: crate::GroupModerationState,
+    pub(crate) moderation_user_cache: HashMap<i64, i64>,
     pub(crate) active_sessions: Vec<ActiveSessionSummary>,
     pub(crate) sessions_loading: bool,
     websites: Arc<crate::WebsiteAccess>,
@@ -981,6 +1008,8 @@ impl TelegramClient {
             admin_log: crate::AdminLogState::default(),
             admin_log_user_cache: HashMap::new(),
             admin_log_load_gen: 0,
+            group_moderation: crate::GroupModerationState::default(),
+            moderation_user_cache: HashMap::new(),
             active_sessions: Vec::new(),
             sessions_loading: false,
             websites: Arc::default(),
@@ -1942,6 +1971,41 @@ impl TelegramClient {
             ClientCommand::ReportAntiSpamFalsePositive { chat, msg_id } => {
                 admin_log::handle_report_false_positive(self, chat, msg_id);
             }
+            ClientCommand::OpenGroupModeration(chat) => {
+                group_moderation::handle_open_moderation(self, chat);
+            }
+            ClientCommand::CloseGroupModeration => group_moderation::handle_close_moderation(self),
+            ClientCommand::LoadMoreModerationParticipants { chat, kind } => {
+                group_moderation::handle_load_more_participants(self, chat, kind);
+            }
+            ClientCommand::UpdateDefaultPermissions { chat, restrictions } => {
+                group_moderation::handle_update_default_permissions(self, chat, restrictions);
+            }
+            ClientCommand::SetSlowMode { chat, seconds } => {
+                group_moderation::handle_set_slow_mode(self, chat, seconds);
+            }
+            ClientCommand::EditAdminRole {
+                chat,
+                user_id,
+                rights,
+                rank,
+            } => {
+                group_moderation::handle_edit_admin_role(self, chat, user_id, rights, rank);
+            }
+            ClientCommand::EditMemberRestriction {
+                chat,
+                user_id,
+                restrictions,
+            } => {
+                group_moderation::handle_edit_member_restriction(self, chat, user_id, restrictions);
+            }
+            ClientCommand::EditMemberRank {
+                chat,
+                user_id,
+                rank,
+            } => {
+                group_moderation::handle_edit_member_rank(self, chat, user_id, rank);
+            }
         }
     }
 
@@ -2102,6 +2166,7 @@ impl TelegramClient {
                 instant_view::on_disconnect(self);
                 two_step::on_disconnect(self);
                 admin_log::on_disconnect(self);
+                group_moderation::on_disconnect(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
                 self.dialogs_loading = false;
@@ -2486,6 +2551,42 @@ impl TelegramClient {
             }
             PendingRpc::ReportAntiSpamFalsePositive { chat, msg_id } => {
                 admin_log::on_report_false_positive_result(self, chat, msg_id, body);
+            }
+            PendingRpc::GetModerationFull { chat } => {
+                group_moderation::on_moderation_full_result(self, chat, body);
+            }
+            PendingRpc::GetModerationParticipants { chat, kind, mode } => {
+                group_moderation::on_moderation_participants_result(self, chat, kind, mode, body);
+            }
+            PendingRpc::EditDefaultBannedRights { chat, restrictions } => {
+                group_moderation::on_default_permissions_result(
+                    self,
+                    chat,
+                    restrictions,
+                    body,
+                    now_ms,
+                );
+            }
+            PendingRpc::ToggleSlowMode { chat, seconds } => {
+                group_moderation::on_toggle_slow_mode_result(self, chat, seconds, body, now_ms);
+            }
+            PendingRpc::EditAdminRole(pending) => {
+                group_moderation::on_edit_admin_result(self, *pending, body, now_ms);
+            }
+            PendingRpc::EditBasicGroupAdmin(pending) => {
+                group_moderation::on_edit_basic_admin_result(self, *pending, body);
+            }
+            PendingRpc::EditMemberBanned(pending) => {
+                group_moderation::on_edit_member_banned_result(self, pending, body, now_ms);
+            }
+            PendingRpc::EditMemberRank {
+                chat,
+                user_id,
+                rank,
+            } => {
+                group_moderation::on_edit_member_rank_result(
+                    self, chat, user_id, rank, body, now_ms,
+                );
             }
             PendingRpc::DownloadPart { job_id } => match enums::upload::File::from_bytes(body) {
                 Ok(file) => self.media.on_download_result(job_id, file),
@@ -3069,6 +3170,25 @@ impl TelegramClient {
             PendingRpc::ToggleAntiSpam { chat, .. }
             | PendingRpc::ReportAntiSpamFalsePositive { chat, .. } => {
                 admin_log::on_mutation_error(self, chat, &error);
+                return;
+            }
+            PendingRpc::GetModerationFull { chat }
+            | PendingRpc::GetModerationParticipants { chat, .. } => {
+                group_moderation::on_moderation_load_error(self, chat, &error);
+                return;
+            }
+            PendingRpc::EditDefaultBannedRights { chat, .. }
+            | PendingRpc::ToggleSlowMode { chat, .. }
+            | PendingRpc::EditMemberRank { chat, .. } => {
+                group_moderation::on_mutation_error(self, chat, &error);
+                return;
+            }
+            PendingRpc::EditAdminRole(pending) | PendingRpc::EditBasicGroupAdmin(pending) => {
+                group_moderation::on_mutation_error(self, pending.chat, &error);
+                return;
+            }
+            PendingRpc::EditMemberBanned(pending) => {
+                group_moderation::on_mutation_error(self, pending.chat, &error);
                 return;
             }
             PendingRpc::GetAllStickers
@@ -3662,6 +3782,8 @@ impl TelegramClient {
                 .clone_from(&self.chat_settings);
             self.cached_snapshot.chat_invites = self.chat_invites.clone();
             self.cached_snapshot.admin_log = self.admin_log.clone();
+                .group_moderation
+                .clone_from(&self.group_moderation);
         }
 
         if mask.intersects(DirtySlices::ACCOUNT_SETTINGS) {
@@ -3774,6 +3896,7 @@ fn empty_snapshot() -> AppSnapshot {
         chat_settings: crate::ChatSettingsState::default(),
         chat_invites: None,
         admin_log: crate::AdminLogState::default(),
+        group_moderation: crate::GroupModerationState::default(),
         active_sessions: Vec::new(),
         sessions_loading: false,
         websites: Arc::default(),
