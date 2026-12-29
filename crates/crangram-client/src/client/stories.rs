@@ -12,11 +12,11 @@ use crangram_tl::{
 
 use super::{PendingRpc, TelegramClient, format_rpc_error, random_i64, sync};
 use crate::{
-    ActiveStoryViewer, ChatId, DirtySlices, MAX_STORY_MEDIA_BYTES, PeerStoriesTrayItem,
-    STORY_COLLECTION_PAGE_LIMIT, STORY_VIEWS_PAGE_LIMIT, SharedBytes, StoriesState, StoryAudience,
-    StoryCollectionKind, StoryDraft, StoryEditDraft, StoryEntry, StoryMediaKind, StoryMuteAction,
-    StoryPinAction, StoryPublishUpload, StoryStepDirection, StoryViewerRow, StoryViewersPage,
-    StoryViewersState,
+    ActiveStoryViewer, ChannelStoryQuota, ChatId, DirtySlices, MAX_STORY_MEDIA_BYTES,
+    PeerStoriesTrayItem, STORY_COLLECTION_PAGE_LIMIT, STORY_VIEWS_PAGE_LIMIT, SharedBytes,
+    StoriesState, StoryAudience, StoryCollectionKind, StoryDraft, StoryEditDraft, StoryEntry,
+    StoryMediaKind, StoryMuteAction, StoryPinAction, StoryPublishUpload, StoryStepDirection,
+    StoryViewerRow, StoryViewersPage, StoryViewersState,
     media::{NewUpload, UploadPayload},
     updates::{
         expand_stripped_jpeg, extract_chat_record, extract_user_record, peer_display_name,
@@ -48,6 +48,7 @@ pub(crate) struct StoriesStore {
     pub(crate) collection_seq: u64,
     pub(crate) viewers_seq: u64,
     pub(crate) action_seq: u64,
+    pub(crate) channel_quota_seq: u64,
 }
 
 impl StoriesStore {
@@ -58,6 +59,7 @@ impl StoriesStore {
         self.collection_seq = self.collection_seq.wrapping_add(1);
         self.viewers_seq = self.viewers_seq.wrapping_add(1);
         self.action_seq = self.action_seq.wrapping_add(1);
+        self.channel_quota_seq = self.channel_quota_seq.wrapping_add(1);
     }
 }
 
@@ -556,17 +558,227 @@ pub(crate) fn on_story_reported(c: &mut TelegramClient, seq: u64) {
 
 pub(crate) fn handle_open_composer(c: &mut TelegramClient) {
     c.stories.state.composer_open = true;
+    c.stories.state.composer_target = None;
+    c.stories.state.channel_quota = None;
     c.stories.state.publish_error = None;
     c.mark_dirty_slices(DirtySlices::STORIES);
 }
 
+pub(crate) fn handle_open_channel_composer(c: &mut TelegramClient, channel: ChatId) {
+    let ChatId::Channel(channel_id) = channel else {
+        c.status_banner = Some("Channel stories are only available for broadcast channels.".into());
+        c.mark_dirty_slices(DirtySlices::BANNER);
+        return;
+    };
+    let record = c.chats.get(&channel_id);
+    let title = record.map_or_else(|| format!("Channel {channel_id}"), |r| r.title.clone());
+    let is_broadcast = record.is_some_and(|r| r.is_broadcast);
+    let can_post_stories = record.is_some_and(|r| r.can_post_stories);
+
+    c.stories.state.composer_open = true;
+    c.stories.state.composer_target = Some(channel);
+    c.stories.state.publish_error = None;
+
+    if !is_broadcast || !can_post_stories {
+        c.stories.state.channel_quota = Some(ChannelStoryQuota {
+            channel,
+            channel_title: title,
+            loading: false,
+            can_post: false,
+            remaining_count: 0,
+            level: 0,
+            boosts: 0,
+            next_level_boosts: None,
+            boost_url: None,
+            error: Some(
+                "Only broadcast channel admins with Post Stories permission can publish channel stories."
+                    .to_owned(),
+            ),
+        });
+        c.mark_dirty_slices(DirtySlices::STORIES);
+        return;
+    }
+
+    let Some(peer) = c.input_peer_for(channel) else {
+        c.stories.state.channel_quota = Some(ChannelStoryQuota {
+            channel,
+            channel_title: title,
+            loading: false,
+            can_post: false,
+            remaining_count: 0,
+            level: 0,
+            boosts: 0,
+            next_level_boosts: None,
+            boost_url: None,
+            error: Some("Channel access hash unavailable.".to_owned()),
+        });
+        c.mark_dirty_slices(DirtySlices::STORIES);
+        return;
+    };
+
+    c.stories.channel_quota_seq = c.stories.channel_quota_seq.wrapping_add(1);
+    let seq = c.stories.channel_quota_seq;
+    c.stories.state.channel_quota = Some(ChannelStoryQuota {
+        channel,
+        channel_title: title,
+        loading: true,
+        can_post: false,
+        remaining_count: 0,
+        level: 0,
+        boosts: 0,
+        next_level_boosts: None,
+        boost_url: None,
+        error: None,
+    });
+    if c.link.is_ready() {
+        let can_send = functions::stories::CanSendStory { peer: peer.clone() };
+        c.send_rpc_tracked(&can_send, PendingRpc::CanSendStory { channel, seq });
+        let boosts = functions::premium::GetBoostsStatus { peer };
+        c.send_rpc_tracked(&boosts, PendingRpc::GetBoostsStatus { channel, seq });
+    } else if let Some(quota) = &mut c.stories.state.channel_quota {
+        quota.loading = false;
+        quota.error = Some("Reconnect to check channel story eligibility.".to_owned());
+    }
+    c.mark_dirty_slices(DirtySlices::STORIES);
+}
+
+pub(crate) fn on_can_send_story(c: &mut TelegramClient, channel: ChatId, seq: u64, body: &[u8]) {
+    if seq != c.stories.channel_quota_seq {
+        return;
+    }
+    let Some(quota) = &mut c.stories.state.channel_quota else {
+        return;
+    };
+    if quota.channel != channel {
+        return;
+    }
+    quota.loading = false;
+    match types::stories::CanSendStoryCount::from_bytes(body) {
+        Ok(count) => {
+            quota.remaining_count = count.count_remains.max(0);
+            quota.can_post = quota.remaining_count > 0;
+            quota.error = if quota.can_post {
+                None
+            } else {
+                Some(
+                    "No remaining free channel story slots today. Paid boosts and giveaways are not supported."
+                        .to_owned(),
+                )
+            };
+        }
+        Err(_) => {
+            quota.can_post = false;
+            quota.error = Some("Could not decode channel story quota.".to_owned());
+        }
+    }
+    c.mark_dirty_slices(DirtySlices::STORIES);
+}
+
+pub(crate) fn on_can_send_story_error(
+    c: &mut TelegramClient,
+    channel: ChatId,
+    seq: u64,
+    err: &RpcErrorInfo,
+) {
+    if seq != c.stories.channel_quota_seq {
+        return;
+    }
+    let Some(quota) = &mut c.stories.state.channel_quota else {
+        return;
+    };
+    if quota.channel != channel {
+        return;
+    }
+    quota.loading = false;
+    quota.can_post = false;
+    quota.error = Some(if err.message.contains("BOOSTS_REQUIRED") {
+        "Telegram requires channel boosts before posting stories here. Paid boosts and giveaways are not supported."
+            .to_owned()
+    } else {
+        format_rpc_error(err)
+    });
+    c.mark_dirty_slices(DirtySlices::STORIES);
+}
+
+pub(crate) fn on_boosts_status(c: &mut TelegramClient, channel: ChatId, seq: u64, body: &[u8]) {
+    if seq != c.stories.channel_quota_seq {
+        return;
+    }
+    let Some(quota) = &mut c.stories.state.channel_quota else {
+        return;
+    };
+    if quota.channel != channel {
+        return;
+    }
+    if let Ok(status) = types::premium::BoostsStatus::from_bytes(body) {
+        quota.level = status.level.max(0);
+        quota.boosts = status.boosts.max(0);
+        quota.next_level_boosts = status.next_level_boosts;
+        quota.boost_url = (!status.boost_url.is_empty()).then_some(status.boost_url);
+        c.mark_dirty_slices(DirtySlices::STORIES);
+    }
+}
+
+pub(crate) fn on_boosts_status_error(c: &mut TelegramClient, channel: ChatId, seq: u64) {
+    if seq != c.stories.channel_quota_seq {
+        return;
+    }
+    if let Some(quota) = &mut c.stories.state.channel_quota
+        && quota.channel == channel
+    {
+        c.mark_dirty_slices(DirtySlices::STORIES);
+    }
+}
+
 pub(crate) fn handle_close_composer(c: &mut TelegramClient) {
     c.stories.state.composer_open = false;
+    c.stories.state.composer_target = None;
+    c.stories.state.channel_quota = None;
     c.stories.state.publish_error = None;
     c.mark_dirty_slices(DirtySlices::STORIES);
 }
 
 pub(crate) fn handle_publish_story(c: &mut TelegramClient, draft: StoryDraft) {
+    publish_story_for(c, None, draft);
+}
+
+pub(crate) fn handle_publish_channel_story(
+    c: &mut TelegramClient,
+    channel: ChatId,
+    draft: StoryDraft,
+) {
+    let ChatId::Channel(channel_id) = channel else {
+        c.stories.state.publish_error =
+            Some("Channel stories require a broadcast channel.".to_owned());
+        c.mark_dirty_slices(DirtySlices::STORIES);
+        return;
+    };
+    let allowed = c
+        .chats
+        .get(&channel_id)
+        .is_some_and(|r| r.is_broadcast && r.can_post_stories);
+    if !allowed {
+        c.stories.state.publish_error =
+            Some("You do not have permission to post stories in this channel.".to_owned());
+        c.mark_dirty_slices(DirtySlices::STORIES);
+        return;
+    }
+    if let Some(quota) = &c.stories.state.channel_quota
+        && quota.channel == channel
+        && !quota.loading
+        && !quota.can_post
+    {
+        c.stories.state.publish_error = Some(quota.error.clone().unwrap_or_else(|| {
+            "This channel cannot publish stories right now. Paid boosts are not supported."
+                .to_owned()
+        }));
+        c.mark_dirty_slices(DirtySlices::STORIES);
+        return;
+    }
+    publish_story_for(c, Some(channel), draft);
+}
+
+fn publish_story_for(c: &mut TelegramClient, target_peer: Option<ChatId>, draft: StoryDraft) {
     if c.stories.state.publishing {
         return;
     }
@@ -595,6 +807,7 @@ pub(crate) fn handle_publish_story(c: &mut TelegramClient, draft: StoryDraft) {
         || draft.file_name.to_ascii_lowercase().ends_with(".mov");
     let spec = StoryPublishUpload {
         seq,
+        target_peer,
         is_video,
         mime_type: draft.mime_type,
         file_name: draft.file_name.clone(),
@@ -659,11 +872,25 @@ pub(crate) fn send_uploaded_story(
     let entities_opt = (!entities.is_empty()).then_some(entities);
     let privacy_rules = encode_story_audience(c, &spec.audience);
 
+    let peer = match spec.target_peer {
+        Some(target) => match c.input_peer_for(target) {
+            Some(peer) => peer,
+            None => {
+                c.stories.state.publishing = false;
+                c.stories.state.publish_error =
+                    Some("Target channel is no longer available.".to_owned());
+                c.mark_dirty_slices(DirtySlices::STORIES);
+                return;
+            }
+        },
+        None => enums::InputPeer::Self_(types::InputPeerSelf),
+    };
+
     let req = functions::stories::SendStory {
         pinned: spec.pinned,
         noforwards: spec.noforwards,
         fwd_modified: false,
-        peer: enums::InputPeer::Self_(types::InputPeerSelf),
+        peer,
         media,
         media_areas: None,
         caption: caption_opt,

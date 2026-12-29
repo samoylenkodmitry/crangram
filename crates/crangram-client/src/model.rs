@@ -3345,10 +3345,22 @@ pub enum ClientCommand {
     },
     /// Opens the Publish Story composer modal (`B05`).
     OpenStoryComposer,
+    /// Opens the Story Composer targeted at a broadcast channel and checks its free quota (`G13`).
+    OpenChannelStoryComposer {
+        /// Target broadcast channel.
+        channel: ChatId,
+    },
     /// Closes the Publish Story composer modal (`B05`).
     CloseStoryComposer,
     /// Uploads story media and publishes a new story (`stories.sendStory`, `B05`).
     PublishStory(crate::StoryDraft),
+    /// Uploads story media and publishes a story on behalf of a broadcast channel (`G13`).
+    PublishChannelStory {
+        /// Target broadcast channel.
+        channel: ChatId,
+        /// Story media and options.
+        draft: crate::StoryDraft,
+    },
     /// Edits an existing story's caption and audience privacy rules (`stories.editStory`, `B05`).
     EditStory(crate::StoryEditDraft),
     /// Deletes an outgoing story (`stories.deleteStories`, `B05`).

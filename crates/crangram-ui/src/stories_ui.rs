@@ -974,6 +974,10 @@ fn StoryComposerDialog(
                 ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
                 move || {
                     let close_row = close_btn.clone();
+                    let header_title = match state.channel_quota.as_ref() {
+                        Some(q) => format!("Channel Story · {}", q.channel_title),
+                        None => "Publish Story".to_owned(),
+                    };
                     Row(
                         Modifier::empty().fill_max_width(),
                         RowSpec::new()
@@ -982,8 +986,8 @@ fn StoryComposerDialog(
                         move || {
                             let c = close_row.clone();
                             Text(
-                                "Publish Story",
-                                Modifier::empty(),
+                                header_title.clone(),
+                                Modifier::empty().test_tag("story-composer-title"),
                                 text_style(16.0, FontWeight::BOLD, palette.text_primary),
                             );
                             VectorIconButtonWithModifier(
@@ -999,6 +1003,55 @@ fn StoryComposerDialog(
                         },
                     );
                     GlassHairline(palette, 0.0, 0.0);
+
+                    if let Some(quota) = state.channel_quota.clone() {
+                        let status_text = if quota.loading {
+                            "Checking channel story quota & boost status…".to_owned()
+                        } else {
+                            let next_part = quota
+                                .next_level_boosts
+                                .map_or(String::new(), |n| format!(" / {n}"));
+                            format!(
+                                "Level {} · {} boosts{next_part} · {} free story slot(s) left",
+                                quota.level, quota.boosts, quota.remaining_count
+                            )
+                        };
+                        Column(
+                            Modifier::empty()
+                                .fill_max_width()
+                                .rounded_corners(12.0)
+                                .background(palette.surface)
+                                .padding(10.0)
+                                .test_tag("channel-story-quota-badge"),
+                            ColumnSpec::new()
+                                .vertical_arrangement(LinearArrangement::SpacedBy(4.0)),
+                            move || {
+                                Text(
+                                    status_text.clone(),
+                                    Modifier::empty(),
+                                    text_style(12.0, FontWeight::SEMI_BOLD, palette.text_primary),
+                                );
+                                if let Some(err) = quota.error.as_deref() {
+                                    Text(
+                                        err.to_owned(),
+                                        Modifier::empty().test_tag("channel-story-quota-error"),
+                                        text_style(11.5, FontWeight::NORMAL, palette.danger_red),
+                                    );
+                                }
+                                if let Some(url) = quota.boost_url.clone() {
+                                    PillButton(
+                                        "Copy Boost Link".to_owned(),
+                                        palette.accent_soft,
+                                        palette.accent_text,
+                                        Modifier::empty().test_tag("channel-story-copy-boost"),
+                                        move || {
+                                            cranpose::clipboard_session::clipboard_write_text(&url);
+                                        },
+                                    );
+                                }
+                            },
+                        );
+                    }
 
                     if let Some(err) = state.publish_error.clone() {
                         Text(
@@ -1098,22 +1151,29 @@ fn StoryComposerDialog(
 
                     let cap = caption_now.clone();
                     let aud = aud_now.clone();
+                    let target_channel = state.composer_target;
+                    let quota_allows = state
+                        .channel_quota
+                        .as_ref()
+                        .is_none_or(|q| !q.loading && q.can_post);
                     PillButtonEnabled(
                         if state.publishing {
                             "Publishing…"
+                        } else if target_channel.is_some() {
+                            "Publish Channel Story"
                         } else {
                             "Publish Story"
                         }
                         .to_owned(),
                         palette.accent,
                         palette.text_on_accent,
-                        !state.publishing,
+                        !state.publishing && quota_allows,
                         Modifier::empty()
                             .fill_max_width()
                             .test_tag("story-composer-publish"),
                         move || {
                             // Publish a 1x1 PNG story card when no external file bytes are staged yet.
-                            vm.get().on_publish(StoryDraft {
+                            let draft = StoryDraft {
                                 media_bytes: FALLBACK_STORY_CARD_PNG.to_vec(),
                                 file_name: "story.png".to_owned(),
                                 mime_type: "image/png".to_owned(),
@@ -1122,7 +1182,12 @@ fn StoryComposerDialog(
                                 period_secs: period_now,
                                 pinned: pin_now,
                                 noforwards: nofwd_now,
-                            });
+                            };
+                            if let Some(channel) = target_channel {
+                                vm.get().on_publish_channel(channel, draft);
+                            } else {
+                                vm.get().on_publish(draft);
+                            }
                         },
                     );
                 },
