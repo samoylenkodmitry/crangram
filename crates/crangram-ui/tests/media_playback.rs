@@ -111,6 +111,7 @@ fn message_with_attachment(id: i64, attachment: MessageAttachment) -> ChatMessag
         views: None,
         post_author: None,
         grouped_id: None,
+        fact_check: None,
     }
 }
 
@@ -271,6 +272,131 @@ fn voice_note_speed_pill_cycles_speed_command() {
     assert_eq!(speeds.borrow().as_slice(), &[1.5]);
 }
 
+fn reply_to_note() -> AppSnapshot {
+    let note = message_with_attachment(
+        391,
+        MessageAttachment::VoiceNote {
+            duration_secs: 130,
+            waveform: vec![0.3, 0.7],
+            playing: false,
+            progress: 0.0,
+            ogg_bytes: None,
+        },
+    );
+    let mut reply = note.clone();
+    reply.id = 392;
+    reply.attachment = None;
+    reply.text = "1:42".into();
+    reply.reply_to_id = Some(note.id);
+    reply.reply_preview = Some("Voice note".into());
+    let mut snap = snapshot_with_message(note, 1.0);
+    snap.active_messages.push(reply);
+    snap
+}
+
+fn ready_note(snapshot: &mut AppSnapshot) {
+    if let Some(MessageAttachment::VoiceNote { ogg_bytes, .. }) =
+        &mut snapshot.active_messages[0].attachment
+    {
+        *ogg_bytes = Some(crangram_client::SharedBytes::from(vec![1, 2, 3]));
+    }
+}
+
+#[test]
+fn a_reply_seeks_the_original_voice_note_once_when_its_data_arrives() {
+    let initial = reply_to_note();
+    let server = coroflow::MutableStateFlow::new(initial.clone());
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&log);
+    let commands = PreviewCommands::new(move |command| match command {
+        ClientCommand::DownloadDocument {
+            chat: CHAT,
+            message_id: 391,
+        } => sink.borrow_mut().push(None),
+        ClientCommand::PlayVoiceAt {
+            chat: CHAT,
+            message_id: 391,
+            position,
+        } => sink.borrow_mut().push(Some(position.as_secs())),
+        ClientCommand::ToggleVoicePlayback { .. } => {
+            panic!("a timestamp should never toggle playback")
+        }
+        _ => {}
+    })
+    .with_snapshots(server.as_state_flow());
+    let mut robot = support::render_commands(initial, commands, None);
+    assert!(robot.find_by_text("1:42").click());
+    robot.wait_for_idle();
+    assert_eq!(&*log.borrow(), &[None]);
+    let mut next = server.value();
+    ready_note(&mut next);
+    server.set(next);
+    robot.wait_for_idle();
+    assert_eq!(&*log.borrow(), &[None, Some(102)]);
+}
+
+#[test]
+fn an_active_voice_note_seeks_instead_of_toggling_to_pause() {
+    let mut snap = reply_to_note();
+    ready_note(&mut snap);
+    if let Some(MessageAttachment::VoiceNote { playing, .. }) =
+        &mut snap.active_messages[0].attachment
+    {
+        *playing = true;
+    }
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&log);
+    let mut robot = render(snap, move |command| match command {
+        ClientCommand::PlayVoiceAt {
+            chat: CHAT,
+            message_id: 391,
+            position,
+        } => sink.borrow_mut().push(position.as_secs()),
+        ClientCommand::ToggleVoicePlayback { .. } | ClientCommand::DownloadDocument { .. } => {
+            panic!("expected only a seek")
+        }
+        _ => {}
+    });
+    assert!(robot.find_by_text("1:42").click());
+    robot.wait_for_idle();
+    assert_eq!(&*log.borrow(), &[102]);
+}
+
+#[test]
+fn leaving_before_a_voice_download_finishes_cancels_the_timestamp() {
+    let initial = reply_to_note();
+    let server = coroflow::MutableStateFlow::new(initial.clone());
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&log);
+    let commands = PreviewCommands::new(move |command| match command {
+        ClientCommand::DownloadDocument {
+            chat: CHAT,
+            message_id: 391,
+        } => sink.borrow_mut().push("load"),
+        ClientCommand::PlayVoiceAt { .. } => sink.borrow_mut().push("late playback"),
+        _ => {}
+    })
+    .with_snapshots(server.as_state_flow());
+    let mut robot = support::render_commands(initial.clone(), commands, None);
+    assert!(robot.find_by_text("1:42").click());
+    robot.wait_for_idle();
+    assert_eq!(&*log.borrow(), &["load"]);
+    let mut other = initial.clone();
+    let different = crangram_client::ChatId::User(2002);
+    other.active_chat = Some(different);
+    other.dialogs[0].id = different;
+    ready_note(&mut other);
+    server.set(other);
+    robot.wait_for_motion();
+    let mut original = initial;
+    original.active_messages[0].pinned = true;
+    ready_note(&mut original);
+    server.set(original);
+    robot.wait_for_motion();
+    robot.find_by_text("1:42").assert_exists();
+    assert_eq!(&*log.borrow(), &["load"]);
+}
+
 #[cfg(feature = "video")]
 mod players {
     use std::{
@@ -299,6 +425,8 @@ mod players {
     static CLIPS: Mutex<Vec<Arc<[u8]>>> = Mutex::new(Vec::new());
     static STREAMS: Mutex<Vec<(u64, PlayerSink)>> = Mutex::new(Vec::new());
 
+    static OPENS: Mutex<Vec<(u64, Duration)>> = Mutex::new(Vec::new());
+
     struct Players;
 
     struct Screen(PlayerSink);
@@ -315,11 +443,15 @@ mod players {
     }
 
     impl PlayerBackend for Screen {
-        fn open(&self, item: &MediaItem, _: Duration) {
+        fn open(&self, item: &MediaItem, position: Duration) {
             if let Some(bytes) = &item.bytes {
                 CLIPS.lock().expect("clips").push(Arc::clone(bytes));
             }
             if let Some(source) = &item.source {
+                OPENS
+                    .lock()
+                    .expect("open calls")
+                    .push((source.size(), position));
                 let mut streams = STREAMS.lock().expect("streams");
                 streams.push((source.size(), self.0.clone()));
             }
@@ -373,6 +505,87 @@ mod players {
             downloaded: false,
             downloading: false,
         }
+    }
+
+    #[test]
+    fn a_caption_timestamp_starts_the_first_video_frame_at_the_chosen_second() {
+        install_players();
+        let size = FILM_BYTES + 100;
+        let mut clip = film(false);
+        if let MessageAttachment::Video {
+            size_bytes,
+            duration_secs,
+            ..
+        } = &mut clip
+        {
+            *size_bytes = size;
+            *duration_secs = 300;
+        }
+        let mut message = message_with_attachment(FILM, clip);
+        message.text = "1:23".into();
+        let first = snapshot_with_message(message, 1.0);
+        let server = coroflow::MutableStateFlow::new(first.clone());
+        let mut robot = support::render_commands(
+            first.clone(),
+            PreviewCommands::new(|_| {}).with_snapshots(server.as_state_flow()),
+            None,
+        );
+        assert!(robot.find_by_text("1:23").click());
+        robot.wait_for_idle();
+        let player = player_of(size).expect("caption opens its video");
+        let positions = || {
+            OPENS
+                .lock()
+                .expect("open calls")
+                .iter()
+                .filter_map(|(bytes, start)| (*bytes == size as u64).then_some(start.as_secs()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(positions(), [83]);
+        player.set_progress(Duration::from_secs(182), Duration::from_secs(250));
+        robot.wait_for_idle();
+        assert!(
+            robot
+                .shell_mut()
+                .on_key_event(&KeyEvent::key_down(Key::Escape, ""))
+        );
+        robot.wait_for_idle();
+        let mut another = first.clone();
+        let peer = crangram_client::ChatId::User(2002);
+        another.active_chat = Some(peer);
+        another.dialogs[0].id = peer;
+        another.active_messages[0].text = "Other chat".into();
+        server.set(another);
+        robot.wait_for_motion();
+        robot.find_by_text("Other chat").assert_exists();
+        assert!(robot.find_by_tag("video-card-45").click());
+        robot.wait_for_idle();
+        assert_eq!(positions(), [83, 0]);
+        let _other = player_of(size).expect("same id in a different chat");
+        assert!(
+            robot
+                .shell_mut()
+                .on_key_event(&KeyEvent::key_down(Key::Escape, ""))
+        );
+        robot.wait_for_idle();
+        server.set(first);
+        robot.wait_for_motion();
+        robot.find_by_text("1:23").assert_exists();
+        assert!(robot.find_by_tag("video-card-45").click());
+        robot.wait_for_idle();
+        assert_eq!(positions(), [83, 0, 182]);
+        let reopened = player_of(size).expect("reopened");
+        reopened.set_playback_state(PlayerState::Ended);
+        robot.wait_for_idle();
+        assert!(
+            robot
+                .shell_mut()
+                .on_key_event(&KeyEvent::key_down(Key::Escape, ""))
+        );
+        robot.wait_for_idle();
+        assert!(robot.find_by_tag("video-card-45").click());
+        robot.wait_for_idle();
+        assert_eq!(positions(), [83, 0, 182, 0]);
     }
 
     // Asks for the first part of each stream, like the client does for a player that reads.
