@@ -197,8 +197,8 @@ fn source_pins_wait_for_confirmation_and_leave_the_regular_dialog_alone() {
         peer: SOURCE,
         pinned: true,
     };
-    app.client.dispatch(ClientCommand::Saved(pin));
-    let rejected = send(&mut app, pin);
+    app.client.dispatch(ClientCommand::Saved(pin.clone()));
+    let rejected = send(&mut app, pin.clone());
     assert!(rejected.pin_failed);
     assert!(!rejected.sources[1].pinned);
     let confirmed = send(&mut app, pin);
@@ -245,4 +245,206 @@ fn failed_pages_retry_in_place_and_back_cancels_unanswered_history() {
         .dispatch(ClientCommand::Saved(SavedAction::Close));
     app.client.tick();
     assert!(app.client.snapshot_ref().saved_browser.is_none());
+}
+
+#[test]
+fn tag_search_keeps_the_custom_emoji_and_self_peer_across_pages() {
+    use crangram_client::SavedReaction;
+    let mut app = SignedIn::new(move |wire| {
+        if messages::GetSavedDialogs::from_bytes(wire).is_ok() {
+            return sources(&[(71, 80)], 1);
+        }
+        if let Ok(r) = messages::GetSavedReactionTags::from_bytes(wire) {
+            assert!(r.peer.is_none());
+            return Reply::Result(
+                types::messages::SavedReactionTags {
+                    tags: vec![
+                        types::SavedReactionTag {
+                            reaction: enums::Reaction::Emoji(types::ReactionEmoji {
+                                emoticon: "⭐".into(),
+                            }),
+                            title: None,
+                            count: 1,
+                        },
+                        types::SavedReactionTag {
+                            reaction: enums::Reaction::CustomEmoji(types::ReactionCustomEmoji {
+                                document_id: 987,
+                            }),
+                            title: Some("Reading".into()),
+                            count: 2,
+                        },
+                    ],
+                    hash: 1,
+                }
+                .to_bytes(),
+            );
+        }
+        if let Ok(r) = messages::Search::from_bytes(wire)
+            && let Some(tags) = r.saved_reaction
+        {
+            assert!(matches!(r.peer, enums::InputPeer::Self_(_)));
+            assert!(r.saved_peer_id.is_none() && r.q.is_empty());
+            assert_eq!(tags.len(), 1);
+            return match &tags[0] {
+                enums::Reaction::CustomEmoji(e) => {
+                    assert_eq!(e.document_id, 987);
+                    match r.offset_id {
+                        0 => page(&[(71, 80)], 2),
+                        80 => page(&[(5, 42)], 2),
+                        _ => panic!("bad page"),
+                    }
+                }
+                enums::Reaction::Emoji(e) => {
+                    assert_eq!(e.emoticon, "⭐");
+                    assert_eq!(r.offset_id, 0);
+                    page(&[(71, 73)], 1)
+                }
+                _ => panic!("unexpected tag"),
+            };
+        }
+        Reply::Silence
+    });
+    open(&mut app);
+    let tags = send(&mut app, SavedAction::Tags)
+        .tags
+        .as_ref()
+        .expect("tags");
+    assert_eq!(tags.len(), 2);
+    assert_eq!(tags[1].title.as_deref(), Some("Reading"));
+    assert_eq!(tags[1].count, 2);
+    assert!(
+        send(&mut app, SavedAction::ViewTag(SavedReaction::Custom(1)))
+            .history
+            .is_none()
+    );
+    let action = SavedAction::ViewTag(SavedReaction::Custom(987));
+    let first = send(&mut app, action).history.as_ref().expect("results");
+    assert_eq!(first.rows.len(), 1);
+    let second = send(&mut app, SavedAction::More)
+        .history
+        .as_ref()
+        .expect("results");
+    assert_eq!(second.rows[1].message_id, 42);
+    assert!(second.next.is_none());
+    let b = send(&mut app, SavedAction::Back);
+    assert!(b.tags.is_some() && b.history.is_none());
+    let normal = send(
+        &mut app,
+        SavedAction::ViewTag(SavedReaction::Emoji("⭐".into())),
+    );
+    assert_eq!(
+        normal.history.as_ref().expect("rows").rows[0].message_id,
+        73
+    );
+    send(&mut app, SavedAction::Back);
+    let b = send(&mut app, SavedAction::Back);
+    assert!(b.tags.is_none() && b.history.is_none());
+    assert_eq!(b.sources.len(), 1);
+}
+
+fn custom() -> enums::Reaction {
+    enums::Reaction::CustomEmoji(types::ReactionCustomEmoji { document_id: 987 })
+}
+
+fn star() -> enums::Reaction {
+    enums::Reaction::Emoji(types::ReactionEmoji {
+        emoticon: "⭐".into(),
+    })
+}
+
+fn tagged(with_star: bool) -> types::MessageReactions {
+    let mut results = vec![types::ReactionCount {
+        reaction: custom(),
+        count: 1,
+        chosen_order: Some(0),
+    }];
+    if with_star {
+        results.push(types::ReactionCount {
+            reaction: star(),
+            count: 1,
+            chosen_order: Some(1),
+        });
+    }
+    types::MessageReactions {
+        min: false,
+        can_see_list: false,
+        reactions_as_tags: true,
+        results,
+        recent_reactions: None,
+        top_reactors: None,
+    }
+}
+
+#[test]
+fn toggling_a_saved_tag_retains_an_existing_custom_tag_and_uses_server_updates() {
+    let mut present = false;
+    let mut app = SignedIn::new(move |wire| {
+        if let Ok(r) = messages::GetHistory::from_bytes(wire)
+            && matches!(r.peer, enums::InputPeer::Self_(_))
+        {
+            return page(&[(71, 80)], 1);
+        }
+        if let Ok(r) = messages::GetMessages::from_bytes(wire) {
+            assert!(matches!(r.id.as_slice(),[enums::InputMessage::Id(v)] if v.id==80));
+            let mut msg = message(80, 71);
+            if let enums::Message::Message(m) = &mut msg {
+                m.reactions = Some(tagged(present));
+            }
+            return Reply::Result(
+                types::messages::Messages {
+                    messages: vec![msg],
+                    topics: vec![],
+                    users: vec![],
+                    chats: vec![],
+                }
+                .to_bytes(),
+            );
+        }
+        if let Ok(r) = messages::SendReaction::from_bytes(wire) {
+            assert!(matches!(r.peer, enums::InputPeer::Self_(_)));
+            assert_eq!(r.msg_id, 80);
+            let tags = r.reaction.expect("tags");
+            assert_eq!(tags.len(), if present { 1 } else { 2 });
+            assert!(matches!(&tags[0],enums::Reaction::CustomEmoji(e) if e.document_id==987));
+            if !present {
+                assert!(matches!(&tags[1],enums::Reaction::Emoji(e) if e.emoticon=="⭐"));
+            }
+            present = !present;
+            let update = types::UpdateMessageReactions {
+                peer: peer(5),
+                msg_id: 80,
+                top_msg_id: None,
+                saved_peer_id: Some(peer(71)),
+                reactions: tagged(present),
+            };
+            return Reply::Result(
+                types::Updates {
+                    updates: vec![enums::Update::MessageReactions(Box::new(update))],
+                    users: vec![],
+                    chats: vec![],
+                    date: DATE,
+                    seq: 1,
+                }
+                .to_bytes(),
+            );
+        }
+        Reply::Silence
+    });
+    app.client.dispatch(ClientCommand::OpenChat(Some(ME)));
+    assert!(app.tick_until(|c| c.snapshot_ref().active_messages.iter().any(|m| m.id == 80)));
+    for chosen in [true, false] {
+        app.client.dispatch(ClientCommand::ToggleReaction {
+            chat: ME,
+            message_id: 80,
+            emoji: "⭐".into(),
+        });
+        assert!(
+            app.tick_until(|c| c
+                .snapshot_ref()
+                .active_messages
+                .iter()
+                .any(|m| m.id == 80
+                    && m.reactions.iter().any(|r| r.chosen && r.emoji == "⭐") == chosen))
+        );
+    }
 }

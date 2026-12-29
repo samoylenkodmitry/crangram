@@ -341,6 +341,10 @@ pub(crate) fn handle_toggle_reaction(
     let Some(peer) = c.input_peer_for(chat) else {
         return;
     };
+    if matches!(chat,ChatId::User(uid) if Some(uid)==c.session.user_id) {
+        super::saved::toggle_tag(c, message_id, emoji);
+        return;
+    }
     let already_chosen = c
         .messages
         .get(&chat.stable_key())

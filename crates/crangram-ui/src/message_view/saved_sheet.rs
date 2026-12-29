@@ -1,7 +1,10 @@
 //! Browse messages by the peer from which the account saved them.
 use std::sync::Arc;
 
-use crangram_client::{SavedAction, SavedBrowser, SavedHistory, SavedSource, SearchPhase};
+use crangram_client::{
+    SavedAction, SavedBrowser, SavedFilter, SavedHistory, SavedReaction, SavedSource, SavedTag,
+    SearchPhase,
+};
 use cranpose::{
     liquid::LiquidTheme,
     prelude::{
@@ -42,13 +45,16 @@ pub(crate) fn SavedSheet(
     vm: Handle<ChatViewModel>,
     palette: CrangramPalette,
 ) {
-    let back = if browser.history.is_some() {
-        SavedAction::Back
-    } else {
-        SavedAction::Close
+    let has_parent = browser.history.is_some() || browser.tags.is_some();
+    let back = move || {
+        if has_parent {
+            SavedAction::Back
+        } else {
+            SavedAction::Close
+        }
     };
     crate::list_actions::ActionDialog(
-        Callback::new(move || vm.get().on_saved(back)),
+        Callback::new(move || vm.get().on_saved(back())),
         move |place| {
             let data = browser.clone();
             LiquidTheme(palette.liquid_theme(), move || {
@@ -69,9 +75,7 @@ pub(crate) fn SavedSheet(
                     ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
                     move || {
                         let selected = screen.history.as_ref();
-                        let title = selected
-                            .and_then(|h| screen.sources.iter().find(|s| s.peer == h.peer))
-                            .map_or_else(|| "Saved Messages".to_owned(), |s| s.name.clone());
+                        let title = heading(&screen);
                         Row(
                             Modifier::empty().fill_max_width(),
                             RowSpec::new()
@@ -85,23 +89,28 @@ pub(crate) fn SavedSheet(
                                     single_line_options(),
                                 );
                                 PillButton(
-                                    if back == SavedAction::Back {
-                                        "Back"
-                                    } else {
-                                        "Close"
-                                    }
-                                    .to_owned(),
+                                    if has_parent { "Back" } else { "Close" }.to_owned(),
                                     palette.surface,
                                     palette.accent_text,
                                     Modifier::empty().test_tag("saved-back"),
-                                    move || vm.get().on_saved(back),
+                                    move || vm.get().on_saved(back()),
                                 );
                             },
                         );
                         let busy = screen.phase == SearchPhase::Loading;
                         if let Some(h) = selected {
                             SavedRows(h.clone(), vm, palette);
+                        } else if let Some(tags) = &screen.tags {
+                            TagRows(Arc::clone(tags), vm, palette);
                         } else {
+                            PillButtonEnabled(
+                                "View tags".into(),
+                                palette.surface,
+                                palette.accent_text,
+                                !busy,
+                                Modifier::empty().fill_max_width().test_tag("saved-tags"),
+                                move || vm.get().on_saved(SavedAction::Tags),
+                            );
                             SourceRows(Arc::clone(&screen.sources), busy, vm, palette);
                         }
                         SavedFooter(screen.clone(), vm, palette);
@@ -115,7 +124,12 @@ pub(crate) fn SavedSheet(
 #[composable]
 fn SavedFooter(browser: SavedBrowser, vm: Handle<ChatViewModel>, palette: CrangramPalette) {
     let (empty, more) = browser.history.as_ref().map_or_else(
-        || (browser.sources.is_empty(), browser.next.is_some()),
+        || {
+            browser.tags.as_ref().map_or_else(
+                || (browser.sources.is_empty(), browser.next.is_some()),
+                |tags| (tags.is_empty(), false),
+            )
+        },
         |h| (h.rows.is_empty(), h.next.is_some()),
     );
     let message = match browser.phase {
@@ -124,6 +138,9 @@ fn SavedFooter(browser: SavedBrowser, vm: Handle<ChatViewModel>, palette: Crangr
         SearchPhase::Failed => Some("Could not load saved messages"),
         SearchPhase::Ready if browser.pin_failed => {
             Some("Telegram did not confirm the pin change.")
+        }
+        SearchPhase::Ready if empty && browser.tags.is_some() && browser.history.is_none() => {
+            Some("No saved tags. Telegram Premium lets you tag saved messages with reactions.")
         }
         SearchPhase::Ready if empty => Some("No saved messages"),
         SearchPhase::Ready => None,
@@ -270,6 +287,68 @@ fn SavedLabel(title: String, preview: String, modifier: Modifier, palette: Crang
                 text_style(14.0, FontWeight::NORMAL, palette.text_primary),
                 single_line_options(),
             );
+        },
+    );
+}
+
+fn tag_label(tag: &SavedTag) -> String {
+    match (&tag.reaction, &tag.title) {
+        (SavedReaction::Emoji(emoji), Some(name)) => format!("{emoji}  {name}"),
+        (SavedReaction::Emoji(emoji), None) => emoji.clone(),
+        (SavedReaction::Custom(_), Some(name)) => name.clone(),
+        (SavedReaction::Custom(id), None) => format!("Custom emoji {id}"),
+    }
+}
+
+fn heading(browser: &SavedBrowser) -> String {
+    match browser.history.as_ref().map(|h| &h.filter) {
+        Some(SavedFilter::Source(peer)) => browser
+            .sources
+            .iter()
+            .find(|s| s.peer == *peer)
+            .map_or_else(|| "Saved Messages".to_owned(), |s| s.name.clone()),
+        Some(SavedFilter::Tag(id)) => browser
+            .tags
+            .as_ref()
+            .and_then(|list| list.iter().find(|tag| &tag.reaction == id))
+            .map_or_else(|| "Tagged messages".to_owned(), tag_label),
+        None if browser.tags.is_some() => "Saved tags".to_owned(),
+        None => "Saved Messages".to_owned(),
+    }
+}
+
+#[composable]
+fn TagRows(tags: Arc<Vec<SavedTag>>, vm: Handle<ChatViewModel>, palette: CrangramPalette) {
+    let scroll = rememberLazyListState();
+    LazyColumn(
+        Modifier::empty().weight(1.0).fill_max_width(),
+        scroll,
+        LazyColumnSpec::new(),
+        move |scope| {
+            let rows = Arc::clone(&tags);
+            scope.items(LazyItems::new(rows.len()), move |i| {
+                let tag = &rows[i];
+                let id = tag.reaction.clone();
+                let label = tag_label(tag);
+                let count = match tag.count {
+                    1 => "1 message".to_owned(),
+                    n => format!("{n} messages"),
+                };
+                SavedLabel(
+                    label.clone(),
+                    count.clone(),
+                    Modifier::empty()
+                        .fill_max_width()
+                        .test_tag(format!("saved-tag-{i}"))
+                        .content_description(format!("{label}, {count}"))
+                        .clickable(move |_: Point| {
+                            vm.get().on_saved(SavedAction::ViewTag(id.clone()))
+                        })
+                        .padding_symmetric(0.0, 7.0),
+                    palette,
+                );
+                GlassHairline(palette, 0.0, 0.0);
+            });
         },
     );
 }

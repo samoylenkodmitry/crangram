@@ -18,11 +18,40 @@ pub struct SavedSource {
     pub latest: Option<ChatSearchHit>,
 }
 
-/// History for exactly one saved dialog.
+/// Telegram's reaction identity for a Saved Messages tag.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum SavedReaction {
+    /// Standard emoji.
+    Emoji(String),
+    /// Custom emoji document ID.
+    Custom(i64),
+}
+
+/// A reaction tag returned by Telegram.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavedTag {
+    /// Stable identity independent of the displayed title.
+    pub reaction: SavedReaction,
+    /// User-defined label.
+    pub title: Option<String>,
+    /// Total number of saved messages with this tag.
+    pub count: u32,
+}
+
+/// Exactly one filter for a page of saved messages.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SavedFilter {
+    /// Messages from an original chat.
+    Source(ChatId),
+    /// Messages containing a tag across all sources.
+    Tag(SavedReaction),
+}
+
+/// History for a source or a saved tag.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SavedHistory {
-    /// Original source.
-    pub peer: ChatId,
+    /// Filter shared by every page of these results.
+    pub filter: SavedFilter,
     /// Messages in the account's own history, newest first.
     pub rows: Arc<Vec<ChatSearchHit>>,
     /// Exclusive offset for older messages.
@@ -47,6 +76,8 @@ pub struct SavedBrowser {
     pub sources: Arc<Vec<SavedSource>>,
     /// Next page of sources.
     pub next: Option<SavedOffset>,
+    /// Tags while browsing the tag list or one of its results.
+    pub tags: Option<Arc<Vec<SavedTag>>>,
     /// Selected history, if any.
     pub history: Option<SavedHistory>,
     /// Progress for the visible list.
@@ -56,13 +87,17 @@ pub struct SavedBrowser {
 }
 
 /// User actions in the Saved Messages browser.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SavedAction {
     /// Open the list of source chats.
     Browse,
     /// Show messages saved from this source.
     Select(ChatId),
-    /// Return to the source list.
+    /// Browse the saved tags returned by Telegram.
+    Tags,
+    /// Show messages with the chosen tag.
+    ViewTag(SavedReaction),
+    /// Return to the previous list.
     Back,
     /// Load the next page or retry the failed page.
     More,

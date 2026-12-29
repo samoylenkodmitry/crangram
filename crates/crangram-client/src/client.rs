@@ -144,6 +144,11 @@ pub(crate) enum PendingRpc {
     GetDialogFilters,
     GetContacts,
     Saved(saved::Request),
+    ReadSavedTags {
+        id: i32,
+        emoji: String,
+    },
+    WriteSavedTags(i32),
     SearchContacts,
     SearchMembers {
         chat: ChatId,
@@ -1221,6 +1226,8 @@ impl TelegramClient {
             PendingRpc::GetDialogFilters => sync::on_dialog_filters(self, body),
             PendingRpc::GetContacts => sync::on_contacts(self, body),
             PendingRpc::Saved(job) => saved::receive(self, job, body),
+            PendingRpc::ReadSavedTags { id, emoji } => saved::update_tag(self, id, emoji, body),
+            PendingRpc::WriteSavedTags(_) => sync::handle_updates_bytes(self, body, now_ms),
             PendingRpc::SearchMembers { chat } => member_directory::receive(self, chat, body),
             PendingRpc::SearchContacts => sync::on_contact_search(self, body),
             PendingRpc::UpdateProfile {
@@ -1491,6 +1498,20 @@ impl TelegramClient {
                 return;
             }
             PendingRpc::Saved(job) => saved::failed(self, job),
+            PendingRpc::ReadSavedTags { .. } | PendingRpc::WriteSavedTags(_) => {
+                self.status_banner = Some(
+                    match error.message.as_str() {
+                        "PREMIUM_ACCOUNT_REQUIRED" => {
+                            "Telegram Premium is required to add saved tags."
+                        }
+                        "REACTIONS_TOO_MANY" => "Remove another tag before adding this one.",
+                        _ => "Telegram could not change the saved tags.",
+                    }
+                    .to_owned(),
+                );
+                self.mark_dirty_slices(DirtySlices::BANNER);
+                return;
+            }
             PendingRpc::SearchMembers { chat } => {
                 if matches!(
                     error.message.as_str(),

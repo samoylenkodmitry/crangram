@@ -81,7 +81,7 @@ fn open_pin_retry_then_go_back_or_jump_to_a_saved_copy_on_a_narrow_screen() {
     let pin = format!("saved-pin-{}", peer.stable_key());
     let select = format!("saved-source-{}", peer.stable_key());
     let history = SavedHistory {
-        peer,
+        filter: crangram_client::SavedFilter::Source(peer),
         rows: Arc::new(vec![source.latest.clone().expect("message")]),
         next: None,
     };
@@ -125,6 +125,59 @@ fn open_pin_retry_then_go_back_or_jump_to_a_saved_copy_on_a_narrow_screen() {
             SavedAction::More,
             SavedAction::Back,
             SavedAction::Select(peer),
+            SavedAction::Jump(42)
+        ]
+    );
+}
+
+#[test]
+fn tag_selection_uses_the_real_reaction_and_preserves_the_source_list() {
+    use crangram_client::{SavedFilter, SavedReaction, SavedTag};
+    let mut snap = saved();
+    let mut data = sources();
+    snap.saved_browser = Some(data.clone());
+    let updates = coroflow::MutableStateFlow::new(snap.clone());
+    let actions = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&actions);
+    let commands = crangram_ui::PreviewCommands::new(move |cmd| {
+        if let ClientCommand::Saved(action) = cmd {
+            sink.borrow_mut().push(action);
+        }
+    })
+    .with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(snap.clone(), commands, None);
+    robot.set_viewport(320, 640);
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("saved-tags").click());
+    let reaction = SavedReaction::Custom(987);
+    data.tags = Some(Arc::new(vec![SavedTag {
+        reaction: reaction.clone(),
+        title: Some("Reading".into()),
+        count: 2,
+    }]));
+    snap.saved_browser = Some(data.clone());
+    updates.set(snap.clone());
+    robot.wait_for_motion();
+    robot.find_by_text("Reading").assert_exists();
+    robot.find_by_text("2 messages").assert_exists();
+    assert!(!robot.find_by_text("Notebook").exists());
+    assert!(robot.find_by_tag("saved-tag-0").click());
+    data.history = Some(SavedHistory {
+        filter: SavedFilter::Tag(reaction.clone()),
+        rows: Arc::new(vec![data.sources[0].latest.clone().expect("row")]),
+        next: None,
+    });
+    snap.saved_browser = Some(data);
+    updates.set(snap);
+    robot.wait_for_motion();
+    robot.find_by_text("Reading").assert_exists();
+    assert!(robot.find_by_tag("saved-message-42").click());
+    robot.wait_for_motion();
+    assert_eq!(
+        *actions.borrow(),
+        [
+            SavedAction::Tags,
+            SavedAction::ViewTag(reaction),
             SavedAction::Jump(42)
         ]
     );

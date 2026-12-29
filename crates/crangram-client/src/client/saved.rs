@@ -18,12 +18,19 @@ use crate::{
     updates::{extract_chat_message, message_date, message_preview, peer_to_chat_id},
 };
 
+mod tag_change;
+mod tags;
+pub(crate) use tag_change::{toggle_tag, update_tag};
+
+use crate::SavedFilter;
+
 const PAGE_SIZE: i32 = 50;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Request {
     Sources,
-    History(ChatId),
+    History(Option<ChatId>),
+    Tags,
     Pin(ChatId, bool),
 }
 
@@ -129,6 +136,11 @@ pub(super) fn perform(c: &mut TelegramClient, action: SavedAction) {
             cancel(c);
             phase(c, SearchPhase::Ready);
         }
+        SavedAction::Back if b.tags.is_some() => {
+            b.tags = None;
+            cancel(c);
+            phase(c, SearchPhase::Ready);
+        }
         SavedAction::Jump(id)
             if b.history
                 .as_ref()
@@ -138,12 +150,32 @@ pub(super) fn perform(c: &mut TelegramClient, action: SavedAction) {
             chat_tools::handle_jump_to_message(c, me, id);
         }
         _ if b.phase == SearchPhase::Loading => {}
+        SavedAction::Tags if b.history.is_none() && b.tags.is_none() => {
+            b.pin_failed = false;
+            b.tags = Some(Arc::default());
+            page(c);
+        }
+        SavedAction::ViewTag(tag)
+            if b.history.is_none()
+                && b.tags
+                    .as_ref()
+                    .is_some_and(|list| list.iter().any(|item| item.reaction == tag)) =>
+        {
+            b.history = Some(SavedHistory {
+                filter: SavedFilter::Tag(tag),
+                rows: Arc::default(),
+                next: None,
+            });
+            page(c);
+        }
         SavedAction::Select(peer)
-            if b.history.is_none() && b.sources.iter().any(|s| s.peer == peer) =>
+            if b.tags.is_none()
+                && b.history.is_none()
+                && b.sources.iter().any(|s| s.peer == peer) =>
         {
             b.pin_failed = false;
             b.history = Some(SavedHistory {
-                peer,
+                filter: SavedFilter::Source(peer),
                 rows: Arc::default(),
                 next: None,
             });
@@ -151,14 +183,16 @@ pub(super) fn perform(c: &mut TelegramClient, action: SavedAction) {
         }
         SavedAction::More
             if b.phase != SearchPhase::Ready
-                || b.history
-                    .as_ref()
-                    .map_or_else(|| b.next.is_some(), |h| h.next.is_some()) =>
+                || b.history.as_ref().map_or_else(
+                    || b.tags.is_none() && b.next.is_some(),
+                    |h| h.next.is_some(),
+                ) =>
         {
             page(c);
         }
         SavedAction::Pin { peer, pinned }
-            if b.history.is_none()
+            if b.tags.is_none()
+                && b.history.is_none()
                 && b.sources
                     .iter()
                     .any(|s| s.peer == peer && s.pinned != pinned) =>
@@ -184,7 +218,15 @@ fn page(c: &mut TelegramClient) {
         return;
     };
     if let Some(history) = &browser.history {
-        let Some(peer) = source_peer(c, history.peer) else {
+        let source = match &history.filter {
+            SavedFilter::Source(peer) => *peer,
+            SavedFilter::Tag(tag) => {
+                let request = tags::search(tag, history.next);
+                send(c, &request, Request::History(None));
+                return;
+            }
+        };
+        let Some(peer) = source_peer(c, source) else {
             phase(c, SearchPhase::Failed);
             return;
         };
@@ -199,7 +241,16 @@ fn page(c: &mut TelegramClient) {
             min_id: 0,
             hash: 0,
         };
-        send(c, &req, Request::History(history.peer));
+        send(c, &req, Request::History(Some(source)));
+    } else if browser.tags.is_some() {
+        send(
+            c,
+            &messages::GetSavedReactionTags {
+                peer: None,
+                hash: 0,
+            },
+            Request::Tags,
+        );
     } else {
         let (offset_peer, offset_id, offset_date) = if let Some(cursor) = browser.next {
             let Some(peer) = source_peer(c, cursor.peer) else {
@@ -229,6 +280,7 @@ pub(super) fn receive(c: &mut TelegramClient, job: Request, body: &[u8]) {
     };
     let result = match job {
         Request::Sources => sources(c, me, body),
+        Request::Tags => tags::receive(c, body),
         Request::History(peer) => history(c, me, peer, body),
         Request::Pin(peer, pinned) => apply_pin(c, peer, pinned, body),
     };
@@ -338,7 +390,7 @@ fn sources(c: &mut TelegramClient, me: ChatId, body: &[u8]) -> Option<()> {
     Some(())
 }
 
-fn history(c: &mut TelegramClient, me: ChatId, peer: ChatId, body: &[u8]) -> Option<()> {
+fn history(c: &mut TelegramClient, me: ChatId, peer: Option<ChatId>, body: &[u8]) -> Option<()> {
     use enums::messages::Messages;
     let (messages, users, chats, count) = match Messages::from_bytes(body).ok()? {
         Messages::Messages(r) => (r.messages, r.users, r.chats, None),
@@ -350,7 +402,8 @@ fn history(c: &mut TelegramClient, me: ChatId, peer: ChatId, body: &[u8]) -> Opt
     let rows = messages
         .iter()
         .filter_map(|msg| {
-            if let enums::Message::Message(raw) = msg
+            if let Some(peer) = peer
+                && let enums::Message::Message(raw) = msg
                 && let Some(source) = &raw.saved_peer_id
                 && peer_to_chat_id(source) != peer
             {
@@ -364,7 +417,10 @@ fn history(c: &mut TelegramClient, me: ChatId, peer: ChatId, body: &[u8]) -> Opt
         .as_mut()?
         .history
         .as_mut()
-        .filter(|h| h.peer == peer)?;
+        .filter(|h| match h.filter {
+            SavedFilter::Source(source) => Some(source) == peer,
+            SavedFilter::Tag(_) => peer.is_none(),
+        })?;
     let all = Arc::make_mut(&mut history.rows);
     let mut ids: HashSet<_> = all.iter().map(|r| r.message_id).collect();
     let before = all.len();
