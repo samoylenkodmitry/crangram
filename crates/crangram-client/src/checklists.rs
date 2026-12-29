@@ -55,6 +55,8 @@ pub struct ChecklistEditDraft {
     pub title: String,
     /// Updated `(id, title)` list (`id <= 0` assigns a fresh positive ID past existing IDs).
     pub items: Vec<(i32, String)>,
+    /// Original `(id, title)` rows captured when editing started, used for conflict detection and ID reservation.
+    pub base_items: Vec<(i32, String)>,
     /// Whether other participants may append tasks.
     pub others_can_append: bool,
     /// Whether other participants may toggle task completion.
@@ -76,6 +78,10 @@ pub enum ChecklistValidationError {
     EmptyItem,
     /// One or more tasks exceed [`MAX_CHECKLIST_ITEM_CHARS`].
     ItemTooLong,
+    /// Another participant modified the checklist while editing was in progress.
+    Conflict,
+    /// Allocating a fresh task ID would overflow `i32::MAX`.
+    IdOverflow,
 }
 
 impl ChecklistValidationError {
@@ -89,6 +95,10 @@ impl ChecklistValidationError {
             Self::TooManyItems => "Checklists support at most 30 tasks",
             Self::EmptyItem => "Every checklist task needs a title",
             Self::ItemTooLong => "A checklist task is too long (max 100 characters)",
+            Self::Conflict => {
+                "Checklist changed while you were editing; reopen to review the latest tasks"
+            }
+            Self::IdOverflow => "Checklist task IDs have reached their maximum limit",
         }
     }
 }
@@ -128,11 +138,38 @@ impl ChecklistDraft {
 }
 
 impl ChecklistEditDraft {
-    /// Validates edited checklist fields, preserving positive IDs and assigning fresh IDs to new items.
+    /// Validates edited checklist fields, preserving positive IDs and reserving all IDs from `base_items`.
     ///
     /// # Errors
-    /// Returns [`ChecklistValidationError`] if the title or any task violates Telegram limits.
+    /// Returns [`ChecklistValidationError`] if the title, tasks, or newly allocated IDs violate limits.
     pub fn validate(&self) -> Result<(String, Vec<(i32, String)>), ChecklistValidationError> {
+        self.validate_with_reserved(&[])
+    }
+
+    /// Validates an edit against the current live checklist items, rejecting concurrent changes and reserving all known IDs.
+    ///
+    /// # Errors
+    /// Returns [`ChecklistValidationError::Conflict`] if the live items changed since `base_items` was captured,
+    /// or another [`ChecklistValidationError`] if fields or ID allocation fail validation.
+    pub fn validate_against(
+        &self,
+        current_items: &[ChecklistItemView],
+    ) -> Result<(String, Vec<(i32, String)>), ChecklistValidationError> {
+        let current_snapshot: Vec<(i32, String)> = current_items
+            .iter()
+            .map(|it| (it.id, it.title.clone()))
+            .collect();
+        if self.base_items != current_snapshot {
+            return Err(ChecklistValidationError::Conflict);
+        }
+        let current_ids: Vec<i32> = current_items.iter().map(|it| it.id).collect();
+        self.validate_with_reserved(&current_ids)
+    }
+
+    fn validate_with_reserved(
+        &self,
+        extra_reserved_ids: &[i32],
+    ) -> Result<(String, Vec<(i32, String)>), ChecklistValidationError> {
         let title = self.title.trim().to_owned();
         if title.is_empty() {
             return Err(ChecklistValidationError::EmptyTitle);
@@ -146,14 +183,15 @@ impl ChecklistEditDraft {
         if self.items.len() > MAX_CHECKLIST_ITEMS {
             return Err(ChecklistValidationError::TooManyItems);
         }
-        let mut next_id = self
+        let mut high_water = self
             .items
             .iter()
             .map(|(id, _)| *id)
+            .chain(self.base_items.iter().map(|(id, _)| *id))
+            .chain(extra_reserved_ids.iter().copied())
             .filter(|&id| id > 0)
             .max()
-            .unwrap_or(0)
-            .saturating_add(1);
+            .unwrap_or(0);
         let mut normalized = Vec::with_capacity(self.items.len());
         for (id, raw) in &self.items {
             let trimmed = raw.trim();
@@ -166,8 +204,10 @@ impl ChecklistEditDraft {
             let assigned = if *id > 0 {
                 *id
             } else {
-                let fresh = next_id;
-                next_id = next_id.saturating_add(1);
+                let fresh = high_water
+                    .checked_add(1)
+                    .ok_or(ChecklistValidationError::IdOverflow)?;
+                high_water = fresh;
                 fresh
             };
             normalized.push((assigned, trimmed.to_owned()));

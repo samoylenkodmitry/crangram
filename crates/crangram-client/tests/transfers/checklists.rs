@@ -604,7 +604,7 @@ fn checklist_create_decode_toggle_append_edit_and_service_actions() {
         )
     );
 
-    // Edit checklist preserves existing IDs and assigns fresh ID for newly added item.
+    // Edit checklist preserves existing IDs and reserves deleted base IDs (6, 7 -> 8).
     app.client
         .dispatch(ClientCommand::EditChecklist(ChecklistEditDraft {
             chat: alice,
@@ -614,6 +614,12 @@ fn checklist_create_decode_toggle_append_edit_and_service_actions() {
                 (1, "Tag release".into()),
                 (5, "Verify iOS".into()),
                 (0, "Publish notes".into()),
+            ],
+            base_items: vec![
+                (1, "Tag release".into()),
+                (5, "Verify iOS".into()),
+                (6, "Ship Android".into()),
+                (7, "Write notes".into()),
             ],
             others_can_append: false,
             others_can_complete: true,
@@ -634,7 +640,7 @@ fn checklist_create_decode_toggle_append_edit_and_service_actions() {
         assert_eq!(edited.len(), 1);
         assert_eq!(edited[0].0, 10);
         let ids: Vec<i32> = edited[0].1.list.iter().map(|i| i.id).collect();
-        assert_eq!(ids, vec![1, 5, 6]);
+        assert_eq!(ids, vec![1, 5, 8]);
     }
 
     // Undecodable Updates payload reports an error cleanly.
@@ -645,6 +651,11 @@ fn checklist_create_decode_toggle_append_edit_and_service_actions() {
             message_id: 10,
             title: "Corrupt reply test".into(),
             items: vec![(1, "Keep".into())],
+            base_items: vec![
+                (1, "Tag release".into()),
+                (5, "Verify iOS".into()),
+                (8, "Publish notes".into()),
+            ],
             others_can_append: true,
             others_can_complete: true,
         }));
@@ -765,6 +776,7 @@ fn checklist_enforces_incoming_permissions_and_channel_rights() {
             message_id: 30,
             title: "Hijack".into(),
             items: vec![(1, "Hijack".into())],
+            base_items: vec![(1, "Private task".into())],
             others_can_append: true,
             others_can_complete: true,
         }));
@@ -785,6 +797,7 @@ fn checklist_enforces_incoming_permissions_and_channel_rights() {
             message_id: 31,
             title: "Not mine".into(),
             items: vec![(1, "Shared task".into())],
+            base_items: vec![(1, "Shared task".into())],
             others_can_append: true,
             others_can_complete: true,
         }));
@@ -809,4 +822,189 @@ fn checklist_enforces_incoming_permissions_and_channel_rights() {
         items: vec!["Extra".into()],
     });
     assert!(app.tick_until(|_| *lock(&rpc_count) == 2));
+}
+
+#[test]
+fn checklist_edit_rejects_concurrent_append_reserves_deleted_ids_and_guards_overflow() {
+    let alice_peer = enums::Peer::User(types::PeerUser { user_id: 601 });
+    let edited_calls = Arc::new(Mutex::new(Vec::<(i32, types::TodoList)>::new()));
+    let append_calls = Arc::new(Mutex::new(0u32));
+    let edited_srv = Arc::clone(&edited_calls);
+    let append_srv = Arc::clone(&append_calls);
+
+    let mut app = SignedIn::new(move |query| {
+        if let Ok(req) = GetDialogs::from_bytes(query) {
+            if req.folder_id == Some(1) {
+                let empty = enums::messages::Dialogs::Dialogs(Box::new(types::messages::Dialogs {
+                    dialogs: vec![],
+                    messages: vec![],
+                    chats: vec![],
+                    users: vec![],
+                    topics: None,
+                }));
+                return Reply::Result(empty.to_bytes());
+            }
+            let dialogs = enums::messages::Dialogs::Dialogs(Box::new(types::messages::Dialogs {
+                dialogs: vec![sample_dialog(alice_peer.clone(), 42)],
+                messages: vec![],
+                chats: vec![],
+                users: vec![sample_user(601, 1003, "Alice")],
+                topics: None,
+            }));
+            return Reply::Result(dialogs.to_bytes());
+        }
+
+        if GetHistory::from_bytes(query).is_ok() {
+            let live_todo = todo_media(
+                "Shared sprint",
+                &[(1, "Alpha"), (5, "Beta")],
+                vec![],
+                true,
+                true,
+            );
+            let maxed_todo = todo_media("Maxed IDs", &[(i32::MAX, "Ceiling")], vec![], true, true);
+            let slice = enums::messages::Messages::Messages(Box::new(types::messages::Messages {
+                messages: vec![
+                    message_with_media(41, alice_peer.clone(), None, true, live_todo),
+                    message_with_media(42, alice_peer.clone(), None, true, maxed_todo),
+                ],
+                topics: vec![],
+                chats: vec![],
+                users: vec![sample_user(601, 1003, "Alice")],
+            }));
+            return Reply::Result(slice.to_bytes());
+        }
+
+        if let Ok(req) = AppendTodoList::from_bytes(query) {
+            *lock(&append_srv) += 1;
+            let media = todo_media(
+                "Shared sprint",
+                &[(1, "Alpha"), (5, "Beta"), (6, "Remote task")],
+                vec![],
+                true,
+                true,
+            );
+            let msg = message_with_media(req.msg_id, alice_peer.clone(), None, true, media);
+            return Reply::Result(updates_for_message(msg, true));
+        }
+
+        if let Ok(req) = EditMessage::from_bytes(query)
+            && let Some(enums::InputMedia::Todo(todo)) = req.media
+        {
+            lock(&edited_srv).push((req.id, todo.todo.clone()));
+            let media = enums::MessageMedia::ToDo(types::MessageMediaToDo {
+                todo: todo.todo,
+                completions: None,
+            });
+            let msg = message_with_media(req.id, alice_peer.clone(), None, true, media);
+            return Reply::Result(updates_for_message(msg, true));
+        }
+
+        Reply::Silence
+    });
+
+    let alice = ChatId::User(601);
+    assert!(app.tick_until(|c| c.snapshot_ref().dialogs.iter().any(|d| d.id == alice)));
+    app.client.dispatch(ClientCommand::OpenChat(Some(alice)));
+    assert!(app.tick_until(|c| c.snapshot_ref().active_messages.len() == 2));
+
+    // 1. Capture base_items at [(1, "Alpha"), (5, "Beta")], then a concurrent append adds (6, "Remote task").
+    let stale_base = vec![(1, "Alpha".into()), (5, "Beta".into())];
+    app.client.dispatch(ClientCommand::AppendChecklistItems {
+        chat: alice,
+        message_id: 41,
+        items: vec!["Remote task".into()],
+    });
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .active_messages
+            .iter()
+            .find(|m| m.id == 41)
+            .and_then(|m| match m.attachment.as_ref() {
+                Some(MessageAttachment::Checklist { items, .. }) => Some(items.len() == 3),
+                _ => None,
+            })
+            .unwrap_or(false)
+    }));
+
+    // Submitting an edit against the stale base_items fails locally with Conflict and 0 EditMessage RPCs.
+    app.client
+        .dispatch(ClientCommand::EditChecklist(ChecklistEditDraft {
+            chat: alice,
+            message_id: 41,
+            title: "Stale edit".into(),
+            items: vec![(1, "Alpha".into()), (0, "Local addition".into())],
+            base_items: stale_base,
+            others_can_append: true,
+            others_can_complete: true,
+        }));
+    app.client.tick();
+    assert!(lock(&edited_calls).is_empty());
+    assert!(
+        app.client
+            .snapshot_ref()
+            .status_banner
+            .as_deref()
+            .is_some_and(|b| b.contains("changed while you were editing"))
+    );
+
+    // 2. Deleting the highest-ID item (6) and adding a replacement assigns 7, never reusing 6.
+    app.client
+        .dispatch(ClientCommand::EditChecklist(ChecklistEditDraft {
+            chat: alice,
+            message_id: 41,
+            title: "Fresh IDs".into(),
+            items: vec![
+                (1, "Alpha".into()),
+                (5, "Beta".into()),
+                (0, "Replacement".into()),
+            ],
+            base_items: vec![
+                (1, "Alpha".into()),
+                (5, "Beta".into()),
+                (6, "Remote task".into()),
+            ],
+            others_can_append: true,
+            others_can_complete: true,
+        }));
+    assert!(app.tick_until(|_| lock(&edited_calls).len() == 1));
+    let ids: Vec<i32> = lock(&edited_calls)[0].1.list.iter().map(|i| i.id).collect();
+    assert_eq!(ids, vec![1, 5, 7]);
+
+    // 3. Checklist at i32::MAX rejects both append and edit-add locally with IdOverflow (0 extra RPCs).
+    let appends_before = *lock(&append_calls);
+    app.client.dispatch(ClientCommand::AppendChecklistItems {
+        chat: alice,
+        message_id: 42,
+        items: vec!["Overflow append".into()],
+    });
+    app.client.tick();
+    assert_eq!(*lock(&append_calls), appends_before);
+    assert!(
+        app.client
+            .snapshot_ref()
+            .status_banner
+            .as_deref()
+            .is_some_and(|b| b.contains("maximum limit"))
+    );
+
+    app.client
+        .dispatch(ClientCommand::EditChecklist(ChecklistEditDraft {
+            chat: alice,
+            message_id: 42,
+            title: "Overflow edit".into(),
+            items: vec![(i32::MAX, "Ceiling".into()), (0, "Overflow row".into())],
+            base_items: vec![(i32::MAX, "Ceiling".into())],
+            others_can_append: true,
+            others_can_complete: true,
+        }));
+    app.client.tick();
+    assert_eq!(lock(&edited_calls).len(), 1);
+    assert!(
+        app.client
+            .snapshot_ref()
+            .status_banner
+            .as_deref()
+            .is_some_and(|b| b.contains("maximum limit"))
+    );
 }

@@ -206,13 +206,7 @@ pub(crate) fn handle_append_items(
             return;
         }
     };
-    let mut next_id = items
-        .iter()
-        .map(|it| it.id)
-        .max()
-        .unwrap_or(0)
-        .max(0)
-        .saturating_add(1);
+    let mut high_water = items.iter().map(|it| it.id).max().unwrap_or(0).max(0);
     if has_pending_mutation(&c.pending_rpcs, chat, message_id) {
         set_banner(c, "Wait for the previous checklist update to finish");
         return;
@@ -226,17 +220,18 @@ pub(crate) fn handle_append_items(
         return;
     };
 
-    let list = normalized
-        .into_iter()
-        .map(|text| {
-            let id = next_id;
-            next_id = next_id.saturating_add(1);
-            types::TodoItem {
-                id,
-                title: plain_text_with_entities(text),
-            }
-        })
-        .collect();
+    let mut list = Vec::with_capacity(normalized.len());
+    for text in normalized {
+        let Some(fresh) = high_water.checked_add(1) else {
+            set_banner(c, crate::ChecklistValidationError::IdOverflow.message());
+            return;
+        };
+        high_water = fresh;
+        list.push(types::TodoItem {
+            id: fresh,
+            title: plain_text_with_entities(text),
+        });
+    }
     let req = functions::messages::AppendTodoList { peer, msg_id, list };
     if let Err(reason) = tracked_rpc(
         &mut c.link,
@@ -263,14 +258,18 @@ pub(crate) fn handle_edit_checklist(c: &mut TelegramClient, draft: ChecklistEdit
         set_banner(c, "Checklist message is unavailable");
         return;
     };
-    if !matches!(msg.attachment, Some(MessageAttachment::Checklist { .. })) {
+    let Some(MessageAttachment::Checklist {
+        items: current_items,
+        ..
+    }) = msg.attachment.as_ref()
+    else {
         return;
-    }
+    };
     if !msg.outgoing {
         set_banner(c, "Only the checklist creator can edit this checklist");
         return;
     }
-    let (title, items) = match draft.validate() {
+    let (title, items) = match draft.validate_against(current_items) {
         Ok(valid) => valid,
         Err(err) => {
             set_banner(c, err.message());

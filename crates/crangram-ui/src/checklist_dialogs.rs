@@ -239,6 +239,7 @@ pub(crate) fn ChecklistEditDialog(
     let message_id = initial.message_id;
     let init_title = initial.title.clone();
     let init_items = initial.items.clone();
+    let base_items = remember(|| initial.base_items.clone()).with(Clone::clone);
     let title_field = remember(|| TextFieldState::new(init_title)).with(|s| *s);
     let item_fields = rememberMutableStateOf(|| {
         init_items
@@ -253,6 +254,7 @@ pub(crate) fn ChecklistEditDialog(
 
     crate::list_actions::ActionDialog(on_close.clone(), move |place| {
         let on_close = on_close.clone();
+        let captured_base = base_items.clone();
         LiquidTheme(palette.liquid_theme(), move || {
             let fields = item_fields.get();
             let draft = ChecklistEditDraft {
@@ -260,6 +262,7 @@ pub(crate) fn ChecklistEditDialog(
                 message_id,
                 title: title_field.text(),
                 items: fields.iter().map(|(id, f)| (*id, f.text())).collect(),
+                base_items: captured_base.clone(),
                 others_can_append: others_can_append.get(),
                 others_can_complete: others_can_complete.get(),
             };

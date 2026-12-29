@@ -56,6 +56,7 @@ pub(crate) fn ChecklistAttachment(
                 chat,
                 message_id,
                 title: data.title.clone(),
+                base_items: initial_items.clone(),
                 items: initial_items,
                 others_can_append: data.others_can_append,
                 others_can_complete: data.others_can_complete,
