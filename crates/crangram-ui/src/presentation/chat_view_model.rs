@@ -918,14 +918,26 @@ impl ChatViewModel {
         self.applied_search.as_state_flow()
     }
 
-    pub(crate) fn search_authors(&self) -> Vec<super::SearchAuthor> {
-        super::SearchAuthor::recent(
-            &self.telegram.messages().value().active_messages,
-            self.telegram
-                .profile()
-                .value()
-                .map(|p| ChatId::User(p.user_id)),
-        )
+    pub(crate) fn account_id(&self) -> Option<ChatId> {
+        self.telegram
+            .profile()
+            .value()
+            .map(|p| ChatId::User(p.user_id))
+    }
+
+    pub(crate) fn on_find_members(&self, chat: ChatId, query: String) {
+        self.telegram
+            .dispatch(ClientCommand::SearchMembers { chat, query });
+    }
+
+    pub(crate) fn on_more_members(&self, chat: ChatId, query: String) {
+        self.telegram
+            .dispatch(ClientCommand::MoreMembers { chat, query });
+    }
+
+    pub(crate) fn on_close_members(&self, chat: ChatId) {
+        self.telegram
+            .dispatch(ClientCommand::CloseMemberSearch(chat));
     }
 
     pub(crate) fn on_search_text(&self, chat: ChatId, text: String) {

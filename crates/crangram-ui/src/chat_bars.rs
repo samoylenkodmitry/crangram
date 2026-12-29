@@ -175,6 +175,7 @@ pub(crate) fn InChatSearchBar(
     );
 
     let show_filters = rememberMutableStateOf(|| false);
+    let author_label = rememberMutableStateOf(|| None::<String>);
     let filters = vm
         .get()
         .applied_search()
@@ -216,8 +217,11 @@ pub(crate) fn InChatSearchBar(
             vm,
             palette,
             move || show_filters.set(false),
-            move |next| {
+            move |next, label| {
                 show_filters.set(false);
+                if filters.sender != next.sender {
+                    author_label.set(label);
+                }
                 if next != filters {
                     requested_index.set(None);
                     selected_idx.set(0);
@@ -355,7 +359,7 @@ pub(crate) fn InChatSearchBar(
             // the text field while the user is typing.
             if !status_text.is_empty() {
                 let status = status_text.clone();
-                let label = crate::search_filters::description(filters, vm);
+                let label = crate::search_filters::description(filters, author_label.get());
                 Row(
                     Modifier::empty()
                         .fill_max_width()

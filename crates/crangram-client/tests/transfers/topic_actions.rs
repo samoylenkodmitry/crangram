@@ -25,7 +25,7 @@ fn open(mut answer: impl FnMut(&[u8]) -> Reply + Send + 'static) -> SignedIn {
     })
 }
 
-fn forum_with(mut answer: impl FnMut(&[u8]) -> Reply + Send + 'static) -> SignedIn {
+pub(super) fn forum_with(mut answer: impl FnMut(&[u8]) -> Reply + Send + 'static) -> SignedIn {
     let mut app = SignedIn::new(move |query| {
         if let Ok(req) = functions::messages::GetDialogs::from_bytes(query)
             && req.folder_id != Some(1)
