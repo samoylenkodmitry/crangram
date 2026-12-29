@@ -335,6 +335,7 @@ fn schedule(app: &mut SignedIn) {
         entities: vec![],
         reply_to_id: None,
         quote: None,
+        preview: crangram_client::LinkPreview::Automatic,
         delivery_mode: SendDeliveryMode::Scheduled(at),
     });
 }

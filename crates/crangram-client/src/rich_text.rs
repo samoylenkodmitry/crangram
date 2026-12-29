@@ -657,20 +657,33 @@ impl RichText {
     /// Carry block quotation boundaries through a plain text edit. The editor
     /// supplies a replacement string without the original Telegram entities.
     pub fn preserve_quotes(&mut self, original: &str, entities: &[TextSpan]) {
-        let is_quote = |span: &TextSpan| {
+        self.retain_spans(original, entities, false);
+    }
+
+    /// Keep the targets of unmodified labels across an edit. Never attach a
+    /// previous destination to a replacement label.
+    pub fn preserve_links(&mut self, original: &str, entities: &[TextSpan]) {
+        self.retain_spans(original, entities, true);
+    }
+
+    fn retain_spans(&mut self, original: &str, entities: &[TextSpan], links: bool) {
+        let matches_kind = |span: &TextSpan| {
+            if links {
+                return matches!(span.kind, TextStyleKind::Link(_));
+            }
             matches!(
                 span.kind,
                 TextStyleKind::Blockquote | TextStyleKind::ExpandableBlockquote
             )
         };
-        if !entities.iter().any(is_quote) {
+        if !entities.iter().any(matches_kind) {
             return;
         }
-        for span in edited_spans(original, &self.text, entities).filter(is_quote) {
+        for span in edited_spans(original, &self.text, entities).filter(matches_kind) {
             if !self
                 .entities
                 .iter()
-                .any(|s| is_quote(s) && s.start < span.end && span.start < s.end)
+                .any(|s| matches_kind(s) && s.start < span.end && span.start < s.end)
             {
                 self.entities.push(span);
             }

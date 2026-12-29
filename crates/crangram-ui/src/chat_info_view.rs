@@ -167,6 +167,7 @@ fn ChatInfoContents(
     let action = profile.get().action().collectAsStateWithLifecycle().get();
     match &action {
         MediaAction::Date(day) => crate::schedule_picker::HistoryCalendar(
+            crate::calendar_days::CalendarOwner::Shared(active_tab, profile),
             *day,
             palette,
             move || profile.get().on_browse(),

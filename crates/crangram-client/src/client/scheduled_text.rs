@@ -1,11 +1,8 @@
 //! A scheduled send has no optimistic bubble. Only a matching server update confirms it.
 
-use crangram_tl::{
-    TlDeserialize,
-    api::{enums, functions::messages::SendMessage},
-};
+use crangram_tl::{TlDeserialize, api::enums};
 
-use super::{DraftTarget, PendingRpc, TelegramClient, sync};
+use super::{DraftTarget, PendingRpc, TelegramClient, sync, text_request::TextRequest};
 use crate::{ChatId, DirtySlices, ScheduledSend, schedule_now, scheduled_timestamp};
 
 pub(super) fn can_send_when_online(c: &TelegramClient, chat: ChatId) -> bool {
@@ -16,7 +13,7 @@ pub(super) fn send(
     c: &mut TelegramClient,
     chat: ChatId,
     date: crate::ScheduleDate,
-    req: SendMessage,
+    req: TextRequest,
 ) {
     if c.active_chat != Some(chat) || c.scheduled_send == ScheduledSend::Pending {
         return;
@@ -38,13 +35,17 @@ pub(super) fn send(
         }
         _ => {}
     }
-    match super::request_id(&mut c.link, &req) {
+    let (sent, text) = match req {
+        TextRequest::Plain(req) => (super::request_id(&mut c.link, &req), req.message),
+        TextRequest::Preview(req) => (super::request_id(&mut c.link, &req), req.message),
+    };
+    match sent {
         Ok(id) => {
             c.pending_rpcs.insert(
                 id,
                 PendingRpc::ScheduleText {
                     target: DraftTarget::active(c, chat),
-                    text: req.message,
+                    text,
                 },
             );
             c.scheduled_send = ScheduledSend::Pending;

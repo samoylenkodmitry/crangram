@@ -58,16 +58,26 @@ pub(crate) fn SchedulePicker(
 
 #[composable]
 pub(crate) fn HistoryCalendar(
+    owner: crate::calendar_days::CalendarOwner,
     initial: HistoryDay,
     palette: CrangramPalette,
     on_cancel: impl Fn() + Copy + 'static,
     on_pick: impl Fn(HistoryDay) + Copy + 'static,
 ) {
-    DayPicker(initial, palette, "Jump to date", "Jump", on_cancel, on_pick);
+    DayPicker(
+        Some(owner),
+        initial,
+        palette,
+        "Jump to date",
+        "Jump",
+        on_cancel,
+        on_pick,
+    );
 }
 
 #[composable]
 pub(crate) fn DayPicker(
+    owner: Option<crate::calendar_days::CalendarOwner>,
     initial: HistoryDay,
     palette: CrangramPalette,
     title: &'static str,
@@ -93,7 +103,11 @@ pub(crate) fn DayPicker(
                     Modifier::empty(),
                     text_style(17.0, FontWeight::SEMI_BOLD, palette.text_primary),
                 );
-                LiquidDatePicker(calendar, today, Modifier::empty().fill_max_width());
+                if let Some(owner) = owner {
+                    crate::calendar_days::CalendarDays(owner, calendar, today, palette);
+                } else {
+                    LiquidDatePicker(calendar, today, Modifier::empty().fill_max_width());
+                }
                 let subtitle = chosen.map_or_else(
                     || "Choose today or an earlier date".into(),
                     |day| {

@@ -256,17 +256,24 @@ fn a_long_result_count_keeps_the_query_and_navigation_usable_on_a_phone() {
     });
     let calls = Rc::new(RefCell::new(Vec::new()));
     let log = Rc::clone(&calls);
-    let mut robot = render(snapshot, move |cmd| {
-        if let ClientCommand::JumpToMessage { message_id, .. } = cmd {
-            log.borrow_mut().push(message_id);
-        }
-    });
+    let time = Rc::new(TestScheduler::new());
+    let mut robot = support::render_with_scheduler(
+        snapshot,
+        move |cmd| {
+            if let ClientCommand::JumpToMessage { message_id, .. } = cmd {
+                log.borrow_mut().push(message_id);
+            }
+        },
+        Some(Rc::clone(&time)),
+    );
     robot.set_viewport(320, 640);
     robot.wait_for_motion();
     assert!(robot.find_by_tag("chat-search-btn").click());
+    time.run_current();
     robot.wait_for_motion();
     assert!(robot.find_by_tag("in-chat-search-input").click());
     assert!(robot.shell_mut().on_paste(query));
+    time.run_current();
     robot.wait_for_motion();
     let field = robot
         .find_by_tag("in-chat-search-input")
@@ -285,7 +292,13 @@ fn a_long_result_count_keeps_the_query_and_navigation_usable_on_a_phone() {
             "{tag} {bounds:?}"
         );
         assert!(robot.find_by_tag(tag).click());
+        time.run_current();
         robot.wait_for_motion();
+        if tag == "search-prev" {
+            // The visible results can precede the debounced query dispatch.
+            time.advance_until_idle();
+            robot.wait_for_motion();
+        }
     }
     assert_eq!(*calls.borrow(), [22, 23]);
     robot.find_by_tag("composer").assert_exists();
