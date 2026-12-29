@@ -25,7 +25,7 @@ use crate::{
     },
 };
 
-const KINDS: &[(SearchKind, &str)] = &[
+pub(crate) const KINDS: &[(SearchKind, &str)] = &[
     (SearchKind::All, "All messages"),
     (SearchKind::Media, "Photos and videos"),
     (SearchKind::Photos, "Photos"),
@@ -359,7 +359,7 @@ fn MemberFooter(
 }
 
 #[composable]
-fn FilterRow(
+pub(crate) fn FilterRow(
     label: String,
     tag: String,
     selected: bool,

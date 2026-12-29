@@ -1311,7 +1311,7 @@ pub struct AppSnapshot {
     /// Contacts for starting new cloud/secret chats.
     pub contacts: Vec<ContactSummary>,
     /// Request associated with the dialog results.
-    pub dialog_search: DirectorySearch,
+    pub dialog_search: crate::GlobalSearch,
     /// Request associated with the remote contact results.
     pub contact_search: DirectorySearch,
     /// Search results returned for the current search query.
@@ -1457,6 +1457,22 @@ pub enum ClientCommand {
     DismissHistoryError,
     /// Runs a local + global search.
     Search(String),
+    /// Search all messages with a fixed scope.
+    SearchScoped {
+        /// Text to find.
+        query: String,
+        /// Restrictions that apply to every page.
+        filters: crate::GlobalFilters,
+    },
+    /// Continue the current result set at its exact server cursor.
+    LoadMoreGlobal(crate::GlobalCursor),
+    /// Open one message from the current result set.
+    OpenGlobalHit {
+        /// Conversation containing the result.
+        chat: ChatId,
+        /// Target message within the conversation.
+        message_id: i64,
+    },
     /// Sends a text message (optionally with rich formatting entities and reply target).
     SendText {
         /// Target chat.

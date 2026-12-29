@@ -27,6 +27,11 @@ impl HistoryDay {
         self.0 as i64 / DAY - 1
     }
 
+    pub(crate) fn after(self) -> i32 {
+        // Telegram treats min_date as exclusive. Include midnight itself.
+        (self.0 - DAY as i32 - 1).max(0)
+    }
+
     pub(crate) const fn before(self) -> i32 {
         self.0
     }

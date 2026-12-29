@@ -8,16 +8,22 @@ use crate::data::TelegramRepository;
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(250);
 
 pub(crate) fn search_queries(input: impl Flow<Item = String>) -> impl Flow<Item = String> {
+    scoped_queries(input.map(|text| (text, ()))).map(|(text, _)| text)
+}
+
+pub(super) fn scoped_queries<T: Clone + PartialEq + 'static>(
+    input: impl Flow<Item = (String, T)>,
+) -> impl Flow<Item = (String, T)> {
     input
-        .map(|value| value.trim().to_owned())
+        .map(|(text, scope)| (text.trim().to_owned(), scope))
         .distinct_until_changed()
-        .transform_latest(async move |text: String, emitter| {
-            if !text.is_empty() {
+        .transform_latest(async move |value: (String, T), emitter| {
+            if !value.0.is_empty() {
                 coroflow::delay(SEARCH_DEBOUNCE).await;
             }
-            emitter.emit(text).await;
+            emitter.emit(value).await;
         })
-        .skip_while(String::is_empty)
+        .skip_while(|(text, _)| text.is_empty())
         .distinct_until_changed()
 }
 
