@@ -183,6 +183,7 @@ pub(super) fn open_chat(
         compute_first_unread_id(c, chat_id);
         queue_peer_avatar(c, chat_id);
         super::pinned::ensure_loaded(c, chat_id, None);
+        super::send_as::ensure_loaded(c, chat_id);
         super::expressions::fetch_forum_topics(c, chat_id);
         if let Some(topic) = topic {
             super::expressions::show_topic(c, chat_id, Some(topic));

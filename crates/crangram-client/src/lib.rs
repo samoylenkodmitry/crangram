@@ -48,6 +48,7 @@ mod rich_message;
 pub mod rich_text;
 pub mod scheduled;
 mod search;
+pub mod send_as;
 pub mod storage;
 mod stream_queue;
 mod topic_history;
@@ -70,4 +71,5 @@ pub use rich_text::{
     RichText, encode_entities, parse_clipboard_html, parse_markdown, rebase_spans,
 };
 pub use scheduled::*;
+pub use send_as::{SendAsOption, SendAsState};
 pub use updates::base64url_encode;

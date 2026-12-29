@@ -272,6 +272,9 @@ fn apply_channel_full(c: &mut TelegramClient, chat: ChatId, full: types::Channel
             rec.participants_count = full.participants_count;
         }
     }
+    if let Some(default_peer) = full.default_send_as.as_ref() {
+        super::send_as::apply_default_send_as(c, chat, default_peer);
+    }
     if let Some(info) = c.chat_info.as_mut().filter(|i| i.chat == chat) {
         info.loading = false;
         info.bio = full.about;

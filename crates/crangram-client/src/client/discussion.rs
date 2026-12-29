@@ -133,7 +133,7 @@ pub(super) fn dispatch(c: &mut TelegramClient, target: DiscussionTarget, action:
             delivery_mode,
         } => {
             let preview = preview.checked(&text, &entities);
-            if let Some(rpc) = endpoint.send_reply(
+            if let Some(mut rpc) = endpoint.send_reply(
                 &text,
                 entities,
                 reply_to_id,
@@ -141,6 +141,7 @@ pub(super) fn dispatch(c: &mut TelegramClient, target: DiscussionTarget, action:
                 delivery_mode,
                 random_i64(),
             ) {
+                rpc.send_as = super::send_as::input_peer_for(c, ChatId::Channel(endpoint.group_id));
                 use super::text_request::TextRequest;
                 match TextRequest::new(rpc, preview) {
                     TextRequest::Plain(rpc) => request(c, &rpc, Request::Send),

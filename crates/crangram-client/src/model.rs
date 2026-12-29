@@ -1541,6 +1541,8 @@ pub struct AppSnapshot {
     pub message_read_by: Option<MessageReadByState>,
     /// Active public-poll voter list modal state, if open.
     pub poll_voters: Option<crate::PollVotersState>,
+    /// Active chat's posting identity options and selected default (`channels.getSendAs`).
+    pub send_as: Option<crate::SendAsState>,
     /// Forum topics loaded for the active forum supergroup, if any.
     pub forum_topics: Vec<ForumTopicSummary>,
     /// Availability of the next page for the active forum.
@@ -2177,4 +2179,13 @@ pub enum ClientCommand {
     LoadMorePollVoters,
     /// Closes the active voter list modal.
     ClosePollVoters,
+    /// Selects and persists the default posting identity for an eligible group or channel.
+    SelectSendAs {
+        /// Target supergroup or channel.
+        chat: ChatId,
+        /// Peer identity to post as (personal account or channel).
+        peer: ChatId,
+    },
+    /// Reloads eligible posting identities from Telegram (`channels.getSendAs`).
+    RefreshSendAs(ChatId),
 }
