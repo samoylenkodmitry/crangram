@@ -33,7 +33,10 @@ pub mod storage_usage;
 pub use discussion_peer::DiscussionPeer;
 mod draft_target;
 pub use draft_target::DraftTarget;
+mod album_composer;
 mod calendar;
+mod call_history;
+mod channel_direct_messages;
 mod expressions;
 mod extended_profile;
 mod fact_check;
@@ -42,6 +45,8 @@ mod folders;
 mod forum_manage;
 mod forwarding;
 mod global_search;
+mod group_calls;
+mod group_ephemeral;
 mod group_moderation;
 mod history_cleanup;
 mod inactivity;
@@ -50,6 +55,7 @@ mod invite_links;
 mod jump_date;
 mod localization;
 mod location_contact;
+mod media_editor;
 mod member_actions;
 mod mentions;
 mod messaging;
@@ -58,6 +64,7 @@ mod mutes;
 mod notifications;
 mod notify_settings;
 mod outgoing;
+mod passkeys;
 mod pinned;
 mod polls;
 mod privacy;
@@ -65,6 +72,8 @@ mod profile_media;
 mod proxy_diagnostics;
 mod reactions;
 mod reporting;
+mod rich_documents;
+mod ringtones;
 mod scheduled;
 mod scheduled_text;
 mod search_history;
@@ -82,6 +91,7 @@ mod transcribe_translate;
 mod transfers;
 mod two_step;
 mod unread_alerts;
+mod voice_recorder;
 mod voip;
 mod websites;
 
@@ -567,6 +577,81 @@ pub(crate) enum PendingRpc {
     },
     RequestMiniApp(mini_apps::PendingMiniAppLaunch),
     ProlongMiniApp,
+    LoadPasskeys,
+    InitPasskeyRegistration,
+    RegisterPasskey,
+    DeletePasskey {
+        id: String,
+    },
+    InitPasskeyLogin,
+    FinishPasskeyLogin {
+        assertion: Box<crate::PasskeyLoginAssertion>,
+    },
+    GetRichMessage {
+        chat: ChatId,
+        message_id: i64,
+    },
+    SendRichDocument,
+    EditRichDocument {
+        chat: ChatId,
+        message_id: i64,
+    },
+    UploadAlbumMedia {
+        batch_id: u64,
+        item_id: u64,
+        spoiler: crate::AlbumSpoilerMode,
+    },
+    SendAlbum {
+        batch_id: u64,
+    },
+    GetChannelDirectThreads {
+        monoforum_chat: ChatId,
+    },
+    GetChannelDirectHistory {
+        monoforum_chat: ChatId,
+        peer: ChatId,
+    },
+    ReadChannelDirectHistory {
+        monoforum_chat: ChatId,
+        peer: ChatId,
+        max_id: i32,
+    },
+    SetChannelInboxPermission {
+        channel: ChatId,
+        permission: crate::ChannelInboxPermission,
+    },
+    SendChannelDirectMessage {
+        monoforum_chat: ChatId,
+        peer: ChatId,
+        kind: crate::ChannelDirectMessageKind,
+    },
+    ReviewSuggestedPost {
+        msg_id: i32,
+        decision: crate::SuggestedPostDecision,
+    },
+    GetWelcomeMessages {
+        chat: ChatId,
+    },
+    SendEphemeralMessage {
+        role: crate::EphemeralMessageRole,
+    },
+    EditEphemeralMessage {
+        role: crate::EphemeralMessageRole,
+    },
+    DeleteWelcomeMessage {
+        chat: ChatId,
+        msg_id: i32,
+    },
+    DeleteAllWelcomeMessages {
+        chat: ChatId,
+    },
+    DeleteEphemeralMessage {
+        chat: ChatId,
+        msg_id: i32,
+    },
+    EphemeralCallbackAnswer {
+        msg_id: i32,
+    },
     GetMessageReadBy {
         chat: ChatId,
         message_id: i64,
@@ -721,7 +806,14 @@ pub(crate) enum PendingRpc {
         category: crate::NotifyCategory,
         seq: u64,
     },
+    ResetPeerNotifyException(ChatId),
     ResetNotifySettings,
+    GetSavedRingtones,
+    UploadRingtone,
+    SaveRingtone {
+        id: i64,
+        action: crate::RingtoneSaveAction,
+    },
     RequestPasswordRecovery {
         hint: String,
     },
@@ -821,6 +913,14 @@ pub(crate) enum PendingRpc {
         seq: u64,
     },
     SendStory {
+        seq: u64,
+    },
+    CanSendStory {
+        channel: ChatId,
+        seq: u64,
+    },
+    GetBoostsStatus {
+        channel: ChatId,
         seq: u64,
     },
     EditStory(Box<stories::PendingStoryEdit>),
@@ -973,6 +1073,73 @@ pub(crate) enum PendingRpc {
     ConfirmCall,
     DiscardCall,
     SendSignalingData,
+    LoadCallHistory {
+        seq: u64,
+        filter: crate::CallHistoryFilter,
+        page: crate::CallHistoryPage,
+    },
+    SetCallRating {
+        call_id: i64,
+        access_hash: i64,
+        debug_json: Option<String>,
+    },
+    SaveCallDebug {
+        call_id: i64,
+    },
+    CreateGroupCall {
+        chat: ChatId,
+        kind: crate::GroupCallKind,
+    },
+    GetGroupCall {
+        seq: u64,
+        chat: ChatId,
+    },
+    JoinGroupCall {
+        call_id: i64,
+        mode: crate::GroupCallJoinMode,
+        self_source: i32,
+        muted: crate::JoinMutedPolicy,
+    },
+    LeaveGroupCall {
+        call_id: i64,
+    },
+    DiscardGroupCall {
+        chat: ChatId,
+        call_id: i64,
+    },
+    GetGroupCallParticipants {
+        call_id: i64,
+    },
+    EditGroupCallParticipant {
+        call_id: i64,
+        peer: ChatId,
+        action: crate::GroupCallParticipantAction,
+    },
+    ToggleGroupCallRecord {
+        call_id: i64,
+        action: crate::GroupCallRecordAction,
+    },
+    ToggleGroupCallScreenShare {
+        call_id: i64,
+        action: crate::GroupCallScreenShareAction,
+    },
+    ExportGroupCallInvite {
+        call_id: i64,
+    },
+    ToggleGroupCallSettings {
+        call_id: i64,
+        action: crate::GroupCallSettingsAction,
+    },
+    StartScheduledGroupCall {
+        call_id: i64,
+    },
+    ToggleGroupCallStartSubscription {
+        call_id: i64,
+        action: crate::ScheduledReminderAction,
+    },
+    GetGroupCallStreamChannels {
+        call_id: i64,
+    },
     RegisterDevice {
         token: String,
     },
@@ -1115,8 +1282,12 @@ pub(crate) struct ActiveCall {
     pub(crate) call_id: Option<i64>,
     pub(crate) access_hash: Option<i64>,
     pub(crate) endpoints: Vec<CallEndpoint>,
+    pub(crate) webrtc_servers: Vec<crangram_voip::tgcalls::WebRtcIceServer>,
     pub(crate) udp: Option<UdpSocketHandle>,
     pub(crate) bg_lease: Option<BackgroundWorkLease>,
+    pub(crate) audio_route: crate::CallAudioRoute,
+    pub(crate) handoff_state: crate::CallNetworkHandoffState,
+    pub(crate) handoff_count: u32,
     pub(crate) end_reason: Option<CallEndReason>,
     pub(crate) last_ui_state: Option<CallUiState>,
 }
@@ -1140,6 +1311,7 @@ pub struct TelegramClient {
     pub(crate) recording_pcm: Vec<f32>,
     pub(crate) recording_voice: bool,
     pub(crate) recording_started_ms: u64,
+    pub(crate) voice_recorder: voice_recorder::VoiceRecorderStore,
     pub(crate) sync: SyncState,
     pub(crate) auth_stage: AuthStage,
     phone_challenge: Option<auth::PhoneChallenge>,
@@ -1207,6 +1379,7 @@ pub struct TelegramClient {
     pub(crate) raw_notify_settings: HashMap<crate::NotifyTarget, types::PeerNotifySettings>,
     pub(crate) notify_peer_seq: u64,
     pub(crate) notify_exceptions_seq: u64,
+    pub(crate) ringtones_hash: i64,
     pub(crate) archive_settings: crate::ArchiveSettingsState,
     pub(crate) raw_global_privacy: Option<types::GlobalPrivacySettings>,
     pub(crate) dialog_unread_mentions: HashMap<i64, u32>,
@@ -1278,6 +1451,11 @@ pub struct TelegramClient {
     pub(crate) pending_incoming_call: Option<types::PhoneCallRequested>,
     pub(crate) call_config_json: Option<String>,
     pub(crate) active_call: Option<ActiveCall>,
+    pub(crate) call_history: crate::CallHistoryState,
+    pub(crate) call_history_seq: u64,
+    pub(crate) chat_group_calls: HashMap<i64, crate::GroupCallRef>,
+    pub(crate) group_call: crate::GroupCallState,
+    pub(crate) group_call_seq: u64,
     pub(crate) call_ended_at_ms: Option<u64>,
     pub(crate) last_call_ui_tick_ms: u64,
     pub(crate) pending_rpcs: HashMap<i64, PendingRpc>,
@@ -1293,6 +1471,11 @@ pub struct TelegramClient {
     pub(crate) appearance_prefs: crate::AppearancePrefsState,
     pub(crate) localization: crate::LocalizationState,
     pub(crate) mini_apps: crate::MiniAppsState,
+    pub(crate) passkeys: crate::PasskeysState,
+    pub(crate) rich_docs: rich_documents::RichDocumentsStore,
+    pub(crate) album_store: album_composer::AlbumComposerStore,
+    pub(crate) channel_dm: crate::ChannelDirectMessagesState,
+    pub(crate) group_ephemeral: group_ephemeral::GroupEphemeralStore,
     last_ttl_tick_ms: u64,
     mutes: mutes::Mutes,
     pending_notification: Option<crate::NotificationLink>,
@@ -1519,6 +1702,7 @@ impl TelegramClient {
             recording_pcm: Vec::new(),
             recording_voice: false,
             recording_started_ms: 0,
+            voice_recorder: voice_recorder::VoiceRecorderStore::default(),
             sync: sync_state,
             auth_stage,
             phone_challenge: None,
@@ -1586,6 +1770,7 @@ impl TelegramClient {
             raw_notify_settings: HashMap::new(),
             notify_peer_seq: 0,
             notify_exceptions_seq: 0,
+            ringtones_hash: 0,
             profile_media: crate::ProfileMediaState::default(),
             archive_settings: crate::ArchiveSettingsState::default(),
             raw_global_privacy: None,
@@ -1663,6 +1848,11 @@ impl TelegramClient {
             pending_incoming_call: None,
             call_config_json: None,
             active_call: None,
+            call_history: crate::CallHistoryState::default(),
+            call_history_seq: 0,
+            chat_group_calls: HashMap::new(),
+            group_call: crate::GroupCallState::default(),
+            group_call_seq: 0,
             call_ended_at_ms: None,
             last_call_ui_tick_ms: 0,
             pending_rpcs: HashMap::new(),
@@ -1679,6 +1869,11 @@ impl TelegramClient {
             appearance_prefs,
             localization,
             mini_apps: crate::MiniAppsState::default(),
+            passkeys: crate::PasskeysState::default(),
+            rich_docs: rich_documents::RichDocumentsStore::default(),
+            album_store: album_composer::AlbumComposerStore::default(),
+            channel_dm: crate::ChannelDirectMessagesState::default(),
+            group_ephemeral: group_ephemeral::GroupEphemeralStore::default(),
             last_ttl_tick_ms: 0,
             mutes: mutes::Mutes::default(),
             pending_notification: None,
@@ -1780,6 +1975,7 @@ impl TelegramClient {
             ClientCommand::OpenChat(chat) => {
                 self.pending_notification = None;
                 sync::handle_open_chat(self, chat);
+                group_calls::refresh_active_chat_call(self);
             }
             ClientCommand::OpenNotification(link) => notifications::open(self, link),
             ClientCommand::RefreshDialogs => sync::request_initial_sync(self),
@@ -1902,15 +2098,25 @@ impl TelegramClient {
                     self, target, options, file_name, mime_type, bytes, caption,
                 );
             }
-            ClientCommand::StartVoiceRecording => messaging::handle_start_voice_recording(self),
-            ClientCommand::StopAndSendVoiceRecording { chat } => {
-                messaging::handle_stop_voice_recording(self, chat);
+            ClientCommand::SendEditedMedia { target, request } => {
+                media_editor::handle_send_edited_media(self, target, *request);
             }
-            ClientCommand::CancelVoiceRecording => {
-                self.audio.stop_capture();
-                self.recording_voice = false;
-                self.recording_pcm.clear();
-                self.mark_dirty();
+            ClientCommand::StartVoiceRecording => voice_recorder::handle_start(self),
+            ClientCommand::StopAndSendVoiceRecording { chat } => {
+                voice_recorder::handle_stop_and_send(self, chat);
+            }
+            ClientCommand::CancelVoiceRecording => voice_recorder::handle_cancel(self),
+            ClientCommand::LockVoiceRecording => voice_recorder::handle_lock(self),
+            ClientCommand::PauseVoiceRecording => voice_recorder::handle_pause(self),
+            ClientCommand::ResumeVoiceRecording => voice_recorder::handle_resume(self),
+            ClientCommand::ToggleVoiceRecordingPreview => {
+                voice_recorder::handle_toggle_preview(self);
+            }
+            ClientCommand::SeekVoiceRecordingPreview { fraction } => {
+                voice_recorder::handle_seek_preview(self, fraction);
+            }
+            ClientCommand::SendRoundVideo { target, video } => {
+                voice_recorder::handle_send_round_video(self, target, *video);
             }
             ClientCommand::ToggleVoicePlayback { chat, message_id } => {
                 messaging::handle_voice_playback(self, chat, message_id, None);
@@ -2252,7 +2458,70 @@ impl TelegramClient {
             ClientCommand::HangupCall => voip::handle_hangup_call(self),
             ClientCommand::ToggleCallMute => voip::handle_toggle_call_mute(self),
             ClientCommand::ToggleCallSpeaker => voip::handle_toggle_call_speaker(self),
+            ClientCommand::SetCallAudioRoute(route) => {
+                voip::handle_set_call_audio_route(self, route);
+            }
+            ClientCommand::TriggerCallNetworkHandoff => {
+                voip::handle_trigger_network_handoff(self);
+            }
             ClientCommand::ToggleCallVideo => voip::handle_toggle_call_video(self),
+            ClientCommand::LoadCallHistory { filter, page } => {
+                call_history::handle_load_call_history(self, filter, page);
+            }
+            ClientCommand::SubmitCallFeedback {
+                rating,
+                comment,
+                include_debug,
+            } => {
+                call_history::handle_submit_feedback(self, rating, comment, include_debug);
+            }
+            ClientCommand::DismissCallFeedback => {
+                call_history::handle_dismiss_feedback(self);
+            }
+            ClientCommand::OpenGroupCallSheet(chat) => group_calls::handle_open_sheet(self, chat),
+            ClientCommand::CloseGroupCallSheet => group_calls::handle_close_sheet(self),
+            ClientCommand::CreateGroupCall {
+                chat,
+                title,
+                schedule_date,
+                kind,
+            } => group_calls::handle_create_room(self, chat, title, schedule_date, kind),
+            ClientCommand::LoadGroupCall { chat, call_ref } => {
+                group_calls::handle_load_room(self, chat, call_ref);
+            }
+            ClientCommand::JoinGroupCall { mode, invite_hash } => {
+                group_calls::handle_join_room(self, mode, invite_hash);
+            }
+            ClientCommand::LeaveGroupCall => group_calls::handle_leave_room(self),
+            ClientCommand::DiscardGroupCall => group_calls::handle_discard_room(self),
+            ClientCommand::LoadMoreGroupCallParticipants => {
+                group_calls::handle_load_more_participants(self);
+            }
+            ClientCommand::EditGroupCallParticipant { peer, action } => {
+                group_calls::handle_edit_participant(self, peer, action);
+            }
+            ClientCommand::ToggleGroupCallRecord(action) => {
+                group_calls::handle_toggle_record(self, action);
+            }
+            ClientCommand::ToggleGroupCallScreenShare(action) => {
+                group_calls::handle_toggle_screen_share(self, action);
+            }
+            ClientCommand::ExportGroupCallInvite(scope) => {
+                group_calls::handle_export_invite(self, scope);
+            }
+            ClientCommand::UpdateGroupCallSettings(action) => {
+                group_calls::handle_update_settings(self, action);
+            }
+            ClientCommand::StartScheduledGroupCall => group_calls::handle_start_scheduled(self),
+            ClientCommand::ToggleScheduledGroupCallReminder(action) => {
+                group_calls::handle_toggle_scheduled_reminder(self, action);
+            }
+            ClientCommand::LoadGroupCallStreamChannels => {
+                group_calls::handle_load_stream_channels(self);
+            }
+            ClientCommand::SeekGroupCallReplay(ts) => {
+                group_calls::handle_seek_replay(self, ts);
+            }
             ClientCommand::UpdateProfile {
                 first_name,
                 last_name,
@@ -2660,8 +2929,32 @@ impl TelegramClient {
             ClientCommand::LoadNotifyExceptions(category) => {
                 notify_settings::handle_load_exceptions(self, category);
             }
+            ClientCommand::ResetPeerNotifyException(chat) => {
+                notify_settings::handle_reset_peer_exception(self, chat);
+            }
             ClientCommand::ResetAllNotifySettings => {
                 notify_settings::handle_reset_all(self);
+            }
+            ClientCommand::LoadSavedRingtones => {
+                ringtones::handle_load_ringtones(self);
+            }
+            ClientCommand::UploadRingtone {
+                file_name,
+                mime_type,
+                bytes,
+            } => {
+                ringtones::handle_upload_ringtone(self, file_name, mime_type, bytes);
+            }
+            ClientCommand::SaveRingtone {
+                id,
+                access_hash,
+                file_reference,
+                action,
+            } => {
+                ringtones::handle_save_ringtone(self, id, access_hash, file_reference, action);
+            }
+            ClientCommand::HandleNotificationAction { link, action } => {
+                notifications::handle_action(self, link, action);
             }
             ClientCommand::OpenInstantView {
                 url,
@@ -2813,8 +3106,14 @@ impl TelegramClient {
                 message,
             } => stories::handle_report_story(self, peer, story_id, message),
             ClientCommand::OpenStoryComposer => stories::handle_open_composer(self),
+            ClientCommand::OpenChannelStoryComposer { channel } => {
+                stories::handle_open_channel_composer(self, channel);
+            }
             ClientCommand::CloseStoryComposer => stories::handle_close_composer(self),
             ClientCommand::PublishStory(draft) => stories::handle_publish_story(self, draft),
+            ClientCommand::PublishChannelStory { channel, draft } => {
+                stories::handle_publish_channel_story(self, channel, draft);
+            }
             ClientCommand::EditStory(draft) => stories::handle_edit_story(self, draft),
             ClientCommand::DeleteStory { peer, story_id } => {
                 stories::handle_delete_story(self, peer, story_id);
@@ -3315,6 +3614,141 @@ impl TelegramClient {
             ClientCommand::ProlongMiniAppSession => {
                 mini_apps::prolong_session(self);
             }
+            ClientCommand::LoadPasskeys => {
+                passkeys::load_passkeys(self);
+            }
+            ClientCommand::InitPasskeyRegistration => {
+                passkeys::init_registration(self);
+            }
+            ClientCommand::RegisterPasskey(credential) => {
+                passkeys::register_passkey(self, credential);
+            }
+            ClientCommand::CancelPasskeyRegistration => {
+                passkeys::cancel_registration(self);
+            }
+            ClientCommand::DeletePasskey { id } => {
+                passkeys::delete_passkey(self, id);
+            }
+            ClientCommand::InitPasskeyLogin => {
+                passkeys::init_login(self);
+            }
+            ClientCommand::FinishPasskeyLogin(assertion) => {
+                passkeys::finish_login(self, assertion);
+            }
+            ClientCommand::CancelPasskeyLogin => {
+                passkeys::cancel_login(self);
+            }
+            ClientCommand::OpenRichDocument { chat, message_id } => {
+                rich_documents::open_reader(self, chat, message_id);
+            }
+            ClientCommand::CloseRichDocument => {
+                rich_documents::close_reader(self);
+            }
+            ClientCommand::OpenRichComposer {
+                chat,
+                edit_message_id,
+            } => {
+                rich_documents::open_composer(self, chat, edit_message_id);
+            }
+            ClientCommand::CloseRichComposer => {
+                rich_documents::close_composer(self);
+            }
+            ClientCommand::SendRichDocument(draft) => {
+                rich_documents::send_rich_document(self, draft);
+            }
+            ClientCommand::EditRichDocument {
+                chat,
+                message_id,
+                draft,
+            } => {
+                rich_documents::edit_rich_document(self, chat, message_id, draft);
+            }
+            ClientCommand::OpenAlbumComposer { chat } => {
+                album_composer::open_composer(self, chat);
+            }
+            ClientCommand::CloseAlbumComposer => {
+                album_composer::close_composer(self);
+            }
+            ClientCommand::AddAlbumItem {
+                chat,
+                file_name,
+                mime_type,
+                bytes,
+                caption,
+                spoiler,
+            } => {
+                album_composer::add_item(self, chat, file_name, mime_type, bytes, caption, spoiler);
+            }
+            ClientCommand::MoveAlbumItem { item_id, direction } => {
+                album_composer::move_item(self, item_id, direction);
+            }
+            ClientCommand::RemoveAlbumItem { item_id } => {
+                album_composer::remove_item(self, item_id);
+            }
+            ClientCommand::UpdateAlbumItemCaption { item_id, caption } => {
+                album_composer::update_item_caption(self, item_id, caption);
+            }
+            ClientCommand::SetAlbumItemSpoiler { item_id, spoiler } => {
+                album_composer::set_item_spoiler(self, item_id, spoiler);
+            }
+            ClientCommand::SetAlbumCaptionPosition(position) => {
+                album_composer::set_caption_position(self, position);
+            }
+            ClientCommand::SetAlbumSendSilence(silence) => {
+                album_composer::set_silence(self, silence);
+            }
+            ClientCommand::SendAlbum => {
+                album_composer::send_album(self);
+            }
+            ClientCommand::OpenChannelDirectInbox { channel } => {
+                channel_direct_messages::open_inbox(self, channel);
+            }
+            ClientCommand::CloseChannelDirectInbox => {
+                channel_direct_messages::close_inbox(self);
+            }
+            ClientCommand::SetChannelInboxPermission {
+                channel,
+                permission,
+            } => {
+                channel_direct_messages::set_inbox_permission(self, channel, permission);
+            }
+            ClientCommand::OpenChannelDirectThread { peer } => {
+                channel_direct_messages::open_thread(self, peer);
+            }
+            ClientCommand::SendChannelDirectMessage { peer, text, kind } => {
+                channel_direct_messages::send_direct_message(self, peer, text, kind);
+            }
+            ClientCommand::ReviewSuggestedPost { msg_id, decision } => {
+                channel_direct_messages::review_suggested_post(self, msg_id, decision);
+            }
+            ClientCommand::OpenGroupEphemeralPanel { chat } => {
+                group_ephemeral::open_panel(self, chat);
+            }
+            ClientCommand::CloseGroupEphemeralPanel => {
+                group_ephemeral::close_panel(self);
+            }
+            ClientCommand::SendEphemeralPost(draft) => {
+                group_ephemeral::send_post(self, draft);
+            }
+            ClientCommand::EditEphemeralPost { msg_id, draft } => {
+                group_ephemeral::edit_post(self, msg_id, draft);
+            }
+            ClientCommand::DeleteWelcomeMessage { chat, msg_id } => {
+                group_ephemeral::delete_welcome_message(self, chat, msg_id);
+            }
+            ClientCommand::DeleteAllWelcomeMessages { chat } => {
+                group_ephemeral::delete_all_welcome_messages(self, chat);
+            }
+            ClientCommand::DeleteTemporaryEphemeralPost {
+                chat,
+                msg_id,
+                receiver_user_id,
+            } => {
+                group_ephemeral::delete_temporary_post(self, chat, msg_id, receiver_user_id);
+            }
+            ClientCommand::InvokeEphemeralCallback { chat, msg_id, data } => {
+                group_ephemeral::invoke_callback(self, chat, msg_id, data);
+            }
         }
         DispatchFeedback::Handled
     }
@@ -3349,22 +3783,19 @@ impl TelegramClient {
         ephemeral_media::tick_expiry(self, now_ms);
         effects_dice_emoji::tick_bursts(self, now_ms);
 
-        if self.recording_voice {
-            let before = self.recording_pcm.len();
-            self.audio.drain_capture(&mut self.recording_pcm);
-            if self.recording_pcm.len() != before {
+        if self.voice_player.pump(&mut self.audio) {
+            if self.voice_player.is_preview() {
                 self.mark_dirty_slices(DirtySlices::RECORDING);
+            } else {
+                let dirty = if self.discussion.is_some() {
+                    DirtySlices::MESSAGES.union(DirtySlices::DISCUSSION)
+                } else {
+                    DirtySlices::MESSAGES
+                };
+                self.mark_dirty_slices(dirty);
             }
         }
-
-        if self.voice_player.pump(&mut self.audio) {
-            let dirty = if self.discussion.is_some() {
-                DirtySlices::MESSAGES.union(DirtySlices::DISCUSSION)
-            } else {
-                DirtySlices::MESSAGES
-            };
-            self.mark_dirty_slices(dirty);
-        }
+        voice_recorder::tick(self);
 
         voip::tick_active_call(self, now_ms);
 
@@ -3489,6 +3920,8 @@ impl TelegramClient {
                 send_as::on_disconnect(self);
                 transcribe_translate::on_disconnect(self);
                 notify_settings::on_disconnect(self);
+                call_history::on_disconnect(self);
+                group_calls::on_disconnect(self);
                 instant_view::on_disconnect(self);
                 two_step::on_disconnect(self);
                 admin_log::on_disconnect(self);
@@ -3512,6 +3945,11 @@ impl TelegramClient {
                 localization::clear_on_disconnect(self);
                 mini_apps::clear_on_disconnect(self);
                 downloads::restore::disconnected(self);
+                passkeys::on_disconnect(self);
+                rich_documents::on_disconnect(self);
+                album_composer::on_disconnect(self);
+                channel_direct_messages::on_disconnect(self);
+                group_ephemeral::on_disconnect(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
                 self.dialogs_loading = false;
@@ -3847,6 +4285,105 @@ impl TelegramClient {
                 mini_apps::on_mini_app_launched(self, pending, body);
             }
             PendingRpc::ProlongMiniApp => mini_apps::on_prolonged(self),
+            PendingRpc::LoadPasskeys => passkeys::on_passkeys_loaded(self, body),
+            PendingRpc::InitPasskeyRegistration => passkeys::on_registration_options(self, body),
+            PendingRpc::RegisterPasskey => passkeys::on_passkey_registered(self, body),
+            PendingRpc::DeletePasskey { id } => passkeys::on_passkey_deleted(self, id, body),
+            PendingRpc::InitPasskeyLogin => passkeys::on_login_options(self, body),
+            PendingRpc::FinishPasskeyLogin { .. } => passkeys::on_login_finished(self, body),
+            PendingRpc::GetRichMessage { chat, message_id } => {
+                rich_documents::on_rich_message_loaded(self, chat, message_id, body);
+            }
+            PendingRpc::SendRichDocument => {
+                rich_documents::on_send_result(self, body, now_ms);
+            }
+            PendingRpc::EditRichDocument { chat, message_id } => {
+                rich_documents::on_edit_result(self, chat, message_id, body, now_ms);
+            }
+            PendingRpc::UploadAlbumMedia {
+                batch_id,
+                item_id,
+                spoiler,
+            } => {
+                album_composer::on_upload_media_result(self, batch_id, item_id, spoiler, body);
+            }
+            PendingRpc::SendAlbum { batch_id } => {
+                album_composer::on_send_album_result(self, batch_id, body, now_ms);
+            }
+            PendingRpc::GetChannelDirectThreads { monoforum_chat } => {
+                channel_direct_messages::on_threads_loaded(self, monoforum_chat, body);
+            }
+            PendingRpc::GetChannelDirectHistory {
+                monoforum_chat,
+                peer,
+            } => {
+                channel_direct_messages::on_history_loaded(self, monoforum_chat, peer, body);
+            }
+            PendingRpc::ReadChannelDirectHistory {
+                monoforum_chat,
+                peer,
+                max_id,
+            } => {
+                channel_direct_messages::on_history_read(self, monoforum_chat, peer, max_id);
+            }
+            PendingRpc::SetChannelInboxPermission {
+                channel,
+                permission,
+            } => {
+                channel_direct_messages::on_permission_updated(
+                    self, channel, permission, body, now_ms,
+                );
+            }
+            PendingRpc::SendChannelDirectMessage {
+                monoforum_chat,
+                peer,
+                kind,
+            } => {
+                channel_direct_messages::on_message_sent(
+                    self,
+                    monoforum_chat,
+                    peer,
+                    kind,
+                    body,
+                    now_ms,
+                );
+            }
+            PendingRpc::ReviewSuggestedPost { msg_id, decision } => {
+                channel_direct_messages::on_suggested_post_reviewed(
+                    self, msg_id, decision, body, now_ms,
+                );
+            }
+            PendingRpc::GetWelcomeMessages { chat } => {
+                group_ephemeral::on_welcome_loaded(self, chat, body);
+            }
+            PendingRpc::SendEphemeralMessage { role } => {
+                group_ephemeral::on_send_or_edit_result(
+                    self,
+                    role,
+                    group_ephemeral::EphemeralWriteKind::Created,
+                    body,
+                    now_ms,
+                );
+            }
+            PendingRpc::EditEphemeralMessage { role } => {
+                group_ephemeral::on_send_or_edit_result(
+                    self,
+                    role,
+                    group_ephemeral::EphemeralWriteKind::Updated,
+                    body,
+                    now_ms,
+                );
+            }
+            PendingRpc::DeleteWelcomeMessage { chat, msg_id }
+            | PendingRpc::DeleteEphemeralMessage { chat, msg_id } => {
+                group_ephemeral::on_delete_single_result(self, chat, msg_id, body);
+            }
+            PendingRpc::DeleteAllWelcomeMessages { chat } => {
+                group_ephemeral::on_delete_all_welcome_result(self, chat, body);
+            }
+            PendingRpc::EphemeralCallbackAnswer { msg_id } => {
+                group_ephemeral::on_callback_answer(self, msg_id, body);
+            }
             PendingRpc::GetMessageReadBy { chat, message_id } => {
                 expressions::on_message_read_by(self, chat, message_id, body);
             }
@@ -4039,8 +4576,20 @@ impl TelegramClient {
             PendingRpc::GetNotifyExceptions { category, seq } => {
                 notify_settings::on_exceptions_result(self, category, seq, body);
             }
+            PendingRpc::ResetPeerNotifyException(chat) => {
+                notify_settings::on_reset_peer_exception_result(self, chat, body);
+            }
             PendingRpc::ResetNotifySettings => {
                 notify_settings::on_reset_all_result(self, body);
+            }
+            PendingRpc::GetSavedRingtones => {
+                ringtones::on_load_ringtones_result(self, body);
+            }
+            PendingRpc::UploadRingtone => {
+                ringtones::on_upload_ringtone_result(self, body);
+            }
+            PendingRpc::SaveRingtone { id, action } => {
+                ringtones::on_save_ringtone_result(self, id, action, body);
             }
             PendingRpc::RequestPasswordRecovery { hint } => {
                 two_step::on_request_login_recovery_result(self, hint, body);
@@ -4157,6 +4706,12 @@ impl TelegramClient {
             }
             PendingRpc::ReportStory { seq } => stories::on_story_reported(self, seq),
             PendingRpc::SendStory { seq } => stories::on_story_published(self, seq, body, now_ms),
+            PendingRpc::CanSendStory { channel, seq } => {
+                stories::on_can_send_story(self, channel, seq, body);
+            }
+            PendingRpc::GetBoostsStatus { channel, seq } => {
+                stories::on_boosts_status(self, channel, seq, body);
+            }
             PendingRpc::EditStory(pending) => {
                 stories::on_story_edited(self, *pending, body, now_ms);
             }
@@ -4343,6 +4898,87 @@ impl TelegramClient {
             | PendingRpc::ConfirmCall
             | PendingRpc::DiscardCall => voip::on_phone_call_rpc(self, body, now_ms),
             PendingRpc::SendSignalingData => {}
+            PendingRpc::LoadCallHistory { seq, filter, page } => {
+                call_history::on_load_call_history_result(self, seq, filter, page, body);
+            }
+            PendingRpc::SetCallRating {
+                call_id,
+                access_hash,
+                debug_json,
+            } => {
+                call_history::on_set_call_rating_result(
+                    self,
+                    call_id,
+                    access_hash,
+                    debug_json,
+                    body,
+                    now_ms,
+                );
+            }
+            PendingRpc::SaveCallDebug { call_id } => {
+                call_history::on_save_call_debug_result(self, call_id, body);
+            }
+            PendingRpc::CreateGroupCall { chat, kind } => {
+                group_calls::on_create_room_result(self, chat, kind, body, now_ms);
+            }
+            PendingRpc::GetGroupCall { seq, chat } => {
+                group_calls::on_load_room_result(self, seq, chat, body);
+            }
+            PendingRpc::JoinGroupCall {
+                call_id,
+                mode,
+                self_source,
+                muted,
+            } => {
+                group_calls::on_join_room_result(
+                    self,
+                    call_id,
+                    mode,
+                    self_source,
+                    muted,
+                    body,
+                    now_ms,
+                );
+            }
+            PendingRpc::LeaveGroupCall { call_id } => {
+                group_calls::on_leave_room_result(self, call_id, body, now_ms);
+            }
+            PendingRpc::DiscardGroupCall { chat, call_id } => {
+                group_calls::on_discard_room_result(self, chat, call_id, body, now_ms);
+            }
+            PendingRpc::GetGroupCallParticipants { call_id } => {
+                group_calls::on_load_more_participants_result(self, call_id, body);
+            }
+            PendingRpc::EditGroupCallParticipant {
+                call_id,
+                peer,
+                action,
+            } => {
+                group_calls::on_edit_participant_result(self, call_id, peer, action, body, now_ms);
+            }
+            PendingRpc::ToggleGroupCallRecord { call_id, action } => {
+                group_calls::on_toggle_record_result(self, call_id, action, body, now_ms);
+            }
+            PendingRpc::ToggleGroupCallScreenShare { call_id, action } => {
+                group_calls::on_toggle_screen_share_result(self, call_id, action, body, now_ms);
+            }
+            PendingRpc::ExportGroupCallInvite { call_id } => {
+                group_calls::on_export_invite_result(self, call_id, body);
+            }
+            PendingRpc::ToggleGroupCallSettings { call_id, action } => {
+                group_calls::on_update_settings_result(self, call_id, action, body, now_ms);
+            }
+            PendingRpc::StartScheduledGroupCall { call_id } => {
+                group_calls::on_start_scheduled_result(self, call_id, body, now_ms);
+            }
+            PendingRpc::ToggleGroupCallStartSubscription { call_id, action } => {
+                group_calls::on_toggle_scheduled_reminder_result(
+                    self, call_id, action, body, now_ms,
+                );
+            }
+            PendingRpc::GetGroupCallStreamChannels { call_id } => {
+                group_calls::on_load_stream_channels_result(self, call_id, body);
+            }
             PendingRpc::RegisterDevice { token } => {
                 if bool::from_bytes(body).unwrap_or(false) {
                     self.registered_push_token = Some(token);
@@ -5011,8 +5647,53 @@ impl TelegramClient {
                 notify_settings::on_exceptions_error(self, category, seq, &error);
                 return;
             }
+            PendingRpc::ResetPeerNotifyException(chat) => {
+                notify_settings::on_reset_peer_exception_error(self, chat, &error);
+                return;
+            }
             PendingRpc::ResetNotifySettings => {
                 notify_settings::on_reset_all_error(self, &error);
+                return;
+            }
+            PendingRpc::GetSavedRingtones => {
+                ringtones::on_load_ringtones_error(self, &error);
+                return;
+            }
+            PendingRpc::UploadRingtone => {
+                ringtones::on_upload_ringtone_error(self, &error);
+                return;
+            }
+            PendingRpc::SaveRingtone { .. } => {
+                ringtones::on_save_ringtone_error(self, &error);
+                return;
+            }
+            PendingRpc::LoadCallHistory { seq, filter, .. } => {
+                call_history::on_load_call_history_error(self, seq, filter, &error);
+                return;
+            }
+            PendingRpc::SetCallRating { call_id, .. } => {
+                call_history::on_set_call_rating_error(self, call_id, &error);
+                return;
+            }
+            PendingRpc::SaveCallDebug { call_id } => {
+                call_history::on_save_call_debug_error(self, call_id, &error);
+                return;
+            }
+            PendingRpc::CreateGroupCall { .. }
+            | PendingRpc::GetGroupCall { .. }
+            | PendingRpc::JoinGroupCall { .. }
+            | PendingRpc::LeaveGroupCall { .. }
+            | PendingRpc::DiscardGroupCall { .. }
+            | PendingRpc::GetGroupCallParticipants { .. }
+            | PendingRpc::EditGroupCallParticipant { .. }
+            | PendingRpc::ToggleGroupCallRecord { .. }
+            | PendingRpc::ToggleGroupCallScreenShare { .. }
+            | PendingRpc::ExportGroupCallInvite { .. }
+            | PendingRpc::ToggleGroupCallSettings { .. }
+            | PendingRpc::StartScheduledGroupCall { .. }
+            | PendingRpc::ToggleGroupCallStartSubscription { .. }
+            | PendingRpc::GetGroupCallStreamChannels { .. } => {
+                group_calls::on_group_call_error(self, &error);
                 return;
             }
             PendingRpc::GetWebPage { seq, requested_url } => {
@@ -5112,6 +5793,14 @@ impl TelegramClient {
             PendingRpc::ReadStories | PendingRpc::IncrementStoryViews => return,
             PendingRpc::SendStory { seq } => {
                 stories::on_publish_error(self, seq, &error);
+                return;
+            }
+            PendingRpc::CanSendStory { channel, seq } => {
+                stories::on_can_send_story_error(self, channel, seq, &error);
+                return;
+            }
+            PendingRpc::GetBoostsStatus { channel, seq } => {
+                stories::on_boosts_status_error(self, channel, seq);
                 return;
             }
             PendingRpc::GetStoriesCollection { seq, .. } => {
@@ -5271,6 +5960,75 @@ impl TelegramClient {
                     auth::handle_migration_error(self, &pending, target_dc);
                 } else {
                     mini_apps::on_rpc_error(self, &error.message);
+                }
+                return;
+            }
+            PendingRpc::LoadPasskeys
+            | PendingRpc::InitPasskeyRegistration
+            | PendingRpc::RegisterPasskey
+            | PendingRpc::DeletePasskey { .. } => {
+                if let Some(target_dc) = error.migrate_dc() {
+                    auth::handle_migration_error(self, &pending, target_dc);
+                } else {
+                    passkeys::on_rpc_error(self, &pending, &error);
+                }
+                return;
+            }
+            PendingRpc::InitPasskeyLogin | PendingRpc::FinishPasskeyLogin { .. } => {
+                if error.is_password_needed() {
+                    passkeys::on_password_needed_for_login(self);
+                    self.pending_auth_retry = None;
+                    auth::request_password_info(self);
+                    self.mark_dirty();
+                } else if let Some(target_dc) = error.migrate_dc() {
+                    auth::handle_migration_error(self, &pending, target_dc);
+                } else {
+                    passkeys::on_rpc_error(self, &pending, &error);
+                }
+                return;
+            }
+            PendingRpc::GetRichMessage { .. }
+            | PendingRpc::SendRichDocument
+            | PendingRpc::EditRichDocument { .. } => {
+                if let Some(target_dc) = error.migrate_dc() {
+                    auth::handle_migration_error(self, &pending, target_dc);
+                } else {
+                    rich_documents::on_rpc_error(self, &pending, &error);
+                }
+                return;
+            }
+            PendingRpc::UploadAlbumMedia { batch_id, .. } | PendingRpc::SendAlbum { batch_id } => {
+                if let Some(target_dc) = error.migrate_dc() {
+                    auth::handle_migration_error(self, &pending, target_dc);
+                } else {
+                    album_composer::on_rpc_error(self, batch_id, &error);
+                }
+                return;
+            }
+            PendingRpc::GetChannelDirectThreads { .. }
+            | PendingRpc::GetChannelDirectHistory { .. }
+            | PendingRpc::ReadChannelDirectHistory { .. }
+            | PendingRpc::SetChannelInboxPermission { .. }
+            | PendingRpc::SendChannelDirectMessage { .. }
+            | PendingRpc::ReviewSuggestedPost { .. } => {
+                if let Some(target_dc) = error.migrate_dc() {
+                    auth::handle_migration_error(self, &pending, target_dc);
+                } else {
+                    channel_direct_messages::on_rpc_error(self, &pending, &error);
+                }
+                return;
+            }
+            PendingRpc::GetWelcomeMessages { .. }
+            | PendingRpc::SendEphemeralMessage { .. }
+            | PendingRpc::EditEphemeralMessage { .. }
+            | PendingRpc::DeleteWelcomeMessage { .. }
+            | PendingRpc::DeleteAllWelcomeMessages { .. }
+            | PendingRpc::DeleteEphemeralMessage { .. }
+            | PendingRpc::EphemeralCallbackAnswer { .. } => {
+                if let Some(target_dc) = error.migrate_dc() {
+                    auth::handle_migration_error(self, &pending, target_dc);
+                } else {
+                    group_ephemeral::on_rpc_error(self, &pending, &error);
                 }
                 return;
             }
@@ -5669,6 +6427,7 @@ impl TelegramClient {
             self.cached_snapshot.active_dc_id = self.session.home_dc.bare_id();
             self.cached_snapshot.active_layer = API_LAYER;
             self.cached_snapshot.dark_theme_override = self.dark_theme_override;
+            self.cached_snapshot.passkeys.clone_from(&self.passkeys);
         }
 
         if mask.intersects(DirtySlices::CONNECTION) {
@@ -5864,6 +6623,12 @@ impl TelegramClient {
             let (bot_chat, bot_inline_keyboards) = bot_interactions::snapshot_for_active(self);
             self.cached_snapshot.bot_chat = bot_chat;
             self.cached_snapshot.bot_inline_keyboards = bot_inline_keyboards;
+            self.cached_snapshot.rich_documents = self.rich_docs.snapshot_for(self.active_chat);
+            self.cached_snapshot
+                .album_composer
+                .clone_from(&self.album_store.state);
+            self.cached_snapshot.group_ephemeral =
+                self.group_ephemeral.snapshot_for(self.active_chat);
             let forum = self
                 .active_chat
                 .and_then(|chat| self.forum_topics.get(&chat.stable_key()));
@@ -5956,9 +6721,14 @@ impl TelegramClient {
                         .map(|frames| RemoteVideoStream::new(frames.clone())),
                     emojis: m.emojis,
                     active_endpoint,
+                    audio_route: call.audio_route,
+                    handoff_state: call.handoff_state,
+                    handoff_count: call.handoff_count,
                     end_reason: call.end_reason,
                 }
             });
+            self.cached_snapshot.call_history = self.call_history.clone();
+            self.cached_snapshot.group_call = self.group_call.clone();
         }
 
         if mask.intersects(DirtySlices::PROFILE) {
@@ -5986,17 +6756,11 @@ impl TelegramClient {
 
         if mask.intersects(DirtySlices::RECORDING) {
             let now_ms = unix_time_ms();
-            self.cached_snapshot.recording_voice = self.recording_voice;
-            self.cached_snapshot.recording_secs = if self.recording_voice {
-                (now_ms.saturating_sub(self.recording_started_ms) / 1_000) as u32
-            } else {
-                0
-            };
-            self.cached_snapshot.recording_level = if self.recording_voice {
-                self.audio.mic_level()
-            } else {
-                0.0
-            };
+            let rec = voice_recorder::snapshot(self, now_ms);
+            self.cached_snapshot.recording_voice = rec.is_active();
+            self.cached_snapshot.recording_secs = rec.duration_secs;
+            self.cached_snapshot.recording_level = rec.level;
+            self.cached_snapshot.voice_recorder = rec;
         }
 
         if mask.intersects(DirtySlices::SCHEDULED) {
@@ -6023,6 +6787,9 @@ impl TelegramClient {
             self.cached_snapshot
                 .member_actions
                 .clone_from(&self.member_actions);
+            self.cached_snapshot
+                .channel_direct_messages
+                .clone_from(&self.channel_dm);
         }
 
         if mask.intersects(DirtySlices::ACCOUNT_SETTINGS) {
@@ -6052,6 +6819,7 @@ impl TelegramClient {
                 .localization
                 .clone_from(&self.localization);
             self.cached_snapshot.mini_apps.clone_from(&self.mini_apps);
+            self.cached_snapshot.passkeys.clone_from(&self.passkeys);
         }
 
         if mask.intersects(DirtySlices::EXPRESSION) {
@@ -6176,6 +6944,8 @@ fn empty_snapshot() -> AppSnapshot {
         active_messages: Vec::new(),
         active_secret_info: None,
         active_call: None,
+        call_history: crate::CallHistoryState::default(),
+        group_call: crate::GroupCallState::default(),
         contacts: Vec::new(),
         search_results: Vec::new(),
         recent_searches: Arc::default(),
@@ -6184,6 +6954,7 @@ fn empty_snapshot() -> AppSnapshot {
         recording_voice: false,
         recording_secs: 0,
         recording_level: 0.0,
+        voice_recorder: crate::VoiceRecorderSnapshot::default(),
         status_banner: None,
         saved_api_id: None,
         auth_busy: false,
@@ -6265,6 +7036,11 @@ fn empty_snapshot() -> AppSnapshot {
         appearance_prefs: crate::AppearancePrefsState::default(),
         localization: crate::LocalizationState::default(),
         mini_apps: crate::MiniAppsState::default(),
+        passkeys: crate::PasskeysState::default(),
+        rich_documents: crate::RichDocumentsState::default(),
+        album_composer: crate::AlbumComposerState::default(),
+        channel_direct_messages: crate::ChannelDirectMessagesState::default(),
+        group_ephemeral: crate::GroupEphemeralState::default(),
     }
 }
 

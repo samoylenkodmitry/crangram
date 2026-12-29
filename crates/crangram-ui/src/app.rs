@@ -238,6 +238,9 @@ fn AuthorizedShell(
     colors: CrangramPalette,
 ) {
     let messages = viewModel((), |_| AppMessages::default());
+    let media_editor_vm = viewModel((), move |_| {
+        crate::presentation::MediaEditorViewModel::new(services.get().telegram.clone())
+    });
     let media_vm = viewModel((), move |scope| {
         MediaPlayerViewModel::new(scope, services.get().telegram.clone())
     });
@@ -397,8 +400,12 @@ fn AuthorizedShell(
         file_scope.get().launch(async move {
             let meta = handle.metadata();
             let (name, mime) = match options.kind {
-                _ if matches!(&dest, AttachmentTarget::ProfileVideo(_)) => {
-                    ("video.mp4", "video/mp4")
+                _ if matches!(
+                    &dest,
+                    AttachmentTarget::ProfileVideo(_) | AttachmentTarget::RoundVideo(_, _)
+                ) =>
+                {
+                    ("video_note.mp4", "video/mp4")
                 }
                 AttachmentKind::Media => ("photo.jpg", "image/jpeg"),
                 AttachmentKind::File => ("attachment", "application/octet-stream"),
@@ -410,7 +417,19 @@ fn AuthorizedShell(
             };
             let mime_type = meta.mime_type.unwrap_or_else(|| mime.into());
             match handle.read_all().await {
-                Ok(bytes) => repo.dispatch(dest.send(options, file_name, mime_type, bytes)),
+                Ok(bytes) => {
+                    if let AttachmentTarget::MediaEditor(draft_target, reply) = dest {
+                        media_editor_vm.get().on_open(
+                            draft_target,
+                            reply,
+                            file_name,
+                            mime_type,
+                            bytes,
+                        );
+                    } else {
+                        repo.dispatch(dest.send(options, file_name, mime_type, bytes));
+                    }
+                }
                 Err(err) => log::warn!("failed to read picked attachment: {err}"),
             }
         });
@@ -434,6 +453,37 @@ fn AuthorizedShell(
                 }
                 AttachmentKind::File => picker.with_title("Choose file"),
             });
+        }
+        AppEvent::PickEditedMedia(draft_target, reply) => {
+            if attachment.is_in_flight() {
+                return;
+            }
+            pick_target.set(Some((
+                AttachmentTarget::MediaEditor(draft_target, reply),
+                AttachmentOptions::default(),
+            )));
+            attachment.launch(
+                FilePickerOptions::default()
+                    .with_title("Edit photo before sending")
+                    .with_filter(FileFilter::new(
+                        "Images",
+                        &["jpg", "jpeg", "png", "webp", "bmp"],
+                    )),
+            );
+        }
+        AppEvent::PickRoundVideo(draft_target, reply) => {
+            if attachment.is_in_flight() {
+                return;
+            }
+            pick_target.set(Some((
+                AttachmentTarget::RoundVideo(draft_target, reply),
+                AttachmentOptions::default(),
+            )));
+            attachment.launch(
+                FilePickerOptions::default()
+                    .with_title("Choose round video note")
+                    .with_filter(FileFilter::new("Videos", &["mp4", "mov"])),
+            );
         }
         AppEvent::PickContactPhoto { user_id, action } => {
             if attachment.is_in_flight() {
@@ -478,6 +528,40 @@ fn AuthorizedShell(
                 FilePickerOptions::default()
                     .with_title("Choose profile video")
                     .with_filter(FileFilter::new("Videos", &["mp4", "mov"])),
+            );
+        }
+        AppEvent::PickRingtone => {
+            if attachment.is_in_flight() {
+                return;
+            }
+            pick_target.set(Some((
+                AttachmentTarget::Ringtone,
+                AttachmentOptions::default(),
+            )));
+            attachment.launch(
+                FilePickerOptions::default()
+                    .with_title("Choose notification sound")
+                    .with_filter(FileFilter::new(
+                        "Audio",
+                        &["mp3", "ogg", "m4a", "wav", "opus", "aac"],
+                    )),
+            );
+        }
+        AppEvent::PickAlbumMedia(chat) => {
+            if attachment.is_in_flight() {
+                return;
+            }
+            pick_target.set(Some((
+                AttachmentTarget::Album(chat),
+                AttachmentOptions::default(),
+            )));
+            attachment.launch(
+                FilePickerOptions::default()
+                    .with_title("Add photo or video to album")
+                    .with_filter(FileFilter::new(
+                        "Photos & Videos",
+                        &["jpg", "jpeg", "png", "webp", "mp4", "mov", "webm"],
+                    )),
             );
         }
         AppEvent::OpenSettings => show_settings.set(true),
@@ -550,6 +634,10 @@ fn AuthorizedShell(
         }
         if media_vm.get().state().value().active_video.is_some() {
             media_vm.get().on_close_video();
+            return true;
+        }
+        if media_editor_vm.get().session().value().is_some() {
+            media_editor_vm.get().on_close();
             return true;
         }
         if glass_vm.get().state().value().panel != GlassPanel::Closed {
@@ -657,17 +745,23 @@ fn AuthorizedShell(
             );
 
             VideoPlayerSlot(media_vm, colors);
+            crate::media_editor_dialog::MediaEditorSlot(media_editor_vm, colors);
             ChatInfoSlot(services, messages, media_vm, colors);
             crate::chat_stats_dialog::ChatStatsSlot(services, colors);
             crate::community_discovery_dialog::CommunityDiscoverySlot(services, colors);
             crate::stories_ui::StoriesSlot(services, colors);
             crate::bot_extensions_ui::BotExtensionsSlot(services, colors);
+            crate::group_call_dialog::GroupCallSlot(services, colors);
             ScheduledSlot(services, colors);
             PollVotersSlot(services, colors);
             ReportSlot(services, colors);
             DeepLinkSlot(services, colors);
             InstantViewSlot(services, colors);
             crate::mini_apps_ui::MiniAppsSlot(services, colors);
+            crate::rich_documents_ui::RichDocumentsSlot(services, colors);
+            crate::album_composer_dialog::AlbumComposerSlot(services, messages, colors);
+            crate::channel_direct_messages_dialog::ChannelDirectMessagesSlot(services, colors);
+            crate::group_ephemeral_dialog::GroupEphemeralSlot(services, colors);
             CallOverlaySlot(call_vm, CallPresentation::FullScreen, colors);
             if show_settings.get() {
                 ViewModelStoreOwner(move || {

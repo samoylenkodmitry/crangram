@@ -91,6 +91,8 @@ pub(crate) fn conversation() -> AppSnapshot {
         }],
         active_secret_info: None,
         active_call: None,
+        call_history: Default::default(),
+        group_call: Default::default(),
         contacts: vec![],
         recent_searches: std::sync::Arc::default(),
         dialog_search: crangram_client::GlobalSearch::default(),
@@ -99,6 +101,7 @@ pub(crate) fn conversation() -> AppSnapshot {
         recording_voice: false,
         recording_secs: 0,
         recording_level: 0.0,
+        voice_recorder: crangram_client::VoiceRecorderSnapshot::default(),
         status_banner: None,
         saved_api_id: None,
         auth_busy: false,
@@ -183,6 +186,11 @@ pub(crate) fn conversation() -> AppSnapshot {
         appearance_prefs: crangram_client::AppearancePrefsState::default(),
         localization: crangram_client::LocalizationState::default(),
         mini_apps: crangram_client::MiniAppsState::default(),
+        passkeys: crangram_client::PasskeysState::default(),
+        rich_documents: crangram_client::RichDocumentsState::default(),
+        album_composer: crangram_client::AlbumComposerState::default(),
+        channel_direct_messages: crangram_client::ChannelDirectMessagesState::default(),
+        group_ephemeral: crangram_client::GroupEphemeralState::default(),
     }
 }
 

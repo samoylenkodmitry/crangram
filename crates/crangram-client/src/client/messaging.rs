@@ -8,7 +8,6 @@ use crangram_tl::{
         types::{DecryptedMessageActionDeleteMessages, DecryptedMessageActionReadMessages},
     },
 };
-use crangram_voip::audio::OPUS_SAMPLE_RATE;
 use cranpose_services::{fill_random, unix_time_ms, unix_time_secs};
 
 use super::{
@@ -18,8 +17,7 @@ use super::{
 };
 use crate::{
     MediaStream,
-    audio_bridge::AudioMode,
-    media::{MAX_FILE_BYTES, PartsFor, encode_ogg_voice},
+    media::{MAX_FILE_BYTES, PartsFor},
     model::{
         ChatId, ChatMessage, DeliveryState, DialogSummary, DirtySlices, ExportContent, MediaExport,
         MessageAttachment, SendDeliveryMode, SharedBytes, TextSpan,
@@ -270,6 +268,7 @@ pub(crate) fn handle_edit_message(
         parsed.preserve_quotes(&original.text, &original.entities);
         parsed.preserve_links(&original.text, &original.entities);
         parsed.preserve_mentions(&original.text, &original.entities);
+        parsed.preserve_dates(&original.text, &original.entities);
     }
     let body = parsed.text;
     let preview = preview.checked(&body, &parsed.entities);
@@ -402,51 +401,6 @@ pub(crate) fn handle_vote_poll(
         options,
     };
     c.send_rpc_tracked(&req, PendingRpc::VotePoll);
-}
-
-pub(crate) fn handle_start_voice_recording(c: &mut TelegramClient) {
-    if c.active_call.is_some() && c.call_ended_at_ms.is_none() {
-        c.status_banner = Some("Cannot record a voice note during a call".to_owned());
-        c.mark_dirty();
-        return;
-    }
-    c.voice_player.stop(&mut c.audio);
-    c.recording_pcm.clear();
-    match c.audio.start_capture(AudioMode::VoiceNote) {
-        Ok(()) => {
-            c.recording_voice = true;
-            c.recording_started_ms = unix_time_ms();
-            c.mark_dirty();
-        }
-        Err(err) => {
-            c.status_banner = Some(err.to_string());
-            c.mark_dirty();
-        }
-    }
-}
-
-pub(crate) fn handle_stop_voice_recording(c: &mut TelegramClient, chat: ChatId) {
-    if !c.recording_voice {
-        return;
-    }
-    c.audio.drain_capture(&mut c.recording_pcm);
-    c.audio.stop_capture();
-    c.recording_voice = false;
-    let pcm = core::mem::take(&mut c.recording_pcm);
-    if pcm.is_empty() {
-        c.mark_dirty();
-        return;
-    }
-    let encoded = match encode_ogg_voice(&pcm, OPUS_SAMPLE_RATE as f32) {
-        Ok(enc) => enc,
-        Err(err) => {
-            c.status_banner = Some(err.to_string());
-            c.mark_dirty();
-            return;
-        }
-    };
-    super::transfers::enqueue_voice_upload(c, chat, encoded);
-    c.mark_dirty();
 }
 
 pub(crate) fn handle_voice_playback(

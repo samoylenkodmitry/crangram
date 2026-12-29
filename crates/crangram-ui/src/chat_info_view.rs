@@ -470,7 +470,35 @@ fn ChatInfoContents(
                                                 move || clipboard_write_text(&url),
                                             );
                                         }
+                                        if matches!(chat, ChatId::Group(_) | ChatId::Channel(_)) {
+                                            GlassVerticalDivider(palette, 26.0);
+                                            ProfileAction(
+                                                IconKind::Phone,
+                                                "Voice / Live",
+                                                "chat-info-group-call-btn",
+                                                palette,
+                                                move || {
+                                                    services.get().telegram.dispatch(
+                                                        ClientCommand::OpenGroupCallSheet(chat),
+                                                    );
+                                                },
+                                            );
+                                        }
                                         if matches!(chat, ChatId::Channel(_)) {
+                                            GlassVerticalDivider(palette, 26.0);
+                                            ProfileAction(
+                                                IconKind::Send,
+                                                "Direct",
+                                                "chat-info-direct-messages-btn",
+                                                palette,
+                                                move || {
+                                                    services.get().telegram.dispatch(
+                                                        ClientCommand::OpenChannelDirectInbox {
+                                                            channel: chat,
+                                                        },
+                                                    );
+                                                },
+                                            );
                                             GlassVerticalDivider(palette, 26.0);
                                             ProfileAction(
                                                 IconKind::Stats,
@@ -480,6 +508,20 @@ fn ChatInfoContents(
                                                 move || {
                                                     services.get().telegram.dispatch(
                                                         ClientCommand::OpenChatStats { chat },
+                                                    );
+                                                },
+                                            );
+                                            GlassVerticalDivider(palette, 26.0);
+                                            ProfileAction(
+                                                IconKind::Photo,
+                                                "Story",
+                                                "chat-info-channel-story-btn",
+                                                palette,
+                                                move || {
+                                                    services.get().telegram.dispatch(
+                                                        ClientCommand::OpenChannelStoryComposer {
+                                                            channel: chat,
+                                                        },
                                                     );
                                                 },
                                             );
@@ -514,6 +556,20 @@ fn ChatInfoContents(
                                             );
                                         }
                                         if !is_user && !chat.is_secret() {
+                                            GlassVerticalDivider(palette, 26.0);
+                                            ProfileAction(
+                                                IconKind::Document,
+                                                "Welcome",
+                                                "chat-info-welcome-ephemeral-btn",
+                                                palette,
+                                                move || {
+                                                    services.get().telegram.dispatch(
+                                                        ClientCommand::OpenGroupEphemeralPanel {
+                                                            chat,
+                                                        },
+                                                    );
+                                                },
+                                            );
                                             GlassVerticalDivider(palette, 26.0);
                                             ProfileAction(
                                                 IconKind::Search,

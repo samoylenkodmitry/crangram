@@ -8,6 +8,11 @@ pub use account_lifecycle::{
     AccountLifecycleState, DELETE_CONFIRMATION_PHRASE, PhoneChangeStage,
     is_delete_confirmation_valid, validate_change_phone_number,
 };
+mod album_composer;
+pub use album_composer::{
+    AlbumCaptionPosition, AlbumComposerItem, AlbumComposerState, AlbumMediaKind,
+    AlbumMoveDirection, AlbumSendSilence, AlbumSpoilerMode, AlbumUploadSpec, MAX_ALBUM_ITEMS,
+};
 mod app_lock;
 pub use app_lock::{AppLock, LockAction, LockFailure, LockState};
 mod appearance_prefs;
@@ -29,8 +34,18 @@ pub use mini_apps::{
     MiniAppCloseGuard, MiniAppLaunchRequest, MiniAppLaunchSource, MiniAppPermissionPrompt,
     MiniAppsState, WriteAccessConsent, mini_app_display_host, validate_mini_app_url,
 };
+mod passkeys;
+pub use passkeys::{
+    PasskeyChallengeView, PasskeyEntry, PasskeyLoginAssertion, PasskeyRegistrationCredential,
+    PasskeysState, parse_passkey_challenge,
+};
 pub mod archive_snooze;
 pub mod audio_bridge;
+mod audio_queue;
+pub use audio_queue::{
+    AudioQueueState, AudioQueueTrack, AudioRepeatMode, AudioStepTrigger, MAX_AUDIO_QUEUE_TRACKS,
+    clear_audio_queue_storage, load_audio_queue, save_audio_queue,
+};
 mod bot_extensions;
 pub use bot_extensions::{
     ActiveGameSession, BotExtensionsState, GameHighScoreRow, GameScoreUpdate,
@@ -47,8 +62,28 @@ pub use bot_interactions::{
 };
 mod calendar;
 pub use calendar::{CalendarPage, CalendarSource, CalendarStatus, CalendarWindow};
+mod call_history;
+pub use call_history::{
+    CallAudioRoute, CallDebugConsent, CallDirectionKind, CallHistoryEntry, CallHistoryFilter,
+    CallHistoryPage, CallHistoryState, CallNetworkHandoffState, MAX_CALL_FEEDBACK_COMMENT_CHARS,
+    PendingCallFeedback,
+};
+mod group_calls;
+pub use group_calls::{
+    ActiveGroupCall, GroupCallInviteScope, GroupCallJoinMode, GroupCallKind,
+    GroupCallParticipantAction, GroupCallParticipantView, GroupCallRecordAction, GroupCallRef,
+    GroupCallScreenShareAction, GroupCallSettingsAction, GroupCallState,
+    GroupCallStreamChannelView, JoinMutedPolicy, RoomMessagesPolicy, ScheduledReminderAction,
+    VideoOrientation,
+};
 mod cdn;
+mod channel_direct_messages;
 pub mod chat_settings;
+pub use channel_direct_messages::{
+    ChannelDirectMessage, ChannelDirectMessageKind, ChannelDirectMessagesState,
+    ChannelDirectThreadSummary, ChannelInboxPermission, SuggestedPostDecision, SuggestedPostStatus,
+    SuggestedPostView,
+};
 mod chat_stats;
 pub use chat_stats::{
     BroadcastStatsSummary, ChatStatsPayload, ChatStatsState, MegagroupStatsSummary,
@@ -135,7 +170,12 @@ pub use history_cleanup::{
     AUTO_DELETE_PRESETS, DefaultHistoryTtlState, HistoryCleanupCapabilities, HistoryDeleteAudience,
     HistoryDeleteRequest, HistoryDeleteScope, format_auto_delete_ttl,
 };
+mod group_ephemeral;
 pub mod group_moderation;
+pub use group_ephemeral::{
+    EphemeralButton, EphemeralButtonAction, EphemeralCallbackFeedback, EphemeralMessageRole,
+    EphemeralPostDraft, EphemeralPostItem, GroupEphemeralState, MAX_EPHEMERAL_BUTTONS,
+};
 mod history_day;
 pub use history_day::{HistoryDay, SearchDates};
 mod history_page;
@@ -148,6 +188,19 @@ mod link_preview;
 pub mod location_contact;
 pub use link_preview::{LinkPreview, PreviewLayout, PreviewSize, preview_links};
 pub mod media;
+mod media_editor;
+pub use media_editor::{
+    CaptionPlacement, CropPreset, CropRect, DrawPoint, DrawStroke, DrawStrokeColor,
+    EditedMediaRequest, MAX_CROP_PERMILLE, MAX_EDITOR_DIMENSION, MAX_EDITOR_PIXELS,
+    MIN_CROP_PERMILLE, MediaDeliveryFormat, MediaEditError, MediaEditSpec, MediaQuality,
+    MediaRotation, MediaSpoilerMode, ProcessedMedia, RgbaImage, apply_media_edits, decode_png,
+    encode_png, process_media_bytes,
+};
+mod voice_recorder;
+pub use voice_recorder::{
+    MAX_ROUND_VIDEO_SECS, RECORDING_WAVEFORM_BARS, RoundVideoUpload, VoiceRecorderSnapshot,
+    VoiceRecordingPhase, compute_pcm_waveform,
+};
 mod media_time;
 pub use media_time::{MediaTime, SpoilerVisibility};
 mod media_stream;
@@ -191,6 +244,13 @@ pub use reactions::{
     AllowedReactions, CUSTOM_EMOJI_FALLBACK, DEFAULT_QUICK_REACTIONS, MessageReactionsListView,
     ReactionCatalogView, ReactionKind, ReactionOption, ReactionPeerView,
 };
+mod rich_documents;
+pub use rich_documents::{
+    EditableButtonKind, EditableButtonStyle, EditableMessageButton, MAX_EDITABLE_BUTTONS,
+    RichDocumentComposer, RichDocumentDraft, RichDocumentReader, RichDocumentSummary,
+    RichDocumentsState, decode_editable_buttons, encode_editable_buttons, format_formatted_date,
+    parse_formatted_date_url,
+};
 mod rich_message;
 pub mod rich_text;
 pub mod scheduled;
@@ -212,11 +272,12 @@ pub use stickers_gifs::{
 pub mod storage;
 mod stories;
 pub use stories::{
-    ActiveStoryViewer, DEFAULT_STORY_PERIOD_SECS, MAX_STORY_MEDIA_BYTES, PeerStoriesTrayItem,
-    STORY_COLLECTION_PAGE_LIMIT, STORY_EXPIRATION_PRESETS, STORY_VIEWS_PAGE_LIMIT, StoriesState,
-    StoryAudience, StoryCollectionKind, StoryDraft, StoryEditDraft, StoryEntry, StoryMediaKind,
-    StoryMuteAction, StoryPinAction, StoryPublishUpload, StoryStepDirection, StoryViewerRow,
-    StoryViewersPage, StoryViewersState, validate_story_draft,
+    ActiveStoryViewer, ChannelStoryQuota, DEFAULT_STORY_PERIOD_SECS, MAX_STORY_MEDIA_BYTES,
+    PeerStoriesTrayItem, STORY_COLLECTION_PAGE_LIMIT, STORY_EXPIRATION_PRESETS,
+    STORY_VIEWS_PAGE_LIMIT, StoriesState, StoryAudience, StoryCollectionKind, StoryDraft,
+    StoryEditDraft, StoryEntry, StoryMediaKind, StoryMuteAction, StoryPinAction,
+    StoryPublishUpload, StoryStepDirection, StoryViewerRow, StoryViewersPage, StoryViewersState,
+    validate_story_draft,
 };
 mod stream_queue;
 mod topic_history;
@@ -295,8 +356,9 @@ pub use member_actions::{
 };
 pub use model::*;
 pub use notify_settings::{
-    NotifyCategory, NotifyExceptionEntry, NotifyMutePreset, NotifySettingsPatch,
-    NotifySettingsSlot, NotifySettingsState, NotifySound, NotifyTarget, PeerNotifyConfig,
+    NotificationQuickAction, NotifyCategory, NotifyExceptionEntry, NotifyMutePreset,
+    NotifySettingsPatch, NotifySettingsSlot, NotifySettingsState, NotifySound, NotifyTarget,
+    PeerNotifyConfig, RingtoneSaveAction, SavedRingtone,
 };
 pub use polls::{
     MAX_POLL_OPTION_CHARS, MAX_POLL_OPTIONS, MAX_POLL_QUESTION_CHARS, MAX_POLL_SOLUTION_CHARS,

@@ -48,6 +48,45 @@ pub enum NotifyTarget {
     Peer(ChatId),
 }
 
+/// Uploaded Telegram custom notification sound / ringtone (`C10`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavedRingtone {
+    /// Telegram document ID used inside [`NotifySound::Ringtone`].
+    pub id: i64,
+    /// Telegram document access hash needed for `account.saveRingtone`.
+    pub access_hash: i64,
+    /// Current Telegram file reference bytes needed for `account.saveRingtone`.
+    pub file_reference: Vec<u8>,
+    /// Display title (audio metadata title or filename).
+    pub title: String,
+    /// Audio MIME type (e.g. `audio/mpeg`, `audio/ogg`).
+    pub mime_type: String,
+    /// Encoded file size in bytes.
+    pub size: i64,
+    /// Audio duration in milliseconds when provided by Telegram attributes.
+    pub duration_ms: Option<u32>,
+}
+
+/// Whether to save or remove a custom notification sound (`account.saveRingtone`, `C10`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RingtoneSaveAction {
+    /// Keep or convert the document in the user's saved ringtones list (`unsave = false`).
+    Save,
+    /// Remove the ringtone from the user's saved ringtones list (`unsave = true`).
+    Remove,
+}
+
+/// Action triggered directly from a delivered OS notification surface (`C10`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotificationQuickAction {
+    /// Send a direct reply to the alerted message without switching chats or touching drafts.
+    InlineReply(String),
+    /// Mark the alerted message or topic as read and dismiss the notification.
+    MarkRead,
+    /// Mute the alerted chat or forum topic using a timed preset and dismiss the notification.
+    Mute(NotifyMutePreset),
+}
+
 /// Notification sound choice (`NotificationSound`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum NotifySound {
@@ -77,6 +116,18 @@ impl NotifySound {
             Self::Local { title, .. } if !title.trim().is_empty() => title.clone(),
             Self::Local { .. } => "Local tone".to_owned(),
             Self::Ringtone(_) => "Custom tone".to_owned(),
+        }
+    }
+
+    /// Human-readable label resolving [`NotifySound::Ringtone`] against loaded saved ringtones.
+    #[must_use]
+    pub fn label_with_ringtones(&self, ringtones: &[SavedRingtone]) -> String {
+        match self {
+            Self::Ringtone(id) => ringtones
+                .iter()
+                .find(|r| r.id == *id)
+                .map_or_else(|| "Custom tone".to_owned(), |r| r.title.clone()),
+            _ => self.label(),
         }
     }
 }
@@ -215,6 +266,18 @@ pub struct NotifySettingsState {
     pub exceptions_loading: bool,
     /// Custom per-chat notification exceptions for `exceptions_category`.
     pub exceptions: Vec<NotifyExceptionEntry>,
+    /// Chat whose per-chat notification exception reset is currently in flight, if any.
+    pub exception_reset_busy: Option<ChatId>,
+    /// Whether `account.getSavedRingtones` has completed at least once.
+    pub ringtones_loaded: bool,
+    /// Whether `account.getSavedRingtones` is currently in flight.
+    pub ringtones_loading: bool,
+    /// Whether a custom notification sound upload (`account.uploadRingtone`) is in flight.
+    pub ringtones_uploading: bool,
+    /// Ringtone document ID whose `account.saveRingtone` mutation is in flight, if any.
+    pub ringtone_busy_id: Option<i64>,
+    /// Saved custom notification sounds returned by Telegram (`C10`).
+    pub ringtones: Vec<SavedRingtone>,
     /// Latest validation or RPC error message.
     pub error: Option<String>,
     /// Latest confirmed status message.

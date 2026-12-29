@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use crangram_client::model::VoipCallView;
+use crangram_client::{CallAudioRoute, CallNetworkHandoffState, model::VoipCallView};
 use crangram_voip::protocol::{CallEndReason, CallMedia, CallState, EndpointKind};
 use cranpose::{
     DisposableEffect,
@@ -63,8 +63,15 @@ pub(crate) fn CallOverlaySlot(
             });
         }
         CallPresentation::FullScreen => {
+            let feedback = vm
+                .get()
+                .call_history()
+                .collectAsStateWithLifecycle()
+                .read(|h| h.pending_feedback.clone());
             if let Some(call) = call.filter(|_| !minimized) {
                 FullScreenCallView(call, vm);
+            } else if let Some(fb) = feedback {
+                crate::call_history_dialog::CallFeedbackDialog(fb, vm, palette);
             }
         }
     }
@@ -452,6 +459,14 @@ fn FullScreenCallView(call: VoipCallView, vm: Handle<CallViewModel>) {
                                     },
                                 );
                             });
+                            if matches!(call_col.state, CallState::Connecting | CallState::Active) {
+                                CallRouteAndHandoffBar(
+                                    call_col.audio_route,
+                                    call_col.handoff_state,
+                                    palette,
+                                    vm,
+                                );
+                            }
                             Box(
                                 if show_video_stage {
                                     Modifier::empty()
@@ -902,6 +917,12 @@ fn CallMetricsPill(call: &VoipCallView, palette: CrangramPalette) {
     if call.peer_muted {
         summary.push_str(" · Peer muted");
     }
+    summary.push_str(" · ");
+    summary.push_str(call.audio_route.label());
+    if call.handoff_state != CallNetworkHandoffState::Stable {
+        summary.push_str(" · ");
+        summary.push_str(call.handoff_state.label());
+    }
     Box(
         crate::glass::panel(Modifier::empty(), 14.0, CALL_CHIP).padding_symmetric(12.0, 6.0),
         BoxSpec::new(),
@@ -910,6 +931,61 @@ fn CallMetricsPill(call: &VoipCallView, palette: CrangramPalette) {
                 summary.clone(),
                 Modifier::empty(),
                 text_style(11.5, FontWeight::MEDIUM, palette.bubble_out_meta),
+            );
+        },
+    );
+}
+
+#[composable]
+fn CallRouteAndHandoffBar(
+    active_route: CallAudioRoute,
+    handoff: CallNetworkHandoffState,
+    palette: CrangramPalette,
+    vm: Handle<CallViewModel>,
+) {
+    Column(
+        Modifier::empty(),
+        ColumnSpec::new()
+            .vertical_arrangement(LinearArrangement::SpacedBy(6.0))
+            .horizontal_alignment(HorizontalAlignment::CenterHorizontally),
+        move || {
+            Row(
+                Modifier::empty(),
+                RowSpec::new()
+                    .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
+                    .vertical_alignment(VerticalAlignment::CenterVertically),
+                move || {
+                    for route in CallAudioRoute::ALL {
+                        let selected = route == active_route;
+                        PillButton(
+                            route.label().to_owned(),
+                            if selected { palette.accent } else { CALL_CHIP },
+                            if selected {
+                                palette.text_on_accent
+                            } else {
+                                Color::from_rgb_u8(230, 238, 248)
+                            },
+                            Modifier::empty().test_tag(format!("call-route-{}", route.slug())),
+                            move || vm.get().on_set_audio_route(route),
+                        );
+                    }
+                },
+            );
+            PillButton(
+                match handoff {
+                    CallNetworkHandoffState::Switching => "Switching Network…",
+                    CallNetworkHandoffState::Reconnected => "Network Switched · Rebind",
+                    CallNetworkHandoffState::Stable => "Switch Network / Reconnect",
+                }
+                .to_owned(),
+                if handoff == CallNetworkHandoffState::Switching {
+                    palette.warning_amber
+                } else {
+                    CALL_CHIP
+                },
+                Color::from_rgb_u8(235, 242, 250),
+                Modifier::empty().test_tag("call-network-handoff"),
+                move || vm.get().on_trigger_network_handoff(),
             );
         },
     );

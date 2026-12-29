@@ -36,6 +36,10 @@ pub(crate) enum PendingAuthRetry {
         code: String,
     },
     ExportLoginToken,
+    InitPasskeyLogin,
+    FinishPasskeyLogin {
+        assertion: Box<crate::PasskeyLoginAssertion>,
+    },
 }
 
 pub(crate) fn handle_set_api_credentials(
@@ -252,8 +256,13 @@ pub(crate) fn back_to_phone(c: &mut TelegramClient) {
                     | PendingRpc::Verification(_)
                     | PendingRpc::SendCode { .. }
                     | PendingRpc::SignIn { .. }
+                    | PendingRpc::InitPasskeyLogin
+                    | PendingRpc::FinishPasskeyLogin { .. }
             )
     });
+    c.passkeys.pending_login = None;
+    c.passkeys.busy = false;
+    c.passkeys.error = None;
     c.pending_import_login_token = None;
     c.pending_auth_retry = None;
     c.auth_busy = false;
@@ -278,6 +287,10 @@ pub(crate) fn on_ready_auth(c: &mut TelegramClient) {
                 code,
             } => send_sign_in_rpc(c, phone, phone_code_hash, code),
             PendingAuthRetry::ExportLoginToken => request_qr_token(c),
+            PendingAuthRetry::InitPasskeyLogin => super::passkeys::send_init_login_rpc(c),
+            PendingAuthRetry::FinishPasskeyLogin { assertion } => {
+                super::passkeys::send_finish_login_rpc(c, *assertion);
+            }
         }
     }
 }
@@ -304,9 +317,7 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     c.call_ended_at_ms = None;
     c.call_config_json = None;
     c.voice_player.stop(&mut c.audio);
-    c.audio.stop_capture();
-    c.recording_voice = false;
-    c.recording_pcm.clear();
+    super::voice_recorder::clear_state(c);
     c.media.clear();
     super::ephemeral_media::clear_all(c);
     c.effects_dice_emoji.clear();
@@ -415,6 +426,8 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     super::send_as::clear_state(c);
     super::shared_folders::clear_state(c);
     super::notify_settings::clear_state(c);
+    super::call_history::clear_state(c);
+    super::group_calls::clear_state(c);
     super::two_step::clear_state(c);
     super::group_moderation::clear_state(c);
     super::profile_media::clear_state(c);
@@ -429,6 +442,11 @@ pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
     super::stickers_gifs::clear_state(c);
     super::appearance_prefs::clear_on_auth_reset(c);
     super::mini_apps::clear_on_auth_reset(c);
+    super::passkeys::clear_state(c);
+    super::rich_documents::clear_state(c);
+    super::album_composer::clear_state(c);
+    super::channel_direct_messages::clear_state(c);
+    super::group_ephemeral::clear_state(c);
     c.active_chat = None;
     if let Err(err) = clear_secrets() {
         log::warn!("failed to clear secret chats: {err}");
@@ -499,6 +517,11 @@ pub(crate) fn migrate_home_dc(c: &mut TelegramClient, target_dc: DcId) {
     super::appearance_prefs::clear_on_disconnect(c);
     super::localization::clear_on_disconnect(c);
     super::mini_apps::clear_on_disconnect(c);
+    super::passkeys::on_disconnect(c);
+    super::rich_documents::on_disconnect(c);
+    super::album_composer::on_disconnect(c);
+    super::channel_direct_messages::on_disconnect(c);
+    super::group_ephemeral::on_disconnect(c);
     c.pending_rpcs.clear();
     c.connection = ConnectionStatus::Connecting;
     if let Err(err) = save_session(&c.session) {
@@ -534,6 +557,25 @@ pub(crate) fn handle_migration_error(
         PendingRpc::ExportLoginToken | PendingRpc::ImportLoginToken => {
             c.pending_auth_retry = Some(PendingAuthRetry::ExportLoginToken);
             c.auth_busy = true;
+        }
+        PendingRpc::InitPasskeyLogin => {
+            c.pending_auth_retry = Some(PendingAuthRetry::InitPasskeyLogin);
+            c.auth_busy = true;
+            c.passkeys.busy = true;
+        }
+        PendingRpc::FinishPasskeyLogin { assertion } => {
+            let mut migrated = (**assertion).clone();
+            if migrated.migration_origin.is_none()
+                && let Some(key_bytes) = c.session.auth_key
+            {
+                let key_id = crangram_crypto::AuthKey::from_bytes(key_bytes).id();
+                migrated.migration_origin = Some((i32::from(c.session.home_dc.bare_id()), key_id));
+            }
+            c.pending_auth_retry = Some(PendingAuthRetry::FinishPasskeyLogin {
+                assertion: Box::new(migrated),
+            });
+            c.auth_busy = true;
+            c.passkeys.busy = true;
         }
         PendingRpc::Verification(_)
         | PendingRpc::SignUp

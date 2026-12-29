@@ -239,11 +239,41 @@ pub struct StoryDraft {
     pub noforwards: bool,
 }
 
+/// Read-only channel story publishing quota and boost level status (`G13`).
+///
+/// Paid boosts and giveaway purchases are never initiated by CranGram; this structure surfaces
+/// existing server permissions, remaining free story slots, and boost status read-only.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChannelStoryQuota {
+    /// Target broadcast channel.
+    pub channel: ChatId,
+    /// Display title of the target channel.
+    pub channel_title: String,
+    /// True while `stories.canSendStory` / `premium.getBoostsStatus` are in flight.
+    pub loading: bool,
+    /// Whether the logged-in admin has permission and remaining story slots to publish.
+    pub can_post: bool,
+    /// Remaining story slots reported by `stories.canSendStory` (`0` when exhausted or unknown).
+    pub remaining_count: i32,
+    /// Current channel boost level reported by `premium.getBoostsStatus`.
+    pub level: i32,
+    /// Current channel boost count.
+    pub boosts: i32,
+    /// Boost count required for the next level, if any.
+    pub next_level_boosts: Option<i32>,
+    /// Public `t.me/boost/...` link that members can use in official clients (read-only).
+    pub boost_url: Option<String>,
+    /// Optional permission or server error explanation.
+    pub error: Option<String>,
+}
+
 /// Internal upload metadata kept on [`crate::media::UploadPayload::StoryMedia`] until upload finishes.
 #[derive(Clone, Debug)]
 pub struct StoryPublishUpload {
     /// Sequence guard for cancellation/disconnect.
     pub seq: u64,
+    /// Target broadcast channel (`None` publishes to the user's own profile).
+    pub target_peer: Option<ChatId>,
     /// Whether uploaded file is a video rather than a still photo.
     pub is_video: bool,
     /// MIME type for video document upload.
@@ -309,6 +339,10 @@ pub struct StoriesState {
     pub viewer: Option<ActiveStoryViewer>,
     /// Whether the Publish Story composer modal is open.
     pub composer_open: bool,
+    /// Broadcast channel targeted by the open Story Composer, or `None` for personal stories (`G13`).
+    pub composer_target: Option<ChatId>,
+    /// Checked story quota & read-only boost status for `composer_target` (`G13`).
+    pub channel_quota: Option<ChannelStoryQuota>,
     /// True while uploading media or awaiting `stories.sendStory`.
     pub publishing: bool,
     /// Optional error message while publishing or editing a story.

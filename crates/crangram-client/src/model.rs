@@ -573,6 +573,56 @@ pub enum TextStyleKind {
     Blockquote,
     /// An expandable block quotation folded by default.
     ExpandableBlockquote,
+    /// Telegram formatted date entity (`messageEntityFormattedDate` / `RichText::TextDate`).
+    FormattedDate {
+        /// Unix timestamp in seconds.
+        date: i32,
+        /// Display format flags.
+        format: FormattedDateFormat,
+    },
+}
+
+/// Display format flags for [`TextStyleKind::FormattedDate`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FormattedDateFormat {
+    /// Render as relative duration (e.g. `"in 2h"`, `"3d ago"`).
+    pub relative: bool,
+    /// Include short time (`HH:MM`).
+    pub short_time: bool,
+    /// Include long time (`HH:MM:SS`).
+    pub long_time: bool,
+    /// Include short date (`YYYY-MM-DD`).
+    pub short_date: bool,
+    /// Include long date (`Oct 10, 2026`).
+    pub long_date: bool,
+    /// Include day of week (`Mon`).
+    pub day_of_week: bool,
+}
+
+impl FormattedDateFormat {
+    /// Encodes the six format flags into a compact bitmask for persistence.
+    #[must_use]
+    pub const fn to_mask(self) -> u8 {
+        (self.relative as u8)
+            | ((self.short_time as u8) << 1)
+            | ((self.long_time as u8) << 2)
+            | ((self.short_date as u8) << 3)
+            | ((self.long_date as u8) << 4)
+            | ((self.day_of_week as u8) << 5)
+    }
+
+    /// Decodes a compact bitmask produced by [`to_mask`](Self::to_mask).
+    #[must_use]
+    pub const fn from_mask(mask: u8) -> Self {
+        Self {
+            relative: (mask & 1) != 0,
+            short_time: (mask & (1 << 1)) != 0,
+            long_time: (mask & (1 << 2)) != 0,
+            short_date: (mask & (1 << 3)) != 0,
+            long_date: (mask & (1 << 4)) != 0,
+            day_of_week: (mask & (1 << 5)) != 0,
+        }
+    }
 }
 
 /// Styled range within a message body (byte offsets in UTF-8 `text`).
@@ -1064,6 +1114,12 @@ pub struct VoipCallView {
     pub emojis: Option<[&'static str; 4]>,
     /// Active transport endpoint kind (`Reflector` or `PeerToPeer`).
     pub active_endpoint: Option<EndpointKind>,
+    /// Selected audio output route (`Earpiece`, `Speaker`, `Headset`, or `Bluetooth`).
+    pub audio_route: crate::CallAudioRoute,
+    /// Live network handoff state (`Stable`, `Switching`, or `Reconnected`).
+    pub handoff_state: crate::CallNetworkHandoffState,
+    /// Number of network handoff recoveries triggered during this call.
+    pub handoff_count: u32,
     /// Last termination reason when ended.
     pub end_reason: Option<CallEndReason>,
 }
@@ -1758,6 +1814,10 @@ pub struct AppSnapshot {
     pub active_secret_info: Option<SecretChatInfo>,
     /// Active or incoming VoIP call, if any.
     pub active_call: Option<VoipCallView>,
+    /// 1:1 call history, missed-call filter, and post-call feedback prompt (`C03`).
+    pub call_history: crate::CallHistoryState,
+    /// Active group call / live broadcast room state (`C01`, `C02`).
+    pub group_call: crate::GroupCallState,
     /// Contacts for starting new cloud/secret chats.
     pub contacts: Vec<ContactSummary>,
     /// Recently opened search results, newest first. Only resolved cloud peers appear.
@@ -1774,6 +1834,8 @@ pub struct AppSnapshot {
     pub recording_secs: u32,
     /// Live mic level while recording (`0.0..=1.0`).
     pub recording_level: f32,
+    /// Full voice recorder state including lock, pause/resume, preview playback, and waveform (`M14`).
+    pub voice_recorder: crate::VoiceRecorderSnapshot,
     /// Transient status / toast message.
     pub status_banner: Option<String>,
     /// Optional configured API ID (hash is never exposed back).
@@ -1936,6 +1998,16 @@ pub struct AppSnapshot {
     pub localization: crate::LocalizationState,
     /// Telegram Mini Apps, permission prompts, close confirmation, and attach-menu bots (`B02`).
     pub mini_apps: crate::MiniAppsState,
+    /// Telegram Passkey sign-in and account passkey management state (`A04`).
+    pub passkeys: crate::PasskeysState,
+    /// Inline rich documents, rich document editor, and editable message buttons (`B07`).
+    pub rich_documents: crate::RichDocumentsState,
+    /// Multi-photo/video album composer state (`M01`).
+    pub album_composer: crate::AlbumComposerState,
+    /// Channel direct messages (monoforum inbox), free suggested posts, and inbox permissions (`G09`).
+    pub channel_direct_messages: crate::ChannelDirectMessagesState,
+    /// Group welcome messages, temporary ephemeral posts, and interactive ephemeral buttons (`G12`).
+    pub group_ephemeral: crate::GroupEphemeralState,
 }
 
 /// User actions dispatched from `crangram-ui` into `TelegramClient`.
@@ -2168,6 +2240,13 @@ pub enum ClientCommand {
         /// Caption text.
         caption: String,
     },
+    /// Sends media edited with crop, rotation, drawing, spoiler, caption placement, and quality (`M02`).
+    SendEditedMedia {
+        /// Destination captured when the editor opened.
+        target: crate::client::DraftTarget,
+        /// Edited media payload and edit specification.
+        request: Box<crate::EditedMediaRequest>,
+    },
     /// Starts recording a voice note through `cranpose_audio::open_microphone`.
     StartVoiceRecording,
     /// Stops recording and sends the `.ogg` Opus voice note.
@@ -2177,6 +2256,26 @@ pub enum ClientCommand {
     },
     /// Cancels an active voice-note recording.
     CancelVoiceRecording,
+    /// Locks hands-free voice-note recording (`M14`).
+    LockVoiceRecording,
+    /// Pauses active voice-note capture or preview playback (`M14`).
+    PauseVoiceRecording,
+    /// Resumes microphone capture appending to the paused voice note (`M14`).
+    ResumeVoiceRecording,
+    /// Toggles local playback preview of the staged voice recording (`M14`).
+    ToggleVoiceRecordingPreview,
+    /// Seeks the local voice recording preview to `fraction` (`0.0..=1.0`) (`M14`).
+    SeekVoiceRecordingPreview {
+        /// Normalized playback position (`0.0..=1.0`).
+        fraction: f32,
+    },
+    /// Uploads and sends a circular Telegram round video note (`M14`).
+    SendRoundVideo {
+        /// Destination captured when the user chose the video note.
+        target: crate::client::DraftTarget,
+        /// Round video note bytes and metadata.
+        video: Box<crate::RoundVideoUpload>,
+    },
     /// Toggles playback of a voice note message.
     ToggleVoicePlayback {
         /// Target chat.
@@ -2240,8 +2339,88 @@ pub enum ClientCommand {
     ToggleCallMute,
     /// Toggles call speakerphone route.
     ToggleCallSpeaker,
+    /// Selects a specific call audio output route (`Earpiece`, `Speaker`, `Headset`, `Bluetooth`, `C03`).
+    SetCallAudioRoute(crate::CallAudioRoute),
+    /// Rebinds call media transport and probes ICE/reflectors after a network change (`C03`).
+    TriggerCallNetworkHandoff,
     /// Toggles local camera video transmission during an active call.
     ToggleCallVideo,
+    /// Loads 1:1 call history with `All` or `Missed` filter (`messages.search`, `C03`).
+    LoadCallHistory {
+        /// Whether to load all 1:1 calls or missed calls only.
+        filter: crate::CallHistoryFilter,
+        /// Whether to load the initial page or older entries.
+        page: crate::CallHistoryPage,
+    },
+    /// Submits a 1..=5 star quality rating and optional transport debug log (`C03`).
+    SubmitCallFeedback {
+        /// Star rating from `1` to `5`.
+        rating: u8,
+        /// Optional user comment.
+        comment: String,
+        /// Explicit consent for attaching anonymized transport diagnostics.
+        include_debug: crate::CallDebugConsent,
+    },
+    /// Dismisses the pending post-call feedback prompt without sending a rating (`C03`).
+    DismissCallFeedback,
+    /// Opens the group call / live broadcast room sheet for `chat` (`C01`, `C02`).
+    OpenGroupCallSheet(ChatId),
+    /// Closes the group call / live broadcast modal (stays joined in background if active).
+    CloseGroupCallSheet,
+    /// Starts or schedules a group call or live broadcast (`phone.createGroupCall`, `C01`, `C02`).
+    CreateGroupCall {
+        /// Target group or channel chat ID.
+        chat: ChatId,
+        /// Optional room title.
+        title: String,
+        /// Optional Unix timestamp to schedule the room in the future.
+        schedule_date: Option<i32>,
+        /// Voice chat vs RTMP/channel live broadcast.
+        kind: crate::GroupCallKind,
+    },
+    /// Loads details and participants for an existing group call (`phone.getGroupCall`, `C01`).
+    LoadGroupCall {
+        /// Owning group or channel chat ID.
+        chat: ChatId,
+        /// Telegram group call reference.
+        call_ref: crate::GroupCallRef,
+    },
+    /// Joins the loaded group call or live broadcast (`phone.joinGroupCall`, `C01`, `C02`).
+    JoinGroupCall {
+        /// Speaker vs listener/viewer broadcast mode.
+        mode: crate::GroupCallJoinMode,
+        /// Optional invitation hash from a `t.me` invite link.
+        invite_hash: Option<String>,
+    },
+    /// Leaves the currently joined group call or live broadcast (`phone.leaveGroupCall`).
+    LeaveGroupCall,
+    /// Discards/ends the room for all participants (`phone.discardGroupCall`, host action).
+    DiscardGroupCall,
+    /// Loads the next page of room participants (`phone.getGroupParticipants`).
+    LoadMoreGroupCallParticipants,
+    /// Applies a self or host moderation action to a participant (`phone.editGroupCallParticipant`).
+    EditGroupCallParticipant {
+        /// Target participant peer.
+        peer: ChatId,
+        /// Mute, unmute, allow-to-speak, raise/lower hand, or set volume.
+        action: crate::GroupCallParticipantAction,
+    },
+    /// Starts or stops host audio/video recording (`phone.toggleGroupCallRecord`, `C02`).
+    ToggleGroupCallRecord(crate::GroupCallRecordAction),
+    /// Starts or stops screen sharing (`phone.joinGroupCallPresentation` / `leaveGroupCallPresentation`, `C02`).
+    ToggleGroupCallScreenShare(crate::GroupCallScreenShareAction),
+    /// Exports a listener or speaker invitation link (`phone.exportGroupCallInvite`, `C01`).
+    ExportGroupCallInvite(crate::GroupCallInviteScope),
+    /// Updates host room policies (`phone.toggleGroupCallSettings`, free settings only).
+    UpdateGroupCallSettings(crate::GroupCallSettingsAction),
+    /// Starts a scheduled room immediately (`phone.startScheduledGroupCall`).
+    StartScheduledGroupCall,
+    /// Subscribes or unsubscribes from a scheduled room start reminder (`phone.toggleGroupCallStartSubscription`).
+    ToggleScheduledGroupCallReminder(crate::ScheduledReminderAction),
+    /// Loads live/replay stream channels (`phone.getGroupCallStreamChannels`, `C02`).
+    LoadGroupCallStreamChannels,
+    /// Seeks broadcast replay timestamp in milliseconds (`None` returns to live edge, `C02`).
+    SeekGroupCallReplay(Option<i64>),
     /// Clears cached downloaded media blobs.
     ClearCache,
     /// Saves or clears text for the original forum topic even after navigation.
@@ -3187,8 +3366,39 @@ pub enum ClientCommand {
     },
     /// Loads custom per-chat notification exceptions for `category` (`account.getNotifyExceptions`).
     LoadNotifyExceptions(crate::NotifyCategory),
+    /// Clears a single chat's custom notification exception back to its category default (`C10`).
+    ResetPeerNotifyException(ChatId),
     /// Resets all notification settings and custom exceptions back to Telegram defaults (`account.resetNotifySettings`).
     ResetAllNotifySettings,
+    /// Loads saved custom notification sounds (`account.getSavedRingtones`, `C10`).
+    LoadSavedRingtones,
+    /// Uploads an audio clip as a custom Telegram notification sound (`account.uploadRingtone`, `C10`).
+    UploadRingtone {
+        /// Source audio filename.
+        file_name: String,
+        /// Audio MIME type (inferred from extension if empty).
+        mime_type: String,
+        /// Encoded audio payload bytes.
+        bytes: Vec<u8>,
+    },
+    /// Saves or removes a custom notification sound (`account.saveRingtone`, `C10`).
+    SaveRingtone {
+        /// Telegram document ID.
+        id: i64,
+        /// Telegram document access hash.
+        access_hash: i64,
+        /// Telegram document file reference.
+        file_reference: Vec<u8>,
+        /// Whether to save or remove the ringtone.
+        action: crate::RingtoneSaveAction,
+    },
+    /// Executes an inline reply, mark-read, or mute action triggered from a delivered OS notification (`C10`).
+    HandleNotificationAction {
+        /// Validated account-scoped notification destination.
+        link: crate::NotificationLink,
+        /// Quick action chosen by the user on the notification surface.
+        action: crate::NotificationQuickAction,
+    },
     /// Opens an Instant View article from cache or via `messages.getWebPage` (`B09`).
     OpenInstantView {
         /// Target article URL (may contain a `#anchor` fragment).
@@ -3404,10 +3614,22 @@ pub enum ClientCommand {
     },
     /// Opens the Publish Story composer modal (`B05`).
     OpenStoryComposer,
+    /// Opens the Story Composer targeted at a broadcast channel and checks its free quota (`G13`).
+    OpenChannelStoryComposer {
+        /// Target broadcast channel.
+        channel: ChatId,
+    },
     /// Closes the Publish Story composer modal (`B05`).
     CloseStoryComposer,
     /// Uploads story media and publishes a new story (`stories.sendStory`, `B05`).
     PublishStory(crate::StoryDraft),
+    /// Uploads story media and publishes a story on behalf of a broadcast channel (`G13`).
+    PublishChannelStory {
+        /// Target broadcast channel.
+        channel: ChatId,
+        /// Story media and options.
+        draft: crate::StoryDraft,
+    },
     /// Edits an existing story's caption and audience privacy rules (`stories.editStory`, `B05`).
     EditStory(crate::StoryEditDraft),
     /// Deletes an outgoing story (`stories.deleteStories`, `B05`).
@@ -3952,4 +4174,187 @@ pub enum ClientCommand {
     SetMiniAppCloseGuard(crate::MiniAppCloseGuard),
     /// Extends the active Mini App session (`messages.prolongWebView`).
     ProlongMiniAppSession,
+    /// Loads the account's registered passkeys (`account.getPasskeys`).
+    LoadPasskeys,
+    /// Requests passkey registration options from Telegram (`account.initPasskeyRegistration`).
+    InitPasskeyRegistration,
+    /// Completes passkey registration with an authenticator credential (`account.registerPasskey`).
+    RegisterPasskey(crate::PasskeyRegistrationCredential),
+    /// Cancels an active passkey registration challenge without committing.
+    CancelPasskeyRegistration,
+    /// Deletes a registered passkey by credential ID (`account.deletePasskey`).
+    DeletePasskey {
+        /// Passkey credential identifier to remove.
+        id: String,
+    },
+    /// Requests pre-auth passkey login options (`auth.initPasskeyLogin`).
+    InitPasskeyLogin,
+    /// Completes pre-auth passkey sign-in with an authenticator assertion (`auth.finishPasskeyLogin`).
+    FinishPasskeyLogin(crate::PasskeyLoginAssertion),
+    /// Cancels an active pre-auth passkey sign-in challenge.
+    CancelPasskeyLogin,
+    /// Opens an inline rich document reader and fetches the full body via `messages.getRichMessage` if partial.
+    OpenRichDocument {
+        /// Chat containing the message.
+        chat: ChatId,
+        /// Target message ID.
+        message_id: i64,
+    },
+    /// Closes the active inline rich document reader.
+    CloseRichDocument,
+    /// Opens the rich document & editable message buttons composer (for new or existing message).
+    OpenRichComposer {
+        /// Target cloud chat.
+        chat: ChatId,
+        /// Existing outgoing message ID to edit, or `None` to send a new rich document.
+        edit_message_id: Option<i64>,
+    },
+    /// Closes the rich document composer without sending.
+    CloseRichComposer,
+    /// Sends a new Markdown rich document with plain-text fallback and optional inline buttons.
+    SendRichDocument(crate::RichDocumentDraft),
+    /// Edits an existing outgoing message's rich document content, entities, and inline buttons.
+    EditRichDocument {
+        /// Target cloud chat.
+        chat: ChatId,
+        /// Existing outgoing message ID to update.
+        message_id: i64,
+        /// Updated rich document & inline buttons draft.
+        draft: crate::RichDocumentDraft,
+    },
+    /// Opens the multi-photo/video album composer for a cloud chat (`M01`).
+    OpenAlbumComposer {
+        /// Destination cloud chat.
+        chat: ChatId,
+    },
+    /// Closes the album composer and discards queued items.
+    CloseAlbumComposer,
+    /// Adds one photo or video item to the album composer (at most 10 items).
+    AddAlbumItem {
+        /// Destination cloud chat.
+        chat: ChatId,
+        /// Original filename.
+        file_name: String,
+        /// MIME type (`image/*` or `video/*`).
+        mime_type: String,
+        /// Raw media payload bytes.
+        bytes: Vec<u8>,
+        /// Optional per-item Markdown caption.
+        caption: String,
+        /// Spoiler cover setting for this item.
+        spoiler: crate::AlbumSpoilerMode,
+    },
+    /// Reorders an item up or down inside the album preview.
+    MoveAlbumItem {
+        /// Composer item ID.
+        item_id: u64,
+        /// Target move direction.
+        direction: crate::AlbumMoveDirection,
+    },
+    /// Removes an item from the album composer.
+    RemoveAlbumItem {
+        /// Composer item ID.
+        item_id: u64,
+    },
+    /// Updates the Markdown caption of a specific album item.
+    UpdateAlbumItemCaption {
+        /// Composer item ID.
+        item_id: u64,
+        /// Updated caption string.
+        caption: String,
+    },
+    /// Updates the spoiler overlay setting for a specific album item.
+    SetAlbumItemSpoiler {
+        /// Composer item ID.
+        item_id: u64,
+        /// Desired spoiler mode.
+        spoiler: crate::AlbumSpoilerMode,
+    },
+    /// Sets caption placement above or below the album grid (`invert_media`).
+    SetAlbumCaptionPosition(crate::AlbumCaptionPosition),
+    /// Sets normal or silent album delivery (`silent`).
+    SetAlbumSendSilence(crate::AlbumSendSilence),
+    /// Uploads all queued items via `messages.uploadMedia` and sends them as one album (`messages.sendMultiMedia`).
+    SendAlbum,
+    /// Opens a broadcast channel's direct-messages monoforum inbox and loads its threads (`G09`).
+    OpenChannelDirectInbox {
+        /// Target broadcast channel.
+        channel: ChatId,
+    },
+    /// Closes the channel direct-messages inbox modal.
+    CloseChannelDirectInbox,
+    /// Enables or disables free channel direct messages (`channels.updatePaidMessagesPrice` with 0 Stars).
+    SetChannelInboxPermission {
+        /// Target broadcast channel.
+        channel: ChatId,
+        /// Free inbox permission state.
+        permission: crate::ChannelInboxPermission,
+    },
+    /// Opens a subscriber's thread inside the active channel direct-messages inbox.
+    OpenChannelDirectThread {
+        /// Subscriber or sender peer inside the monoforum.
+        peer: ChatId,
+    },
+    /// Sends a direct message or free suggested post into a channel inbox thread.
+    SendChannelDirectMessage {
+        /// Subscriber peer inside the monoforum.
+        peer: ChatId,
+        /// Markdown message or post body.
+        text: String,
+        /// Regular direct message or free suggested post.
+        kind: crate::ChannelDirectMessageKind,
+    },
+    /// Approves or rejects a free pending suggested post (`messages.toggleSuggestedPostApproval`).
+    ReviewSuggestedPost {
+        /// Suggested post message ID in the monoforum.
+        msg_id: i32,
+        /// Approve (with optional schedule) or reject (with optional comment).
+        decision: crate::SuggestedPostDecision,
+    },
+    /// Opens the group welcome messages & ephemeral posts panel and loads templates (`ephemeral.getWelcomeMessages`).
+    OpenGroupEphemeralPanel {
+        /// Target group or supergroup.
+        chat: ChatId,
+    },
+    /// Closes the group welcome & ephemeral posts panel.
+    CloseGroupEphemeralPanel,
+    /// Sends a new group welcome template or temporary ephemeral post (`ephemeral.sendMessage`).
+    SendEphemeralPost(crate::EphemeralPostDraft),
+    /// Edits an existing welcome message or temporary ephemeral post (`ephemeral.editMessage`).
+    EditEphemeralPost {
+        /// Existing ephemeral message ID.
+        msg_id: i32,
+        /// Updated draft content and interactive buttons.
+        draft: crate::EphemeralPostDraft,
+    },
+    /// Deletes a single group welcome message (`ephemeral.deleteWelcomeMessage`).
+    DeleteWelcomeMessage {
+        /// Target group.
+        chat: ChatId,
+        /// Welcome message ID.
+        msg_id: i32,
+    },
+    /// Deletes all welcome messages for a group (`ephemeral.deleteAllWelcomeMessages`).
+    DeleteAllWelcomeMessages {
+        /// Target group.
+        chat: ChatId,
+    },
+    /// Deletes a temporary ephemeral group post (`ephemeral.deleteMessage`).
+    DeleteTemporaryEphemeralPost {
+        /// Target group.
+        chat: ChatId,
+        /// Temporary post ID.
+        msg_id: i32,
+        /// Recipient user ID (defaults to self when `None`).
+        receiver_user_id: Option<i64>,
+    },
+    /// Invokes an interactive callback button on an ephemeral group message (`ephemeral.getCallbackAnswer`).
+    InvokeEphemeralCallback {
+        /// Target group.
+        chat: ChatId,
+        /// Ephemeral message ID.
+        msg_id: i32,
+        /// Raw callback payload bytes.
+        data: Vec<u8>,
+    },
 }

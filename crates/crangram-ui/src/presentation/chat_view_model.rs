@@ -114,7 +114,7 @@ fn build_chat_state(
         active_chat: *active_chat,
         dialog: dialog.clone(),
         messages: messages.clone(),
-        recording: *recording,
+        recording: recording.clone(),
     }
 }
 
@@ -803,6 +803,26 @@ impl ChatViewModel {
             .send(AppEvent::PickAttachment(target, options));
     }
 
+    pub(crate) fn on_pick_edited_media(&self, chat: ChatId) {
+        let (target, options) = self.attachment(chat, AttachmentKind::Media);
+        let draft_target = match target {
+            AttachmentTarget::Chat(draft) => draft,
+            _ => self.ui_state.value().draft_target(chat),
+        };
+        self.messages
+            .send(AppEvent::PickEditedMedia(draft_target, options.reply));
+    }
+
+    pub(crate) fn on_pick_round_video(&self, chat: ChatId) {
+        let (target, options) = self.attachment(chat, AttachmentKind::Media);
+        let draft_target = match target {
+            AttachmentTarget::Chat(draft) => draft,
+            _ => self.ui_state.value().draft_target(chat),
+        };
+        self.messages
+            .send(AppEvent::PickRoundVideo(draft_target, options.reply));
+    }
+
     pub(crate) fn on_send_attachment(
         &self,
         chat: ChatId,
@@ -1163,6 +1183,27 @@ impl ChatViewModel {
         &self,
     ) -> StateFlow<Arc<[(i64, crangram_client::MessageInlineKeyboard)]>> {
         self.telegram.bot_inline_keyboards()
+    }
+
+    pub(crate) fn rich_documents(&self) -> StateFlow<Arc<crangram_client::RichDocumentsState>> {
+        self.telegram.rich_documents()
+    }
+
+    pub(crate) fn on_open_rich_document(&self, chat: ChatId, message_id: i64) {
+        self.telegram
+            .dispatch(ClientCommand::OpenRichDocument { chat, message_id });
+    }
+
+    pub(crate) fn on_open_rich_composer(&self, chat: ChatId, edit_message_id: Option<i64>) {
+        self.telegram.dispatch(ClientCommand::OpenRichComposer {
+            chat,
+            edit_message_id,
+        });
+    }
+
+    pub(crate) fn on_open_album_composer(&self, chat: ChatId) {
+        self.telegram
+            .dispatch(ClientCommand::OpenAlbumComposer { chat });
     }
 
     pub(crate) fn on_start_bot(
@@ -1612,6 +1653,28 @@ impl ChatViewModel {
 
     pub(crate) fn on_cancel_voice_recording(&self) {
         self.telegram.dispatch(ClientCommand::CancelVoiceRecording);
+    }
+
+    pub(crate) fn on_lock_voice_recording(&self) {
+        self.telegram.dispatch(ClientCommand::LockVoiceRecording);
+    }
+
+    pub(crate) fn on_pause_voice_recording(&self) {
+        self.telegram.dispatch(ClientCommand::PauseVoiceRecording);
+    }
+
+    pub(crate) fn on_resume_voice_recording(&self) {
+        self.telegram.dispatch(ClientCommand::ResumeVoiceRecording);
+    }
+
+    pub(crate) fn on_toggle_voice_recording_preview(&self) {
+        self.telegram
+            .dispatch(ClientCommand::ToggleVoiceRecordingPreview);
+    }
+
+    pub(crate) fn on_seek_voice_recording_preview(&self, fraction: f32) {
+        self.telegram
+            .dispatch(ClientCommand::SeekVoiceRecordingPreview { fraction });
     }
 
     pub(crate) fn on_stop_and_send_voice_recording(&self, chat: ChatId) {

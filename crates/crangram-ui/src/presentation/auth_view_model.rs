@@ -100,6 +100,26 @@ impl AuthViewModel {
         self.ui_state.clone()
     }
 
+    pub(crate) fn passkeys(&self) -> StateFlow<crangram_client::PasskeysState> {
+        self.telegram.passkeys()
+    }
+
+    pub(crate) fn on_init_passkey_login(&self) {
+        self.telegram.dispatch(ClientCommand::InitPasskeyLogin);
+    }
+
+    pub(crate) fn on_finish_passkey_login(
+        &self,
+        assertion: crangram_client::PasskeyLoginAssertion,
+    ) {
+        self.telegram
+            .dispatch(ClientCommand::FinishPasskeyLogin(assertion));
+    }
+
+    pub(crate) fn on_cancel_passkey_login(&self) {
+        self.telegram.dispatch(ClientCommand::CancelPasskeyLogin);
+    }
+
     pub(crate) fn on_save_credentials(&self, api_id: i32, api_hash: String, env: Environment) {
         self.telegram.dispatch(ClientCommand::SetApiCredentials {
             api_id,

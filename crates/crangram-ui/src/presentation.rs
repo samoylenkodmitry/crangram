@@ -2,6 +2,7 @@
 
 mod account_lifecycle_view_model;
 mod admin_log_view_model;
+mod album_composer_view_model;
 mod app_messages;
 mod appearance_prefs_view_model;
 mod archive_settings_view_model;
@@ -9,6 +10,7 @@ mod auth_view_model;
 mod bot_extensions_view_model;
 mod calendar_view_model;
 mod call_view_model;
+mod channel_direct_messages_view_model;
 mod chat_invites_view_model;
 mod chat_settings_view_model;
 mod chat_stats_view_model;
@@ -22,6 +24,8 @@ mod discussion_view_model;
 mod extended_profile_view_model;
 mod forward_view_model;
 mod glass_view_model;
+mod group_call_view_model;
+mod group_ephemeral_view_model;
 mod group_moderation_view_model;
 mod inactivity_editor;
 mod instant_view_view_model;
@@ -29,6 +33,7 @@ mod link_editor;
 mod localization_view_model;
 mod lock_view_model;
 pub(crate) use lock_view_model::{LockPrompt, LockViewModel};
+mod media_editor_view_model;
 mod media_player_view_model;
 mod media_target;
 pub(crate) use media_target::MediaTarget;
@@ -37,8 +42,10 @@ mod mini_apps_view_model;
 mod new_chat_view_model;
 mod notify_settings_view_model;
 mod outbox_view_model;
+mod passkeys_view_model;
 mod profile_media_view_model;
 mod proxy_diagnostics_view_model;
+mod rich_documents_view_model;
 mod search_author;
 mod search_link;
 mod search_query;
@@ -52,6 +59,7 @@ mod two_step_view_model;
 
 pub(crate) use account_lifecycle_view_model::AccountLifecycleViewModel;
 pub(crate) use admin_log_view_model::AdminLogViewModel;
+pub(crate) use album_composer_view_model::AlbumComposerViewModel;
 pub(crate) use app_messages::{
     AppEvent, AppMessages, AttachmentKind, AttachmentTarget, NewChatStart,
 };
@@ -61,6 +69,7 @@ pub(crate) use auth_view_model::{AuthViewModel, AuthViewState};
 pub(crate) use bot_extensions_view_model::BotExtensionsViewModel;
 pub(crate) use calendar_view_model::CalendarViewModel;
 pub(crate) use call_view_model::{CallPresentation, CallViewModel};
+pub(crate) use channel_direct_messages_view_model::ChannelDirectMessagesViewModel;
 pub(crate) use chat_invites_view_model::ChatInvitesViewModel;
 pub(crate) use chat_settings_view_model::{
     ChannelSignatureSetting, ChatSettingsViewModel, ContentProtectionSetting, PreHistorySetting,
@@ -78,10 +87,15 @@ pub(crate) use discussion_view_model::DiscussionViewModel;
 pub(crate) use extended_profile_view_model::ExtendedProfileViewModel;
 pub(crate) use forward_view_model::ForwardViewModel;
 pub(crate) use glass_view_model::{GlassPanel, GlassPanelState, GlassShown, GlassViewModel};
+pub(crate) use group_call_view_model::GroupCallViewModel;
+pub(crate) use group_ephemeral_view_model::GroupEphemeralViewModel;
 pub(crate) use group_moderation_view_model::GroupModerationViewModel;
 pub(crate) use inactivity_editor::InactivityEditor;
 pub(crate) use instant_view_view_model::InstantViewViewModel;
 pub(crate) use localization_view_model::LocalizationViewModel;
+pub(crate) use media_editor_view_model::{
+    MediaEditorSession, MediaEditorViewModel, summary_badge as media_editor_summary_badge,
+};
 pub(crate) use media_player_view_model::{
     ActiveAudio, ActiveRoundVideo, ActiveVideo, AudioPlayRequest, MediaPlayerViewModel,
     VideoPlayRequest,
@@ -91,8 +105,10 @@ pub(crate) use mini_apps_view_model::MiniAppsViewModel;
 pub(crate) use new_chat_view_model::NewChatViewModel;
 pub(crate) use notify_settings_view_model::NotifySettingsViewModel;
 pub(crate) use outbox_view_model::{OutboxViewModel, Selection, repeat_label};
+pub(crate) use passkeys_view_model::PasskeysViewModel;
 pub(crate) use profile_media_view_model::ProfileMediaViewModel;
 pub(crate) use proxy_diagnostics_view_model::ProxyDiagnosticsViewModel;
+pub(crate) use rich_documents_view_model::RichDocumentsViewModel;
 pub(crate) use search_author::SearchAuthor;
 pub(crate) use search_link::SearchLink;
 pub(crate) use search_query::search_queries;

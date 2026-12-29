@@ -1064,6 +1064,7 @@ fn DiscussionPane(
         );
 
         let view_bot = Arc::clone(&view_hdr);
+        let recording_bot = recording.clone();
         Column(
             Modifier::empty()
                 .fill_max_width()
@@ -1071,7 +1072,7 @@ fn DiscussionPane(
                 .report_size_state(bottom_overlay_size),
             ColumnSpec::new(),
             move || {
-                if searching && !recording.recording_voice {
+                if searching && !recording_bot.recording_voice {
                     return;
                 }
                 let active_selection = selected_ids.get().ids;
@@ -1131,7 +1132,7 @@ fn DiscussionPane(
                             on_up_empty: up_c.clone(),
                             show_emojis,
                             show_attach,
-                            recording,
+                            recording: recording_bot.clone(),
                             input_placeholder: if is_thread {
                                 "Add a comment…"
                             } else {

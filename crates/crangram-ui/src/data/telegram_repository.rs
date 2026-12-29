@@ -107,11 +107,12 @@ fn sessions_slice_from(snap: &AppSnapshot) -> SessionsSlice {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct RecordingSlice {
     pub(crate) recording_voice: bool,
     pub(crate) recording_secs: u32,
     pub(crate) recording_level: f32,
+    pub(crate) voice_recorder: crangram_client::VoiceRecorderSnapshot,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -193,6 +194,7 @@ fn recording_slice_from(snap: &AppSnapshot) -> RecordingSlice {
         recording_voice: snap.recording_voice,
         recording_secs: snap.recording_secs,
         recording_level: snap.recording_level,
+        voice_recorder: snap.voice_recorder.clone(),
     }
 }
 
@@ -244,6 +246,11 @@ struct TelegramRepositoryInner {
     appearance_prefs: MutableStateFlow<crangram_client::AppearancePrefsState>,
     localization: MutableStateFlow<crangram_client::LocalizationState>,
     mini_apps: MutableStateFlow<crangram_client::MiniAppsState>,
+    passkeys: MutableStateFlow<crangram_client::PasskeysState>,
+    rich_documents: MutableStateFlow<Arc<crangram_client::RichDocumentsState>>,
+    album_composer: MutableStateFlow<Arc<crangram_client::AlbumComposerState>>,
+    channel_direct_messages: MutableStateFlow<Arc<crangram_client::ChannelDirectMessagesState>>,
+    group_ephemeral: MutableStateFlow<Arc<crangram_client::GroupEphemeralState>>,
     expression_picker: MutableStateFlow<Arc<ExpressionPickerState>>,
     bot_chat: MutableStateFlow<Arc<crangram_client::BotChatState>>,
     bot_inline_keyboards: MutableStateFlow<Arc<[(i64, crangram_client::MessageInlineKeyboard)]>>,
@@ -256,6 +263,8 @@ struct TelegramRepositoryInner {
     messages: MutableStateFlow<MessagesSlice>,
     reactions: MutableStateFlow<ReactionsSlice>,
     call: MutableStateFlow<Option<VoipCallView>>,
+    call_history: MutableStateFlow<crangram_client::CallHistoryState>,
+    group_call: MutableStateFlow<crangram_client::GroupCallState>,
     recording: MutableStateFlow<RecordingSlice>,
     banner: MutableStateFlow<Option<String>>,
     exports: MutableSharedFlow<MediaExport>,
@@ -314,6 +323,12 @@ impl TelegramRepository {
         let appearance_prefs = client.snapshot_ref().appearance_prefs.clone();
         let localization = client.snapshot_ref().localization.clone();
         let mini_apps = client.snapshot_ref().mini_apps.clone();
+        let passkeys = client.snapshot_ref().passkeys.clone();
+        let rich_documents = Arc::new(client.snapshot_ref().rich_documents.clone());
+        let album_composer = Arc::new(client.snapshot_ref().album_composer.clone());
+        let channel_direct_messages =
+            Arc::new(client.snapshot_ref().channel_direct_messages.clone());
+        let group_ephemeral = Arc::new(client.snapshot_ref().group_ephemeral.clone());
         let expression_picker = Arc::new(client.snapshot_ref().expression_picker.clone());
         let bot_chat = Arc::new(client.snapshot_ref().bot_chat.clone());
         let bot_inline_keyboards: Arc<[(i64, crangram_client::MessageInlineKeyboard)]> =
@@ -374,6 +389,11 @@ impl TelegramRepository {
                 appearance_prefs: MutableStateFlow::new(appearance_prefs),
                 localization: MutableStateFlow::new(localization),
                 mini_apps: MutableStateFlow::new(mini_apps),
+                passkeys: MutableStateFlow::new(passkeys),
+                rich_documents: MutableStateFlow::new(rich_documents),
+                album_composer: MutableStateFlow::new(album_composer),
+                channel_direct_messages: MutableStateFlow::new(channel_direct_messages),
+                group_ephemeral: MutableStateFlow::new(group_ephemeral),
                 expression_picker: MutableStateFlow::new(expression_picker),
                 bot_chat: MutableStateFlow::new(bot_chat),
                 bot_inline_keyboards: MutableStateFlow::new(bot_inline_keyboards),
@@ -386,6 +406,8 @@ impl TelegramRepository {
                 messages: MutableStateFlow::new(messages),
                 reactions: MutableStateFlow::new(reactions),
                 call: MutableStateFlow::new(call),
+                call_history: MutableStateFlow::new(crangram_client::CallHistoryState::default()),
+                group_call: MutableStateFlow::new(crangram_client::GroupCallState::default()),
                 recording: MutableStateFlow::new(recording),
                 banner: MutableStateFlow::new(banner),
                 exports: MutableSharedFlow::new(0, EXPORT_BUFFER),
@@ -450,6 +472,13 @@ impl TelegramRepository {
                 appearance_prefs: MutableStateFlow::new(initial.appearance_prefs.clone()),
                 localization: MutableStateFlow::new(initial.localization.clone()),
                 mini_apps: MutableStateFlow::new(initial.mini_apps.clone()),
+                passkeys: MutableStateFlow::new(initial.passkeys.clone()),
+                rich_documents: MutableStateFlow::new(Arc::new(initial.rich_documents.clone())),
+                album_composer: MutableStateFlow::new(Arc::new(initial.album_composer.clone())),
+                channel_direct_messages: MutableStateFlow::new(Arc::new(
+                    initial.channel_direct_messages.clone(),
+                )),
+                group_ephemeral: MutableStateFlow::new(Arc::new(initial.group_ephemeral.clone())),
                 expression_picker: MutableStateFlow::new(Arc::new(
                     initial.expression_picker.clone(),
                 )),
@@ -472,6 +501,8 @@ impl TelegramRepository {
                 messages: MutableStateFlow::new(messages_slice_from(&initial)),
                 reactions: MutableStateFlow::new(reactions_slice_from(&initial)),
                 call: MutableStateFlow::new(initial.active_call.clone()),
+                call_history: MutableStateFlow::new(initial.call_history.clone()),
+                group_call: MutableStateFlow::new(initial.group_call.clone()),
                 recording: MutableStateFlow::new(recording_slice_from(&initial)),
                 banner: MutableStateFlow::new(initial.status_banner.clone()),
                 exports: MutableSharedFlow::new(0, EXPORT_BUFFER),
@@ -579,6 +610,7 @@ impl TelegramRepository {
     fn publish_dirty_slices(&self, snap: &AppSnapshot, dirty: DirtySlices) -> Option<MediaExport> {
         if dirty.intersects(DirtySlices::AUTH) {
             self.inner.auth.set(auth_slice_from(snap));
+            self.inner.passkeys.set(snap.passkeys.clone());
         }
         if dirty.intersects(DirtySlices::CONNECTION) {
             self.inner.connection.set(snap.connection.clone());
@@ -603,6 +635,15 @@ impl TelegramRepository {
             self.inner
                 .bot_inline_keyboards
                 .set(Arc::from(snap.bot_inline_keyboards.clone()));
+            self.inner
+                .rich_documents
+                .set(Arc::new(snap.rich_documents.clone()));
+            self.inner
+                .album_composer
+                .set(Arc::new(snap.album_composer.clone()));
+            self.inner
+                .group_ephemeral
+                .set(Arc::new(snap.group_ephemeral.clone()));
         }
         if dirty.intersects(
             DirtySlices::REACTIONS
@@ -630,6 +671,9 @@ impl TelegramRepository {
                 .group_moderation
                 .set(snap.group_moderation.clone());
             self.inner.member_actions.set(snap.member_actions.clone());
+            self.inner
+                .channel_direct_messages
+                .set(Arc::new(snap.channel_direct_messages.clone()));
         }
         if dirty.intersects(DirtySlices::ACCOUNT_SETTINGS) {
             self.inner
@@ -658,6 +702,7 @@ impl TelegramRepository {
                 .set(snap.appearance_prefs.clone());
             self.inner.localization.set(snap.localization.clone());
             self.inner.mini_apps.set(snap.mini_apps.clone());
+            self.inner.passkeys.set(snap.passkeys.clone());
         }
         if dirty.intersects(DirtySlices::EXPRESSION) {
             self.inner
@@ -669,6 +714,8 @@ impl TelegramRepository {
         }
         if dirty.intersects(DirtySlices::CALL) {
             self.inner.call.set(snap.active_call.clone());
+            self.inner.call_history.set(snap.call_history.clone());
+            self.inner.group_call.set(snap.group_call.clone());
         }
         if dirty.intersects(DirtySlices::RECORDING) {
             self.inner.recording.set(recording_slice_from(snap));
@@ -905,6 +952,28 @@ impl TelegramRepository {
         self.inner.mini_apps.as_state_flow()
     }
 
+    pub(crate) fn passkeys(&self) -> StateFlow<crangram_client::PasskeysState> {
+        self.inner.passkeys.as_state_flow()
+    }
+
+    pub(crate) fn rich_documents(&self) -> StateFlow<Arc<crangram_client::RichDocumentsState>> {
+        self.inner.rich_documents.as_state_flow()
+    }
+
+    pub(crate) fn album_composer(&self) -> StateFlow<Arc<crangram_client::AlbumComposerState>> {
+        self.inner.album_composer.as_state_flow()
+    }
+
+    pub(crate) fn channel_direct_messages(
+        &self,
+    ) -> StateFlow<Arc<crangram_client::ChannelDirectMessagesState>> {
+        self.inner.channel_direct_messages.as_state_flow()
+    }
+
+    pub(crate) fn group_ephemeral(&self) -> StateFlow<Arc<crangram_client::GroupEphemeralState>> {
+        self.inner.group_ephemeral.as_state_flow()
+    }
+
     pub(crate) fn sessions(&self) -> StateFlow<SessionsSlice> {
         self.inner.sessions.as_state_flow()
     }
@@ -973,6 +1042,14 @@ impl TelegramRepository {
 
     pub(crate) fn call(&self) -> StateFlow<Option<VoipCallView>> {
         self.inner.call.as_state_flow()
+    }
+
+    pub(crate) fn call_history(&self) -> StateFlow<crangram_client::CallHistoryState> {
+        self.inner.call_history.as_state_flow()
+    }
+
+    pub(crate) fn group_call(&self) -> StateFlow<crangram_client::GroupCallState> {
+        self.inner.group_call.as_state_flow()
     }
 
     pub(crate) fn recording(&self) -> StateFlow<RecordingSlice> {

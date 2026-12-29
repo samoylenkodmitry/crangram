@@ -175,6 +175,14 @@ pub struct ChatRecord {
     pub collapsed_in_dialogs: bool,
     /// Linked community ID (`Channel.linked_community_id`), if any.
     pub linked_community_id: Option<i64>,
+    /// Whether this broadcast channel allows subscribers to send direct messages.
+    pub broadcast_messages_allowed: bool,
+    /// Whether this channel record is a direct-messages monoforum inbox.
+    pub is_monoforum: bool,
+    /// Linked direct-messages monoforum ID (`Channel.linked_monoforum_id`), if any.
+    pub linked_monoforum_id: Option<i64>,
+    /// Whether this channel currently requires paid Telegram Stars for direct messages.
+    pub requires_paid_stars: bool,
     /// Whether this megagroup has Telegram Forum Topics enabled.
     pub is_forum: bool,
     /// Whether the logged-in user can post messages into this group or channel.
@@ -193,6 +201,8 @@ pub struct ChatRecord {
     pub signature_profiles: bool,
     /// Whether the logged-in user has permission to manage Aggressive Anti-Spam (`G07`).
     pub can_manage_antispam: bool,
+    /// Whether the logged-in user has permission to publish broadcast channel stories (`G13`).
+    pub can_post_stories: bool,
     /// Whether the logged-in user is the creator/owner of this group or channel.
     pub is_creator: bool,
     /// Whether the logged-in user can invite new members to this group or channel.
@@ -209,6 +219,8 @@ pub struct ChatRecord {
     pub can_add_admins: bool,
     /// Whether the logged-in user can edit member tags/ranks.
     pub can_manage_ranks: bool,
+    /// Whether the logged-in user can manage group welcome messages.
+    pub can_manage_welcome: bool,
     /// Member or subscriber count, if advertised by Telegram.
     pub participants_count: Option<i32>,
     /// Group/channel photo ID if set.
@@ -685,6 +697,10 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 left: c.left,
                 collapsed_in_dialogs: false,
                 linked_community_id: None,
+                broadcast_messages_allowed: false,
+                is_monoforum: false,
+                linked_monoforum_id: None,
+                requires_paid_stars: false,
                 is_forum: false,
                 can_post: !c.left && !c.deactivated,
                 can_pin,
@@ -694,6 +710,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 signatures: false,
                 signature_profiles: false,
                 can_manage_antispam: false,
+                can_post_stories: false,
                 is_creator: !c.left && !c.deactivated && c.creator,
                 can_invite_users,
                 can_remove_members,
@@ -711,6 +728,12 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 can_manage_ranks: !c.left
                     && !c.deactivated
                     && (c.creator || c.admin_rights.as_ref().is_some_and(|r| r.manage_ranks)),
+                can_manage_welcome: !c.left
+                    && !c.deactivated
+                    && (c.creator
+                        || c.admin_rights
+                            .as_ref()
+                            .is_some_and(|r| r.manage_welcome_messages)),
                 participants_count: Some(c.participants_count),
                 photo_id,
                 photo_dc_id,
@@ -767,6 +790,10 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                             .as_ref()
                             .is_some_and(|r| r.ban_users || r.change_info))
             };
+            let can_post_stories = !c.min
+                && !c.left
+                && c.broadcast
+                && (c.creator || c.admin_rights.as_ref().is_some_and(|r| r.post_stories));
             let can_invite_users = if c.min || c.left {
                 false
             } else if c.broadcast {
@@ -798,6 +825,10 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 left: c.left,
                 collapsed_in_dialogs: false,
                 linked_community_id: c.linked_community_id,
+                broadcast_messages_allowed: c.broadcast_messages_allowed,
+                is_monoforum: c.monoforum,
+                linked_monoforum_id: c.linked_monoforum_id,
+                requires_paid_stars: c.send_paid_messages_stars.is_some_and(|stars| stars > 0),
                 is_forum: c.forum,
                 can_post,
                 can_pin,
@@ -807,6 +838,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 signatures: c.signatures,
                 signature_profiles: c.signature_profiles,
                 can_manage_antispam,
+                can_post_stories,
                 is_creator: !c.min && !c.left && c.creator,
                 can_invite_users,
                 can_remove_members,
@@ -824,6 +856,12 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 can_manage_ranks: !c.min
                     && !c.left
                     && (c.creator || c.admin_rights.as_ref().is_some_and(|r| r.manage_ranks)),
+                can_manage_welcome: !c.min
+                    && !c.left
+                    && (c.creator
+                        || c.admin_rights
+                            .as_ref()
+                            .is_some_and(|r| r.manage_welcome_messages)),
                 participants_count: c.participants_count,
                 photo_id,
                 photo_dc_id,
@@ -851,6 +889,10 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             left: true,
             collapsed_in_dialogs: false,
             linked_community_id: None,
+            broadcast_messages_allowed: false,
+            is_monoforum: false,
+            linked_monoforum_id: None,
+            requires_paid_stars: false,
             is_forum: false,
             can_post: false,
             can_pin: false,
@@ -860,6 +902,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             signatures: false,
             signature_profiles: false,
             can_manage_antispam: false,
+            can_post_stories: false,
             is_creator: false,
             can_invite_users: false,
             can_remove_members: false,
@@ -868,6 +911,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             can_ban_users: false,
             can_add_admins: false,
             can_manage_ranks: false,
+            can_manage_welcome: false,
             participants_count: None,
             photo_id: None,
             photo_dc_id: None,
@@ -890,6 +934,10 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             left: true,
             collapsed_in_dialogs: false,
             linked_community_id: None,
+            broadcast_messages_allowed: false,
+            is_monoforum: c.monoforum,
+            linked_monoforum_id: None,
+            requires_paid_stars: false,
             is_forum: false,
             can_post: false,
             can_pin: false,
@@ -899,6 +947,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             signatures: false,
             signature_profiles: false,
             can_manage_antispam: false,
+            can_post_stories: false,
             is_creator: false,
             can_invite_users: false,
             can_remove_members: false,
@@ -907,6 +956,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             can_ban_users: false,
             can_add_admins: false,
             can_manage_ranks: false,
+            can_manage_welcome: false,
             participants_count: None,
             photo_id: None,
             photo_dc_id: None,
@@ -931,6 +981,10 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 left: c.left,
                 collapsed_in_dialogs: c.collapsed_in_dialogs,
                 linked_community_id: None,
+                broadcast_messages_allowed: false,
+                is_monoforum: false,
+                linked_monoforum_id: None,
+                requires_paid_stars: false,
                 is_forum: false,
                 can_post: false,
                 can_pin: false,
@@ -942,6 +996,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 signatures: false,
                 signature_profiles: false,
                 can_manage_antispam: false,
+                can_post_stories: false,
                 is_creator: !c.min && !c.left && c.creator,
                 can_invite_users: false,
                 can_remove_members: false,
@@ -957,6 +1012,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                     && !c.left
                     && (c.creator || c.admin_rights.as_ref().is_some_and(|r| r.add_admins)),
                 can_manage_ranks: false,
+                can_manage_welcome: false,
                 participants_count: None,
                 photo_id,
                 photo_dc_id,
@@ -980,6 +1036,10 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             left: true,
             collapsed_in_dialogs: false,
             linked_community_id: None,
+            broadcast_messages_allowed: false,
+            is_monoforum: false,
+            linked_monoforum_id: None,
+            requires_paid_stars: false,
             is_forum: false,
             can_post: false,
             can_pin: false,
@@ -989,6 +1049,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             signatures: false,
             signature_profiles: false,
             can_manage_antispam: false,
+            can_post_stories: false,
             is_creator: false,
             can_invite_users: false,
             can_remove_members: false,
@@ -997,6 +1058,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             can_ban_users: false,
             can_add_admins: false,
             can_manage_ranks: false,
+            can_manage_welcome: false,
             participants_count: None,
             photo_id: None,
             photo_dc_id: None,
@@ -1286,6 +1348,21 @@ pub fn parse_entities(text: &str, entities: &[enums::MessageEntity]) -> Vec<Text
                     TextStyleKind::ExpandableBlockquote
                 } else {
                     TextStyleKind::Blockquote
+                },
+            ),
+            enums::MessageEntity::FormattedDate(e) => (
+                e.offset,
+                e.length,
+                TextStyleKind::FormattedDate {
+                    date: e.date,
+                    format: crate::model::FormattedDateFormat {
+                        relative: e.relative,
+                        short_time: e.short_time,
+                        long_time: e.long_time,
+                        short_date: e.short_date,
+                        long_date: e.long_date,
+                        day_of_week: e.day_of_week,
+                    },
                 },
             ),
             _ => continue,
@@ -2185,6 +2262,22 @@ fn format_message_action(
         }
         enums::MessageAction::CustomAction(a) => a.message.clone(),
         enums::MessageAction::ContactSignUp(_) => "Joined Telegram".to_owned(),
+        enums::MessageAction::PaidMessagesPrice(p) => {
+            if p.broadcast_messages_allowed {
+                "Enabled channel direct messages".to_owned()
+            } else {
+                "Disabled channel direct messages".to_owned()
+            }
+        }
+        enums::MessageAction::SuggestedPostApproval(a) => {
+            if a.rejected {
+                "Rejected a suggested post".to_owned()
+            } else {
+                "Approved a suggested post".to_owned()
+            }
+        }
+        enums::MessageAction::SuggestedPostSuccess(_) => "Published a suggested post".to_owned(),
+        enums::MessageAction::SuggestedPostRefund(_) => "Suggested post refunded".to_owned(),
         enums::MessageAction::TodoCompletions(c) => {
             let done = c.completed.len();
             let undone = c.incompleted.len();

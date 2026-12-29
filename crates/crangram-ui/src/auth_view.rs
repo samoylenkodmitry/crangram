@@ -459,6 +459,12 @@ fn PhoneForm(
     vm: Handle<AuthViewModel>,
 ) {
     let error_msg = rememberMutableStateOf(|| None::<String>);
+    let passkeys = vm.get().passkeys().collectAsStateWithLifecycle().get();
+    let passkey_cred_id = remember(|| TextFieldState::new("")).with(|s| *s);
+    let passkey_user_handle = remember(|| TextFieldState::new("")).with(|s| *s);
+    let passkey_client_data = remember(|| TextFieldState::new("")).with(|s| *s);
+    let passkey_auth_data = remember(|| TextFieldState::new("")).with(|s| *s);
+    let passkey_signature = remember(|| TextFieldState::new("")).with(|s| *s);
     let submit = Callback::new(move || {
         if busy {
             return;
@@ -542,6 +548,140 @@ fn PhoneForm(
                 Modifier::empty().fill_max_width(),
                 move || vm.get().on_start_qr(),
             );
+            if let Some(challenge) = passkeys.pending_login.clone() {
+                let rp_label = challenge.rp_id.as_deref().map_or_else(
+                    || "Passkey sign-in · telegram.org".to_owned(),
+                    |rp| format!("Passkey sign-in · {rp}"),
+                );
+                Column(
+                    Modifier::empty()
+                        .fill_max_width()
+                        .background(palette.surface)
+                        .rounded_corners(12.0)
+                        .padding(12.0)
+                        .test_tag("auth-passkey-panel"),
+                    ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
+                    move || {
+                        Text(
+                            rp_label.clone(),
+                            Modifier::empty(),
+                            text_style(12.5, FontWeight::SEMI_BOLD, palette.accent_text),
+                        );
+                        StyledTextField(
+                            passkey_cred_id,
+                            InputFieldSpec::single_line("Credential ID"),
+                            Modifier::empty()
+                                .fill_max_width()
+                                .test_tag("auth-passkey-id"),
+                            palette,
+                        );
+                        StyledTextField(
+                            passkey_user_handle,
+                            InputFieldSpec::single_line("User handle"),
+                            Modifier::empty()
+                                .fill_max_width()
+                                .test_tag("auth-passkey-user-handle"),
+                            palette,
+                        );
+                        StyledTextField(
+                            passkey_client_data,
+                            InputFieldSpec::single_line("clientDataJSON"),
+                            Modifier::empty()
+                                .fill_max_width()
+                                .test_tag("auth-passkey-client-data"),
+                            palette,
+                        );
+                        StyledTextField(
+                            passkey_auth_data,
+                            InputFieldSpec::single_line("Authenticator data"),
+                            Modifier::empty()
+                                .fill_max_width()
+                                .test_tag("auth-passkey-auth-data"),
+                            palette,
+                        );
+                        StyledTextField(
+                            passkey_signature,
+                            InputFieldSpec::single_line("Assertion signature"),
+                            Modifier::empty()
+                                .fill_max_width()
+                                .test_tag("auth-passkey-signature"),
+                            palette,
+                        );
+                        Row(
+                            Modifier::empty().fill_max_width(),
+                            RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(8.0)),
+                            move || {
+                                PillButtonEnabled(
+                                    "Complete Passkey Sign-In".to_string(),
+                                    palette.accent,
+                                    palette.text_on_accent,
+                                    !busy,
+                                    Modifier::empty()
+                                        .weight(1.0)
+                                        .test_tag("auth-passkey-submit"),
+                                    move || {
+                                        let id = passkey_cred_id.text().trim().to_owned();
+                                        let user_handle =
+                                            passkey_user_handle.text().trim().to_owned();
+                                        let client_data_json =
+                                            passkey_client_data.text().trim().to_owned();
+                                        let auth_data = passkey_auth_data.text().trim().to_owned();
+                                        let sig = passkey_signature.text().trim().to_owned();
+                                        if id.is_empty()
+                                            || user_handle.is_empty()
+                                            || client_data_json.is_empty()
+                                            || auth_data.is_empty()
+                                            || sig.is_empty()
+                                        {
+                                            error_msg.set(Some(
+                                                "Complete all passkey assertion fields first."
+                                                    .to_owned(),
+                                            ));
+                                            return;
+                                        }
+                                        error_msg.set(None);
+                                        vm.get().on_finish_passkey_login(
+                                            crangram_client::PasskeyLoginAssertion {
+                                                raw_id: id.clone(),
+                                                id,
+                                                client_data_json,
+                                                authenticator_data: auth_data.into_bytes(),
+                                                signature: sig.into_bytes(),
+                                                user_handle,
+                                                migration_origin: None,
+                                            },
+                                        );
+                                    },
+                                );
+                                PillButton(
+                                    "Cancel".to_string(),
+                                    palette.surface_elevated,
+                                    palette.text_secondary,
+                                    Modifier::empty().test_tag("auth-passkey-cancel"),
+                                    move || {
+                                        error_msg.set(None);
+                                        vm.get().on_cancel_passkey_login();
+                                    },
+                                );
+                            },
+                        );
+                    },
+                );
+            } else {
+                PillButtonEnabled(
+                    "Sign in with Passkey".to_string(),
+                    palette.surface_elevated,
+                    palette.accent_text,
+                    !busy,
+                    Modifier::empty()
+                        .fill_max_width()
+                        .test_tag("auth-passkey-login"),
+                    move || {
+                        error_msg.set(None);
+                        vm.get().on_init_passkey_login();
+                    },
+                );
+            }
             if waiting {
                 PillButton(
                     "Cancel".to_string(),

@@ -1,0 +1,674 @@
+// Liquid Glass pre-send media editor dialog: crop, rotate, draw, spoiler, caption placement, quality (M02).
+
+use std::rc::Rc;
+
+use crangram_client::{
+    CaptionPlacement, CropPreset, DrawPoint, DrawStrokeColor, MediaDeliveryFormat, MediaQuality,
+    MediaSpoilerMode, RgbaImage,
+};
+use cranpose::{
+    AsyncImage,
+    liquid::LiquidTheme,
+    prelude::{
+        Alignment, Box, BoxSpec, Brush, Canvas, Color, Column, ColumnSpec, ContentScale,
+        CornerRadii, DrawStyle, LinearArrangement, Modifier, MutableState, Path, Point, Rect, Row,
+        RowSpec, ScrollState, Size, Stroke, StrokeCap, StrokeJoin, Text, TextFieldState,
+        TextWithOptions, VerticalAlignment, composable, remember, rememberMutableStateOf,
+    },
+    text::FontWeight,
+    widgets::{FlowRow, FlowSpec},
+};
+use cranpose_coroflow::{Handle, StateFlowCollect};
+use cranpose_services::{ImageLoadState, ImageRequest, rememberAsyncImage};
+
+use crate::{
+    icons::{IconButtonSpec, IconKind, VectorIconButtonWithModifier},
+    presentation::{MediaEditorSession, MediaEditorViewModel, media_editor_summary_badge},
+    theme::{CrangramPalette, text_style},
+    widgets::{
+        Callback, CrangramVerticalScrollbar, GlassHairline, InputFieldSpec, PillButton,
+        PillButtonEnabled, StyledTextField, content_image_key, glass_modal_modifier,
+        single_line_options,
+    },
+};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum EditorToolTab {
+    #[default]
+    CropRotate,
+    Draw,
+    Options,
+}
+
+#[composable]
+pub(crate) fn MediaEditorSlot(editor_vm: Handle<MediaEditorViewModel>, palette: CrangramPalette) {
+    let open = editor_vm
+        .get()
+        .session()
+        .collectAsStateWithLifecycle()
+        .read(Option::is_some);
+    if !open {
+        return;
+    }
+    MediaEditorDialog(editor_vm, palette);
+}
+
+#[composable]
+fn MediaEditorDialog(editor_vm: Handle<MediaEditorViewModel>, palette: CrangramPalette) {
+    let on_close = Callback::new(move || editor_vm.get().on_close());
+
+    crate::list_actions::ActionDialog(on_close, move |place| {
+        let Some(session) = editor_vm
+            .get()
+            .session()
+            .collectAsStateWithLifecycle()
+            .get()
+        else {
+            return;
+        };
+        if session.decoded_rgba.is_none() {
+            let decode_req = ImageRequest::bytes(
+                content_image_key("media-editor-src", &session.original_bytes),
+                session.original_bytes.to_arc(),
+            );
+            let state = rememberAsyncImage(decode_req).value();
+            if let ImageLoadState::Ready(bitmap) = state
+                && let Ok(rgba) = RgbaImage::new(
+                    bitmap.width(),
+                    bitmap.height(),
+                    bitmap.rgba8_pixels().into_owned(),
+                )
+            {
+                editor_vm.get().on_decoded_rgba(rgba);
+            }
+        }
+
+        let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
+        let caption_state = remember(|| TextFieldState::new("")).with(|s| *s);
+        let active_tab = rememberMutableStateOf(EditorToolTab::default);
+        let badge = media_editor_summary_badge(&session);
+
+        LiquidTheme(palette.liquid_theme(), move || {
+            let session_inner = session.clone();
+            let badge_inner = badge.clone();
+            Column(
+                glass_modal_modifier(
+                    place.padding(10.0).width_in(296.0, 560.0).fill_max_width(),
+                    22.0,
+                    palette,
+                )
+                .clickable(|_: Point| {})
+                .height_in(320.0, 660.0)
+                .padding(14.0)
+                .test_tag("media-editor-dialog"),
+                ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
+                move || {
+                    MediaEditorHeader(editor_vm, badge_inner.clone(), palette);
+                    GlassHairline(palette, 0.0, 0.0);
+                    let session_body = session_inner.clone();
+                    Box(
+                        Modifier::empty().fill_max_width().weight(1.0),
+                        BoxSpec::new(),
+                        move || {
+                            let session_col = session_body.clone();
+                            Column(
+                                Modifier::empty()
+                                    .fill_max_size()
+                                    .vertical_scroll(scroll, false)
+                                    .padding_each(0.0, 2.0, 10.0, 6.0),
+                                ColumnSpec::new()
+                                    .vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
+                                move || {
+                                    MediaEditorPreview(
+                                        editor_vm,
+                                        session_col.clone(),
+                                        caption_state,
+                                        palette,
+                                    );
+                                    MediaEditorToolTabs(active_tab, palette);
+                                    MediaEditorToolBody(
+                                        editor_vm,
+                                        active_tab.get(),
+                                        session_col.clone(),
+                                        palette,
+                                    );
+                                    MediaEditorFooter(
+                                        editor_vm,
+                                        session_col.clone(),
+                                        caption_state,
+                                        palette,
+                                    );
+                                },
+                            );
+                            CrangramVerticalScrollbar(
+                                scroll,
+                                palette,
+                                Modifier::empty()
+                                    .align(Alignment::CENTER_END)
+                                    .fill_max_height(),
+                            );
+                        },
+                    );
+                },
+            );
+        });
+    });
+}
+
+#[composable]
+fn MediaEditorHeader(
+    editor_vm: Handle<MediaEditorViewModel>,
+    badge: String,
+    palette: CrangramPalette,
+) {
+    Row(
+        Modifier::empty().fill_max_width(),
+        RowSpec::new()
+            .horizontal_arrangement(LinearArrangement::SpaceBetween)
+            .vertical_alignment(VerticalAlignment::CenterVertically),
+        move || {
+            let badge_col = badge.clone();
+            Column(
+                Modifier::empty().weight(1.0),
+                ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(2.0)),
+                move || {
+                    TextWithOptions(
+                        "Edit Media",
+                        Modifier::empty().test_tag("media-editor-title"),
+                        text_style(16.0, FontWeight::BOLD, palette.text_primary),
+                        single_line_options(),
+                    );
+                    TextWithOptions(
+                        badge_col.clone(),
+                        Modifier::empty().test_tag("media-editor-summary"),
+                        text_style(12.0, FontWeight::NORMAL, palette.text_secondary),
+                        single_line_options(),
+                    );
+                },
+            );
+            VectorIconButtonWithModifier(
+                IconKind::Close,
+                IconButtonSpec::round(palette.surface, palette.text_secondary, 32.0),
+                Modifier::empty().test_tag("media-editor-close-btn"),
+                move || editor_vm.get().on_close(),
+            );
+        },
+    );
+}
+
+#[composable]
+fn MediaEditorPreview(
+    editor_vm: Handle<MediaEditorViewModel>,
+    session: MediaEditorSession,
+    caption_state: TextFieldState,
+    palette: CrangramPalette,
+) {
+    let caption_preview = caption_state.text().trim().to_owned();
+    let caption_above = session.spec.caption_placement == CaptionPlacement::Above;
+    let is_spoiler = session.spec.spoiler == MediaSpoilerMode::Spoiler;
+    let strokes = Rc::new(session.spec.strokes.clone());
+    let preview_size = rememberMutableStateOf(|| Size {
+        width: 260.0,
+        height: 140.0,
+    });
+
+    Column(
+        Modifier::empty().fill_max_width(),
+        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(6.0)),
+        move || {
+            if caption_above && !caption_preview.is_empty() {
+                Text(
+                    caption_preview.clone(),
+                    Modifier::empty()
+                        .fill_max_width()
+                        .rounded_corners(10.0)
+                        .background(palette.surface)
+                        .padding_symmetric(10.0, 6.0)
+                        .test_tag("media-editor-caption-preview-above"),
+                    text_style(13.0, FontWeight::NORMAL, palette.text_primary),
+                );
+            }
+            let preview_req = ImageRequest::bytes(
+                content_image_key("media-editor-preview", &session.preview_bytes),
+                session.preview_bytes.to_arc(),
+            );
+            let strokes_draw = Rc::clone(&strokes);
+            Box(
+                Modifier::empty()
+                    .fill_max_width()
+                    .height(140.0)
+                    .rounded_corners(14.0)
+                    .background(palette.surface)
+                    .report_size_state(preview_size)
+                    .test_tag("media-editor-preview-box")
+                    .clickable(move |pt| {
+                        let sz = preview_size.get_non_reactive();
+                        let w = sz.width.max(1.0);
+                        let h = sz.height.max(1.0);
+                        let x = ((pt.x / w).clamp(0.0, 1.0) * 1000.0).round() as u16;
+                        let y = ((pt.y / h).clamp(0.0, 1.0) * 1000.0).round() as u16;
+                        editor_vm.get().on_add_stroke(vec![DrawPoint {
+                            x_permille: x,
+                            y_permille: y,
+                        }]);
+                    }),
+                BoxSpec::new().content_alignment(Alignment::CENTER),
+                move || {
+                    AsyncImage(
+                        preview_req.clone(),
+                        Some("Edited media preview".to_owned()),
+                        Modifier::empty().fill_max_size(),
+                        ContentScale::Fit,
+                        || {},
+                        |_| {},
+                    );
+                    let strokes_canvas = Rc::clone(&strokes_draw);
+                    Canvas(Modifier::empty().fill_max_size(), move |scope| {
+                        let size = scope.size();
+                        for stroke in strokes_canvas.iter() {
+                            if stroke.points.is_empty() {
+                                continue;
+                            }
+                            let c = stroke.color.rgba();
+                            let color = Color::rgba(
+                                f32::from(c[0]) / 255.0,
+                                f32::from(c[1]) / 255.0,
+                                f32::from(c[2]) / 255.0,
+                                0.85,
+                            );
+                            if stroke.points.len() == 1 {
+                                let p = stroke.points[0];
+                                let cx = (f32::from(p.x_permille) / 1000.0) * size.width;
+                                let cy = (f32::from(p.y_permille) / 1000.0) * size.height;
+                                scope.draw_circle(Brush::solid(color), Point::new(cx, cy), 5.0);
+                            } else {
+                                let mut path = Path::new();
+                                for (idx, p) in stroke.points.iter().enumerate() {
+                                    let x = (f32::from(p.x_permille) / 1000.0) * size.width;
+                                    let y = (f32::from(p.y_permille) / 1000.0) * size.height;
+                                    if idx == 0 {
+                                        path.move_to(Point::new(x, y));
+                                    } else {
+                                        path.line_to(Point::new(x, y));
+                                    }
+                                }
+                                scope.draw_path(
+                                    &path,
+                                    Brush::solid(color),
+                                    DrawStyle::Stroke(Stroke {
+                                        width: 4.0,
+                                        cap: StrokeCap::Round,
+                                        join: StrokeJoin::Round,
+                                    }),
+                                );
+                            }
+                        }
+                        if is_spoiler {
+                            scope.draw_round_rect_at(
+                                Rect::from_origin_size(Point::new(0.0, 0.0), size),
+                                Brush::solid(Color::rgba(0.05, 0.08, 0.14, 0.62)),
+                                CornerRadii::uniform(14.0),
+                            );
+                        }
+                    });
+                    if is_spoiler {
+                        TextWithOptions(
+                            "Spoiler Cover Enabled",
+                            Modifier::empty()
+                                .rounded_corners(12.0)
+                                .background(palette.surface_elevated)
+                                .padding_symmetric(10.0, 5.0)
+                                .test_tag("media-editor-spoiler-badge"),
+                            text_style(12.0, FontWeight::SEMI_BOLD, palette.text_primary),
+                            single_line_options(),
+                        );
+                    }
+                },
+            );
+            if !caption_above && !caption_preview.is_empty() {
+                Text(
+                    caption_preview.clone(),
+                    Modifier::empty()
+                        .fill_max_width()
+                        .rounded_corners(10.0)
+                        .background(palette.surface)
+                        .padding_symmetric(10.0, 6.0)
+                        .test_tag("media-editor-caption-preview-below"),
+                    text_style(13.0, FontWeight::NORMAL, palette.text_primary),
+                );
+            }
+            if let Some(err) = session.error.as_deref() {
+                Text(
+                    err.to_owned(),
+                    Modifier::empty().test_tag("media-editor-error"),
+                    text_style(12.0, FontWeight::NORMAL, palette.danger_red),
+                );
+            }
+        },
+    );
+}
+
+#[composable]
+fn MediaEditorToolTabs(active_tab: MutableState<EditorToolTab>, palette: CrangramPalette) {
+    let current = active_tab.get();
+    Row(
+        Modifier::empty().fill_max_width(),
+        RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(6.0)),
+        move || {
+            for (tab, label, tag) in [
+                (EditorToolTab::CropRotate, "Crop", "media-editor-tab-crop"),
+                (EditorToolTab::Draw, "Draw", "media-editor-tab-draw"),
+                (
+                    EditorToolTab::Options,
+                    "Options",
+                    "media-editor-tab-options",
+                ),
+            ] {
+                let selected = tab == current;
+                PillButton(
+                    label.to_owned(),
+                    if selected {
+                        palette.accent_soft
+                    } else {
+                        palette.surface
+                    },
+                    if selected {
+                        palette.accent_text
+                    } else {
+                        palette.text_primary
+                    },
+                    Modifier::empty().test_tag(tag),
+                    move || active_tab.set(tab),
+                );
+            }
+        },
+    );
+}
+
+#[composable]
+fn MediaEditorToolBody(
+    editor_vm: Handle<MediaEditorViewModel>,
+    tab: EditorToolTab,
+    session: MediaEditorSession,
+    palette: CrangramPalette,
+) {
+    match tab {
+        EditorToolTab::CropRotate => CropRotateTool(editor_vm, session, palette),
+        EditorToolTab::Draw => DrawTool(editor_vm, session, palette),
+        EditorToolTab::Options => OptionsTool(editor_vm, session, palette),
+    }
+}
+
+#[composable]
+fn CropRotateTool(
+    editor_vm: Handle<MediaEditorViewModel>,
+    session: MediaEditorSession,
+    palette: CrangramPalette,
+) {
+    let rotation_degrees = session.spec.rotation.degrees();
+    FlowRow(
+        Modifier::empty().fill_max_width(),
+        FlowSpec::new()
+            .main_axis_spacing(6.0)
+            .cross_axis_spacing(6.0),
+        move || {
+            for (preset, label, tag) in [
+                (CropPreset::Full, "Full", "media-editor-crop-full"),
+                (CropPreset::Square, "1:1", "media-editor-crop-square"),
+                (CropPreset::Landscape4x3, "4:3", "media-editor-crop-4x3"),
+                (CropPreset::Widescreen16x9, "16:9", "media-editor-crop-16x9"),
+                (CropPreset::Center80, "80%", "media-editor-crop-80"),
+            ] {
+                PillButton(
+                    label.to_owned(),
+                    palette.surface,
+                    palette.text_primary,
+                    Modifier::empty().test_tag(tag),
+                    move || editor_vm.get().on_crop_preset(preset),
+                );
+            }
+            PillButton(
+                format!("Rotate {rotation_degrees} deg"),
+                palette.accent_soft,
+                palette.accent_text,
+                Modifier::empty().test_tag("media-editor-rotate-btn"),
+                move || editor_vm.get().on_rotate_cw(),
+            );
+        },
+    );
+}
+
+#[composable]
+fn DrawTool(
+    editor_vm: Handle<MediaEditorViewModel>,
+    session: MediaEditorSession,
+    palette: CrangramPalette,
+) {
+    let active_color = session.active_color;
+    let has_strokes = !session.spec.strokes.is_empty();
+    FlowRow(
+        Modifier::empty().fill_max_width(),
+        FlowSpec::new()
+            .main_axis_spacing(6.0)
+            .cross_axis_spacing(6.0),
+        move || {
+            for color in DrawStrokeColor::ALL {
+                let selected = color == active_color;
+                let tag = format!("media-editor-color-{}", color.label().to_lowercase());
+                PillButton(
+                    color.label().to_owned(),
+                    if selected {
+                        palette.accent_soft
+                    } else {
+                        palette.surface
+                    },
+                    if selected {
+                        palette.accent_text
+                    } else {
+                        palette.text_primary
+                    },
+                    Modifier::empty().test_tag(&tag),
+                    move || editor_vm.get().on_set_color(color),
+                );
+            }
+            PillButton(
+                "Draw Mark".to_owned(),
+                palette.surface,
+                palette.text_primary,
+                Modifier::empty().test_tag("media-editor-draw-mark-btn"),
+                move || editor_vm.get().on_add_highlight_mark(),
+            );
+            if has_strokes {
+                PillButton(
+                    "Undo".to_owned(),
+                    palette.surface,
+                    palette.text_primary,
+                    Modifier::empty().test_tag("media-editor-undo-stroke"),
+                    move || editor_vm.get().on_undo_stroke(),
+                );
+                PillButton(
+                    "Clear".to_owned(),
+                    palette.danger_soft,
+                    palette.danger_red,
+                    Modifier::empty().test_tag("media-editor-clear-strokes"),
+                    move || editor_vm.get().on_clear_strokes(),
+                );
+            }
+        },
+    );
+}
+
+#[composable]
+fn OptionsTool(
+    editor_vm: Handle<MediaEditorViewModel>,
+    session: MediaEditorSession,
+    palette: CrangramPalette,
+) {
+    let spoiler_on = session.spec.spoiler == MediaSpoilerMode::Spoiler;
+    let caption_above = session.spec.caption_placement == CaptionPlacement::Above;
+    let as_file = session.spec.delivery == MediaDeliveryFormat::OriginalFile;
+    let active_quality = session.spec.quality;
+
+    Column(
+        Modifier::empty().fill_max_width(),
+        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(6.0)),
+        move || {
+            FlowRow(
+                Modifier::empty().fill_max_width(),
+                FlowSpec::new()
+                    .main_axis_spacing(6.0)
+                    .cross_axis_spacing(6.0),
+                move || {
+                    PillButton(
+                        if spoiler_on {
+                            "Spoiler: On".to_owned()
+                        } else {
+                            "Spoiler: Off".to_owned()
+                        },
+                        if spoiler_on {
+                            palette.accent_soft
+                        } else {
+                            palette.surface
+                        },
+                        if spoiler_on {
+                            palette.accent_text
+                        } else {
+                            palette.text_primary
+                        },
+                        Modifier::empty().test_tag("media-editor-spoiler-toggle"),
+                        move || editor_vm.get().on_toggle_spoiler(),
+                    );
+                    PillButton(
+                        if caption_above {
+                            "Caption: Above".to_owned()
+                        } else {
+                            "Caption: Below".to_owned()
+                        },
+                        if caption_above {
+                            palette.accent_soft
+                        } else {
+                            palette.surface
+                        },
+                        if caption_above {
+                            palette.accent_text
+                        } else {
+                            palette.text_primary
+                        },
+                        Modifier::empty().test_tag("media-editor-caption-placement-toggle"),
+                        move || editor_vm.get().on_toggle_caption_placement(),
+                    );
+                    PillButton(
+                        if as_file {
+                            "Send: File".to_owned()
+                        } else {
+                            "Send: Photo".to_owned()
+                        },
+                        if as_file {
+                            palette.accent_soft
+                        } else {
+                            palette.surface
+                        },
+                        if as_file {
+                            palette.accent_text
+                        } else {
+                            palette.text_primary
+                        },
+                        Modifier::empty().test_tag("media-editor-delivery-toggle"),
+                        move || editor_vm.get().on_toggle_delivery(),
+                    );
+                },
+            );
+            FlowRow(
+                Modifier::empty().fill_max_width(),
+                FlowSpec::new()
+                    .main_axis_spacing(6.0)
+                    .cross_axis_spacing(6.0),
+                move || {
+                    for quality in MediaQuality::ALL {
+                        let selected = quality == active_quality;
+                        let tag =
+                            format!("media-editor-quality-{}", quality.label().to_lowercase());
+                        PillButton(
+                            quality.label().to_owned(),
+                            if selected {
+                                palette.accent_soft
+                            } else {
+                                palette.surface
+                            },
+                            if selected {
+                                palette.accent_text
+                            } else {
+                                palette.text_primary
+                            },
+                            Modifier::empty().test_tag(&tag),
+                            move || editor_vm.get().on_set_quality(quality),
+                        );
+                    }
+                },
+            );
+        },
+    );
+}
+
+#[composable]
+fn MediaEditorFooter(
+    editor_vm: Handle<MediaEditorViewModel>,
+    session: MediaEditorSession,
+    caption_state: TextFieldState,
+    palette: CrangramPalette,
+) {
+    let can_send = session.error.is_none();
+    Column(
+        Modifier::empty().fill_max_width(),
+        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
+        move || {
+            StyledTextField(
+                caption_state,
+                InputFieldSpec::single_line("Add a caption (supports **Markdown**)..."),
+                Modifier::empty()
+                    .fill_max_width()
+                    .test_tag("media-editor-caption-input"),
+                palette,
+            );
+            Row(
+                Modifier::empty().fill_max_width(),
+                RowSpec::new()
+                    .horizontal_arrangement(LinearArrangement::SpaceBetween)
+                    .vertical_alignment(VerticalAlignment::CenterVertically),
+                move || {
+                    PillButton(
+                        "Reset".to_owned(),
+                        palette.surface,
+                        palette.text_secondary,
+                        Modifier::empty().test_tag("media-editor-reset-btn"),
+                        move || editor_vm.get().on_reset(),
+                    );
+                    Row(
+                        Modifier::empty(),
+                        RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(8.0)),
+                        move || {
+                            PillButton(
+                                "Cancel".to_owned(),
+                                palette.surface,
+                                palette.text_primary,
+                                Modifier::empty().test_tag("media-editor-cancel-btn"),
+                                move || editor_vm.get().on_close(),
+                            );
+                            PillButtonEnabled(
+                                "Send Media".to_owned(),
+                                palette.accent,
+                                palette.text_on_accent,
+                                can_send,
+                                Modifier::empty().test_tag("media-editor-send-btn"),
+                                move || {
+                                    editor_vm.get().on_set_caption(caption_state.text());
+                                    editor_vm.get().on_send();
+                                },
+                            );
+                        },
+                    );
+                },
+            );
+        },
+    );
+}

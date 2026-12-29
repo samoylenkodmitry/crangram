@@ -1051,11 +1051,27 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
         }
         enums::Update::PeerBlocked(u) => super::blocked::on_update(c, u),
         enums::Update::PeerWallpaper(u) => super::appearance_prefs::on_peer_wallpaper_update(c, u),
+        enums::Update::ReadMonoForumInbox(u) => {
+            super::channel_direct_messages::on_read_monoforum_inbox_update(c, u);
+        }
+        enums::Update::ReadMonoForumOutbox(u) => {
+            super::channel_direct_messages::on_read_monoforum_outbox_update(c, u);
+        }
+        enums::Update::NewEphemeralMessage(u) => {
+            super::group_ephemeral::on_new_or_edit_update(c, &u.message);
+        }
+        enums::Update::EditEphemeralMessage(u) => {
+            super::group_ephemeral::on_new_or_edit_update(c, &u.message);
+        }
+        enums::Update::DeleteEphemeralMessages(u) => {
+            super::group_ephemeral::on_delete_update(c, u);
+        }
         enums::Update::LangPack(u) => super::localization::on_lang_pack_update(c, u),
         enums::Update::LangPackTooLong(u) => super::localization::on_lang_pack_too_long(c, u),
         enums::Update::DraftMessage(update) => super::DraftTarget::receive(c, update),
         enums::Update::DialogUnreadMark(u) => super::dialog_mark::on_update(c, u),
         enums::Update::NotifySettings(u) => super::mutes::on_update(c, u, now_secs),
+        enums::Update::SavedRingtones(_) => super::ringtones::on_live_saved_ringtones(c),
         enums::Update::MessageId(u) => {
             messaging::on_message_id(c, u.random_id, i64::from(u.id));
         }
@@ -1438,6 +1454,10 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
             }
         }
         enums::Update::PhoneCall(u) => voip::handle_phone_call(c, &u.phone_call, now_ms),
+        enums::Update::GroupCall(u) => super::group_calls::on_live_group_call_update(c, u),
+        enums::Update::GroupCallParticipants(u) => {
+            super::group_calls::on_live_participants_update(c, u);
+        }
         enums::Update::PhoneCallSignalingData(u) => {
             voip::handle_signaling_data(c, u.phone_call_id, &u.data, now_ms);
         }
@@ -1709,6 +1729,12 @@ pub(crate) fn ingest_message(
             extracted.chat,
             extracted.message.id,
             m.reply_markup.as_ref(),
+        );
+        super::rich_documents::ingest_message_rich_doc(
+            c,
+            extracted.chat,
+            extracted.message.id,
+            m.rich_message.as_ref(),
         );
         if let Some(wp_id) = pending_webpage_id(m.media.as_ref()) {
             c.pending_webpages

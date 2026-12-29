@@ -11,6 +11,7 @@ mod extended_profile;
 mod inactivity;
 mod localization;
 pub(crate) mod notifications;
+mod passkeys;
 mod profile_media;
 mod proxy_diagnostics;
 mod storage_usage;
@@ -66,6 +67,7 @@ pub(crate) fn SettingsDialog(
     let show_profile_editor = rememberMutableStateOf(|| false);
     let show_extended_profile = rememberMutableStateOf(|| false);
     let show_two_step = rememberMutableStateOf(|| false);
+    let show_passkeys = rememberMutableStateOf(|| false);
     let show_change_phone = rememberMutableStateOf(|| false);
     let show_delete_account = rememberMutableStateOf(|| false);
     let show_profile_media = rememberMutableStateOf(|| false);
@@ -78,6 +80,7 @@ pub(crate) fn SettingsDialog(
     let show_appearance_prefs = rememberMutableStateOf(|| false);
     let show_localization = rememberMutableStateOf(|| false);
     let show_mini_apps = rememberMutableStateOf(|| false);
+    let show_call_history = rememberMutableStateOf(|| false);
     let confirm_terminate_others = rememberMutableStateOf(|| false);
     let confirm_clear_cache = rememberMutableStateOf(|| false);
     let confirm_logout = rememberMutableStateOf(|| false);
@@ -189,11 +192,27 @@ pub(crate) fn SettingsDialog(
         );
         return;
     }
+    if show_call_history.get() {
+        crate::call_history_dialog::CallHistoryDialog(
+            services,
+            palette,
+            Callback::new(move || show_call_history.set(false)),
+        );
+        return;
+    }
     if show_two_step.get() {
         two_step::TwoStepDialog(
             services,
             palette,
             Callback::new(move || show_two_step.set(false)),
+        );
+        return;
+    }
+    if show_passkeys.get() {
+        passkeys::PasskeysDialog(
+            services,
+            palette,
+            Callback::new(move || show_passkeys.set(false)),
         );
         return;
     }
@@ -224,6 +243,24 @@ pub(crate) fn SettingsDialog(
             palette,
             Callback::new(move || show_profile_media.set(false)),
         );
+        return;
+    }
+    let notify_vm = viewModel((), move |scope| {
+        crate::presentation::NotifySettingsViewModel::new(scope, services.get().telegram.clone())
+    });
+    let notify_peer_open = notify_vm
+        .get()
+        .state()
+        .collectAsStateWithLifecycle()
+        .read(|s| s.peer_target.is_some());
+    let chat_info_open = services
+        .get()
+        .telegram
+        .chat_info()
+        .collectAsStateWithLifecycle()
+        .read(Option::is_some);
+    if notify_peer_open && !chat_info_open {
+        crate::peer_notify_dialog::PeerNotifyDialog(notify_vm, palette);
         return;
     }
     let dismiss_bg = on_dismiss.clone();
@@ -388,6 +425,15 @@ pub(crate) fn SettingsDialog(
                                 move || show_two_step.set(true),
                             );
                             PillButton(
+                                "Passkeys".into(),
+                                palette.surface,
+                                palette.accent_text,
+                                Modifier::empty()
+                                    .fill_max_width()
+                                    .test_tag("settings-passkeys"),
+                                move || show_passkeys.set(true),
+                            );
+                            PillButton(
                                 "Downloads".into(),
                                 palette.surface,
                                 palette.accent_text,
@@ -517,7 +563,16 @@ pub(crate) fn SettingsDialog(
                                     .test_tag("settings-mini-apps"),
                                 move || show_mini_apps.set(true),
                             );
-                            notifications::NotificationDefaultsSection(services, palette);
+                            PillButton(
+                                "Recent Calls".into(),
+                                palette.surface,
+                                palette.accent_text,
+                                Modifier::empty()
+                                    .fill_max_width()
+                                    .test_tag("settings-call-history"),
+                                move || show_call_history.set(true),
+                            );
+                            notifications::NotificationDefaultsSection(services, messages, palette);
                             archive::ArchiveBehaviorSection(services, palette);
                             crate::reaction_picker::DefaultQuickReactionCard(vm, palette);
                             if show_api_editor.get() {
