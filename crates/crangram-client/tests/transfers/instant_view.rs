@@ -620,3 +620,394 @@ fn instant_view_handles_unavailable_page_and_corrupt_reply_with_browser_fallback
             .is_some_and(|e| e.contains("Unexpected"))
     }));
 }
+
+#[test]
+fn instant_view_bounds_aliases_drops_replaced_page_id_and_refetches_evicted_back_navigation() {
+    let alice_peer = enums::Peer::User(types::PeerUser { user_id: 901 });
+    let fetched_urls = Arc::new(Mutex::new(Vec::<String>::new()));
+    let fetched_srv = Arc::clone(&fetched_urls);
+    let article_a_version = Arc::new(Mutex::new(1i64));
+    let article_a_ver_srv = Arc::clone(&article_a_version);
+
+    let mut app = SignedIn::new(move |query| {
+        if let Ok(req) = GetDialogs::from_bytes(query) {
+            if req.folder_id == Some(1) {
+                let empty = enums::messages::Dialogs::Dialogs(Box::new(types::messages::Dialogs {
+                    dialogs: vec![],
+                    messages: vec![],
+                    chats: vec![],
+                    users: vec![],
+                    topics: None,
+                }));
+                return Reply::Result(empty.to_bytes());
+            }
+            let dialogs = enums::messages::Dialogs::Dialogs(Box::new(types::messages::Dialogs {
+                dialogs: vec![sample_dialog(alice_peer.clone(), 20)],
+                messages: vec![],
+                chats: vec![],
+                users: vec![sample_user(901, 3001, "Alice")],
+                topics: None,
+            }));
+            return Reply::Result(dialogs.to_bytes());
+        }
+
+        if GetHistory::from_bytes(query).is_ok() {
+            // Return 18 distinct webpages so the 16-entry InstantViewStore cache evicts article A.
+            let mut msgs = Vec::new();
+            for idx in 1..=18i32 {
+                let url = format!("https://example.org/evict-{idx}");
+                let page = types::Page {
+                    part: false,
+                    rtl: false,
+                    v2: true,
+                    url: url.clone(),
+                    blocks: vec![enums::PageBlock::Title(types::PageBlockTitle {
+                        text: plain(&format!("Evict #{idx}")),
+                    })],
+                    photos: vec![],
+                    documents: vec![],
+                    views: Some(idx),
+                };
+                let wp = make_webpage(
+                    9000 + i64::from(idx),
+                    &url,
+                    "Flood",
+                    &format!("Evict #{idx}"),
+                    Some(page),
+                );
+                msgs.push(webpage_message(idx, alice_peer.clone(), wp));
+            }
+            let slice = enums::messages::Messages::Messages(Box::new(types::messages::Messages {
+                messages: msgs,
+                topics: vec![],
+                chats: vec![],
+                users: vec![sample_user(901, 3001, "Alice")],
+            }));
+            return Reply::Result(slice.to_bytes());
+        }
+
+        if let Ok(req) = GetWebPage::from_bytes(query) {
+            lock(&fetched_srv).push(req.url.clone());
+            // All /alias-* requests redirect to /canonical-target so alias table cap can be verified.
+            if req.url.contains("/alias-") {
+                let page = types::Page {
+                    part: false,
+                    rtl: false,
+                    v2: true,
+                    url: "https://example.org/canonical-target".into(),
+                    blocks: vec![enums::PageBlock::Title(types::PageBlockTitle {
+                        text: plain("Canonical Target"),
+                    })],
+                    photos: vec![],
+                    documents: vec![],
+                    views: Some(10),
+                };
+                let wp = make_webpage(
+                    5000,
+                    "https://example.org/canonical-target",
+                    "Alias",
+                    "Canonical Target",
+                    Some(page),
+                );
+                let resp = types::messages::WebPage {
+                    webpage: enums::WebPage::WebPage(Box::new(wp)),
+                    chats: vec![],
+                    users: vec![],
+                };
+                return Reply::Result(resp.to_bytes());
+            }
+            if req.url == "https://example.org/replaceable" {
+                let ver = *lock(&article_a_ver_srv);
+                let partial = ver == 10;
+                let id = if partial { 3001 } else { 3002 };
+                let page = types::Page {
+                    part: partial,
+                    rtl: false,
+                    v2: true,
+                    url: "https://example.org/replaceable".into(),
+                    blocks: vec![enums::PageBlock::Title(types::PageBlockTitle {
+                        text: plain(&format!("Replaceable id={id}")),
+                    })],
+                    photos: vec![],
+                    documents: vec![],
+                    views: Some(7),
+                };
+                let wp = make_webpage(
+                    id,
+                    "https://example.org/replaceable",
+                    "Blog",
+                    &format!("Replaceable id={id}"),
+                    Some(page),
+                );
+                let resp = types::messages::WebPage {
+                    webpage: enums::WebPage::WebPage(Box::new(wp)),
+                    chats: vec![],
+                    users: vec![],
+                };
+                return Reply::Result(resp.to_bytes());
+            }
+            if req.url == "https://example.org/article-a" {
+                let ver = *lock(&article_a_ver_srv);
+                let id = 1000 + ver;
+                let page = types::Page {
+                    part: false,
+                    rtl: false,
+                    v2: true,
+                    url: "https://example.org/article-a".into(),
+                    blocks: vec![enums::PageBlock::Title(types::PageBlockTitle {
+                        text: plain(&format!("Article A v{ver}")),
+                    })],
+                    photos: vec![],
+                    documents: vec![],
+                    views: Some(ver as i32),
+                };
+                let wp = make_webpage(
+                    id,
+                    "https://example.org/article-a",
+                    "Blog",
+                    &format!("Article A v{ver}"),
+                    Some(page),
+                );
+                let resp = types::messages::WebPage {
+                    webpage: enums::WebPage::WebPage(Box::new(wp)),
+                    chats: vec![],
+                    users: vec![],
+                };
+                return Reply::Result(resp.to_bytes());
+            }
+            if req.url == "https://example.org/article-b" {
+                let page = types::Page {
+                    part: false,
+                    rtl: false,
+                    v2: true,
+                    url: "https://example.org/article-b".into(),
+                    blocks: vec![enums::PageBlock::Title(types::PageBlockTitle {
+                        text: plain("Article B"),
+                    })],
+                    photos: vec![],
+                    documents: vec![],
+                    views: Some(2),
+                };
+                let wp = make_webpage(
+                    2001,
+                    "https://example.org/article-b",
+                    "Blog",
+                    "Article B",
+                    Some(page),
+                );
+                let resp = types::messages::WebPage {
+                    webpage: enums::WebPage::WebPage(Box::new(wp)),
+                    chats: vec![],
+                    users: vec![],
+                };
+                return Reply::Result(resp.to_bytes());
+            }
+            let wp = make_webpage(8999, &req.url, "Fallback", "Other", None);
+            let resp = types::messages::WebPage {
+                webpage: enums::WebPage::WebPage(Box::new(wp)),
+                chats: vec![],
+                users: vec![],
+            };
+            return Reply::Result(resp.to_bytes());
+        }
+
+        Reply::Silence
+    });
+
+    let alice = ChatId::User(901);
+    assert!(app.tick_until(|c| c.snapshot_ref().dialogs.iter().any(|d| d.id == alice)));
+
+    // 1. Open Article A v1 (page_id 1001) at anchor #intro.
+    app.client.dispatch(ClientCommand::OpenInstantView {
+        url: "https://example.org/article-a#intro".into(),
+        page_id: None,
+        anchor: None,
+    });
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .instant_view
+            .page
+            .as_ref()
+            .is_some_and(|p| p.page_id == 1001)
+    }));
+
+    // 2. While Article A is open, flood the cache with 18 incoming WebPage previews via OpenChat.
+    app.client.dispatch(ClientCommand::OpenChat(Some(alice)));
+    assert!(app.tick_until(|c| c.snapshot_ref().active_messages.len() == 18));
+
+    // Active open article remains visible even though incoming previews evicted it from the 16-entry cache.
+    assert_eq!(
+        app.client
+            .snapshot_ref()
+            .instant_view
+            .page
+            .as_ref()
+            .map(|p| p.page_id),
+        Some(1001)
+    );
+
+    // 3. Navigate from evicted Article A -> Article B: Article A MUST still be pushed onto history.
+    app.client.dispatch(ClientCommand::OpenInstantView {
+        url: "https://example.org/article-b".into(),
+        page_id: None,
+        anchor: None,
+    });
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .instant_view
+            .page
+            .as_ref()
+            .is_some_and(|p| p.page_id == 2001)
+    }));
+    assert_eq!(app.client.snapshot_ref().instant_view.history.len(), 1);
+    assert_eq!(
+        app.client.snapshot_ref().instant_view.history[0].url,
+        "https://example.org/article-a"
+    );
+
+    // Bump Article A version on the server to v2 (page_id 1002) and press Back.
+    *lock(&article_a_version) = 2;
+    let fetches_before_back = lock(&fetched_urls).len();
+    app.client.dispatch(ClientCommand::InstantViewBack);
+    // Because Article A was evicted by the 18 incoming previews, Back refetches it cleanly
+    // AND restores anchor #intro AND updates page_id to 1002.
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .instant_view
+            .page
+            .as_ref()
+            .is_some_and(|p| p.page_id == 1002)
+    }));
+    assert_eq!(lock(&fetched_urls).len(), fetches_before_back + 1);
+    assert_eq!(
+        app.client
+            .snapshot_ref()
+            .instant_view
+            .active_anchor
+            .as_deref(),
+        Some("intro")
+    );
+
+    // 4. Verify replaced page_id (1001) was dropped from url_by_page_id:
+    // Re-cache Article A under v3 (page_id 1003) by replacing same URL, then ask for stale page_id 1002
+    // under a different uncached URL -> must NOT hit Article A via stale ID 1002!
+    app.client.dispatch(ClientCommand::CloseInstantView);
+    app.client.tick();
+    *lock(&article_a_version) = 3;
+    // Open an uncached URL that redirects to article-a? Or simpler: open article-a fresh after eviction?
+    // First test bounded alias table: request 70 distinct /alias-N URLs all resolving to /canonical-target.
+    // The 64-entry alias cap evicts /alias-0, so re-opening /alias-0 MUST perform a fresh GetWebPage RPC!
+    for idx in 0..70usize {
+        let url = format!("https://example.org/alias-{idx}");
+        app.client.dispatch(ClientCommand::OpenInstantView {
+            url: url.clone(),
+            page_id: None,
+            anchor: None,
+        });
+        assert!(app.tick_until(|c| {
+            c.snapshot_ref().instant_view.loading_url.is_none()
+                && c.snapshot_ref().instant_view.requested_url.as_deref() == Some(url.as_str())
+                && c.snapshot_ref()
+                    .instant_view
+                    .page
+                    .as_ref()
+                    .is_some_and(|p| p.page_id == 5000)
+        }));
+    }
+    // Opening /alias-69 hits the alias cache (0 RPCs).
+    let fetches_before_recent_alias = lock(&fetched_urls).len();
+    app.client.dispatch(ClientCommand::CloseInstantView);
+    app.client.tick();
+    app.client.dispatch(ClientCommand::OpenInstantView {
+        url: "https://example.org/alias-69".into(),
+        page_id: None,
+        anchor: None,
+    });
+    app.client.tick();
+    assert_eq!(lock(&fetched_urls).len(), fetches_before_recent_alias);
+    // Opening /alias-0 was evicted from the 64-entry alias table, so it triggers a fresh RPC.
+    app.client.dispatch(ClientCommand::CloseInstantView);
+    app.client.tick();
+    app.client.dispatch(ClientCommand::OpenInstantView {
+        url: "https://example.org/alias-0".into(),
+        page_id: None,
+        anchor: None,
+    });
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref().instant_view.loading_url.is_none()
+            && c.snapshot_ref().instant_view.requested_url.as_deref()
+                == Some("https://example.org/alias-0")
+    }));
+    assert_eq!(lock(&fetched_urls).len(), fetches_before_recent_alias + 1);
+
+    // 5. Verify replacing a URL with a new page_id drops the previous page_id from url_by_page_id:
+    // Fetch https://example.org/replaceable as partial (page_id 3001), then hydrate same URL as full (page_id 3002).
+    app.client.dispatch(ClientCommand::CloseInstantView);
+    app.client.tick();
+    *lock(&article_a_version) = 10;
+    app.client.dispatch(ClientCommand::OpenInstantView {
+        url: "https://example.org/replaceable".into(),
+        page_id: None,
+        anchor: None,
+    });
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .instant_view
+            .page
+            .as_ref()
+            .is_some_and(|p| p.page_id == 3001 && p.partial)
+    }));
+    // Close and re-open while partial -> triggers hydration RPC returning full page with new page_id 3002.
+    app.client.dispatch(ClientCommand::CloseInstantView);
+    app.client.tick();
+    *lock(&article_a_version) = 11;
+    app.client.dispatch(ClientCommand::OpenInstantView {
+        url: "https://example.org/replaceable".into(),
+        page_id: None,
+        anchor: None,
+    });
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .instant_view
+            .page
+            .as_ref()
+            .is_some_and(|p| p.page_id == 3002 && !p.partial)
+    }));
+
+    // Probing an unknown URL with the NEW page_id (3002) hits the cache with 0 RPCs.
+    let fetches_before_id_probe = lock(&fetched_urls).len();
+    app.client.dispatch(ClientCommand::CloseInstantView);
+    app.client.tick();
+    app.client.dispatch(ClientCommand::OpenInstantView {
+        url: "https://example.org/probe-new-id".into(),
+        page_id: Some(3002),
+        anchor: None,
+    });
+    app.client.tick();
+    assert_eq!(lock(&fetched_urls).len(), fetches_before_id_probe);
+    assert_eq!(
+        app.client
+            .snapshot_ref()
+            .instant_view
+            .page
+            .as_ref()
+            .map(|p| p.page_id),
+        Some(3002)
+    );
+
+    // Probing an unknown URL with the REPLACED stale page_id (3001) MUST NOT hit the cache!
+    app.client.dispatch(ClientCommand::CloseInstantView);
+    app.client.tick();
+    app.client.dispatch(ClientCommand::OpenInstantView {
+        url: "https://example.org/probe-stale-id".into(),
+        page_id: Some(3001),
+        anchor: None,
+    });
+    assert!(app.tick_until(|c| c.snapshot_ref().instant_view.error.is_some()));
+    assert_eq!(lock(&fetched_urls).len(), fetches_before_id_probe + 1);
+    assert!(
+        lock(&fetched_urls)
+            .last()
+            .is_some_and(|u| u == "https://example.org/probe-stale-id")
+    );
+}

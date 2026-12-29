@@ -14,6 +14,7 @@ use crate::{
 };
 
 const MAX_CACHED_PAGES: usize = 16;
+const MAX_URL_ALIASES: usize = 64;
 const MAX_HISTORY_ENTRIES: usize = 32;
 
 #[derive(Default)]
@@ -21,9 +22,11 @@ pub(crate) struct InstantViewStore {
     pages_by_url: HashMap<String, InstantViewPage>,
     url_by_page_id: HashMap<i64, String>,
     url_aliases: HashMap<String, String>,
+    alias_order: VecDeque<String>,
     order: VecDeque<String>,
     seq: u64,
     active_url: Option<String>,
+    active_page: Option<InstantViewPage>,
     history: Vec<InstantViewNavEntry>,
     loading_url: Option<String>,
     requested_url: Option<String>,
@@ -42,6 +45,13 @@ impl InstantViewStore {
             if !existing.partial && page.partial {
                 return;
             }
+            // Drop any previous page_id mapping when the URL is replaced by a new webpage ID.
+            if existing.page_id != 0
+                && existing.page_id != page.page_id
+                && self.url_by_page_id.get(&existing.page_id) == Some(&key)
+            {
+                self.url_by_page_id.remove(&existing.page_id);
+            }
         }
         if !self.pages_by_url.contains_key(&key) {
             while self.order.len() >= MAX_CACHED_PAGES {
@@ -52,6 +62,8 @@ impl InstantViewStore {
                         self.url_by_page_id.remove(&old_page.page_id);
                     }
                     self.url_aliases.retain(|_, target| target != &evicted);
+                    self.alias_order
+                        .retain(|alias| self.url_aliases.contains_key(alias));
                 }
             }
             self.order.push_back(key.clone());
@@ -59,13 +71,38 @@ impl InstantViewStore {
         if page.page_id != 0 {
             self.url_by_page_id.insert(page.page_id, key.clone());
         }
+        if self.active_url.as_deref() == Some(key.as_str()) {
+            let keep_existing = self
+                .active_page
+                .as_ref()
+                .is_some_and(|cur| !cur.partial && page.partial);
+            if !keep_existing {
+                self.active_page = Some(page.clone());
+            }
+        }
         self.pages_by_url.insert(key, page);
     }
 
     fn insert_alias(&mut self, requested_key: String, canonical_key: String) {
-        if !requested_key.is_empty() && requested_key != canonical_key {
-            self.url_aliases.insert(requested_key, canonical_key);
+        if requested_key.is_empty()
+            || requested_key == canonical_key
+            || !self.pages_by_url.contains_key(&canonical_key)
+        {
+            return;
         }
+        if let Some(existing) = self.url_aliases.get_mut(&requested_key) {
+            *existing = canonical_key;
+            return;
+        }
+        while self.url_aliases.len() >= MAX_URL_ALIASES {
+            let Some(evicted_alias) = self.alias_order.pop_front() else {
+                self.url_aliases.clear();
+                break;
+            };
+            self.url_aliases.remove(&evicted_alias);
+        }
+        self.alias_order.push_back(requested_key.clone());
+        self.url_aliases.insert(requested_key, canonical_key);
     }
 
     fn lookup(&self, base_url: &str, page_id: Option<i64>) -> Option<&InstantViewPage> {
@@ -86,11 +123,12 @@ impl InstantViewStore {
     }
 
     pub(crate) fn snapshot(&self) -> InstantViewState {
-        let page = self
-            .active_url
-            .as_deref()
-            .and_then(|key| self.pages_by_url.get(key))
-            .cloned();
+        let page = self.active_page.clone().or_else(|| {
+            self.active_url
+                .as_deref()
+                .and_then(|key| self.pages_by_url.get(key))
+                .cloned()
+        });
         InstantViewState {
             page,
             history: self.history.clone(),
@@ -106,8 +144,10 @@ impl InstantViewStore {
         self.pages_by_url.clear();
         self.url_by_page_id.clear();
         self.url_aliases.clear();
+        self.alias_order.clear();
         self.order.clear();
         self.active_url = None;
+        self.active_page = None;
         self.history.clear();
         self.loading_url = None;
         self.requested_url = None;
@@ -116,10 +156,12 @@ impl InstantViewStore {
     }
 
     fn push_current_to_history(&mut self) {
-        let Some(cur_key) = self.active_url.as_deref() else {
-            return;
-        };
-        let Some(cur) = self.pages_by_url.get(cur_key) else {
+        let cur = self.active_page.as_ref().or_else(|| {
+            self.active_url
+                .as_deref()
+                .and_then(|key| self.pages_by_url.get(key))
+        });
+        let Some(cur) = cur else {
             return;
         };
         let entry = InstantViewNavEntry {
@@ -214,6 +256,7 @@ pub(crate) fn handle_jump_anchor(c: &mut TelegramClient, anchor: String) {
 pub(crate) fn handle_close(c: &mut TelegramClient) {
     c.instant_view.seq = c.instant_view.seq.wrapping_add(1);
     c.instant_view.active_url = None;
+    c.instant_view.active_page = None;
     c.instant_view.history.clear();
     c.instant_view.loading_url = None;
     c.instant_view.requested_url = None;
@@ -236,14 +279,16 @@ fn open_target(
 
     if let Some(cached) = c.instant_view.lookup(&base_url, page_id).cloned() {
         let cached_key = normalize_url_key(&cached.url);
+        let partial = cached.partial;
+        let fetch_url = cached.url.clone();
         c.instant_view.active_url = Some(cached_key);
-        if !cached.partial {
+        c.instant_view.active_page = Some(cached);
+        if !partial {
             c.instant_view.loading_url = None;
             c.mark_dirty_slices(DirtySlices::INSTANT_VIEW);
             return;
         }
         // Display partial cached preview right away while hydrating full page from Telegram.
-        let fetch_url = cached.url;
         c.instant_view.loading_url = Some(fetch_url.clone());
         send_get_webpage(c, seq, fetch_url);
         c.mark_dirty_slices(DirtySlices::INSTANT_VIEW);
@@ -251,6 +296,7 @@ fn open_target(
     }
 
     c.instant_view.active_url = None;
+    c.instant_view.active_page = None;
     c.instant_view.loading_url = Some(base_url.clone());
     send_get_webpage(c, seq, base_url);
     c.mark_dirty_slices(DirtySlices::INSTANT_VIEW);
@@ -309,6 +355,7 @@ pub(crate) fn on_webpage_response(
             };
             let canonical_key = normalize_url_key(&page.url);
             let requested_key = normalize_url_key(requested_url);
+            c.instant_view.active_page = Some(page.clone());
             c.instant_view.insert(page);
             c.instant_view
                 .insert_alias(requested_key, canonical_key.clone());
