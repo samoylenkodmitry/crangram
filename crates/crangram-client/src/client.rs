@@ -113,9 +113,8 @@ use crate::{
     },
     pinned::{PinnedBucket, PinnedScope},
     storage::{
-        SessionRecord, clear_media_cache, list_media_keys, load_drafts, load_secrets,
-        load_send_as_defaults, load_session, load_theme_override, save_session,
-        save_theme_override,
+        SessionRecord, list_media_keys, load_drafts, load_secrets, load_send_as_defaults,
+        load_session, load_theme_override, save_session, save_theme_override,
     },
     unread_alerts::{UnreadAlertBucket, UnreadAlertScope},
     updates::{
@@ -1955,12 +1954,13 @@ impl TelegramClient {
                 about,
             } => sync::handle_update_profile(self, first_name, last_name, about),
             ClientCommand::ClearCache => {
-                if let Err(err) = clear_media_cache() {
-                    log::warn!("failed to clear media cache: {err}");
-                }
-                downloads::clear(self);
-                self.cached_media_keys.clear();
-                self.status_banner = Some("Media cache cleared".to_owned());
+                self.status_banner = Some(match downloads::clear(self) {
+                    Ok(()) => "Media cache cleared".to_owned(),
+                    Err(err) => {
+                        log::warn!("failed to clear media cache: {err}");
+                        "Could not clear all cached media".to_owned()
+                    }
+                });
                 self.mark_dirty();
             }
             ClientCommand::SetThemeOverride(override_dark) => {

@@ -361,51 +361,18 @@ pub(crate) fn ContactsSyncSettingsCard(
                     }
                 },
             );
-            if confirm_reset.get() {
-                let dismiss = move || confirm_reset.set(false);
-                crate::list_actions::ActionDialog(Callback::new(dismiss), move |place| {
-                    Column(
-                        crate::widgets::glass_modal_modifier(
-                            place
-                                .padding(16.0)
-                                .width_in(0.0, 340.0)
-                                .test_tag("contacts-reset-dialog"),
-                            22.0,
-                            palette,
-                        )
-                        .padding(16.0),
-                        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(12.0)),
-                        move || {
-                            Text(
-                                "Delete all previously synced contacts from Telegram?",
-                                Modifier::empty(),
-                                text_style(16.0, FontWeight::MEDIUM, palette.text_primary),
-                            );
-                            PillButton(
-                                "Confirm Delete Synced".into(),
-                                palette.danger_red,
-                                palette.text_on_accent,
-                                Modifier::empty().fill_max_width(),
-                                move || {
-                                    if !busy && confirm_reset.get_non_reactive() {
-                                        dismiss();
-                                        vm.get().on_delete_synced_contacts();
-                                    }
-                                },
-                            );
-                            PillButton(
-                                "Cancel".into(),
-                                palette.surface,
-                                palette.text_secondary,
-                                Modifier::empty()
-                                    .fill_max_width()
-                                    .test_tag("contacts-reset-cancel"),
-                                dismiss,
-                            );
-                        },
-                    );
-                });
-            }
+            crate::widgets::ConfirmActionDialog(
+                confirm_reset,
+                "contacts-reset",
+                "Delete all previously synced contacts from Telegram?",
+                "Confirm Delete Synced",
+                palette,
+                move || {
+                    if !busy {
+                        vm.get().on_delete_synced_contacts();
+                    }
+                },
+            );
             if let Some(msg) = status.clone() {
                 Text(
                     msg,

@@ -1,6 +1,6 @@
 //! Files of messages that arrive by parts, for a player or for the disk.
 
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 
 use cranpose_services::{MediaCache, MediaDownload, ProgressiveMedia};
 
@@ -8,10 +8,10 @@ use super::{TelegramClient, discussion};
 use crate::{
     media::{DOWNLOAD_PART_BYTES, DownloadTarget},
     model::{
-        ChatId, ChatMessage, DirtySlices, DownloadAction, DownloadStatus, ExportContent,
-        FileProgress, MediaExport, MessageAttachment,
+        ChatId, ChatMessage, DeliveryState, DirtySlices, DownloadAction, DownloadStatus,
+        ExportContent, FileProgress, MediaExport, MessageAttachment,
     },
-    storage::{OGG_MIME, playable_mime},
+    storage::{self, OGG_MIME, media_blob_key, playable_mime},
     stream_queue::PartsFor,
     updates::chat_protected,
 };
@@ -348,8 +348,47 @@ pub(super) fn mark(c: &mut TelegramClient, chat: ChatId, message_id: i64, state:
     }
 }
 
-/// Removes the media files from the disk and shows that in their messages.
-pub(super) fn clear(c: &mut TelegramClient) {
+fn unsent(message: &ChatMessage) -> bool {
+    message.outgoing
+        && message.attachment.is_some()
+        && matches!(
+            message.delivery,
+            DeliveryState::Pending | DeliveryState::Unconfirmed | DeliveryState::Failed
+        )
+}
+
+// The local copy is the only source until Telegram confirms delivery.
+fn unsent_files(c: &TelegramClient) -> HashSet<String> {
+    let mut keep = HashSet::new();
+    for (&id, pending) in &c.pending_random_ids {
+        keep.insert(media_blob_key(&storage::message_media_cache_key(
+            pending.chat,
+            id,
+        )));
+    }
+    for (&chat, rows) in &c.messages {
+        for message in rows.iter().filter(|row| unsent(row)) {
+            keep.insert(media_blob_key(&storage::cloud_media_cache_key(
+                chat, message.id,
+            )));
+        }
+    }
+    for (&chat, rows) in &c.secret_messages {
+        for message in rows.iter().filter(|row| unsent(row)) {
+            keep.insert(media_blob_key(&storage::message_media_cache_key(
+                ChatId::Secret(chat),
+                message.id,
+            )));
+        }
+    }
+    keep
+}
+
+/// Clears downloaded files while preserving outgoing attachments that cannot be fetched again.
+pub(super) fn clear(c: &mut TelegramClient) -> Result<(), crate::error::ClientError> {
+    let keep = unsent_files(c);
+    storage::clear_media_cache_except(&keep)?;
+    c.cached_media_keys.retain(|key| keep.contains(key));
     c.file_downloads
         .retain(|file| matches!(file.transfer, Transfer::Loading(_)));
     c.mark_dirty_slices(DirtySlices::DOWNLOADS);
@@ -361,10 +400,11 @@ pub(super) fn clear(c: &mut TelegramClient) {
         view.messages.iter_mut().chain(&mut view.root_messages)
     });
     let messages = c.messages.values_mut().flatten().chain(comments);
-    for message in messages.filter(|message| has_file_here(message)) {
+    for message in messages.filter(|message| !unsent(message) && has_file_here(message)) {
         set_state(message, FileState::Remote);
     }
     c.mark_dirty_slices(DirtySlices::MESSAGES.union(DirtySlices::DISCUSSION));
+    Ok(())
 }
 
 fn has_file_here(message: &ChatMessage) -> bool {
@@ -455,7 +495,7 @@ pub(super) fn exportable(
 
 /// Opens the cache of media files after the folder of the application is known.
 pub(super) fn cache() -> Option<MediaCache> {
-    crate::storage::open_media_cache()
+    storage::open_media_cache()
         .inspect_err(|error| log::warn!("media files cannot stay on this device: {error}"))
         .ok()
 }

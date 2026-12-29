@@ -10,13 +10,14 @@ use cranpose::{
     liquid::LiquidMotion,
     prelude::{
         Alignment, AnimatedVisibility, Axis, BasicSecureTextField, BasicTextFieldDecorated,
-        BasicTextFieldOptions, Box, BoxSpec, Brush, Canvas, Color, ContentScale, CornerRadii,
-        FocusRequester, ImageRequest, ImeAction, Key, KeyEventType, KeyboardActionHandler,
-        KeyboardOptions, LinearArrangement, Modifier, Point, RoundedCornerShape, Row, RowSpec,
-        Scrollbar, ScrollbarAdapter, ScrollbarColors, ScrollbarSpec, SecureTextFieldOptions, State,
-        Stroke, Text, TextFieldLineLimits, TextFieldState, TextObfuscationMode, TextOptions,
-        TextOverflow, TextWithOptions, VerticalAlignment, composable, fade_in, fade_out, remember,
-        rememberMutableStateOf, scale_in, scale_out,
+        BasicTextFieldOptions, Box, BoxSpec, Brush, Canvas, Color, Column, ColumnSpec,
+        ContentScale, CornerRadii, FocusRequester, ImageRequest, ImeAction, Key, KeyEventType,
+        KeyboardActionHandler, KeyboardOptions, LinearArrangement, Modifier, Point,
+        RoundedCornerShape, Row, RowSpec, Scrollbar, ScrollbarAdapter, ScrollbarColors,
+        ScrollbarSpec, SecureTextFieldOptions, State, Stroke, Text, TextFieldLineLimits,
+        TextFieldState, TextObfuscationMode, TextOptions, TextOverflow, TextWithOptions,
+        VerticalAlignment, composable, fade_in, fade_out, remember, rememberMutableStateOf,
+        scale_in, scale_out,
     },
     text::FontWeight,
 };
@@ -518,6 +519,62 @@ pub(crate) fn PillButtonEnabled(
             );
         },
     );
+}
+
+#[composable]
+pub(crate) fn ConfirmActionDialog(
+    visible: MutableState<bool>,
+    tag: &'static str,
+    prompt: &'static str,
+    confirm_label: &'static str,
+    palette: CrangramPalette,
+    on_confirm: impl Fn() + Copy + 'static,
+) {
+    if visible.get() {
+        let dismiss = move || visible.set(false);
+        crate::list_actions::ActionDialog(Callback::new(dismiss), move |place| {
+            Column(
+                glass_modal_modifier(
+                    place
+                        .padding(16.0)
+                        .width_in(0.0, 340.0)
+                        .test_tag(format!("{tag}-dialog")),
+                    22.0,
+                    palette,
+                )
+                .padding(16.0),
+                ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(12.0)),
+                move || {
+                    Text(
+                        prompt,
+                        Modifier::empty(),
+                        text_style(16.0, FontWeight::MEDIUM, palette.text_primary),
+                    );
+                    PillButton(
+                        confirm_label.into(),
+                        palette.danger_red,
+                        palette.text_on_accent,
+                        Modifier::empty().fill_max_width(),
+                        move || {
+                            if visible.get_non_reactive() {
+                                dismiss();
+                                on_confirm();
+                            }
+                        },
+                    );
+                    PillButton(
+                        "Cancel".into(),
+                        palette.surface,
+                        palette.text_secondary,
+                        Modifier::empty()
+                            .fill_max_width()
+                            .test_tag(format!("{tag}-cancel")),
+                        dismiss,
+                    );
+                },
+            );
+        });
+    }
 }
 
 #[composable]
