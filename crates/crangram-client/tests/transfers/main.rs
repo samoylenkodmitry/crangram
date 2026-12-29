@@ -36,6 +36,7 @@ mod calendar;
 mod chat_settings;
 mod checklists;
 mod contacts_manage;
+mod data_portability;
 mod deep_link_preview;
 mod dialog_batch;
 mod dialog_mark;

@@ -1784,6 +1784,8 @@ pub struct AppSnapshot {
     pub bot_chat: crate::BotChatState,
     /// Inline button grids keyed by message ID for the active conversation (`B01`).
     pub bot_inline_keyboards: Vec<(i64, crate::MessageInlineKeyboard)>,
+    /// Account data export and Telegram message-history import state (`E10`).
+    pub data_portability: crate::DataPortabilityState,
 }
 
 /// User actions dispatched from `crangram-ui` into `TelegramClient`.
@@ -3354,4 +3356,14 @@ pub enum ClientCommand {
         /// Optional replied message ID.
         reply_to_id: Option<i64>,
     },
+    /// Starts a cooperative local account data export (`JSON` or `HTML`, `E10`).
+    StartAccountDataExport(crate::AccountExportOptions),
+    /// Cancels an active local account data export job.
+    CancelAccountDataExport,
+    /// Checks a chat transcript and destination peer for Telegram history import (`E10`).
+    CheckHistoryImport(crate::HistoryImportDraft),
+    /// Confirms and uploads a checked chat transcript to initialize and start import.
+    ConfirmHistoryImport,
+    /// Cancels an active or pending chat history import.
+    CancelHistoryImport,
 }

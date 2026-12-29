@@ -21,6 +21,12 @@ pub mod chat_settings;
 pub mod checklists;
 pub mod client;
 pub mod contacts_manage;
+mod data_portability;
+pub use data_portability::{
+    AccountExportFormat, AccountExportOptions, DataPortabilityState, ExportJobPhase,
+    HISTORY_IMPORT_HEAD_LINES, HistoryImportDraft, HistoryImportPhase, HistoryImportPreview,
+    MAX_HISTORY_IMPORT_BYTES, extract_import_head, html_escape, json_escape,
+};
 pub mod dc_link;
 mod deep_link;
 pub mod deep_link_preview;
