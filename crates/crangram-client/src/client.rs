@@ -1138,6 +1138,21 @@ impl TelegramClient {
         self.active_chat == Some(chat) && self.app_lock.admits_content()
     }
 
+    fn viewing_message(&self, chat: ChatId, topic: Option<i32>, id: i64) -> bool {
+        if let Some(session) = &self.discussion {
+            // The linked group can contain several threads. Only the open history window
+            // receives the live rows that are visible in place of the source channel.
+            let view = &session.view;
+            return self.app_lock.admits_content()
+                && view.group_chat == Some(chat)
+                && view
+                    .messages
+                    .binary_search_by_key(&id, |row| row.id)
+                    .is_ok();
+        }
+        self.viewing(chat) && (self.topic_id().is_none() || self.topic_id() == topic)
+    }
+
     pub(crate) fn topic_id(&self) -> Option<i32> {
         self.active_topic.as_ref().map(|topic| topic.topic_id)
     }

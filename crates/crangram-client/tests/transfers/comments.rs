@@ -525,3 +525,76 @@ fn a_deleted_remote_match_disappears_before_the_reader_fetches_its_page() {
     app.client.tick();
     assert_eq!(lock(&log.pages).len(), 1);
 }
+
+fn deliver_comment(app: &mut SignedIn, id: i32, root: i32) {
+    deliver_post(app, id, comment(id, root));
+}
+
+fn deliver_post(app: &mut SignedIn, id: i32, message: enums::Message) {
+    app.deliver(
+        types::UpdateShort {
+            update: enums::Update::NewChannelMessage(types::UpdateNewChannelMessage {
+                message,
+                pts: id,
+                pts_count: 1,
+            }),
+            date: 1_700_000_000 + id,
+        }
+        .to_bytes(),
+    );
+}
+
+#[test]
+fn a_visible_reply_is_quiet_but_replies_to_other_posts_still_notify() {
+    use super::notifications::{Alerts, NotificationHost};
+    let log = Arc::new(Thread::default());
+    let mut app = open_channel(&log, true);
+    assert!(app.tick_until(|c| view(c).status == DiscussionStatus::Ready));
+    let alerts = Arc::new(Alerts::default());
+    cranpose_services::set_platform_notifier(Arc::<Alerts>::clone(&alerts));
+    let _guard = NotificationHost;
+    let last = ROOT + COMMENTS;
+    // A comment outside the open history window still needs an alert.
+    deliver_comment(&mut app, last + 1, ROOT);
+    assert_eq!(lock(&alerts.0).len(), 1);
+    assert!(!ids(&view(&app.client)).contains(&i64::from(last + 1)));
+    app.client
+        .dispatch(ClientCommand::Discussion(THREAD, DiscussionAction::Latest));
+    assert!(app.tick_until(|c| !view(c).has_newer));
+    deliver_comment(&mut app, last + 2, ROOT);
+    assert!(ids(&view(&app.client)).contains(&i64::from(last + 2)));
+    assert_eq!(
+        lock(&alerts.0).len(),
+        1,
+        "a visible comment made a second alert"
+    );
+    deliver_comment(&mut app, last + 3, ROOT + 1);
+    assert_eq!(lock(&alerts.0).len(), 2);
+    assert!(!ids(&view(&app.client)).contains(&i64::from(last + 3)));
+    app.client
+        .dispatch(ClientCommand::Discussion(THREAD, DiscussionAction::Close));
+    deliver_comment(&mut app, last + 4, ROOT);
+    assert_eq!(lock(&alerts.0).len(), 3);
+    deliver_comment(&mut app, last + 4, ROOT);
+    assert_eq!(lock(&alerts.0).len(), 3);
+}
+
+#[test]
+fn a_new_channel_post_behind_the_discussion_is_not_treated_as_visible() {
+    use super::notifications::{Alerts, NotificationHost};
+    let log = Arc::new(Thread::default());
+    let mut app = open_channel(&log, true);
+    assert!(app.tick_until(|c| view(c).status == DiscussionStatus::Ready));
+    let alerts = Arc::new(Alerts::default());
+    cranpose_services::set_platform_notifier(Arc::<Alerts>::clone(&alerts));
+    let _guard = NotificationHost;
+    // The group and the channel can have the same numeric message ID.
+    let id = ROOT + 1;
+    assert!(ids(&view(&app.client)).contains(&i64::from(id)));
+    deliver_post(&mut app, id, message(CHANNEL, id, None));
+    assert_eq!(lock(&alerts.0).len(), 1);
+    app.client
+        .dispatch(ClientCommand::Discussion(THREAD, DiscussionAction::Close));
+    deliver_post(&mut app, id + 1, message(CHANNEL, id + 1, None));
+    assert_eq!(lock(&alerts.0).len(), 1);
+}

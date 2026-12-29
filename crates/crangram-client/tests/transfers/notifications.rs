@@ -16,7 +16,7 @@ use super::{
 };
 
 #[derive(Default)]
-struct Alerts(Mutex<Vec<NotifyRequest>>);
+pub(super) struct Alerts(pub(super) Mutex<Vec<NotifyRequest>>);
 
 impl Notifier for Alerts {
     fn allowed(&self) -> bool {
@@ -31,7 +31,7 @@ impl Notifier for Alerts {
     }
 }
 
-struct NotificationHost;
+pub(super) struct NotificationHost;
 impl Drop for NotificationHost {
     fn drop(&mut self) {
         clear_platform_notifier();

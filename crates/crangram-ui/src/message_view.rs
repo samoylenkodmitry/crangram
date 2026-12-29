@@ -549,9 +549,18 @@ pub(crate) fn MessagePane(
         .get()
         .is_some();
     let conversation_visible = !discussion_open && !profile_open;
-    let auto_focus = layout.auto_focus_composer
-        && conversation_visible
-        && dialog.as_ref().is_none_or(|d| d.can_post);
+    let is_active = state.active_chat == Some(chat_id);
+    let forum_page = vm.get().forum_page().collectAsStateWithLifecycle().get();
+    let forum_paging = state.messages.forum_paging;
+    let in_forum = is_active
+        && (!state.messages.forum_topics.is_empty()
+            || forum_paging != crangram_client::ForumPaging::Complete);
+    let topics_open = in_forum && forum_page == ForumPage::Topics;
+    let can_post = dialog.as_ref().is_none_or(|d| d.can_post);
+    // A rich paste can send an attachment immediately, even without a focused editor.
+    let accepts_paste =
+        is_active && can_post && conversation_visible && !topics_open && !search_open;
+    let auto_focus = layout.auto_focus_composer && accepts_paste;
     let cf_launch = composer_focus.clone();
     CollectFlow(
         (chat_id, auto_focus, composer_state.id()),
@@ -582,7 +591,6 @@ pub(crate) fn MessagePane(
         },
     );
 
-    let can_post_for_keys = dialog.as_ref().is_none_or(|d| d.can_post);
     let paste_ctx = PasteContext {
         chat_id,
         scope: drop_scope,
@@ -594,9 +602,9 @@ pub(crate) fn MessagePane(
     let paste_events_ctx = paste_ctx.clone();
     CollectEvents(
         rememberClipboardPastes(),
-        (chat_id, can_post_for_keys, composer_state.id()),
+        (chat_id, accepts_paste, composer_state.id()),
         move |data| {
-            if can_post_for_keys && !vm.get().chat_dialog_open() {
+            if accepts_paste && !vm.get().chat_dialog_open() {
                 let _ = handle_clipboard_payload(
                     data,
                     PasteOrigin::PlatformEvent,
@@ -622,7 +630,7 @@ pub(crate) fn MessagePane(
             vm.get().on_toggle_search(chat_id);
             return true;
         }
-        if can_post_for_keys
+        if accepts_paste
             && try_shortcut_paste(event, PasteOrigin::PaneShortcut, &unhandled_paste_ctx)
         {
             return true;
@@ -657,7 +665,6 @@ pub(crate) fn MessagePane(
         false
     });
 
-    let is_active = state.active_chat == Some(chat_id);
     let msgs_slice = state.messages;
     let saved_chat = is_active && msgs_slice.saved_chat == Some(chat_id);
     let saved_browser = msgs_slice.saved_browser;
@@ -685,11 +692,6 @@ pub(crate) fn MessagePane(
     let forum_topics = msgs_slice.forum_topics;
     let forum_manage = msgs_slice.forum_manage;
     let active_forum_topic_id = msgs_slice.active_forum_topic_id;
-    let forum_page = vm.get().forum_page().collectAsStateWithLifecycle().get();
-    let forum_paging = msgs_slice.forum_paging;
-    let in_forum = is_active
-        && (!forum_topics.is_empty() || forum_paging != crangram_client::ForumPaging::Complete);
-    let topics_open = in_forum && forum_page == ForumPage::Topics;
     let has_pinned_entry = !is_secret
         && !topics_open
         && (!pinned_messages.is_empty()
@@ -1030,7 +1032,6 @@ pub(crate) fn MessagePane(
 
     let secret_ttl = secret_info.as_ref().map_or(0, |s| s.ttl_seconds);
     let pending_secret = dialog.as_ref().is_some_and(|d| d.pending_secret_request);
-    let can_post = dialog.as_ref().is_none_or(|d| d.can_post);
     let is_muted = dialog.as_ref().is_some_and(|d| d.muted);
     let recording = state.recording;
     let has_discussion = msgs_slice.has_discussion;
@@ -1046,10 +1047,13 @@ pub(crate) fn MessagePane(
     };
 
     let mut root_modifier = modifier.fill_max_height();
-    if can_post {
+    if accepts_paste {
         root_modifier = root_modifier.on_preview_key_event(move |event| {
-            try_shortcut_paste(event, PasteOrigin::FocusedComposer, &paste_ctx)
+            !vm.get().chat_dialog_open()
+                && try_shortcut_paste(event, PasteOrigin::FocusedComposer, &paste_ctx)
         });
+    }
+    if can_post {
         let cf_drop = composer_focus.clone();
         let drop_gate = drop.gate;
         let target = DragAndDropTarget::new()
