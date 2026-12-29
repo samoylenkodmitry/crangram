@@ -156,6 +156,7 @@ fn ChatInfoContents(
     });
     let notify_vm = viewModel(("peer-notify", info.chat), move |scope| {
         NotifySettingsViewModel::new(scope, services.get().telegram.clone())
+    });
     let tab_mode = profile.get().mode().collectAsStateWithLifecycle();
     let chat = info.chat;
     let is_open = services

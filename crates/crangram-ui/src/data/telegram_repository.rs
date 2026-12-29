@@ -4,8 +4,8 @@ use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
 use coroflow::{MainScope, MutableSharedFlow, MutableStateFlow, SharedFlow, StateFlow};
 use crangram_client::{
-    BlockedPeers, DirectorySearch, Discussion, FolderEditorState, FolderRule, NotifySettingsState, ReportFlow,
-    ScheduledOutbox, ScheduledSend, TelegramClient,
+    BlockedPeers, DirectorySearch, Discussion, FolderEditorState, FolderRule, NotifySettingsState,
+    ReportFlow, ScheduledOutbox, ScheduledSend, TelegramClient,
     client::DispatchFeedback,
     model::{
         AccountProfile, ActiveSessionSummary, AppSnapshot, AuthStage, ChatId, ChatInfoView,

@@ -30,15 +30,15 @@ mod forwarding;
 mod global_search;
 mod history_cleanup;
 mod inactivity;
-mod invite_links;
 mod instant_view;
+mod invite_links;
 mod jump_date;
 mod location_contact;
 mod messaging;
 mod mutes;
 mod notifications;
-mod outgoing;
 mod notify_settings;
+mod outgoing;
 mod pinned;
 mod polls;
 mod privacy;
@@ -56,8 +56,8 @@ mod top_peers;
 mod topic_actions;
 mod transcribe_translate;
 mod transfers;
-mod unread_alerts;
 mod two_step;
+mod unread_alerts;
 mod voip;
 mod websites;
 
@@ -450,7 +450,7 @@ pub(crate) enum PendingRpc {
         short_name: String,
         kind: crate::StickerPackKind,
     },
-    CheckFolderInvite {
+    DeepLinkCheckFolderInvite {
         seq: u64,
         slug: String,
     },
@@ -468,7 +468,7 @@ pub(crate) enum PendingRpc {
         seq: u64,
         short_name: String,
     },
-    JoinFolderInvite {
+    DeepLinkJoinFolderInvite {
         seq: u64,
         slug: String,
     },
@@ -2857,7 +2857,7 @@ impl TelegramClient {
             } => {
                 deep_link_preview::on_check_sticker_pack_result(self, seq, short_name, kind, body);
             }
-            PendingRpc::CheckFolderInvite { seq, slug } => {
+            PendingRpc::DeepLinkCheckFolderInvite { seq, slug } => {
                 deep_link_preview::on_check_folder_invite_result(self, seq, slug, body);
             }
             PendingRpc::CheckStoryLink {
@@ -2876,7 +2876,7 @@ impl TelegramClient {
             PendingRpc::InstallStickerPack { seq, short_name } => {
                 deep_link_preview::on_sticker_pack_installed(self, seq, &short_name, body);
             }
-            PendingRpc::JoinFolderInvite { seq, slug } => {
+            PendingRpc::DeepLinkJoinFolderInvite { seq, slug } => {
                 deep_link_preview::on_folder_invite_joined(self, seq, &slug, body, now_ms);
             }
             PendingRpc::GetCommonChats { chat, seq, page } => {
@@ -2934,6 +2934,7 @@ impl TelegramClient {
             }
             PendingRpc::GetWebPage { seq, requested_url } => {
                 instant_view::on_webpage_response(self, seq, &requested_url, Ok(body));
+            }
         }
     }
 
@@ -3189,7 +3190,7 @@ impl TelegramClient {
             PendingRpc::ImportChatInvite { seq }
             | PendingRpc::StartBot { seq, .. }
             | PendingRpc::InstallStickerPack { seq, .. }
-            | PendingRpc::JoinFolderInvite { seq, .. }
+            | PendingRpc::DeepLinkJoinFolderInvite { seq, .. }
                 if error.migrate_dc().is_none() =>
             {
                 if self.deep_link_preview.is_open() {
@@ -3203,7 +3204,7 @@ impl TelegramClient {
             PendingRpc::CheckChatInvite { seq, .. }
             | PendingRpc::ResolveDeepLink { seq, .. }
             | PendingRpc::CheckStickerPack { seq, .. }
-            | PendingRpc::CheckFolderInvite { seq, .. }
+            | PendingRpc::DeepLinkCheckFolderInvite { seq, .. }
             | PendingRpc::CheckStoryLink { seq, .. }
                 if error.migrate_dc().is_none() =>
             {
@@ -4069,6 +4070,7 @@ impl TelegramClient {
         }
         if mask.intersects(DirtySlices::INSTANT_VIEW) {
             self.cached_snapshot.instant_view = self.instant_view.snapshot();
+        }
         if mask.intersects(DirtySlices::DOWNLOADS) {
             self.cached_snapshot.downloads = self
                 .file_downloads

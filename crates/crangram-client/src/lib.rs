@@ -58,8 +58,8 @@ mod history_page;
 pub use history_page::HistoryExtent;
 mod inactivity;
 pub use inactivity::{AccountInactivity, InactivityDays};
-pub mod invite_links;
 pub mod instant_view;
+pub mod invite_links;
 mod link_preview;
 pub mod location_contact;
 pub use link_preview::{LinkPreview, PreviewLayout, PreviewSize, preview_links};
@@ -143,6 +143,11 @@ pub use extended_profile::{
     ExtendedProfileView, PeerColorSummary, PeerColorTarget, PersonalChannelSummary,
     ProfileBirthday, ProfileMusicAction, ProfileMusicTrack, SelfExtendedProfileState,
 };
+pub use instant_view::{
+    InstantViewBlock, InstantViewButton, InstantViewCaption, InstantViewLink,
+    InstantViewLinkTarget, InstantViewListItem, InstantViewNavEntry, InstantViewPage,
+    InstantViewRelatedArticle, InstantViewState, InstantViewTableCell, InstantViewText,
+};
 pub use invite_links::{
     ChatInviteLinkView, ChatInvitesState, CreateInviteLinkSpec, EditInviteLinkSpec,
     JoinRequestDecision, PendingJoinRequestView,
@@ -151,11 +156,6 @@ pub use location_contact::{
     ContactShareDraft, LiveLocationAction, LocationShareDraft, LocationShareMode,
     MAX_LIVE_LOCATION_SECS, MIN_LIVE_LOCATION_SECS, is_live_location_active,
     live_location_deadline, validate_coordinates,
-};
-pub use instant_view::{
-    InstantViewBlock, InstantViewButton, InstantViewCaption, InstantViewLink,
-    InstantViewLinkTarget, InstantViewListItem, InstantViewNavEntry, InstantViewPage,
-    InstantViewRelatedArticle, InstantViewState, InstantViewTableCell, InstantViewText,
 };
 pub use model::*;
 pub use notify_settings::{

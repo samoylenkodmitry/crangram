@@ -266,7 +266,8 @@ pub(crate) fn DialogListPane(
                     ArchivedFolderBanner(palette, vm);
                 } else {
                     crate::top_peers_strip::TopPeersStrip(top_peers.clone(), palette, vm);
-                } else if state.active_folder_id > ARCHIVE
+                }
+                if state.active_folder_id > ARCHIVE
                     && state
                         .shared_folders
                         .chatlist_filter_ids

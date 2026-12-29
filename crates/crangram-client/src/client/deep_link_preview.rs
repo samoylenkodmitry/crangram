@@ -135,7 +135,7 @@ pub(crate) fn open_extended_link(c: &mut TelegramClient, raw: String, link: Tele
                 &mut c.link,
                 &mut c.pending_rpcs,
                 &req,
-                PendingRpc::CheckFolderInvite { seq, slug },
+                PendingRpc::DeepLinkCheckFolderInvite { seq, slug },
             ) {
                 fail_load(c, seq, err);
                 return;
@@ -720,7 +720,7 @@ pub(crate) fn handle_confirm_join_folder_invite(c: &mut TelegramClient, slug: St
         &mut c.link,
         &mut c.pending_rpcs,
         &req,
-        PendingRpc::JoinFolderInvite { seq, slug },
+        PendingRpc::DeepLinkJoinFolderInvite { seq, slug },
     ) {
         c.deep_link_preview.busy = false;
         c.deep_link_preview.error = Some(err);
