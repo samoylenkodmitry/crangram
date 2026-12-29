@@ -417,6 +417,7 @@ pub fn load_secret_messages(chat_id: i32) -> Result<Vec<StoredSecretMessage>, Cl
                 MessageAttachment::Sticker { .. }
                 | MessageAttachment::WebPage { .. }
                 | MessageAttachment::Poll { .. }
+                | MessageAttachment::Checklist { .. }
                 | MessageAttachment::Contact { .. }
                 | MessageAttachment::GeoPoint { .. }
                 | MessageAttachment::Venue { .. }
@@ -960,6 +961,7 @@ fn decode_stored_secret_msg(r: &mut SliceReader<'_>) -> Result<StoredSecretMessa
             views: None,
             post_author: None,
             grouped_id: None,
+            fact_check: None,
         },
         expires_at_ms,
     })
@@ -1146,6 +1148,7 @@ fn write_attachment(out: &mut Vec<u8>, attachment: Option<&MessageAttachment>) {
             | MessageAttachment::Audio { .. }
             | MessageAttachment::WebPage { .. }
             | MessageAttachment::Poll { .. }
+            | MessageAttachment::Checklist { .. }
             | MessageAttachment::Contact { .. }
             | MessageAttachment::Venue { .. }
             | MessageAttachment::GeoLive { .. }

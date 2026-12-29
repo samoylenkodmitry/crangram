@@ -3,7 +3,10 @@
 mod auth;
 mod blocked;
 mod chat_info;
+mod chat_settings;
 mod chat_tools;
+mod deep_link_preview;
+mod checklists;
 mod devices;
 mod dialog_mark;
 mod discussion;
@@ -16,16 +19,21 @@ mod draft_target;
 pub use draft_target::DraftTarget;
 mod calendar;
 mod expressions;
+mod extended_profile;
+mod fact_check;
 mod file_reference;
+mod forum_manage;
 mod forwarding;
 mod global_search;
 mod invite_links;
 mod jump_date;
+mod location_contact;
 mod messaging;
 mod mutes;
 mod notifications;
 mod pinned;
 mod polls;
+mod reporting;
 mod scheduled;
 mod scheduled_text;
 mod search_history;
@@ -35,7 +43,9 @@ mod sync;
 mod text_request;
 mod topic_actions;
 mod transfers;
+mod unread_alerts;
 mod voip;
+mod websites;
 
 use core::net::SocketAddr;
 use std::{
@@ -75,13 +85,15 @@ use crate::{
         ChatInfoView, ChatMessage, ClientCommand, ConnectionStatus, ContactSummary, DeliveryState,
         DialogSummary, DirtySlices, ExpressionPickerState, FolderPage, FolderTab,
         InChatSearchState, MediaExport, MessageAttachment, MessageReadByState, PinnedListState,
-        RemoteVideoStream, SharedBytes, SharedMediaTab, TextSpan, VoipCallView,
+        RemoteVideoStream, SharedBytes, SharedMediaTab, TextSpan, UnreadAlertKind,
+        UnreadAlertsState, VoipCallView,
     },
     pinned::{PinnedBucket, PinnedScope},
     storage::{
         SessionRecord, clear_media_cache, list_media_keys, load_drafts, load_secrets, load_session,
         load_theme_override, save_session, save_theme_override,
     },
+    unread_alerts::{UnreadAlertBucket, UnreadAlertScope},
     updates::{
         ChatRecord, DialogFilterRule, SyncState, UserRecord, extract_account_profile,
         format_rpc_error,
@@ -149,6 +161,7 @@ pub(crate) enum PendingRpc {
     },
     GetPeerDialogs,
     DialogMark(dialog_mark::Request),
+    SaveDraft(draft_target::Write),
     GetDialogFilters,
     GetContacts,
     Saved(saved::Request),
@@ -212,6 +225,23 @@ pub(crate) enum PendingRpc {
         chat: ChatId,
         target_id: i64,
     },
+    LoadUnreadAlerts {
+        chat: ChatId,
+        topic_id: Option<i32>,
+        kind: UnreadAlertKind,
+        offset_id: i32,
+    },
+    ReadMessageContents {
+        chat: ChatId,
+        topic_id: Option<i32>,
+        message_id: i32,
+    },
+    ReadAllUnreadAlerts {
+        chat: ChatId,
+        topic_id: Option<i32>,
+        kind: UnreadAlertKind,
+        step: u16,
+    },
     GetFullUser {
         chat: ChatId,
     },
@@ -220,6 +250,39 @@ pub(crate) enum PendingRpc {
     },
     GetFullChannelInfo {
         chat: ChatId,
+    },
+    GetCommonChats {
+        chat: ChatId,
+        seq: u64,
+        page: crate::CommonChatsPage,
+    },
+    GetSavedMusic {
+        chat: ChatId,
+        seq: u64,
+    },
+    SaveProfileMusic {
+        doc_id: i64,
+        action: crate::ProfileMusicAction,
+    },
+    UploadContactProfilePhoto {
+        user_id: i64,
+        action: crate::ContactPhotoAction,
+    },
+    GetSelfExtendedProfile {
+        seq: u64,
+    },
+    UpdateBirthday {
+        birthday: Option<crate::ProfileBirthday>,
+    },
+    UpdatePersonalChannel {
+        summary: Box<Option<crate::PersonalChannelSummary>>,
+    },
+    UpdateAccountColor {
+        target: crate::PeerColorTarget,
+        next: Option<crate::PeerColorSummary>,
+    },
+    UpdateAccountEmojiStatus {
+        next: Option<crate::EmojiStatusSummary>,
     },
     GetChannelParticipants {
         chat: ChatId,
@@ -235,12 +298,58 @@ pub(crate) enum PendingRpc {
         action: ChannelMembershipAction,
     },
     ClearChatHistory,
+    ReportMessages {
+        chat: ChatId,
+        message_ids: Vec<i32>,
+    },
+    ReportPeer {
+        chat: ChatId,
+        kind: reporting::PeerReportKind,
+    },
     CreateChat,
     ResolveUsername {
         destination: social::Destination,
     },
-    ImportChatInvite,
+    ImportChatInvite {
+        seq: u64,
+    },
+    CheckChatInvite {
+        seq: u64,
+        hash: String,
+    },
+    ResolveDeepLink {
+        seq: u64,
+        target: Box<deep_link_preview::DeepLinkResolveTarget>,
+    },
+    CheckStickerPack {
+        seq: u64,
+        short_name: String,
+        kind: crate::StickerPackKind,
+    },
+    CheckFolderInvite {
+        seq: u64,
+        slug: String,
+    },
+    CheckStoryLink {
+        seq: u64,
+        username: String,
+        peer_chat: ChatId,
+        story_id: i32,
+    },
+    StartBot {
+        seq: u64,
+        peer_chat: ChatId,
+    },
+    InstallStickerPack {
+        seq: u64,
+        short_name: String,
+    },
+    JoinFolderInvite {
+        seq: u64,
+        slug: String,
+    },
     Devices(devices::Request),
+    Websites(websites::Request),
     GetAllStickers,
     GetStickerSet {
         set_id: i64,
@@ -258,7 +367,33 @@ pub(crate) enum PendingRpc {
         chat: ChatId,
         topic_id: i32,
     },
+    CreateForumTopic {
+        chat: ChatId,
+        title: String,
+    },
+    EditForumTopic {
+        chat: ChatId,
+        topic_id: i32,
+        title: Option<String>,
+        closed: Option<crate::TopicClosedState>,
+        hidden: Option<crate::GeneralTopicVisibility>,
+    },
+    PinForumTopic {
+        chat: ChatId,
+        topic_id: i32,
+        action: crate::TopicPinAction,
+    },
+    ReorderPinnedForumTopics {
+        chat: ChatId,
+        order: Vec<i32>,
+    },
+    DeleteForumTopic {
+        chat: ChatId,
+        topic_id: i32,
+        batches: u8,
+    },
     SearchGlobal,
+    CheckPublicPostSearch,
     SendText {
         preview: Option<crate::PreviewLayout>,
         chat: ChatId,
@@ -279,6 +414,10 @@ pub(crate) enum PendingRpc {
         message_id: i64,
         emoji: String,
     },
+    GetFactCheck {
+        chat: ChatId,
+        requests: Vec<(i64, i64)>,
+    },
     VotePoll,
     ClosePoll,
     GetPollResults,
@@ -286,10 +425,50 @@ pub(crate) enum PendingRpc {
         request_id: u64,
         mode: polls::VoterLoadMode,
     },
+    GetChatSettings {
+        chat: ChatId,
+    },
+    EditChatTitle {
+        chat: ChatId,
+        title: String,
+    },
+    EditChatAbout {
+        chat: ChatId,
+        about: String,
+    },
+    CheckChatUsername {
+        chat: ChatId,
+        username: String,
+    },
+    UpdateChatUsername {
+        chat: ChatId,
+        username: String,
+    },
+    TogglePreHistoryHidden {
+        chat: ChatId,
+        visibility: chat_settings::PreHistoryVisibility,
+    },
+    ToggleSignatures {
+        chat: ChatId,
+        options: chat_settings::SignatureOptions,
+    },
+    ToggleNoForwards {
+        chat: ChatId,
+        protection: chat_settings::ContentProtection,
+    },
+    MigrateChat {
+        chat: ChatId,
+    },
+    ChecklistMutation {
+        chat: ChatId,
+        message_id: i64,
+        action: &'static str,
+    },
     SendMedia {
         chat: ChatId,
         random_id: i64,
     },
+    EditLiveLocation(Box<location_contact::EditLiveLocationPending>),
     DownloadPart {
         job_id: u64,
     },
@@ -409,6 +588,7 @@ pub struct TelegramClient {
     pub(crate) archived_offset_id: i32,
     pub(crate) archived_offset_peer: enums::InputPeer,
     pub(crate) messages: HashMap<i64, Vec<ChatMessage>>,
+    pub(crate) individually_protected_messages: HashSet<(i64, i64)>,
     pub(crate) pinned_messages: HashMap<PinnedScope, PinnedBucket>,
     pub(crate) pinned_loaded: HashSet<PinnedScope>,
     pub(crate) in_chat_search: Option<InChatSearchState>,
@@ -417,14 +597,20 @@ pub struct TelegramClient {
     pub(crate) jump_target_message_id: Option<i64>,
     calendar: Option<Arc<crate::CalendarPage>>,
     pub(crate) chat_info: Option<ChatInfoView>,
+    pub(crate) report_flow: Option<crate::ReportFlow>,
+    pub(crate) report_history: Vec<crate::ReportStep>,
+    pub(crate) chat_settings: crate::ChatSettingsState,
     pub(crate) chat_invites: Option<crate::ChatInvitesState>,
     pub(crate) invite_requester_cache: HashMap<i64, enums::InputUser>,
     pub(crate) active_sessions: Vec<ActiveSessionSummary>,
     pub(crate) sessions_loading: bool,
+    websites: Arc<crate::WebsiteAccess>,
     pub(crate) blocked: Arc<crate::model::BlockedPeers>,
     pub(crate) expression_picker: ExpressionPickerState,
     pub(crate) message_read_by: Option<MessageReadByState>,
+    pub(crate) unread_alerts: HashMap<UnreadAlertScope, UnreadAlertBucket>,
     pub(crate) forum_topics: HashMap<i64, crate::ForumList>,
+    pub(crate) forum_manage: crate::ForumManageState,
     pub(crate) active_topic: Option<crate::TopicHistory>,
     pub(crate) history_pages: HashMap<i64, crate::history_page::HistoryPage>,
     pub(crate) history_loading: Option<(ChatId, Option<i32>)>,
@@ -439,6 +625,7 @@ pub struct TelegramClient {
     pub(crate) avatar_cache: HashMap<i64, SharedBytes>,
     pub(crate) drafts: HashMap<i64, String>,
     pub(crate) topic_drafts: crate::storage::TopicDrafts,
+    draft_versions: HashMap<DraftTarget, draft_target::Version>,
     pub(crate) contacts: Vec<ContactSummary>,
     pub(crate) contact_search_results: Vec<ContactSummary>,
     pub(crate) folders: Vec<FolderTab>,
@@ -477,6 +664,13 @@ pub struct TelegramClient {
     pending_notification: Option<crate::NotificationLink>,
     poll_voters: Option<crate::PollVotersState>,
     poll_voters_request_seq: u64,
+    deep_link_seq: u64,
+    pub(crate) deep_link_preview: crate::DeepLinkPreviewState,
+    common_chats_seq: u64,
+    saved_music_seq: u64,
+    self_extended_seq: u64,
+    pub(crate) self_extended_profile: crate::SelfExtendedProfileState,
+    pub(crate) active_contact_photo_users: HashSet<i64>,
     dirty_rebuild: DirtySlices,
     dirty_publish: DirtySlices,
     cached_snapshot: AppSnapshot,
@@ -489,6 +683,39 @@ impl Default for TelegramClient {
 }
 
 impl TelegramClient {
+    /// Checks the current origin, permissions and original bytes at the point of export.
+    #[must_use]
+    pub fn can_export_photo(&self, photo: &crate::model::GalleryPhoto) -> bool {
+        let chat = photo.chat;
+        if photo.original.is_empty() || crate::updates::chat_protected(chat, &self.chats) {
+            return false;
+        }
+        let current = match (&self.discussion, photo.discussion) {
+            (Some(session), Some(target)) if session.view.target == target => {
+                discussion::find_message(self, chat, photo.message_id)
+            }
+            (None, None)
+                if self.active_chat == Some(chat)
+                    && self
+                        .active_topic
+                        .as_ref()
+                        .is_none_or(|topic| topic.contains(photo.message_id)) =>
+            {
+                downloads::cloud_message(self, chat, photo.message_id)
+            }
+            _ => None,
+        };
+        let Some(message) = current else {
+            return false;
+        };
+        !message.protected
+            && matches!(
+                &message.attachment,
+                Some(MessageAttachment::Photo { bytes: Some(bytes), downloading: false, .. })
+                    if *bytes == photo.original
+            )
+    }
+
     pub(crate) fn topic_id(&self) -> Option<i32> {
         self.active_topic.as_ref().map(|topic| topic.topic_id)
     }
@@ -599,6 +826,7 @@ impl TelegramClient {
             archived_offset_id: 0,
             archived_offset_peer: enums::InputPeer::Empty(types::InputPeerEmpty),
             messages: HashMap::new(),
+            individually_protected_messages: HashSet::new(),
             pinned_messages: HashMap::new(),
             pinned_loaded: HashSet::new(),
             in_chat_search: None,
@@ -607,14 +835,20 @@ impl TelegramClient {
             jump_target_message_id: None,
             calendar: None,
             chat_info: None,
+            report_flow: None,
+            report_history: Vec::new(),
+            chat_settings: crate::ChatSettingsState::default(),
             chat_invites: None,
             invite_requester_cache: HashMap::new(),
             active_sessions: Vec::new(),
             sessions_loading: false,
+            websites: Arc::default(),
             blocked: Default::default(),
             expression_picker: ExpressionPickerState::default(),
             message_read_by: None,
+            unread_alerts: HashMap::new(),
             forum_topics: HashMap::new(),
+            forum_manage: crate::ForumManageState::default(),
             active_topic: None,
             history_pages: HashMap::new(),
             discussion: None,
@@ -632,6 +866,7 @@ impl TelegramClient {
             avatar_cache: HashMap::new(),
             drafts,
             topic_drafts,
+            draft_versions: HashMap::new(),
             contacts: Vec::new(),
             contact_search_results: Vec::new(),
             folders,
@@ -669,6 +904,13 @@ impl TelegramClient {
             pending_notification: None,
             poll_voters: None,
             poll_voters_request_seq: 0,
+            deep_link_seq: 0,
+            deep_link_preview: crate::DeepLinkPreviewState::default(),
+            common_chats_seq: 0,
+            saved_music_seq: 0,
+            self_extended_seq: 0,
+            self_extended_profile: crate::SelfExtendedProfileState::default(),
+            active_contact_photo_users: HashSet::new(),
             dirty_rebuild: DirtySlices::ALL,
             dirty_publish: DirtySlices::ALL,
             cached_snapshot: empty_snapshot(),
@@ -747,6 +989,7 @@ impl TelegramClient {
             ClientCommand::SearchScoped { query, filters } => {
                 global_search::start(self, query, filters);
             }
+            ClientCommand::ConfirmPublicPostSearch(query) => global_search::confirm(self, &query),
             ClientCommand::LoadMoreGlobal(cursor) => global_search::more(self, cursor),
             ClientCommand::OpenSearchChat(chat) => search_history::open(self, chat),
             ClientCommand::ForgetRecentSearch(chat) => search_history::forget(self, chat),
@@ -800,6 +1043,9 @@ impl TelegramClient {
             ClientCommand::DeleteMessages { chat, message_ids } => {
                 messaging::handle_delete_messages(self, chat, message_ids);
             }
+            ClientCommand::RefreshFactCheck { chat, message_id } => {
+                fact_check::handle_refresh_fact_check(self, chat, message_id);
+            }
             ClientCommand::ToggleReaction {
                 chat,
                 message_id,
@@ -825,7 +1071,14 @@ impl TelegramClient {
                 self.mark_dirty();
             }
             ClientCommand::ToggleVoicePlayback { chat, message_id } => {
-                messaging::handle_toggle_voice_playback(self, chat, message_id);
+                messaging::handle_voice_playback(self, chat, message_id, None);
+            }
+            ClientCommand::PlayVoiceAt {
+                chat,
+                message_id,
+                position,
+            } => {
+                messaging::handle_voice_playback(self, chat, message_id, Some(position));
             }
             ClientCommand::SeekVoicePlayback {
                 chat,
@@ -875,6 +1128,12 @@ impl TelegramClient {
             ClientCommand::JumpToMessage { chat, message_id } => {
                 chat_tools::handle_jump_to_message(self, chat, message_id);
             }
+            ClientCommand::JumpNextUnreadAlert { chat, kind } => {
+                unread_alerts::jump_next(self, chat, kind);
+            }
+            ClientCommand::ReadAllUnreadAlerts { chat, kind } => {
+                unread_alerts::read_all(self, chat, kind);
+            }
             ClientCommand::AcknowledgeJump { chat, message_id } => {
                 if self.active_chat == Some(chat) && self.jump_target_message_id == Some(message_id)
                 {
@@ -902,6 +1161,22 @@ impl TelegramClient {
             ClientCommand::ClearChatHistory(chat) => {
                 chat_info::handle_clear_chat_history(self, chat);
             }
+            ClientCommand::StartMessageReport { chat, message_ids } => {
+                reporting::start_message_report(self, chat, message_ids);
+            }
+            ClientCommand::StartPeerReport(chat) => reporting::start_peer_report(self, chat),
+            ClientCommand::ChooseReportOption { option } => reporting::choose_option(self, option),
+            ClientCommand::SubmitMessageReportComment { option, message } => {
+                reporting::submit_message_comment(self, option, message);
+            }
+            ClientCommand::SubmitPeerReport {
+                chat,
+                reason,
+                message,
+            } => reporting::submit_peer_report(self, chat, reason, message),
+            ClientCommand::ReportPeerSpam(chat) => reporting::report_peer_spam(self, chat),
+            ClientCommand::ReportBack => reporting::go_back(self),
+            ClientCommand::CloseReport => reporting::close(self),
             ClientCommand::CreateGroup {
                 title,
                 member_user_ids,
@@ -913,6 +1188,8 @@ impl TelegramClient {
                 self.pending_notification = None;
                 social::handle_open_telegram_link(self, link);
             }
+            ClientCommand::LoadWebsites => websites::load(self),
+            ClientCommand::RevokeWebsite(target) => websites::revoke(self, target),
             ClientCommand::LoadBlocked => blocked::load(self, None),
             ClientCommand::LoadMoreBlocked => {
                 if let Some(offset) = self.blocked.next {
@@ -968,6 +1245,29 @@ impl TelegramClient {
                     expressions::request_forum_page(self, chat, crate::ForumRequest::Continue);
                 }
             }
+            ClientCommand::CreateForumTopic(draft) => {
+                forum_manage::handle_create_topic(self, draft);
+            }
+            ClientCommand::EditForumTopic(draft) => {
+                forum_manage::handle_edit_topic(self, draft);
+            }
+            ClientCommand::PinForumTopic {
+                chat,
+                topic_id,
+                action,
+            } => {
+                forum_manage::handle_pin_topic(self, chat, topic_id, action);
+            }
+            ClientCommand::MovePinnedForumTopic {
+                chat,
+                topic_id,
+                direction,
+            } => {
+                forum_manage::handle_move_pinned_topic(self, chat, topic_id, direction);
+            }
+            ClientCommand::DeleteForumTopic { chat, topic_id } => {
+                forum_manage::handle_delete_topic(self, chat, topic_id);
+            }
             ClientCommand::DownloadDocument { chat, message_id } => {
                 messaging::handle_download_document(self, chat, message_id);
             }
@@ -976,6 +1276,15 @@ impl TelegramClient {
             }
             ClientCommand::RequestExportMedia { chat, message_id } => {
                 messaging::handle_request_export_media(self, chat, message_id);
+            }
+            ClientCommand::RequestGalleryPhoto(photo, destination) => {
+                if self.can_export_photo(&photo) {
+                    self.pending_export = Some(MediaExport {
+                        file_name: photo.original.photo_file_name(photo.message_id),
+                        content: crate::model::ExportContent::Gallery(photo, destination),
+                    });
+                    self.mark_dirty();
+                }
             }
             ClientCommand::ClearPendingExport => {
                 self.pending_export = None;
@@ -1110,6 +1419,150 @@ impl TelegramClient {
             } => polls::handle_open_poll_voters(self, chat, message_id, option),
             ClientCommand::LoadMorePollVoters => polls::handle_load_more_poll_voters(self),
             ClientCommand::ClosePollVoters => polls::handle_close_poll_voters(self),
+            ClientCommand::SendContact(draft) => location_contact::handle_send_contact(self, draft),
+            ClientCommand::SendLocation(draft) => {
+                location_contact::handle_send_location(self, draft);
+            }
+            ClientCommand::UpdateLiveLocation {
+                chat,
+                message_id,
+                action,
+            } => location_contact::handle_update_live_location(self, chat, message_id, action),
+            ClientCommand::ConfirmPrivateInviteJoin { hash } => {
+                deep_link_preview::handle_confirm_private_invite(self, hash);
+            }
+            ClientCommand::ConfirmBotStart { target_chat } => {
+                deep_link_preview::handle_confirm_bot_start(self, target_chat);
+            }
+            ClientCommand::ConfirmInstallStickerPack { short_name } => {
+                deep_link_preview::handle_confirm_install_sticker_pack(self, short_name);
+            }
+            ClientCommand::ConfirmJoinFolderInvite { slug } => {
+                deep_link_preview::handle_confirm_join_folder_invite(self, slug);
+            }
+            ClientCommand::ApplyShareIntent { chat } => {
+                deep_link_preview::handle_apply_share_intent(self, chat);
+            }
+            ClientCommand::CloseDeepLinkPreview => deep_link_preview::handle_close(self),
+            ClientCommand::LoadCommonChats { chat, page } => {
+                extended_profile::handle_load_common_chats(self, chat, page);
+            }
+            ClientCommand::LoadSavedMusic { chat } => {
+                extended_profile::handle_load_saved_music(self, chat);
+            }
+            ClientCommand::UpdateSavedMusic {
+                doc_id,
+                access_hash,
+                file_reference,
+                action,
+            } => {
+                extended_profile::handle_update_saved_music(
+                    self,
+                    doc_id,
+                    access_hash,
+                    file_reference,
+                    action,
+                );
+            }
+            ClientCommand::SetContactProfilePhoto {
+                user_id,
+                action,
+                file_name,
+                bytes,
+            } => {
+                extended_profile::handle_set_contact_photo(self, user_id, action, file_name, bytes);
+            }
+            ClientCommand::LoadSelfExtendedProfile => {
+                extended_profile::handle_load_self_extended(self);
+            }
+            ClientCommand::UpdateBirthday(birthday) => {
+                extended_profile::handle_update_birthday(self, birthday);
+            }
+            ClientCommand::UpdatePersonalChannel(channel_id) => {
+                extended_profile::handle_update_personal_channel(self, channel_id);
+            }
+            ClientCommand::UpdateAccountColor {
+                target,
+                color_id,
+                background_emoji_id,
+            } => {
+                extended_profile::handle_update_color(self, target, color_id, background_emoji_id);
+            }
+            ClientCommand::UpdateAccountEmojiStatus { document_id, until } => {
+                extended_profile::handle_update_emoji_status(self, document_id, until);
+            }
+            ClientCommand::OpenChatSettings(chat) => {
+                chat_settings::handle_open_settings(self, chat);
+            }
+            ClientCommand::CloseChatSettings => chat_settings::handle_close_settings(self),
+            ClientCommand::UpdateChatIdentity { chat, title, about } => {
+                chat_settings::handle_update_identity(self, chat, title, about);
+            }
+            ClientCommand::CheckChatUsername { chat, username } => {
+                chat_settings::handle_check_username(self, chat, username);
+            }
+            ClientCommand::UpdateChatUsername { chat, username } => {
+                chat_settings::handle_update_username(self, chat, username);
+            }
+            ClientCommand::SetPreHistoryHidden { chat, hidden } => {
+                let visibility = if hidden {
+                    chat_settings::PreHistoryVisibility::Hidden
+                } else {
+                    chat_settings::PreHistoryVisibility::Visible
+                };
+                chat_settings::handle_set_pre_history_hidden(self, chat, visibility);
+            }
+            ClientCommand::SetChannelSignatures {
+                chat,
+                signatures_enabled,
+                profiles_enabled,
+            } => {
+                chat_settings::handle_set_signatures(
+                    self,
+                    chat,
+                    chat_settings::SignatureOptions {
+                        signatures_enabled,
+                        profiles_enabled,
+                    },
+                );
+            }
+            ClientCommand::SetContentProtection { chat, protected } => {
+                let protection = if protected {
+                    chat_settings::ContentProtection::Protected
+                } else {
+                    chat_settings::ContentProtection::Allowed
+                };
+                chat_settings::handle_set_content_protection(self, chat, protection);
+            }
+            ClientCommand::MigrateGroupToSupergroup { chat } => {
+                chat_settings::handle_migrate_chat(self, chat);
+            }
+            ClientCommand::CreateChecklist(draft) => {
+                checklists::handle_create_checklist(self, draft);
+            }
+            ClientCommand::ToggleChecklistItem {
+                chat,
+                message_id,
+                item_id,
+                completed,
+            } => {
+                let action = if completed {
+                    checklists::ChecklistToggleAction::Complete
+                } else {
+                    checklists::ChecklistToggleAction::Incomplete
+                };
+                checklists::handle_toggle_item(self, chat, message_id, item_id, action);
+            }
+            ClientCommand::AppendChecklistItems {
+                chat,
+                message_id,
+                items,
+            } => {
+                checklists::handle_append_items(self, chat, message_id, items);
+            }
+            ClientCommand::EditChecklist(draft) => {
+                checklists::handle_edit_checklist(self, draft);
+            }
             ClientCommand::LoadChatInvites(chat) => {
                 invite_links::handle_load_chat_invites(self, chat);
             }
@@ -1281,13 +1734,20 @@ impl TelegramClient {
                 self.connection = ConnectionStatus::Error(reason);
                 auth::disconnected(self);
                 devices::disconnected(self);
+                websites::failed(self);
                 discussion::disconnected(self);
                 scheduled::disconnected(self);
                 chat_tools::disconnect_searches(self);
                 expressions::disconnect_forums(self);
                 dialog_mark::disconnected(self);
                 blocked::disconnected(self);
+                reporting::disconnect(self);
                 polls::on_disconnect(self);
+                fact_check::on_disconnect(self);
+                forum_manage::on_disconnect(self);
+                deep_link_preview::on_disconnect(self);
+                extended_profile::on_disconnect(self);
+                chat_settings::on_disconnect(self);
                 invite_links::on_disconnect(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
@@ -1345,6 +1805,7 @@ impl TelegramClient {
             }
             PendingRpc::GetDialogs { mode } => sync::on_dialogs(self, body, mode),
             PendingRpc::DialogMark(request) => request.on_result(self, body),
+            PendingRpc::SaveDraft(write) => write.on_result(self, body),
             PendingRpc::GetPeerDialogs => sync::on_peer_dialogs(self, body),
             PendingRpc::GetDialogFilters => sync::on_dialog_filters(self, body),
             PendingRpc::GetContacts => sync::on_contacts(self, body),
@@ -1406,6 +1867,21 @@ impl TelegramClient {
             PendingRpc::JumpToMessage { chat, target_id } => {
                 chat_tools::on_jump_history(self, chat, target_id, body);
             }
+            PendingRpc::LoadUnreadAlerts {
+                chat,
+                topic_id,
+                kind,
+                offset_id,
+            } => unread_alerts::on_load_page_result(self, chat, topic_id, kind, offset_id, body),
+            PendingRpc::ReadMessageContents { chat, topic_id, .. } => {
+                unread_alerts::on_read_contents_result(self, chat, topic_id, body);
+            }
+            PendingRpc::ReadAllUnreadAlerts {
+                chat,
+                topic_id,
+                kind,
+                step,
+            } => unread_alerts::on_read_all_result(self, chat, topic_id, kind, step, body),
             PendingRpc::GetFullUser { chat } => chat_info::on_full_user(self, chat, body),
             PendingRpc::GetFullChat { chat } => chat_info::on_full_chat(self, chat, body),
             PendingRpc::GetFullChannelInfo { chat } => chat_info::on_full_channel(self, chat, body),
@@ -1415,13 +1891,22 @@ impl TelegramClient {
             PendingRpc::LoadSharedMedia { chat, tab, before } => {
                 chat_info::on_shared_media(self, chat, tab, before, body);
             }
+            PendingRpc::ReportMessages { chat, message_ids } => {
+                reporting::on_message_report_result(self, chat, &message_ids, body);
+            }
+            PendingRpc::ReportPeer { chat, kind } => {
+                reporting::on_peer_report_result(self, chat, kind, body);
+            }
             PendingRpc::AccountBlock(request) => request.on_result(self, body),
             PendingRpc::ClearChatHistory => {}
             PendingRpc::CreateChat => social::on_chat_created(self, body, now_ms),
             PendingRpc::ResolveUsername { destination } => {
                 social::on_resolved_username(self, destination, body);
             }
-            PendingRpc::ImportChatInvite => social::on_invite_imported(self, body, now_ms),
+            PendingRpc::ImportChatInvite { seq } => {
+                social::on_invite_imported(self, seq, body, now_ms);
+            }
+            PendingRpc::Websites(request) => websites::receive(self, request, body),
             PendingRpc::Devices(request) => devices::receive(self, request, body),
             PendingRpc::GetAllStickers => expressions::on_all_stickers(self, body),
             PendingRpc::GetStickerSet { set_id } => {
@@ -1438,10 +1923,51 @@ impl TelegramClient {
             PendingRpc::GetForumTopicMessages { chat, topic_id } => {
                 expressions::on_forum_topic_messages(self, chat, topic_id, body);
             }
+            PendingRpc::CreateForumTopic { chat, title } => {
+                forum_manage::on_topic_created(self, chat, title, body, now_ms);
+            }
+            PendingRpc::EditForumTopic {
+                chat,
+                topic_id,
+                title,
+                closed,
+                hidden,
+            } => {
+                forum_manage::on_topic_edited(
+                    self,
+                    forum_manage::TopicEditAck {
+                        chat,
+                        topic_id,
+                        title,
+                        closed,
+                        hidden,
+                    },
+                    body,
+                    now_ms,
+                );
+            }
+            PendingRpc::PinForumTopic {
+                chat,
+                topic_id,
+                action,
+            } => {
+                forum_manage::on_topic_pinned(self, chat, topic_id, action, body, now_ms);
+            }
+            PendingRpc::ReorderPinnedForumTopics { chat, order } => {
+                forum_manage::on_pinned_topics_reordered(self, chat, order, body, now_ms);
+            }
+            PendingRpc::DeleteForumTopic {
+                chat,
+                topic_id,
+                batches,
+            } => {
+                forum_manage::on_topic_deleted(self, chat, topic_id, batches, body);
+            }
             PendingRpc::UpdateChannelMembership { chat, action } => {
                 chat_info::on_channel_membership_updated(self, chat, action, body, now_ms);
             }
             PendingRpc::SearchGlobal => global_search::receive(self, body),
+            PendingRpc::CheckPublicPostSearch => global_search::allowance(self, body),
             PendingRpc::SendText {
                 chat,
                 random_id,
@@ -1452,6 +1978,9 @@ impl TelegramClient {
             PendingRpc::SendMedia { chat, random_id } => {
                 messaging::on_sent_message(self, chat, random_id, body, now_ms, None);
                 discussion::on_media_sent(self, chat);
+            }
+            PendingRpc::EditLiveLocation(pending) => {
+                location_contact::on_edit_live_location_result(self, *pending, body, now_ms);
             }
             PendingRpc::EditMessage {
                 chat,
@@ -1470,6 +1999,9 @@ impl TelegramClient {
                 message_id,
                 emoji,
             } => messaging::apply_local_reaction(self, chat, message_id, emoji),
+            PendingRpc::GetFactCheck { chat, requests } => {
+                fact_check::on_fact_check_result(self, chat, &requests, body);
+            }
             PendingRpc::VotePoll => sync::handle_updates_bytes(self, body, now_ms),
             PendingRpc::ClosePoll | PendingRpc::GetPollResults => {
                 polls::on_poll_updates(self, body, now_ms);
@@ -1477,6 +2009,35 @@ impl TelegramClient {
             PendingRpc::GetPollVotes { request_id, mode } => {
                 polls::on_poll_votes(self, request_id, mode, body);
             }
+            PendingRpc::GetChatSettings { chat } => {
+                chat_settings::on_full_settings_result(self, chat, body);
+            }
+            PendingRpc::EditChatTitle { chat, title } => {
+                chat_settings::on_edit_title_result(self, chat, title, body, now_ms);
+            }
+            PendingRpc::EditChatAbout { chat, about } => {
+                chat_settings::on_edit_about_result(self, chat, about, body);
+            }
+            PendingRpc::CheckChatUsername { chat, username } => {
+                chat_settings::on_check_username_result(self, chat, username, body);
+            }
+            PendingRpc::UpdateChatUsername { chat, username } => {
+                chat_settings::on_update_username_result(self, chat, username, body);
+            }
+            PendingRpc::TogglePreHistoryHidden { chat, visibility } => {
+                chat_settings::on_toggle_pre_history_result(self, chat, visibility, body, now_ms);
+            }
+            PendingRpc::ToggleSignatures { chat, options } => {
+                chat_settings::on_toggle_signatures_result(self, chat, options, body, now_ms);
+            }
+            PendingRpc::ToggleNoForwards { chat, protection } => {
+                chat_settings::on_toggle_no_forwards_result(self, chat, protection, body, now_ms);
+            }
+            PendingRpc::MigrateChat { chat } => {
+                chat_settings::on_migrate_chat_result(self, chat, body, now_ms);
+            }
+            PendingRpc::ChecklistMutation { action, .. } => {
+                checklists::on_mutation_result(self, action, body, now_ms);
             PendingRpc::DownloadPart { job_id } => match enums::upload::File::from_bytes(body) {
                 Ok(file) => self.media.on_download_result(job_id, file),
                 Err(err) => {
@@ -1557,6 +2118,68 @@ impl TelegramClient {
                     self.registered_push_token = Some(token);
                 }
             }
+            PendingRpc::CheckChatInvite { seq, hash } => {
+                deep_link_preview::on_check_chat_invite_result(self, seq, hash, body);
+            }
+            PendingRpc::ResolveDeepLink { seq, target } => {
+                deep_link_preview::on_resolved_deep_link(self, seq, *target, body);
+            }
+            PendingRpc::CheckStickerPack {
+                seq,
+                short_name,
+                kind,
+            } => {
+                deep_link_preview::on_check_sticker_pack_result(self, seq, short_name, kind, body);
+            }
+            PendingRpc::CheckFolderInvite { seq, slug } => {
+                deep_link_preview::on_check_folder_invite_result(self, seq, slug, body);
+            }
+            PendingRpc::CheckStoryLink {
+                seq,
+                username,
+                peer_chat,
+                story_id,
+            } => {
+                deep_link_preview::on_check_story_result(
+                    self, seq, username, peer_chat, story_id, body,
+                );
+            }
+            PendingRpc::StartBot { seq, peer_chat } => {
+                deep_link_preview::on_bot_started(self, seq, peer_chat, body, now_ms);
+            }
+            PendingRpc::InstallStickerPack { seq, short_name } => {
+                deep_link_preview::on_sticker_pack_installed(self, seq, &short_name, body);
+            }
+            PendingRpc::JoinFolderInvite { seq, slug } => {
+                deep_link_preview::on_folder_invite_joined(self, seq, &slug, body, now_ms);
+            }
+            PendingRpc::GetCommonChats { chat, seq, page } => {
+                extended_profile::on_common_chats_result(self, chat, seq, page, body);
+            }
+            PendingRpc::GetSavedMusic { chat, seq } => {
+                extended_profile::on_saved_music_result(self, chat, seq, body);
+            }
+            PendingRpc::SaveProfileMusic { doc_id, action } => {
+                extended_profile::on_save_music_result(self, doc_id, action, body);
+            }
+            PendingRpc::UploadContactProfilePhoto { user_id, action } => {
+                extended_profile::on_contact_photo_result(self, user_id, action, body);
+            }
+            PendingRpc::GetSelfExtendedProfile { seq } => {
+                extended_profile::on_self_extended_result(self, seq, body);
+            }
+            PendingRpc::UpdateBirthday { birthday } => {
+                extended_profile::on_update_birthday_result(self, birthday, body);
+            }
+            PendingRpc::UpdatePersonalChannel { summary } => {
+                extended_profile::on_update_personal_channel_result(self, *summary, body);
+            }
+            PendingRpc::UpdateAccountColor { target, next } => {
+                extended_profile::on_update_color_result(self, target, next, body);
+            }
+            PendingRpc::UpdateAccountEmojiStatus { next } => {
+                extended_profile::on_update_emoji_status_result(self, next, body);
+            }
         }
     }
 
@@ -1573,7 +2196,7 @@ impl TelegramClient {
                 return;
             }
             PendingRpc::ScheduleText { target, .. } => {
-                scheduled_text::failed(self, target.chat, format_rpc_error(&error));
+                scheduled_text::fail_for(self, target, format_rpc_error(&error));
                 return;
             }
             PendingRpc::Discussion(_) => {
@@ -1625,6 +2248,10 @@ impl TelegramClient {
                 log::warn!("messages.getDialogs failed: {error}");
                 self.status_banner = Some(format_rpc_error(&error));
                 self.mark_dirty();
+                return;
+            }
+            PendingRpc::SaveDraft(write) => {
+                write.failed(self);
                 return;
             }
             PendingRpc::DialogMark(request) => {
@@ -1681,7 +2308,11 @@ impl TelegramClient {
                 }
                 return;
             }
-            PendingRpc::SearchGlobal | PendingRpc::SearchContacts => {
+            PendingRpc::SearchGlobal | PendingRpc::CheckPublicPostSearch => {
+                global_search::failed(self, &error.message);
+                return;
+            }
+            PendingRpc::SearchContacts => {
                 sync::directory_error(self, &pending);
                 return;
             }
@@ -1698,14 +2329,88 @@ impl TelegramClient {
                 self.mark_dirty();
                 return;
             }
+            PendingRpc::LoadUnreadAlerts {
+                chat,
+                topic_id,
+                kind,
+                ..
+            } => {
+                unread_alerts::on_load_page_error(self, chat, topic_id, kind, &error);
+                return;
+            }
+            PendingRpc::ReadMessageContents {
+                chat,
+                topic_id,
+                message_id,
+            } => {
+                unread_alerts::on_read_contents_error(self, chat, topic_id, message_id, &error);
+                return;
+            }
+            PendingRpc::ReadAllUnreadAlerts {
+                chat,
+                topic_id,
+                kind,
+                ..
+            } => {
+                unread_alerts::on_read_all_error(self, chat, topic_id, kind, &error);
+                return;
+            }
             PendingRpc::GetFullUser { chat }
             | PendingRpc::GetFullChat { chat }
             | PendingRpc::GetFullChannelInfo { chat } => {
                 chat_info::finish_info_loading(self, chat);
                 return;
             }
+            PendingRpc::GetCommonChats { .. }
+            | PendingRpc::GetSavedMusic { .. }
+            | PendingRpc::UploadContactProfilePhoto { .. }
+            | PendingRpc::GetSelfExtendedProfile { .. }
+            | PendingRpc::SaveProfileMusic { .. }
+            | PendingRpc::UpdateBirthday { .. }
+            | PendingRpc::UpdatePersonalChannel { .. }
+            | PendingRpc::UpdateAccountColor { .. }
+            | PendingRpc::UpdateAccountEmojiStatus { .. }
+                if error.migrate_dc().is_some() =>
+            {
+                if let Some(target_dc) = error.migrate_dc() {
+                    auth::handle_migration_error(self, &pending, target_dc);
+                }
+                return;
+            }
+            PendingRpc::GetCommonChats { chat, seq, .. } => {
+                extended_profile::on_common_chats_failed(self, chat, seq, format_rpc_error(&error));
+                return;
+            }
+            PendingRpc::GetSavedMusic { chat, seq } => {
+                extended_profile::on_saved_music_error(self, chat, seq);
+                return;
+            }
+            PendingRpc::UploadContactProfilePhoto { user_id, .. } => {
+                extended_profile::on_contact_photo_error(self, user_id, &error);
+                return;
+            }
+            PendingRpc::GetSelfExtendedProfile { seq } => {
+                extended_profile::on_self_extended_error(self, seq, &error);
+                return;
+            }
+            PendingRpc::SaveProfileMusic { .. }
+            | PendingRpc::UpdateBirthday { .. }
+            | PendingRpc::UpdatePersonalChannel { .. }
+            | PendingRpc::UpdateAccountColor { .. }
+            | PendingRpc::UpdateAccountEmojiStatus { .. } => {
+                extended_profile::on_self_mutation_error(self, &error);
+                return;
+            }
             PendingRpc::LoadSharedMedia { chat, tab, before } => {
                 chat_info::finish_shared_loading(self, chat, tab, before);
+                return;
+            }
+            PendingRpc::ReportMessages { chat, message_ids } => {
+                reporting::on_message_report_error(self, chat, &message_ids, &error);
+                return;
+            }
+            PendingRpc::ReportPeer { chat, .. } => {
+                reporting::on_peer_report_error(self, chat, &error);
                 return;
             }
             PendingRpc::AccountBlock(request) => {
@@ -1715,10 +2420,37 @@ impl TelegramClient {
             PendingRpc::UpdateChannelMembership { .. }
             | PendingRpc::ClearChatHistory
             | PendingRpc::CreateChat
-            | PendingRpc::ResolveUsername { .. }
-            | PendingRpc::ImportChatInvite => {
+            | PendingRpc::ResolveUsername { .. } => {
                 self.status_banner = Some(format_rpc_error(&error));
                 self.mark_dirty();
+                return;
+            }
+            PendingRpc::Websites(_) => {
+                websites::failed(self);
+                return;
+            }
+            PendingRpc::ImportChatInvite { seq }
+            | PendingRpc::StartBot { seq, .. }
+            | PendingRpc::InstallStickerPack { seq, .. }
+            | PendingRpc::JoinFolderInvite { seq, .. }
+                if error.migrate_dc().is_none() =>
+            {
+                if self.deep_link_preview.is_open() {
+                    deep_link_preview::on_action_error(self, seq, &error);
+                } else if seq == self.deep_link_seq {
+                    self.status_banner = Some(format_rpc_error(&error));
+                    self.mark_dirty();
+                }
+                return;
+            }
+            PendingRpc::CheckChatInvite { seq, .. }
+            | PendingRpc::ResolveDeepLink { seq, .. }
+            | PendingRpc::CheckStickerPack { seq, .. }
+            | PendingRpc::CheckFolderInvite { seq, .. }
+            | PendingRpc::CheckStoryLink { seq, .. }
+                if error.migrate_dc().is_none() =>
+            {
+                deep_link_preview::on_load_error(self, seq, &error);
                 return;
             }
             PendingRpc::Devices(_) => {
@@ -1735,6 +2467,28 @@ impl TelegramClient {
             }
             PendingRpc::GetPollVotes { request_id, .. } => {
                 polls::on_poll_votes_rpc_error(self, request_id, &error);
+                return;
+            }
+            PendingRpc::GetChatSettings { chat } => {
+                chat_settings::on_full_settings_error(self, chat, &error);
+                return;
+            }
+            PendingRpc::CheckChatUsername { chat, username } => {
+                chat_settings::on_check_username_error(self, chat, username, &error);
+                return;
+            }
+            PendingRpc::EditChatTitle { chat, .. }
+            | PendingRpc::EditChatAbout { chat, .. }
+            | PendingRpc::UpdateChatUsername { chat, .. }
+            | PendingRpc::TogglePreHistoryHidden { chat, .. }
+            | PendingRpc::ToggleSignatures { chat, .. }
+            | PendingRpc::ToggleNoForwards { chat, .. }
+            | PendingRpc::MigrateChat { chat } => {
+                chat_settings::on_mutation_error(self, chat, &error);
+                return;
+            }
+            PendingRpc::ChecklistMutation { action, .. } => {
+                checklists::on_mutation_error(self, action, &error);
                 return;
             }
             PendingRpc::GetExportedChatInvites { chat, .. }
@@ -1778,6 +2532,18 @@ impl TelegramClient {
                 self.fail_history(chat, Some(topic_id), 0, &error);
                 return;
             }
+            PendingRpc::CreateForumTopic { .. }
+            | PendingRpc::EditForumTopic { .. }
+            | PendingRpc::PinForumTopic { .. }
+            | PendingRpc::ReorderPinnedForumTopics { .. }
+            | PendingRpc::DeleteForumTopic { .. } => {
+                if let Some(target_dc) = error.migrate_dc() {
+                    auth::handle_migration_error(self, &pending, target_dc);
+                } else {
+                    forum_manage::on_mutation_error(self, &error);
+                }
+                return;
+            }
             PendingRpc::GetChannelDifference { channel_id } => {
                 log::debug!(
                     "updates.getChannelDifference skipped for channel {channel_id}: {error}"
@@ -1801,8 +2567,16 @@ impl TelegramClient {
                 self.mark_dirty();
                 return;
             }
+            PendingRpc::GetFactCheck { chat, requests } => {
+                fact_check::on_fact_check_error(self, chat, &requests, &error);
+                return;
+            }
             PendingRpc::RequestCall | PendingRpc::AcceptCall | PendingRpc::ConfirmCall => {
                 voip::on_call_rpc_error(self, format_rpc_error(&error));
+                return;
+            }
+            PendingRpc::EditLiveLocation(_) => {
+                location_contact::on_edit_live_location_error(self, &error);
                 return;
             }
             _ => {}
@@ -1839,6 +2613,10 @@ impl TelegramClient {
                 {
                     msg.delivery = DeliveryState::Failed;
                 }
+            }
+            PendingRpc::EditLiveLocation(_) => {
+                location_contact::on_edit_live_location_error(self, &error);
+                return;
             }
             _ => {}
         }
@@ -2099,6 +2877,7 @@ impl TelegramClient {
                 pinned::snapshot(self, self.active_chat, self.topic_id());
             self.cached_snapshot.pinned_messages = pinned_messages;
             self.cached_snapshot.pinned_list = pinned_list;
+            self.cached_snapshot.report_flow = self.report_flow.clone();
             self.cached_snapshot
                 .saved_browser
                 .clone_from(&self.saved_browser);
@@ -2109,10 +2888,13 @@ impl TelegramClient {
             self.cached_snapshot.jump_target_message_id = self.jump_target_message_id;
             self.cached_snapshot.message_read_by = self.message_read_by.clone();
             self.cached_snapshot.poll_voters = self.poll_voters.clone();
+            self.cached_snapshot.unread_alerts =
+                unread_alerts::snapshot(self, self.active_chat, self.topic_id());
             let forum = self
                 .active_chat
                 .and_then(|chat| self.forum_topics.get(&chat.stable_key()));
             self.cached_snapshot.forum_paging = forum.map_or_default(crate::ForumList::paging);
+            self.cached_snapshot.forum_manage = forum_manage::snapshot_for_active(self);
             self.cached_snapshot.forum_topics =
                 forum.map_or_else(Vec::new, |topics| topics.rows().to_vec());
             if let Some(chat) = self.active_chat
@@ -2120,6 +2902,7 @@ impl TelegramClient {
             {
                 let now = cranpose_services::unix_time_secs() as i32;
                 for row in &mut self.cached_snapshot.forum_topics {
+                    row.mute_override = self.mutes.has_override(chat, row.id);
                     row.muted = self.mutes.muted(chat, Some(row.id), now);
                 }
             }
@@ -2255,6 +3038,9 @@ impl TelegramClient {
 
         if mask.intersects(DirtySlices::CHAT_INFO) {
             self.cached_snapshot.chat_info = self.chat_info.clone();
+            self.cached_snapshot
+                .chat_settings
+                .clone_from(&self.chat_settings);
             self.cached_snapshot.chat_invites = self.chat_invites.clone();
         }
 
@@ -2262,6 +3048,8 @@ impl TelegramClient {
             self.cached_snapshot.blocked = Arc::clone(&self.blocked);
             self.cached_snapshot.active_sessions = self.active_sessions.clone();
             self.cached_snapshot.sessions_loading = self.sessions_loading;
+            self.cached_snapshot.websites = Arc::clone(&self.websites);
+            self.cached_snapshot.self_extended_profile = self.self_extended_profile.clone();
         }
 
         if mask.intersects(DirtySlices::EXPRESSION) {
@@ -2278,6 +3066,9 @@ impl TelegramClient {
 
         if mask.intersects(DirtySlices::CALENDAR) {
             self.cached_snapshot.calendar = self.calendar.clone();
+        }
+        if mask.intersects(DirtySlices::DEEP_LINK) {
+            self.cached_snapshot.deep_link_preview = self.deep_link_preview.clone();
         }
         if mask.intersects(DirtySlices::DOWNLOADS) {
             self.cached_snapshot.downloads = self
@@ -2348,15 +3139,22 @@ fn empty_snapshot() -> AppSnapshot {
         member_directory: None,
         jump_target_message_id: None,
         chat_info: None,
+        report_flow: None,
+        chat_settings: crate::ChatSettingsState::default(),
         chat_invites: None,
         active_sessions: Vec::new(),
         sessions_loading: false,
+        websites: Arc::default(),
         blocked: Default::default(),
+        self_extended_profile: crate::SelfExtendedProfileState::default(),
         expression_picker: ExpressionPickerState::default(),
         message_read_by: None,
         poll_voters: None,
+        unread_alerts: UnreadAlertsState::default(),
+        deep_link_preview: crate::DeepLinkPreviewState::default(),
         forum_topics: Vec::new(),
         forum_paging: crate::ForumPaging::Complete,
+        forum_manage: crate::ForumManageState::default(),
         active_forum_topic_id: None,
         contact_search_results: Vec::new(),
         pending_export: None,

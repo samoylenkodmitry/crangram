@@ -26,7 +26,7 @@ use cranpose_coroflow::{Handle, StateFlowCollect, ViewModelStoreOwner, viewModel
 use crate::{
     data::AppServices,
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButtonWithModifier},
-    media_gallery::{MediaGalleryDialog, single_photo_gallery_item},
+    media_gallery::{MediaGalleryDialog, avatar_gallery_item},
     presentation::{
         AppEvent, AppMessages, InfoTabMode, MediaAction, MediaPlayerViewModel, SharedMediaViewModel,
     },
@@ -115,7 +115,21 @@ pub(crate) fn ChatInfoSlot(
         move || {
             let current = info.clone();
             ViewModelStoreOwner(move || {
-                ChatInfoContents(current.clone(), services, messages, media, palette);
+                let settings_vm = viewModel(current.chat, move |scope| {
+                    crate::presentation::ChatSettingsViewModel::new(
+                        scope,
+                        services.get().telegram.clone(),
+                    )
+                });
+                ChatInfoContents(
+                    current.clone(),
+                    settings_vm,
+                    services,
+                    messages,
+                    media,
+                    palette,
+                );
+                crate::chat_settings_dialog::ChatSettingsDialog(settings_vm, palette);
             });
         },
     );
@@ -124,6 +138,7 @@ pub(crate) fn ChatInfoSlot(
 #[composable]
 fn ChatInfoContents(
     info: ChatInfoView,
+    settings_vm: Handle<crate::presentation::ChatSettingsViewModel>,
     services: Handle<AppServices>,
     messages: Handle<AppMessages>,
     media: Handle<MediaPlayerViewModel>,
@@ -529,6 +544,41 @@ fn ChatInfoContents(
                                                     },
                                                 );
                                             }
+                                            let is_self_chat = matches!(
+                                                chat,
+                                                ChatId::User(uid)
+                                                    if services
+                                                        .get()
+                                                        .telegram
+                                                        .profile()
+                                                        .value()
+                                                        .is_some_and(|p| p.user_id == uid)
+                                            );
+                                            if !chat.is_secret() && !is_self_chat {
+                                                PillButton(
+                                                    "Report".to_string(),
+                                                    palette.surface,
+                                                    palette.danger_red,
+                                                    Modifier::empty().test_tag("info-report-btn"),
+                                                    move || {
+                                                        services.get().telegram.dispatch(
+                                                            ClientCommand::StartPeerReport(chat),
+                                                        );
+                                                    },
+                                                );
+                                            }
+                                            if !is_user && !chat.is_secret() {
+                                                PillButton(
+                                                    "Edit Settings".to_string(),
+                                                    palette.accent_soft,
+                                                    palette.accent_text,
+                                                    Modifier::empty()
+                                                        .test_tag("chat-info-edit-settings"),
+                                                    move || {
+                                                        settings_vm.get().on_open(chat);
+                                                    },
+                                                );
+                                            }
                                             if confirming {
                                                 PillButton(
                                                     "Confirm clear".to_string(),
@@ -829,6 +879,18 @@ fn ChatInfoContents(
                                     );
                                 }
 
+                                crate::chat_info_extended::ExtendedProfileSection(
+                                    Arc::clone(&info),
+                                    if expanded {
+                                        crate::chat_info_extended::ExtendedProfileMode::Expanded
+                                    } else {
+                                        crate::chat_info_extended::ExtendedProfileMode::Compact
+                                    },
+                                    services,
+                                    messages,
+                                    palette,
+                                );
+
                                 if !is_user && !chat.is_secret() {
                                     PillButton(
                                         "Invite Links & Requests".to_owned(),
@@ -1016,9 +1078,8 @@ fn ChatInfoContents(
     if show_avatar_gallery.get()
         && let Some(raw) = gallery_avatar_bytes.filter(|b| !b.is_empty())
     {
-        let item = single_photo_gallery_item(
+        let item = avatar_gallery_item(
             chat,
-            0,
             raw,
             gallery_title,
             gallery_username
