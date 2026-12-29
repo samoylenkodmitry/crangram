@@ -190,6 +190,7 @@ fn tapping_sender_forwarded_and_member_rows_opens_their_profiles() {
         active_tab: SharedMediaTab::Media,
         shared_loading: false,
         shared_older: None,
+        shared_through: None,
         shared_items: vec![],
         avatar_bytes: None,
         avatar_color: 3,
