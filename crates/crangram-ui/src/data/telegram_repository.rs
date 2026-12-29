@@ -199,6 +199,7 @@ struct TelegramRepositoryInner {
     blocked: MutableStateFlow<Arc<BlockedPeers>>,
     self_extended_profile: MutableStateFlow<crangram_client::SelfExtendedProfileState>,
     default_history_ttl: MutableStateFlow<crangram_client::DefaultHistoryTtlState>,
+    privacy_settings: MutableStateFlow<crangram_client::PrivacySettingsState>,
     expression_picker: MutableStateFlow<Arc<ExpressionPickerState>>,
     messages: MutableStateFlow<MessagesSlice>,
     call: MutableStateFlow<Option<VoipCallView>>,
@@ -238,6 +239,7 @@ impl TelegramRepository {
         let blocked = Arc::clone(&client.snapshot_ref().blocked);
         let self_extended_profile = client.snapshot_ref().self_extended_profile.clone();
         let default_history_ttl = client.snapshot_ref().default_history_ttl.clone();
+        let privacy_settings = client.snapshot_ref().privacy_settings.clone();
         let expression_picker = Arc::new(client.snapshot_ref().expression_picker.clone());
         let messages = messages_slice_from(client.snapshot_ref());
         let call = client.snapshot_ref().active_call.clone();
@@ -267,6 +269,7 @@ impl TelegramRepository {
                 blocked: MutableStateFlow::new(blocked),
                 self_extended_profile: MutableStateFlow::new(self_extended_profile),
                 default_history_ttl: MutableStateFlow::new(default_history_ttl),
+                privacy_settings: MutableStateFlow::new(privacy_settings),
                 expression_picker: MutableStateFlow::new(expression_picker),
                 messages: MutableStateFlow::new(messages),
                 call: MutableStateFlow::new(call),
@@ -307,6 +310,7 @@ impl TelegramRepository {
                 blocked: MutableStateFlow::new(Arc::clone(&initial.blocked)),
                 self_extended_profile: MutableStateFlow::new(initial.self_extended_profile.clone()),
                 default_history_ttl: MutableStateFlow::new(initial.default_history_ttl.clone()),
+                privacy_settings: MutableStateFlow::new(initial.privacy_settings.clone()),
                 expression_picker: MutableStateFlow::new(Arc::new(
                     initial.expression_picker.clone(),
                 )),
@@ -456,6 +460,9 @@ impl TelegramRepository {
             self.inner
                 .default_history_ttl
                 .set(snap.default_history_ttl.clone());
+            self.inner
+                .privacy_settings
+                .set(snap.privacy_settings.clone());
         }
         if dirty.intersects(DirtySlices::EXPRESSION) {
             self.inner
@@ -566,6 +573,10 @@ impl TelegramRepository {
     pub(crate) fn report_flow(&self) -> StateFlow<Option<ReportFlow>> {
         self.inner.report_flow.as_state_flow()
     }
+    pub(crate) fn privacy_settings(&self) -> StateFlow<crangram_client::PrivacySettingsState> {
+        self.inner.privacy_settings.as_state_flow()
+    }
+
     pub(crate) fn sessions(&self) -> StateFlow<SessionsSlice> {
         self.inner.sessions.as_state_flow()
     }

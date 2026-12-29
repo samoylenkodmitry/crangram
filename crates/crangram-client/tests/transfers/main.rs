@@ -43,6 +43,7 @@ mod global_search;
 mod history_cleanup;
 mod location_contact;
 mod polls;
+mod privacy;
 mod saved_sources;
 mod topic_actions;
 mod topic_links;

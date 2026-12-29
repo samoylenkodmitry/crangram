@@ -1659,6 +1659,8 @@ pub struct AppSnapshot {
     pub self_extended_profile: crate::SelfExtendedProfileState,
     /// Account-wide default auto-delete timer for newly started chats.
     pub default_history_ttl: crate::DefaultHistoryTtlState,
+    /// Account privacy rules and per-peer exceptions (`A06`).
+    pub privacy_settings: crate::PrivacySettingsState,
     /// Installed sticker sets and saved GIFs for the composer picker.
     pub expression_picker: ExpressionPickerState,
     /// Group read-by receipts for the currently inspected outgoing message.
@@ -2602,4 +2604,10 @@ pub enum ClientCommand {
     LoadSavedContacts,
     /// Deletes all previously synced phone contacts from Telegram's servers (`contacts.resetSaved`).
     DeleteSyncedContacts,
+    /// Loads all seven account privacy categories (`account.getPrivacy`).
+    LoadPrivacySettings,
+    /// Refreshes one account privacy category (`account.getPrivacy`).
+    LoadPrivacySetting(crate::PrivacySettingKind),
+    /// Updates one account privacy category and its per-peer exceptions (`account.setPrivacy`).
+    SetPrivacySetting(crate::PrivacyRuleUpdate),
 }

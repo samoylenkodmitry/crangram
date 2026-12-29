@@ -58,6 +58,7 @@ pub(crate) struct SettingsViewModel {
     page: MutableStateFlow<super::SettingsPage>,
     showing_folders: MutableStateFlow<bool>,
     contacts_import_error: MutableStateFlow<Option<String>>,
+    showing_privacy: MutableStateFlow<bool>,
     _scope: MainScope,
 }
 
@@ -87,6 +88,7 @@ impl SettingsViewModel {
             page: MutableStateFlow::new(super::SettingsPage::Overview),
             showing_folders: MutableStateFlow::new(false),
             contacts_import_error: MutableStateFlow::new(None),
+            showing_privacy: MutableStateFlow::new(false),
             telegram,
             appearance: services.appearance.clone(),
             inactivity_editor: MutableStateFlow::new(InactivityEditor::Closed),
@@ -187,6 +189,80 @@ impl SettingsViewModel {
 
     pub(crate) fn on_reorder_folders(&self, order: Vec<i32>) {
         self.telegram.dispatch(ClientCommand::ReorderFolders(order));
+    }
+
+    pub(crate) fn showing_privacy(&self) -> StateFlow<bool> {
+        self.showing_privacy.as_state_flow()
+    }
+
+    pub(crate) fn privacy_settings(&self) -> StateFlow<crangram_client::PrivacySettingsState> {
+        self.telegram.privacy_settings()
+    }
+
+    pub(crate) fn dialogs_slice(&self) -> StateFlow<crate::data::DialogsSlice> {
+        self.telegram.dialogs()
+    }
+
+    /// Keep server exceptions available even after a dialog or contact disappears locally.
+    pub(crate) fn privacy_choices(
+        rule: &crangram_client::PrivacyRuleView,
+        dialogs: &crate::data::DialogsSlice,
+    ) -> Vec<crangram_client::PrivacyPeerEntry> {
+        use crangram_client::PrivacyPeerEntry;
+        let mut seen = std::collections::HashSet::new();
+        let mut rows = Vec::new();
+        let mut add = |id, is_chat, name: &str| {
+            if seen.insert((is_chat, id)) {
+                rows.push(PrivacyPeerEntry {
+                    id,
+                    is_chat,
+                    name: name.to_owned(),
+                });
+            }
+        };
+        for entry in rule
+            .always_allow_users
+            .iter()
+            .chain(&rule.never_allow_users)
+            .chain(&rule.always_allow_chats)
+            .chain(&rule.never_allow_chats)
+        {
+            add(entry.id, entry.is_chat, &entry.name);
+        }
+        for contact in dialogs.contacts.iter() {
+            add(contact.user_id, false, &contact.name);
+        }
+        for dialog in dialogs.dialogs.iter() {
+            match dialog.id {
+                ChatId::User(id) => add(id, false, &dialog.title),
+                ChatId::Group(id) | ChatId::Channel(id) => add(id, true, &dialog.title),
+                ChatId::Secret(_) => {}
+            }
+        }
+        rows
+    }
+
+    pub(crate) fn on_open_privacy(&self) {
+        self.showing_privacy.set(true);
+        self.on_load_privacy_settings();
+    }
+
+    pub(crate) fn on_close_privacy(&self) {
+        self.showing_privacy.set(false);
+    }
+
+    pub(crate) fn on_load_privacy_settings(&self) {
+        self.telegram.dispatch(ClientCommand::LoadPrivacySettings);
+    }
+
+    pub(crate) fn on_load_privacy_setting(&self, kind: crangram_client::PrivacySettingKind) {
+        self.telegram
+            .dispatch(ClientCommand::LoadPrivacySetting(kind));
+    }
+
+    pub(crate) fn on_set_privacy_setting(&self, update: crangram_client::PrivacyRuleUpdate) {
+        self.telegram
+            .dispatch(ClientCommand::SetPrivacySetting(update));
     }
 
     pub(crate) fn blocked(&self) -> StateFlow<Arc<BlockedPeers>> {

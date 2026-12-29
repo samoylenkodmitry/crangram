@@ -36,6 +36,7 @@ mod notifications;
 mod outgoing;
 mod pinned;
 mod polls;
+mod privacy;
 mod reporting;
 mod scheduled;
 mod scheduled_text;
@@ -193,6 +194,12 @@ pub(crate) enum PendingRpc {
         order: Vec<i32>,
     },
     GetContacts,
+    GetPrivacy {
+        kind: crate::PrivacySettingKind,
+    },
+    SetPrivacy {
+        kind: crate::PrivacySettingKind,
+    },
     Saved(saved::Request),
     ReadSavedTags {
         id: i32,
@@ -621,6 +628,8 @@ pub struct TelegramClient {
     pub(crate) sessions_loading: bool,
     websites: Arc<crate::WebsiteAccess>,
     pub(crate) blocked: Arc<crate::model::BlockedPeers>,
+    pub(crate) privacy_settings: crate::PrivacySettingsState,
+    pub(crate) privacy_peer_cache: HashMap<i64, enums::InputUser>,
     pub(crate) expression_picker: ExpressionPickerState,
     pub(crate) message_read_by: Option<MessageReadByState>,
     pub(crate) unread_alerts: HashMap<UnreadAlertScope, UnreadAlertBucket>,
@@ -880,6 +889,8 @@ impl TelegramClient {
             sessions_loading: false,
             websites: Arc::default(),
             blocked: Default::default(),
+            privacy_settings: crate::PrivacySettingsState::default(),
+            privacy_peer_cache: HashMap::new(),
             expression_picker: ExpressionPickerState::default(),
             message_read_by: None,
             unread_alerts: HashMap::new(),
@@ -1635,6 +1646,9 @@ impl TelegramClient {
             ClientCommand::DeleteSyncedContacts => {
                 contacts_manage::handle_delete_synced_contacts(self);
             }
+            ClientCommand::LoadPrivacySettings => privacy::handle_load_all(self),
+            ClientCommand::LoadPrivacySetting(kind) => privacy::handle_load_one(self, kind),
+            ClientCommand::SetPrivacySetting(update) => privacy::handle_set_privacy(self, update),
         }
         DispatchFeedback::Handled
     }
@@ -1793,6 +1807,7 @@ impl TelegramClient {
                 deep_link_preview::on_disconnect(self);
                 extended_profile::on_disconnect(self);
                 contacts_manage::on_disconnect(self);
+                privacy::on_disconnect(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
                 self.dialogs_loading = false;
@@ -1863,6 +1878,8 @@ impl TelegramClient {
                 folders::on_folders_reordered(self, order, body);
             }
             PendingRpc::GetContacts => sync::on_contacts(self, body),
+            PendingRpc::GetPrivacy { kind } => privacy::on_get_privacy_result(self, kind, body),
+            PendingRpc::SetPrivacy { kind } => privacy::on_set_privacy_result(self, kind, body),
             PendingRpc::Saved(job) => saved::receive(self, job, body),
             PendingRpc::ReadSavedTags { id, emoji } => saved::update_tag(self, id, emoji, body),
             PendingRpc::WriteSavedTags(_) => sync::handle_updates_bytes(self, body, now_ms),
@@ -2621,6 +2638,14 @@ impl TelegramClient {
                 contacts_manage::on_reset_saved_error(self, &error);
                 return;
             }
+            PendingRpc::GetPrivacy { .. } => {
+                privacy::on_get_privacy_error(self, &error);
+                return;
+            }
+            PendingRpc::SetPrivacy { .. } => {
+                privacy::on_set_privacy_error(self, &error);
+                return;
+            }
             PendingRpc::GetAllStickers
             | PendingRpc::GetStickerSet { .. }
             | PendingRpc::GetSavedGifs => {
@@ -3188,6 +3213,9 @@ impl TelegramClient {
             self.cached_snapshot.websites = Arc::clone(&self.websites);
             self.cached_snapshot.self_extended_profile = self.self_extended_profile.clone();
             self.cached_snapshot.default_history_ttl = self.default_history_ttl.clone();
+            self.cached_snapshot
+                .privacy_settings
+                .clone_from(&self.privacy_settings);
         }
 
         if mask.intersects(DirtySlices::EXPRESSION) {
@@ -3288,6 +3316,7 @@ fn empty_snapshot() -> AppSnapshot {
         blocked: Default::default(),
         self_extended_profile: crate::SelfExtendedProfileState::default(),
         default_history_ttl: crate::DefaultHistoryTtlState::default(),
+        privacy_settings: crate::PrivacySettingsState::default(),
         expression_picker: ExpressionPickerState::default(),
         message_read_by: None,
         poll_voters: None,
