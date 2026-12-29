@@ -215,6 +215,7 @@ pub(crate) enum PendingRpc {
         topic_id: i32,
     },
     SearchGlobal,
+    CheckPublicPostSearch,
     SendText {
         chat: ChatId,
         random_id: i64,
@@ -683,6 +684,7 @@ impl TelegramClient {
             ClientCommand::SearchScoped { query, filters } => {
                 global_search::start(self, query, filters);
             }
+            ClientCommand::ConfirmPublicPostSearch(query) => global_search::confirm(self, &query),
             ClientCommand::LoadMoreGlobal(cursor) => global_search::more(self, cursor),
             ClientCommand::OpenSearchChat(chat) => search_history::open(self, chat),
             ClientCommand::ForgetRecentSearch(chat) => search_history::forget(self, chat),
@@ -1263,6 +1265,7 @@ impl TelegramClient {
                 chat_info::on_channel_membership_updated(self, chat, action, body, now_ms);
             }
             PendingRpc::SearchGlobal => global_search::receive(self, body),
+            PendingRpc::CheckPublicPostSearch => global_search::allowance(self, body),
             PendingRpc::SendText { chat, random_id } => {
                 messaging::on_sent_message(self, chat, random_id, body, now_ms);
             }
@@ -1461,7 +1464,11 @@ impl TelegramClient {
                 }
                 return;
             }
-            PendingRpc::SearchGlobal | PendingRpc::SearchContacts => {
+            PendingRpc::SearchGlobal | PendingRpc::CheckPublicPostSearch => {
+                global_search::failed(self, &error.message);
+                return;
+            }
+            PendingRpc::SearchContacts => {
                 sync::directory_error(self, &pending);
                 return;
             }

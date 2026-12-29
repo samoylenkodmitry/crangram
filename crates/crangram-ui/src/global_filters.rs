@@ -1,8 +1,8 @@
 //! Server filters for the search field in the chat list.
 use crangram_client::{GlobalFilters, SearchFolder, SearchKind, SearchPeers};
 use cranpose::prelude::{
-    Column, ColumnSpec, LinearArrangement, Modifier, Row, RowSpec, ScrollState, composable,
-    local_focus_manager, remember, rememberMutableStateOf,
+    Column, ColumnSpec, LinearArrangement, Modifier, Row, RowSpec, ScrollState, Text,
+    VerticalAlignment, composable, local_focus_manager, remember, rememberMutableStateOf,
 };
 use cranpose_coroflow::Handle;
 
@@ -11,7 +11,7 @@ use crate::{
     schedule_picker::PickerDialog,
     search_dates::{DateRange, range},
     search_filters::{FilterRow, KINDS},
-    theme::CrangramPalette,
+    theme::{CrangramPalette, text_style},
     widgets::PillButton,
 };
 
@@ -55,6 +55,35 @@ pub(crate) fn GlobalFiltersBar(
     palette: CrangramPalette,
     vm: Handle<DialogListViewModel>,
 ) {
+    if filters.peers == SearchPeers::PublicPosts {
+        Row(
+            Modifier::empty()
+                .fill_max_width()
+                .padding_symmetric(10.0, 4.0),
+            RowSpec::new()
+                .horizontal_arrangement(LinearArrangement::SpacedBy(12.0))
+                .vertical_alignment(VerticalAlignment::CenterVertically),
+            move || {
+                PillButton(
+                    "My chats".into(),
+                    palette.surface,
+                    palette.accent_text,
+                    Modifier::empty().test_tag("global-reset"),
+                    move || vm.get().on_filters(GlobalFilters::default()),
+                );
+                Text(
+                    "Public posts",
+                    Modifier::empty().weight(1.0),
+                    text_style(
+                        16.0,
+                        cranpose::text::FontWeight::SEMI_BOLD,
+                        palette.text_primary,
+                    ),
+                );
+            },
+        );
+        return;
+    }
     let picker = rememberMutableStateOf(|| None::<Picker>);
     let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
     let focus = local_focus_manager().current();
@@ -92,6 +121,20 @@ pub(crate) fn GlobalFiltersBar(
                     filters.folder != SearchFolder::All,
                 ),
             ] {
+                if which == Picker::Folder {
+                    PillButton(
+                        "Posts".into(),
+                        palette.surface,
+                        palette.accent_text,
+                        Modifier::empty()
+                            .test_tag("global-posts")
+                            .content_description("Search public posts"),
+                        move || {
+                            let _ = focus.clear_focus();
+                            vm.get().on_filters(GlobalFilters::public_posts());
+                        },
+                    );
+                }
                 PillButton(
                     name,
                     if active {

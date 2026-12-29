@@ -15,7 +15,8 @@ mod forum_list;
 pub use forum_list::{ForumList, ForumPaging, ForumRequest};
 mod global_search;
 pub use global_search::{
-    GlobalCursor, GlobalFilters, GlobalHit, GlobalSearch, SearchFolder, SearchPeers,
+    GlobalCursor, GlobalFilters, GlobalHit, GlobalSearch, PublicPostPrompt, SearchFolder,
+    SearchPeers,
 };
 mod history_day;
 pub use history_day::{HistoryDay, SearchDates};

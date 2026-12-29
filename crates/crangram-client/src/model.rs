@@ -1490,6 +1490,8 @@ pub enum ClientCommand {
         /// Restrictions that apply to every page.
         filters: crate::GlobalFilters,
     },
+    /// Spend one free public post search slot for this exact query.
+    ConfirmPublicPostSearch(String),
     /// Continue the current result set at its exact server cursor.
     LoadMoreGlobal(crate::GlobalCursor),
     /// Open a chat picked by name or from recent search history.
