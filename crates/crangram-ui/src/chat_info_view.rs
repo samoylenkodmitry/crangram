@@ -28,9 +28,10 @@ use crate::{
     data::AppServices,
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButtonWithModifier},
     media_gallery::{MediaGalleryDialog, avatar_gallery_item},
+    member_actions_dialog::MemberActionsDialog,
     presentation::{
         AdminLogViewModel, AppEvent, AppMessages, InfoTabMode, MediaAction, MediaPlayerViewModel,
-        NotifySettingsViewModel, SharedMediaViewModel,
+        MemberActionsViewModel, NotifySettingsViewModel, SharedMediaViewModel,
     },
     theme::{CrangramPalette, text_style},
     widgets::{
@@ -156,6 +157,10 @@ fn ChatInfoContents(
         crate::presentation::GroupModerationViewModel::new(scope, services.get().telegram.clone())
     });
     crate::group_moderation_dialog::GroupModerationDialog(mod_vm, palette);
+    let member_actions_vm = viewModel(info.chat, move |scope| {
+        MemberActionsViewModel::new(scope, services.get().telegram.clone())
+    });
+    MemberActionsDialog(member_actions_vm, services, palette);
     let confirm_clear = rememberMutableStateOf(|| false);
     let show_avatar_gallery = rememberMutableStateOf(|| false);
     let profile = viewModel(info.chat, move |scope| {
@@ -432,6 +437,22 @@ fn ChatInfoContents(
                                                         String::new(),
                                                         crangram_client::AdminLogFilter::all(),
                                                         Vec::new(),
+                                                    );
+                                                },
+                                            );
+                                        }
+                                        if !is_user && !chat.is_secret() {
+                                            GlassVerticalDivider(palette, 26.0);
+                                            ProfileAction(
+                                                IconKind::Search,
+                                                "Members",
+                                                "chat-info-members-manage",
+                                                palette,
+                                                move || {
+                                                    member_actions_vm.get().on_search(
+                                                        chat,
+                                                        crangram_client::MemberSearchFilter::AllMembers,
+                                                        String::new(),
                                                     );
                                                 },
                                             );

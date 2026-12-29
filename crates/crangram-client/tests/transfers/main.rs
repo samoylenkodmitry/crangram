@@ -43,6 +43,7 @@ mod invite_links;
 mod instant_view;
 mod group_moderation;
 mod peer_mentions;
+mod member_actions;
 mod polls;
 mod profile_media;
 mod saved_sources;

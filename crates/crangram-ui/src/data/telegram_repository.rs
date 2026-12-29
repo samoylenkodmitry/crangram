@@ -202,6 +202,7 @@ struct TelegramRepositoryInner {
     chat_invites: MutableStateFlow<Option<crangram_client::ChatInvitesState>>,
     admin_log: MutableStateFlow<crangram_client::AdminLogState>,
     group_moderation: MutableStateFlow<crangram_client::GroupModerationState>,
+    member_actions: MutableStateFlow<crangram_client::MemberActionsState>,
     sessions: MutableStateFlow<SessionsSlice>,
     blocked: MutableStateFlow<Arc<BlockedPeers>>,
     self_extended_profile: MutableStateFlow<crangram_client::SelfExtendedProfileState>,
@@ -251,6 +252,7 @@ impl TelegramRepository {
         let chat_invites = client.snapshot_ref().chat_invites.clone();
         let admin_log = client.snapshot_ref().admin_log.clone();
         let group_moderation = client.snapshot_ref().group_moderation.clone();
+        let member_actions = client.snapshot_ref().member_actions.clone();
         let sessions = sessions_slice_from(client.snapshot_ref());
         let blocked = Arc::clone(&client.snapshot_ref().blocked);
         let self_extended_profile = client.snapshot_ref().self_extended_profile.clone();
@@ -289,6 +291,7 @@ impl TelegramRepository {
                 chat_invites: MutableStateFlow::new(chat_invites),
                 admin_log: MutableStateFlow::new(admin_log),
                 group_moderation: MutableStateFlow::new(group_moderation),
+                member_actions: MutableStateFlow::new(member_actions),
                 sessions: MutableStateFlow::new(sessions),
                 blocked: MutableStateFlow::new(blocked),
                 self_extended_profile: MutableStateFlow::new(self_extended_profile),
@@ -338,6 +341,7 @@ impl TelegramRepository {
                 chat_invites: MutableStateFlow::new(initial.chat_invites.clone()),
                 admin_log: MutableStateFlow::new(initial.admin_log.clone()),
                 group_moderation: MutableStateFlow::new(initial.group_moderation.clone()),
+                member_actions: MutableStateFlow::new(initial.member_actions.clone()),
                 sessions: MutableStateFlow::new(sessions_slice_from(&initial)),
                 blocked: MutableStateFlow::new(Arc::clone(&initial.blocked)),
                 self_extended_profile: MutableStateFlow::new(initial.self_extended_profile.clone()),
@@ -485,6 +489,7 @@ impl TelegramRepository {
             self.inner
                 .group_moderation
                 .set(snap.group_moderation.clone());
+            self.inner.member_actions.set(snap.member_actions.clone());
         }
         if dirty.intersects(DirtySlices::ACCOUNT_SETTINGS) {
             self.inner.blocked.set(Arc::clone(&snap.blocked));
@@ -614,6 +619,10 @@ impl TelegramRepository {
 
     pub(crate) fn group_moderation(&self) -> StateFlow<crangram_client::GroupModerationState> {
         self.inner.group_moderation.as_state_flow()
+    }
+
+    pub(crate) fn member_actions(&self) -> StateFlow<crangram_client::MemberActionsState> {
+        self.inner.member_actions.as_state_flow()
     }
 
     pub(crate) fn blocked(&self) -> StateFlow<Arc<BlockedPeers>> {

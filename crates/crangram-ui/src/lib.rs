@@ -50,6 +50,7 @@ mod media_album;
 mod media_cards;
 mod media_gallery;
 mod media_player;
+mod member_actions_dialog;
 mod message_content;
 mod message_selection;
 mod message_view;

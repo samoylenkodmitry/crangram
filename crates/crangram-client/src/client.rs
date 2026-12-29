@@ -33,6 +33,7 @@ mod group_moderation;
 mod jump_date;
 mod location_contact;
 mod mentions;
+mod member_actions;
 mod messaging;
 mod mutes;
 mod notifications;
@@ -621,6 +622,15 @@ pub(crate) enum PendingRpc {
         duration: crate::SnoozeDuration,
         until: i32,
     },
+    SearchGroupMembers(Box<member_actions::MemberQueryPending>),
+    InviteMembers {
+        chat: ChatId,
+        user_ids: Vec<i64>,
+    },
+    RemoveGroupMember {
+        chat: ChatId,
+        user_id: i64,
+    },
     SendMedia {
         chat: ChatId,
         random_id: i64,
@@ -782,6 +792,10 @@ pub struct TelegramClient {
     pub(crate) admin_log_load_gen: u64,
     pub(crate) group_moderation: crate::GroupModerationState,
     pub(crate) moderation_user_cache: HashMap<i64, i64>,
+    pub(crate) member_actions: crate::MemberActionsState,
+    pub(crate) member_actions_user_cache: HashMap<i64, i64>,
+    pub(crate) member_actions_search_seq: u64,
+    pub(crate) member_actions_creator_id: Option<i64>,
     pub(crate) active_sessions: Vec<ActiveSessionSummary>,
     pub(crate) sessions_loading: bool,
     websites: Arc<crate::WebsiteAccess>,
@@ -1058,6 +1072,10 @@ impl TelegramClient {
             admin_log_load_gen: 0,
             group_moderation: crate::GroupModerationState::default(),
             moderation_user_cache: HashMap::new(),
+            member_actions: crate::MemberActionsState::default(),
+            member_actions_user_cache: HashMap::new(),
+            member_actions_search_seq: 0,
+            member_actions_creator_id: None,
             active_sessions: Vec::new(),
             sessions_loading: false,
             websites: Arc::default(),
@@ -2129,6 +2147,32 @@ impl TelegramClient {
             ClientCommand::SnoozeDialog { chat, duration } => {
                 archive_snooze::handle_snooze_dialog(self, chat, duration);
             }
+            ClientCommand::SearchGroupMembers {
+                chat,
+                filter,
+                query,
+            } => {
+                member_actions::handle_open_or_search(self, chat, filter, query);
+            }
+            ClientCommand::LoadMoreGroupMembers { chat } => {
+                member_actions::handle_load_more(self, chat);
+            }
+            ClientCommand::CloseGroupMembers => member_actions::handle_close(self),
+            ClientCommand::InviteGroupMembers { chat, user_ids } => {
+                member_actions::handle_invite_members(self, chat, user_ids);
+            }
+            ClientCommand::RemoveGroupMember {
+                chat,
+                user_id,
+                revoke_history,
+            } => {
+                let mode = if revoke_history {
+                    member_actions::RemoveHistoryMode::RevokeHistory
+                } else {
+                    member_actions::RemoveHistoryMode::KeepHistory
+                };
+                member_actions::handle_remove_member(self, chat, user_id, mode);
+            }
         }
     }
 
@@ -2293,6 +2337,7 @@ impl TelegramClient {
                 group_moderation::on_disconnect(self);
                 profile_media::on_disconnect(self);
                 archive_snooze::on_disconnect(self);
+                member_actions::on_disconnect(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
                 self.dialogs_loading = false;
@@ -2751,6 +2796,15 @@ impl TelegramClient {
                 until,
             } => {
                 archive_snooze::on_snooze_dialog_result(self, chat, duration, until, body);
+            }
+            PendingRpc::SearchGroupMembers(pending) => {
+                member_actions::on_search_result(self, *pending, body);
+            }
+            PendingRpc::InviteMembers { chat, user_ids } => {
+                member_actions::on_invite_members_result(self, chat, user_ids, body, now_ms);
+            }
+            PendingRpc::RemoveGroupMember { chat, user_id } => {
+                member_actions::on_remove_member_result(self, chat, user_id, body, now_ms);
             }
             PendingRpc::DownloadPart { job_id } => match enums::upload::File::from_bytes(body) {
                 Ok(file) => self.media.on_download_result(job_id, file),
@@ -3398,6 +3452,18 @@ impl TelegramClient {
                 archive_snooze::on_snooze_dialog_error(self, &error);
                 return;
             }
+            PendingRpc::SearchGroupMembers(pending) => {
+                member_actions::on_search_error(self, *pending, &error);
+                return;
+            }
+            PendingRpc::InviteMembers { chat, user_ids } => {
+                member_actions::on_invite_members_error(self, chat, user_ids, &error);
+                return;
+            }
+            PendingRpc::RemoveGroupMember { chat, .. } => {
+                member_actions::on_remove_member_error(self, chat, &error);
+                return;
+            }
             PendingRpc::GetAllStickers
             | PendingRpc::GetStickerSet { .. }
             | PendingRpc::GetSavedGifs => {
@@ -4013,6 +4079,8 @@ impl TelegramClient {
             self.cached_snapshot.admin_log = self.admin_log.clone();
                 .group_moderation
                 .clone_from(&self.group_moderation);
+                .member_actions
+                .clone_from(&self.member_actions);
         }
 
         if mask.intersects(DirtySlices::ACCOUNT_SETTINGS) {
@@ -4130,6 +4198,7 @@ fn empty_snapshot() -> AppSnapshot {
         chat_invites: None,
         admin_log: crate::AdminLogState::default(),
         group_moderation: crate::GroupModerationState::default(),
+        member_actions: crate::MemberActionsState::default(),
         active_sessions: Vec::new(),
         sessions_loading: false,
         websites: Arc::default(),
