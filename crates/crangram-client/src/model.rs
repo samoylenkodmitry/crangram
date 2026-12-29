@@ -1191,6 +1191,8 @@ pub struct ChatInfoView {
     pub shared_through: Option<crate::HistoryDay>,
     /// Shared content items for `active_tab`.
     pub shared_items: Vec<SharedMediaItem>,
+    /// Permission-aware history deletion and auto-delete timer capabilities for this chat.
+    pub history_cleanup: crate::HistoryCleanupCapabilities,
     /// Optional avatar bytes.
     pub avatar_bytes: Option<SharedBytes>,
     /// Fallback avatar palette index.
@@ -1649,6 +1651,8 @@ pub struct AppSnapshot {
     pub blocked: Arc<BlockedPeers>,
     /// Logged-in user's extended profile editor state (`D07`).
     pub self_extended_profile: crate::SelfExtendedProfileState,
+    /// Account-wide default auto-delete timer for newly started chats.
+    pub default_history_ttl: crate::DefaultHistoryTtlState,
     /// Installed sticker sets and saved GIFs for the composer picker.
     pub expression_picker: ExpressionPickerState,
     /// Group read-by receipts for the currently inspected outgoing message.
@@ -2234,6 +2238,19 @@ pub enum ClientCommand {
     ReportBack,
     /// Closes the active report flow and cancels any pending report request.
     CloseReport,
+    /// Deletes full or UTC date-range chat history with permission-aware audience selection.
+    DeleteChatHistory(crate::HistoryDeleteRequest),
+    /// Updates the per-chat automatic message deletion timer (`messages.setHistoryTTL`, seconds; `0` = off).
+    SetChatHistoryTtl {
+        /// Target conversation.
+        chat: ChatId,
+        /// Auto-delete period in seconds (`0` disables auto-delete).
+        period: i32,
+    },
+    /// Fetches the account-wide default auto-delete timer (`messages.getDefaultHistoryTTL`).
+    LoadDefaultHistoryTtl,
+    /// Saves the account-wide default auto-delete timer (`messages.setDefaultHistoryTTL`, seconds; `0` = off).
+    SetDefaultHistoryTtl(i32),
     /// Creates a new cloud group chat with optional initial contacts.
     CreateGroup {
         /// Group title.

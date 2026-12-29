@@ -35,6 +35,7 @@ mod glass;
 mod glass_panel;
 mod global_filters;
 mod header_blur;
+mod history_cleanup_dialog;
 mod icons;
 mod list_actions;
 mod live_glass;

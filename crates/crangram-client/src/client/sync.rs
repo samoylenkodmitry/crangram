@@ -554,6 +554,7 @@ fn ingest_dialog_entries(
         };
         let chat_id = peer_to_chat_id(&raw.peer);
         let key = chat_id.stable_key();
+        super::history_cleanup::record_peer_ttl(c, chat_id, raw.ttl_period);
         c.dialog_read_inbox_max_id
             .insert(key, raw.read_inbox_max_id);
         if let ChatId::Channel(cid) = chat_id
@@ -1141,6 +1142,10 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
                 c.mark_dirty_slices(DirtySlices::BANNER);
             }
             super::devices::load(c);
+        }
+        enums::Update::PeerHistoryTtl(u) => {
+            super::history_cleanup::record_peer_ttl(c, peer_to_chat_id(&u.peer), u.ttl_period);
+            c.mark_dirty();
         }
         enums::Update::DialogPinned(u) => {
             if let enums::DialogPeer::DialogPeer(dp) = &u.peer {

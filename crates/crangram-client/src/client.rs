@@ -24,6 +24,7 @@ mod file_reference;
 mod forum_manage;
 mod forwarding;
 mod global_search;
+mod history_cleanup;
 mod jump_date;
 mod location_contact;
 mod messaging;
@@ -295,7 +296,30 @@ pub(crate) enum PendingRpc {
         chat: ChatId,
         action: ChannelMembershipAction,
     },
-    ClearChatHistory,
+    DeleteMessagesHistory {
+        chat: ChatId,
+        scope: crate::HistoryDeleteScope,
+        audience: crate::HistoryDeleteAudience,
+        max_id: i32,
+        page: u8,
+    },
+    DeleteChannelHistory {
+        chat: ChatId,
+        audience: crate::HistoryDeleteAudience,
+        max_id: i32,
+    },
+    FlushSecretHistory {
+        chat_id: i32,
+        snapshot_ids: Vec<i64>,
+    },
+    SetChatHistoryTtl {
+        chat: ChatId,
+        period: i32,
+    },
+    GetDefaultHistoryTtl,
+    SetDefaultHistoryTtl {
+        period: i32,
+    },
     ReportMessages {
         chat: ChatId,
         message_ids: Vec<i32>,
@@ -570,6 +594,8 @@ pub struct TelegramClient {
     pub(crate) chat_info: Option<ChatInfoView>,
     pub(crate) report_flow: Option<crate::ReportFlow>,
     pub(crate) report_history: Vec<crate::ReportStep>,
+    pub(crate) peer_history_ttl: HashMap<i64, i32>,
+    pub(crate) default_history_ttl: crate::DefaultHistoryTtlState,
     pub(crate) active_sessions: Vec<ActiveSessionSummary>,
     pub(crate) sessions_loading: bool,
     websites: Arc<crate::WebsiteAccess>,
@@ -823,6 +849,8 @@ impl TelegramClient {
             chat_info: None,
             report_flow: None,
             report_history: Vec::new(),
+            peer_history_ttl: HashMap::new(),
+            default_history_ttl: crate::DefaultHistoryTtlState::default(),
             active_sessions: Vec::new(),
             sessions_loading: false,
             websites: Arc::default(),
@@ -1169,7 +1197,19 @@ impl TelegramClient {
                 chat_info::handle_update_channel_membership(self, chat, action);
             }
             ClientCommand::ClearChatHistory(chat) => {
-                chat_info::handle_clear_chat_history(self, chat);
+                history_cleanup::handle_clear_chat_history(self, chat);
+            }
+            ClientCommand::DeleteChatHistory(request) => {
+                history_cleanup::handle_delete_history(self, request);
+            }
+            ClientCommand::SetChatHistoryTtl { chat, period } => {
+                history_cleanup::handle_set_chat_history_ttl(self, chat, period);
+            }
+            ClientCommand::LoadDefaultHistoryTtl => {
+                history_cleanup::handle_load_default_history_ttl(self);
+            }
+            ClientCommand::SetDefaultHistoryTtl(period) => {
+                history_cleanup::handle_set_default_history_ttl(self, period);
             }
             ClientCommand::StartMessageReport { chat, message_ids } => {
                 reporting::start_message_report(self, chat, message_ids);
@@ -1654,6 +1694,7 @@ impl TelegramClient {
                 outgoing::disconnected(self);
                 forwarding::clear_batches(self);
                 chat_tools::disconnect_searches(self);
+                history_cleanup::on_disconnect(self);
                 expressions::disconnect_forums(self);
                 dialog_mark::disconnected(self);
                 dialog_batch::on_disconnect(self);
@@ -1795,7 +1836,39 @@ impl TelegramClient {
                 reporting::on_peer_report_result(self, chat, kind, body);
             }
             PendingRpc::AccountBlock(request) => request.on_result(self, body),
-            PendingRpc::ClearChatHistory => {}
+            PendingRpc::DeleteMessagesHistory {
+                chat,
+                scope,
+                audience,
+                max_id,
+                page,
+            } => history_cleanup::on_messages_history_deleted(
+                self, chat, scope, audience, max_id, page, body,
+            ),
+            PendingRpc::DeleteChannelHistory {
+                chat,
+                audience,
+                max_id,
+            } => {
+                history_cleanup::on_channel_history_deleted(
+                    self, chat, audience, max_id, body, now_ms,
+                );
+            }
+            PendingRpc::FlushSecretHistory {
+                chat_id,
+                snapshot_ids,
+            } => {
+                history_cleanup::on_secret_history_flushed(self, chat_id, &snapshot_ids, body);
+            }
+            PendingRpc::SetChatHistoryTtl { chat, period } => {
+                history_cleanup::on_chat_ttl_updated(self, chat, period, body, now_ms);
+            }
+            PendingRpc::GetDefaultHistoryTtl => {
+                history_cleanup::on_default_history_ttl(self, body);
+            }
+            PendingRpc::SetDefaultHistoryTtl { period } => {
+                history_cleanup::on_default_history_ttl_saved(self, period, body);
+            }
             PendingRpc::CreateChat => social::on_chat_created(self, body, now_ms),
             PendingRpc::ResolveUsername { destination } => {
                 social::on_resolved_username(self, destination, body);
@@ -2319,7 +2392,6 @@ impl TelegramClient {
                 return;
             }
             PendingRpc::UpdateChannelMembership { .. }
-            | PendingRpc::ClearChatHistory
             | PendingRpc::CreateChat
             | PendingRpc::ResolveUsername { .. } => {
                 self.status_banner = Some(format_rpc_error(&error));
@@ -2352,6 +2424,20 @@ impl TelegramClient {
                 if error.migrate_dc().is_none() =>
             {
                 deep_link_preview::on_load_error(self, seq, &error);
+                return;
+            }
+            PendingRpc::DeleteMessagesHistory { .. }
+            | PendingRpc::DeleteChannelHistory { .. }
+            | PendingRpc::FlushSecretHistory { .. } => {
+                history_cleanup::on_delete_history_error(self, &error);
+                return;
+            }
+            PendingRpc::SetChatHistoryTtl { .. } => {
+                history_cleanup::on_chat_ttl_error(self, &error);
+                return;
+            }
+            PendingRpc::GetDefaultHistoryTtl | PendingRpc::SetDefaultHistoryTtl { .. } => {
+                history_cleanup::on_default_history_ttl_error(self, &error);
                 return;
             }
             PendingRpc::Devices(_) => {
@@ -2957,6 +3043,7 @@ impl TelegramClient {
             self.cached_snapshot.sessions_loading = self.sessions_loading;
             self.cached_snapshot.websites = Arc::clone(&self.websites);
             self.cached_snapshot.self_extended_profile = self.self_extended_profile.clone();
+            self.cached_snapshot.default_history_ttl = self.default_history_ttl.clone();
         }
 
         if mask.intersects(DirtySlices::EXPRESSION) {
@@ -3053,6 +3140,7 @@ fn empty_snapshot() -> AppSnapshot {
         websites: Arc::default(),
         blocked: Default::default(),
         self_extended_profile: crate::SelfExtendedProfileState::default(),
+        default_history_ttl: crate::DefaultHistoryTtlState::default(),
         expression_picker: ExpressionPickerState::default(),
         message_read_by: None,
         poll_voters: None,

@@ -42,6 +42,11 @@ pub use global_search::{
     GlobalCursor, GlobalFilters, GlobalHit, GlobalSearch, PublicPostPrompt, SearchFolder,
     SearchPeers,
 };
+mod history_cleanup;
+pub use history_cleanup::{
+    AUTO_DELETE_PRESETS, DefaultHistoryTtlState, HistoryCleanupCapabilities, HistoryDeleteAudience,
+    HistoryDeleteRequest, HistoryDeleteScope, format_auto_delete_ttl,
+};
 mod history_day;
 pub use history_day::{HistoryDay, SearchDates};
 mod history_page;

@@ -199,6 +199,7 @@ fn tapping_sender_forwarded_and_member_rows_opens_their_profiles() {
         shared_older: None,
         shared_through: None,
         shared_items: vec![],
+        history_cleanup: Default::default(),
         avatar_bytes: None,
         avatar_color: 3,
         linked_chat_id: Some(ChatId::Channel(808)),

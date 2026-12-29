@@ -207,6 +207,9 @@ pub(crate) fn SettingsDialog(
                                     .test_tag("settings-extended-profile"),
                                 move || show_extended_profile.set(true),
                             );
+                            crate::history_cleanup_dialog::AutoDeleteDefaultsCard(
+                                services, palette,
+                            );
                             if show_api_editor.get() {
                                 ApiReconfigCard(info.saved_api_id, palette, vm, move || {
                                     show_api_editor.set(false);

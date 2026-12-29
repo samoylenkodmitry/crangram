@@ -124,6 +124,7 @@ pub(crate) fn conversation() -> AppSnapshot {
         websites: Default::default(),
         blocked: Default::default(),
         self_extended_profile: Default::default(),
+        default_history_ttl: Default::default(),
         expression_picker: Default::default(),
         message_read_by: None,
         poll_voters: None,

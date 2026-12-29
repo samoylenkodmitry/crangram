@@ -37,6 +37,7 @@ mod extended_profile;
 mod forum;
 mod forum_manage;
 mod global_search;
+mod history_cleanup;
 mod location_contact;
 mod polls;
 mod saved_sources;

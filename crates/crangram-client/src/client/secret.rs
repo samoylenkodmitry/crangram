@@ -127,6 +127,45 @@ pub(crate) fn handle_set_secret_ttl(c: &mut TelegramClient, chat_id: i32, ttl_se
     }
 }
 
+pub(crate) fn send_flush_secret_history_tracked(
+    c: &mut TelegramClient,
+    chat_id: i32,
+    snapshot_ids: Vec<i64>,
+) -> bool {
+    let Some(chat) = c.secret_chats.iter_mut().find(|s| s.id().0 == chat_id) else {
+        return false;
+    };
+    if !matches!(chat.state(), SecretChatState::Active) {
+        return false;
+    }
+    let random_id = random_i64();
+    let mut entropy = [0u8; 64];
+    if fill_random(&mut entropy).is_err() {
+        return false;
+    }
+    let now_secs = unix_time_secs() as i32;
+    let Ok(data) = chat.encrypt_flush_history(random_id, &entropy, now_secs) else {
+        return false;
+    };
+    let req = functions::messages::SendEncryptedService {
+        peer: types::InputEncryptedChat {
+            chat_id,
+            access_hash: chat.access_hash(),
+        },
+        random_id,
+        data,
+    };
+    save_chats_logged(&c.secret_chats);
+    c.send_rpc_tracked(
+        &req,
+        PendingRpc::FlushSecretHistory {
+            chat_id,
+            snapshot_ids,
+        },
+    );
+    true
+}
+
 pub(crate) fn handle_rekey_secret_chat(c: &mut TelegramClient, chat_id: i32) {
     trigger_rekey(c, chat_id);
 }
@@ -320,6 +359,7 @@ pub(crate) fn handle_update_encryption(c: &mut TelegramClient, chat_enum: &enums
             }
             save_chats_logged(&c.secret_chats);
             seed_secret_dialogs(c);
+            super::history_cleanup::refresh_chat_info_capabilities(c, ChatId::Secret(ec.id));
             c.mark_dirty();
         }
         enums::EncryptedChat::Discarded(d) => {
@@ -330,6 +370,7 @@ pub(crate) fn handle_update_encryption(c: &mut TelegramClient, chat_enum: &enums
             }
             save_chats_logged(&c.secret_chats);
             seed_secret_dialogs(c);
+            super::history_cleanup::refresh_chat_info_capabilities(c, ChatId::Secret(d.id));
             c.mark_dirty();
         }
         enums::EncryptedChat::Empty(_) | enums::EncryptedChat::Waiting(_) => {}
