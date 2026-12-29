@@ -4,7 +4,8 @@ use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
 use coroflow::{MainScope, MutableSharedFlow, MutableStateFlow, SharedFlow, StateFlow};
 use crangram_client::{
-    BlockedPeers, DirectorySearch, Discussion, ScheduledOutbox, ScheduledSend, TelegramClient,
+    ArchiveSettingsState, ArchivedMentionSummary, BlockedPeers, DialogSnoozeDeadline,
+    DirectorySearch, Discussion, ScheduledOutbox, ScheduledSend, TelegramClient,
     model::{
         AccountProfile, ActiveSessionSummary, AppSnapshot, AuthStage, ChatId, ChatInfoView,
         ChatMessage, ClientCommand, ConnectionStatus, ContactSummary, DialogSummary, DirtySlices,
@@ -42,6 +43,8 @@ pub(crate) struct DialogsSlice {
     pub(crate) contact_search_results: Arc<[ContactSummary]>,
     pub(crate) has_more_dialogs: bool,
     pub(crate) dialogs_loading: bool,
+    pub(crate) archived_mentions: Arc<[ArchivedMentionSummary]>,
+    pub(crate) dialog_snooze_deadlines: Arc<[DialogSnoozeDeadline]>,
 }
 
 impl DialogsSlice {
@@ -124,6 +127,8 @@ fn dialogs_slice_from(snap: &AppSnapshot) -> DialogsSlice {
         contact_search_results: Arc::from(snap.contact_search_results.as_slice()),
         has_more_dialogs: snap.has_more_dialogs,
         dialogs_loading: snap.dialogs_loading,
+        archived_mentions: Arc::from(snap.archived_mentions.as_slice()),
+        dialog_snooze_deadlines: Arc::from(snap.dialog_snooze_deadlines.as_slice()),
     }
 }
 
@@ -178,6 +183,7 @@ struct TelegramRepositoryInner {
     chat_info: MutableStateFlow<Option<ChatInfoView>>,
     sessions: MutableStateFlow<SessionsSlice>,
     blocked: MutableStateFlow<Arc<BlockedPeers>>,
+    archive_settings: MutableStateFlow<ArchiveSettingsState>,
     expression_picker: MutableStateFlow<Arc<ExpressionPickerState>>,
     messages: MutableStateFlow<MessagesSlice>,
     call: MutableStateFlow<Option<VoipCallView>>,
@@ -212,6 +218,7 @@ impl TelegramRepository {
         let chat_info = client.snapshot_ref().chat_info.clone();
         let sessions = sessions_slice_from(client.snapshot_ref());
         let blocked = Arc::clone(&client.snapshot_ref().blocked);
+        let archive_settings = client.snapshot_ref().archive_settings.clone();
         let expression_picker = Arc::new(client.snapshot_ref().expression_picker.clone());
         let messages = messages_slice_from(client.snapshot_ref());
         let call = client.snapshot_ref().active_call.clone();
@@ -235,6 +242,7 @@ impl TelegramRepository {
                 chat_info: MutableStateFlow::new(chat_info),
                 sessions: MutableStateFlow::new(sessions),
                 blocked: MutableStateFlow::new(blocked),
+                archive_settings: MutableStateFlow::new(archive_settings),
                 expression_picker: MutableStateFlow::new(expression_picker),
                 messages: MutableStateFlow::new(messages),
                 call: MutableStateFlow::new(call),
@@ -269,6 +277,7 @@ impl TelegramRepository {
                 chat_info: MutableStateFlow::new(initial.chat_info.clone()),
                 sessions: MutableStateFlow::new(sessions_slice_from(&initial)),
                 blocked: MutableStateFlow::new(Arc::clone(&initial.blocked)),
+                archive_settings: MutableStateFlow::new(initial.archive_settings.clone()),
                 expression_picker: MutableStateFlow::new(Arc::new(
                     initial.expression_picker.clone(),
                 )),
@@ -402,6 +411,9 @@ impl TelegramRepository {
         if dirty.intersects(DirtySlices::ACCOUNT_SETTINGS) {
             self.inner.blocked.set(Arc::clone(&snap.blocked));
             self.inner.sessions.set(sessions_slice_from(snap));
+            self.inner
+                .archive_settings
+                .set(snap.archive_settings.clone());
         }
         if dirty.intersects(DirtySlices::EXPRESSION) {
             self.inner
@@ -480,6 +492,10 @@ impl TelegramRepository {
 
     pub(crate) fn blocked(&self) -> StateFlow<Arc<BlockedPeers>> {
         self.inner.blocked.as_state_flow()
+    }
+
+    pub(crate) fn archive_settings(&self) -> StateFlow<ArchiveSettingsState> {
+        self.inner.archive_settings.as_state_flow()
     }
 
     pub(crate) fn sessions(&self) -> StateFlow<SessionsSlice> {

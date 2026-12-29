@@ -42,6 +42,19 @@ impl Mutes {
             .or_else(|| self.deadlines.get(&(chat, None)))
             .is_some_and(|&until| until > now)
     }
+
+    pub(super) fn active_dialog_deadlines(&self, now: i32) -> Vec<crate::DialogSnoozeDeadline> {
+        let mut list: Vec<_> = self
+            .deadlines
+            .iter()
+            .filter_map(|(&(chat, topic), &mute_until)| {
+                (topic.is_none() && mute_until > now)
+                    .then_some(crate::DialogSnoozeDeadline { chat, mute_until })
+            })
+            .collect();
+        list.sort_by_key(|d| d.chat.stable_key());
+        list
+    }
 }
 
 pub(super) fn on_update(c: &mut TelegramClient, update: &types::UpdateNotifySettings, now: i32) {

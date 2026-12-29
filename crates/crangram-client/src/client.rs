@@ -1,5 +1,6 @@
 //! Cooperative pure-Rust Telegram client wired exclusively to Cranpose unified services.
 
+mod archive_snooze;
 mod auth;
 mod blocked;
 mod chat_info;
@@ -266,6 +267,13 @@ pub(crate) enum PendingRpc {
         request_id: u64,
         mode: polls::VoterLoadMode,
     },
+    GetArchiveSettings,
+    SetArchiveSettings,
+    SnoozeDialog {
+        chat: ChatId,
+        duration: crate::SnoozeDuration,
+        until: i32,
+    },
     SendMedia {
         chat: ChatId,
         random_id: i64,
@@ -400,6 +408,9 @@ pub struct TelegramClient {
     pub(crate) active_sessions: Vec<ActiveSessionSummary>,
     pub(crate) sessions_loading: bool,
     pub(crate) blocked: Arc<crate::model::BlockedPeers>,
+    pub(crate) archive_settings: crate::ArchiveSettingsState,
+    pub(crate) raw_global_privacy: Option<types::GlobalPrivacySettings>,
+    pub(crate) dialog_unread_mentions: HashMap<i64, u32>,
     pub(crate) expression_picker: ExpressionPickerState,
     pub(crate) message_read_by: Option<MessageReadByState>,
     pub(crate) forum_topics: HashMap<i64, crate::ForumList>,
@@ -588,6 +599,9 @@ impl TelegramClient {
             active_sessions: Vec::new(),
             sessions_loading: false,
             blocked: Default::default(),
+            archive_settings: crate::ArchiveSettingsState::default(),
+            raw_global_privacy: None,
+            dialog_unread_mentions: HashMap::new(),
             expression_picker: ExpressionPickerState::default(),
             message_read_by: None,
             forum_topics: HashMap::new(),
@@ -962,6 +976,13 @@ impl TelegramClient {
             ClientCommand::MarkDialogRead(chat) => {
                 dialog_mark::clear(self, chat);
                 if self
+                    .dialog_unread_mentions
+                    .remove(&chat.stable_key())
+                    .is_some()
+                {
+                    self.mark_dirty_slices(DirtySlices::DIALOGS);
+                }
+                if self
                     .dialogs
                     .get(&chat.stable_key())
                     .is_some_and(|d| d.unread_count > 0)
@@ -1086,6 +1107,15 @@ impl TelegramClient {
             } => polls::handle_open_poll_voters(self, chat, message_id, option),
             ClientCommand::LoadMorePollVoters => polls::handle_load_more_poll_voters(self),
             ClientCommand::ClosePollVoters => polls::handle_close_poll_voters(self),
+            ClientCommand::LoadArchiveSettings => {
+                archive_snooze::handle_load_archive_settings(self);
+            }
+            ClientCommand::UpdateArchiveSettings(patch) => {
+                archive_snooze::handle_update_archive_settings(self, patch);
+            }
+            ClientCommand::SnoozeDialog { chat, duration } => {
+                archive_snooze::handle_snooze_dialog(self, chat, duration);
+            }
         }
     }
 
@@ -1230,6 +1260,7 @@ impl TelegramClient {
                 dialog_mark::disconnected(self);
                 blocked::disconnected(self);
                 polls::on_disconnect(self);
+                archive_snooze::on_disconnect(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
                 self.dialogs_loading = false;
@@ -1396,6 +1427,19 @@ impl TelegramClient {
             }
             PendingRpc::GetPollVotes { request_id, mode } => {
                 polls::on_poll_votes(self, request_id, mode, body);
+            }
+            PendingRpc::GetArchiveSettings => {
+                archive_snooze::on_archive_settings_result(self, body);
+            }
+            PendingRpc::SetArchiveSettings => {
+                archive_snooze::on_update_archive_settings_result(self, body);
+            }
+            PendingRpc::SnoozeDialog {
+                chat,
+                duration,
+                until,
+            } => {
+                archive_snooze::on_snooze_dialog_result(self, chat, duration, until, body);
             }
             PendingRpc::DownloadPart { job_id } => match enums::upload::File::from_bytes(body) {
                 Ok(file) => self.media.on_download_result(job_id, file),
@@ -1657,6 +1701,18 @@ impl TelegramClient {
                 polls::on_poll_votes_rpc_error(self, request_id, &error);
                 return;
             }
+            PendingRpc::GetArchiveSettings => {
+                archive_snooze::on_archive_settings_load_error(self, &error);
+                return;
+            }
+            PendingRpc::SetArchiveSettings => {
+                archive_snooze::on_update_archive_settings_error(self, &error);
+                return;
+            }
+            PendingRpc::SnoozeDialog { .. } => {
+                archive_snooze::on_snooze_dialog_error(self, &error);
+                return;
+            }
             PendingRpc::GetAllStickers
             | PendingRpc::GetStickerSet { .. }
             | PendingRpc::GetSavedGifs => {
@@ -1910,6 +1966,10 @@ impl TelegramClient {
             } else {
                 self.dialogs_loading
             };
+            let now_secs = cranpose_services::unix_time_secs() as i32;
+            self.cached_snapshot.archived_mentions = archive_snooze::archived_mentions(self);
+            self.cached_snapshot.dialog_snooze_deadlines =
+                self.mutes.active_dialog_deadlines(now_secs);
         }
 
         if mask.intersects(DirtySlices::ACTIVE_CHAT) {
@@ -2162,6 +2222,9 @@ impl TelegramClient {
             self.cached_snapshot.blocked = Arc::clone(&self.blocked);
             self.cached_snapshot.active_sessions = self.active_sessions.clone();
             self.cached_snapshot.sessions_loading = self.sessions_loading;
+            self.cached_snapshot
+                .archive_settings
+                .clone_from(&self.archive_settings);
         }
 
         if mask.intersects(DirtySlices::EXPRESSION) {
@@ -2251,6 +2314,9 @@ fn empty_snapshot() -> AppSnapshot {
         active_sessions: Vec::new(),
         sessions_loading: false,
         blocked: Default::default(),
+        archive_settings: crate::ArchiveSettingsState::default(),
+        archived_mentions: Vec::new(),
+        dialog_snooze_deadlines: Vec::new(),
         expression_picker: ExpressionPickerState::default(),
         message_read_by: None,
         poll_voters: None,

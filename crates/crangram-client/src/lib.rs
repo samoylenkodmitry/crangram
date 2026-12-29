@@ -3,6 +3,7 @@
 #![deny(unsafe_code)]
 #![deny(missing_docs)]
 
+pub mod archive_snooze;
 pub mod audio_bridge;
 mod calendar;
 pub use calendar::{CalendarPage, CalendarSource, CalendarStatus, CalendarWindow};
@@ -54,6 +55,10 @@ mod topic_history;
 pub use topic_history::TopicHistory;
 pub mod updates;
 
+pub use archive_snooze::{
+    ArchiveBehaviorPatch, ArchiveSettingsState, ArchivedMentionSummary, DialogSnoozeDeadline,
+    SnoozeDuration, format_snooze_label, format_snooze_label_now,
+};
 pub use client::TelegramClient;
 pub use discussion::{
     Discussion, DiscussionAction, DiscussionStatus, DiscussionTarget, PageSpan, PostComments,

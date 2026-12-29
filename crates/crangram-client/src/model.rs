@@ -1535,6 +1535,12 @@ pub struct AppSnapshot {
     pub sessions_loading: bool,
     /// Account block list, separate from story visibility.
     pub blocked: Arc<BlockedPeers>,
+    /// Server-backed archive behavior settings (`GlobalPrivacySettings`, `D04`).
+    pub archive_settings: crate::ArchiveSettingsState,
+    /// Archived chats that currently have unread mentions (`D04`).
+    pub archived_mentions: Vec<crate::ArchivedMentionSummary>,
+    /// Active mute/snooze deadlines (`mute_until > now`) for dialogs (`D04`).
+    pub dialog_snooze_deadlines: Vec<crate::DialogSnoozeDeadline>,
     /// Installed sticker sets and saved GIFs for the composer picker.
     pub expression_picker: ExpressionPickerState,
     /// Group read-by receipts for the currently inspected outgoing message.
@@ -2177,4 +2183,15 @@ pub enum ClientCommand {
     LoadMorePollVoters,
     /// Closes the active voter list modal.
     ClosePollVoters,
+    /// Fetches authoritative archive behavior flags via `account.getGlobalPrivacySettings`.
+    LoadArchiveSettings,
+    /// Updates archive behavior flags via `account.setGlobalPrivacySettings` preserving untouched privacy fields.
+    UpdateArchiveSettings(crate::ArchiveBehaviorPatch),
+    /// Applies a timed mute snooze duration (`1h`, `8h`, `2d`, `Forever`, or `Off`) to a dialog.
+    SnoozeDialog {
+        /// Target cloud chat.
+        chat: ChatId,
+        /// Timed snooze preset.
+        duration: crate::SnoozeDuration,
+    },
 }

@@ -19,6 +19,7 @@ mod support;
 mod tags;
 mod verification;
 
+mod archive_snooze;
 mod blocked;
 mod calendar;
 mod dialog_mark;
