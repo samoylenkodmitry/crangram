@@ -6,12 +6,14 @@
 mod app;
 mod arrivals;
 mod auth_view;
+mod calendar_days;
 mod call_view;
 mod chat_bars;
 mod chat_info_view;
 mod chat_menu;
 mod comment_thread_view;
 mod composer_assist;
+mod composer_preview;
 mod data;
 mod device_dialog;
 mod dialog_list;
@@ -47,6 +49,7 @@ mod presentation;
 #[cfg(feature = "preview")]
 mod preview;
 mod reading_order;
+mod recent_searches;
 mod registration_form;
 mod save_files;
 mod schedule_picker;

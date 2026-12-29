@@ -88,6 +88,7 @@ pub(crate) fn FilterDialog(
     if editing_dates.get() {
         let current = draft.get();
         crate::search_dates::DateRange(
+            Some(crate::calendar_days::CalendarOwner::Chat(chat, vm)),
             current.dates,
             palette,
             move || editing_dates.set(false),
