@@ -1051,6 +1051,15 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
         }
         enums::Update::PeerBlocked(u) => super::blocked::on_update(c, u),
         enums::Update::PeerWallpaper(u) => super::appearance_prefs::on_peer_wallpaper_update(c, u),
+        enums::Update::NewEphemeralMessage(u) => {
+            super::group_ephemeral::on_new_or_edit_update(c, &u.message);
+        }
+        enums::Update::EditEphemeralMessage(u) => {
+            super::group_ephemeral::on_new_or_edit_update(c, &u.message);
+        }
+        enums::Update::DeleteEphemeralMessages(u) => {
+            super::group_ephemeral::on_delete_update(c, u);
+        }
         enums::Update::LangPack(u) => super::localization::on_lang_pack_update(c, u),
         enums::Update::LangPackTooLong(u) => super::localization::on_lang_pack_too_long(c, u),
         enums::Update::DraftMessage(update) => super::DraftTarget::receive(c, update),
