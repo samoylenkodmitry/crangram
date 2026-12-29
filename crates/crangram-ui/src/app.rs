@@ -325,10 +325,7 @@ fn AuthorizedShell(
         };
         let dialogs_slice = services.get().telegram.dialogs().value();
         let can_post = dialogs_slice
-            .dialogs
-            .iter()
-            .chain(dialogs_slice.search_results.iter())
-            .find(|d| d.id == chat_id)
+            .find_dialog(chat_id)
             .is_none_or(|d| d.can_post);
         if !can_post {
             return;

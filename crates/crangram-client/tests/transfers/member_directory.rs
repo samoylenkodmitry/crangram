@@ -122,6 +122,7 @@ fn forum_members_outside_history_use_their_server_identity_and_page_without_dupl
             filters: SearchFilters {
                 kind: SearchKind::All,
                 sender: Some(ChatId::User(13)),
+                ..SearchFilters::default()
             },
         },
     });
@@ -288,6 +289,7 @@ fn a_minimal_channel_author_uses_the_post_as_its_peer_reference() {
             filters: SearchFilters {
                 kind: SearchKind::All,
                 sender,
+                ..SearchFilters::default()
             },
         },
     });

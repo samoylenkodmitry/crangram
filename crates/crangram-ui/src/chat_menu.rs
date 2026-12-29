@@ -39,6 +39,7 @@ pub(crate) struct ChatMenu {
     pub(crate) chat: ChatId,
     pub(crate) is_muted: bool,
     pub(crate) history: bool,
+    pub(crate) pinned: bool,
     pub(crate) discussion: Option<i64>,
     pub(crate) security: bool,
     pub(crate) audio: Option<Callee>,
@@ -123,6 +124,12 @@ fn ChatMenuCard(
                         vm.get().on_open_secret_sheet();
                     },
                 );
+            }
+            if menu.pinned {
+                ChatMenuRow(IconKind::Pin, "Pinned messages", palette, move || {
+                    close();
+                    vm.get().on_open_pinned_list(chat);
+                });
             }
             if menu.history {
                 ChatMenuRow(IconKind::Calendar, "Jump to date", palette, move || {

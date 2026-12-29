@@ -434,6 +434,8 @@ pub enum TextStyleKind {
     Mention,
     /// `#hashtag`.
     Hashtag,
+    /// A Telegram cashtag such as `$ACME`.
+    Cashtag,
     /// Block quote.
     Blockquote,
     /// An expandable block quotation folded by default.
@@ -891,6 +893,7 @@ pub struct PinnedMessageSummary {
 
 pub use crate::{
     deep_link::{TelegramDeepLink, parse_telegram_link},
+    pinned::PinnedListState,
     search::{DirectorySearch, SearchPhase},
 };
 
@@ -985,6 +988,8 @@ pub enum SharedMediaTab {
 /// One shared media/file/link/audio row displayed inside [`ChatInfoView`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SharedMediaItem {
+    /// Server message ID when the source can be forwarded.
+    pub forward_id: Option<i32>,
     /// Source message ID (tap jumps to this message in chat).
     pub message_id: i64,
     /// Sender display name.
@@ -1059,6 +1064,8 @@ pub struct ChatInfoView {
     pub shared_loading: bool,
     /// Exclusive message boundary for the next page of this tab.
     pub shared_older: Option<i32>,
+    /// Show media through this UTC day, or all time.
+    pub shared_through: Option<crate::HistoryDay>,
     /// Shared content items for `active_tab`.
     pub shared_items: Vec<SharedMediaItem>,
     /// Optional avatar bytes.
@@ -1391,7 +1398,7 @@ pub struct AppSnapshot {
     /// Contacts for starting new cloud/secret chats.
     pub contacts: Vec<ContactSummary>,
     /// Request associated with the dialog results.
-    pub dialog_search: DirectorySearch,
+    pub dialog_search: crate::GlobalSearch,
     /// Request associated with the remote contact results.
     pub contact_search: DirectorySearch,
     /// Search results returned for the current search query.
@@ -1428,6 +1435,8 @@ pub struct AppSnapshot {
     pub voice_playback_speed: f32,
     /// Pinned messages in the active conversation ordered newest first.
     pub pinned_messages: Vec<PinnedMessageSummary>,
+    /// Paging, permissions, dismissal, and error state for the active pinned list.
+    pub pinned_list: PinnedListState,
     /// Active in-chat message search state for the open conversation.
     pub in_chat_search: Option<InChatSearchState>,
     /// Member results scoped to the open sender picker.
@@ -1539,6 +1548,22 @@ pub enum ClientCommand {
     DismissHistoryError,
     /// Runs a local + global search.
     Search(String),
+    /// Search all messages with a fixed scope.
+    SearchScoped {
+        /// Text to find.
+        query: String,
+        /// Restrictions that apply to every page.
+        filters: crate::GlobalFilters,
+    },
+    /// Continue the current result set at its exact server cursor.
+    LoadMoreGlobal(crate::GlobalCursor),
+    /// Open one message from the current result set.
+    OpenGlobalHit {
+        /// Conversation containing the result.
+        chat: ChatId,
+        /// Target message within the conversation.
+        message_id: i64,
+    },
     /// Sends a text message (optionally with rich formatting entities and reply target).
     SendText {
         /// Target chat.
@@ -1770,6 +1795,31 @@ pub enum ClientCommand {
         /// Whether to pin or unpin.
         action: MessagePinAction,
     },
+    /// Refreshes the pinned messages list for the active chat or topic.
+    RefreshPinnedMessages {
+        /// Target chat.
+        chat: ChatId,
+    },
+    /// Loads the next older page of pinned messages for the active chat or topic.
+    LoadOlderPinnedMessages {
+        /// Target chat.
+        chat: ChatId,
+    },
+    /// Unpins every pinned message in the active chat or topic when permitted.
+    UnpinAllMessages {
+        /// Target chat.
+        chat: ChatId,
+    },
+    /// Locally hides the top pinned message banner until a newer message is pinned.
+    DismissPinnedBanner {
+        /// Target chat.
+        chat: ChatId,
+    },
+    /// Restores a locally dismissed pinned message banner for the active chat or topic.
+    RestorePinnedBanner {
+        /// Target chat.
+        chat: ChatId,
+    },
     /// Requests the next page of matches for the visible query.
     LoadOlderSearchMatches {
         /// Currently displayed conversation.
@@ -1833,6 +1883,15 @@ pub enum ClientCommand {
         chat: ChatId,
         /// Selected shared content tab.
         tab: SharedMediaTab,
+    },
+    /// Restricts the active profile tab to items through a UTC day.
+    SharedMediaThrough {
+        /// Open profile.
+        chat: ChatId,
+        /// Tab that presented the calendar.
+        tab: SharedMediaTab,
+        /// Selected day, or all time.
+        through: Option<crate::HistoryDay>,
     },
     /// Fetches an older page for the visible profile tab.
     LoadOlderSharedMedia {

@@ -1,6 +1,4 @@
-//! Pinned messages banner/pin-unpin, in-chat message search, and jump-to-message history loading.
-
-use core::cmp::Reverse;
+//! In-chat message search and jump-to-message history loading.
 
 use crangram_tl::{
     TlDeserialize,
@@ -10,153 +8,12 @@ use cranpose_services::unix_time_secs;
 
 use super::{PendingRpc, TelegramClient, messaging::MessageOrigin, sync};
 use crate::{
-    model::{
-        ChatId, ChatSearchHit, DirtySlices, InChatSearchState, MessagePinAction,
-        PinnedMessageSummary, SearchPhase,
-    },
+    model::{ChatId, ChatSearchHit, DirtySlices, InChatSearchState, SearchPhase},
     updates::{extract_chat_message, message_preview},
 };
 
-const PINNED_FETCH_LIMIT: i32 = 20;
 const IN_CHAT_SEARCH_LIMIT: i32 = 50;
 use crate::topic_history::{CONTEXT_ADD_OFFSET, CONTEXT_LIMIT};
-
-pub(crate) fn fetch_pinned_messages(c: &mut TelegramClient, chat: ChatId) {
-    if chat.is_secret() {
-        return;
-    }
-    let key = chat.stable_key();
-    if c.pinned_loaded.contains(&key) {
-        return;
-    }
-    let Some(peer) = c.input_peer_for(chat) else {
-        return;
-    };
-    c.pinned_loaded.insert(key);
-    let req = functions::messages::Search {
-        peer,
-        q: String::new(),
-        from_id: None,
-        saved_peer_id: None,
-        saved_reaction: None,
-        top_msg_id: None,
-        filter: enums::MessagesFilter::InputMessagesFilterPinned(types::InputMessagesFilterPinned),
-        min_date: 0,
-        max_date: 0,
-        offset_id: 0,
-        add_offset: 0,
-        limit: PINNED_FETCH_LIMIT,
-        max_id: 0,
-        min_id: 0,
-        hash: 0,
-    };
-    c.send_rpc_tracked(&req, PendingRpc::LoadPinnedMessages { chat });
-}
-
-pub(crate) fn on_pinned_messages(c: &mut TelegramClient, chat: ChatId, body: &[u8]) {
-    let Ok(resp) = enums::messages::Messages::from_bytes(body) else {
-        return;
-    };
-    let (messages, chats, users) = match resp {
-        enums::messages::Messages::Messages(m) => (m.messages, m.chats, m.users),
-        enums::messages::Messages::Slice(m) => (m.messages, m.chats, m.users),
-        enums::messages::Messages::ChannelMessages(m) => (m.messages, m.chats, m.users),
-        enums::messages::Messages::NotModified(_) => return,
-    };
-    sync::ingest_users_chats(c, &users, &chats);
-    let now_secs = unix_time_secs() as i32;
-    let key = chat.stable_key();
-    let mut summaries = Vec::with_capacity(messages.len());
-    for raw in &messages {
-        if let Some(extracted) = extract_chat_message(raw, &c.users, &c.chats, now_secs) {
-            let msg_id = extracted.message.id;
-            summaries.push(PinnedMessageSummary {
-                message_id: msg_id,
-                sender_name: extracted.message.sender_name.clone(),
-                preview: message_preview(&extracted.message),
-            });
-            if let Some(list) = c.messages.get_mut(&key)
-                && let Some(existing) = list.iter_mut().find(|m| m.id == msg_id)
-            {
-                existing.pinned = true;
-            }
-        }
-    }
-    summaries.sort_by_key(|a| Reverse(a.message_id));
-    c.pinned_messages.insert(key, summaries);
-    if c.active_chat == Some(chat) {
-        c.mark_dirty_slices(DirtySlices::MESSAGES);
-    }
-}
-
-pub(crate) fn handle_update_message_pin(
-    c: &mut TelegramClient,
-    chat: ChatId,
-    message_id: i64,
-    action: MessagePinAction,
-) {
-    if chat.is_secret() {
-        return;
-    }
-    let Ok(tl_id) = i32::try_from(message_id) else {
-        return;
-    };
-    if tl_id <= 0 {
-        return;
-    }
-    let Some(peer) = c.input_peer_for(chat) else {
-        return;
-    };
-    apply_pin_change(c, chat, &[tl_id], action);
-    let req = functions::messages::UpdatePinnedMessage {
-        silent: false,
-        unpin: action == MessagePinAction::Unpin,
-        pm_oneside: false,
-        peer,
-        id: tl_id,
-    };
-    c.send_rpc_tracked(&req, PendingRpc::UpdatePinnedMessage);
-}
-
-pub(crate) fn apply_pin_change(
-    c: &mut TelegramClient,
-    chat: ChatId,
-    message_ids: &[i32],
-    action: MessagePinAction,
-) {
-    let key = chat.stable_key();
-    let pinned_flag = action == MessagePinAction::Pin;
-    let mut newly_pinned: Vec<PinnedMessageSummary> = Vec::new();
-    if let Some(list) = c.messages.get_mut(&key) {
-        for &id in message_ids {
-            let id64 = i64::from(id);
-            if let Some(msg) = list.iter_mut().find(|m| m.id == id64) {
-                msg.pinned = pinned_flag;
-                if pinned_flag {
-                    newly_pinned.push(PinnedMessageSummary {
-                        message_id: msg.id,
-                        sender_name: msg.sender_name.clone(),
-                        preview: message_preview(msg),
-                    });
-                }
-            }
-        }
-    }
-    let entry = c.pinned_messages.entry(key).or_default();
-    if pinned_flag {
-        for item in newly_pinned {
-            if !entry.iter().any(|p| p.message_id == item.message_id) {
-                entry.push(item);
-            }
-        }
-        entry.sort_by_key(|a| Reverse(a.message_id));
-    } else {
-        entry.retain(|p| !message_ids.contains(&(p.message_id as i32)));
-    }
-    if c.active_chat == Some(chat) {
-        c.mark_dirty_slices(DirtySlices::MESSAGES);
-    }
-}
 
 pub(super) fn cancel_chat_navigation(c: &mut TelegramClient) {
     if matches!(c.history_loading, Some((_, Some(_)))) {
@@ -178,6 +35,7 @@ pub(super) fn cancel_chat_navigation(c: &mut TelegramClient) {
 }
 
 pub(super) fn disconnect_searches(c: &mut TelegramClient) {
+    super::pinned::disconnect(c);
     for phase in [&mut c.dialog_search.phase, &mut c.contact_search.phase]
         .into_iter()
         .chain(c.in_chat_search.as_mut().map(|s| &mut s.phase))
@@ -293,6 +151,10 @@ fn request_search_page(c: &mut TelegramClient, chat: ChatId) {
         search.phase = SearchPhase::Failed;
         return;
     };
+    if !search.query.filters.dates.valid() {
+        search.phase = SearchPhase::Failed;
+        return;
+    }
     let req = functions::messages::Search {
         peer,
         q: search.query.text.clone(),
@@ -301,8 +163,8 @@ fn request_search_page(c: &mut TelegramClient, chat: ChatId) {
         saved_reaction: None,
         top_msg_id: topic_id,
         filter: search.query.filters.kind.telegram(),
-        min_date: 0,
-        max_date: 0,
+        min_date: search.query.filters.dates.min_date(),
+        max_date: search.query.filters.dates.max_date(),
         offset_id: search.next_offset.map_or(0, core::num::NonZeroI32::get),
         add_offset: 0,
         limit: IN_CHAT_SEARCH_LIMIT,

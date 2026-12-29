@@ -140,7 +140,7 @@ fn build_rich_text(
     enum InteractiveSpan<'a> {
         Url(&'a str),
         TelegramLink(&'a str),
-        Hashtag(&'a str),
+        SearchTag(&'a str),
         Spoiler,
     }
 
@@ -163,8 +163,8 @@ fn build_rich_text(
                 TextStyleKind::Mention => {
                     Some((start, end, InteractiveSpan::TelegramLink(&text[start..end])))
                 }
-                TextStyleKind::Hashtag => {
-                    Some((start, end, InteractiveSpan::Hashtag(&text[start..end])))
+                TextStyleKind::Hashtag | TextStyleKind::Cashtag => {
+                    Some((start, end, InteractiveSpan::SearchTag(&text[start..end])))
                 }
                 TextStyleKind::Spoiler if !revealed => Some((start, end, InteractiveSpan::Spoiler)),
                 _ => None,
@@ -194,12 +194,12 @@ fn build_rich_text(
                     }),
                 }
             }
-            InteractiveSpan::Hashtag(tag) => {
+            InteractiveSpan::SearchTag(tag) => {
                 let tag_owned = tag.to_string();
                 LinkAnnotation::Clickable {
-                    tag: format!("hashtag-{message_id}-{start}"),
+                    tag: format!("search-tag-{message_id}-{start}"),
                     handler: Rc::new(move || {
-                        vm.get().on_search_hashtag(tag_owned.clone());
+                        vm.get().on_search_tag(tag_owned.clone());
                     }),
                 }
             }
@@ -299,7 +299,7 @@ fn entity_style(
             text_decoration: Some(TextDecoration::UNDERLINE),
             ..SpanStyle::default()
         },
-        TextStyleKind::Mention | TextStyleKind::Hashtag => SpanStyle {
+        TextStyleKind::Mention | TextStyleKind::Hashtag | TextStyleKind::Cashtag => SpanStyle {
             color: Some(link_color),
             ..SpanStyle::default()
         },

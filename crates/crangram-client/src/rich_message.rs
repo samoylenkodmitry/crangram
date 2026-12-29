@@ -337,7 +337,9 @@ fn append_rich_text(rich: &enums::RichText, out: &mut String, entities: &mut Vec
             append_styled(&t.text, TextStyleKind::Hashtag, out, entities);
         }
         enums::RichText::TextBotCommand(t) => append_rich_text(&t.text, out, entities),
-        enums::RichText::TextCashtag(t) => append_rich_text(&t.text, out, entities),
+        enums::RichText::TextCashtag(t) => {
+            append_styled(&t.text, TextStyleKind::Cashtag, out, entities);
+        }
         enums::RichText::TextAutoEmail(t) => append_rich_text(&t.text, out, entities),
         enums::RichText::TextAutoPhone(t) => append_rich_text(&t.text, out, entities),
         enums::RichText::TextBankCard(t) => append_rich_text(&t.text, out, entities),

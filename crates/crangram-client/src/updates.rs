@@ -92,6 +92,8 @@ pub struct UserRecord {
     pub is_bot: bool,
     /// Whether the user is in the logged-in user's contacts list.
     pub is_contact: bool,
+    /// Whether messages can be pinned in a direct chat with this user.
+    pub can_pin: bool,
     /// Profile photo ID if set.
     pub photo_id: Option<i64>,
     /// Storage DC ID for the profile photo.
@@ -157,6 +159,8 @@ pub struct ChatRecord {
     pub is_forum: bool,
     /// Whether the logged-in user can post messages into this group or channel.
     pub can_post: bool,
+    /// Whether the logged-in user has permission to pin or unpin messages here.
+    pub can_pin: bool,
     /// Whether Telegram marked this channel/group as verified.
     pub verified: bool,
     /// Member or subscriber count, if advertised by Telegram.
@@ -523,6 +527,7 @@ pub fn extract_user_record(user: &enums::User, now_secs: i32) -> Option<UserReco
         is_self: u.self_,
         is_bot: u.bot,
         is_contact: u.contact || u.mutual_contact,
+        can_pin: true,
         photo_id,
         photo_dc_id,
         stripped_thumb,
@@ -535,6 +540,14 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
     match chat {
         enums::Chat::Chat(c) => {
             let (photo_id, photo_dc_id, stripped_thumb) = extract_chat_photo(&c.photo);
+            let can_pin = !c.left
+                && !c.deactivated
+                && (c.creator
+                    || c.admin_rights.as_ref().is_some_and(|r| r.pin_messages)
+                    || !c
+                        .default_banned_rights
+                        .as_ref()
+                        .is_some_and(|r| r.pin_messages));
             Some(ChatRecord {
                 protected: c.noforwards,
                 has_discussion: false,
@@ -547,6 +560,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 is_megagroup: false,
                 is_forum: false,
                 can_post: !c.left && !c.deactivated,
+                can_pin,
                 verified: false,
                 participants_count: Some(c.participants_count),
                 photo_id,
@@ -561,6 +575,23 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             } else {
                 !c.left
             };
+            let can_pin = if c.min {
+                false
+            } else if c.broadcast {
+                c.creator
+                    || c.admin_rights
+                        .as_ref()
+                        .is_some_and(|r| r.edit_messages || r.pin_messages)
+            } else {
+                !c.left
+                    && (c.creator
+                        || c.admin_rights.as_ref().is_some_and(|r| r.pin_messages)
+                        || (!c.banned_rights.as_ref().is_some_and(|r| r.pin_messages)
+                            && !c
+                                .default_banned_rights
+                                .as_ref()
+                                .is_some_and(|r| r.pin_messages)))
+            };
             Some(ChatRecord {
                 protected: c.noforwards,
                 has_discussion: c.broadcast && c.has_link,
@@ -574,6 +605,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 is_megagroup: c.megagroup,
                 is_forum: c.forum,
                 can_post,
+                can_pin,
                 verified: c.verified,
                 participants_count: c.participants_count,
                 photo_id,
@@ -593,6 +625,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             is_megagroup: false,
             is_forum: false,
             can_post: false,
+            can_pin: false,
             verified: false,
             participants_count: None,
             photo_id: None,
@@ -611,6 +644,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             is_megagroup: c.megagroup,
             is_forum: false,
             can_post: false,
+            can_pin: false,
             verified: false,
             participants_count: None,
             photo_id: None,
@@ -883,6 +917,7 @@ pub fn parse_entities(text: &str, entities: &[enums::MessageEntity]) -> Vec<Text
             }
             enums::MessageEntity::Mention(e) => (e.offset, e.length, TextStyleKind::Mention),
             enums::MessageEntity::Hashtag(e) => (e.offset, e.length, TextStyleKind::Hashtag),
+            enums::MessageEntity::Cashtag(e) => (e.offset, e.length, TextStyleKind::Cashtag),
             enums::MessageEntity::Blockquote(e) => (
                 e.offset,
                 e.length,
@@ -1467,24 +1502,7 @@ pub fn extract_typing_label(action: &enums::SendMessageAction) -> Option<String>
 #[must_use]
 pub fn message_preview(msg: &ChatMessage) -> String {
     if let Some(line) = msg.text.lines().map(str::trim).find(|l| !l.is_empty()) {
-        if !line.contains(char::is_whitespace) {
-            if crate::TelegramDeepLink::is_telegram_url(line)
-                && matches!(
-                    crate::parse_telegram_link(line),
-                    Some(crate::TelegramDeepLink::Invite { .. })
-                )
-            {
-                return "Telegram invitation".into();
-            }
-            if let Some(address) = line.strip_prefix("https://")
-                && let Some(host) = address.split(['/', '?', '#']).next()
-                && host.contains('.')
-                && !host.contains('@')
-            {
-                return address.to_owned();
-            }
-        }
-        return line.to_owned();
+        return preview_line(line);
     }
     let att = attachment_preview(&msg.attachment);
     if !att.is_empty() {
@@ -1494,6 +1512,27 @@ pub fn message_preview(msg: &ChatMessage) -> String {
         return format!("Forwarded from {fwd}");
     }
     String::new()
+}
+
+pub(crate) fn preview_line(line: &str) -> String {
+    if !line.contains(char::is_whitespace) {
+        if crate::TelegramDeepLink::is_telegram_url(line)
+            && matches!(
+                crate::parse_telegram_link(line),
+                Some(crate::TelegramDeepLink::Invite { .. })
+            )
+        {
+            return "Telegram invitation".into();
+        }
+        if let Some(address) = line.strip_prefix("https://")
+            && let Some(host) = address.split(['/', '?', '#']).next()
+            && host.contains('.')
+            && !host.contains('@')
+        {
+            return address.to_owned();
+        }
+    }
+    line.to_owned()
 }
 
 pub(crate) fn attachment_preview(attachment: &Option<MessageAttachment>) -> String {

@@ -107,7 +107,9 @@ fn profile() -> crangram_client::AppSnapshot {
         active_tab: SharedMediaTab::Media,
         shared_loading: false,
         shared_older: None,
+        shared_through: None,
         shared_items: vec![SharedMediaItem {
+            forward_id: None,
             message_id: 1,
             sender_name: "Alice".into(),
             title: "Design spec".into(),
@@ -269,6 +271,7 @@ fn channel_info_drawer_exposes_leave_channel_action() {
         active_tab: SharedMediaTab::Media,
         shared_loading: false,
         shared_older: None,
+        shared_through: None,
         shared_items: vec![],
         avatar_bytes: None,
         avatar_color: 4,
@@ -300,6 +303,7 @@ fn the_profile_blurs_tracks_under_its_controls_after_scrolling() {
         let track = &info.shared_items[0];
         info.shared_items = (1..=12)
             .map(|id| SharedMediaItem {
+                forward_id: None,
                 message_id: id,
                 title: format!("Track {id}"),
                 ..track.clone()
@@ -384,4 +388,90 @@ fn profile_tabs_scroll_to_animated_media_on_a_phone() {
         }
     )));
     assert!(!robot.find_by_tag("shared-more").exists());
+}
+
+#[test]
+fn shared_calendar_uses_the_current_tab_and_clears_the_bound() {
+    let mut snap = profile();
+    let info = snap.chat_info.as_mut().expect("profile");
+    info.active_tab = SharedMediaTab::Photos;
+    let day = crangram_client::HistoryDay::from_unix_days(19_000).expect("day");
+    info.shared_through = Some(day);
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+    assert!(robot.find_by_tag("shared-date").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("history-date-apply").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("shared-all-dates").click());
+    robot.wait_for_idle();
+    let dates: Vec<_> = commands
+        .borrow()
+        .iter()
+        .filter_map(|cmd| match cmd {
+            ClientCommand::SharedMediaThrough {
+                chat: CHAT,
+                tab: SharedMediaTab::Photos,
+                through,
+            } => Some(*through),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(dates, [Some(day), None]);
+}
+
+#[test]
+fn shared_selection_excludes_restricted_items_and_asks_before_forwarding() {
+    let mut snap = profile();
+    let target = ChatId::User(99);
+    let mut recipient = snap.dialogs[0].clone();
+    recipient.id = target;
+    recipient.title = "Destination".into();
+    snap.dialogs.push(recipient);
+    let profile = snap.chat_info.as_mut().expect("profile");
+    let base = &profile.shared_items[0];
+    profile.shared_items = (1..=3)
+        .map(|id| SharedMediaItem {
+            message_id: i64::from(id),
+            forward_id: (id != 2).then_some(id),
+            ..base.clone()
+        })
+        .collect();
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+    robot.set_viewport(480, 1100);
+    robot.wait_for_motion();
+    for tag in [
+        "shared-select",
+        "shared-item-1",
+        "shared-item-2",
+        "shared-check-3",
+        "shared-forward",
+    ] {
+        assert!(robot.find_by_tag(tag).click(), "{tag}");
+        robot.wait_for_motion();
+    }
+    robot.find_by_text("Forward 2 messages").assert_exists();
+    assert!(robot.find_by_text("Destination").click());
+    robot.wait_for_motion();
+    assert!(commands.borrow().is_empty());
+    assert!(robot.find_by_tag("confirm-forward").click());
+    robot.wait_for_idle();
+    assert!(commands.borrow().iter().any(|cmd|matches!(cmd,ClientCommand::ForwardMessages{source:CHAT,message_ids,destination} if *destination==target && message_ids==&[1,3])));
+}
+
+#[test]
+fn a_narrow_profile_reveals_the_selected_tab_when_reopened() {
+    let mut snap = profile();
+    snap.chat_info.as_mut().expect("profile").active_tab = SharedMediaTab::Gifs;
+    let mut robot = render(snap, |_| {});
+    robot.set_viewport(320, 640);
+    robot.wait_for_motion();
+    let selected = robot
+        .find_by_tag("shared-tab-gifs")
+        .center()
+        .expect("Selected GIFs");
+    assert!((0.0..320.0).contains(&selected.x), "{selected:?}");
 }

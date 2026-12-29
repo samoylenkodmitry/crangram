@@ -40,6 +40,7 @@ pub(crate) enum PinPermissions {
 pub(crate) fn PinnedMessageBanner(
     chat_id: ChatId,
     pinned: Arc<[PinnedMessageSummary]>,
+    total_count: u32,
     permissions: PinPermissions,
     on_jump: IdCallback,
     palette: CrangramPalette,
@@ -50,13 +51,14 @@ pub(crate) fn PinnedMessageBanner(
     }
     let active_idx = rememberMutableStateOf(|| 0_usize);
     let count = pinned.len();
+    let total = usize::try_from(total_count).unwrap_or(count).max(count);
     let idx = active_idx.get().min(count.saturating_sub(1));
     let current = pinned[idx].clone();
     let target_id = current.message_id;
     let prefix = "Pinned message";
     let mut header_builder = AnnotatedString::builder().append(prefix);
-    if count > 1 {
-        let suffix = format!(" {} of {count}", idx + 1);
+    if total > 1 {
+        let suffix = format!(" {} of {total}", idx + 1);
         let start = prefix.len();
         let end = start + suffix.len();
         header_builder = header_builder.append(&suffix).add_style(
@@ -100,7 +102,7 @@ pub(crate) fn PinnedMessageBanner(
                     })
                     .padding_symmetric(12.0, 8.0),
                 RowSpec::new()
-                    .horizontal_arrangement(LinearArrangement::SpacedBy(10.0))
+                    .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
                     .vertical_alignment(VerticalAlignment::CenterVertically),
                 move || {
                     VectorIcon(IconKind::Pin, palette.accent_text, 16.0);
@@ -124,28 +126,56 @@ pub(crate) fn PinnedMessageBanner(
                             );
                         },
                     );
-                    if permissions == PinPermissions::CanUnpin {
-                        Box(
-                            Modifier::empty().test_tag("unpin-banner-btn"),
-                            BoxSpec::new(),
-                            move || {
-                                VectorIconButton(
-                                    IconKind::Close,
-                                    IconButtonSpec::compact(
-                                        Color::from_rgba_u8(0, 0, 0, 0),
-                                        palette.text_muted,
-                                        28.0,
-                                    ),
-                                    move || {
-                                        vm.get().on_update_message_pin(
-                                            chat_id,
-                                            target_id,
-                                            MessagePinAction::Unpin,
-                                        );
-                                    },
-                                );
-                            },
-                        );
+                    VectorIconButtonWithModifier(
+                        IconKind::Menu,
+                        IconButtonSpec::compact(
+                            Color::from_rgba_u8(0, 0, 0, 0),
+                            palette.accent_text,
+                            28.0,
+                        ),
+                        Modifier::empty()
+                            .test_tag("pinned-list-btn")
+                            .content_description("All pinned messages"),
+                        move || vm.get().on_open_pinned_list(chat_id),
+                    );
+                    match permissions {
+                        PinPermissions::CanUnpin => {
+                            Box(
+                                Modifier::empty().test_tag("unpin-banner-btn"),
+                                BoxSpec::new(),
+                                move || {
+                                    VectorIconButton(
+                                        IconKind::Close,
+                                        IconButtonSpec::compact(
+                                            Color::from_rgba_u8(0, 0, 0, 0),
+                                            palette.text_muted,
+                                            28.0,
+                                        ),
+                                        move || {
+                                            vm.get().on_update_message_pin(
+                                                chat_id,
+                                                target_id,
+                                                MessagePinAction::Unpin,
+                                            );
+                                        },
+                                    );
+                                },
+                            );
+                        }
+                        PinPermissions::ReadOnly => {
+                            VectorIconButtonWithModifier(
+                                IconKind::Close,
+                                IconButtonSpec::compact(
+                                    Color::from_rgba_u8(0, 0, 0, 0),
+                                    palette.text_muted,
+                                    28.0,
+                                ),
+                                Modifier::empty()
+                                    .test_tag("dismiss-pinned-banner-btn")
+                                    .content_description("Hide pinned banner"),
+                                move || vm.get().on_dismiss_pinned_banner(chat_id),
+                            );
+                        }
                     }
                 },
             );
@@ -164,6 +194,18 @@ pub(crate) fn InChatSearchBar(
     let field = remember(|| TextFieldState::new("")).with(|s| *s);
     let selected_idx = rememberMutableStateOf(|| 0_usize);
     let requested_index = rememberMutableStateOf(|| None::<usize>);
+    CollectFlow(chat_id, vm.get().pending_tag(), move |tag| {
+        if let Some(tag) = tag {
+            field.edit(|buffer| {
+                buffer.clear();
+                buffer.insert(&tag);
+                buffer.place_cursor_at_end();
+            });
+            requested_index.set(None);
+            selected_idx.set(0);
+            vm.get().on_tag_shown(&tag);
+        }
+    });
     CollectFlow(
         chat_id,
         search_queries(snapshotFlow(move || field.text())),
