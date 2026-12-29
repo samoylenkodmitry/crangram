@@ -776,6 +776,14 @@ impl ChatViewModel {
         });
     }
 
+    pub(crate) fn on_open_instant_view(&self, url: String, page_id: Option<i64>) {
+        self.telegram.dispatch(ClientCommand::OpenInstantView {
+            url,
+            page_id,
+            anchor: None,
+        });
+    }
+
     pub(crate) fn on_toggle_mute(&self, chat: ChatId) {
         let currently_muted = self
             .ui_state

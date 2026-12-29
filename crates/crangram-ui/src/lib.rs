@@ -30,6 +30,7 @@ mod glass_panel;
 mod global_filters;
 mod header_blur;
 mod icons;
+mod instant_view_sheet;
 mod list_actions;
 mod live_glass;
 mod look_picker;

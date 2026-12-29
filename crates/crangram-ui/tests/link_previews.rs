@@ -102,6 +102,7 @@ fn received_cards_follow_message_placement() {
                 title: Some("Preview title".into()),
                 description: None,
                 photo_bytes: None,
+                has_instant_view: false,
             });
         let mut robot = render(snapshot, |_| {});
         let body = robot.find_by_text(support::SENT).center().expect("body");

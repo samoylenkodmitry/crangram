@@ -168,6 +168,8 @@ impl DirtySlices {
     pub const SCHEDULED: Self = Self(1 << 14);
     /// History calendar markers changed.
     pub const CALENDAR: Self = Self(1 << 16);
+    /// Instant View reader state changed.
+    pub const INSTANT_VIEW: Self = Self(1 << 17);
     /// A file loaded more of its parts, began or ended.
     pub const DOWNLOADS: Self = Self(1 << 15);
     /// Every snapshot domain changed.
@@ -618,6 +620,8 @@ pub enum MessageAttachment {
         description: Option<String>,
         /// Optional preview thumbnail bytes.
         photo_bytes: Option<SharedBytes>,
+        /// Whether Telegram attached an Instant View `cached_page` to this preview.
+        has_instant_view: bool,
     },
     /// Interactive Telegram poll or quiz.
     Poll {
@@ -1541,6 +1545,8 @@ pub struct AppSnapshot {
     pub message_read_by: Option<MessageReadByState>,
     /// Active public-poll voter list modal state, if open.
     pub poll_voters: Option<crate::PollVotersState>,
+    /// Active Instant View article reader state (`B09`).
+    pub instant_view: crate::InstantViewState,
     /// Forum topics loaded for the active forum supergroup, if any.
     pub forum_topics: Vec<ForumTopicSummary>,
     /// Availability of the next page for the active forum.
@@ -2177,4 +2183,22 @@ pub enum ClientCommand {
     LoadMorePollVoters,
     /// Closes the active voter list modal.
     ClosePollVoters,
+    /// Opens an Instant View article from cache or via `messages.getWebPage` (`B09`).
+    OpenInstantView {
+        /// Target article URL (may contain a `#anchor` fragment).
+        url: String,
+        /// Optional Telegram `WebPage.id` hint for instant cache lookup.
+        page_id: Option<i64>,
+        /// Optional explicit in-page anchor target to jump to.
+        anchor: Option<String>,
+    },
+    /// Navigates back to the previous article in the Instant View reader stack.
+    InstantViewBack,
+    /// Jumps to an in-page anchor target inside the open Instant View article.
+    InstantViewJumpAnchor {
+        /// Anchor name without leading `#`.
+        anchor: String,
+    },
+    /// Closes the Instant View reader modal and clears navigation history.
+    CloseInstantView,
 }

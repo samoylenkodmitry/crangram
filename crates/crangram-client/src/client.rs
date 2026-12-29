@@ -19,6 +19,7 @@ mod expressions;
 mod file_reference;
 mod forwarding;
 mod global_search;
+mod instant_view;
 mod jump_date;
 mod messaging;
 mod mutes;
@@ -191,6 +192,10 @@ pub(crate) enum PendingRpc {
     JumpToMessage {
         chat: ChatId,
         target_id: i64,
+    },
+    GetWebPage {
+        seq: u64,
+        requested_url: String,
     },
     GetFullUser {
         chat: ChatId,
@@ -455,6 +460,7 @@ pub struct TelegramClient {
     pending_notification: Option<crate::NotificationLink>,
     poll_voters: Option<crate::PollVotersState>,
     poll_voters_request_seq: u64,
+    instant_view: instant_view::InstantViewStore,
     dirty_rebuild: DirtySlices,
     dirty_publish: DirtySlices,
     cached_snapshot: AppSnapshot,
@@ -645,6 +651,7 @@ impl TelegramClient {
             pending_notification: None,
             poll_voters: None,
             poll_voters_request_seq: 0,
+            instant_view: instant_view::InstantViewStore::default(),
             dirty_rebuild: DirtySlices::ALL,
             dirty_publish: DirtySlices::ALL,
             cached_snapshot: empty_snapshot(),
@@ -1086,6 +1093,16 @@ impl TelegramClient {
             } => polls::handle_open_poll_voters(self, chat, message_id, option),
             ClientCommand::LoadMorePollVoters => polls::handle_load_more_poll_voters(self),
             ClientCommand::ClosePollVoters => polls::handle_close_poll_voters(self),
+            ClientCommand::OpenInstantView {
+                url,
+                page_id,
+                anchor,
+            } => instant_view::handle_open(self, url, page_id, anchor),
+            ClientCommand::InstantViewBack => instant_view::handle_back(self),
+            ClientCommand::InstantViewJumpAnchor { anchor } => {
+                instant_view::handle_jump_anchor(self, anchor);
+            }
+            ClientCommand::CloseInstantView => instant_view::handle_close(self),
         }
     }
 
@@ -1230,6 +1247,7 @@ impl TelegramClient {
                 dialog_mark::disconnected(self);
                 blocked::disconnected(self);
                 polls::on_disconnect(self);
+                instant_view::on_disconnect(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
                 self.dialogs_loading = false;
@@ -1477,6 +1495,9 @@ impl TelegramClient {
                     self.registered_push_token = Some(token);
                 }
             }
+            PendingRpc::GetWebPage { seq, requested_url } => {
+                instant_view::on_webpage_response(self, seq, &requested_url, Ok(body));
+            }
         }
     }
 
@@ -1655,6 +1676,15 @@ impl TelegramClient {
             }
             PendingRpc::GetPollVotes { request_id, .. } => {
                 polls::on_poll_votes_rpc_error(self, request_id, &error);
+                return;
+            }
+            PendingRpc::GetWebPage { seq, requested_url } => {
+                instant_view::on_webpage_response(
+                    self,
+                    seq,
+                    &requested_url,
+                    Err(format_rpc_error(&error)),
+                );
                 return;
             }
             PendingRpc::GetAllStickers
@@ -2179,6 +2209,9 @@ impl TelegramClient {
         if mask.intersects(DirtySlices::CALENDAR) {
             self.cached_snapshot.calendar = self.calendar.clone();
         }
+        if mask.intersects(DirtySlices::INSTANT_VIEW) {
+            self.cached_snapshot.instant_view = self.instant_view.snapshot();
+        }
         if mask.intersects(DirtySlices::DOWNLOADS) {
             self.cached_snapshot.downloads = self
                 .file_downloads
@@ -2254,6 +2287,7 @@ fn empty_snapshot() -> AppSnapshot {
         expression_picker: ExpressionPickerState::default(),
         message_read_by: None,
         poll_voters: None,
+        instant_view: crate::InstantViewState::default(),
         forum_topics: Vec::new(),
         forum_paging: crate::ForumPaging::Complete,
         active_forum_topic_id: None,

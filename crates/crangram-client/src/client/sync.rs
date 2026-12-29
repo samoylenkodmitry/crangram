@@ -1316,7 +1316,10 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
 fn apply_webpage_update(c: &mut TelegramClient, update: &enums::WebPage) {
     use crate::MessageAttachment::WebPage;
     let (id, page) = match update {
-        enums::WebPage::WebPage(page) => (page.id, Some(page)),
+        enums::WebPage::WebPage(page) => {
+            super::instant_view::cache_webpage(c, page);
+            (page.id, Some(page))
+        }
         enums::WebPage::Empty(empty) => (empty.id, None),
         enums::WebPage::Pending(_) | enums::WebPage::NotModified(_) => return,
     };
@@ -1502,13 +1505,18 @@ pub(crate) fn ingest_message(
     let Some(mut extracted) = extract_chat_message(msg, &c.users, &c.chats, now_secs) else {
         return;
     };
-    if let enums::Message::Message(m) = msg
-        && let Some(wp_id) = pending_webpage_id(m.media.as_ref())
-    {
-        c.pending_webpages
-            .entry(wp_id)
-            .or_default()
-            .push((extracted.chat, extracted.message.id));
+    if let enums::Message::Message(m) = msg {
+        if let Some(wp_id) = pending_webpage_id(m.media.as_ref()) {
+            c.pending_webpages
+                .entry(wp_id)
+                .or_default()
+                .push((extracted.chat, extracted.message.id));
+        }
+        if let Some(enums::MessageMedia::WebPage(wp)) = m.media.as_ref()
+            && let enums::WebPage::WebPage(page) = &wp.webpage
+        {
+            super::instant_view::cache_webpage(c, page);
+        }
     }
     if let Some(topic) = &mut c.active_topic {
         topic.observe(msg);

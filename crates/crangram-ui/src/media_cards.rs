@@ -91,6 +91,8 @@ pub(crate) struct WebPageViewData {
     pub(crate) description: Option<String>,
     pub(crate) photo_bytes: Option<SharedBytes>,
     pub(crate) outgoing: bool,
+    pub(crate) has_instant_view: bool,
+    pub(crate) on_instant_view: Option<Callback>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -592,6 +594,8 @@ pub(crate) fn WebPageAttachment(data: WebPageViewData, palette: CrangramPalette)
             });
             let desc = data.description.clone();
             let photo = data.photo_bytes.clone();
+            let has_instant_view = data.has_instant_view;
+            let on_instant_view = data.on_instant_view.clone();
             Column(
                 Modifier::empty().weight(1.0),
                 ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(3.0)),
@@ -639,6 +643,18 @@ pub(crate) fn WebPageAttachment(data: WebPageViewData, palette: CrangramPalette)
                                 .padding_each(0.0, 4.0, 0.0, 0.0)
                                 .fill_max_width()
                                 .height(136.0),
+                        );
+                    }
+                    if has_instant_view && let Some(open_iv) = on_instant_view.clone() {
+                        PillButton(
+                            "Instant View".to_owned(),
+                            palette.surface_elevated,
+                            title_color,
+                            Modifier::empty()
+                                .fill_max_width()
+                                .padding_each(0.0, 4.0, 0.0, 0.0)
+                                .test_tag(format!("instant-view-open-{message_id}")),
+                            move || open_iv.call(),
                         );
                     }
                 },
