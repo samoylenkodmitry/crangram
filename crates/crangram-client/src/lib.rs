@@ -8,6 +8,7 @@ mod cdn;
 pub mod client;
 pub mod dc_link;
 mod deep_link;
+pub mod dialog_batch;
 pub mod discussion;
 pub mod error;
 pub mod forum;
@@ -46,6 +47,10 @@ pub use topic_history::TopicHistory;
 pub mod updates;
 
 pub use client::TelegramClient;
+pub use dialog_batch::{
+    DEFAULT_ARCHIVED_PIN_LIMIT, DEFAULT_MAIN_PIN_LIMIT, DialogBatchAction, DialogBatchFailure,
+    DialogBatchSummary, MAX_ARCHIVE_BATCH_CHUNK,
+};
 pub use discussion::{
     Discussion, DiscussionAction, DiscussionStatus, DiscussionTarget, PageSpan, PostComments,
     Posting,

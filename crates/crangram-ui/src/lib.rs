@@ -14,6 +14,7 @@ mod comment_thread_view;
 mod composer_assist;
 mod data;
 mod device_dialog;
+mod dialog_batch_bar;
 mod dialog_list;
 mod dialog_rows;
 mod drop_handler;

@@ -23,6 +23,7 @@ use cranpose_coroflow::{
 
 use crate::{
     data::AppServices,
+    dialog_batch_bar::{DialogBatchBar, DialogBatchSummaryBanner},
     dialog_rows::{DialogRows, DialogRowsContext, DialogRowsSpec},
     folder_tabs::{FolderTabsRow, FolderTurn, TABS_HEIGHT, rememberFolderTurn},
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButton},
@@ -68,6 +69,7 @@ pub(crate) fn DialogListPane(
     let drop_scope = rememberCoroutineScope();
     let state = vm.get().ui_state().collectAsStateWithLifecycle().get();
     let quick_actions = rememberMutableStateOf(|| None::<DialogSummary>);
+    let selected_chats = rememberMutableStateOf(BTreeSet::<ChatId>::new);
     let search = remember(|| SearchField::new(&vm.get().query())).with(Clone::clone);
 
     let search_text = search.text;
@@ -100,12 +102,15 @@ pub(crate) fn DialogListPane(
 
     let escaped = search.clone();
     UnhandledKeyEvents(move |event| {
-        if event.type_() == KeyEventType::KeyDown
-            && event.key() == Key::Escape
-            && escaped.open.get_non_reactive()
-        {
-            escaped.close(vm);
-            return true;
+        if event.type_() == KeyEventType::KeyDown && event.key() == Key::Escape {
+            if !selected_chats.get_non_reactive().is_empty() {
+                selected_chats.set(BTreeSet::new());
+                return true;
+            }
+            if escaped.open.get_non_reactive() {
+                escaped.close(vm);
+                return true;
+            }
         }
         false
     });
@@ -144,6 +149,7 @@ pub(crate) fn DialogListPane(
         active_chat: state.active_chat,
         introduced,
         quick_actions,
+        selected_chats,
         palette,
         drop,
         drop_scope,
@@ -157,6 +163,8 @@ pub(crate) fn DialogListPane(
     } else {
         modifier
     };
+    let modal_folder_id = state.active_folder_id;
+    let modal_dialogs = Arc::clone(&state.visible_dialogs);
     Box(modifier.fill_max_height(), BoxSpec::new(), move || {
         // The rows run under the header and to the edges of the screen, as the chat does.
         Box(
@@ -218,6 +226,20 @@ pub(crate) fn DialogListPane(
                 if state.active_folder_id == ARCHIVE {
                     ArchivedFolderBanner(palette, vm);
                 }
+                DialogBatchBar(
+                    selected_chats,
+                    Arc::clone(&state.visible_dialogs),
+                    state.active_folder_id,
+                    state
+                        .dialog_batch
+                        .as_ref()
+                        .is_some_and(|summary| summary.in_progress),
+                    palette,
+                    vm,
+                );
+                if let Some(summary) = state.dialog_batch.clone() {
+                    DialogBatchSummaryBanner(summary, palette, vm);
+                }
             },
         );
     });
@@ -225,6 +247,9 @@ pub(crate) fn DialogListPane(
     if let Some(target) = quick_actions.get() {
         DialogQuickActionsModal(
             target,
+            modal_folder_id,
+            Arc::clone(&modal_dialogs),
+            selected_chats,
             palette,
             Callback::new(move || quick_actions.set(None)),
             vm,
@@ -376,12 +401,30 @@ fn RetryDirectorySearch(palette: CrangramPalette, retry: impl Fn() + 'static) {
 #[composable]
 fn DialogQuickActionsModal(
     dialog: DialogSummary,
+    active_folder_id: i32,
+    visible_dialogs: Arc<[DialogSummary]>,
+    selected_chats: MutableState<BTreeSet<ChatId>>,
     palette: CrangramPalette,
     on_dismiss: Callback,
     vm: Handle<DialogListViewModel>,
 ) {
     let chat_id = dialog.id;
     let is_archived = dialog.folder_id == 1;
+    let pinned_order: Vec<ChatId> = if active_folder_id == ALL_CHATS || active_folder_id == ARCHIVE
+    {
+        visible_dialogs
+            .iter()
+            .filter(|d| d.pinned && !d.id.is_secret() && d.folder_id == active_folder_id)
+            .map(|d| d.id)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let pin_pos = if dialog.pinned && !chat_id.is_secret() {
+        pinned_order.iter().position(|&id| id == chat_id)
+    } else {
+        None
+    };
     let dlg = dialog;
     let close = on_dismiss.clone();
     crate::list_actions::QuickMenu(dlg.title.clone(), palette, on_dismiss, move || {
@@ -397,6 +440,56 @@ fn DialogQuickActionsModal(
                 });
             },
         );
+        let c_sel = close.clone();
+        Box(
+            Modifier::empty().test_tag("dialog-action-select"),
+            BoxSpec::new(),
+            move || {
+                let cs = c_sel.clone();
+                QuickMenuItem(IconKind::Check, "Select chats", palette, move || {
+                    selected_chats.update(|set| {
+                        set.insert(chat_id);
+                    });
+                    cs.call();
+                });
+            },
+        );
+        if let Some(pos) = pin_pos {
+            if pos > 0 {
+                let mut moved_up = pinned_order.clone();
+                moved_up.swap(pos - 1, pos);
+                let c_up = close.clone();
+                Box(
+                    Modifier::empty().test_tag("dialog-action-pin-up"),
+                    BoxSpec::new(),
+                    move || {
+                        let order = moved_up.clone();
+                        let cu = c_up.clone();
+                        QuickMenuItem(IconKind::Pin, "Move pin up", palette, move || {
+                            vm.get().on_reorder_pinned(active_folder_id, order.clone());
+                            cu.call();
+                        });
+                    },
+                );
+            }
+            if pos + 1 < pinned_order.len() {
+                let mut moved_down = pinned_order.clone();
+                moved_down.swap(pos, pos + 1);
+                let c_down = close.clone();
+                Box(
+                    Modifier::empty().test_tag("dialog-action-pin-down"),
+                    BoxSpec::new(),
+                    move || {
+                        let order = moved_down.clone();
+                        let cd = c_down.clone();
+                        QuickMenuItem(IconKind::Pin, "Move pin down", palette, move || {
+                            vm.get().on_reorder_pinned(active_folder_id, order.clone());
+                            cd.call();
+                        });
+                    },
+                );
+            }
+        }
         if dlg.pending_secret_request
             && let ChatId::Secret(secret_id) = chat_id
         {
