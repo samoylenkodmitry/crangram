@@ -161,6 +161,12 @@ pub struct ChatRecord {
     pub can_post: bool,
     /// Whether the logged-in user has permission to pin or unpin messages here.
     pub can_pin: bool,
+    /// Whether the logged-in user has permission to change group/channel title & settings.
+    pub can_change_info: bool,
+    /// Whether broadcast channel posts show author signatures.
+    pub signatures: bool,
+    /// Whether broadcast channel post signatures link to author profiles.
+    pub signature_profiles: bool,
     /// Whether Telegram marked this channel/group as verified.
     pub verified: bool,
     /// Member or subscriber count, if advertised by Telegram.
@@ -548,6 +554,14 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                         .default_banned_rights
                         .as_ref()
                         .is_some_and(|r| r.pin_messages));
+            let can_change_info = !c.left
+                && !c.deactivated
+                && (c.creator
+                    || c.admin_rights.as_ref().is_some_and(|r| r.change_info)
+                    || !c
+                        .default_banned_rights
+                        .as_ref()
+                        .is_some_and(|r| r.change_info));
             Some(ChatRecord {
                 protected: c.noforwards,
                 has_discussion: false,
@@ -561,6 +575,9 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 is_forum: false,
                 can_post: !c.left && !c.deactivated,
                 can_pin,
+                can_change_info,
+                signatures: false,
+                signature_profiles: false,
                 verified: false,
                 participants_count: Some(c.participants_count),
                 photo_id,
@@ -592,6 +609,11 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                                 .as_ref()
                                 .is_some_and(|r| r.pin_messages)))
             };
+            let can_change_info = if c.min {
+                false
+            } else {
+                !c.left && (c.creator || c.admin_rights.as_ref().is_some_and(|r| r.change_info))
+            };
             Some(ChatRecord {
                 protected: c.noforwards,
                 has_discussion: c.broadcast && c.has_link,
@@ -606,6 +628,9 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 is_forum: c.forum,
                 can_post,
                 can_pin,
+                can_change_info,
+                signatures: c.signatures,
+                signature_profiles: c.signature_profiles,
                 verified: c.verified,
                 participants_count: c.participants_count,
                 photo_id,
@@ -626,6 +651,9 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             is_forum: false,
             can_post: false,
             can_pin: false,
+            can_change_info: false,
+            signatures: false,
+            signature_profiles: false,
             verified: false,
             participants_count: None,
             photo_id: None,
@@ -645,6 +673,9 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             is_forum: false,
             can_post: false,
             can_pin: false,
+            can_change_info: false,
+            signatures: false,
+            signature_profiles: false,
             verified: false,
             participants_count: None,
             photo_id: None,

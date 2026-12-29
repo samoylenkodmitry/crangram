@@ -7,6 +7,7 @@ pub mod audio_bridge;
 mod calendar;
 pub use calendar::{CalendarPage, CalendarSource, CalendarStatus, CalendarWindow};
 mod cdn;
+pub mod chat_settings;
 pub mod client;
 pub mod dc_link;
 mod deep_link;
@@ -56,6 +57,10 @@ mod topic_history;
 pub use topic_history::TopicHistory;
 pub mod updates;
 
+pub use chat_settings::{
+    ChatSettingsState, EditableChatKind, MAX_CHAT_ABOUT_LEN, MAX_CHAT_TITLE_LEN,
+    UsernameCheckState, validate_public_username,
+};
 pub use client::TelegramClient;
 pub use discussion::{
     Discussion, DiscussionAction, DiscussionStatus, DiscussionTarget, PageSpan, PostComments,

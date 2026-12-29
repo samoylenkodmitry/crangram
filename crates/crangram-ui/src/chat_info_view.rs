@@ -115,7 +115,21 @@ pub(crate) fn ChatInfoSlot(
         move || {
             let current = info.clone();
             ViewModelStoreOwner(move || {
-                ChatInfoContents(current.clone(), services, messages, media, palette);
+                let settings_vm = viewModel(current.chat, move |scope| {
+                    crate::presentation::ChatSettingsViewModel::new(
+                        scope,
+                        services.get().telegram.clone(),
+                    )
+                });
+                ChatInfoContents(
+                    current.clone(),
+                    settings_vm,
+                    services,
+                    messages,
+                    media,
+                    palette,
+                );
+                crate::chat_settings_dialog::ChatSettingsDialog(settings_vm, palette);
             });
         },
     );
@@ -124,6 +138,7 @@ pub(crate) fn ChatInfoSlot(
 #[composable]
 fn ChatInfoContents(
     info: ChatInfoView,
+    settings_vm: Handle<crate::presentation::ChatSettingsViewModel>,
     services: Handle<AppServices>,
     messages: Handle<AppMessages>,
     media: Handle<MediaPlayerViewModel>,
@@ -516,6 +531,18 @@ fn ChatInfoContents(
                                                                 action,
                                                             },
                                                         );
+                                                    },
+                                                );
+                                            }
+                                            if !is_user && !chat.is_secret() {
+                                                PillButton(
+                                                    "Edit Settings".to_string(),
+                                                    palette.accent_soft,
+                                                    palette.accent_text,
+                                                    Modifier::empty()
+                                                        .test_tag("chat-info-edit-settings"),
+                                                    move || {
+                                                        settings_vm.get().on_open(chat);
                                                     },
                                                 );
                                             }

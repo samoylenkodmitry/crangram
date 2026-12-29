@@ -1531,6 +1531,8 @@ pub struct AppSnapshot {
     pub jump_target_message_id: Option<i64>,
     /// Open chat/user/channel info sheet state, if any.
     pub chat_info: Option<ChatInfoView>,
+    /// Open group/channel editable settings dialog state.
+    pub chat_settings: crate::ChatSettingsState,
     /// Active Telegram sessions loaded for Settings -> Devices.
     pub active_sessions: Vec<ActiveSessionSummary>,
     /// Whether active sessions are currently being fetched from Telegram.
@@ -2186,4 +2188,59 @@ pub enum ClientCommand {
     LoadMorePollVoters,
     /// Closes the active voter list modal.
     ClosePollVoters,
+    /// Opens editable group/channel settings and fetches authoritative `ChatFull` metadata.
+    OpenChatSettings(ChatId),
+    /// Closes the group/channel settings modal.
+    CloseChatSettings,
+    /// Updates a group or channel's title and/or description (`editTitle`/`editChatTitle`/`editChatAbout`).
+    UpdateChatIdentity {
+        /// Target group or channel.
+        chat: ChatId,
+        /// New title (trimmed, non-empty).
+        title: String,
+        /// New description (`about`).
+        about: String,
+    },
+    /// Checks public `@username` availability for a supergroup or channel (`channels.checkUsername`).
+    CheckChatUsername {
+        /// Target supergroup or channel.
+        chat: ChatId,
+        /// Candidate username (with or without leading `@`).
+        username: String,
+    },
+    /// Sets or clears a supergroup/channel public `@username` (`channels.updateUsername`).
+    UpdateChatUsername {
+        /// Target supergroup or channel.
+        chat: ChatId,
+        /// New username, or empty string to make the chat private.
+        username: String,
+    },
+    /// Toggles whether new supergroup members see pre-join history (`channels.togglePreHistoryHidden`).
+    SetPreHistoryHidden {
+        /// Target supergroup.
+        chat: ChatId,
+        /// `true` hides pre-join history for new members.
+        hidden: bool,
+    },
+    /// Toggles author signatures and profile links on broadcast channel posts (`channels.toggleSignatures`).
+    SetChannelSignatures {
+        /// Target broadcast channel.
+        chat: ChatId,
+        /// Whether posts show author names.
+        signatures_enabled: bool,
+        /// Whether author signatures link to author profiles.
+        profiles_enabled: bool,
+    },
+    /// Toggles content protection restricting forwarding and saving (`messages.toggleNoForwards`).
+    SetContentProtection {
+        /// Target group, supergroup, or channel.
+        chat: ChatId,
+        /// `true` restricts forwarding/saving content.
+        protected: bool,
+    },
+    /// Migrates a legacy basic group into a supergroup (`messages.migrateChat`).
+    MigrateGroupToSupergroup {
+        /// Target basic group (`ChatId::Group`).
+        chat: ChatId,
+    },
 }
