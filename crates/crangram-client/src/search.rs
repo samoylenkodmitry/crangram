@@ -57,16 +57,30 @@ impl InChatSearchState {
         history: &[ChatMessage],
         topic: Option<&crate::TopicHistory>,
     ) -> Self {
-        let query = query.trim();
-        let needle = query.to_lowercase();
+        Self::filtered(query.into(), history, topic)
+    }
+
+    /// Computes the initial matches from this chat or the selected topic.
+    #[must_use]
+    pub fn filtered(
+        mut query: crate::ChatQuery,
+        history: &[ChatMessage],
+        topic: Option<&crate::TopicHistory>,
+    ) -> Self {
+        query.text.truncate(query.text.trim_end().len());
+        let leading = query.text.len() - query.text.trim_start().len();
+        query.text.drain(..leading);
+        let needle = query.text.to_lowercase();
+        let active = !query.is_empty();
         let hits: Vec<_> = history
             .iter()
             .rev()
-            .filter(|message| !needle.is_empty() && !message.is_service)
+            .filter(|message| active && query.filters.matches(message))
             .filter(|message| topic.is_none_or(|topic| topic.contains(message.id)))
             .filter_map(|message| {
                 let preview = message_preview(message);
-                if !message.text.to_lowercase().contains(&needle)
+                if !needle.is_empty()
+                    && !message.text.to_lowercase().contains(&needle)
                     && !preview.to_lowercase().contains(&needle)
                 {
                     return None;
@@ -80,7 +94,7 @@ impl InChatSearchState {
             })
             .collect();
         Self {
-            query: query.to_owned(),
+            query,
             phase: SearchPhase::Ready,
             next_offset: None,
             total_count: hits.len() as u32,

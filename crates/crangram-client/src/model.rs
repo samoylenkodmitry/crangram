@@ -871,8 +871,8 @@ pub struct ChatSearchHit {
 /// Live in-chat search state for the currently open conversation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InChatSearchState {
-    /// Active search query string.
-    pub query: String,
+    /// Keyword and filters of this result set.
+    pub query: crate::ChatQuery,
     /// Progress of the current request.
     pub phase: SearchPhase,
     /// Exclusive Telegram message offset for the next older page.
@@ -1594,14 +1594,14 @@ pub enum ClientCommand {
         /// Currently displayed conversation.
         chat: ChatId,
         /// Query associated with the displayed page.
-        query: String,
+        query: crate::ChatQuery,
     },
     /// Searches messages within a single open conversation (empty query clears results).
     SearchChatMessages {
         /// Target chat.
         chat: ChatId,
-        /// Search query text.
-        query: String,
+        /// Search text and optional restrictions.
+        query: crate::ChatQuery,
     },
     /// Drops a pending calendar or message jump when the user leaves the timeline.
     CancelHistoryJump(ChatId),

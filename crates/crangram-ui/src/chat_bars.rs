@@ -16,7 +16,7 @@ use cranpose::{
     text::{AnnotatedString, FontWeight},
     widgets::CircularProgressIndicator,
 };
-use cranpose_coroflow::{CollectFlow, Handle, snapshotFlow};
+use cranpose_coroflow::{CollectFlow, Handle, StateFlowCollect, snapshotFlow};
 
 use crate::{
     glass::floating_bar,
@@ -170,15 +170,24 @@ pub(crate) fn InChatSearchBar(
         move |query| {
             requested_index.set(None);
             selected_idx.set(0);
-            vm.get().on_search_chat_messages(chat_id, query);
+            vm.get().on_search_text(chat_id, query);
         },
     );
 
+    let show_filters = rememberMutableStateOf(|| false);
+    let filters = vm
+        .get()
+        .applied_search()
+        .collectAsStateWithLifecycle()
+        .get()
+        .filters;
     let query = field.text();
     let trimmed = query.trim();
-    let current = search
-        .as_ref()
-        .filter(|s| !trimmed.is_empty() && s.query == trimmed);
+    let current = search.as_ref().filter(|s| {
+        (!trimmed.is_empty() || !filters.is_empty())
+            && s.query.text == trimmed
+            && s.query.filters == filters
+    });
     let phase = current.map_or(SearchPhase::Loading, |s| s.phase);
     let loading = current.is_some() && phase == SearchPhase::Loading;
     let has_older = current.is_some_and(|s| s.next_offset.is_some());
@@ -186,7 +195,7 @@ pub(crate) fn InChatSearchBar(
     let total_count = current.map_or(0, |s| s.total_count);
     let hit_count = hits.len();
     let cur_idx = selected_idx.get().min(hit_count.saturating_sub(1));
-    let status_text = if trimmed.is_empty() {
+    let status_text = if trimmed.is_empty() && filters.is_empty() {
         String::new()
     } else if hit_count > 0 {
         format!("{} / {total_count}", cur_idx + 1)
@@ -200,6 +209,25 @@ pub(crate) fn InChatSearchBar(
         .to_owned()
     };
     let list_state = rememberLazyListState();
+    if show_filters.get() {
+        crate::search_filters::FilterDialog(
+            chat_id,
+            filters,
+            vm,
+            palette,
+            move || show_filters.set(false),
+            move |next| {
+                show_filters.set(false);
+                if next != filters {
+                    requested_index.set(None);
+                    selected_idx.set(0);
+                    list_state.scroll_to_item(0, 0.0);
+                    vm.get()
+                        .on_search_filters(chat_id, field.text().trim().to_owned(), next);
+                }
+            },
+        );
+    }
     let destination = requested_index
         .get()
         .and_then(|index| hits.get(index).map(|hit| (index, hit.message_id)));
@@ -235,12 +263,18 @@ pub(crate) fn InChatSearchBar(
                             Modifier::empty().test_tag("search-calendar"),
                             move || vm.get().on_open_history_calendar(),
                         );
+                        VectorIconButtonWithModifier(
+                            IconKind::Filter,
+                            IconButtonSpec::round(palette.surface, palette.accent_text, 36.0),
+                            Modifier::empty().test_tag("search-filters"),
+                            move || show_filters.set(true),
+                        );
                     }
                     let hits_key = Arc::clone(&hits_ctrl);
                     let jump_key = jump_ctrl.clone();
                     StyledTextField(
                         field,
-                        InputFieldSpec::single_line("Search in this chat…"),
+                        InputFieldSpec::single_line("Search"),
                         Modifier::empty()
                             .weight(1.0)
                             .test_tag("in-chat-search-input")
@@ -321,14 +355,26 @@ pub(crate) fn InChatSearchBar(
             // the text field while the user is typing.
             if !status_text.is_empty() {
                 let status = status_text.clone();
+                let label = crate::search_filters::description(filters, vm);
                 Row(
                     Modifier::empty()
                         .fill_max_width()
-                        .padding_each(14.0, 0.0, 14.0, 6.0),
+                        .height_in(44.0, f32::INFINITY)
+                        .test_tag("search-filters")
+                        .content_description(format!("Search filters, {label}"))
+                        .clickable(move |_: Point| show_filters.set(true))
+                        .padding_symmetric(14.0, 4.0),
                     RowSpec::new()
                         .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
                         .vertical_alignment(VerticalAlignment::CenterVertically),
                     move || {
+                        VectorIcon(IconKind::Filter, palette.accent_text, 18.0);
+                        TextWithOptions(
+                            label.clone(),
+                            Modifier::empty().weight(1.0),
+                            text_style(13.0, FontWeight::SEMI_BOLD, palette.accent_text),
+                            single_line_options(),
+                        );
                         if loading {
                             CircularProgressIndicator(
                                 Modifier::empty().size_points(14.0, 14.0),
@@ -474,7 +520,7 @@ pub(crate) fn InChatSearchBar(
                             requested_index.set(Some(hit_count));
                             vm.get().on_load_older_search_matches(chat_id, query);
                         } else {
-                            vm.get().on_search_chat_messages(chat_id, query);
+                            vm.get().on_retry_search(chat_id);
                         }
                     },
                 );

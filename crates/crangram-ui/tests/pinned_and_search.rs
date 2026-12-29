@@ -119,7 +119,7 @@ fn in_chat_search_opens_searches_navigates_and_closes_on_escape() {
             ClientCommand::SearchChatMessages {
                 chat: CHAT,
                 query,
-            } if query == "leetcode"
+            } if query.text == "leetcode"
         )),
         "search query must wait for debounce before dispatching"
     );
@@ -132,7 +132,7 @@ fn in_chat_search_opens_searches_navigates_and_closes_on_escape() {
             ClientCommand::SearchChatMessages {
                 chat: CHAT,
                 query,
-            } if query == "leetcode"
+            } if query.text == "leetcode"
         )),
         "expected debounced SearchChatMessages(leetcode), got: {:?}",
         commands.borrow()
@@ -154,7 +154,7 @@ fn in_chat_search_opens_searches_navigates_and_closes_on_escape() {
     time.run_current();
     robot.wait_for_motion();
     assert!(commands.borrow().iter().any(|cmd| matches!(cmd,
-        ClientCommand::LoadOlderSearchMatches {chat:CHAT,query} if query=="leetcode")));
+        ClientCommand::LoadOlderSearchMatches {chat:CHAT,query} if query.text=="leetcode")));
     Arc::make_mut(&mut results.hits).push(ChatSearchHit {
         message_id: 42,
         sender_name: "Author".into(),
@@ -188,7 +188,7 @@ fn in_chat_search_opens_searches_navigates_and_closes_on_escape() {
     assert!(!robot.find_by_tag("in-chat-search-bar").exists());
     let log = commands.borrow();
     let last_query = log.iter().rev().find_map(|cmd| match cmd {
-        ClientCommand::SearchChatMessages { chat: CHAT, query } => Some(query.as_str()),
+        ClientCommand::SearchChatMessages { chat: CHAT, query } => Some(query.text.as_str()),
         _ => None,
     });
     assert_eq!(last_query, Some(""));
