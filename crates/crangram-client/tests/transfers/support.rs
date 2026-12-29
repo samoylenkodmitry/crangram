@@ -40,7 +40,7 @@ const INIT_LEN: usize = 64;
 pub(crate) enum Reply {
     /// A server update rather than an RPC result.
     Update(Vec<u8>),
-    /// Sends a server update before the RPC result on the same response frame.
+    /// Delivers a server update first, followed by a delayed RPC result for the request.
     UpdateAndResult(Vec<u8>, Vec<u8>),
     /// It sends the bytes of a result.
     Result(Vec<u8>),

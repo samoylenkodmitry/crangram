@@ -1015,6 +1015,7 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
             );
         }
         enums::Update::PeerBlocked(u) => super::blocked::on_update(c, u),
+        enums::Update::DraftMessage(update) => super::DraftTarget::receive(c, update),
         enums::Update::DialogUnreadMark(u) => super::dialog_mark::on_update(c, u),
         enums::Update::NotifySettings(u) => super::mutes::on_update(c, u, now_secs),
         enums::Update::MessageId(u) => {

@@ -13,6 +13,8 @@ mod deep_link;
 pub mod dialog_batch;
 pub mod discussion;
 pub mod error;
+mod fact_check;
+pub use fact_check::MessageFactCheck;
 pub mod forum;
 mod forum_list;
 pub use forum_list::{ForumList, ForumPaging, ForumRequest};

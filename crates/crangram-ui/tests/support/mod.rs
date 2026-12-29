@@ -82,6 +82,7 @@ pub(crate) fn conversation() -> AppSnapshot {
             views: None,
             post_author: None,
             grouped_id: None,
+            fact_check: None,
         }],
         active_secret_info: None,
         active_call: None,

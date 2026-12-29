@@ -65,6 +65,7 @@ fn photo_message(id: i64, caption: &str) -> ChatMessage {
         views: None,
         post_author: None,
         grouped_id: None,
+        fact_check: None,
     }
 }
 
@@ -171,6 +172,7 @@ fn tapping_sender_forwarded_and_member_rows_opens_their_profiles() {
         views: None,
         post_author: None,
         grouped_id: None,
+        fact_check: None,
     }];
     snap.chat_info = Some(ChatInfoView {
         chat: group,
@@ -265,6 +267,7 @@ fn tapping_message_sender_and_forwarded_header_opens_profiles() {
         views: None,
         post_author: None,
         grouped_id: None,
+        fact_check: None,
     }];
 
     let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));

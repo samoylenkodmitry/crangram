@@ -22,6 +22,7 @@ mod dialog_rows;
 mod drop_handler;
 mod dye;
 mod expression_picker;
+mod fact_check_card;
 mod file_progress;
 mod folder_tabs;
 mod forum_topics;

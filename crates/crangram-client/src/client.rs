@@ -17,6 +17,7 @@ mod draft_target;
 pub use draft_target::DraftTarget;
 mod calendar;
 mod expressions;
+mod fact_check;
 mod file_reference;
 mod forwarding;
 mod global_search;
@@ -149,6 +150,7 @@ pub(crate) enum PendingRpc {
     },
     GetPeerDialogs,
     DialogMark(dialog_mark::Request),
+    SaveDraft(draft_target::Write),
     GetDialogFilters,
     GetContacts,
     Saved(saved::Request),
@@ -259,6 +261,10 @@ pub(crate) enum PendingRpc {
         chat: ChatId,
         message_id: i64,
         emoji: String,
+    },
+    GetFactCheck {
+        chat: ChatId,
+        requests: Vec<(i64, i64)>,
     },
     VotePoll,
     ClosePoll,
@@ -430,6 +436,7 @@ pub struct TelegramClient {
     pub(crate) avatar_cache: HashMap<i64, SharedBytes>,
     pub(crate) drafts: HashMap<i64, String>,
     pub(crate) topic_drafts: crate::storage::TopicDrafts,
+    draft_versions: HashMap<DraftTarget, draft_target::Version>,
     pub(crate) contacts: Vec<ContactSummary>,
     pub(crate) contact_search_results: Vec<ContactSummary>,
     pub(crate) folders: Vec<FolderTab>,
@@ -626,6 +633,7 @@ impl TelegramClient {
             avatar_cache: HashMap::new(),
             drafts,
             topic_drafts,
+            draft_versions: HashMap::new(),
             contacts: Vec::new(),
             contact_search_results: Vec::new(),
             folders,
@@ -798,6 +806,9 @@ impl TelegramClient {
             }
             ClientCommand::DeleteMessages { chat, message_ids } => {
                 messaging::handle_delete_messages(self, chat, message_ids);
+            }
+            ClientCommand::RefreshFactCheck { chat, message_id } => {
+                fact_check::handle_refresh_fact_check(self, chat, message_id);
             }
             ClientCommand::ToggleReaction {
                 chat,
@@ -1260,9 +1271,10 @@ impl TelegramClient {
                 chat_tools::disconnect_searches(self);
                 expressions::disconnect_forums(self);
                 dialog_mark::disconnected(self);
+                dialog_batch::on_disconnect(self);
                 blocked::disconnected(self);
                 polls::on_disconnect(self);
-                dialog_batch::on_disconnect(self);
+                fact_check::on_disconnect(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
                 self.dialogs_loading = false;
@@ -1319,6 +1331,7 @@ impl TelegramClient {
             }
             PendingRpc::GetDialogs { mode } => sync::on_dialogs(self, body, mode),
             PendingRpc::DialogMark(request) => request.on_result(self, body),
+            PendingRpc::SaveDraft(write) => write.on_result(self, body),
             PendingRpc::GetPeerDialogs => sync::on_peer_dialogs(self, body),
             PendingRpc::GetDialogFilters => sync::on_dialog_filters(self, body),
             PendingRpc::GetContacts => sync::on_contacts(self, body),
@@ -1423,6 +1436,9 @@ impl TelegramClient {
                 message_id,
                 emoji,
             } => messaging::apply_local_reaction(self, chat, message_id, emoji),
+            PendingRpc::GetFactCheck { chat, requests } => {
+                fact_check::on_fact_check_result(self, chat, &requests, body);
+            }
             PendingRpc::VotePoll => sync::handle_updates_bytes(self, body, now_ms),
             PendingRpc::ClosePoll | PendingRpc::GetPollResults => {
                 polls::on_poll_updates(self, body, now_ms);
@@ -1609,6 +1625,10 @@ impl TelegramClient {
                 self.mark_dirty();
                 return;
             }
+            PendingRpc::SaveDraft(write) => {
+                write.failed(self);
+                return;
+            }
             PendingRpc::DialogMark(request) => {
                 request.fail(self);
                 return;
@@ -1785,6 +1805,10 @@ impl TelegramClient {
                 secret::on_rekey_commit_error(self, chat_id, exchange_id);
                 self.status_banner = Some(format_rpc_error(&error));
                 self.mark_dirty();
+                return;
+            }
+            PendingRpc::GetFactCheck { chat, requests } => {
+                fact_check::on_fact_check_error(self, chat, &requests, &error);
                 return;
             }
             PendingRpc::RequestCall | PendingRpc::AcceptCall | PendingRpc::ConfirmCall => {
