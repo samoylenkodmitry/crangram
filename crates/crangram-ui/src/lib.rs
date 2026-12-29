@@ -13,6 +13,7 @@ mod bot_interactions_ui;
 mod calendar_days;
 mod call_history_dialog;
 mod call_view;
+mod channel_direct_messages_dialog;
 mod chat_bars;
 mod chat_info_extended;
 mod chat_info_view;

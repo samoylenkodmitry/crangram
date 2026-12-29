@@ -38,6 +38,7 @@ mod bot_extensions;
 mod bot_interactions;
 mod calendar;
 mod call_history;
+mod channel_direct_messages;
 mod chat_settings;
 mod chat_stats;
 mod checklists;

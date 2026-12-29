@@ -10,6 +10,7 @@ mod auth_view_model;
 mod bot_extensions_view_model;
 mod calendar_view_model;
 mod call_view_model;
+mod channel_direct_messages_view_model;
 mod chat_invites_view_model;
 mod chat_settings_view_model;
 mod chat_stats_view_model;
@@ -66,6 +67,7 @@ pub(crate) use auth_view_model::{AuthViewModel, AuthViewState};
 pub(crate) use bot_extensions_view_model::BotExtensionsViewModel;
 pub(crate) use calendar_view_model::CalendarViewModel;
 pub(crate) use call_view_model::{CallPresentation, CallViewModel};
+pub(crate) use channel_direct_messages_view_model::ChannelDirectMessagesViewModel;
 pub(crate) use chat_invites_view_model::ChatInvitesViewModel;
 pub(crate) use chat_settings_view_model::{
     ChannelSignatureSetting, ChatSettingsViewModel, ContentProtectionSetting, PreHistorySetting,

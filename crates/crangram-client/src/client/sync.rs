@@ -1051,6 +1051,12 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
         }
         enums::Update::PeerBlocked(u) => super::blocked::on_update(c, u),
         enums::Update::PeerWallpaper(u) => super::appearance_prefs::on_peer_wallpaper_update(c, u),
+        enums::Update::ReadMonoForumInbox(u) => {
+            super::channel_direct_messages::on_read_monoforum_inbox_update(c, u);
+        }
+        enums::Update::ReadMonoForumOutbox(u) => {
+            super::channel_direct_messages::on_read_monoforum_outbox_update(c, u);
+        }
         enums::Update::LangPack(u) => super::localization::on_lang_pack_update(c, u),
         enums::Update::LangPackTooLong(u) => super::localization::on_lang_pack_too_long(c, u),
         enums::Update::DraftMessage(update) => super::DraftTarget::receive(c, update),
