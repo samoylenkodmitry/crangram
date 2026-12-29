@@ -1298,28 +1298,36 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
     }
 }
 
-fn apply_resolved_webpage(c: &mut TelegramClient, page: &types::WebPage) {
-    let mut targets = c.pending_webpages.remove(&page.id).unwrap_or_default();
-    if targets.is_empty() {
-        let url_trim = page.url.trim_end_matches('/');
-        let disp_trim = page.display_url.trim_end_matches('/');
-        for (&chat_key, list) in &c.messages {
-            let Some(chat) = c.dialogs.get(&chat_key).map(|d| d.id).or_else(|| {
-                c.active_chat
-                    .filter(|active| active.stable_key() == chat_key)
-            }) else {
-                continue;
-            };
-            for msg in list {
-                if msg.attachment.is_none()
-                    && ((!url_trim.is_empty() && msg.text.contains(url_trim))
-                        || (!disp_trim.is_empty() && msg.text.contains(disp_trim)))
-                {
-                    targets.push((chat, msg.id));
-                }
-            }
-        }
+pub(super) fn resolve_card(
+    msg: &mut crate::ChatMessage,
+    mut next: crate::MessageAttachment,
+) -> bool {
+    use crate::MessageAttachment::WebPage;
+    let Some(WebPage {
+        page_id, layout, ..
+    }) = &msg.attachment
+    else {
+        return false;
+    };
+    let WebPage {
+        page_id: next_id,
+        layout: next_layout,
+        ..
+    } = &mut next
+    else {
+        return false;
+    };
+    if page_id != next_id {
+        return false;
     }
+    *next_layout = *layout;
+    msg.attachment = Some(next);
+    true
+}
+
+fn apply_resolved_webpage(c: &mut TelegramClient, page: &types::WebPage) {
+    // A matching URL in another message is not permission to add a preview there.
+    let targets = c.pending_webpages.remove(&page.id).unwrap_or_default();
     let mut updated = false;
     for (chat, msg_id) in targets {
         let key = chat.stable_key();
@@ -1327,7 +1335,9 @@ fn apply_resolved_webpage(c: &mut TelegramClient, page: &types::WebPage) {
             && let Some(msg) = list.iter_mut().find(|m| m.id == msg_id)
         {
             let (attachment, auto_dl) = extract_webpage_from_page(chat, msg_id, page);
-            msg.attachment = Some(attachment);
+            if !resolve_card(msg, attachment) {
+                continue;
+            }
             if let Some(target) = auto_dl {
                 let cache_key = format!("cloud_{key}_{msg_id}");
                 c.media.enqueue_download(cache_key, target);

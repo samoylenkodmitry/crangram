@@ -2613,6 +2613,10 @@ pub(crate) fn MessageItemRow(
                                     },
                                 );
                             }
+                            let text_first = matches!(&msg_body.attachment,Some(MessageAttachment::WebPage{layout,..}) if !layout.above);
+                            if text_first && !msg_body.text.is_empty() {
+                                RichMessageBody(chat_id, &msg_body, revealed_spoilers, palette, vm);
+                            }
                             if let Some(attachment) = msg_body.attachment.clone() {
                                 AttachmentView(
                                     AttachmentContext {
@@ -2631,7 +2635,7 @@ pub(crate) fn MessageItemRow(
                                     vm,
                                 );
                             }
-                            if !msg_body.text.is_empty() {
+                            if !text_first && !msg_body.text.is_empty() {
                                 RichMessageBody(chat_id, &msg_body, revealed_spoilers, palette, vm);
                             }
                             if msg_body.text.trim().is_empty() && msg_body.attachment.is_none() {
@@ -3438,6 +3442,15 @@ pub(crate) fn ComposerArea(
         ColumnSpec::new(),
         move || {
             ComposerAutocompleteBar(composer_state, vm, palette);
+            if !chat_id.is_secret() {
+                crate::composer_preview::PreviewBar(
+                    chat_id,
+                    composer_state,
+                    has_pasted_rich,
+                    palette,
+                    vm,
+                );
+            }
             let editing = matches!(composer_mode, ComposerMode::Edit { .. });
             let delivery =
                 (delivery_mode != SendDeliveryMode::Normal && !editing).then_some(delivery_mode);

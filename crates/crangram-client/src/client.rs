@@ -24,6 +24,7 @@ mod scheduled_text;
 mod secret;
 mod social;
 mod sync;
+mod text_request;
 mod topic_actions;
 mod transfers;
 mod voip;
@@ -224,6 +225,7 @@ pub(crate) enum PendingRpc {
     },
     SearchGlobal,
     SendText {
+        above: bool,
         chat: ChatId,
         random_id: i64,
     },
@@ -700,16 +702,17 @@ impl TelegramClient {
                 entities,
                 reply_to_id,
                 quote,
+                preview,
                 delivery_mode,
             } => {
                 messaging::handle_send_text(
                     self,
                     chat,
-                    text,
-                    entities,
+                    crate::RichText { text, entities },
                     reply_to_id,
                     quote,
                     delivery_mode,
+                    preview,
                 );
             }
             ClientCommand::ForwardMessage {
@@ -730,7 +733,8 @@ impl TelegramClient {
                 chat,
                 message_id,
                 text,
-            } => messaging::handle_edit_message(self, chat, message_id, text),
+                preview,
+            } => messaging::handle_edit_message(self, chat, message_id, text, preview),
             ClientCommand::DeleteMessage { chat, message_id } => {
                 messaging::handle_delete_message(self, chat, message_id);
             }
@@ -1287,11 +1291,15 @@ impl TelegramClient {
                 chat_info::on_channel_membership_updated(self, chat, action, body, now_ms);
             }
             PendingRpc::SearchGlobal => global_search::receive(self, body),
-            PendingRpc::SendText { chat, random_id } => {
-                messaging::on_sent_message(self, chat, random_id, body, now_ms);
+            PendingRpc::SendText {
+                chat,
+                random_id,
+                above,
+            } => {
+                messaging::on_sent_message(self, chat, random_id, body, now_ms, above);
             }
             PendingRpc::SendMedia { chat, random_id } => {
-                messaging::on_sent_message(self, chat, random_id, body, now_ms);
+                messaging::on_sent_message(self, chat, random_id, body, now_ms, false);
                 discussion::on_media_sent(self, chat);
             }
             PendingRpc::EditMessage {
@@ -1299,7 +1307,10 @@ impl TelegramClient {
                 message_id,
                 text,
                 entities,
-            } => messaging::on_edited_message(self, chat, message_id, text, entities),
+            } => {
+                messaging::on_edited_message(self, chat, message_id, text, entities);
+                sync::handle_updates_bytes(self, body, now_ms);
+            }
             PendingRpc::DeleteMessages { chat, message_ids } => {
                 messaging::remove_cloud_messages(self, chat, &message_ids);
             }
@@ -1612,7 +1623,9 @@ impl TelegramClient {
                 auth::on_auth_error(self, &error);
                 return;
             }
-            PendingRpc::SendText { chat, random_id }
+            PendingRpc::SendText {
+                chat, random_id, ..
+            }
             | PendingRpc::SendMedia { chat, random_id } => {
                 self.pending_random_ids.remove(&random_id);
                 if let Some(list) = self.messages.get_mut(&chat.stable_key())

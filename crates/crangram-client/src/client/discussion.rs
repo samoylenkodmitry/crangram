@@ -129,8 +129,10 @@ pub(super) fn dispatch(c: &mut TelegramClient, target: DiscussionTarget, action:
             entities,
             reply_to_id,
             quote,
+            preview,
             delivery_mode,
         } => {
+            let preview = preview.checked(&text, &entities);
             if let Some(rpc) = endpoint.send_reply(
                 &text,
                 entities,
@@ -139,7 +141,11 @@ pub(super) fn dispatch(c: &mut TelegramClient, target: DiscussionTarget, action:
                 delivery_mode,
                 random_i64(),
             ) {
-                request(c, &rpc, Request::Send);
+                use super::text_request::TextRequest;
+                match TextRequest::new(rpc, preview) {
+                    TextRequest::Plain(rpc) => request(c, &rpc, Request::Send),
+                    TextRequest::Preview(rpc) => request(c, &rpc, Request::Send),
+                }
             }
         }
         DiscussionAction::SendAttachment {
@@ -858,8 +864,9 @@ pub(crate) fn on_webpage_resolved(
     page: &types::WebPage,
 ) -> bool {
     let (attachment, auto_dl) = extract_webpage_from_page(chat, message_id, page);
-    let updated = for_message_mut(c, chat, message_id, |msg| {
-        msg.attachment = Some(attachment.clone());
+    let mut updated = false;
+    for_message_mut(c, chat, message_id, |msg| {
+        updated |= sync::resolve_card(msg, attachment.clone());
     });
     if updated {
         if let Some(target) = auto_dl {

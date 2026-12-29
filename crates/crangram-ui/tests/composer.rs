@@ -58,6 +58,7 @@ fn submitting_an_edit_restores_the_draft() {
             chat: CHAT,
             message_id: 1,
             text,
+            ..
         } => sink.borrow_mut().push(text),
         ClientCommand::SendText { .. } => panic!("an edit must never send a new message"),
         _ => {}
