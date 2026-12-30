@@ -5,13 +5,17 @@ use std::sync::{Arc, Mutex};
 
 use crangram_client::{
     ChatId, ClientCommand, ContactShareDraft, LiveLocationAction, LocationShareDraft,
-    LocationShareMode, MessageAttachment,
+    LocationShareMode, MessageAttachment, VenueShareDraft,
 };
 use crangram_tl::{
     TlDeserialize, TlSerialize,
     api::{
         enums,
-        functions::messages::{EditMessage, GetHistory, SendMedia},
+        functions::{
+            contacts::ResolveUsername,
+            help::GetConfig,
+            messages::{EditMessage, GetHistory, GetInlineBotResults, SendMedia},
+        },
         types,
     },
 };
@@ -375,4 +379,443 @@ fn contact_and_location_sending_live_updates_and_stop_lifecycle() {
         app.client.tick();
     }
     assert_eq!(lock(&edit_calls).len(), 3);
+}
+
+fn config_with_venue_bot(username: Option<&str>) -> Vec<u8> {
+    types::Config {
+        default_p2p_contacts: false,
+        preload_featured_stickers: false,
+        revoke_pm_inbox: false,
+        blocked_mode: false,
+        force_try_ipv6: false,
+        fpnv_allowed: false,
+        date: 1_700_000_000,
+        expires: 1_700_003_600,
+        test_mode: false,
+        this_dc: 2,
+        dc_options: vec![],
+        dc_txt_domain_name: String::new(),
+        chat_size_max: 200,
+        megagroup_size_max: 200_000,
+        forwarded_count_max: 100,
+        online_update_period_ms: 210_000,
+        offline_blur_timeout_ms: 5_000,
+        offline_idle_timeout_ms: 30_000,
+        online_cloud_timeout_ms: 300_000,
+        notify_cloud_delay_ms: 30_000,
+        notify_default_delay_ms: 1_500,
+        push_chat_period_ms: 60_000,
+        push_chat_limit: 2,
+        edit_time_limit: 172_800,
+        revoke_time_limit: 172_800,
+        revoke_pm_time_limit: 172_800,
+        rating_e_decay: 2_419_200,
+        stickers_recent_limit: 30,
+        channels_read_media_period: 604_800,
+        tmp_sessions: None,
+        call_receive_timeout_ms: 20_000,
+        call_ring_timeout_ms: 90_000,
+        call_connect_timeout_ms: 30_000,
+        call_packet_timeout_ms: 10_000,
+        me_url_prefix: "https://t.me/".into(),
+        autoupdate_url_prefix: None,
+        gif_search_username: None,
+        venue_search_username: username.map(str::to_owned),
+        img_search_username: None,
+        static_maps_provider: None,
+        caption_length_max: 1024,
+        message_length_max: 4096,
+        webfile_dc_id: 2,
+        suggested_lang_code: None,
+        lang_pack_version: None,
+        base_lang_pack_version: None,
+        reactions_default: None,
+        autologin_token: None,
+    }
+    .to_bytes()
+}
+
+fn tl_user(id: i64, bot: bool, access_hash: Option<i64>, username: &str) -> enums::User {
+    enums::User::User(Box::new(types::User {
+        self_: false,
+        contact: false,
+        mutual_contact: false,
+        deleted: false,
+        bot,
+        bot_chat_history: false,
+        bot_nochats: false,
+        verified: bot,
+        restricted: false,
+        min: false,
+        bot_inline_geo: bot,
+        support: false,
+        scam: false,
+        apply_min_photo: false,
+        fake: false,
+        bot_attach_menu: false,
+        premium: false,
+        attach_menu_enabled: false,
+        bot_can_edit: false,
+        close_friend: false,
+        stories_hidden: false,
+        stories_unavailable: false,
+        contact_require_premium: false,
+        bot_business: false,
+        bot_has_main_app: false,
+        bot_forum_view: false,
+        bot_forum_can_manage_topics: false,
+        bot_can_manage_bots: false,
+        bot_guestchat: false,
+        bot_guard: false,
+        bot_forum_sidebar: false,
+        id,
+        access_hash,
+        first_name: Some(username.to_owned()),
+        last_name: None,
+        username: Some(username.to_owned()),
+        phone: None,
+        photo: None,
+        status: None,
+        bot_info_version: bot.then_some(1),
+        restriction_reason: None,
+        bot_inline_placeholder: None,
+        lang_code: None,
+        emoji_status: None,
+        usernames: None,
+        stories_max_id: None,
+        color: None,
+        profile_color: None,
+        bot_active_users: None,
+        bot_verification_icon: None,
+        send_paid_messages_stars: None,
+        linked_community_id: None,
+    }))
+}
+
+fn sample_bot_results() -> Vec<u8> {
+    types::messages::BotResults {
+        gallery: false,
+        query_id: 909,
+        next_offset: None,
+        switch_pm: None,
+        switch_webview: None,
+        results: vec![enums::BotInlineResult::BotInlineResult(Box::new(
+            types::BotInlineResult {
+                id: "v-1".into(),
+                r#type: "venue".into(),
+                title: Some("Cafe de Flore".into()),
+                description: Some("172 Bd Saint-Germain".into()),
+                url: None,
+                thumb: None,
+                content: None,
+                send_message: enums::BotInlineMessage::MediaVenue(Box::new(
+                    types::BotInlineMessageMediaVenue {
+                        geo: enums::GeoPoint::GeoPoint(Box::new(types::GeoPoint {
+                            long: 2.3325,
+                            lat: 48.854,
+                            access_hash: 1,
+                            accuracy_radius: None,
+                        })),
+                        title: "Cafe de Flore".into(),
+                        address: "172 Bd Saint-Germain".into(),
+                        provider: "foursquare".into(),
+                        venue_id: "flore-1".into(),
+                        venue_type: "food/cafe".into(),
+                        reply_markup: None,
+                    },
+                )),
+            },
+        ))],
+        cache_time: 60,
+        users: vec![],
+    }
+    .to_bytes()
+}
+
+#[test]
+fn venue_search_resolves_configured_bot_queries_inline_geo_and_sends_venue() {
+    let resolved_names = Arc::new(Mutex::new(Vec::<String>::new()));
+    let inline_queries = Arc::new(Mutex::new(Vec::<(String, Option<(f64, f64)>)>::new()));
+    let sent_venues = Arc::new(Mutex::new(Vec::<types::InputMediaVenue>::new()));
+
+    let resolved_dc = Arc::clone(&resolved_names);
+    let inline_dc = Arc::clone(&inline_queries);
+    let venues_dc = Arc::clone(&sent_venues);
+
+    let mut app = SignedIn::new(move |data| {
+        if GetConfig::from_bytes(data).is_ok() {
+            return Reply::Result(config_with_venue_bot(Some("@placesbot")));
+        }
+        if let Ok(req) = ResolveUsername::from_bytes(data) {
+            lock(&resolved_dc).push(req.username);
+            let resp = types::contacts::ResolvedPeer {
+                peer: enums::Peer::User(types::PeerUser { user_id: 777 }),
+                chats: vec![],
+                users: vec![tl_user(777, true, Some(7_770), "placesbot")],
+            };
+            return Reply::Result(resp.to_bytes());
+        }
+        if let Ok(req) = GetInlineBotResults::from_bytes(data) {
+            let coords = match req.geo_point {
+                Some(enums::InputGeoPoint::InputGeoPoint(g)) => Some((g.lat, g.long)),
+                _ => None,
+            };
+            lock(&inline_dc).push((req.query, coords));
+            return Reply::Result(sample_bot_results());
+        }
+        if let Ok(req) = SendMedia::from_bytes(data)
+            && let enums::InputMedia::Venue(venue) = req.media
+        {
+            lock(&venues_dc).push(*venue);
+            return Reply::Result(
+                enums::Updates::UpdateShortSentMessage(Box::new(types::UpdateShortSentMessage {
+                    out: true,
+                    id: 701,
+                    pts: 701,
+                    pts_count: 1,
+                    date: 1_700_000_701,
+                    media: None,
+                    entities: None,
+                    ttl_period: None,
+                }))
+                .to_bytes(),
+            );
+        }
+        Reply::Silence
+    });
+
+    let chat = ChatId::User(42);
+    app.client.dispatch(ClientCommand::OpenChat(Some(chat)));
+    app.client.tick();
+
+    app.client.dispatch(ClientCommand::SearchNearbyVenues {
+        chat,
+        lat: 48.8566,
+        lon: 2.3522,
+        query: "coffee".into(),
+    });
+    assert!(
+        app.tick_until(|c| {
+            let vs = &c.snapshot_ref().venue_search;
+            !vs.loading && (!vs.results.is_empty() || vs.error.is_some())
+        }),
+        "timed out waiting for venue search: state={:?}, resolved={:?}, inline={:?}",
+        app.client.snapshot_ref().venue_search,
+        *lock(&resolved_names),
+        *lock(&inline_queries)
+    );
+    assert_eq!(app.client.snapshot_ref().venue_search.error, None);
+    assert_eq!(app.client.snapshot_ref().venue_search.results.len(), 1);
+    assert_eq!(*lock(&resolved_names), ["placesbot"]);
+    let queries = lock(&inline_queries).clone();
+    assert_eq!(queries.len(), 1);
+    assert_eq!(queries[0].0, "coffee");
+    let (qlat, qlon) = queries[0].1.expect("geo_point forwarded");
+    assert!((qlat - 48.8566).abs() < 1e-4 && (qlon - 2.3522).abs() < 1e-4);
+
+    let first = app.client.snapshot_ref().venue_search.results[0].clone();
+    assert_eq!(first.title, "Cafe de Flore");
+    assert_eq!(first.venue_id, "flore-1");
+
+    app.client
+        .dispatch(ClientCommand::SendVenue(VenueShareDraft {
+            chat,
+            lat: first.lat,
+            lon: first.lon,
+            title: first.title,
+            address: first.address,
+            provider: first.provider,
+            venue_id: first.venue_id,
+            venue_type: first.venue_type,
+            reply_to_id: None,
+            topic_id: None,
+        }));
+    assert!(app.tick_until(|_| lock(&sent_venues).len() == 1));
+    let sent = &lock(&sent_venues)[0];
+    assert_eq!(sent.title, "Cafe de Flore");
+    assert_eq!(sent.venue_id, "flore-1");
+    assert_eq!(sent.provider, "foursquare");
+
+    app.client.dispatch(ClientCommand::ClearVenueSearch);
+    app.client.tick();
+    let cleared = &app.client.snapshot_ref().venue_search;
+    assert!(cleared.results.is_empty());
+    assert_eq!(cleared.lat, None);
+    assert_eq!(cleared.lon, None);
+    assert!(cleared.query.is_empty());
+}
+
+#[test]
+fn venue_search_requires_configured_bot_validates_peer_and_ignores_stale_or_canceled_replies() {
+    // 1. When help.getConfig omits venue_search_username, no hardcoded fallback username is resolved.
+    let unconfigured_resolves = Arc::new(Mutex::new(Vec::<String>::new()));
+    let unconfigured_dc = Arc::clone(&unconfigured_resolves);
+    let mut unconfigured = SignedIn::new(move |data| {
+        if GetConfig::from_bytes(data).is_ok() {
+            return Reply::Result(config_with_venue_bot(None));
+        }
+        if let Ok(req) = ResolveUsername::from_bytes(data) {
+            lock(&unconfigured_dc).push(req.username);
+        }
+        Reply::Silence
+    });
+    let chat = ChatId::User(42);
+    unconfigured
+        .client
+        .dispatch(ClientCommand::OpenChat(Some(chat)));
+    unconfigured
+        .client
+        .dispatch(ClientCommand::SearchNearbyVenues {
+            chat,
+            lat: 48.8566,
+            lon: 2.3522,
+            query: String::new(),
+        });
+    assert!(unconfigured.tick_until(|c| c.snapshot_ref().venue_search.error.is_some()));
+    assert!(lock(&unconfigured_resolves).is_empty());
+    drop(unconfigured);
+
+    // 2. Non-bot or mismatched resolved.peer must never be cached or receive GPS coordinates.
+    let leaked_geo = Arc::new(Mutex::new(Vec::<String>::new()));
+    let leaked_dc = Arc::clone(&leaked_geo);
+    let mut mismatched = SignedIn::new(move |data| {
+        if GetConfig::from_bytes(data).is_ok() {
+            return Reply::Result(config_with_venue_bot(Some("placesbot")));
+        }
+        if ResolveUsername::from_bytes(data).is_ok() {
+            let resp = types::contacts::ResolvedPeer {
+                peer: enums::Peer::User(types::PeerUser { user_id: 777 }),
+                chats: vec![],
+                // Bot 888 appears first, but resolved.peer points to non-bot user 777.
+                users: vec![
+                    tl_user(888, true, Some(8_880), "otherbot"),
+                    tl_user(777, false, Some(7_770), "human_user"),
+                ],
+            };
+            return Reply::Result(resp.to_bytes());
+        }
+        if let Ok(req) = GetInlineBotResults::from_bytes(data) {
+            lock(&leaked_dc).push(req.query);
+        }
+        Reply::Silence
+    });
+    mismatched
+        .client
+        .dispatch(ClientCommand::OpenChat(Some(chat)));
+    mismatched
+        .client
+        .dispatch(ClientCommand::SearchNearbyVenues {
+            chat,
+            lat: 48.8566,
+            lon: 2.3522,
+            query: "secret".into(),
+        });
+    assert!(mismatched.tick_until(|c| c.snapshot_ref().venue_search.error.is_some()));
+    assert!(lock(&leaked_geo).is_empty());
+    drop(mismatched);
+
+    // 3. Stale/canceled ResolveUsername replies must not cache the bot or steal a newer search,
+    //    and ClearVenueSearch clears coordinates even when query/results/error are empty.
+    let resolve_count = Arc::new(Mutex::new(0usize));
+    let inline_queries = Arc::new(Mutex::new(Vec::<String>::new()));
+    let resolve_dc = Arc::clone(&resolve_count);
+    let inline_dc = Arc::clone(&inline_queries);
+
+    let bot_peer_reply = types::contacts::ResolvedPeer {
+        peer: enums::Peer::User(types::PeerUser { user_id: 777 }),
+        chats: vec![],
+        users: vec![tl_user(777, true, Some(7_770), "placesbot")],
+    }
+    .to_bytes();
+    let bot_peer_stale = bot_peer_reply.clone();
+
+    let mut race = SignedIn::new(move |data| {
+        if GetConfig::from_bytes(data).is_ok() {
+            return Reply::Result(config_with_venue_bot(Some("placesbot")));
+        }
+        if ResolveUsername::from_bytes(data).is_ok() {
+            let mut count = lock(&resolve_dc);
+            *count += 1;
+            return match *count {
+                // Hold the 1st lookup (canceled) and 2nd lookup (superseded by 3rd).
+                1 | 2 => Reply::Hold,
+                // 3rd lookup triggers flushing the stale 1st held reply first; keep 3rd held briefly.
+                3 => Reply::FlushOldestHeldResult(bot_peer_stale.clone()),
+                _ => Reply::Result(bot_peer_reply.clone()),
+            };
+        }
+        if let Ok(req) = GetInlineBotResults::from_bytes(data) {
+            lock(&inline_dc).push(req.query);
+            return Reply::Result(
+                types::messages::BotResults {
+                    gallery: false,
+                    query_id: 910,
+                    next_offset: None,
+                    switch_pm: None,
+                    switch_webview: None,
+                    results: vec![],
+                    cache_time: 60,
+                    users: vec![],
+                }
+                .to_bytes(),
+            );
+        }
+        Reply::Silence
+    });
+    race.client.dispatch(ClientCommand::OpenChat(Some(chat)));
+    // Wait until config loads cleanly.
+    race.client.tick();
+
+    // First lookup: starts ResolveUsername #1 (held), then user clears search before it resolves.
+    race.client.dispatch(ClientCommand::SearchNearbyVenues {
+        chat,
+        lat: 10.0,
+        lon: 20.0,
+        query: "canceled".into(),
+    });
+    assert!(race.tick_until(|_| *lock(&resolve_count) == 1));
+    race.client.dispatch(ClientCommand::ClearVenueSearch);
+    race.client.tick();
+    assert_eq!(race.client.snapshot_ref().venue_search.lat, None);
+    assert_eq!(race.client.snapshot_ref().venue_search.lon, None);
+
+    // Second lookup (#2 held), immediately superseded by third lookup (#3 flushes #1's stale reply!).
+    // Because #1 was canceled and #3 has a newer seq, #1's reply must NOT cache the bot or steal #3.
+    race.client.dispatch(ClientCommand::SearchNearbyVenues {
+        chat,
+        lat: 11.0,
+        lon: 21.0,
+        query: "superseded".into(),
+    });
+    assert!(race.tick_until(|_| *lock(&resolve_count) == 2));
+    race.client.dispatch(ClientCommand::SearchNearbyVenues {
+        chat,
+        lat: 12.0,
+        lon: 22.0,
+        query: "trigger_flush".into(),
+    });
+    assert!(race.tick_until(|_| *lock(&resolve_count) == 3));
+    for _ in 0..8 {
+        race.client.tick();
+    }
+    // Neither the canceled #1 nor superseded #2 nor unflushed #3 should have dispatched inline geo!
+    assert!(lock(&inline_queries).is_empty());
+
+    // Fourth lookup (#4) resolves normally because the bot was NOT cached by stale #1.
+    race.client.dispatch(ClientCommand::SearchNearbyVenues {
+        chat,
+        lat: 44.81,
+        lon: 20.46,
+        query: String::new(),
+    });
+    assert!(race.tick_until(|c| !c.snapshot_ref().venue_search.loading));
+    assert_eq!(*lock(&resolve_count), 4);
+    assert_eq!(lock(&inline_queries).as_slice(), [""]);
+    // With empty results, empty query, and no error, lat/lon are still present and must clear cleanly.
+    assert_eq!(race.client.snapshot_ref().venue_search.lat, Some(44.81));
+    assert_eq!(race.client.snapshot_ref().venue_search.lon, Some(20.46));
+    race.client.dispatch(ClientCommand::ClearVenueSearch);
+    race.client.tick();
+    assert_eq!(race.client.snapshot_ref().venue_search.lat, None);
+    assert_eq!(race.client.snapshot_ref().venue_search.lon, None);
 }

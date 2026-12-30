@@ -61,12 +61,19 @@ pub(crate) fn LocationPickerDialog(
     let updating = matches!(target, LocationTarget::Update(_));
     let lat_field = remember(|| TextFieldState::new("")).with(|s| *s);
     let lon_field = remember(|| TextFieldState::new("")).with(|s| *s);
+    let venue_query_field = remember(|| TextFieldState::new("")).with(|s| *s);
     let mode_tab = rememberMutableStateOf(|| ShareModeTab::Static);
     let period_secs = rememberMutableStateOf(|| 3_600i32);
     let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
+    let venue_state = vm.get().venue_search().collectAsStateWithLifecycle().get();
+    let on_close = Callback::new(move || {
+        vm.get().on_clear_venue_search();
+        on_close.call();
+    });
 
     crate::list_actions::ActionDialog(on_close.clone(), move |place| {
         let on_close = on_close.clone();
+        let venue_state = Arc::clone(&venue_state);
         LiquidTheme(palette.liquid_theme(), move || {
             let lat_text = lat_field.text();
             let lon_text = lon_field.text();
@@ -134,55 +141,89 @@ pub(crate) fn LocationPickerDialog(
                         );
                     }
                     let validation_err_col = validation_error.clone();
+                    let pin_coords = parsed_coords.as_ref().ok().copied();
+                    let venue_state_col = Arc::clone(&venue_state);
+                    let close_venue = close_outer.clone();
                     Column(
                         Modifier::empty()
                             .fill_max_width()
                             .weight(1.0)
+                            .clip_to_bounds()
                             .vertical_scroll(scroll, false),
-                        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
+                        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
                         move || {
                             if !keyboard {
+                                crate::location_map_picker::InteractiveMapPinCanvas(
+                                    pin_coords,
+                                    mode == ShareModeTab::Live,
+                                    Arc::from(venue_state_col.results.as_slice()),
+                                    lat_field,
+                                    lon_field,
+                                    palette,
+                                );
                                 Text(
                                     if updating {
-                                        "Enter new coordinates. The sharing period stays the same."
+                                        "Tap the map or enter new coordinates. The sharing period stays the same."
                                     } else if mode == ShareModeTab::Live {
-                                        "Use Update on the sent message to share new coordinates. Your device won’t track your movement."
+                                        "Drop a pin or enter coordinates. Use Update on the sent message to share new coordinates."
                                     } else {
-                                        "Enter geographic coordinates to send a static location pin."
+                                        "Tap or drag the map to place a pin, or enter geographic coordinates."
                                     },
                                     Modifier::empty().test_tag("location-manual-hint"),
                                     text_style(12.0, FontWeight::NORMAL, palette.text_muted),
                                 );
                             }
-                            for (title, range, field, tag) in [
-                                ("Latitude", "-90 to 90", lat_field, "location-lat-input"),
-                                ("Longitude", "-180 to 180", lon_field, "location-lon-input"),
-                            ] {
-                                if !keyboard {
-                                    Text(
-                                        title,
-                                        Modifier::empty(),
-                                        text_style(
-                                            12.0,
-                                            FontWeight::SEMI_BOLD,
-                                            palette.text_secondary,
+                            Row(
+                                Modifier::empty().fill_max_width(),
+                                RowSpec::new()
+                                    .horizontal_arrangement(LinearArrangement::SpacedBy(8.0)),
+                                move || {
+                                    for (title, range, field, tag) in [
+                                        ("Latitude", "-90 to 90", lat_field, "location-lat-input"),
+                                        (
+                                            "Longitude",
+                                            "-180 to 180",
+                                            lon_field,
+                                            "location-lon-input",
                                         ),
-                                    );
-                                }
-                                StyledTextField(
-                                    field,
-                                    InputFieldSpec::single_line(if keyboard {
-                                        title
-                                    } else {
-                                        range
-                                    }),
-                                    Modifier::empty()
-                                        .fill_max_width()
-                                        .content_description(format!("{title} ({range})"))
-                                        .test_tag(tag),
-                                    palette,
-                                );
-                            }
+                                    ] {
+                                        Column(
+                                            Modifier::empty().weight(1.0),
+                                            ColumnSpec::new().vertical_arrangement(
+                                                LinearArrangement::SpacedBy(4.0),
+                                            ),
+                                            move || {
+                                                if !keyboard {
+                                                    Text(
+                                                        title,
+                                                        Modifier::empty(),
+                                                        text_style(
+                                                            12.0,
+                                                            FontWeight::SEMI_BOLD,
+                                                            palette.text_secondary,
+                                                        ),
+                                                    );
+                                                }
+                                                StyledTextField(
+                                                    field,
+                                                    InputFieldSpec::single_line(if keyboard {
+                                                        title
+                                                    } else {
+                                                        range
+                                                    }),
+                                                    Modifier::empty()
+                                                        .fill_max_width()
+                                                        .content_description(format!(
+                                                            "{title} ({range})"
+                                                        ))
+                                                        .test_tag(tag),
+                                                    palette,
+                                                );
+                                            },
+                                        );
+                                    }
+                                },
+                            );
 
                             if mode == ShareModeTab::Live {
                                 Text(
@@ -214,6 +255,27 @@ pub(crate) fn LocationPickerDialog(
                                     err,
                                     Modifier::empty().test_tag("location-validation-error"),
                                     text_style(12.0, FontWeight::MEDIUM, palette.danger_red),
+                                );
+                            }
+
+                            if let LocationTarget::Send {
+                                reply_to_id,
+                                topic_id,
+                            } = target
+                                && mode == ShareModeTab::Static
+                            {
+                                crate::location_map_picker::NearbyVenuesSection(
+                                    crate::location_map_picker::VenueSearchTarget {
+                                        chat,
+                                        coords: pin_coords,
+                                        reply_to_id,
+                                        topic_id,
+                                    },
+                                    venue_query_field,
+                                    Arc::clone(&venue_state_col),
+                                    vm,
+                                    palette,
+                                    close_venue.clone(),
                                 );
                             }
                         },

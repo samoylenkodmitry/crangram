@@ -1133,8 +1133,29 @@ impl ChatViewModel {
         self.telegram.dispatch(ClientCommand::SendContact(draft));
     }
 
+    pub(crate) fn venue_search(&self) -> StateFlow<Arc<crangram_client::VenueSearchState>> {
+        self.telegram.venue_search()
+    }
+
     pub(crate) fn on_send_location(&self, draft: crangram_client::LocationShareDraft) {
         self.telegram.dispatch(ClientCommand::SendLocation(draft));
+    }
+
+    pub(crate) fn on_send_venue(&self, draft: crangram_client::VenueShareDraft) {
+        self.telegram.dispatch(ClientCommand::SendVenue(draft));
+    }
+
+    pub(crate) fn on_search_nearby_venues(&self, chat: ChatId, lat: f64, lon: f64, query: String) {
+        self.telegram.dispatch(ClientCommand::SearchNearbyVenues {
+            chat,
+            lat,
+            lon,
+            query,
+        });
+    }
+
+    pub(crate) fn on_clear_venue_search(&self) {
+        self.telegram.dispatch(ClientCommand::ClearVenueSearch);
     }
 
     pub(crate) fn on_update_live_location(

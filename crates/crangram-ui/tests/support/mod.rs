@@ -195,6 +195,7 @@ pub(crate) fn conversation() -> AppSnapshot {
         channel_direct_messages: crangram_client::ChannelDirectMessagesState::default(),
         group_ephemeral: crangram_client::GroupEphemeralState::default(),
         chat_peek: None,
+        venue_search: crangram_client::VenueSearchState::default(),
         accounts: crangram_client::AccountsState::default(),
     }
 }

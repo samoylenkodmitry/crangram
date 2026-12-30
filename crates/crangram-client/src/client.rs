@@ -1037,6 +1037,12 @@ pub(crate) enum PendingRpc {
         random_id: i64,
     },
     EditLiveLocation(Box<location_contact::EditLiveLocationPending>),
+    ResolveVenueBot {
+        seq: u64,
+    },
+    SearchVenues {
+        seq: u64,
+    },
     DownloadPart {
         job_id: u64,
     },
@@ -1512,6 +1518,11 @@ pub struct TelegramClient {
     pub(crate) album_store: album_composer::AlbumComposerStore,
     pub(crate) channel_dm: crate::ChannelDirectMessagesState,
     pub(crate) group_ephemeral: group_ephemeral::GroupEphemeralStore,
+    pub(crate) venue_search: crate::VenueSearchState,
+    pub(crate) venue_search_seq: u64,
+    pub(crate) venue_search_username: Option<String>,
+    pub(crate) venue_bot_user: Option<types::InputUser>,
+    pub(crate) pending_venue_search: Option<location_contact::PendingVenueSearch>,
     pub(crate) accounts: crate::AccountsState,
     last_ttl_tick_ms: u64,
     mutes: mutes::Mutes,
@@ -1937,6 +1948,11 @@ impl TelegramClient {
             album_store: album_composer::AlbumComposerStore::default(),
             channel_dm: crate::ChannelDirectMessagesState::default(),
             group_ephemeral: group_ephemeral::GroupEphemeralStore::default(),
+            venue_search: crate::VenueSearchState::default(),
+            venue_search_seq: 0,
+            venue_search_username: None,
+            venue_bot_user: None,
+            pending_venue_search: None,
             accounts,
             last_ttl_tick_ms: 0,
             mutes: mutes::Mutes::default(),
@@ -2711,6 +2727,20 @@ impl TelegramClient {
             ClientCommand::SendContact(draft) => location_contact::handle_send_contact(self, draft),
             ClientCommand::SendLocation(draft) => {
                 location_contact::handle_send_location(self, draft);
+            }
+            ClientCommand::SendVenue(draft) => {
+                location_contact::handle_send_venue(self, draft);
+            }
+            ClientCommand::SearchNearbyVenues {
+                chat,
+                lat,
+                lon,
+                query,
+            } => {
+                location_contact::handle_search_nearby_venues(self, chat, lat, lon, query);
+            }
+            ClientCommand::ClearVenueSearch => {
+                location_contact::handle_clear_venue_search(self);
             }
             ClientCommand::UpdateLiveLocation {
                 chat,
@@ -4148,6 +4178,7 @@ impl TelegramClient {
                 album_composer::on_disconnect(self);
                 channel_direct_messages::on_disconnect(self);
                 group_ephemeral::on_disconnect(self);
+                location_contact::on_disconnect(self);
                 self.pending_rpcs.clear();
                 self.history_loading = None;
                 self.peek_loading = false;
@@ -4665,6 +4696,12 @@ impl TelegramClient {
             }
             PendingRpc::EditLiveLocation(pending) => {
                 location_contact::on_edit_live_location_result(self, *pending, body, now_ms);
+            }
+            PendingRpc::ResolveVenueBot { seq } => {
+                location_contact::on_venue_bot_resolved(self, seq, body);
+            }
+            PendingRpc::SearchVenues { seq } => {
+                location_contact::on_search_venues_result(self, seq, body);
             }
             PendingRpc::EditMessage {
                 chat,
@@ -6385,6 +6422,14 @@ impl TelegramClient {
                 location_contact::on_edit_live_location_error(self, &error);
                 return;
             }
+            PendingRpc::ResolveVenueBot { seq } => {
+                location_contact::on_venue_bot_resolve_error(self, seq, &error);
+                return;
+            }
+            PendingRpc::SearchVenues { seq } => {
+                location_contact::on_search_venues_error(self, seq, &error);
+                return;
+            }
             PendingRpc::TranscribeAudio {
                 seq,
                 chat,
@@ -6547,6 +6592,14 @@ impl TelegramClient {
             }
             PendingRpc::EditLiveLocation(_) => {
                 location_contact::on_edit_live_location_error(self, &error);
+                return;
+            }
+            PendingRpc::ResolveVenueBot { seq } => {
+                location_contact::on_venue_bot_resolve_error(self, seq, &error);
+                return;
+            }
+            PendingRpc::SearchVenues { seq } => {
+                location_contact::on_search_venues_error(self, seq, &error);
                 return;
             }
             _ => {}
@@ -6930,6 +6983,9 @@ impl TelegramClient {
                 .clone_from(&self.album_store.state);
             self.cached_snapshot.group_ephemeral =
                 self.group_ephemeral.snapshot_for(self.active_chat);
+            self.cached_snapshot
+                .venue_search
+                .clone_from(&self.venue_search);
             let forum = self
                 .active_chat
                 .and_then(|chat| self.forum_topics.get(&chat.stable_key()));
@@ -7349,6 +7405,7 @@ fn empty_snapshot() -> AppSnapshot {
         channel_direct_messages: crate::ChannelDirectMessagesState::default(),
         group_ephemeral: crate::GroupEphemeralState::default(),
         chat_peek: None,
+        venue_search: crate::VenueSearchState::default(),
         accounts: crate::AccountsState::default(),
     }
 }

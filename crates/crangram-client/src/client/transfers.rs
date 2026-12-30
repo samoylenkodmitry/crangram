@@ -79,6 +79,7 @@ pub(crate) fn on_config(c: &mut TelegramClient, body: &[u8]) {
         Err(err) => {
             log::warn!("failed to decode help.getConfig response: {err}");
             c.config_failed = true;
+            super::location_contact::on_config_updated(c);
             return;
         }
     };
@@ -119,14 +120,20 @@ pub(crate) fn on_config(c: &mut TelegramClient, body: &[u8]) {
         endpoints.insert(dc_id, addrs);
     }
     c.cdn_dc_endpoints = endpoints;
+    c.venue_search_username = config
+        .venue_search_username
+        .map(|s| s.trim().trim_start_matches('@').to_owned())
+        .filter(|s| !s.is_empty());
     c.config_loaded = true;
     c.config_failed = false;
+    super::location_contact::on_config_updated(c);
 }
 
 pub(crate) fn on_config_error(c: &mut TelegramClient, error: &RpcErrorInfo) {
     c.config_rpc_in_flight = false;
     c.config_failed = true;
     log::warn!("help.getConfig failed: {error}");
+    super::location_contact::on_config_updated(c);
 }
 
 // An upload does not consume the independent text editor. Leave its cloud draft alone.

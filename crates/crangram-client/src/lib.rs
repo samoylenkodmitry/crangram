@@ -354,8 +354,8 @@ pub use invite_links::{
 };
 pub use location_contact::{
     ContactShareDraft, LiveLocationAction, LocationShareDraft, LocationShareMode,
-    MAX_LIVE_LOCATION_SECS, MIN_LIVE_LOCATION_SECS, is_live_location_active,
-    live_location_deadline, validate_coordinates,
+    MAX_LIVE_LOCATION_SECS, MIN_LIVE_LOCATION_SECS, VenueSearchResult, VenueSearchState,
+    VenueShareDraft, is_live_location_active, live_location_deadline, validate_coordinates,
 };
 pub use member_actions::{
     GroupMemberEntry, GroupMemberRole, InvitePrivacyRestriction, MemberActionsState,
