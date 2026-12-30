@@ -212,7 +212,7 @@ fn a_locked_album_effect_and_back_leave_the_photos_intact() {
             ClientCommand::SetAlbumEffect { .. }
                 | ClientCommand::SendAlbum
                 | ClientCommand::CloseAlbumComposer
-        ))
+        ));
     });
     assert!(robot.find_by_tag("album-effect").click());
     robot.wait_for_motion();
