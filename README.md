@@ -116,7 +116,7 @@ This audit compares **587 individual behaviors** in [Telegram’s official apps]
 | Change or disable two-step verification | Tested | The panel handles pending email verification and confirms removal. | [UI](crates/crangram-ui/tests/two_step.rs) · [Client](crates/crangram-client/tests/transfers/two_step.rs) |
 | Start or cancel passkey login | Tested | The sign-in screen dispatches the challenge and cancellation. | [UI](crates/crangram-ui/tests/passkeys.rs) |
 | Add or delete a passkey | Tested | The settings panel lists credentials and confirms deletion. | [UI](crates/crangram-ui/tests/passkeys.rs) · [Client](crates/crangram-client/tests/transfers/passkeys.rs) |
-| Complete a platform passkey prompt | Gap | The current login form uses manual assertion fields. Platform authenticator prompts remain open. | [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.20/crates/crangram-ui/src/auth_view.rs#L479) |
+| Complete a platform passkey prompt | Gap | The current login form uses manual assertion fields. Platform authenticator prompts remain open. | [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.19/crates/crangram-ui/src/auth_view.rs#L479) |
 
 </details>
 
