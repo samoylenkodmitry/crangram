@@ -39,6 +39,7 @@ pub(crate) const TYPING_EXPIRY_MS: u64 = 6_000;
 pub(crate) enum MessageOrigin {
     Live,
     ForumTopic(i32),
+    Shared,
     History,
 }
 
@@ -48,6 +49,7 @@ pub(super) enum TextReply {
         quote: Option<crate::MessageQuote>,
     },
     External(crate::SelectedQuote),
+    Shared,
 }
 
 pub(super) fn handle_send_text(
@@ -86,10 +88,32 @@ pub(super) fn handle_send_text(
         super::scheduled_text::failed(c, chat, "Scheduled messages require a cloud chat.".into());
         return DispatchFeedback::KeepDraft;
     }
-    let target = super::DraftTarget::active(c, chat);
-    let (reply_to_id, quote, external) = match reply {
-        TextReply::Local { reply_to_id, quote } => (reply_to_id, quote, None),
-        TextReply::External(selection) => (None, None, Some(selection)),
+    let from_composer = matches!(reply, TextReply::Local { .. });
+    let (target, reply_to_id, quote, external, origin) = match reply {
+        TextReply::Local { reply_to_id, quote } => (
+            super::DraftTarget::active(c, chat),
+            reply_to_id,
+            quote,
+            None,
+            MessageOrigin::Live,
+        ),
+        TextReply::External(selection) => (
+            super::DraftTarget::active(c, chat),
+            None,
+            None,
+            Some(selection),
+            MessageOrigin::Live,
+        ),
+        TextReply::Shared => (
+            super::DraftTarget {
+                chat,
+                topic_id: None,
+            },
+            None,
+            None,
+            None,
+            MessageOrigin::Shared,
+        ),
     };
     if let ChatId::Secret(secret_id) = chat {
         if external.is_some() {
@@ -101,7 +125,9 @@ pub(super) fn handle_send_text(
         return match secret::send_secret_text(c, secret_id, body, reply_to_id, random_id, now_secs)
         {
             Ok(()) => {
-                target.clear(c);
+                if from_composer {
+                    target.clear(c);
+                }
                 DispatchFeedback::Handled
             }
             Err(reason) => DispatchFeedback::rejected(c, reason),
@@ -138,8 +164,7 @@ pub(super) fn handle_send_text(
     };
     let mut req = text_request(peer, body, tl_entities, reply_to, random_id, delivery_mode);
     req.send_as = super::send_as::input_peer_for(c, chat);
-    // The recipient picker owns its editor. Neither chat's composer was submitted.
-    let from_composer = external.is_none();
+    // Only the main composer owns the saved draft and armed message effect.
     req.clear_draft = from_composer;
     let armed_effect = if from_composer {
         super::effects_dice_emoji::armed_effect_for_chat(c, chat)
@@ -206,7 +231,7 @@ pub(super) fn handle_send_text(
         grouped_id: None,
         fact_check: None,
     };
-    append_message(c, chat, local_msg, MessageOrigin::Live);
+    append_message(c, chat, local_msg, origin);
     DispatchFeedback::Handled
 }
 
@@ -1091,6 +1116,7 @@ pub(crate) fn append_message(
     }
     if msg.outgoing
         && msg.delivery == DeliveryState::Pending
+        && origin != MessageOrigin::Shared
         && let Some(topic) = &mut c.active_topic
         && topic.chat == chat
     {
@@ -1101,7 +1127,7 @@ pub(crate) fn append_message(
     let time_label = msg.time_label.clone();
     let topic = match origin {
         MessageOrigin::ForumTopic(id) => Some(id),
-        MessageOrigin::Live | MessageOrigin::History => None,
+        MessageOrigin::Live | MessageOrigin::Shared | MessageOrigin::History => None,
     };
     let viewing = c.viewing_message(chat, topic, msg.id);
     let now = unix_time_secs() as i32;

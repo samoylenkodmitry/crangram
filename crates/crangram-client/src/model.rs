@@ -3317,6 +3317,14 @@ pub enum ClientCommand {
         /// Enable whole-chat live translation or restore original messages.
         mode: crate::ChatAutoTranslateMode,
     },
+    /// Sends plain text received from an OS share target directly to `chat` without clearing
+    /// any saved composer draft, consuming an armed effect, or inheriting an active forum topic.
+    SendSharedText {
+        /// Destination chat chosen in the incoming share picker.
+        chat: ChatId,
+        /// Plain text body shared from the host OS.
+        text: String,
+    },
     /// Batch-translates a bounded set of messages in a cloud chat (`messages.translateText`).
     TranslateChatMessages {
         /// Target cloud chat.

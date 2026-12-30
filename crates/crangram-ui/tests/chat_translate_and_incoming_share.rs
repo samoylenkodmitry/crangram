@@ -5,8 +5,11 @@
 
 use std::{
     cell::RefCell,
+    future::Future,
+    pin::Pin,
     rc::Rc,
     sync::{Mutex, MutexGuard},
+    task::{Context, Poll, Waker},
 };
 
 mod support;
@@ -15,7 +18,11 @@ use crangram_client::{
     ChatAutoTranslateMode, ChatId, ChatMessage, ClientCommand, DeliveryState,
     PeerTranslationAction, TranslationPreferences,
 };
-use cranpose_services::{IncomingContent, clear_incoming_content, publish_incoming_content};
+use cranpose_services::{
+    Content, ContentError, ContentFuture, ContentHandle, ContentMetadata, ContentReaderRef,
+    ContentResolver, IncomingContent, clear_incoming_content, clear_platform_content_resolver,
+    publish_incoming_content, set_platform_content_resolver,
+};
 use support::{CHAT, conversation, render};
 
 static INCOMING_LOCK: Mutex<()> = Mutex::new(());
@@ -37,6 +44,7 @@ impl IncomingGuard {
 impl Drop for IncomingGuard {
     fn drop(&mut self) {
         clear_incoming_content();
+        clear_platform_content_resolver();
     }
 }
 
@@ -210,9 +218,16 @@ fn incoming_share_content_opens_picker_filters_and_dispatches_to_chosen_chat() {
     assert!(!robot.find_by_tag("incoming-share-dialog").exists());
     assert!(commands.borrow().iter().any(|cmd| matches!(
         cmd,
-        ClientCommand::SendText { chat, text, .. }
+        ClientCommand::SendSharedText { chat, text }
             if *chat == bob && text == "https://cranpose.dev/docs"
     )));
+    assert!(
+        !commands
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::SendText { .. })),
+        "incoming plain-text share must use SendSharedText, not composer SendText"
+    );
     assert!(
         commands
             .borrow()
@@ -237,6 +252,7 @@ fn incoming_share_content_opens_picker_filters_and_dispatches_to_chosen_chat() {
         !commands.borrow().iter().any(|cmd| matches!(
             cmd,
             ClientCommand::SendText { .. }
+                | ClientCommand::SendSharedText { .. }
                 | ClientCommand::SendAttachment { .. }
                 | ClientCommand::OpenChat(_)
         )),
@@ -266,5 +282,143 @@ fn incoming_share_content_opens_picker_filters_and_dispatches_to_chosen_chat() {
             bytes,
             ..
         } if target.chat == CHAT && file_name == "photo.png" && mime_type == "image/png" && bytes.len() == 8
+    )));
+}
+
+#[derive(Default)]
+struct GateState {
+    payload: Option<Vec<u8>>,
+    waker: Option<Waker>,
+}
+
+struct GateFuture {
+    state: Rc<RefCell<GateState>>,
+}
+
+impl Future for GateFuture {
+    type Output = Result<Vec<u8>, ContentError>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let mut st = self.state.borrow_mut();
+        if let Some(bytes) = st.payload.take() {
+            Poll::Ready(Ok(bytes))
+        } else {
+            st.waker = Some(cx.waker().clone());
+            Poll::Pending
+        }
+    }
+}
+
+struct DelayedContent {
+    metadata: ContentMetadata,
+    state: Rc<RefCell<GateState>>,
+}
+
+impl Content for DelayedContent {
+    fn metadata(&self) -> ContentMetadata {
+        self.metadata.clone()
+    }
+
+    fn open(&self) -> ContentFuture<'_, Result<ContentReaderRef, ContentError>> {
+        Box::pin(async { Err(ContentError::Unsupported("delayed test content")) })
+    }
+
+    fn read_all(&self) -> ContentFuture<'_, Result<Vec<u8>, ContentError>> {
+        Box::pin(GateFuture {
+            state: Rc::clone(&self.state),
+        })
+    }
+}
+
+struct DelayedResolver {
+    uri: String,
+    state: Rc<RefCell<GateState>>,
+}
+
+impl ContentResolver for DelayedResolver {
+    fn resolve(&self, uri: &str) -> Option<ContentHandle> {
+        (uri == self.uri).then(|| {
+            Rc::new(DelayedContent {
+                metadata: ContentMetadata {
+                    name: "delayed-photo.png".into(),
+                    mime_type: Some("image/png".into()),
+                    size: Some(8),
+                },
+                state: Rc::clone(&self.state),
+            }) as ContentHandle
+        })
+    }
+}
+
+#[test]
+fn delayed_incoming_uri_still_delivers_attachment_after_picker_dismissal() {
+    let _guard = IncomingGuard::acquire();
+
+    let gate = Rc::new(RefCell::new(GateState::default()));
+    let uri = "content://crangram-test/delayed-photo.png";
+    set_platform_content_resolver(Rc::new(DelayedResolver {
+        uri: uri.into(),
+        state: Rc::clone(&gate),
+    }));
+
+    let mut snap = conversation();
+    let bob = ChatId::User(202);
+    let mut bob_dialog = snap.dialogs[0].clone();
+    bob_dialog.id = bob;
+    bob_dialog.title = "Bob Builder".into();
+    snap.dialogs.push(bob_dialog);
+
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+
+    publish_incoming_content(
+        IncomingContent::from_uri(uri)
+            .with_mime_type("image/png")
+            .with_name("delayed-photo.png"),
+    );
+    robot.wait_for_motion();
+    robot.find_by_tag("incoming-share-dialog").assert_exists();
+
+    assert!(
+        robot
+            .find_by_tag(&format!("incoming-share-chat-{}", bob.stable_key()))
+            .click()
+    );
+    robot.wait_for_motion();
+
+    // The picker has left composition while the async URI read is still pending.
+    assert!(!robot.find_by_tag("incoming-share-dialog").exists());
+    assert!(
+        !commands
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::SendAttachment { .. }))
+    );
+
+    // Resolving the delayed URI after dismissal still delivers the attachment to Bob.
+    let waker = {
+        let mut st = gate.borrow_mut();
+        st.payload = Some(vec![0x89, b'P', b'N', b'G', 9, 8, 7, 6]);
+        st.waker.take()
+    };
+    if let Some(w) = waker {
+        w.wake();
+    }
+    robot.wait_for_motion();
+
+    assert!(commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::SendAttachment {
+            target,
+            file_name,
+            mime_type,
+            bytes,
+            ..
+        } if target.chat == bob
+            && target.topic_id.is_none()
+            && file_name == "delayed-photo.png"
+            && mime_type == "image/png"
+            && bytes.as_slice() == [0x89, b'P', b'N', b'G', 9, 8, 7, 6]
     )));
 }

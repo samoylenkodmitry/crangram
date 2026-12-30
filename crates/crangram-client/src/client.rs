@@ -2940,6 +2940,19 @@ impl TelegramClient {
             ClientCommand::SetChatAutoTranslate { chat, mode } => {
                 transcribe_translate::handle_set_chat_auto_translate(self, chat, mode);
             }
+            ClientCommand::SendSharedText { chat, text } => {
+                return messaging::handle_send_text(
+                    self,
+                    chat,
+                    crate::RichText {
+                        text,
+                        entities: Vec::new(),
+                    },
+                    messaging::TextReply::Shared,
+                    crate::SendDeliveryMode::Normal,
+                    crate::LinkPreview::Automatic,
+                );
+            }
             ClientCommand::TranslateChatMessages {
                 chat,
                 message_ids,

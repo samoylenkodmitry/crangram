@@ -916,3 +916,143 @@ fn whole_chat_auto_translate_batches_existing_and_translates_live_incoming_messa
             .contains_key(&(dave, 43))
     );
 }
+
+#[test]
+fn send_shared_text_preserves_drafts_and_ignores_active_forum_topic() {
+    use crangram_tl::api::functions::messages::{
+        GetForumTopics, GetReplies, SaveDraft, SendMessage,
+    };
+
+    let forum_chat = ChatId::Channel(super::forum::FORUM);
+    let sent_messages = Arc::new(Mutex::new(Vec::<SendMessage>::new()));
+    let sent_srv = Arc::clone(&sent_messages);
+
+    let mut app = SignedIn::new(move |query| {
+        if let Ok(req) = GetDialogs::from_bytes(query) {
+            return Reply::Result(if req.folder_id != Some(1) {
+                let mut dialogs = super::dialogs::forum_dialogs();
+                if let enums::Dialog::Dialog(chat) = &mut dialogs.dialogs[0] {
+                    chat.folder_id = None;
+                }
+                dialogs.dialogs.push(sample_dialog(
+                    enums::Peer::User(types::PeerUser { user_id: 605 }),
+                    1,
+                ));
+                dialogs.users.push(sample_user(605, 6005, "Bob"));
+                dialogs.to_bytes()
+            } else {
+                types::messages::Dialogs {
+                    dialogs: vec![],
+                    messages: vec![],
+                    chats: vec![],
+                    users: vec![],
+                    topics: None,
+                }
+                .to_bytes()
+            });
+        }
+        if GetForumTopics::from_bytes(query).is_ok() {
+            return Reply::Result(
+                super::forum::page(1, vec![super::forum::topic(42, "Topic A", 10, 0)]).to_bytes(),
+            );
+        }
+        if GetHistory::from_bytes(query).is_ok() || GetReplies::from_bytes(query).is_ok() {
+            return Reply::Result(
+                enums::messages::Messages::Messages(Box::new(types::messages::Messages {
+                    messages: vec![],
+                    topics: vec![],
+                    chats: vec![],
+                    users: vec![],
+                }))
+                .to_bytes(),
+            );
+        }
+        if SaveDraft::from_bytes(query).is_ok() {
+            return Reply::Result(true.to_bytes());
+        }
+        if let Ok(req) = SendMessage::from_bytes(query) {
+            lock(&sent_srv).push(req);
+            return Reply::Result(
+                enums::Updates::UpdateShortSentMessage(Box::new(types::UpdateShortSentMessage {
+                    out: true,
+                    id: 777,
+                    pts: 777,
+                    pts_count: 1,
+                    date: 1_700_000_777,
+                    media: None,
+                    entities: None,
+                    ttl_period: None,
+                }))
+                .to_bytes(),
+            );
+        }
+        Reply::Silence
+    });
+
+    assert!(app.tick_until(|c| c.snapshot_ref().dialogs.iter().any(|d| d.id == forum_chat)));
+    app.client.dispatch(ClientCommand::OpenChat(Some(forum_chat)));
+    assert!(app.tick_until(|c| c.snapshot_ref().forum_topics.iter().any(|t| t.id == 42)));
+
+    // Save a draft on the channel root first, then enter Topic 42 and save a topic draft too.
+    let private_chat = ChatId::User(605);
+    app.client.dispatch(ClientCommand::SaveDraft {
+        chat: private_chat,
+        text: "keep private draft".into(),
+    });
+    app.client.tick();
+    app.client.dispatch(ClientCommand::SelectForumTopic {
+        chat: forum_chat,
+        topic_id: Some(42),
+    });
+    assert!(app.tick_until(|c| c.snapshot_ref().active_forum_topic_id == Some(42)));
+    app.client.dispatch(ClientCommand::SaveTopicDraft {
+        chat: forum_chat,
+        topic_id: 42,
+        text: "keep topic draft".into(),
+    });
+    app.client.tick();
+
+    app.client.dispatch(ClientCommand::SendSharedText {
+        chat: forum_chat,
+        text: "Shared from OS".into(),
+    });
+    app.client.dispatch(ClientCommand::SendSharedText {
+        chat: private_chat,
+        text: "Shared to Bob".into(),
+    });
+    assert!(app.tick_until(|_| lock(&sent_messages).len() == 2));
+
+    let sent = lock(&sent_messages).clone();
+    let sent_forum = &sent[0];
+    assert_eq!(sent_forum.message, "Shared from OS");
+    assert!(
+        !sent_forum.clear_draft,
+        "shared text must not clear composer draft"
+    );
+    assert!(
+        sent_forum.reply_to.is_none(),
+        "shared text must not inherit active forum topic: {:?}",
+        sent_forum.reply_to
+    );
+    assert!(sent_forum.effect.is_none());
+
+    let sent_private = &sent[1];
+    assert_eq!(sent_private.message, "Shared to Bob");
+    assert!(!sent_private.clear_draft);
+    assert!(sent_private.reply_to.is_none());
+
+    // Neither the active forum topic draft nor the private chat draft was cleared.
+    let snap = app.client.snapshot_ref();
+    let topic_draft = snap
+        .forum_topics
+        .iter()
+        .find(|t| t.id == 42)
+        .and_then(|t| t.draft.as_deref());
+    assert_eq!(topic_draft, Some("keep topic draft"));
+    let private_draft = snap
+        .dialogs
+        .iter()
+        .find(|d| d.id == private_chat)
+        .and_then(|d| d.draft.as_deref());
+    assert_eq!(private_draft, Some("keep private draft"));
+}

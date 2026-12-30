@@ -3,7 +3,7 @@
 
 use coroflow::MainScope;
 use crangram_client::{
-    AttachmentOptions, ChatId, ClientCommand, DialogSummary, LinkPreview, client::DraftTarget,
+    AttachmentOptions, ChatId, ClientCommand, DialogSummary, client::DraftTarget,
 };
 use cranpose::{
     liquid::LiquidTheme,
@@ -75,14 +75,9 @@ fn dispatch_shared_items(
     let mut attachments = Vec::new();
     for item in items {
         if let Some(text) = is_plain_text_share(&item) {
-            telegram.dispatch(ClientCommand::SendText {
+            telegram.dispatch(ClientCommand::SendSharedText {
                 chat: chat_id,
                 text,
-                entities: Vec::new(),
-                reply_to_id: None,
-                quote: None,
-                preview: LinkPreview::default(),
-                delivery_mode: crangram_client::SendDeliveryMode::Normal,
             });
         } else {
             attachments.push(item);
@@ -114,6 +109,9 @@ pub(crate) fn IncomingShareSlot(
     drop_gate: Handle<DropDispatchGate>,
     palette: CrangramPalette,
 ) {
+    // Keep the coroutine scope owned by the always-mounted slot so closing the destination
+    // picker immediately after picking a peer never cancels in-flight async URI reads.
+    let scope = rememberCoroutineScope();
     let queued = rememberMutableStateOf(Vec::<IncomingContent>::new);
 
     CollectEvents(rememberIncomingContent(), (), move |item| {
@@ -154,6 +152,7 @@ pub(crate) fn IncomingShareSlot(
     }
 
     IncomingShareDialog(
+        scope,
         items,
         targets,
         services,
@@ -164,13 +163,13 @@ pub(crate) fn IncomingShareSlot(
 
 #[composable]
 fn IncomingShareDialog(
+    scope: Handle<MainScope>,
     items: Vec<IncomingContent>,
     targets: Vec<DialogSummary>,
     services: Handle<AppServices>,
     palette: CrangramPalette,
     on_close: Callback,
 ) {
-    let scope = rememberCoroutineScope();
     let query = remember(|| TextFieldState::new("")).with(|s| *s);
     let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
     let summary = share_summary_label(&items);
