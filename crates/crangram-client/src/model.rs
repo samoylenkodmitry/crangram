@@ -4027,6 +4027,13 @@ pub enum ClientCommand {
         /// Optional replied message ID.
         reply_to_id: Option<i64>,
     },
+    /// Resolve the custom emoji in a visible cloud message.
+    LoadInlineEmoji {
+        /// Chat that contains the message.
+        chat: ChatId,
+        /// Telegram document IDs from visible emoji spans.
+        documents: Vec<i64>,
+    },
     /// Loads installed and featured custom emoji packs (`C08`).
     LoadCustomEmojiPacks,
     /// Searches custom emoji packs by query (`messages.searchEmojiStickerSets`, `C08`).

@@ -24,7 +24,7 @@ use cranpose::{
     },
 };
 use cranpose_animation::{Easing, animateColorAsState, animateFloatAsState, tween};
-use cranpose_coroflow::Handle;
+use cranpose_coroflow::{Handle, StateFlowCollect};
 
 use crate::{
     file_progress::{DownloadRing, rememberDownloadPercent},
@@ -383,6 +383,7 @@ fn entity_style(
 }
 
 fn build_inline_custom_emoji_text(
+    vm: Handle<ChatViewModel>,
     text: &str,
     entities: &[TextSpan],
     revealed: bool,
@@ -438,16 +439,16 @@ fn build_inline_custom_emoji_text(
         let key_id = format!("ce:{doc_id}");
         builder = builder.append_inline_content(&key_id, &text[start..end]);
         if !inline_items.iter().any(|(existing, _)| existing == &key_id) {
-            let cached = crangram_client::storage::load_media(&format!("custom_emoji_{doc_id}"))
-                .ok()
-                .flatten()
-                .filter(|b| !b.is_empty())
-                .map(SharedBytes::from);
             inline_items.push((
                 key_id,
                 InlineTextContent::new(placeholder, move |alt| {
                     let fallback = alt.to_owned();
-                    let raw = cached.clone();
+                    let state = vm
+                        .get()
+                        .effects_dice_emoji()
+                        .collectAsStateWithLifecycle()
+                        .get();
+                    let raw = state.inline_thumbnails.get(&doc_id).cloned();
                     Box(
                         Modifier::empty()
                             .fill_max_size()
@@ -805,12 +806,25 @@ fn MessagePart(
     }
     let uri = local_uri_handler().current();
     let inline_emoji = build_inline_custom_emoji_text(
+        vm,
         &message.text[range.clone()],
         &spans,
         is_revealed,
         palette,
         links.outgoing,
     );
+    if inline_emoji.is_some() && !chat.is_secret() {
+        let documents: Vec<_> = spans
+            .iter()
+            .filter_map(|span| match span.kind {
+                TextStyleKind::CustomEmoji { document_id } => Some(document_id),
+                _ => None,
+            })
+            .collect();
+        cranpose::prelude::LaunchedEffect((chat, documents.clone()), async move |_| {
+            vm.get().on_inline_emoji_visible(chat, documents);
+        });
+    }
     SelectableMessageText(chat, message, range, spans.into_owned(), vm, move || {
         if let Some((inline_ann, inline_items)) = inline_emoji.clone() {
             BasicTextWithInlineContent(

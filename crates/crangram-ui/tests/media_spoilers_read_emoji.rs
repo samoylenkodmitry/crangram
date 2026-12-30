@@ -153,6 +153,8 @@ fn inline_custom_emoji_entity_renders_via_cranpose_inline_content() {
         },
     }];
 
+    let loads = Rc::new(RefCell::new(Vec::new()));
+    let requests = Rc::clone(&loads);
     let sent = Rc::new(RefCell::new(Vec::new()));
     let log = Rc::clone(&sent);
     let mut robot = render(snap, move |cmd| {
@@ -161,11 +163,21 @@ fn inline_custom_emoji_entity_renders_via_cranpose_inline_content() {
         } = cmd
         {
             log.borrow_mut().push((reply_to_id, quote));
+        } else if let ClientCommand::LoadInlineEmoji {
+            chat: CHAT,
+            documents,
+        } = cmd
+        {
+            requests.borrow_mut().extend(documents);
         }
     });
     robot
         .find_by_tag(&format!("custom-emoji-{doc_id}"))
         .assert_exists();
+    assert_eq!(loads.borrow().as_slice(), &[doc_id]);
+    robot
+        .shell_mut()
+        .set_pointer_source(cranpose::prelude::PointerSource::Touch);
     assert!(robot.find_by_text(text).long_press());
     robot.wait_for_motion();
     assert!(robot.find_by_text("Quote").click());
