@@ -813,6 +813,11 @@ pub(crate) fn sync_chat_message_protection(
 ) {
     let chat_protected = protection == ContentProtection::Protected;
     let key = chat.stable_key();
+    if chat_protected {
+        super::draft_reply::forget_matching(c, |owner, reply| {
+            owner == key && reply.quote.is_some()
+        });
+    }
     let mut changed = false;
     if let Some(rows) = c.messages.get_mut(&key) {
         for msg in rows {

@@ -45,7 +45,7 @@ pub(crate) fn PrivacyDialog(vm: Handle<SettingsViewModel>, palette: CrangramPale
         move |place| {
             let state = privacy.clone();
             let dialogs_snap = dialogs.clone();
-            let active = selected_kind.get();
+            let active = selected_kind.get().filter(|kind| state.offers(*kind));
             let scroll = match active {
                 None => categories,
                 Some(kind) => key(kind, || remember(|| ScrollState::new(0.0)).with(|s| *s)),
@@ -192,6 +192,9 @@ fn PrivacyCategoryList(
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
         move || {
             for (kind, rule) in state.entries.clone() {
+                if !state.offers(kind) {
+                    continue;
+                }
                 let allow_n = rule.always_allow_users.len() + rule.always_allow_chats.len();
                 let never_n = rule.never_allow_users.len() + rule.never_allow_chats.len();
                 let summary = match (allow_n, never_n) {
@@ -275,7 +278,11 @@ fn PrivacyRuleEditor(
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
         move || {
             Text(
-                "Who can access this setting?",
+                match kind {
+                    PrivacySettingKind::PhoneNumber => "Who can see my phone number?",
+                    PrivacySettingKind::PhoneDiscovery => "Who can find me by my number?",
+                    _ => "Who can access this setting?",
+                },
                 Modifier::empty(),
                 text_style(12.5, FontWeight::SEMI_BOLD, palette.text_secondary),
             );
@@ -290,6 +297,11 @@ fn PrivacyRuleEditor(
                         (PrivacyAudience::MyContacts, "privacy-audience-contacts"),
                         (PrivacyAudience::Nobody, "privacy-audience-nobody"),
                     ] {
+                        if kind == PrivacySettingKind::PhoneDiscovery
+                            && choice == PrivacyAudience::Nobody
+                        {
+                            continue;
+                        }
                         let active = current_audience == choice;
                         PillButton(
                             choice.label().to_owned(),
@@ -303,30 +315,33 @@ fn PrivacyRuleEditor(
                             } else {
                                 palette.text_primary
                             },
-                            Modifier::empty().test_tag(tag),
+                            Modifier::empty()
+                                .test_tag(tag)
+                                .semantics(move |node| node.selected = Some(active)),
                             move || audience.set(choice),
                         );
                     }
                 },
             );
 
-            ExceptionSection(
-                "Always Allow",
-                "privacy-add-always",
-                allow_u.len() + allow_c.len(),
-                ExceptionBucket::AlwaysAllow,
-                picker_bucket,
-                palette,
-            );
-            ExceptionSection(
-                "Never Allow",
-                "privacy-add-never",
-                never_u.len() + never_c.len(),
-                ExceptionBucket::NeverAllow,
-                picker_bucket,
-                palette,
-            );
-
+            if kind != PrivacySettingKind::PhoneDiscovery {
+                ExceptionSection(
+                    "Always Allow",
+                    "privacy-add-always",
+                    allow_u.len() + allow_c.len(),
+                    ExceptionBucket::AlwaysAllow,
+                    picker_bucket,
+                    palette,
+                );
+                ExceptionSection(
+                    "Never Allow",
+                    "privacy-add-never",
+                    never_u.len() + never_c.len(),
+                    ExceptionBucket::NeverAllow,
+                    picker_bucket,
+                    palette,
+                );
+            }
             if let Some(bucket) = picker_bucket.get() {
                 let target_users = match bucket {
                     ExceptionBucket::AlwaysAllow => always_users,

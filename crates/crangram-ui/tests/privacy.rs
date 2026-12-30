@@ -20,7 +20,9 @@ use support::{conversation, render};
 #[test]
 fn settings_privacy_dialog_edits_audience_and_per_peer_exceptions_past_24_contacts() {
     for selected in PrivacySettingKind::ALL {
-        save_exceptions(selected);
+        if selected != PrivacySettingKind::PhoneDiscovery {
+            save_exceptions(selected);
+        }
     }
 }
 
@@ -64,7 +66,11 @@ fn save_exceptions(selected: PrivacySettingKind) {
             .any(|cmd| matches!(cmd, ClientCommand::LoadPrivacySettings)),
         "opening Privacy must load all categories"
     );
+    assert!(!robot.find_by_tag("privacy-kind-phone-discovery").exists());
     for kind in PrivacySettingKind::ALL {
+        if kind == PrivacySettingKind::PhoneDiscovery {
+            continue;
+        }
         assert!(
             robot
                 .find_by_tag(&format!("privacy-kind-{}", kind.slug()))
@@ -220,4 +226,46 @@ fn narrow_privacy_editor_returns_to_the_selected_category() {
         .center()
         .expect("voice messages");
     assert_eq!(returned, at);
+}
+
+#[test]
+fn a_hidden_phone_number_has_its_own_discovery_audience_without_exceptions() {
+    let mut snap = conversation();
+    snap.active_chat = None;
+    for (kind, rule) in &mut snap.privacy_settings.entries {
+        rule.loaded = true;
+        rule.audience = if *kind == PrivacySettingKind::PhoneNumber {
+            PrivacyAudience::Nobody
+        } else {
+            PrivacyAudience::Everybody
+        };
+    }
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&sent);
+    let mut robot = render(snap, move |cmd| {
+        if let ClientCommand::SetPrivacySetting(update) = cmd {
+            log.borrow_mut().push(update);
+        }
+    });
+    assert!(robot.find_by_tag("open-settings-btn").click());
+    robot.wait_for_motion();
+    scroll_to(&mut robot, "settings-privacy", 700.0);
+    assert!(robot.find_by_tag("settings-privacy").click());
+    robot.wait_for_motion();
+    robot.set_viewport(320, 568);
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("privacy-kind-phone-discovery").click());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("privacy-add-always").exists());
+    assert!(!robot.find_by_tag("privacy-add-never").exists());
+    assert!(!robot.find_by_tag("privacy-audience-nobody").exists());
+    assert!(robot.find_by_tag("privacy-audience-contacts").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("privacy-save").click());
+    robot.wait_for_motion();
+    let saved = sent.borrow();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].kind.slug(), "phone-discovery");
+    assert_eq!(saved[0].audience, PrivacyAudience::MyContacts);
+    assert_eq!(saved[0].original.audience, PrivacyAudience::Everybody);
 }

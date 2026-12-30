@@ -7,6 +7,24 @@ use crate::{ChatId, updates::DialogFilterRule};
 /// Maximum Telegram chat folder title length in Unicode scalar characters.
 pub const MAX_FOLDER_TITLE_CHARS: usize = 12;
 
+/// Presentation options supplied by Telegram for ordinary and shared folders.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FolderAppearance {
+    /// Optional emoji shown before the name. It does not count toward the title limit.
+    pub icon: Option<String>,
+    pub(crate) tag_color: Option<i32>,
+    pub(crate) title_noanimate: bool,
+    pub(crate) title_entities: Vec<crate::model::TextSpan>,
+    pub(crate) has_my_invites: bool,
+}
+
+pub(crate) fn tab_title(title: &str, icon: Option<&str>) -> String {
+    match icon.filter(|s| !s.is_empty()) {
+        Some(glyph) => format!("{glyph} {title}"),
+        None => title.to_owned(),
+    }
+}
+
 /// Editable representation of a user-defined or shared Telegram chat folder.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FolderRule {
@@ -14,6 +32,8 @@ pub struct FolderRule {
     pub id: i32,
     /// Display title shown in the folder tab bar (1..=12 characters).
     pub title: String,
+    /// The icon and the original title and tag settings.
+    pub appearance: FolderAppearance,
     /// Whether this is a shared chatlist folder (`dialogFilterChatlist`).
     pub is_chatlist: bool,
     /// Include private chats with contacts.
@@ -41,6 +61,12 @@ pub struct FolderRule {
 }
 
 impl FolderRule {
+    /// Display the icon and title without including the icon in the editable name.
+    #[must_use]
+    pub fn tab_title(&self) -> String {
+        tab_title(&self.title, self.appearance.icon.as_deref())
+    }
+
     /// Converts a parsed client [`DialogFilterRule`] into an editable [`FolderRule`].
     #[must_use]
     pub fn from_dialog_filter_rule(rule: &DialogFilterRule) -> Self {
@@ -48,6 +74,7 @@ impl FolderRule {
             DialogFilterRule::Filter {
                 id,
                 title,
+                appearance,
                 contacts,
                 non_contacts,
                 groups,
@@ -62,6 +89,7 @@ impl FolderRule {
             } => Self {
                 id: *id,
                 title: title.clone(),
+                appearance: appearance.clone(),
                 is_chatlist: false,
                 contacts: *contacts,
                 non_contacts: *non_contacts,
@@ -78,11 +106,13 @@ impl FolderRule {
             DialogFilterRule::Chatlist {
                 id,
                 title,
+                appearance,
                 pinned_peers,
                 include_peers,
             } => Self {
                 id: *id,
                 title: title.clone(),
+                appearance: appearance.clone(),
                 is_chatlist: true,
                 pinned_peers: pinned_peers.clone(),
                 include_peers: include_peers.clone(),
@@ -98,6 +128,7 @@ impl FolderRule {
             DialogFilterRule::Chatlist {
                 id: self.id,
                 title: self.title,
+                appearance: self.appearance,
                 pinned_peers: self.pinned_peers,
                 include_peers: self.include_peers,
             }
@@ -105,6 +136,7 @@ impl FolderRule {
             DialogFilterRule::Filter {
                 id: self.id,
                 title: self.title,
+                appearance: self.appearance,
                 contacts: self.contacts,
                 non_contacts: self.non_contacts,
                 groups: self.groups,
@@ -117,6 +149,24 @@ impl FolderRule {
                 include_peers: self.include_peers,
                 exclude_peers: self.exclude_peers,
             }
+        }
+    }
+
+    /// Keep server-owned settings through edits. An edited name may move or remove
+    /// custom emoji, so its offsets must be recalculated against the original name.
+    pub(crate) fn preserve_appearance(&mut self, previous: &DialogFilterRule) {
+        let original = previous.appearance();
+        let icon = self.appearance.icon.take();
+        self.appearance.clone_from(original);
+        self.appearance.icon = icon;
+        if self.title != previous.title() && !original.title_entities.is_empty() {
+            let mut edited = crate::RichText {
+                text: std::mem::take(&mut self.title),
+                entities: Vec::new(),
+            };
+            edited.preserve_custom_emoji(previous.title(), &original.title_entities);
+            self.title = edited.text;
+            self.appearance.title_entities = edited.entities;
         }
     }
 
@@ -165,17 +215,17 @@ impl FolderRule {
         let include_peers = resolve_peer_list(&self.include_peers, &resolve_peer)?;
         let title = types::TextWithEntities {
             text: self.title.clone(),
-            entities: Vec::new(),
+            entities: crate::encode_entities(&self.title, &self.appearance.title_entities),
         };
         if self.is_chatlist {
             Ok(enums::DialogFilter::Chatlist(Box::new(
                 types::DialogFilterChatlist {
-                    has_my_invites: false,
-                    title_noanimate: false,
+                    has_my_invites: self.appearance.has_my_invites,
+                    title_noanimate: self.appearance.title_noanimate,
                     id: self.id,
                     title,
-                    emoticon: None,
-                    color: None,
+                    emoticon: self.appearance.icon.clone(),
+                    color: self.appearance.tag_color,
                     pinned_peers,
                     include_peers,
                 },
@@ -192,11 +242,11 @@ impl FolderRule {
                     exclude_muted: self.exclude_muted,
                     exclude_read: self.exclude_read,
                     exclude_archived: self.exclude_archived,
-                    title_noanimate: false,
+                    title_noanimate: self.appearance.title_noanimate,
                     id: self.id,
                     title,
-                    emoticon: None,
-                    color: None,
+                    emoticon: self.appearance.icon.clone(),
+                    color: self.appearance.tag_color,
                     pinned_peers,
                     include_peers,
                     exclude_peers,

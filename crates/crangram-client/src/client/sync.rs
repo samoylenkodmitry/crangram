@@ -603,14 +603,16 @@ fn ingest_dialog_entries(
             if let Some(cached) = c.avatar_cache.get(&key) {
                 summary.avatar_bytes = Some(cached.clone());
             }
-            if let Some(local_draft) = c.drafts.get(&key) {
-                summary.draft = Some(local_draft.clone());
-            }
             super::DraftTarget {
                 chat: chat_id,
                 topic_id: None,
             }
             .seed_options(c, raw.draft.as_ref());
+            if c.drafts.pending_clear(&key) {
+                summary.draft = None;
+            } else if let Some(local_draft) = c.drafts.get(&key) {
+                summary.draft = Some(local_draft.clone());
+            }
             if summary.last_date > 0
                 && let Some(peer) = c.input_peer_for(chat_id)
             {
@@ -668,7 +670,7 @@ pub(crate) fn on_dialog_filters(c: &mut TelegramClient, body: &[u8]) {
         {
             tabs.push(FolderTab {
                 id: rule.id(),
-                title: rule.title().to_owned(),
+                title: rule.tab_title(),
                 unread_count: 0,
             });
             c.dialog_filters.push(rule);
@@ -744,7 +746,7 @@ pub(crate) fn recompute_folder_unreads(c: &mut TelegramClient) {
             .count() as u32;
         tabs.push(FolderTab {
             id: rule.id(),
-            title: rule.title().to_owned(),
+            title: rule.tab_title(),
             unread_count,
         });
     }
@@ -1205,6 +1207,10 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
             super::transcribe_translate::on_update_transcribed_audio(c, u);
         }
         enums::Update::DeleteMessages(u) => {
+            super::draft_reply::forget_matching(c, |key, reply| {
+                key > -ChatId::CHANNEL_OFFSET
+                    && i32::try_from(reply.message_id).is_ok_and(|id| u.messages.contains(&id))
+            });
             let mut evicted = false;
             downloads::restore::forget(c, |chat, id| {
                 matches!(chat, ChatId::User(_) | ChatId::Group(_))
@@ -1238,13 +1244,17 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
             c.mark_dirty();
         }
         enums::Update::DeleteChannelMessages(u) => {
+            let key = ChatId::Channel(u.channel_id).stable_key();
+            super::draft_reply::forget_matching(c, |chat, reply| {
+                chat == key
+                    && i32::try_from(reply.message_id).is_ok_and(|id| u.messages.contains(&id))
+            });
             downloads::restore::forget(c, |chat, id| {
                 chat == ChatId::Channel(u.channel_id) && u.messages.contains(&(id as i32))
             });
             super::discussion::on_delete(c, u.channel_id, &u.messages);
             record_channel_pts(c, u.channel_id, u.pts);
             let chat = ChatId::Channel(u.channel_id);
-            let key = chat.stable_key();
             let mut shrank = false;
             if let Some(list) = c.messages.get_mut(&key) {
                 let before = list.len();
@@ -1677,6 +1687,7 @@ pub(crate) fn ingest_users_chats(
                 ChatId::Group(rec.id)
             };
             if rec.is_channel
+                && !rec.history_forbidden
                 && rec.access_hash == 0
                 && c.chats
                     .get(&rec.id)
