@@ -10,7 +10,10 @@ use cranpose_services::{DeviceAuthAvailability, rememberDeviceAuthAvailability};
 use crate::{
     presentation::{LockPrompt, LockViewModel},
     theme::{CrangramPalette, text_style},
-    widgets::{PillButton, PillButtonEnabled, glass_modal_modifier},
+    widgets::{
+        Callback, PillButton, PillButtonEnabled, SecureFieldSpec, StyledSecureField,
+        glass_modal_modifier,
+    },
 };
 
 pub(crate) fn local_lock() -> CompositionLocal<Option<Handle<LockViewModel>>> {
@@ -22,6 +25,10 @@ pub(crate) fn local_lock() -> CompositionLocal<Option<Handle<LockViewModel>>> {
 
 #[composable]
 pub(crate) fn LockScreen(vm: Handle<LockViewModel>, state: LockState, palette: CrangramPalette) {
+    let has_pin = vm.get().pin_configured().collectAsState().get();
+    let available = rememberDeviceAuthAvailability();
+    let pin_field = remember(|| TextFieldState::new("")).with(Clone::clone);
+
     Box(
         Modifier::empty().fill_max_size().test_tag("app-locked"),
         BoxSpec::new().content_alignment(Alignment::CENTER),
@@ -55,11 +62,55 @@ pub(crate) fn LockScreen(vm: Handle<LockViewModel>, state: LockState, palette: C
                             move || vm.get().on_retry(),
                         );
                     } else {
-                        LockButton(vm, LockAction::Unlock, palette);
+                        if has_pin {
+                            PinUnlockForm(vm, pin_field, palette);
+                        }
+                        if !has_pin || available.can_authenticate() {
+                            LockButton(vm, LockAction::Unlock, palette);
+                        }
                     }
                 },
             );
         },
+    );
+}
+
+#[composable]
+fn PinUnlockForm(vm: Handle<LockViewModel>, pin_field: TextFieldState, palette: CrangramPalette) {
+    let prompt = vm.get().prompt().collectAsState().get();
+    let submit = Callback::new(move || {
+        let candidate = pin_field.text();
+        if vm.get().on_unlock_with_pin(&candidate) {
+            pin_field.set_text("");
+        }
+    });
+    if let LockPrompt::Error(
+        err @ (LockFailure::WrongPin | LockFailure::InvalidPin | LockFailure::Storage),
+    ) = prompt
+    {
+        Text(
+            lock_failure_message(err),
+            Modifier::empty().test_tag("unlock-pin-error"),
+            text_style(12.5, FontWeight::MEDIUM, palette.danger_red),
+        );
+    }
+    StyledSecureField(
+        pin_field,
+        SecureFieldSpec::new("Enter app passcode", TextObfuscationMode::Hidden)
+            .with_submit(submit.clone()),
+        Modifier::empty()
+            .fill_max_width()
+            .test_tag("unlock-pin-input"),
+        palette,
+    );
+    PillButton(
+        "Unlock with passcode".into(),
+        palette.accent,
+        palette.text_on_accent,
+        Modifier::empty()
+            .fill_max_width()
+            .test_tag("unlock-pin-submit"),
+        move || submit.call(),
     );
 }
 
@@ -69,13 +120,13 @@ pub(crate) fn LockSettings(palette: CrangramPalette) {
         return;
     };
     let state = vm.get().state().collectAsState().get();
-    if state == LockState::Disabled
-        && rememberDeviceAuthAvailability() == DeviceAuthAvailability::Unsupported
-    {
-        return;
-    }
+    let has_pin = vm.get().pin_configured().collectAsState().get();
+    let available = rememberDeviceAuthAvailability();
+
     Column(
-        glass_modal_modifier(Modifier::empty().fill_max_width(), 16.0, palette).padding(12.0),
+        glass_modal_modifier(Modifier::empty().fill_max_width(), 16.0, palette)
+            .padding(12.0)
+            .test_tag("settings-app-lock-card"),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
         move || {
             Text(
@@ -84,7 +135,7 @@ pub(crate) fn LockSettings(palette: CrangramPalette) {
                 text_style(16.0, FontWeight::BOLD, palette.text_primary),
             );
             LockNote(
-                "Require your device screen lock when you open or return to CranGram. Notifications hide names and message text.",
+                "Protect CranGram with your device screen lock or a local app passcode. Notifications hide names and message text while enabled.",
                 palette,
             );
             if state == LockState::Open {
@@ -95,10 +146,156 @@ pub(crate) fn LockSettings(palette: CrangramPalette) {
                     Modifier::empty().fill_max_width().test_tag("lock-now"),
                     move || vm.get().on_lock_now(),
                 );
-                LockButton(vm, LockAction::Disable, palette);
-            } else if state == LockState::Disabled {
+                if available.can_authenticate() {
+                    LockButton(vm, LockAction::Disable, palette);
+                }
+            } else if state == LockState::Disabled && available.can_authenticate() {
                 LockButton(vm, LockAction::Enable, palette);
             }
+            if state != LockState::Locked && state != LockState::ReadError {
+                LocalPasscodeEditor(vm, has_pin, palette);
+            }
+        },
+    );
+}
+
+#[composable]
+fn LocalPasscodeEditor(vm: Handle<LockViewModel>, has_pin: bool, palette: CrangramPalette) {
+    let current_field = remember(|| TextFieldState::new("")).with(Clone::clone);
+    let new_field = remember(|| TextFieldState::new("")).with(Clone::clone);
+    let confirm_field = remember(|| TextFieldState::new("")).with(Clone::clone);
+    let feedback = rememberMutableStateOf::<Option<(bool, &'static str)>>(|| None);
+    let prompt = vm.get().prompt().collectAsState().get();
+
+    Column(
+        Modifier::empty()
+            .fill_max_width()
+            .padding_each(0.0, 4.0, 0.0, 0.0)
+            .test_tag("settings-pin-section"),
+        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(6.0)),
+        move || {
+            Text(
+                if has_pin {
+                    "Local passcode: Enabled"
+                } else {
+                    "Local app passcode (PIN)"
+                },
+                Modifier::empty().test_tag("settings-pin-status"),
+                text_style(13.0, FontWeight::SEMI_BOLD, palette.text_primary),
+            );
+            if let Some((is_err, msg)) = feedback.get() {
+                Text(
+                    msg,
+                    Modifier::empty().test_tag("settings-pin-feedback"),
+                    text_style(
+                        12.0,
+                        FontWeight::MEDIUM,
+                        if is_err {
+                            palette.danger_red
+                        } else {
+                            palette.accent_text
+                        },
+                    ),
+                );
+            } else if let LockPrompt::Error(
+                err @ (LockFailure::WrongPin | LockFailure::InvalidPin),
+            ) = prompt
+            {
+                Text(
+                    lock_failure_message(err),
+                    Modifier::empty().test_tag("settings-pin-feedback"),
+                    text_style(12.0, FontWeight::MEDIUM, palette.danger_red),
+                );
+            }
+
+            if has_pin {
+                StyledSecureField(
+                    current_field,
+                    SecureFieldSpec::new("Current passcode", TextObfuscationMode::Hidden),
+                    Modifier::empty()
+                        .fill_max_width()
+                        .test_tag("settings-pin-current"),
+                    palette,
+                );
+            }
+            StyledSecureField(
+                new_field,
+                SecureFieldSpec::new(
+                    if has_pin {
+                        "New passcode (4–32 chars)"
+                    } else {
+                        "Set passcode (4–32 chars)"
+                    },
+                    TextObfuscationMode::Hidden,
+                ),
+                Modifier::empty()
+                    .fill_max_width()
+                    .test_tag("settings-pin-new"),
+                palette,
+            );
+            StyledSecureField(
+                confirm_field,
+                SecureFieldSpec::new("Confirm passcode", TextObfuscationMode::Hidden),
+                Modifier::empty()
+                    .fill_max_width()
+                    .test_tag("settings-pin-confirm"),
+                palette,
+            );
+
+            Row(
+                Modifier::empty().fill_max_width(),
+                RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(8.0)),
+                move || {
+                    PillButton(
+                        if has_pin {
+                            "Change passcode"
+                        } else {
+                            "Enable passcode"
+                        }
+                        .into(),
+                        palette.accent,
+                        palette.text_on_accent,
+                        Modifier::empty().weight(1.0).test_tag("settings-pin-save"),
+                        move || {
+                            let new_pin = new_field.text();
+                            let confirm_pin = confirm_field.text();
+                            if new_pin != confirm_pin {
+                                feedback.set(Some((true, "Passcodes do not match.")));
+                                return;
+                            }
+                            let cur = current_field.text();
+                            let cur_opt = has_pin.then_some(cur.as_str());
+                            if vm.get().on_set_pin(cur_opt, &new_pin) {
+                                current_field.set_text("");
+                                new_field.set_text("");
+                                confirm_field.set_text("");
+                                feedback.set(Some((false, "Local passcode saved.")));
+                            } else {
+                                feedback.set(None);
+                            }
+                        },
+                    );
+                    if has_pin {
+                        PillButton(
+                            "Remove".into(),
+                            palette.surface,
+                            palette.danger_red,
+                            Modifier::empty().test_tag("settings-pin-remove"),
+                            move || {
+                                let cur = current_field.text();
+                                if vm.get().on_remove_pin(&cur) {
+                                    current_field.set_text("");
+                                    new_field.set_text("");
+                                    confirm_field.set_text("");
+                                    feedback.set(Some((false, "Local passcode removed.")));
+                                } else {
+                                    feedback.set(None);
+                                }
+                            },
+                        );
+                    }
+                },
+            );
         },
     );
 }
@@ -122,14 +319,7 @@ fn LockButton(vm: Handle<LockViewModel>, action: LockAction, palette: CrangramPa
             palette,
         );
     } else if let LockPrompt::Error(error) = prompt {
-        LockNote(
-            match error {
-                LockFailure::Storage => "CranGram could not save the app lock setting.",
-                LockFailure::Unavailable => "Device authentication is unavailable.",
-                LockFailure::Failed | LockFailure::Cancelled => "Authentication failed. Try again.",
-            },
-            palette,
-        );
+        LockNote(lock_failure_message(error), palette);
     }
     let waiting = prompt == LockPrompt::Waiting;
     PillButtonEnabled(
@@ -145,6 +335,16 @@ fn LockButton(vm: Handle<LockViewModel>, action: LockAction, palette: CrangramPa
         Modifier::empty().fill_max_width().test_tag(tag),
         move || vm.get().on_confirm(action),
     );
+}
+
+const fn lock_failure_message(error: LockFailure) -> &'static str {
+    match error {
+        LockFailure::Storage => "CranGram could not save the app lock setting.",
+        LockFailure::Unavailable => "Device authentication is unavailable.",
+        LockFailure::InvalidPin => "Passcode must be 4–32 characters.",
+        LockFailure::WrongPin => "Incorrect passcode. Try again.",
+        LockFailure::Failed | LockFailure::Cancelled => "Authentication failed. Try again.",
+    }
 }
 
 #[composable]

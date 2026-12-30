@@ -81,6 +81,9 @@ pub(crate) fn handle_update_archive_settings(c: &mut TelegramClient, patch: Arch
         patch.archive_and_mute_new_noncontact_peers;
     next_settings.keep_archived_unmuted = patch.keep_archived_unmuted;
     next_settings.keep_archived_folders = patch.keep_archived_folders;
+    if let Some(hide_read_marks) = patch.hide_read_marks {
+        next_settings.hide_read_marks = hide_read_marks;
+    }
 
     c.archive_settings.busy = true;
     c.archive_settings.error = None;
@@ -236,6 +239,7 @@ fn apply_global_privacy_settings(
         settings.archive_and_mute_new_noncontact_peers;
     c.archive_settings.keep_archived_unmuted = settings.keep_archived_unmuted;
     c.archive_settings.keep_archived_folders = settings.keep_archived_folders;
+    c.archive_settings.hide_read_marks = settings.hide_read_marks;
     c.archive_settings.loaded = true;
     c.archive_settings.loading = false;
     c.archive_settings.busy = false;

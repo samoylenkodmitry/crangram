@@ -90,6 +90,7 @@ fn settings_archive_behavior_guards_unloaded_and_dispatches_load_and_patch() {
             archive_and_mute_new_noncontact_peers: true,
             keep_archived_unmuted: true,
             keep_archived_folders: false,
+            hide_read_marks: None,
         })
     )));
 }

@@ -44,7 +44,7 @@ impl SnoozeDuration {
     }
 }
 
-/// Configurable archive behavior toggles stored in Telegram `GlobalPrivacySettings`.
+/// Configurable archive and read-receipt privacy toggles stored in Telegram `GlobalPrivacySettings`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ArchiveBehaviorPatch {
     /// Automatically archive and mute incoming chats from non-contacts.
@@ -53,9 +53,12 @@ pub struct ArchiveBehaviorPatch {
     pub keep_archived_unmuted: bool,
     /// Keep archived chats inside custom chat folders.
     pub keep_archived_folders: bool,
+    /// When `Some`, updates `GlobalPrivacySettings.hide_read_marks` to hide exact read timestamps
+    /// in private chats independently of Last Seen visibility.
+    pub hide_read_marks: Option<bool>,
 }
 
-/// Server-backed archive settings state exposed to Settings UI (`D04`).
+/// Server-backed archive and global privacy settings state exposed to Settings UI (`D04`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ArchiveSettingsState {
     /// Whether Telegram has returned authoritative `GlobalPrivacySettings`.
@@ -75,6 +78,8 @@ pub struct ArchiveSettingsState {
     pub keep_archived_unmuted: bool,
     /// Keep archived chats in custom folders.
     pub keep_archived_folders: bool,
+    /// Hide exact message read times in private chats (`GlobalPrivacySettings.hide_read_marks`).
+    pub hide_read_marks: bool,
 }
 
 /// Exceptional unread mention summary surfaced from an archived chat (`D04`).

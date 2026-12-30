@@ -4,7 +4,9 @@
 use std::sync::Arc;
 
 use coroflow::{MainScope, StateFlow};
-use crangram_client::{AutoDownloadRuleSet, ClientCommand, DataUsageSettingsState, NetworkKind};
+use crangram_client::{
+    AutoDownloadRuleSet, CacheRetention, ClientCommand, DataUsageSettingsState, NetworkKind,
+};
 
 use crate::data::TelegramRepository;
 
@@ -38,5 +40,14 @@ impl DataUsageViewModel {
 
     pub(crate) fn on_reset_usage(&self) {
         self.telegram.dispatch(ClientCommand::ResetDataUsage);
+    }
+
+    pub(crate) fn on_set_cache_retention(&self, retention: CacheRetention) {
+        self.telegram
+            .dispatch(ClientCommand::SetCacheRetention(retention));
+    }
+
+    pub(crate) fn on_prune_expired_cache(&self) {
+        self.telegram.dispatch(ClientCommand::PruneExpiredCache);
     }
 }

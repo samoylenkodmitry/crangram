@@ -1942,6 +1942,7 @@ impl TelegramClient {
         downloads::restore::load(&mut client);
         secret::restore_secret_messages(&mut client);
         secret::seed_secret_dialogs(&mut client);
+        data_usage::prune_expired_on_startup(&mut client);
         client.rebuild_dirty_slices(DirtySlices::ALL);
         client.dirty_rebuild = DirtySlices::NONE;
         client
@@ -3442,6 +3443,12 @@ impl TelegramClient {
             }
             ClientCommand::ResetDataUsage => {
                 data_usage::handle_reset_usage(self);
+            }
+            ClientCommand::SetCacheRetention(retention) => {
+                data_usage::handle_set_cache_retention(self, retention);
+            }
+            ClientCommand::PruneExpiredCache => {
+                data_usage::handle_prune_expired_cache(self);
             }
             ClientCommand::AddProxy(draft) => {
                 proxy_diagnostics::handle_add_proxy(self, draft);

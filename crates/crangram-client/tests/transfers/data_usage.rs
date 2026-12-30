@@ -164,3 +164,147 @@ fn data_usage_totals_encode_decode_format_and_reset_cleanly() {
                 .is_some_and(|m| m.contains("reset"))
     }));
 }
+
+#[test]
+fn cache_retention_prunes_expired_media_blobs_refreshes_on_load_and_isolates_accounts() {
+    use crangram_client::{
+        AccountKey, AuthStage, CacheRetention, TelegramClient,
+        storage::{
+            STORE_NAMESPACE, load_account_session, load_media, media_blob_key,
+            record_media_timestamp, save_account_session, save_media, save_session,
+        },
+    };
+    use crangram_mtproto::{DcId, Environment};
+    use cranpose_services::blob_store;
+
+    use super::support::AUTH_KEY;
+
+    const ACCOUNT_A: AccountKey = AccountKey::new(Environment::Production, 5);
+    const ACCOUNT_B: AccountKey = AccountKey::new(Environment::Production, 200);
+
+    let mut s = SignedIn::new(|_| Reply::Silence);
+    let now = cranpose_services::unix_time_ms() / 1000;
+    let three_days_ago = now.saturating_sub(3 * 86_400);
+
+    // 1. Single-account refresh-on-read: loading an old blob updates its last-use timestamp so it
+    //    survives retention pruning while an unread old blob is evicted.
+    save_media("retention_old_blob", b"old-payload").expect("save old");
+    record_media_timestamp("retention_old_blob", three_days_ago);
+    save_media("retention_refreshed_blob", b"refreshed-payload").expect("save refreshed");
+    record_media_timestamp("retention_refreshed_blob", three_days_ago);
+    assert_eq!(
+        load_media("retention_refreshed_blob").expect("read refreshed"),
+        Some(b"refreshed-payload".to_vec())
+    );
+    save_media("retention_fresh_blob", b"fresh-payload").expect("save fresh");
+    record_media_timestamp("retention_fresh_blob", now.saturating_sub(60));
+
+    s.client
+        .dispatch(ClientCommand::SetCacheRetention(CacheRetention::OneDay));
+    assert!(s.tick_until(|c| {
+        let st = &c.snapshot_ref().data_usage;
+        st.cache_retention == CacheRetention::OneDay && st.last_pruned_count >= 1
+    }));
+
+    assert_eq!(
+        blob_store()
+            .read(STORE_NAMESPACE, &media_blob_key("retention_old_blob"))
+            .expect("raw read old"),
+        None,
+        "unread media older than 1 day must be evicted"
+    );
+    assert_eq!(
+        blob_store()
+            .read(STORE_NAMESPACE, &media_blob_key("retention_refreshed_blob"))
+            .expect("raw read refreshed"),
+        Some(b"refreshed-payload".to_vec()),
+        "media read via load_media must refresh its last-use timestamp and survive pruning"
+    );
+    assert_eq!(
+        blob_store()
+            .read(STORE_NAMESPACE, &media_blob_key("retention_fresh_blob"))
+            .expect("raw read fresh"),
+        Some(b"fresh-payload".to_vec()),
+        "recent media within 1 day must be preserved"
+    );
+
+    // 2. Multi-account isolation: register Account B with Forever retention and backdated media,
+    //    then switch back to Account A (OneDay) and verify Account A only evicts its own media and
+    //    never deletes Account B's private or shared media.
+    let mut rec_b = load_account_session(ACCOUNT_A)
+        .expect("read A session")
+        .expect("A session present");
+    rec_b.user_id = Some(ACCOUNT_B.user_id);
+    rec_b.auth_key = Some(AUTH_KEY);
+    rec_b.home_dc = DcId(2);
+    save_account_session(ACCOUNT_B, &rec_b).expect("save B session");
+    save_session(&rec_b).expect("activate B session");
+    s.client = TelegramClient::new();
+    assert!(s.tick_until(|c| {
+        let snap = c.snapshot_ref();
+        matches!(snap.auth, AuthStage::Authorized)
+            && snap.accounts.active_account == Some(ACCOUNT_B)
+    }));
+
+    save_media("acct_b_only_old", b"b-private").expect("save B only");
+    record_media_timestamp("acct_b_only_old", three_days_ago);
+    save_media("shared_ab_old", b"shared-payload").expect("save shared");
+    record_media_timestamp("shared_ab_old", three_days_ago);
+
+    // Switch back to Account A (still OneDay retention), record an expired A-only blob and an
+    // expired reference to the shared blob, then trigger pruning.
+    s.client.dispatch(ClientCommand::SwitchAccount(ACCOUNT_A));
+    assert!(s.tick_until(|c| c.snapshot_ref().accounts.active_account == Some(ACCOUNT_A)));
+
+    save_media("acct_a_only_old", b"a-private").expect("save A only");
+    record_media_timestamp("acct_a_only_old", three_days_ago);
+    record_media_timestamp("shared_ab_old", three_days_ago);
+
+    s.client.dispatch(ClientCommand::PruneExpiredCache);
+    assert!(s.tick_until(|c| c.snapshot_ref().data_usage.last_pruned_count >= 1));
+
+    assert_eq!(
+        blob_store()
+            .read(STORE_NAMESPACE, &media_blob_key("acct_a_only_old"))
+            .expect("raw read A only"),
+        None,
+        "Account A's own expired blob must be evicted"
+    );
+    assert_eq!(
+        blob_store()
+            .read(STORE_NAMESPACE, &media_blob_key("acct_b_only_old"))
+            .expect("raw read B only"),
+        Some(b"b-private".to_vec()),
+        "Account A's retention rule must NEVER evict Account B's blobs"
+    );
+    assert_eq!(
+        blob_store()
+            .read(STORE_NAMESPACE, &media_blob_key("shared_ab_old"))
+            .expect("raw read shared"),
+        Some(b"shared-payload".to_vec()),
+        "shared blob still referenced by Account B must survive Account A's pruning"
+    );
+
+    // Once Account B also enables OneDay retention, both B-only and shared blobs can now be evicted.
+    s.client.dispatch(ClientCommand::SwitchAccount(ACCOUNT_B));
+    assert!(s.tick_until(|c| c.snapshot_ref().accounts.active_account == Some(ACCOUNT_B)));
+    s.client
+        .dispatch(ClientCommand::SetCacheRetention(CacheRetention::OneDay));
+    assert!(s.tick_until(|c| {
+        let st = &c.snapshot_ref().data_usage;
+        st.cache_retention == CacheRetention::OneDay && st.last_pruned_count >= 2
+    }));
+
+    assert_eq!(
+        blob_store()
+            .read(STORE_NAMESPACE, &media_blob_key("acct_b_only_old"))
+            .expect("raw read B only after B prune"),
+        None
+    );
+    assert_eq!(
+        blob_store()
+            .read(STORE_NAMESPACE, &media_blob_key("shared_ab_old"))
+            .expect("raw read shared after B prune"),
+        None
+    );
+}
