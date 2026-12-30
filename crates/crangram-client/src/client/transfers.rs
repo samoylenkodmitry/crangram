@@ -272,10 +272,11 @@ pub(crate) fn handle_send_attachment_with_reply(
         }
         .into()
     } else if is_audio {
+        let track = crate::track_metadata::TrackMetadata::new(None, &file_name, &mime_type);
         MessageAttachment::Audio {
-            title: file_name.clone(),
-            performer: None,
-            mime_type: mime_type.clone(),
+            title: track.title,
+            performer: track.performer,
+            mime_type: track.mime_type,
             duration_secs: 0,
             size_bytes: bytes.len() as i64,
             downloaded: true,
@@ -1329,9 +1330,7 @@ fn send_uploaded_cloud_media(
             is_round_video,
         } => {
             let mut attributes = vec![enums::DocumentAttribute::Filename(
-                types::DocumentAttributeFilename {
-                    file_name: file_name.clone(),
-                },
+                types::DocumentAttributeFilename { file_name },
             )];
             if kind == crate::AttachmentKind::Media {
                 if mime_type == "image/gif" {
@@ -1357,7 +1356,7 @@ fn send_uploaded_cloud_media(
                         types::DocumentAttributeAudio {
                             voice: false,
                             duration: 0,
-                            title: Some(file_name),
+                            title: None,
                             performer: None,
                             waveform: None,
                         },

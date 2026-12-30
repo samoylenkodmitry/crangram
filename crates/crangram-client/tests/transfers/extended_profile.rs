@@ -193,6 +193,80 @@ fn sample_audio_doc(id: i64, title: &str, performer: &str, duration: i32) -> enu
     }))
 }
 
+fn named_track(title: &str, artist: &str, file_name: &str) -> enums::Document {
+    let mut doc = sample_audio_doc(71, title, artist, 90);
+    let enums::Document::Document(music) = &mut doc else {
+        panic!("sample music")
+    };
+    music.mime_type = "application/octet-stream".into();
+    music.attributes.push(enums::DocumentAttribute::Filename(
+        types::DocumentAttributeFilename {
+            file_name: file_name.into(),
+        },
+    ));
+    doc
+}
+
+#[test]
+fn audio_metadata_distinguishes_a_music_title_from_an_uploaded_filename() {
+    use crangram_client::extended_profile::extract_music_track;
+
+    let track =
+        extract_music_track(&named_track("  ", "  ", "Field_Notes_2.1.M4A")).expect("track");
+    assert_eq!(track.title, "Field Notes 2.1");
+    assert_eq!(track.performer, None);
+    assert_eq!(track.mime_type, "audio/mp4");
+    let mirrored = extract_music_track(&named_track("Old_Upload.mp3", "", "Old_Upload.mp3"))
+        .expect("old upload");
+    assert_eq!(mirrored.title, "Old Upload");
+    let tagged = extract_music_track(&named_track("  A_B.Live  ", "  Artist  ", "take_12.mp3"))
+        .expect("track");
+    assert_eq!(tagged.title, "A_B.Live");
+    assert_eq!(tagged.performer.as_deref(), Some("Artist"));
+    assert_eq!(tagged.mime_type, "audio/mpeg");
+}
+
+#[test]
+fn audio_in_a_chat_keeps_the_playback_format_when_the_file_becomes_a_readable_title() {
+    use crangram_client::MessageAttachment;
+    use crangram_tl::api::functions::messages::GetHistory;
+
+    use super::support::{calls, history};
+
+    let mut app = SignedIn::new(|query| {
+        if !calls::<GetHistory>(query) {
+            return Reply::unknown();
+        }
+        let doc = named_track(" ", "  Artist ", "Sample_Field_Recording.ogg");
+        let media = enums::MessageMedia::Document(Box::new(types::MessageMediaDocument {
+            nopremium: false,
+            spoiler: false,
+            video: false,
+            round: false,
+            voice: false,
+            document: Some(doc),
+            alt_documents: None,
+            video_cover: None,
+            video_timestamp: None,
+            ttl_seconds: None,
+        }));
+        Reply::Result(history(&[(42, media)]))
+    });
+    assert!(app.tick_until(|client| !client.snapshot_ref().active_messages.is_empty()));
+    let Some(MessageAttachment::Audio {
+        title,
+        performer,
+        mime_type,
+        ..
+    }) = &app.client.snapshot_ref().active_messages[0].attachment
+    else {
+        panic!("audio attachment")
+    };
+    assert_eq!(title, "Sample Field Recording");
+    assert_eq!(performer.as_deref(), Some("Artist"));
+    assert_eq!(mime_type, "audio/ogg");
+}
+
 fn sample_photo(id: i64) -> enums::Photo {
     enums::Photo::Photo(Box::new(types::Photo {
         has_stickers: false,
