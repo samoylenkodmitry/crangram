@@ -407,6 +407,18 @@ fn interactive_dice_sends_decodes_and_effects_enforce_free_vs_premium_and_bursts
     app.client.dispatch(ClientCommand::LoadMessageEffects);
     assert!(app.tick_until(|_| lock(&effects_hashes).as_slice() == [0, 777]));
 
+    // A stale catalog item must never become a Telegram effect on the next send.
+    app.client
+        .dispatch(ClientCommand::SelectMessageEffect(Some(FREE_EFFECT_ID + 1)));
+    app.client.tick();
+    assert_eq!(
+        app.client
+            .snapshot_ref()
+            .effects_dice_emoji
+            .selected_effect_id,
+        None
+    );
+
     // Premium effect must be rejected on non-Premium account.
     app.client
         .dispatch(ClientCommand::SelectMessageEffect(Some(PREMIUM_EFFECT_ID)));
@@ -438,6 +450,38 @@ fn interactive_dice_sends_decodes_and_effects_enforce_free_vs_premium_and_bursts
             .selected_effect_id,
         Some(FREE_EFFECT_ID)
     );
+    // A second private conversation must not reuse or consume the first selection.
+    let saved = ChatId::User(1);
+    app.client.dispatch(ClientCommand::OpenChat(Some(saved)));
+    app.client.tick();
+    assert_eq!(app.client.snapshot_ref().active_chat, Some(saved));
+    assert_eq!(
+        app.client
+            .snapshot_ref()
+            .effects_dice_emoji
+            .selected_effect_id,
+        None
+    );
+    app.client.dispatch(ClientCommand::SendText {
+        chat: saved,
+        text: "Ordinary message".into(),
+        entities: Vec::new(),
+        reply_to_id: None,
+        delivery_mode: Default::default(),
+        quote: None,
+        preview: Default::default(),
+    });
+    assert!(app.tick_until(|_| !lock(&sent_text_effects).is_empty()));
+    assert_eq!(lock(&sent_text_effects).as_slice(), [None]);
+    app.client.dispatch(ClientCommand::OpenChat(Some(peer)));
+    app.client.tick();
+    assert_eq!(
+        app.client
+            .snapshot_ref()
+            .effects_dice_emoji
+            .selected_effect_id,
+        Some(FREE_EFFECT_ID)
+    );
     app.client.dispatch(ClientCommand::SendText {
         chat: peer,
         text: "Boom!".into(),
@@ -447,8 +491,11 @@ fn interactive_dice_sends_decodes_and_effects_enforce_free_vs_premium_and_bursts
         quote: None,
         preview: Default::default(),
     });
-    assert!(app.tick_until(|_| lock(&sent_text_effects).len() == 1));
-    assert_eq!(lock(&sent_text_effects)[0], Some(FREE_EFFECT_ID));
+    assert!(app.tick_until(|_| lock(&sent_text_effects).len() == 2));
+    assert_eq!(
+        lock(&sent_text_effects).as_slice(),
+        [None, Some(FREE_EFFECT_ID)]
+    );
     assert_eq!(
         app.client
             .snapshot_ref()

@@ -248,7 +248,9 @@ pub struct EffectsDiceEmojiState {
     pub available_effects: Vec<MessageEffectItem>,
     /// Whether `messages.getAvailableEffects` is currently loading.
     pub effects_loading: bool,
-    /// Currently armed free message effect for the next outgoing message in a private chat.
+    /// Whether this account can select effects marked as Premium.
+    pub premium_effects_available: bool,
+    /// Selected effect for the active private conversation.
     pub selected_effect_id: Option<i64>,
     /// Message effect IDs attached to messages in the active chat (`(message_id, effect_id)`).
     pub active_chat_message_effects: Vec<(i64, i64)>,

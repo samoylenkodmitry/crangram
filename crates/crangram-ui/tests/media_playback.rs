@@ -399,10 +399,7 @@ fn leaving_before_a_voice_download_finishes_cancels_the_timestamp() {
 
 #[cfg(feature = "video")]
 mod players {
-    use std::{
-        cell::Cell,
-        time::{Duration, Instant},
-    };
+    use std::{cell::Cell, time::Duration};
 
     use crangram_client::{
         MediaStream,
@@ -423,30 +420,39 @@ mod players {
     const FILM_BYTES: i64 = 3 << 30;
 
     // What the players of all tests opened: the bytes of a clip or the size of a stream.
-    static CLIPS: Mutex<Vec<Arc<[u8]>>> = Mutex::new(Vec::new());
+    struct Clip {
+        bytes: Arc<[u8]>,
+        role: AudioRole,
+        sink: Arc<PlayerSink>,
+    }
+    static CLIPS: Mutex<Vec<Clip>> = Mutex::new(Vec::new());
     static STREAMS: Mutex<Vec<(u64, PlayerSink)>> = Mutex::new(Vec::new());
 
     static OPENS: Mutex<Vec<(u64, Duration)>> = Mutex::new(Vec::new());
 
     struct Players;
 
-    struct Screen(PlayerSink);
+    struct Screen(Arc<PlayerSink>, AudioRole);
 
     impl PlayerBackendFactory for Players {
         fn create(
             &self,
             sink: PlayerSink,
             _: LoadControl,
-            _: AudioRole,
+            role: AudioRole,
         ) -> Result<Arc<dyn PlayerBackend>, PlayerError> {
-            Ok(Arc::new(Screen(sink)))
+            Ok(Arc::new(Screen(Arc::new(sink), role)))
         }
     }
 
     impl PlayerBackend for Screen {
         fn open(&self, item: &MediaItem, position: Duration) {
             if let Some(bytes) = &item.bytes {
-                CLIPS.lock().expect("clips").push(Arc::clone(bytes));
+                CLIPS.lock().expect("clips").push(Clip {
+                    bytes: Arc::clone(bytes),
+                    role: self.1,
+                    sink: Arc::clone(&self.0),
+                });
             }
             if let Some(source) = &item.source {
                 OPENS
@@ -454,7 +460,7 @@ mod players {
                     .expect("open calls")
                     .push((source.size(), position));
                 let mut streams = STREAMS.lock().expect("streams");
-                streams.push((source.size(), self.0.clone()));
+                streams.push((source.size(), (*self.0).clone()));
             }
             self.0.set_playback_state(PlayerState::Buffering);
         }
@@ -465,7 +471,13 @@ mod players {
         fn set_volume(&self, _: f32) {}
         fn set_playback_parameters(&self, _: PlaybackParameters) {}
         fn set_track_selection(&self, _: &TrackSelectionParameters) {}
-        fn release(&self) {}
+        fn release(&self) {
+            // A lazy list can dispose a measured item before its visible player opens.
+            CLIPS
+                .lock()
+                .expect("clips")
+                .retain(|item| !Arc::ptr_eq(&item.sink, &self.0));
+        }
     }
 
     fn install_players() {
@@ -805,9 +817,10 @@ mod players {
     fn a_gif_of_a_chat_plays_from_a_file_that_another_thread_reads() {
         install_players();
         let clip = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00wave";
-        let plays = || {
-            let clips = CLIPS.lock().expect("clips");
-            clips.iter().any(|bytes| bytes[..] == clip[..])
+        let take_clip = || {
+            let mut clips = CLIPS.lock().expect("clips");
+            let index = clips.iter().position(|item| item.bytes[..] == clip[..])?;
+            Some(clips.swap_remove(index))
         };
         save_media(&message_media_cache_key(CHAT, GIF), clip).expect("a cached clip");
         let gif = MessageAttachment::Video {
@@ -828,13 +841,42 @@ mod players {
             |_| {},
         );
 
-        let start = Instant::now();
-        while !plays() && start.elapsed().as_secs() < 5 {
-            thread::yield_now();
-            robot.wait_for_motion();
-        }
-
-        assert!(plays(), "the player got no clip");
+        // Cached media loads on the IO dispatcher. Drive composition only on a frame request.
+        let (wake, frames) = std::sync::mpsc::sync_channel(1);
+        robot.shell_mut().set_frame_waker(move || {
+            let _ = wake.try_send(());
+        });
+        robot.wait_for_idle();
+        let opened = loop {
+            if let Some(loaded) = take_clip() {
+                break loaded;
+            }
+            frames
+                .recv_timeout(Duration::from_secs(5))
+                .expect("cached GIF frame request");
+            robot.wait_for_idle();
+        };
+        robot.shell_mut().clear_frame_waker();
+        assert_eq!(
+            opened.role,
+            AudioRole::Muted,
+            "a looping GIF must not own lock-screen controls"
+        );
+        robot.find_by_text("Opening GIF…").assert_exists();
+        assert!(take_clip().is_none(), "the same animation opened twice");
+        opened
+            .sink
+            .report_error(PlayerError::Decoder("failed to decode".into()));
+        robot.wait_for_idle();
+        robot.find_by_text("Retry GIF").assert_exists();
+        assert!(robot.find_by_tag(&format!("gif-retry-{GIF}")).click());
+        robot.wait_for_idle();
+        let retried = take_clip().expect("retry reopens the downloaded clip");
+        retried.sink.set_playback_state(PlayerState::Ready);
+        retried.sink.notify_rendered_first_frame();
+        robot.wait_for_idle();
+        assert!(!robot.find_by_text("Opening GIF…").exists());
+        assert!(!robot.find_by_text("Retry GIF").exists());
         let reader = GIF_READER.lock().expect("reader").expect("a read");
         assert_ne!(
             reader,

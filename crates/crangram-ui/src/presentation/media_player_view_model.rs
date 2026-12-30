@@ -635,14 +635,6 @@ impl MediaPlayerViewModel {
         self.state.set(next);
     }
 
-    pub(crate) fn on_toggle_audio_play_pause(&self) {
-        let mut next = self.state.value();
-        if next.active_audio.is_some() {
-            next.audio_toggle_nonce = next.audio_toggle_nonce.wrapping_add(1);
-            self.state.set(next);
-        }
-    }
-
     fn activate_queue_track(&self, next: &mut MediaPlaybackState, track: AudioQueueTrack) {
         self.persist_audio_queue(&next.audio_queue);
         next.audio_toggle_nonce = 0;

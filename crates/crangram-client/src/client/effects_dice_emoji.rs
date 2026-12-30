@@ -26,6 +26,7 @@ use crate::{
 pub(crate) struct EffectsDiceEmojiStore {
     pub(crate) state: EffectsDiceEmojiState,
     pub(crate) effects_hash: i32,
+    selected_by_chat: HashMap<i64, i64>,
     pub(crate) installed_emoji_hash: i64,
     pub(crate) featured_emoji_hash: i64,
     pub(crate) pack_search_seq: u64,
@@ -34,8 +35,11 @@ pub(crate) struct EffectsDiceEmojiStore {
 }
 
 impl EffectsDiceEmojiStore {
-    pub(crate) fn snapshot(&self, active_chat: Option<ChatId>) -> EffectsDiceEmojiState {
+    pub(crate) fn snapshot(&self, c: &TelegramClient) -> EffectsDiceEmojiState {
+        let active_chat = c.active_chat;
         let mut out = self.state.clone();
+        out.premium_effects_available = self_user_is_premium(c);
+        out.selected_effect_id = active_chat.and_then(|chat| armed_effect_for_chat(c, chat));
         out.active_chat_message_effects = active_chat
             .and_then(|chat| self.message_effects_by_chat.get(&chat.stable_key()))
             .cloned()
@@ -50,6 +54,7 @@ impl EffectsDiceEmojiStore {
         self.featured_emoji_hash = 0;
         self.pack_search_seq = 0;
         self.custom_emoji_search_seq = 0;
+        self.selected_by_chat.clear();
         self.message_effects_by_chat.clear();
     }
 }
@@ -89,56 +94,60 @@ pub(crate) fn on_available_effects(c: &mut TelegramClient, body: &[u8]) {
                     premium_required: e.premium_required,
                 })
                 .collect();
+            let catalog = &c.effects_dice_emoji.state.available_effects;
+            c.effects_dice_emoji
+                .selected_by_chat
+                .retain(|_, id| catalog.iter().any(|item| item.id == *id));
         }
     }
     c.mark_dirty_slices(DirtySlices::EFFECTS_DICE_EMOJI);
 }
 
-pub(crate) fn handle_select_effect(c: &mut TelegramClient, effect_id: Option<i64>) {
-    let Some(id) = effect_id else {
-        c.effects_dice_emoji.state.selected_effect_id = None;
-        c.effects_dice_emoji.state.error = None;
-        c.mark_dirty_slices(DirtySlices::EFFECTS_DICE_EMOJI);
-        return;
-    };
-
-    if let Some(item) = c
+fn allowed_effect(c: &TelegramClient, id: i64) -> Result<(), &'static str> {
+    let item = c
         .effects_dice_emoji
         .state
         .available_effects
         .iter()
-        .find(|e| e.id == id)
-        && item.premium_required
-        && !self_user_is_premium(c)
-    {
-        c.effects_dice_emoji.state.error =
-            Some("This message effect requires Telegram Premium".to_owned());
-        c.status_banner = Some("This message effect requires Telegram Premium".to_owned());
-        c.mark_dirty_slices(DirtySlices::EFFECTS_DICE_EMOJI.union(DirtySlices::BANNER));
-        return;
+        .find(|effect| effect.id == id)
+        .ok_or("This effect is no longer available")?;
+    if item.premium_required && !self_user_is_premium(c) {
+        return Err("This message effect requires Telegram Premium");
     }
+    Ok(())
+}
 
-    c.effects_dice_emoji.state.selected_effect_id = Some(id);
-    c.effects_dice_emoji.state.error = None;
+pub(crate) fn handle_select_effect(c: &mut TelegramClient, effect_id: Option<i64>) {
+    let Some(chat @ ChatId::User(_)) = c.active_chat else {
+        return;
+    };
+    let error = match effect_id {
+        None => {
+            c.effects_dice_emoji
+                .selected_by_chat
+                .remove(&chat.stable_key());
+            None
+        }
+        Some(id) => match allowed_effect(c, id) {
+            Ok(()) => {
+                c.effects_dice_emoji
+                    .selected_by_chat
+                    .insert(chat.stable_key(), id);
+                None
+            }
+            Err(reason) => Some(reason.to_owned()),
+        },
+    };
+    c.effects_dice_emoji.state.error = error;
     c.mark_dirty_slices(DirtySlices::EFFECTS_DICE_EMOJI);
 }
 
 pub(crate) fn armed_effect_for_chat(c: &TelegramClient, chat: ChatId) -> Option<i64> {
-    if !matches!(chat, ChatId::User(_)) {
-        return None;
-    }
-    let id = c.effects_dice_emoji.state.selected_effect_id?;
-    if let Some(item) = c
+    let id = *c
         .effects_dice_emoji
-        .state
-        .available_effects
-        .iter()
-        .find(|e| e.id == id)
-        && item.premium_required
-        && !self_user_is_premium(c)
-    {
-        return None;
-    }
+        .selected_by_chat
+        .get(&chat.stable_key())?;
+    allowed_effect(c, id).ok()?;
     Some(id)
 }
 
@@ -152,7 +161,9 @@ pub(crate) fn consume_selected_effect(
     let Some(id) = effect_id else {
         return;
     };
-    c.effects_dice_emoji.state.selected_effect_id = None;
+    c.effects_dice_emoji
+        .selected_by_chat
+        .remove(&chat.stable_key());
     record_message_effect(c, chat, message_id, id, MessageOrigin::Live, now_ms);
     c.mark_dirty_slices(DirtySlices::EFFECTS_DICE_EMOJI);
 }
@@ -352,7 +363,9 @@ pub(crate) fn handle_send_dice(
     messaging::append_message(c, chat, optimistic, MessageOrigin::Live);
     c.send_rpc_tracked(&req, PendingRpc::SendDice { chat, random_id });
     if effect.is_some() {
-        c.effects_dice_emoji.state.selected_effect_id = None;
+        c.effects_dice_emoji
+            .selected_by_chat
+            .remove(&chat.stable_key());
         c.mark_dirty_slices(DirtySlices::EFFECTS_DICE_EMOJI);
     }
 }

@@ -3986,6 +3986,9 @@ pub(crate) fn ComposerArea(
                 );
             }
             let editing = matches!(composer_mode, ComposerMode::Edit { .. });
+            if !editing && matches!(chat_id, ChatId::User(_)) {
+                SelectedMessageEffect(palette, vm);
+            }
             let delivery =
                 (delivery_mode != SendDeliveryMode::Normal && !editing).then_some(delivery_mode);
             let last_delivery = rememberLatest(delivery);
@@ -4214,8 +4217,6 @@ pub(crate) fn ComposerArea(
                                                 move || {
                                                     show_attach.set(false);
                                                     show_effects_dice_picker.set(true);
-                                                    vm.get().on_load_message_effects();
-                                                    vm.get().on_load_custom_emoji_packs();
                                                 },
                                             );
                                         },
@@ -4370,6 +4371,36 @@ fn ComposerNotice<A>(
                 text_style(12.0, FontWeight::SEMI_BOLD, palette.accent_text),
             );
             action();
+        },
+    );
+}
+
+#[composable]
+fn SelectedMessageEffect(palette: CrangramPalette, vm: Handle<ChatViewModel>) {
+    let effects = vm
+        .get()
+        .effects_dice_emoji()
+        .collectAsStateWithLifecycle()
+        .get();
+    let Some(id) = effects.selected_effect_id else {
+        return;
+    };
+    let Some(item) = effects.available_effects.iter().find(|item| item.id == id) else {
+        return;
+    };
+    ComposerNotice(
+        Modifier::empty(),
+        None,
+        format!("{} Message effect", item.emoticon),
+        palette,
+        move || {
+            PillButton(
+                "Remove".to_owned(),
+                palette.surface,
+                palette.text_primary,
+                Modifier::empty().test_tag("composer-remove-effect"),
+                move || vm.get().on_select_message_effect(None),
+            );
         },
     );
 }

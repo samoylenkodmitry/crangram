@@ -8,10 +8,12 @@ use crangram_client::{
     decode_dice_outcome,
 };
 use cranpose::{
+    SemanticsWidgetRole,
     prelude::{
-        Alignment, Box, BoxSpec, Column, ColumnSpec, LinearArrangement, Modifier, Point,
+        Alignment, Box, BoxSpec, Column, ColumnSpec, GridCells, HorizontalAlignment, LazyItems,
+        LazyListScope, LazyVerticalGrid, LazyVerticalGridSpec, LinearArrangement, Modifier, Point,
         RoundedCornerShape, Row, RowSpec, Text, TextFieldState, TextWithOptions, VerticalAlignment,
-        composable, rememberMutableStateOf,
+        composable, rememberLazyGridState, rememberMutableStateOf,
     },
     text::FontWeight,
     widgets::CircularProgressIndicator,
@@ -259,6 +261,7 @@ pub(crate) fn EffectsDiceEmojiSheet(
                 22.0,
                 palette,
             )
+            .clickable(|_: Point| {})
             .padding(16.0),
             ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
             move || {
@@ -271,7 +274,7 @@ pub(crate) fn EffectsDiceEmojiSheet(
                     move || {
                         Text(
                             "Dice, Effects & Emoji Packs",
-                            Modifier::empty(),
+                            Modifier::empty().weight(1.0),
                             text_style(15.5, FontWeight::BOLD, palette.text_primary),
                         );
                         let close_click = close_btn.clone();
@@ -319,7 +322,7 @@ pub(crate) fn EffectsDiceEmojiSheet(
                                 Modifier::empty().test_tag(tag),
                                 move || {
                                     active_tab.set(kind);
-                                    if kind == C08Tab::Effects {
+                                    if kind == C08Tab::Effects && matches!(chat, ChatId::User(_)) {
                                         vm.get().on_load_message_effects();
                                     } else if kind == C08Tab::EmojiPacks {
                                         vm.get().on_load_custom_emoji_packs();
@@ -412,7 +415,6 @@ fn EffectsPickerTab(
     let is_private = matches!(chat, ChatId::User(_));
     let selected = state.selected_effect_id;
     let loading = state.effects_loading;
-    let effects = state.available_effects.clone();
 
     Column(
         Modifier::empty().fill_max_width(),
@@ -424,17 +426,18 @@ fn EffectsPickerTab(
                     Modifier::empty(),
                     text_style(12.5, FontWeight::MEDIUM, palette.text_secondary),
                 );
+                return;
             }
             if selected.is_some() {
                 PillButton(
-                    "Clear armed effect".to_owned(),
+                    "Remove effect".to_owned(),
                     palette.surface_elevated,
                     palette.text_primary,
                     Modifier::empty().test_tag("c08-effect-clear"),
                     move || vm.get().on_select_message_effect(None),
                 );
             }
-            if loading && effects.is_empty() {
+            if loading && state.available_effects.is_empty() {
                 Row(
                     Modifier::empty().fill_max_width().padding_vertical(12.0),
                     RowSpec::new()
@@ -455,7 +458,7 @@ fn EffectsPickerTab(
                 );
                 return;
             }
-            if effects.is_empty() {
+            if state.available_effects.is_empty() {
                 Text(
                     "No message effects loaded yet",
                     Modifier::empty(),
@@ -463,66 +466,107 @@ fn EffectsPickerTab(
                 );
                 return;
             }
-            for item in effects.iter().take(10) {
-                let id = item.id;
-                let emoji = item.emoticon.clone();
-                let is_selected = selected == Some(id);
-                let premium = item.premium_required;
-                let status_label = if is_selected {
-                    "Armed"
-                } else if premium {
-                    "Premium"
-                } else {
-                    "Free"
-                };
-                Row(
-                    Modifier::empty()
-                        .fill_max_width()
-                        .rounded_corners(12.0)
-                        .background(if is_selected {
-                            palette.accent_soft
-                        } else {
-                            palette.surface
-                        })
-                        .padding_symmetric(12.0, 8.0)
-                        .test_tag(format!("c08-effect-{id}"))
-                        .clickable(move |_: Point| {
-                            if is_selected {
-                                vm.get().on_select_message_effect(None);
-                            } else {
-                                vm.get().on_select_message_effect(Some(id));
-                            }
-                        }),
-                    RowSpec::new()
-                        .horizontal_arrangement(LinearArrangement::SpacedBy(10.0))
-                        .vertical_alignment(VerticalAlignment::CenterVertically),
-                    move || {
-                        Text(
-                            emoji.clone(),
-                            Modifier::empty(),
-                            text_style(18.0, FontWeight::BOLD, palette.text_primary),
-                        );
-                        Text(
-                            format!("Effect #{id}"),
-                            Modifier::empty().weight(1.0),
-                            text_style(13.5, FontWeight::MEDIUM, palette.text_primary),
-                        );
-                        Text(
-                            status_label,
-                            Modifier::empty(),
-                            text_style(
-                                12.0,
-                                FontWeight::SEMI_BOLD,
-                                if premium {
-                                    palette.text_secondary
-                                } else {
-                                    palette.accent_text
-                                },
-                            ),
-                        );
+            let items = Arc::clone(&state);
+            LazyVerticalGrid(
+                Modifier::empty()
+                    .fill_max_width()
+                    .height_in(0.0, 360.0)
+                    .test_tag("message-effect-grid"),
+                rememberLazyGridState(),
+                LazyVerticalGridSpec::new(GridCells::Adaptive(84.0)).spacing(8.0),
+                move |scope| {
+                    let keys = Arc::clone(&items);
+                    let entries = Arc::clone(&items);
+                    scope.items(
+                        LazyItems::new(items.available_effects.len())
+                            .key(move |index| keys.available_effects[index].id.cast_unsigned()),
+                        move |index| {
+                            let item = &entries.available_effects[index];
+                            EffectTile(
+                                item.id,
+                                item.emoticon.clone(),
+                                selected == Some(item.id),
+                                item.premium_required,
+                                entries.premium_effects_available,
+                                palette,
+                                vm,
+                            );
+                        },
+                    );
+                },
+            );
+        },
+    );
+}
+
+#[composable]
+fn EffectTile(
+    id: i64,
+    emoji: String,
+    selected: bool,
+    premium: bool,
+    premium_available: bool,
+    palette: CrangramPalette,
+    vm: Handle<ChatViewModel>,
+) {
+    let label = if selected {
+        "Selected"
+    } else if premium {
+        "Premium"
+    } else {
+        "Free"
+    };
+    let enabled = !premium || premium_available;
+    let background = if selected {
+        palette.accent_soft
+    } else {
+        palette.surface
+    };
+    let tile = crate::glass::panel(
+        Modifier::empty()
+            .fill_max_width()
+            .test_tag(format!("c08-effect-{id}")),
+        16.0,
+        background,
+    );
+    let description = format!("{emoji} · {label}");
+    let action = if enabled {
+        tile.toggleable(
+            selected,
+            Some(description),
+            Some(SemanticsWidgetRole::Checkbox),
+            move |checked| vm.get().on_select_message_effect(checked.then_some(id)),
+        )
+    } else {
+        tile.content_description(description).semantics(|config| {
+            config.role = Some(SemanticsWidgetRole::Button);
+            config.enabled = false;
+        })
+    };
+    Column(
+        action.padding_symmetric(4.0, 8.0),
+        ColumnSpec::new()
+            .horizontal_alignment(HorizontalAlignment::CenterHorizontally)
+            .vertical_arrangement(LinearArrangement::SpacedBy(4.0)),
+        move || {
+            Text(
+                emoji.clone(),
+                Modifier::empty(),
+                text_style(30.0, FontWeight::NORMAL, palette.text_primary),
+            );
+            Text(
+                label,
+                Modifier::empty(),
+                text_style(
+                    12.0,
+                    FontWeight::SEMI_BOLD,
+                    if enabled {
+                        palette.accent_text
+                    } else {
+                        palette.text_secondary
                     },
-                );
-            }
+                ),
+            );
         },
     );
 }
