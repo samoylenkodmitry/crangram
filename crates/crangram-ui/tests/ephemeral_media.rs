@@ -164,7 +164,21 @@ fn voice_recording_ephemeral_toggle_sends_one_time_voice_in_private_chat() {
     let record = Rc::clone(&sent);
     let mut robot = render(snap, move |cmd| record.borrow_mut().push(cmd));
 
-    robot.find_by_tag("voice-ephemeral-toggle").assert_exists();
-    robot.find_by_tag("voice-ephemeral-toggle").click();
-    assert!(matches!(CHAT, ChatId::User(_)));
+    assert!(robot.find_by_tag("voice-ephemeral-toggle").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("voice-record-send-btn").click());
+    robot.wait_for_motion();
+    let commands = sent.borrow();
+    assert!(commands.iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::StopAndSendEphemeralVoiceRecording {
+            chat: CHAT,
+            mode: EphemeralMediaMode::ViewOnce,
+        }
+    )));
+    assert!(
+        !commands
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::StopAndSendVoiceRecording { .. }))
+    );
 }

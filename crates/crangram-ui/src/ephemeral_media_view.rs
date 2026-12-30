@@ -222,10 +222,10 @@ pub(crate) fn EphemeralComposerChip(
     on_cycle: Callback,
 ) {
     let active = mode.is_ephemeral();
-    let label = if active {
-        format!("View once: {}", mode.short_label())
-    } else {
-        "1x View once: Off".to_owned()
+    let label = match mode {
+        EphemeralMediaMode::Standard => "View once off".to_owned(),
+        EphemeralMediaMode::ViewOnce => "View once".to_owned(),
+        EphemeralMediaMode::TimedSecs(_) => format!("Disappears after {}", mode.short_label()),
     };
     let bg = if active {
         palette.accent

@@ -768,7 +768,15 @@ fn timed_photo_expires_and_outgoing_ephemeral_media_sends_ttl_without_disk_cache
         }
         if let Ok(req) = SendMedia::from_bytes(body) {
             let (ttl, round) = match &req.media {
-                enums::InputMedia::UploadedPhoto(p) => (p.ttl_seconds, false),
+                enums::InputMedia::UploadedPhoto(p) => {
+                    let Some(enums::InputReplyTo::Message(header)) = &req.reply_to else {
+                        panic!("view-once photo lost its reply")
+                    };
+                    assert_eq!(header.reply_to_msg_id, 77);
+                    assert_eq!(header.quote_offset, Some(3));
+                    assert_eq!(header.quote_text.as_deref(), Some("notes"));
+                    (p.ttl_seconds, false)
+                }
                 enums::InputMedia::UploadedDocument(d) => {
                     let is_round = d.attributes.iter().any(
                         |a| matches!(a, enums::DocumentAttribute::Video(v) if v.round_message),
@@ -825,6 +833,7 @@ fn timed_photo_expires_and_outgoing_ephemeral_media_sends_ttl_without_disk_cache
     // Reject sending view-once media to a group chat (never silently downgrade).
     app.client
         .dispatch(ClientCommand::SendEphemeralMedia(EphemeralMediaSend {
+            reply: None,
             chat: ChatId::Group(GROUP_CHAT_ID),
             file_name: "nope.jpg".into(),
             mime_type: "image/jpeg".into(),
@@ -846,6 +855,10 @@ fn timed_photo_expires_and_outgoing_ephemeral_media_sends_ttl_without_disk_cache
     // Send view-once photo and one-time round video to private chat.
     app.client
         .dispatch(ClientCommand::SendEphemeralMedia(EphemeralMediaSend {
+            reply: Some(crangram_client::AttachmentReply {
+                message_id: 77,
+                quote: crangram_client::MessageQuote::selected("🦀 notes", &[], 5, 10),
+            }),
             chat: peer,
             file_name: "once.jpg".into(),
             mime_type: "image/jpeg".into(),
@@ -856,6 +869,7 @@ fn timed_photo_expires_and_outgoing_ephemeral_media_sends_ttl_without_disk_cache
         }));
     app.client
         .dispatch(ClientCommand::SendEphemeralMedia(EphemeralMediaSend {
+            reply: None,
             chat: peer,
             file_name: "round.mp4".into(),
             mime_type: "video/mp4".into(),

@@ -133,7 +133,7 @@ pub(crate) fn on_config_error(c: &mut TelegramClient, error: &RpcErrorInfo) {
 pub(crate) struct UploadReplyOptions {
     kind: crate::AttachmentKind,
     delivery: crate::SendDeliveryMode,
-    parent: Option<i64>,
+    pub(super) parent: Option<i64>,
     pub(crate) header: Option<enums::InputReplyTo>,
 }
 
@@ -196,7 +196,7 @@ impl UploadReplyOptions {
         })
     }
 
-    fn preview(&self) -> Option<String> {
+    pub(super) fn preview(&self) -> Option<String> {
         match self.header.as_ref()? {
             enums::InputReplyTo::Message(reply) => reply.quote_text.clone(),
             _ => None,

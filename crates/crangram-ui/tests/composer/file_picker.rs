@@ -214,3 +214,85 @@ fn the_attachment_tray_scrolls_above_the_input_on_a_short_screen() {
     robot.wait_for_motion();
     assert!(!robot.find_by_tag("composer-attachment-viewport").exists());
 }
+
+#[test]
+fn a_private_picker_never_submits_a_view_once_or_timed_photo_as_a_normal_file() {
+    use crangram_client::EphemeralMediaMode;
+
+    set_platform_file_picker(Rc::new(JpegPicker));
+    let _scope = PickerScope;
+    for (steps, expected) in [
+        (1, EphemeralMediaMode::ViewOnce),
+        (2, EphemeralMediaMode::TimedSecs(10)),
+    ] {
+        let sent = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&sent);
+        let mut robot = conversation_screen(move |cmd| match cmd {
+            ClientCommand::SendEphemeralMedia(photo) => {
+                assert_eq!(photo.chat, CHAT);
+                assert_eq!(photo.bytes, b"original bytes");
+                sink.borrow_mut().push(photo.mode);
+            }
+            ClientCommand::SendAttachment { .. } => {
+                panic!("private photo escaped into the normal attachment route")
+            }
+            _ => {}
+        });
+        robot.set_viewport(320, 640);
+        robot.wait_for_motion();
+        assert!(robot.find_by_tag("composer-attach-btn").click());
+        robot.wait_for_motion();
+        for _ in 0..steps {
+            assert!(robot.find_by_tag("composer-ephemeral-toggle").click());
+            robot.wait_for_motion();
+        }
+        assert!(!robot.find_by_text("File").exists());
+        assert!(!robot.find_by_tag("composer-attach-album").exists());
+        assert!(!robot.find_by_tag("composer-attach-edit-media").exists());
+        assert!(!robot.find_by_tag("composer-schedule-1h").exists());
+        assert!(robot.find_by_text("Photo").click());
+        robot.wait_for_motion();
+        assert_eq!(*sent.borrow(), [expected]);
+        assert_eq!(editor_text(&mut robot), DRAFT);
+    }
+}
+
+#[test]
+fn cancelling_a_private_picker_preserves_expiry_until_explicitly_cleared() {
+    struct Cancel;
+    impl FilePicker for Cancel {
+        fn pick_file(
+            &self,
+            _: FilePickerOptions,
+        ) -> PickerFuture<Result<Option<ContentHandle>, FilePickerError>> {
+            Box::pin(async { Ok(None) })
+        }
+        fn pick_folder(&self) -> PickerFuture<Result<Option<ContentFolderRef>, FilePickerError>> {
+            Box::pin(async { Ok(None) })
+        }
+    }
+    set_platform_file_picker(Rc::new(Cancel));
+    let _scope = PickerScope;
+    let mut robot = conversation_screen(|cmd| {
+        assert!(!matches!(
+            cmd,
+            ClientCommand::SendAttachment { .. } | ClientCommand::SendEphemeralMedia(_)
+        ))
+    });
+    for tag in ["composer-attach-btn", "composer-ephemeral-toggle"] {
+        assert!(robot.find_by_tag(tag).click());
+        robot.wait_for_motion();
+    }
+    assert!(robot.find_by_text("Photo").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("composer-attach-btn").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_text("View once").exists());
+    assert!(!robot.find_by_text("File").exists());
+    for _ in 0..2 {
+        assert!(robot.find_by_tag("composer-ephemeral-toggle").click());
+        robot.wait_for_motion();
+    }
+    assert!(robot.find_by_text("File").exists());
+    assert_eq!(editor_text(&mut robot), DRAFT);
+}
