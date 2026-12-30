@@ -40,7 +40,7 @@ pub(crate) enum MessageOrigin {
     Live,
     Reminder,
     ForumTopic(i32),
-    Popout(Option<i32>),
+    Direct(Option<i32>),
     History,
 }
 
@@ -50,7 +50,7 @@ pub(super) enum TextReply {
         quote: Option<crate::MessageQuote>,
     },
     External(crate::SelectedQuote),
-    Popout {
+    Direct {
         topic_id: Option<i32>,
     },
 }
@@ -107,12 +107,12 @@ pub(super) fn handle_send_text(
             Some(selection),
             MessageOrigin::Live,
         ),
-        TextReply::Popout { topic_id } => {
+        TextReply::Direct { topic_id } => {
             let captured = super::DraftTarget { chat, topic_id };
             if !captured.valid() {
                 return DispatchFeedback::rejected(c, "Invalid forum topic for this chat.".into());
             }
-            (captured, None, None, None, MessageOrigin::Popout(topic_id))
+            (captured, None, None, None, MessageOrigin::Direct(topic_id))
         }
     };
     if let ChatId::Secret(secret_id) = chat {
@@ -1128,7 +1128,7 @@ pub(crate) fn append_message(
     }
     let topic = match origin {
         MessageOrigin::ForumTopic(id) => Some(id),
-        MessageOrigin::Popout(id) => id,
+        MessageOrigin::Direct(id) => id,
         MessageOrigin::Live | MessageOrigin::Reminder | MessageOrigin::History => None,
     };
     if msg.outgoing
@@ -1136,7 +1136,7 @@ pub(crate) fn append_message(
         && let Some(active) = &mut c.active_topic
         && active.chat == chat
         && match origin {
-            MessageOrigin::Popout(id) => id == Some(active.topic_id),
+            MessageOrigin::Direct(id) => id == Some(active.topic_id),
             MessageOrigin::ForumTopic(id) => id == active.topic_id,
             MessageOrigin::Live | MessageOrigin::Reminder | MessageOrigin::History => true,
         }

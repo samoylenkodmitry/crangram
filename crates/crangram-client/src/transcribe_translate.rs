@@ -52,6 +52,15 @@ pub enum PeerTranslationAction {
     Enable,
 }
 
+/// Whole-chat live translation bar toggle for the active cloud conversation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChatAutoTranslateMode {
+    /// Automatically batch-translate visible and incoming messages in this chat.
+    Enabled,
+    /// Stop whole-chat translation and show original messages.
+    Disabled,
+}
+
 /// Lifecycle state of an audio or round-video transcription request (`messages.transcribeAudio`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TranscriptionStatus {
@@ -172,6 +181,8 @@ pub struct TranscribeTranslateState {
     pub preferences: TranslationPreferences,
     /// Whether translations are disabled on the currently open chat (`translations_disabled`).
     pub active_chat_translations_disabled: bool,
+    /// Whether whole-chat automatic translation is currently enabled on the active chat.
+    pub active_chat_auto_translate: bool,
 }
 
 /// Validates and normalizes an ISO-639 language code (`2..=5` ASCII letters, lowercase).

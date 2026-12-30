@@ -295,10 +295,10 @@ mod top_peers;
 pub use top_peers::{TopPeerCategoryKind, TopPeerEntry, TopPeersState};
 pub mod transcribe_translate;
 pub use transcribe_translate::{
-    ExcludedLanguageAction, PeerTranslationAction, TRANSLATION_LANGUAGES, TranscribeTranslateState,
-    TranscriptionQuota, TranscriptionRating, TranscriptionStatus, TranslationPreferences,
-    TranslationStatus, attachment_supports_transcription, detect_language_hint,
-    language_display_name, normalize_language_code,
+    ChatAutoTranslateMode, ExcludedLanguageAction, PeerTranslationAction, TRANSLATION_LANGUAGES,
+    TranscribeTranslateState, TranscriptionQuota, TranscriptionRating, TranscriptionStatus,
+    TranslationPreferences, TranslationStatus, attachment_supports_transcription,
+    detect_language_hint, language_display_name, normalize_language_code,
 };
 pub mod two_step;
 pub mod updates;
@@ -380,7 +380,7 @@ pub use profile_media::{
     ProfileMediaState, ProfilePhotoEntry, ProfilePhotoVisibility, ProfileUsernameCheckState,
     PublicUsername, normalize_username_for_check, normalize_username_for_update,
 };
-pub use qr::QrMatrix;
+pub use qr::{QrMatrix, parse_login_qr_token};
 pub use rich_text::{
     RichText, encode_entities, format_entities_as_markdown, parse_clipboard_html, parse_markdown,
     rebase_spans,

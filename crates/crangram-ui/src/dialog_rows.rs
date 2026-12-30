@@ -11,7 +11,8 @@ use std::{
 use coroflow::{FlowExt, MainScope};
 use crangram_client::model::{ChatId, ConnectionStatus, DialogSummary, FolderTab, SearchPhase};
 use cranpose::{
-    AsyncImage, ImageRequest, MutableState,
+    AsyncImage, Axis, ImageRequest, MutableState, NestedScroll, NestedScrollConnection,
+    NestedScrollSource,
     prelude::{
         Alignment, Box, BoxSpec, Color, Column, ColumnSpec, ContentScale, DragAndDropTarget,
         DragHover, DroppedData, LazyColumn, LazyColumnSpec, LazyItems, LazyListScope,
@@ -22,13 +23,13 @@ use cranpose::{
     text::FontWeight,
     widgets::CircularProgressIndicator,
 };
-use cranpose_coroflow::{CollectFlow, Handle, snapshotFlow};
+use cranpose_coroflow::{CollectFlow, Handle, StateFlowCollect, snapshotFlow};
 
 use crate::{
     chat_swipe_prefs::{ChatSwipeBackground, effective_row_swipe_direction, run_chat_swipe_action},
     data::ChatSwipeAction,
     drop_handler::{dropped_text_payload, send_dropped_items},
-    icons::{IconKind, VectorIcon},
+    icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButtonWithModifier},
     message_view::MessagePaneDrop,
     motion::{
         CountBadge, Entrance, RowOrder, TypingDots, entering, gliding, rememberPresence,
@@ -48,6 +49,87 @@ const ROW_RADIUS: f32 = 18.0;
 const HELD_AFTER: f32 = 24.0;
 // A list that moves further than this takes the focus from the search field.
 const FOCUS_SLOP: f32 = 6.0;
+const ARCHIVE_REVEAL_PULL_DP: f32 = 48.0;
+const ARCHIVE_OPEN_PULL_DP: f32 = 84.0;
+const ARCHIVE_MAX_PULL_DP: f32 = 108.0;
+
+struct ArchivePullConnection {
+    list: LazyListState,
+    pull_dp: MutableState<f32>,
+    vm: Handle<DialogListViewModel>,
+    enabled: Cell<bool>,
+    hidden: Cell<bool>,
+}
+
+impl NestedScrollConnection for ArchivePullConnection {
+    fn on_pre_scroll(&self, axis: Axis, available: f32, _source: NestedScrollSource) -> f32 {
+        if !self.enabled.get() || axis != Axis::Vertical || available >= 0.0 {
+            return 0.0;
+        }
+        let current = self.pull_dp.get_non_reactive();
+        if current <= 0.0 {
+            return 0.0;
+        }
+        let consumed = available.max(-current);
+        self.pull_dp.set((current + consumed).max(0.0));
+        consumed
+    }
+
+    fn on_post_scroll(
+        &self,
+        axis: Axis,
+        _consumed: f32,
+        available: f32,
+        source: NestedScrollSource,
+    ) -> f32 {
+        if !self.enabled.get()
+            || axis != Axis::Vertical
+            || available <= 0.0
+            || !matches!(source, NestedScrollSource::Drag | NestedScrollSource::Wheel)
+        {
+            return 0.0;
+        }
+        let at_start = self.list.first_visible_item_index_non_reactive() == 0
+            && self.list.first_visible_item_scroll_offset_non_reactive() <= 1.0;
+        if !at_start {
+            return 0.0;
+        }
+        let current = self.pull_dp.get_non_reactive();
+        let next = (current + available * 0.65).min(ARCHIVE_MAX_PULL_DP);
+        if source == NestedScrollSource::Wheel
+            && self.hidden.get()
+            && next >= ARCHIVE_REVEAL_PULL_DP
+        {
+            self.pull_dp.set(0.0);
+            self.vm.get().on_set_archive_hidden(false);
+            self.list.scroll_to_item(0, 0.0);
+            return available;
+        }
+        self.pull_dp.set(next);
+        available
+    }
+
+    fn on_pre_fling(&self, axis: Axis, velocity: f32) -> f32 {
+        if !self.enabled.get() || axis != Axis::Vertical {
+            return 0.0;
+        }
+        let pulled = self.pull_dp.get_non_reactive();
+        if pulled <= 0.0 {
+            return 0.0;
+        }
+        self.pull_dp.set(0.0);
+        if self.hidden.get() && pulled >= ARCHIVE_REVEAL_PULL_DP {
+            self.vm.get().on_set_archive_hidden(false);
+            self.list.scroll_to_item(0, 0.0);
+            return velocity;
+        }
+        if !self.hidden.get() && pulled >= ARCHIVE_OPEN_PULL_DP {
+            self.vm.get().on_select_folder(1);
+            return velocity;
+        }
+        0.0
+    }
+}
 
 /// What one list shows.
 #[derive(Clone, PartialEq)]
@@ -160,6 +242,35 @@ pub(crate) fn DialogRows(spec: DialogRowsSpec, ctx: DialogRowsContext) {
         list.scroll_to_item(0, 0.0);
     }
 
+    let archive_hidden = vm
+        .get()
+        .archive_hidden()
+        .collectAsStateWithLifecycle()
+        .get();
+    let last_archive_hidden = remember(|| Cell::new(archive_hidden));
+    if last_archive_hidden.with(|prev| prev.replace(archive_hidden)) && !archive_hidden {
+        // Revealing the hidden archive banner inserts it at index 0 above the first chat;
+        // reset to index 0 so it sits cleanly below the floating header rather than tucked under it.
+        list.scroll_to_item(0, 0.0);
+    }
+    let archive_pull_dp = rememberMutableStateOf(|| 0.0f32);
+    let pull_enabled = spec.list == ChatList::Folder(0) && spec.archive.is_some();
+    let pull_conn = remember(move || {
+        Rc::new(ArchivePullConnection {
+            list,
+            pull_dp: archive_pull_dp,
+            vm,
+            enabled: Cell::new(pull_enabled),
+            hidden: Cell::new(archive_hidden),
+        })
+    })
+    .with(Rc::clone);
+    pull_conn.enabled.set(pull_enabled);
+    pull_conn.hidden.set(archive_hidden);
+    if !pull_enabled && archive_pull_dp.get_non_reactive() > 0.0 {
+        archive_pull_dp.set(0.0);
+    }
+
     if total == 0 && spec.archive.is_none() {
         Column(
             Modifier::empty()
@@ -172,101 +283,119 @@ pub(crate) fn DialogRows(spec: DialogRowsSpec, ctx: DialogRowsContext) {
         );
         return;
     }
+    let visible_archive = if archive_hidden {
+        None
+    } else {
+        spec.archive.clone()
+    };
+    let pull_archive = spec.archive.clone();
+    let pulled = archive_pull_dp.get();
     Box(
         Modifier::empty().fill_max_size(),
         BoxSpec::new(),
         move || {
             let spec = spec.clone();
-            LazyColumn(
-                Modifier::empty().fill_max_size(),
-                list,
-                LazyColumnSpec::new().content_padding(PaddingValues::new(
-                    0.0,
-                    ctx.top + 2.0,
-                    0.0,
-                    ctx.bottom + 8.0,
-                )),
-                move |scope| {
-                    let archive = spec.archive.clone();
-                    let above = usize::from(archive.is_some());
-                    let messages = above + spec.chats.len();
-                    let end = messages + spec.hits.len();
-                    let hits = Arc::clone(&spec.hits);
-                    let hit_keys = Arc::clone(&hits);
-                    let searching = spec.list == ChatList::Search;
-                    let keys = Arc::clone(&spec.chats);
-                    let chats = Arc::clone(&spec.chats);
-                    scope.items(
-                        LazyItems::new(end + usize::from(spec.loading))
-                            .key(move |idx| {
+            let visible_archive = visible_archive.clone();
+            let pull_conn_for_list = Rc::clone(&pull_conn) as Rc<dyn NestedScrollConnection>;
+            NestedScroll(pull_conn_for_list, move || {
+                LazyColumn(
+                    Modifier::empty().fill_max_size(),
+                    list,
+                    LazyColumnSpec::new().content_padding(PaddingValues::new(
+                        0.0,
+                        ctx.top + 2.0,
+                        0.0,
+                        ctx.bottom + 8.0,
+                    )),
+                    move |scope| {
+                        let archive = visible_archive.clone();
+                        let above = usize::from(archive.is_some());
+                        let messages = above + spec.chats.len();
+                        let end = messages + spec.hits.len();
+                        let hits = Arc::clone(&spec.hits);
+                        let hit_keys = Arc::clone(&hits);
+                        let searching = spec.list == ChatList::Search;
+                        let keys = Arc::clone(&spec.chats);
+                        let chats = Arc::clone(&spec.chats);
+                        scope.items(
+                            LazyItems::new(end + usize::from(spec.loading))
+                                .key(move |idx| {
+                                    if idx < above {
+                                        3
+                                    } else if idx == end {
+                                        1
+                                    } else if idx >= messages {
+                                        let hit = &hit_keys[idx - messages];
+                                        let mut hash = DefaultHasher::new();
+                                        (hit.dialog.id, hit.message_id).hash(&mut hash);
+                                        hash.finish() << 2
+                                    } else {
+                                        let raw = keys[idx - above].id.stable_key().cast_unsigned();
+                                        (raw & ((1_u64 << 60) - 1)) << 2 | 2
+                                    }
+                                })
+                                .content_type(move |idx| {
+                                    if idx < above {
+                                        2
+                                    } else if idx >= messages && idx < end {
+                                        3
+                                    } else {
+                                        u64::from(idx == end)
+                                    }
+                                }),
+                            move |idx| {
                                 if idx < above {
-                                    3
-                                } else if idx == end {
-                                    1
-                                } else if idx >= messages {
-                                    let hit = &hit_keys[idx - messages];
-                                    let mut hash = DefaultHasher::new();
-                                    (hit.dialog.id, hit.message_id).hash(&mut hash);
-                                    hash.finish() << 2
+                                    if let Some(tab) = archive.clone() {
+                                        ArchivedChatsRow(tab, palette, vm);
+                                    }
+                                    return;
+                                }
+                                if idx == end {
+                                    LoadMoreDialogsFooter(palette, searching);
+                                    return;
+                                }
+                                if idx >= messages {
+                                    if idx == messages {
+                                        Text(
+                                            "Messages",
+                                            Modifier::empty().padding_symmetric(16.0, 6.0),
+                                            text_style(
+                                                13.0,
+                                                FontWeight::SEMI_BOLD,
+                                                palette.accent_text,
+                                            ),
+                                        );
+                                    }
+                                    let hit = &hits[idx - messages];
+                                    key((hit.dialog.id, hit.message_id), || {
+                                        ChatRow(
+                                            hit.dialog.clone(),
+                                            Some(hit.message_id),
+                                            searching,
+                                            idx,
+                                            order,
+                                            ctx,
+                                        );
+                                    });
                                 } else {
-                                    let raw = keys[idx - above].id.stable_key().cast_unsigned();
-                                    (raw & ((1_u64 << 60) - 1)) << 2 | 2
+                                    let chat = chats[idx - above].clone();
+                                    key(chat.id, || {
+                                        ChatRow(chat, None, searching, idx, order, ctx);
+                                    });
                                 }
-                            })
-                            .content_type(move |idx| {
-                                if idx < above {
-                                    2
-                                } else if idx >= messages && idx < end {
-                                    3
-                                } else {
-                                    u64::from(idx == end)
+                                if idx + 1 < end {
+                                    GlassHairline(palette, 68.0, 14.0);
                                 }
-                            }),
-                        move |idx| {
-                            if idx < above {
-                                if let Some(tab) = archive.clone() {
-                                    ArchivedChatsRow(tab, palette, vm);
-                                }
-                                return;
-                            }
-                            if idx == end {
-                                LoadMoreDialogsFooter(palette, searching);
-                                return;
-                            }
-                            if idx >= messages {
-                                if idx == messages {
-                                    Text(
-                                        "Messages",
-                                        Modifier::empty().padding_symmetric(16.0, 6.0),
-                                        text_style(
-                                            13.0,
-                                            FontWeight::SEMI_BOLD,
-                                            palette.accent_text,
-                                        ),
-                                    );
-                                }
-                                let hit = &hits[idx - messages];
-                                key((hit.dialog.id, hit.message_id), || {
-                                    ChatRow(
-                                        hit.dialog.clone(),
-                                        Some(hit.message_id),
-                                        searching,
-                                        idx,
-                                        order,
-                                        ctx,
-                                    );
-                                });
-                            } else {
-                                let chat = chats[idx - above].clone();
-                                key(chat.id, || ChatRow(chat, None, searching, idx, order, ctx));
-                            }
-                            if idx + 1 < end {
-                                GlassHairline(palette, 68.0, 14.0);
-                            }
-                        },
-                    );
-                },
-            );
+                            },
+                        );
+                    },
+                );
+            });
+            if pulled > 6.0
+                && let Some(tab) = pull_archive.clone()
+            {
+                ArchivePullIndicator(tab, pulled, archive_hidden, ctx.top, palette);
+            }
             CrangramVerticalScrollbar(
                 list,
                 palette,
@@ -384,6 +513,83 @@ fn ArchivedChatsRow(tab: FolderTab, palette: CrangramPalette, vm: Handle<DialogL
                         single_line_options(),
                     );
                 },
+            );
+            CountBadge(unread, palette.badge_muted, palette.text_on_accent);
+            VectorIconButtonWithModifier(
+                IconKind::Close,
+                IconButtonSpec::compact(Color::from_rgba_u8(0, 0, 0, 0), palette.text_muted, 28.0),
+                Modifier::empty()
+                    .test_tag("archived-chats-hide-btn")
+                    .content_description("Hide archived chats above the list"),
+                move || vm.get().on_set_archive_hidden(true),
+            );
+        },
+    );
+}
+
+#[composable]
+fn ArchivePullIndicator(
+    tab: FolderTab,
+    pulled_dp: f32,
+    hidden: bool,
+    top_pad: f32,
+    palette: CrangramPalette,
+) {
+    let ready = if hidden {
+        pulled_dp >= ARCHIVE_REVEAL_PULL_DP
+    } else {
+        pulled_dp >= ARCHIVE_OPEN_PULL_DP
+    };
+    let label = match (hidden, ready) {
+        (true, false) => "Pull down to reveal Archived Chats",
+        (true, true) => "Release to reveal Archived Chats",
+        (false, false) => "Pull further to open Archive",
+        (false, true) => "Release to open Archive",
+    };
+    let unread = tab.unread_count;
+    Row(
+        crate::glass::panel(
+            Modifier::empty().align(Alignment::TOP_CENTER).padding_each(
+                12.0,
+                top_pad + 6.0,
+                12.0,
+                0.0,
+            ),
+            18.0,
+            if ready {
+                palette.accent_soft
+            } else {
+                palette.surface
+            },
+        )
+        .padding_symmetric(12.0, 7.0)
+        .test_tag("archive-pull-indicator"),
+        RowSpec::new()
+            .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
+            .vertical_alignment(VerticalAlignment::CenterVertically),
+        move || {
+            VectorIcon(
+                IconKind::Archive,
+                if ready {
+                    palette.accent_text
+                } else {
+                    palette.text_secondary
+                },
+                15.0,
+            );
+            TextWithOptions(
+                label,
+                Modifier::empty(),
+                text_style(
+                    12.5,
+                    FontWeight::SEMI_BOLD,
+                    if ready {
+                        palette.accent_text
+                    } else {
+                        palette.text_primary
+                    },
+                ),
+                single_line_options(),
             );
             CountBadge(unread, palette.badge_muted, palette.text_on_accent);
         },
@@ -581,6 +787,7 @@ fn DialogRow(
                     return false;
                 };
                 drop.gate.get().mark_handled();
+                drop.gate.get().suppress_incoming(dropped.items.len());
                 vm.get().on_open_chat(chat_id);
                 if !dropped.items.is_empty() {
                     send_dropped_items(
@@ -694,19 +901,33 @@ fn DialogRowContent(
                     },
                 );
             }
-            Avatar(
-                dlg.title.clone(),
-                AvatarSpec {
-                    color_index: dlg.avatar_color,
-                    size: 46.0,
-                    online: dlg.online,
-                    is_secret: dlg.is_secret,
-                    ring_color,
-                    cache_key: Some(format!("avatar-chat-{}", dlg.id.stable_key())),
-                    image_bytes: dlg.avatar_bytes.clone(),
-                },
-                palette,
-            );
+            let avatar_mod = if ctx.message_id.is_none() {
+                let peek_vm = ctx.vm;
+                let peek_id = dlg.id;
+                Modifier::empty()
+                    .test_tag(format!("dialog-avatar-{}", dlg.id.stable_key()))
+                    .on_long_press("Preview chat", move || {
+                        peek_vm.get().on_peek_chat(Some(peek_id));
+                    })
+            } else {
+                Modifier::empty()
+            };
+            let avatar_dlg = dlg.clone();
+            Box(avatar_mod, BoxSpec::new(), move || {
+                Avatar(
+                    avatar_dlg.title.clone(),
+                    AvatarSpec {
+                        color_index: avatar_dlg.avatar_color,
+                        size: 46.0,
+                        online: avatar_dlg.online,
+                        is_secret: avatar_dlg.is_secret,
+                        ring_color,
+                        cache_key: Some(format!("avatar-chat-{}", avatar_dlg.id.stable_key())),
+                        image_bytes: avatar_dlg.avatar_bytes.clone(),
+                    },
+                    palette,
+                );
+            });
             Column(
                 Modifier::empty().weight(1.0),
                 ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(3.0)),

@@ -5,8 +5,9 @@
 use std::sync::{Arc, Mutex};
 
 use crangram_client::{
-    ChatId, ClientCommand, ExcludedLanguageAction, PeerTranslationAction, TranscriptionRating,
-    TranscriptionStatus, TranslationPreferences, TranslationStatus, detect_language_hint,
+    ChatAutoTranslateMode, ChatId, ClientCommand, ExcludedLanguageAction, PeerTranslationAction,
+    TranscriptionRating, TranscriptionStatus, TranslationPreferences, TranslationStatus,
+    detect_language_hint,
 };
 use crangram_tl::{
     TlDeserialize, TlSerialize,
@@ -767,4 +768,292 @@ fn out_of_order_translation_reply_and_error_for_same_language_cannot_overwrite_n
                 if target_lang == "en" && text == "FRESH_RESULT_3"
         )
     }));
+}
+
+#[test]
+fn whole_chat_auto_translate_batches_existing_and_translates_live_incoming_messages() {
+    let dave_peer = enums::Peer::User(types::PeerUser { user_id: 604 });
+    let batches = Arc::new(Mutex::new(Vec::<(Vec<i32>, String)>::new()));
+    let batches_srv = Arc::clone(&batches);
+    let pin_step = Arc::new(Mutex::new(0usize));
+    let pin_srv = Arc::clone(&pin_step);
+
+    let mut app = SignedIn::new(move |query| {
+        if let Ok(req) = GetDialogs::from_bytes(query) {
+            if req.folder_id == Some(1) {
+                let empty = enums::messages::Dialogs::Dialogs(Box::new(types::messages::Dialogs {
+                    dialogs: vec![],
+                    messages: vec![],
+                    chats: vec![],
+                    users: vec![],
+                    topics: None,
+                }));
+                return Reply::Result(empty.to_bytes());
+            }
+            let dialogs = enums::messages::Dialogs::Dialogs(Box::new(types::messages::Dialogs {
+                dialogs: vec![sample_dialog(dave_peer.clone(), 41)],
+                messages: vec![],
+                chats: vec![],
+                users: vec![sample_user(604, 6004, "Dave")],
+                topics: None,
+            }));
+            return Reply::Result(dialogs.to_bytes());
+        }
+
+        if GetHistory::from_bytes(query).is_ok() {
+            let slice = enums::messages::Messages::Messages(Box::new(types::messages::Messages {
+                messages: vec![
+                    base_message(40, dave_peer.clone(), "Привет, мир", None),
+                    base_message(41, dave_peer.clone(), "Доброе утро", None),
+                ],
+                topics: vec![],
+                chats: vec![],
+                users: vec![sample_user(604, 6004, "Dave")],
+            }));
+            return Reply::Result(slice.to_bytes());
+        }
+
+        if let Ok(req) = TranslateText::from_bytes(query) {
+            let ids = req.id.unwrap_or_default();
+            lock(&batches_srv).push((ids.clone(), req.to_lang.clone()));
+            let result = ids
+                .into_iter()
+                .map(|id| types::TextWithEntities {
+                    text: format!("TR[{}:{}]", req.to_lang, id),
+                    entities: vec![],
+                })
+                .collect();
+            return Reply::Result(types::messages::TranslateResult { result }.to_bytes());
+        }
+
+        if ToggleDialogPin::from_bytes(query).is_ok() {
+            let mut step = lock(&pin_srv);
+            *step += 1;
+            let next_id = if *step == 1 { 42 } else { 43 };
+            let update = types::UpdateShort {
+                update: enums::Update::NewMessage(types::UpdateNewMessage {
+                    message: base_message(next_id, dave_peer.clone(), "Новое сообщение", None),
+                    pts: 100 + next_id,
+                    pts_count: 1,
+                }),
+                date: 1_700_000_200 + next_id,
+            };
+            return Reply::Update(update.to_bytes());
+        }
+
+        if TogglePeerTranslations::from_bytes(query).is_ok() {
+            return Reply::Result(true.to_bytes());
+        }
+
+        Reply::Silence
+    });
+
+    let dave = ChatId::User(604);
+    assert!(app.tick_until(|c| c.snapshot_ref().dialogs.iter().any(|d| d.id == dave)));
+    app.client.dispatch(ClientCommand::OpenChat(Some(dave)));
+    assert!(app.tick_until(|c| c.snapshot_ref().active_messages.len() == 2));
+
+    // 1. Enabling whole-chat auto-translate translates loaded messages in ONE batched RPC.
+    app.client.dispatch(ClientCommand::SetChatAutoTranslate {
+        chat: dave,
+        mode: ChatAutoTranslateMode::Enabled,
+    });
+    assert!(app.tick_until(|c| {
+        let tt = &c.snapshot_ref().transcribe_translate;
+        tt.active_chat_auto_translate
+            && matches!(
+                tt.translations.get(&(dave, 40)),
+                Some(TranslationStatus::Ready { text, .. }) if text == "TR[en:40]"
+            )
+            && matches!(
+                tt.translations.get(&(dave, 41)),
+                Some(TranslationStatus::Ready { text, .. }) if text == "TR[en:41]"
+            )
+    }));
+    assert_eq!(lock(&batches).len(), 1);
+    assert_eq!(lock(&batches)[0].0.len(), 2);
+
+    // 2. A live incoming UpdateNewMessage is translated automatically while auto-translate is on.
+    app.client.dispatch(ClientCommand::PinDialog {
+        chat: dave,
+        pinned: true,
+    });
+    assert!(app.tick_until(|c| {
+        matches!(
+            c.snapshot_ref()
+                .transcribe_translate
+                .translations
+                .get(&(dave, 42)),
+            Some(TranslationStatus::Ready { text, .. }) if text == "TR[en:42]"
+        )
+    }));
+
+    // 3. Disabling whole-chat auto-translate clears chat translations and stops auto-translating.
+    app.client.dispatch(ClientCommand::SetChatAutoTranslate {
+        chat: dave,
+        mode: ChatAutoTranslateMode::Disabled,
+    });
+    assert!(app.tick_until(|c| {
+        let tt = &c.snapshot_ref().transcribe_translate;
+        !tt.active_chat_auto_translate && tt.translations.is_empty()
+    }));
+    let batch_count_after_disable = lock(&batches).len();
+
+    app.client.dispatch(ClientCommand::PinDialog {
+        chat: dave,
+        pinned: false,
+    });
+    assert!(app.tick_until(|c| { c.snapshot_ref().active_messages.iter().any(|m| m.id == 43) }));
+    for _ in 0..8 {
+        app.client.tick();
+    }
+    assert_eq!(lock(&batches).len(), batch_count_after_disable);
+    assert!(
+        !app.client
+            .snapshot_ref()
+            .transcribe_translate
+            .translations
+            .contains_key(&(dave, 43))
+    );
+}
+
+#[test]
+fn send_shared_text_preserves_drafts_and_ignores_active_forum_topic() {
+    use crangram_tl::api::functions::messages::{
+        GetForumTopics, GetReplies, SaveDraft, SendMessage,
+    };
+
+    let forum_chat = ChatId::Channel(super::forum::FORUM);
+    let sent_messages = Arc::new(Mutex::new(Vec::<SendMessage>::new()));
+    let sent_srv = Arc::clone(&sent_messages);
+
+    let mut app = SignedIn::new(move |query| {
+        if let Ok(req) = GetDialogs::from_bytes(query) {
+            return Reply::Result(if req.folder_id != Some(1) {
+                let mut dialogs = super::dialogs::forum_dialogs();
+                if let enums::Dialog::Dialog(chat) = &mut dialogs.dialogs[0] {
+                    chat.folder_id = None;
+                }
+                dialogs.dialogs.push(sample_dialog(
+                    enums::Peer::User(types::PeerUser { user_id: 605 }),
+                    1,
+                ));
+                dialogs.users.push(sample_user(605, 6005, "Bob"));
+                dialogs.to_bytes()
+            } else {
+                types::messages::Dialogs {
+                    dialogs: vec![],
+                    messages: vec![],
+                    chats: vec![],
+                    users: vec![],
+                    topics: None,
+                }
+                .to_bytes()
+            });
+        }
+        if GetForumTopics::from_bytes(query).is_ok() {
+            return Reply::Result(
+                super::forum::page(1, vec![super::forum::topic(42, "Topic A", 10, 0)]).to_bytes(),
+            );
+        }
+        if GetHistory::from_bytes(query).is_ok() || GetReplies::from_bytes(query).is_ok() {
+            return Reply::Result(
+                enums::messages::Messages::Messages(Box::new(types::messages::Messages {
+                    messages: vec![],
+                    topics: vec![],
+                    chats: vec![],
+                    users: vec![],
+                }))
+                .to_bytes(),
+            );
+        }
+        if SaveDraft::from_bytes(query).is_ok() {
+            return Reply::Result(true.to_bytes());
+        }
+        if let Ok(req) = SendMessage::from_bytes(query) {
+            lock(&sent_srv).push(req);
+            return Reply::Result(
+                enums::Updates::UpdateShortSentMessage(Box::new(types::UpdateShortSentMessage {
+                    out: true,
+                    id: 777,
+                    pts: 777,
+                    pts_count: 1,
+                    date: 1_700_000_777,
+                    media: None,
+                    entities: None,
+                    ttl_period: None,
+                }))
+                .to_bytes(),
+            );
+        }
+        Reply::Silence
+    });
+
+    assert!(app.tick_until(|c| c.snapshot_ref().dialogs.iter().any(|d| d.id == forum_chat)));
+    app.client
+        .dispatch(ClientCommand::OpenChat(Some(forum_chat)));
+    assert!(app.tick_until(|c| c.snapshot_ref().forum_topics.iter().any(|t| t.id == 42)));
+
+    // Save a draft on the channel root first, then enter Topic 42 and save a topic draft too.
+    let private_chat = ChatId::User(605);
+    app.client.dispatch(ClientCommand::SaveDraft {
+        chat: private_chat,
+        text: "keep private draft".into(),
+    });
+    app.client.tick();
+    app.client.dispatch(ClientCommand::SelectForumTopic {
+        chat: forum_chat,
+        topic_id: Some(42),
+    });
+    assert!(app.tick_until(|c| c.snapshot_ref().active_forum_topic_id == Some(42)));
+    app.client.dispatch(ClientCommand::SaveTopicDraft {
+        chat: forum_chat,
+        topic_id: 42,
+        text: "keep topic draft".into(),
+    });
+    app.client.tick();
+
+    app.client.dispatch(ClientCommand::SendSharedText {
+        chat: forum_chat,
+        text: "Shared from OS".into(),
+    });
+    app.client.dispatch(ClientCommand::SendSharedText {
+        chat: private_chat,
+        text: "Shared to Bob".into(),
+    });
+    assert!(app.tick_until(|_| lock(&sent_messages).len() == 2));
+
+    let sent = lock(&sent_messages).clone();
+    let sent_forum = &sent[0];
+    assert_eq!(sent_forum.message, "Shared from OS");
+    assert!(
+        !sent_forum.clear_draft,
+        "shared text must not clear composer draft"
+    );
+    assert!(
+        sent_forum.reply_to.is_none(),
+        "shared text must not inherit active forum topic: {:?}",
+        sent_forum.reply_to
+    );
+    assert!(sent_forum.effect.is_none());
+
+    let sent_private = &sent[1];
+    assert_eq!(sent_private.message, "Shared to Bob");
+    assert!(!sent_private.clear_draft);
+    assert!(sent_private.reply_to.is_none());
+
+    // Neither the active forum topic draft nor the private chat draft was cleared.
+    let snap = app.client.snapshot_ref();
+    let topic_draft = snap
+        .forum_topics
+        .iter()
+        .find(|t| t.id == 42)
+        .and_then(|t| t.draft.as_deref());
+    assert_eq!(topic_draft, Some("keep topic draft"));
+    let private_draft = snap
+        .dialogs
+        .iter()
+        .find(|d| d.id == private_chat)
+        .and_then(|d| d.draft.as_deref());
+    assert_eq!(private_draft, Some("keep private draft"));
 }

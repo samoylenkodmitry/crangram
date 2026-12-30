@@ -599,6 +599,7 @@ fn DiscussionPane(
                     return false;
                 };
                 drop_gate.get().mark_handled();
+                drop_gate.get().suppress_incoming(dropped.items.len());
                 if !dropped.items.is_empty() {
                     send_dropped_items(
                         drop_scope,

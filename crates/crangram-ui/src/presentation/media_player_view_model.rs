@@ -372,7 +372,7 @@ impl MediaPlayerViewModel {
 
     pub(crate) fn on_play_video(&self, req: VideoPlayRequest) {
         if req.is_gif && !req.downloaded {
-            // A GIF is a small file that plays in its message as soon as it is here.
+            // The inline player joins this transfer when the client publishes its progress.
             self.download(req.chat, req.message_id);
             return;
         }
@@ -762,7 +762,7 @@ impl MediaPlayerViewModel {
     }
 
     // The file starts to play before all of it is here.
-    fn stream(&self, chat: ChatId, message_id: i64, size_bytes: i64) -> MediaStream {
+    pub(crate) fn stream(&self, chat: ChatId, message_id: i64, size_bytes: i64) -> MediaStream {
         let size = u64::try_from(size_bytes).unwrap_or(0);
         let stream = MediaStream::new(chat, message_id, size);
         self.telegram

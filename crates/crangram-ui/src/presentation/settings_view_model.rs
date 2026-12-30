@@ -420,6 +420,10 @@ impl SettingsViewModel {
             .dispatch(ClientCommand::TerminateOtherSessions);
     }
 
+    pub(crate) fn on_accept_login_token(&self, uri: String) {
+        self.telegram.dispatch(ClientCommand::AcceptLoginToken(uri));
+    }
+
     pub(crate) fn inactivity_editor(&self) -> StateFlow<InactivityEditor> {
         self.inactivity_editor.as_state_flow()
     }
