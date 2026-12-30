@@ -65,7 +65,7 @@ fn PassportDialog(
             services
                 .get()
                 .telegram
-                .dispatch(ClientCommand::ClosePassport)
+                .dispatch(ClientCommand::ClosePassport);
         },
         move || {
             let st = state.clone();

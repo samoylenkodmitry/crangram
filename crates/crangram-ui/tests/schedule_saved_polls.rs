@@ -735,22 +735,22 @@ fn poll_composer_attaches_question_option_and_explanation_media_and_poll_card_re
         poll_hash: 1,
         solution: Some("Clip A wins.".into()),
         solution_entities: vec![],
-        attached_media: Some(PollEmbeddedMedia {
+        attached_media: Some(Box::new(PollEmbeddedMedia {
             kind_label: "Photo".into(),
             file_name: Some("question.png".into()),
             mime_type: Some("image/png".into()),
             preview_bytes: None,
             width: 640,
             height: 480,
-        }),
-        solution_media: Some(PollEmbeddedMedia {
+        })),
+        solution_media: Some(Box::new(PollEmbeddedMedia {
             kind_label: "Photo".into(),
             file_name: Some("explain.jpg".into()),
             mime_type: Some("image/jpeg".into()),
             preview_bytes: None,
             width: 640,
             height: 480,
-        }),
+        })),
     });
     let mut view_robot = render(snap, |_| {});
     view_robot

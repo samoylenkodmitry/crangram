@@ -338,73 +338,79 @@ fn create_poll_and_quiz_encode_rich_entities_and_validate_guards() {
     assert!(app.tick_until(|c| !c.snapshot().history_loading));
 
     // Guard: secret chat, invalid quiz without correct option, and out-of-range close timer send zero RPCs.
-    app.client.dispatch(ClientCommand::CreatePoll(PollDraft {
-        question: "Secret?".into(),
-        options: vec!["A".into(), "B".into()],
-        ..PollDraft::new(ChatId::Secret(9), None)
-    }));
+    app.client
+        .dispatch(ClientCommand::CreatePoll(Box::new(PollDraft {
+            question: "Secret?".into(),
+            options: vec!["A".into(), "B".into()],
+            ..PollDraft::new(ChatId::Secret(9), None)
+        })));
     app.client.tick();
     assert!(app.client.snapshot().status_banner.is_some());
     assert!(sent_polls.lock().expect("lock").is_empty());
 
-    app.client.dispatch(ClientCommand::CreatePoll(PollDraft {
-        question: "Quiz missing answer".into(),
-        options: vec!["A".into(), "B".into()],
-        multiple_choice: true,
-        quiz: true,
-        ..PollDraft::new(CHAT, None)
-    }));
+    app.client
+        .dispatch(ClientCommand::CreatePoll(Box::new(PollDraft {
+            question: "Quiz missing answer".into(),
+            options: vec!["A".into(), "B".into()],
+            multiple_choice: true,
+            quiz: true,
+            ..PollDraft::new(CHAT, None)
+        })));
     app.client.tick();
     assert!(sent_polls.lock().expect("lock").is_empty());
 
-    app.client.dispatch(ClientCommand::CreatePoll(PollDraft {
-        question: "Bad timer".into(),
-        options: vec!["A".into(), "B".into()],
-        close_period_secs: Some(1),
-        ..PollDraft::new(CHAT, None)
-    }));
+    app.client
+        .dispatch(ClientCommand::CreatePoll(Box::new(PollDraft {
+            question: "Bad timer".into(),
+            options: vec!["A".into(), "B".into()],
+            close_period_secs: Some(1),
+            ..PollDraft::new(CHAT, None)
+        })));
     app.client.tick();
     assert!(sent_polls.lock().expect("lock").is_empty());
 
     // Valid public multi-choice poll with rich Markdown, description, timer, shuffle, lock, open suggestions, and hidden results.
-    app.client.dispatch(ClientCommand::CreatePoll(PollDraft {
-        question: "**Best** language?".into(),
-        description: "Pick with **care**".into(),
-        options: vec!["`Rust`".into(), "__WGSL__".into()],
-        anonymous: false,
-        multiple_choice: true,
-        close_period_secs: Some(300),
-        shuffle_answers: true,
-        revoting_disabled: true,
-        open_answers: true,
-        hide_results_until_close: true,
-        ..PollDraft::new(CHAT, None)
-    }));
+    app.client
+        .dispatch(ClientCommand::CreatePoll(Box::new(PollDraft {
+            question: "**Best** language?".into(),
+            description: "Pick with **care**".into(),
+            options: vec!["`Rust`".into(), "__WGSL__".into()],
+            anonymous: false,
+            multiple_choice: true,
+            close_period_secs: Some(300),
+            shuffle_answers: true,
+            revoting_disabled: true,
+            open_answers: true,
+            hide_results_until_close: true,
+            ..PollDraft::new(CHAT, None)
+        })));
     assert!(app.tick_until(|c| c.snapshot().active_messages.iter().any(|m| m.id == 101)));
 
     // Valid single-answer quiz with correct option & rich explanation (multiple_choice & open_answers forced off).
-    app.client.dispatch(ClientCommand::CreatePoll(PollDraft {
-        question: "2 + 2?".into(),
-        options: vec!["3".into(), "**4**".into()],
-        multiple_choice: true,
-        quiz: true,
-        correct_options: vec![1],
-        solution: "See `math`".into(),
-        open_answers: true,
-        ..PollDraft::new(CHAT, None)
-    }));
+    app.client
+        .dispatch(ClientCommand::CreatePoll(Box::new(PollDraft {
+            question: "2 + 2?".into(),
+            options: vec!["3".into(), "**4**".into()],
+            multiple_choice: true,
+            quiz: true,
+            correct_options: vec![1],
+            solution: "See `math`".into(),
+            open_answers: true,
+            ..PollDraft::new(CHAT, None)
+        })));
     assert!(app.tick_until(|c| c.snapshot().active_messages.iter().any(|m| m.id == 102)));
 
     // Valid multi-correct quiz encodes all selected correct indices, sets multiple_choice = true,
     // and passes server-governed close periods above 30 days without hardcoding a client upper cap.
-    app.client.dispatch(ClientCommand::CreatePoll(PollDraft {
-        question: "Prime numbers?".into(),
-        options: vec!["2".into(), "4".into(), "5".into()],
-        quiz: true,
-        correct_options: vec![0, 2],
-        close_period_secs: Some(45 * 86_400),
-        ..PollDraft::new(CHAT, None)
-    }));
+    app.client
+        .dispatch(ClientCommand::CreatePoll(Box::new(PollDraft {
+            question: "Prime numbers?".into(),
+            options: vec!["2".into(), "4".into(), "5".into()],
+            quiz: true,
+            correct_options: vec![0, 2],
+            close_period_secs: Some(45 * 86_400),
+            ..PollDraft::new(CHAT, None)
+        })));
     assert!(app.tick_until(|c| c.snapshot().active_messages.iter().any(|m| m.id == 103)));
 
     let recorded = sent_polls.lock().expect("lock");
@@ -1287,32 +1293,33 @@ fn poll_media_uploads_question_answer_and_solution_attachments_and_decodes_incom
 
     assert!(app.tick_until(|c| !c.snapshot().history_loading));
 
-    app.client.dispatch(ClientCommand::CreatePoll(PollDraft {
-        question: "Identify this diagram".into(),
-        options: vec!["Clip A".into(), "Option B".into()],
-        quiz: true,
-        correct_options: vec![0],
-        solution: "Clip A matches the chart.".into(),
-        question_media: Some(PollMediaDraft {
-            file_name: "diagram.png".into(),
-            mime_type: "image/png".into(),
-            bytes: SharedBytes::from(vec![0x89, b'P', b'N', b'G', 1, 2, 3, 4]),
-        }),
-        option_media: vec![
-            Some(PollMediaDraft {
-                file_name: "option-clip.mp4".into(),
-                mime_type: "video/mp4".into(),
-                bytes: SharedBytes::from(vec![0, 0, 0, 1, 0x67, 0x42]),
+    app.client
+        .dispatch(ClientCommand::CreatePoll(Box::new(PollDraft {
+            question: "Identify this diagram".into(),
+            options: vec!["Clip A".into(), "Option B".into()],
+            quiz: true,
+            correct_options: vec![0],
+            solution: "Clip A matches the chart.".into(),
+            question_media: Some(PollMediaDraft {
+                file_name: "diagram.png".into(),
+                mime_type: "image/png".into(),
+                bytes: SharedBytes::from(vec![0x89, b'P', b'N', b'G', 1, 2, 3, 4]),
             }),
-            None,
-        ],
-        solution_media: Some(PollMediaDraft {
-            file_name: "answer.jpg".into(),
-            mime_type: "image/jpeg".into(),
-            bytes: SharedBytes::from(vec![0xFF, 0xD8, 0xFF, 0xD9]),
-        }),
-        ..PollDraft::new(CHAT, None)
-    }));
+            option_media: vec![
+                Some(PollMediaDraft {
+                    file_name: "option-clip.mp4".into(),
+                    mime_type: "video/mp4".into(),
+                    bytes: SharedBytes::from(vec![0, 0, 0, 1, 0x67, 0x42]),
+                }),
+                None,
+            ],
+            solution_media: Some(PollMediaDraft {
+                file_name: "answer.jpg".into(),
+                mime_type: "image/jpeg".into(),
+                bytes: SharedBytes::from(vec![0xFF, 0xD8, 0xFF, 0xD9]),
+            }),
+            ..PollDraft::new(CHAT, None)
+        })));
 
     assert!(
         app.tick_until(|c| c.snapshot().active_messages.iter().any(|m| m.id == 250)),

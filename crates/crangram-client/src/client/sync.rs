@@ -1473,7 +1473,7 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
                         let existing_attached = match &msg.attachment {
                             Some(crate::model::MessageAttachment::Poll {
                                 attached_media, ..
-                            }) => attached_media.clone(),
+                            }) => attached_media.as_deref().cloned(),
                             _ => None,
                         };
                         msg.attachment =
@@ -1505,7 +1505,8 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
                         }
                         if let Some(ref media) = u.results.solution_media {
                             *solution_media =
-                                crate::updates::extract_poll_embedded_media(media.as_ref());
+                                crate::updates::extract_poll_embedded_media(media.as_ref())
+                                    .map(Box::new);
                         }
                         if let Some(ref res_list) = u.results.results {
                             for opt in options.iter_mut() {

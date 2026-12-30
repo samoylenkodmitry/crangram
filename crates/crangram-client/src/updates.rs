@@ -2905,10 +2905,10 @@ pub fn extract_poll_embedded_media(
                         };
                     }
                     enums::DocumentAttribute::Sticker(_) => {
-                        kind_label = "Sticker".to_owned();
+                        "Sticker".clone_into(&mut kind_label);
                     }
                     enums::DocumentAttribute::Animated(_) => {
-                        kind_label = "GIF".to_owned();
+                        "GIF".clone_into(&mut kind_label);
                     }
                     enums::DocumentAttribute::ImageSize(sz) => {
                         width = width.max(u32::try_from(sz.w).unwrap_or(0));
@@ -3014,8 +3014,8 @@ pub fn build_poll_attachment(
         poll_hash: poll.hash,
         solution,
         solution_entities,
-        attached_media,
-        solution_media,
+        attached_media: attached_media.map(Box::new),
+        solution_media: solution_media.map(Box::new),
     }
 }
 

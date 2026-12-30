@@ -1152,7 +1152,8 @@ impl ChatViewModel {
     }
 
     pub(crate) fn on_create_poll(&self, draft: crangram_client::PollDraft) {
-        self.telegram.dispatch(ClientCommand::CreatePoll(draft));
+        self.telegram
+            .dispatch(ClientCommand::CreatePoll(Box::new(draft)));
     }
 
     pub(crate) fn on_send_contact(&self, draft: crangram_client::ContactShareDraft) {

@@ -1047,7 +1047,9 @@ pub(crate) fn on_poll_update(c: &mut TelegramClient, update: &types::UpdateMessa
         }
         if let Some(ref poll) = update.poll {
             let existing_attached = match &msg.attachment {
-                Some(MessageAttachment::Poll { attached_media, .. }) => attached_media.clone(),
+                Some(MessageAttachment::Poll { attached_media, .. }) => {
+                    attached_media.as_deref().cloned()
+                }
                 _ => None,
             };
             msg.attachment = Some(build_poll_attachment(
@@ -1079,7 +1081,8 @@ pub(crate) fn on_poll_update(c: &mut TelegramClient, update: &types::UpdateMessa
                     .map_or_else(Vec::new, |ents| crate::updates::parse_entities(sol, ents));
             }
             if let Some(ref media) = update.results.solution_media {
-                *solution_media = crate::updates::extract_poll_embedded_media(media.as_ref());
+                *solution_media =
+                    crate::updates::extract_poll_embedded_media(media.as_ref()).map(Box::new);
             }
             if let Some(ref res_list) = update.results.results {
                 for opt in options.iter_mut() {

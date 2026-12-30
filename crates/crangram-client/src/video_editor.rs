@@ -378,7 +378,7 @@ pub(crate) fn prepare_video(
         .tracks()
         .iter()
         .find(|t| t.kind == TrackKind::Video && t.enabled)
-        .ok_or(err_kind.clone())?;
+        .ok_or_else(|| err_kind.clone())?;
     let valid_codec = !muted_gif || matches!(video_track.codec, Codec::H264 { .. });
     if input.is_fragmented()
         || !valid_codec
@@ -403,7 +403,7 @@ pub(crate) fn prepare_video(
         budget = budget.checked_sub(size).ok_or(MediaEditError::TooLarge)?;
         let data = source
             .get(start..start.saturating_add(size))
-            .ok_or(err_kind.clone())?;
+            .ok_or_else(|| err_kind.clone())?;
         let cts_offset = i32::try_from(sample.cts_offset).map_err(|_| err_kind.clone())?;
         all_video.push(VideoSampleRecord {
             pts_ticks,
@@ -481,14 +481,14 @@ pub(crate) fn prepare_video(
     }
 
     // 2. Pure-Rust H.264 bitstream recompression (NAL SEI/filler stripping + GOP/temporal thinning).
-    if spec.quality != MediaQuality::Original {
-        if let Codec::H264 { config, .. } = &video_track.codec {
-            let len_size = usize::from(config.nal_length_size.clamp(1, 4));
-            for sample in &mut selected {
-                sample.data = strip_h264_non_vcl_nals(&sample.data, len_size);
-            }
-            selected = thin_video_samples(selected, spec.quality);
+    if spec.quality != MediaQuality::Original
+        && let Codec::H264 { config, .. } = &video_track.codec
+    {
+        let len_size = usize::from(config.nal_length_size.clamp(1, 4));
+        for sample in &mut selected {
+            sample.data = strip_h264_non_vcl_nals(&sample.data, len_size);
         }
+        selected = thin_video_samples(selected, spec.quality);
     }
 
     // 3. Remux video (+ matching audio slice when not MutedGif) into a fresh MP4 container.
@@ -538,64 +538,59 @@ pub(crate) fn prepare_video(
     let out_end_ms = snapped_start_ms.saturating_add(out_duration_ms);
 
     // Copy synchronized audio samples when keeping sound.
-    if !muted_gif {
-        if let Some(audio_track) = input.tracks().iter().find(|t| {
+    if !muted_gif
+        && let Some(audio_track) = input.tracks().iter().find(|t| {
             t.kind == TrackKind::Audio && t.enabled && t.sample_count > 0 && t.timescale > 0
-        }) {
-            let audio_start_ticks = ms_to_ticks(snapped_start_ms, audio_track.timescale);
-            let audio_end_ticks = ms_to_ticks(out_end_ms, audio_track.timescale);
-            let mut audio_samples = Vec::new();
-            let mut audio_pts = 0u64;
-            for sample in input
-                .samples(audio_track.id)
-                .map_err(|_| err_kind.clone())?
-            {
-                let end_of_sample = audio_pts.saturating_add(u64::from(sample.duration));
-                if end_of_sample > audio_start_ticks && audio_pts < audio_end_ticks {
-                    let start = usize::try_from(sample.offset).map_err(|_| err_kind.clone())?;
-                    let size = sample.size as usize;
-                    if let Some(slice) = source.get(start..start.saturating_add(size)) {
-                        audio_samples.push((
-                            slice,
-                            sample.duration,
-                            sample.cts_offset,
-                            sample.is_sync,
-                        ));
-                    }
+        })
+    {
+        let audio_start_ticks = ms_to_ticks(snapped_start_ms, audio_track.timescale);
+        let audio_end_ticks = ms_to_ticks(out_end_ms, audio_track.timescale);
+        let mut audio_samples = Vec::new();
+        let mut audio_pts = 0u64;
+        for sample in input
+            .samples(audio_track.id)
+            .map_err(|_| err_kind.clone())?
+        {
+            let end_of_sample = audio_pts.saturating_add(u64::from(sample.duration));
+            if end_of_sample > audio_start_ticks && audio_pts < audio_end_ticks {
+                let start = usize::try_from(sample.offset).map_err(|_| err_kind.clone())?;
+                let size = sample.size as usize;
+                if let Some(slice) = source.get(start..start.saturating_add(size)) {
+                    audio_samples.push((slice, sample.duration, sample.cts_offset, sample.is_sync));
                 }
-                audio_pts = end_of_sample;
             }
-            if !audio_samples.is_empty() {
-                let audio_out_id = output
-                    .add_track(TrackConfig {
-                        kind: TrackKind::Audio,
-                        timescale: audio_track.timescale,
-                        language: audio_track.language.clone(),
-                        handler_name: String::new(),
-                        codec: audio_track.codec.clone(),
-                        width: 0.0,
-                        height: 0.0,
-                        edit_list: if trimmed {
-                            Vec::new()
-                        } else {
-                            audio_track.edit_list.clone()
+            audio_pts = end_of_sample;
+        }
+        if !audio_samples.is_empty() {
+            let audio_out_id = output
+                .add_track(TrackConfig {
+                    kind: TrackKind::Audio,
+                    timescale: audio_track.timescale,
+                    language: audio_track.language.clone(),
+                    handler_name: String::new(),
+                    codec: audio_track.codec.clone(),
+                    width: 0.0,
+                    height: 0.0,
+                    edit_list: if trimmed {
+                        Vec::new()
+                    } else {
+                        audio_track.edit_list.clone()
+                    },
+                })
+                .map_err(|_| err_kind.clone())?;
+            for (data, duration, cts_offset, is_sync) in audio_samples {
+                let cts = i32::try_from(cts_offset).map_err(|_| err_kind.clone())?;
+                output
+                    .write_sample(
+                        audio_out_id,
+                        &SampleInput {
+                            data,
+                            duration,
+                            cts_offset: cts,
+                            is_sync,
                         },
-                    })
+                    )
                     .map_err(|_| err_kind.clone())?;
-                for (data, duration, cts_offset, is_sync) in audio_samples {
-                    let cts = i32::try_from(cts_offset).map_err(|_| err_kind.clone())?;
-                    output
-                        .write_sample(
-                            audio_out_id,
-                            &SampleInput {
-                                data,
-                                duration,
-                                cts_offset: cts,
-                                is_sync,
-                            },
-                        )
-                        .map_err(|_| err_kind.clone())?;
-                }
             }
         }
     }

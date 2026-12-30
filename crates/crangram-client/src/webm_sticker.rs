@@ -22,12 +22,12 @@ const MAX_FRAME_DURATION_MS: u32 = 5_000;
 const ID_EBML: u32 = 0x1A45_DFA3;
 const ID_SEGMENT: u32 = 0x1853_8067;
 const ID_INFO: u32 = 0x1549_A966;
-const ID_TIMECODE_SCALE: u32 = 0x2AD7_B1;
+const ID_TIMECODE_SCALE: u32 = 0x002A_D7B1;
 const ID_TRACKS: u32 = 0x1654_AE6B;
 const ID_TRACK_ENTRY: u32 = 0xAE;
 const ID_TRACK_NUMBER: u32 = 0xD7;
 const ID_TRACK_TYPE: u32 = 0x83;
-const ID_DEFAULT_DURATION: u32 = 0x23E3_83;
+const ID_DEFAULT_DURATION: u32 = 0x0023_E383;
 const ID_CODEC_ID: u32 = 0x86;
 const ID_VIDEO: u32 = 0xE0;
 const ID_ALPHA_MODE: u32 = 0x53C0;
@@ -338,7 +338,7 @@ fn parse_track_entry(entry: &[u8]) -> Result<TrackMeta, WebmStickerError> {
             }
             ID_CODEC_ID => {
                 if let Ok(text) = core::str::from_utf8(payload) {
-                    meta.codec_id = text.trim_end_matches('\0').to_owned();
+                    text.trim_end_matches('\0').clone_into(&mut meta.codec_id);
                 }
             }
             ID_VIDEO => parse_video_settings(payload, &mut meta.alpha_mode)?,

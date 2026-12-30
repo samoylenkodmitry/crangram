@@ -894,9 +894,9 @@ pub enum MessageAttachment {
         /// Rich formatting spans decoded from `PollResults.solution_entities`.
         solution_entities: Vec<TextSpan>,
         /// Optional media attached to the poll question (`messageMediaPoll.attached_media`).
-        attached_media: Option<PollEmbeddedMedia>,
+        attached_media: Option<Box<PollEmbeddedMedia>>,
         /// Optional media attached to the quiz explanation (`pollResults.solution_media`).
-        solution_media: Option<PollEmbeddedMedia>,
+        solution_media: Option<Box<PollEmbeddedMedia>>,
     },
     /// Collaborative checklist (`messageMediaToDo`, `B06`).
     Checklist {
@@ -3139,7 +3139,7 @@ pub enum ClientCommand {
         options: Vec<Vec<u8>>,
     },
     /// Creates and sends a new poll or quiz message (`messages.sendMedia`).
-    CreatePoll(crate::PollDraft),
+    CreatePoll(Box<crate::PollDraft>),
     /// Closes an active poll (`messages.editMessage` with `Poll.closed = true`).
     ClosePoll {
         /// Owning chat.

@@ -2742,7 +2742,7 @@ impl TelegramClient {
                 message_id,
                 options,
             } => messaging::handle_vote_poll(self, chat, message_id, options),
-            ClientCommand::CreatePoll(draft) => polls::handle_create_poll(self, draft),
+            ClientCommand::CreatePoll(draft) => polls::handle_create_poll(self, *draft),
             ClientCommand::ClosePoll { chat, message_id } => {
                 polls::handle_close_poll(self, chat, message_id);
             }

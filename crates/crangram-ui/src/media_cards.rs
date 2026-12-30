@@ -1333,7 +1333,7 @@ fn PollEmbeddedMediaPreview(
     {
         let prefix = format!("poll-{slot_key}-{}-{message_id}", chat.stable_key());
         let request = ImageRequest::bytes(content_image_key(&prefix, bytes), bytes.to_arc());
-        let alt = label.clone();
+        let alt = label;
         Column(
             Modifier::empty()
                 .fill_max_width()

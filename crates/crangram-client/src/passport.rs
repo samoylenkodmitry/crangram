@@ -375,10 +375,8 @@ pub fn parse_passport_deep_link(uri: &str) -> Option<PassportAuthRequest> {
                     nonce = Some(v);
                 }
             }
-            "callback_url" => {
-                if !v.is_empty() {
-                    callback_url = Some(v);
-                }
+            "callback_url" if !v.is_empty() => {
+                callback_url = Some(v);
             }
             _ => {}
         }

@@ -89,7 +89,12 @@ pub fn aes256_cbc_encrypt(
     let cipher = Aes256::new(key.into());
     let mut out = vec![0u8; plaintext.len()];
     let mut prev = *iv;
-    for (src, dst) in plaintext.chunks_exact(16).zip(out.chunks_exact_mut(16)) {
+    for (src, dst) in plaintext
+        .as_chunks::<16>()
+        .0
+        .iter()
+        .zip(out.as_chunks_mut::<16>().0.iter_mut())
+    {
         let mut block = [0u8; 16];
         for i in 0..16 {
             block[i] = src[i] ^ prev[i];
@@ -113,14 +118,18 @@ pub fn aes256_cbc_decrypt(
     let cipher = Aes256::new(key.into());
     let mut out = vec![0u8; ciphertext.len()];
     let mut prev = *iv;
-    for (src, dst) in ciphertext.chunks_exact(16).zip(out.chunks_exact_mut(16)) {
-        let mut block = [0u8; 16];
-        block.copy_from_slice(src);
+    for (src, dst) in ciphertext
+        .as_chunks::<16>()
+        .0
+        .iter()
+        .zip(out.as_chunks_mut::<16>().0.iter_mut())
+    {
+        let mut block = *src;
         cipher.decrypt_block((&mut block).into());
         for i in 0..16 {
             dst[i] = block[i] ^ prev[i];
         }
-        prev.copy_from_slice(src);
+        prev = *src;
     }
     Ok(out)
 }
