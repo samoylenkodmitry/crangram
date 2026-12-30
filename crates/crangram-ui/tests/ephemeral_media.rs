@@ -182,3 +182,36 @@ fn voice_recording_ephemeral_toggle_sends_one_time_voice_in_private_chat() {
             .any(|cmd| matches!(cmd, ClientCommand::StopAndSendVoiceRecording { .. }))
     );
 }
+
+#[test]
+fn saved_messages_and_bots_have_no_disappearing_media_controls() {
+    let crangram_client::ChatId::User(user_id) = CHAT else {
+        panic!("private chat")
+    };
+    for saved in [true, false] {
+        let mut snap = conversation();
+        if saved {
+            snap.profile = Some(crangram_client::AccountProfile {
+                user_id,
+                ..Default::default()
+            });
+        } else {
+            snap.bot_chat.is_bot_chat = true;
+        }
+        let mut robot = render(snap.clone(), |_| {});
+        assert!(robot.find_by_tag("composer-attach-btn").click());
+        robot.wait_for_motion();
+        assert!(!robot.find_by_tag("composer-ephemeral-toggle").exists());
+        assert!(!robot.find_by_tag("composer-photo-timer").exists());
+        if saved {
+            assert!(!robot.find_by_tag("composer-silent-toggle").exists());
+            robot.find_by_text("Set reminder").assert_exists();
+        }
+        drop(robot);
+        snap.recording_voice = true;
+        snap.recording_secs = 4;
+        let mut robot = render(snap, |_| {});
+        robot.find_by_tag("voice-record-send-btn").assert_exists();
+        assert!(!robot.find_by_tag("voice-ephemeral-toggle").exists());
+    }
+}

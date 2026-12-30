@@ -28,6 +28,12 @@ pub(crate) fn cache_key(chat: ChatId, message_id: i64) -> String {
     format!("ephemeral_{}_{message_id}", chat.stable_key())
 }
 
+fn can_receive(c: &TelegramClient, chat: ChatId) -> bool {
+    let is_bot =
+        matches!(chat, ChatId::User(id) if c.users.get(&id).is_some_and(|user| user.is_bot));
+    chat.is_other_user(c.session.user_id) && !is_bot
+}
+
 pub(crate) fn handle_send_media(c: &mut TelegramClient, send: EphemeralMediaSend) {
     let EphemeralMediaSend {
         chat,
@@ -44,7 +50,7 @@ pub(crate) fn handle_send_media(c: &mut TelegramClient, send: EphemeralMediaSend
         c.mark_dirty_slices(DirtySlices::BANNER);
         return;
     }
-    if !matches!(chat, ChatId::User(_)) {
+    if !can_receive(c, chat) {
         c.status_banner = Some("View-once media is only available in private chats".to_owned());
         c.mark_dirty_slices(DirtySlices::BANNER);
         return;
@@ -139,20 +145,20 @@ pub(crate) fn handle_stop_and_send_voice(
     chat: ChatId,
     mode: EphemeralMediaMode,
 ) {
-    let Some(pcm) = super::voice_recorder::take_recorded_pcm(c) else {
-        return;
-    };
     if !mode.is_ephemeral() {
         c.status_banner = Some("Select view-once mode for one-time voice messages".to_owned());
         c.mark_dirty();
         return;
     }
-    if !matches!(chat, ChatId::User(_)) {
+    if !can_receive(c, chat) {
         c.status_banner =
             Some("One-time voice messages are only available in private chats".to_owned());
         c.mark_dirty();
         return;
     }
+    let Some(pcm) = super::voice_recorder::take_recorded_pcm(c) else {
+        return;
+    };
     if pcm.is_empty() {
         c.mark_dirty();
         return;

@@ -4006,11 +4006,12 @@ pub(crate) fn ComposerArea(
         && !chat_id.is_secret()
         && !matches!(composer_mode, ComposerMode::Edit { .. });
     let can_schedule = scheduling_available && !pending;
-    let reminders = vm
+    let owner = vm
         .get()
         .account()
         .collectAsStateWithLifecycle()
-        .read(|me| chat_id.is_saved_messages(me.as_ref().map(|p| p.user_id)));
+        .read(|me| me.as_ref().map(|p| p.user_id));
+    let reminders = chat_id.is_saved_messages(owner);
     let scheduled_attachment = scheduling_available && delivery_mode.schedule_date().is_some();
     let when_online = vm
         .get()
@@ -4132,6 +4133,7 @@ pub(crate) fn ComposerArea(
         .collectAsStateWithLifecycle()
         .get();
     let bot_chat = vm.get().bot_chat().collectAsStateWithLifecycle().get();
+    let can_expire = chat_id.is_other_user(owner) && !bot_chat.is_bot_chat;
     let has_messages = !vm
         .get()
         .ui_state()
@@ -4266,7 +4268,7 @@ pub(crate) fn ComposerArea(
                             .ephemeral_mode()
                             .collectAsStateWithLifecycle()
                             .get();
-                        let private_chat = schedule_enabled && matches!(chat_id, ChatId::User(_));
+                        let private_chat = schedule_enabled && can_expire;
                         let disappearing = private_chat && expiry.is_ephemeral();
                         if !disappearing {
                             ComposerFormatStrip(
@@ -4278,7 +4280,9 @@ pub(crate) fn ComposerArea(
                                         show_attach.set(false);
                                     })
                                 }),
-                                Callback::new(move || vm.get().on_toggle_silent_send()),
+                                (!reminders).then(|| {
+                                    Callback::new(move || vm.get().on_toggle_silent_send())
+                                }),
                                 palette,
                             );
                         }
@@ -4942,6 +4946,16 @@ fn RecordingBar(
     palette: CrangramPalette,
     vm: Handle<ChatViewModel>,
 ) {
+    let owner = vm
+        .get()
+        .account()
+        .collectAsStateWithLifecycle()
+        .read(|me| me.as_ref().map(|p| p.user_id));
+    let is_bot = vm
+        .get()
+        .bot_chat()
+        .collectAsStateWithLifecycle()
+        .read(|state| state.is_bot_chat);
     let vr = recording.voice_recorder;
     let phase = vr.phase;
     let locked = vr.locked;
@@ -5106,7 +5120,7 @@ fn RecordingBar(
                             move || vm.get().on_toggle_voice_recording_preview(),
                         );
                     }
-                    if matches!(chat_id, ChatId::User(_)) {
+                    if chat_id.is_other_user(owner) && !is_bot {
                         let eph_mode = vm.get().voice_expiry().collectAsStateWithLifecycle().get();
                         crate::ephemeral_media_view::EphemeralVoiceTogglePill(
                             eph_mode,

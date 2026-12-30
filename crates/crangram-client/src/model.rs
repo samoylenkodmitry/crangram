@@ -305,6 +305,12 @@ impl ChatId {
         matches!(self, Self::User(id) if owner == Some(id))
     }
 
+    /// Whether this peer is a user other than the current account.
+    #[must_use]
+    pub fn is_other_user(self, owner: Option<i64>) -> bool {
+        matches!(self, Self::User(_)) && !self.is_saved_messages(owner)
+    }
+
     /// Stable numeric key for UI list keys and maps.
     pub const fn stable_key(self) -> i64 {
         match self {

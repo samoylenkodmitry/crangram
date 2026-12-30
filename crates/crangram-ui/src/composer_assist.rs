@@ -346,7 +346,7 @@ pub(crate) fn ComposerFormatStrip(
     composer_state: TextFieldState,
     delivery_mode: SendDeliveryMode,
     on_set_delivery: Option<crate::widgets::IdCallback>,
-    on_toggle_silent: Callback,
+    on_toggle_silent: Option<Callback>,
     palette: CrangramPalette,
 ) {
     let silent = delivery_mode == SendDeliveryMode::Silent;
@@ -388,45 +388,46 @@ pub(crate) fn ComposerFormatStrip(
                     },
                 );
             }
-            let toggle = on_toggle_silent.clone();
-            let bg = if silent {
-                palette.accent_soft
-            } else {
-                palette.surface
-            };
-            let fg: Color = if silent {
-                palette.accent_text
-            } else {
-                palette.text_secondary
-            };
-            Row(
-                Modifier::empty()
-                    .height_in(30.0, f32::INFINITY)
-                    .background(bg)
-                    .rounded_corners(8.0)
-                    .clickable(move |_: Point| toggle.call())
-                    .padding_symmetric(10.0, 5.0)
-                    .test_tag("composer-silent-toggle"),
-                RowSpec::new()
-                    .horizontal_arrangement(LinearArrangement::SpacedBy(5.0))
-                    .vertical_alignment(VerticalAlignment::CenterVertically),
-                move || {
-                    VectorIcon(
-                        if silent {
-                            IconKind::Muted
-                        } else {
-                            IconKind::Speaker
-                        },
-                        fg,
-                        14.0,
-                    );
-                    Text(
-                        if silent { "Silent ON" } else { "Silent" },
-                        Modifier::empty(),
-                        text_style(12.0, FontWeight::SEMI_BOLD, fg),
-                    );
-                },
-            );
+            if let Some(toggle) = on_toggle_silent.clone() {
+                let bg = if silent {
+                    palette.accent_soft
+                } else {
+                    palette.surface
+                };
+                let fg: Color = if silent {
+                    palette.accent_text
+                } else {
+                    palette.text_secondary
+                };
+                Row(
+                    Modifier::empty()
+                        .height_in(30.0, f32::INFINITY)
+                        .background(bg)
+                        .rounded_corners(8.0)
+                        .clickable(move |_: Point| toggle.call())
+                        .padding_symmetric(10.0, 5.0)
+                        .test_tag("composer-silent-toggle"),
+                    RowSpec::new()
+                        .horizontal_arrangement(LinearArrangement::SpacedBy(5.0))
+                        .vertical_alignment(VerticalAlignment::CenterVertically),
+                    move || {
+                        VectorIcon(
+                            if silent {
+                                IconKind::Muted
+                            } else {
+                                IconKind::Speaker
+                            },
+                            fg,
+                            14.0,
+                        );
+                        Text(
+                            if silent { "Silent ON" } else { "Silent" },
+                            Modifier::empty(),
+                            text_style(12.0, FontWeight::SEMI_BOLD, fg),
+                        );
+                    },
+                );
+            }
             let Some(on_set_delivery) = &on_set_delivery else {
                 return;
             };
