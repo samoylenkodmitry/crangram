@@ -420,8 +420,8 @@ This audit compares **581 individual behaviors** in [Telegram’s official apps]
 | Queue an album for a contact’s return | Later PR | Eligible private chats offer When online. The client checks eligibility again after upload. | [UI](crates/crangram-ui/tests/album_composer.rs) · [Client](crates/crangram-client/tests/transfers/album_composer.rs) |
 | Retry an unconfirmed album | Later PR | The client keeps the photos and date until Telegram confirms each item in the original thread. Check the queue before retrying. | [Client](crates/crangram-client/tests/transfers/album_composer.rs) |
 | Schedule a new single attachment | Partial | Photos, files, edited images and video notes keep their delivery time through upload. Telegram confirmations and device delivery still need a live check. | [Picker](crates/crangram-ui/tests/composer/file_picker.rs) [Editor](crates/crangram-ui/tests/media_editor.rs) [Video note](crates/crangram-ui/tests/voice_recorder.rs) [Upload](crates/crangram-client/tests/transfers/offline_composer/media.rs) |
-| Pick a delivery time in the local time zone | Gap | The current scheduler uses UTC. The user needs local time and an unambiguous date. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
-| Schedule across a time zone change | Device | Verify local time conversion across daylight saving changes. | [UI](crates/crangram-ui/tests/scheduled_outbox.rs) |
+| Pick a delivery time in the local time zone | Tested | The picker and outbox show the UTC offset at delivery. The client sends the corresponding Unix timestamp. | [UI](crates/crangram-ui/tests/schedule_local.rs) |
+| Schedule across a time zone change | Device | Offline tests cover skipped times and both occurrences of a repeated hour. Real devices still need a time zone change during scheduling. | [UI](crates/crangram-ui/tests/schedule_local.rs) |
 | Set a reminder in Saved Messages | Unverified | Check reminder labels and delivery to the current account. | — |
 
 </details>
