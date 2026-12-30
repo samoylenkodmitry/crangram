@@ -419,3 +419,27 @@ fn playback_finishes_once_on_the_asset_clock_or_skips_invalid_and_reduced_motion
         assert!(robot.find_by_tag("msg-effect-10").click());
     }
 }
+
+#[test]
+fn a_remote_effect_change_updates_the_open_composer_without_rewriting_the_draft() {
+    let mut snapshot = selected_effect();
+    snapshot.dialogs[0].draft = Some("A private draft".into());
+    let mut plain = snapshot.clone();
+    plain.effects_dice_emoji.selected_effect_id = None;
+    let updates = coroflow::MutableStateFlow::new(plain.clone());
+    let commands = crangram_ui::PreviewCommands::new(|cmd| {
+        assert!(!matches!(
+            cmd,
+            ClientCommand::SelectMessageEffect(_) | ClientCommand::SaveDraft { .. }
+        ));
+    })
+    .with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(plain.clone(), commands, None);
+    assert!(!robot.find_by_tag("composer-remove-effect").exists());
+    updates.set(snapshot);
+    robot.wait_for_motion();
+    robot.find_by_text("🍀 Message effect").assert_exists();
+    updates.set(plain);
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("composer-remove-effect").exists());
+}

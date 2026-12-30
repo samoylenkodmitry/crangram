@@ -1122,3 +1122,113 @@ fn replay_requests_the_animation_or_premium_thumb_and_ignores_obsolete_completio
             .is_none()
     );
 }
+
+fn effect_draft(date: i32, effect: Option<i64>) -> enums::DraftMessage {
+    enums::DraftMessage::DraftMessage(Box::new(types::DraftMessage {
+        date,
+        message: "A private draft".into(),
+        invert_media: false,
+        no_webpage: false,
+        reply_to: None,
+        entities: None,
+        media: None,
+        effect,
+        suggested_post: None,
+        rich_message: None,
+        ai_style: None,
+    }))
+}
+
+#[test]
+fn private_drafts_restore_effects_and_sync_a_change_without_echoing_server_updates() {
+    use crangram_tl::api::functions::messages::SaveDraft;
+    let writes = Arc::new(Mutex::new(Vec::new()));
+    let saved = Arc::clone(&writes);
+    let mut app = SignedIn::new(move |query| {
+        if let Ok(req) = GetDialogs::from_bytes(query)
+            && req.folder_id != Some(1)
+        {
+            let Reply::Result(raw) = dialogs_reply() else {
+                panic!("dialog")
+            };
+            let mut dialogs = types::messages::Dialogs::from_bytes(&raw).expect("dialogs");
+            if let enums::Dialog::Dialog(dialog) = &mut dialogs.dialogs[0] {
+                dialog.draft = Some(effect_draft(10, Some(FREE_EFFECT_ID)));
+            }
+            return Reply::Result(dialogs.to_bytes());
+        }
+        if GetAvailableEffects::from_bytes(query).is_ok() {
+            return playback_catalog(32);
+        }
+        if let Ok(req) = SaveDraft::from_bytes(query) {
+            lock(&saved).push((req.message, req.effect));
+            return Reply::Result(true.to_bytes());
+        }
+        Reply::Silence
+    });
+    let chat = ChatId::User(PEER_USER_ID);
+    assert!(app.tick_until(|c| !c.snapshot_ref().dialogs.is_empty()));
+    app.client.dispatch(ClientCommand::OpenChat(Some(chat)));
+    assert!(app.tick_until(
+        |c| c.snapshot_ref().effects_dice_emoji.selected_effect_id == Some(FREE_EFFECT_ID)
+    ));
+    assert!(lock(&writes).is_empty());
+    let change = |date, effect| {
+        types::UpdateShort {
+            update: enums::Update::DraftMessage(Box::new(types::UpdateDraftMessage {
+                peer: enums::Peer::User(types::PeerUser {
+                    user_id: PEER_USER_ID,
+                }),
+                draft: effect_draft(date, effect),
+                top_msg_id: None,
+                saved_peer_id: None,
+            })),
+            date,
+        }
+        .to_bytes()
+    };
+    app.deliver(change(9, None));
+    assert_eq!(
+        app.client
+            .snapshot_ref()
+            .effects_dice_emoji
+            .selected_effect_id,
+        Some(FREE_EFFECT_ID)
+    );
+    app.deliver(change(12, None));
+    assert!(
+        app.client
+            .snapshot_ref()
+            .effects_dice_emoji
+            .selected_effect_id
+            .is_none()
+    );
+    app.deliver(change(11, Some(FREE_EFFECT_ID)));
+    assert!(
+        app.client
+            .snapshot_ref()
+            .effects_dice_emoji
+            .selected_effect_id
+            .is_none()
+    );
+    assert!(lock(&writes).is_empty());
+    app.client
+        .dispatch(ClientCommand::SelectMessageEffect(Some(FREE_EFFECT_ID)));
+    assert!(app.tick_until(|_| !lock(&writes).is_empty()));
+    app.client.dispatch(ClientCommand::SaveDraft {
+        chat,
+        text: "A longer draft".into(),
+    });
+    assert!(app.tick_until(|_| lock(&writes).len() >= 2));
+    app.client
+        .dispatch(ClientCommand::SelectMessageEffect(None));
+    assert!(app.tick_until(|_| lock(&writes).len() >= 3));
+    assert_eq!(
+        *lock(&writes),
+        [
+            ("A private draft".to_owned(), Some(FREE_EFFECT_ID)),
+            ("A longer draft".to_owned(), Some(FREE_EFFECT_ID)),
+            ("A longer draft".to_owned(), None),
+        ]
+    );
+}

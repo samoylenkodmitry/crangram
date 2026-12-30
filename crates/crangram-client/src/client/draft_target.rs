@@ -218,17 +218,47 @@ impl DraftTarget {
     }
 
     // A list page can arrive after a live update or an unconfirmed local change.
-    pub(super) fn seed_preview(self, c: &mut TelegramClient, draft: Option<&enums::DraftMessage>) {
+    pub(super) fn seed_options(self, c: &mut TelegramClient, draft: Option<&enums::DraftMessage>) {
         if c.draft_versions.contains_key(&self) {
             return;
         }
         let preference = match draft {
             Some(enums::DraftMessage::DraftMessage(body)) => {
+                c.draft_versions.entry(self).or_default().date = Some(body.date);
                 DraftPreviewPreference::from_draft(body)
             }
             _ => DraftPreviewPreference::Automatic,
         };
         self.change_preview(c, preference);
+        if let Some(draft) = draft
+            && self.effect(c).is_none()
+        {
+            self.apply_effect(c, self.incoming_effect(draft));
+        }
+    }
+
+    fn effect(self, c: &TelegramClient) -> Option<i64> {
+        if self.topic_id.is_some() {
+            return None;
+        }
+        super::effects_dice_emoji::draft_effect(c, self.chat)
+    }
+
+    fn incoming_effect(self, draft: &enums::DraftMessage) -> Option<i64> {
+        if self.topic_id.is_none()
+            && matches!(self.chat, ChatId::User(_))
+            && let enums::DraftMessage::DraftMessage(body) = draft
+            && !body.message.is_empty()
+        {
+            return body.effect;
+        }
+        None
+    }
+
+    fn apply_effect(self, c: &mut TelegramClient, effect: Option<i64>) {
+        if self.topic_id.is_none() {
+            super::effects_dice_emoji::set_draft_effect(c, self.chat, effect);
+        }
     }
 
     fn change_preview(self, c: &mut TelegramClient, preference: DraftPreviewPreference) -> bool {
@@ -268,6 +298,10 @@ impl DraftTarget {
         {
             return;
         }
+        self.sync_options(c);
+    }
+
+    pub(super) fn sync_options(self, c: &mut TelegramClient) {
         if let Some(existing_text) = self.text(c)
             && !existing_text.is_empty()
             && !self.chat.is_secret()
@@ -292,9 +326,12 @@ impl DraftTarget {
                 &parsed.entities,
                 |uid| c.input_user_for(uid),
             );
-            if let Some(req) =
+            if let Some(mut req) =
                 self.cloud_request_with_options(peer, parsed.text, entities, preference)
             {
+                if !req.message.is_empty() {
+                    req.effect = self.effect(c);
+                }
                 c.send_rpc_tracked(&req, PendingRpc::SaveDraft(write));
             }
         }
@@ -332,6 +369,9 @@ impl DraftTarget {
         if !self.store(c, &text) {
             return;
         }
+        if text.is_empty() {
+            self.apply_effect(c, None);
+        }
         let parsed = crate::parse_markdown(&text);
         if self.preview_preference(c) != DraftPreviewPreference::Automatic
             && crate::preview_links(&parsed.text, &parsed.entities).is_empty()
@@ -345,6 +385,7 @@ impl DraftTarget {
 
     pub(super) fn clear(self, c: &mut TelegramClient) {
         self.store(c, "");
+        self.apply_effect(c, None);
         self.store_preview(c, DraftPreviewPreference::Automatic);
         if let Some(version) = c.draft_versions.get_mut(&self) {
             version.revision += 1;
@@ -378,7 +419,9 @@ impl DraftTarget {
             Some(id) => c.topic_drafts.contains_key(&(key, id)),
             None => c.drafts.contains_key(&key),
         };
+        let effect = target.incoming_effect(&update.draft);
         let matching = target.text(c).unwrap_or_default() == text
+            && target.effect(c) == effect
             && target.preview_preference(c) == incoming_pref;
         let version = c.draft_versions.entry(target).or_insert_with(|| Version {
             unsynced: cached,
@@ -398,6 +441,7 @@ impl DraftTarget {
         } else if !version.unsynced {
             target.store(c, text);
             target.store_preview(c, incoming_pref);
+            target.apply_effect(c, effect);
         }
     }
 
