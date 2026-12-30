@@ -33,6 +33,7 @@ mod community_discovery_dialog;
 mod composer_assist;
 mod composer_preview;
 mod contacts_manage_ui;
+mod contacts_sync_effects;
 mod data;
 mod deep_link_sheet;
 mod desktop_host_ui;
@@ -70,6 +71,7 @@ mod instant_view_sheet;
 mod invite_links_dialog;
 mod list_actions;
 mod live_glass;
+mod live_location_effects;
 mod location_contact_dialog;
 mod location_map_picker;
 mod look_picker;
@@ -127,9 +129,12 @@ mod transcribe_translate_ui;
 mod unread_alerts_overlay;
 mod verification_form;
 mod wallpaper;
+mod watch_companion_effects;
+mod watch_companion_ui;
 mod widgets;
 
 pub use app::CrangramApp;
 pub use photo_request::photo_request;
 #[cfg(feature = "preview")]
 pub use preview::{CrangramPreview, PreviewCommands, PreviewOverlays};
+pub use watch_companion_ui::WatchCompanionApp;

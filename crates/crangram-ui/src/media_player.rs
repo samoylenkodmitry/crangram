@@ -28,14 +28,15 @@ use cranpose::{
 };
 #[cfg(feature = "video")]
 use cranpose::{
-    LaunchedEffect,
+    LaunchedEffect, PlayerDisplayMode,
     prelude::{
         AudioPlayerBar, AudioPlayerSpec, Brush, Canvas, ContentFrame, Key, KeyEventType,
         MediaPlayback, PlayMedia, PlaybackNotice, Point, Stroke, StrokeCap, UnhandledKeyEvents,
-        VideoPlayer, VideoPlayerSpec, mutableStateOf, rememberKeyed, rememberMuteButtonState,
-        rememberPlayPauseButtonState, rememberPlaybackSpeedState, rememberPlaybackStatus,
-        rememberPlaybackTimeline, rememberPlayer, rememberPlayerWith,
+        VideoPlayer, VideoPlayerSpec, mutableStateOf, rememberKeyed, rememberMutableStateOf,
+        rememberMuteButtonState, rememberPlayPauseButtonState, rememberPlaybackSpeedState,
+        rememberPlaybackStatus, rememberPlaybackTimeline, rememberPlayer, rememberPlayerWith,
     },
+    rememberPictureInPictureButtonState, request_player_display_mode,
 };
 use cranpose_coroflow::{Handle, StateFlowCollect};
 #[cfg(feature = "video")]
@@ -239,12 +240,52 @@ pub(crate) fn VideoPlayerSlot(media_vm: Handle<MediaPlayerViewModel>, palette: C
     let rotation = state.video_rotation;
     let captions_enabled = state.video_captions_enabled;
     let quality = state.video_quality;
-    if state.video_display_mode == VideoDisplayMode::PictureInPicture {
+    let want_pip = state.video_display_mode == VideoDisplayMode::PictureInPicture;
+
+    #[cfg(feature = "video")]
+    let system_pip_active = {
+        let pip_btn = rememberPictureInPictureButtonState();
+        let os_pip = pip_btn.is_in_picture_in_picture();
+        let os_supported = pip_btn.is_enabled();
+        let prev_os_pip = rememberMutableStateOf(|| false);
+        LaunchedEffect((want_pip, os_pip, os_supported), async move |_| {
+            let was_os_pip = prev_os_pip.get_non_reactive();
+            if was_os_pip && !os_pip && want_pip {
+                media_vm.get().on_expand_video_from_pip();
+            } else if os_supported && want_pip && !os_pip {
+                drop(request_player_display_mode(
+                    PlayerDisplayMode::PictureInPicture,
+                ));
+            } else if os_supported && !want_pip && os_pip {
+                drop(request_player_display_mode(PlayerDisplayMode::Normal));
+            }
+            prev_os_pip.set(os_pip);
+        });
+        DisposableEffect((), |scope| {
+            scope.on_dispose(|| {
+                if cranpose::player_display_mode() == PlayerDisplayMode::PictureInPicture {
+                    drop(request_player_display_mode(PlayerDisplayMode::Normal));
+                }
+            })
+        });
+        os_supported && os_pip
+    };
+    #[cfg(not(feature = "video"))]
+    let system_pip_active = false;
+
+    let pip_surface = if system_pip_active {
+        PipHostSurface::SystemWindow
+    } else {
+        PipHostSurface::InAppOverlay
+    };
+
+    if want_pip {
         VideoPipMiniPlayer(
             video,
             rotation,
             captions_enabled,
             quality,
+            pip_surface,
             media_vm,
             palette,
         );
@@ -452,12 +493,19 @@ fn VideoControlsBar(
     );
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PipHostSurface {
+    InAppOverlay,
+    SystemWindow,
+}
+
 #[composable]
 fn VideoPipMiniPlayer(
     video: ActiveVideo,
     rotation: VideoRotation,
     captions_enabled: bool,
     quality: VideoQualityPreset,
+    system_pip: PipHostSurface,
     media_vm: Handle<MediaPlayerViewModel>,
     palette: CrangramPalette,
 ) {
@@ -500,26 +548,45 @@ fn VideoPipMiniPlayer(
     #[cfg(not(feature = "video"))]
     let _ = (captions_enabled, quality);
 
+    let is_system_pip = system_pip == PipHostSurface::SystemWindow;
     Box(
-        Modifier::empty().fill_max_size().padding_each(
-            insets.left + 12.0,
-            insets.top + 12.0,
-            insets.right + 12.0,
-            insets.bottom + 72.0,
-        ),
-        BoxSpec::new().content_alignment(Alignment::BOTTOM_END),
+        if is_system_pip {
+            Modifier::empty()
+                .fill_max_size()
+                .background(Color::from_rgba_u8(6, 10, 15, 255))
+                .test_tag("video-system-pip-surface")
+        } else {
+            Modifier::empty().fill_max_size().padding_each(
+                insets.left + 12.0,
+                insets.top + 12.0,
+                insets.right + 12.0,
+                insets.bottom + 72.0,
+            )
+        },
+        BoxSpec::new().content_alignment(if is_system_pip {
+            Alignment::CENTER
+        } else {
+            Alignment::BOTTOM_END
+        }),
         move || {
             let title_card = title.clone();
             let thumb_card = thumb.clone();
             #[cfg(feature = "video")]
             let player_card = pip_player.clone();
             Column(
-                crate::glass::panel(
-                    Modifier::empty().width(248.0).test_tag("video-pip-overlay"),
-                    16.0,
-                    Color::from_rgba_u8(12, 18, 28, 232),
-                )
-                .padding(8.0),
+                if is_system_pip {
+                    Modifier::empty()
+                        .fill_max_size()
+                        .test_tag("video-pip-overlay")
+                        .padding(6.0)
+                } else {
+                    crate::glass::panel(
+                        Modifier::empty().width(248.0).test_tag("video-pip-overlay"),
+                        16.0,
+                        Color::from_rgba_u8(12, 18, 28, 232),
+                    )
+                    .padding(8.0)
+                },
                 ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(6.0)),
                 move || {
                     let thumb_frame = thumb_card.clone();
@@ -527,14 +594,25 @@ fn VideoPipMiniPlayer(
                     #[cfg(feature = "video")]
                     let player_frame = player_card.clone();
                     Box(
-                        Modifier::empty()
-                            .fill_max_width()
-                            .height(132.0)
-                            .clip_to_bounds()
-                            .graphics_layer(move || GraphicsLayer {
-                                rotation_z: angle,
-                                ..Default::default()
-                            }),
+                        if is_system_pip {
+                            Modifier::empty()
+                                .fill_max_width()
+                                .weight(1.0)
+                                .clip_to_bounds()
+                                .graphics_layer(move || GraphicsLayer {
+                                    rotation_z: angle,
+                                    ..Default::default()
+                                })
+                        } else {
+                            Modifier::empty()
+                                .fill_max_width()
+                                .height(132.0)
+                                .clip_to_bounds()
+                                .graphics_layer(move || GraphicsLayer {
+                                    rotation_z: angle,
+                                    ..Default::default()
+                                })
+                        },
                         BoxSpec::new().content_alignment(Alignment::CENTER),
                         move || {
                             #[cfg(feature = "video")]

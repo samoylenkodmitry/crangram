@@ -267,6 +267,7 @@ struct TelegramRepositoryInner {
     data_usage: MutableStateFlow<Arc<crangram_client::DataUsageSettingsState>>,
     proxy_diagnostics: MutableStateFlow<Arc<crangram_client::ProxyDiagnosticsState>>,
     data_portability: MutableStateFlow<Arc<crangram_client::DataPortabilityState>>,
+    watch_companion: MutableStateFlow<Arc<crangram_client::WatchCompanionState>>,
     messages: MutableStateFlow<MessagesSlice>,
     reactions: MutableStateFlow<ReactionsSlice>,
     call: MutableStateFlow<Option<VoipCallView>>,
@@ -349,6 +350,7 @@ impl TelegramRepository {
         let data_usage = Arc::new(client.snapshot_ref().data_usage.clone());
         let proxy_diagnostics = Arc::new(client.snapshot_ref().proxy_diagnostics.clone());
         let data_portability = Arc::new(client.snapshot_ref().data_portability.clone());
+        let watch_companion = Arc::new(client.snapshot_ref().watch_companion.clone());
         let messages = messages_slice_from(client.snapshot_ref());
         let reactions = reactions_slice_from(client.snapshot_ref());
         let call = client.snapshot_ref().active_call.clone();
@@ -416,6 +418,7 @@ impl TelegramRepository {
                 data_usage: MutableStateFlow::new(data_usage),
                 proxy_diagnostics: MutableStateFlow::new(proxy_diagnostics),
                 data_portability: MutableStateFlow::new(data_portability),
+                watch_companion: MutableStateFlow::new(watch_companion),
                 messages: MutableStateFlow::new(messages),
                 reactions: MutableStateFlow::new(reactions),
                 call: MutableStateFlow::new(call),
@@ -514,6 +517,7 @@ impl TelegramRepository {
                     initial.proxy_diagnostics.clone(),
                 )),
                 data_portability: MutableStateFlow::new(Arc::new(initial.data_portability.clone())),
+                watch_companion: MutableStateFlow::new(Arc::new(initial.watch_companion.clone())),
                 messages: MutableStateFlow::new(messages_slice_from(&initial)),
                 reactions: MutableStateFlow::new(reactions_slice_from(&initial)),
                 call: MutableStateFlow::new(initial.active_call.clone()),
@@ -700,6 +704,11 @@ impl TelegramRepository {
             self.inner
                 .channel_direct_messages
                 .set(Arc::new(snap.channel_direct_messages.clone()));
+        }
+        if dirty.intersects(DirtySlices::ACCOUNT_SETTINGS.union(DirtySlices::DIALOGS)) {
+            self.inner
+                .watch_companion
+                .set(Arc::new(snap.watch_companion.clone()));
         }
         if dirty.intersects(DirtySlices::ACCOUNT_SETTINGS) {
             self.inner
@@ -1064,6 +1073,10 @@ impl TelegramRepository {
 
     pub(crate) fn data_portability(&self) -> StateFlow<Arc<crangram_client::DataPortabilityState>> {
         self.inner.data_portability.as_state_flow()
+    }
+
+    pub(crate) fn watch_companion(&self) -> StateFlow<Arc<crangram_client::WatchCompanionState>> {
+        self.inner.watch_companion.as_state_flow()
     }
 
     pub(crate) fn messages(&self) -> StateFlow<MessagesSlice> {

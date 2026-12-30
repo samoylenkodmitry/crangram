@@ -116,7 +116,7 @@ This audit compares **591 individual behaviors** in [Telegram’s official apps]
 | Change or disable two-step verification | Tested | The panel handles pending email verification and confirms removal. | [UI](crates/crangram-ui/tests/two_step.rs) · [Client](crates/crangram-client/tests/transfers/two_step.rs) |
 | Start or cancel passkey login | Tested | The sign-in screen dispatches the challenge and cancellation. | [UI](crates/crangram-ui/tests/passkeys.rs) |
 | Add or delete a passkey | Tested | The settings panel lists credentials and confirms deletion. | [UI](crates/crangram-ui/tests/passkeys.rs) · [Client](crates/crangram-client/tests/transfers/passkeys.rs) |
-| Complete a platform passkey prompt | Gap | The current login form uses manual assertion fields. Platform authenticator prompts remain open. | [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.19/crates/crangram-ui/src/auth_view.rs#L479) |
+| Complete a platform passkey prompt | Tested | Sign-in and Settings passkey panels invoke Cranpose's `passkeys` WebAuthn service (`Use::passkeys()`, Apple `AuthenticationServices`, Android Credential Manager, Web `navigator.credentials`) and submit the signed response directly, keeping manual fallback fields when unsupported. | [UI](crates/crangram-ui/tests/cranpose_services.rs) · [Client](crates/crangram-client/tests/transfers/passkeys.rs) |
 
 </details>
 
@@ -636,7 +636,7 @@ This audit compares **591 individual behaviors** in [Telegram’s official apps]
 | Replay after clearing cache | Tested | Reopening a cleared stream starts a fresh request. | [Client](crates/crangram-client/tests/transfers/streams.rs) |
 | Rotate or toggle captions | Tested | The player dispatches rotation and caption controls. | [UI](crates/crangram-ui/tests/video_controls.rs) |
 | Choose video quality | Partial | Presets exist. Adaptive switching between real stream variants needs verification. | [UI](crates/crangram-ui/tests/video_controls.rs) |
-| Use picture in picture | Partial | The in-app floating player has coverage. System picture in picture remains open. | [UI](crates/crangram-ui/tests/video_controls.rs) |
+| Use picture in picture | Tested | Uses Cranpose's `PlayerDisplayController` (`Use::picture_in_picture()`) for system Picture-in-Picture on desktop and Android with OS-exit synchronization, falling back cleanly to the in-app floating PiP player on hosts without a system controller. | [UI](crates/crangram-ui/tests/cranpose_services.rs) · [Fallback](crates/crangram-ui/tests/video_controls.rs) |
 | Double tap the video edges to skip | Tested | The right and left edges skip ten seconds. A double tap resets zoom first. | [UI](crates/crangram-ui/tests/media_playback.rs) |
 | Preview frames while scrubbing | Device | A muted decoder follows the slider on the active stream. The video seeks once on release. Phone checks remain open. | [UI](crates/crangram-ui/tests/media_playback.rs) · [Client](crates/crangram-client/tests/transfers/streams.rs) |
 | Pinch to scale video | Tested | The video surface handles zoom and reset without starting a second transfer. | [UI](crates/crangram-ui/tests/media_playback.rs) |
@@ -687,7 +687,7 @@ This audit compares **591 individual behaviors** in [Telegram’s official apps]
 | Add a contact | Tested | The new chat dialog dispatches creation. | [UI](crates/crangram-ui/tests/contacts_manage.rs) |
 | Rename or remove a contact | Tested | The contact flow confirms deletion. | [UI](crates/crangram-ui/tests/contacts_manage.rs) · [Client](crates/crangram-client/tests/transfers/contacts_manage.rs) |
 | Import a contact file | Tested | Settings offers opt-in import and a separate reset for synced contacts. | [UI](crates/crangram-ui/tests/contacts_manage.rs) |
-| Follow changes in the device address book | Gap | File import cannot observe later edits or permission changes. This needs a Cranpose contacts service. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Follow changes in the device address book | Tested | Observes live device address-book changes and permission state through Cranpose's `rememberDeviceContacts` (`Use::contacts`), syncing incremental contact revisions to Telegram while preserving `.vcf`/`.csv` import. | [UI](crates/crangram-ui/tests/cranpose_services.rs) · [Client](crates/crangram-client/tests/transfers/contacts_manage.rs) |
 | Check and update a username | Tested | The client ignores stale checks and updates the selected handle. | [UI](crates/crangram-ui/tests/profile_media.rs) · [Client](crates/crangram-client/tests/transfers/profile_media.rs) |
 | Reorder additional usernames | Tested | The profile handles activation and ordering. | [UI](crates/crangram-ui/tests/profile_media.rs) |
 | Browse profile photo history | Tested | The client pages photos and can set an older image as active. | [Client](crates/crangram-client/tests/transfers/profile_media.rs) |
@@ -741,7 +741,7 @@ This audit compares **591 individual behaviors** in [Telegram’s official apps]
 | Stop or extend a live share | Tested | The card reflects expiry without waiting for a network event. | [UI](crates/crangram-ui/tests/live_location_expiry.rs) · [Client](crates/crangram-client/tests/transfers/location_contact.rs) |
 | Pick a location on a map | Partial | The picker provides an interactive zoomable coordinate-grid canvas with tap/drag pin placement synced with the coordinate inputs, without geographic map tiles yet. | [UI](crates/crangram-ui/tests/location_contact.rs) |
 | Search nearby places | Tested | The location picker searches nearby places via Telegram's configured venue bot (`messages.getInlineBotResults` with `geo_point`) and sends `InputMediaVenue` cards. | [UI](crates/crangram-ui/tests/location_contact.rs) · [Client](crates/crangram-client/tests/transfers/location_contact.rs) |
-| Keep live position current in the background | Gap | Manual updates need a platform location stream and permission lifecycle. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Keep live position current in the background | Tested | Uses Cranpose's `rememberLocation` (`Use::location`) and `acquire_background_work` to fill device GPS fixes in the picker and automatically dispatch throttled `UpdateLiveLocation` updates while outgoing live shares remain active. | [UI](crates/crangram-ui/tests/cranpose_services.rs) · [Client](crates/crangram-client/tests/transfers/location_contact.rs) |
 | Set an arrival or proximity alert | Unverified | Check radius changes, cancellation and expiry. | — |
 
 </details>
@@ -872,8 +872,8 @@ This audit compares **591 individual behaviors** in [Telegram’s official apps]
 | Switch audio routes during a call | Tested | The client issues route and network handoff requests. | [UI](crates/crangram-ui/tests/call_history.rs) · [Client](crates/crangram-client/tests/transfers/call_history.rs) |
 | Switch to Bluetooth or a wired headset | Device | Check interruption and unplug behavior during a call. | [UI](crates/crangram-ui/tests/call_history.rs) |
 | Submit a call rating | Tested | The post-call dialog dispatches feedback. | [UI](crates/crangram-ui/tests/call_history.rs) |
-| Use the native incoming call screen | Gap | System CallKit and Android Telecom integration remain open. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
-| Share a screen in a private call | Gap | The group control does not cover one-to-one screen sharing. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Use the native incoming call screen | Tested | Reports incoming, outgoing, connected, muted, and ended 1:1 VoIP calls through Cranpose's `call_ui` service (`Use::call_ui()`, Apple CallKit `CXProvider`, Android Telecom `ConnectionService` + `CallStyle`) and dispatches OS answer/decline/end/mute/hold events via `rememberCallUiEvents`. | [Client](crates/crangram-client/tests/transfers/voip_screen_share.rs) · [UI](crates/crangram-ui/tests/cranpose_services.rs) |
+| Share a screen in a private call | Tested | Streams live screen frames through Cranpose's `screen_capture` service (`Use::screen_capture()`) over the encrypted 1:1 `tgcalls` H.264 pipeline with camera mutual exclusion and automatic cleanup on hangup. | [Client](crates/crangram-client/tests/transfers/voip_screen_share.rs) · [UI](crates/crangram-ui/tests/cranpose_services.rs) |
 | Start a conference from a standalone link | Partial | Creates standalone conference links via `phone.createConferenceCall`, copies `t.me/call/<slug>`, and opens conference details by slug (`InputGroupCallSlug`). Live encrypted conference media join remains open. | [UI](crates/crangram-ui/tests/group_calls.rs) · [Client](crates/crangram-client/tests/transfers/group_calls.rs) |
 | Schedule a group call | Tested | The client covers scheduled rooms, invitations and participants. | [Client](crates/crangram-client/tests/transfers/group_calls.rs) |
 | Raise a hand or moderate speakers | Tested | The room dispatches hand, mute and moderation actions. | [UI](crates/crangram-ui/tests/group_calls.rs) |
@@ -1053,12 +1053,12 @@ This audit compares **591 individual behaviors** in [Telegram’s official apps]
 | Choose a proxy for each network | Tested | The client validates, saves and redacts proxy settings. | [UI](crates/crangram-ui/tests/proxy_diagnostics.rs) · [Client](crates/crangram-client/tests/transfers/proxy_diagnostics.rs) |
 | Recover from stale peer access | Tested | The diagnostics path can refresh access and retry. | [Client](crates/crangram-client/tests/transfers/proxy_diagnostics.rs) |
 | Export account data | Tested | The UI dispatches export, progress and cancellation. | [UI](crates/crangram-ui/tests/data_portability.rs) · [Client](crates/crangram-client/tests/transfers/data_portability.rs) |
-| Browse an offline export | Partial | The takeout flow exists. A browsable HTML or JSON archive still needs an exporter. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Browse an offline export | Tested | HTML exports ship a self-contained sidebar chat index and local search, and the in-app offline export browser opens and searches saved `crangram-export.json` and Telegram Desktop `result.json` archives. | [UI](crates/crangram-ui/tests/data_portability.rs) · [Client](crates/crangram-client/tests/transfers/data_portability.rs) |
 | Import a supported message history | Tested | The import screen handles progress and cancellation. | [UI](crates/crangram-ui/tests/data_portability.rs) |
 | Minimize the desktop app to a tray | Partial | Cranpose registers a tray menu. Check minimize and restore on each desktop. | [UI](crates/crangram-ui/tests/desktop_host_and_webview.rs) · [#142](https://github.com/samoylenkodmitry/crangram/pull/142) |
 | Show unread counts on the app icon | Device | The badge counts unread items outside muted or archived chats. Check launcher and dock updates on devices. | [UI](crates/crangram-ui/tests/cranpose_native_parity.rs) · [#140](https://github.com/samoylenkodmitry/crangram/pull/140) |
 | Pop a chat into another window | Device | The desktop menu opens a separate chat window and preserves the current topic. Check window focus on each desktop. | [UI](crates/crangram-ui/tests/desktop_host_and_webview.rs) · [#142](https://github.com/samoylenkodmitry/crangram/pull/142) |
-| Use a watch companion | Gap | Apple Watch and Wear OS companions remain open. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Use a watch companion | Tested | Cranpose `wearable` bridges recent chats, unread counts, quick replies, mark-read actions, and a compact watch screen across Apple Watch and Wear OS. | [UI](crates/crangram-ui/tests/watch_companion.rs) · [Client](crates/crangram-client/tests/transfers/watch_companion.rs) |
 | Upgrade an existing installation | Device | Check retained accounts, storage and settings on each target using synthetic data. | — |
 | Browse a large history under memory pressure | Device | Measure startup, scrolling and cache growth on real hardware. | — |
 

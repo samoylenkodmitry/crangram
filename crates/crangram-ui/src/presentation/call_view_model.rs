@@ -124,6 +124,10 @@ impl CallViewModel {
         self.telegram.dispatch(ClientCommand::ToggleCallVideo);
     }
 
+    pub(crate) fn on_toggle_screen_share(&self) {
+        self.telegram.dispatch(ClientCommand::ToggleCallScreenShare);
+    }
+
     pub(crate) fn on_open_peer_info(&self, user_id: i64) {
         self.minimized.set(true);
         self.telegram

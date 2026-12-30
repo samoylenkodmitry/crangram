@@ -44,6 +44,15 @@ pub use passkeys::{
     PasskeyChallengeView, PasskeyEntry, PasskeyLoginAssertion, PasskeyRegistrationCredential,
     PasskeysState, parse_passkey_challenge,
 };
+mod watch_companion;
+pub use watch_companion::{
+    DEFAULT_WATCH_QUICK_REPLIES, MAX_WATCH_CHATS, MAX_WATCH_QUICK_REPLIES,
+    MAX_WATCH_QUICK_REPLY_BYTES, WATCH_PATH_MARK_READ, WATCH_PATH_REPLY, WATCH_PATH_REQUEST_SYNC,
+    WATCH_PATH_SYNC, WatchChatSummary, WatchCommand, WatchCompanionState, WatchLinkAvailability,
+    WatchPeerSummary, WatchPushRequest, WatchSyncMode, WatchSyncPayload, decode_watch_command,
+    decode_watch_sync, default_quick_replies, encode_watch_mark_read, encode_watch_reply,
+    encode_watch_sync, sanitize_quick_replies,
+};
 pub mod archive_snooze;
 pub mod audio_bridge;
 mod audio_queue;
@@ -118,6 +127,12 @@ pub use data_portability::{
     AccountExportFormat, AccountExportOptions, DataPortabilityState, ExportJobPhase,
     HISTORY_IMPORT_HEAD_LINES, HistoryImportDraft, HistoryImportPhase, HistoryImportPreview,
     MAX_HISTORY_IMPORT_BYTES, extract_import_head, html_escape, json_escape,
+};
+mod offline_export;
+pub use offline_export::{
+    MAX_OFFLINE_EXPORT_BYTES, OfflineExportArchive, OfflineExportChat, OfflineExportContact,
+    OfflineExportDialog, OfflineExportError, OfflineExportMessage, OfflineExportProfile,
+    OfflineExportSearchHit,
 };
 pub mod dc_link;
 mod deep_link;

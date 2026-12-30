@@ -3,7 +3,7 @@
 //! (`messages.checkHistoryImport`, `checkHistoryImportPeer`, `initHistoryImport`,
 //! `startHistoryImport`) (`E10`).
 
-use crate::ChatId;
+use crate::{ChatId, SharedBytes};
 
 /// Maximum UTF-8 byte size accepted for a single imported chat transcript (16 MiB).
 pub const MAX_HISTORY_IMPORT_BYTES: usize = 16 * 1024 * 1024;
@@ -167,6 +167,9 @@ pub struct DataPortabilityState {
     pub export_phase: ExportJobPhase,
     /// Current state of the message-history import job.
     pub import_phase: HistoryImportPhase,
+    /// Raw UTF-8 JSON bytes of the most recently completed JSON export in this session,
+    /// ready to open immediately in the in-app offline archive browser.
+    pub last_export_json: Option<SharedBytes>,
     /// Transient confirmation banner.
     pub status_message: Option<String>,
     /// Inline validation or RPC error message.
