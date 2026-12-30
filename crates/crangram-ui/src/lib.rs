@@ -102,6 +102,7 @@ mod secret_sheet;
 mod send_as_picker;
 mod settings_view;
 mod shared_folders_dialog;
+mod sticker_cutout_panel;
 mod stickers_gifs_ui;
 mod stories_ui;
 mod tab_lens;
