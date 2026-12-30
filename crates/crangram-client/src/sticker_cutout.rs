@@ -90,11 +90,12 @@ pub fn cutout_sticker_rgba(
     }
 
     let max_dim = options.max_dimension.clamp(64, MAX_STICKER_DIMENSION);
-    let outline_px = options.outline_px.min(MAX_STICKER_OUTLINE_PX);
+    let max_pad = ((max_dim - 2) / 2).min(u32::from(MAX_STICKER_OUTLINE_PX));
+    let outline_px = u32::from(options.outline_px).min(max_pad) as u8;
     let pad = usize::from(outline_px);
-    let inner_limit = max_dim.saturating_sub((pad * 2) as u32).max(32);
+    let inner_target = max_dim - (pad as u32) * 2;
 
-    let scaled = downscale_if_needed(source, inner_limit);
+    let scaled = fit_exact_longest_edge(source, inner_target);
     let inner_w = scaled.width as usize;
     let inner_h = scaled.height as usize;
     let out_w = inner_w + pad * 2;
@@ -150,14 +151,23 @@ pub fn cutout_sticker_rgba(
     })
 }
 
-fn downscale_if_needed(source: &RgbaImage, max_edge: u32) -> RgbaImage {
+fn fit_exact_longest_edge(source: &RgbaImage, target_edge: u32) -> RgbaImage {
     let longest = source.width.max(source.height);
-    if longest <= max_edge {
+    if longest == target_edge {
         return source.clone();
     }
-    let scale = f64::from(max_edge) / f64::from(longest);
-    let dst_w = ((f64::from(source.width) * scale).round() as u32).max(1);
-    let dst_h = ((f64::from(source.height) * scale).round() as u32).max(1);
+    let scale = f64::from(target_edge) / f64::from(longest);
+    let (dst_w, dst_h) = if source.width >= source.height {
+        (
+            target_edge,
+            ((f64::from(source.height) * scale).round() as u32).clamp(1, target_edge),
+        )
+    } else {
+        (
+            ((f64::from(source.width) * scale).round() as u32).clamp(1, target_edge),
+            target_edge,
+        )
+    };
     let sw = source.width as usize;
     let sh = source.height as usize;
     let dw = dst_w as usize;

@@ -20,7 +20,7 @@ use cranpose_coroflow::{Handle, rememberCoroutineScope};
 use crate::{
     list_actions::ActionDialog,
     presentation::ChatViewModel,
-    sticker_cutout_panel::{StickerCutoutControls, StickerCutoutPanel},
+    sticker_cutout_panel::{PickedStickerFile, StickerCutoutControls, StickerCutoutPanel},
     theme::{CrangramPalette, text_style},
     widgets::{
         Callback, CrangramVerticalScrollbar, GlassHairline, InputFieldSpec, PillButton,
@@ -40,7 +40,8 @@ struct CreatePackForm {
     title: TextFieldState,
     short_name: TextFieldState,
     emoji: TextFieldState,
-    picked_file: MutableState<Option<(String, Arc<[u8]>)>>,
+    next_pick_id: MutableState<u64>,
+    picked_file: MutableState<Option<PickedStickerFile>>,
     cutout: StickerCutoutControls,
     error: MutableState<Option<String>>,
 }
@@ -51,6 +52,7 @@ impl CreatePackForm {
             title: TextFieldState::new(""),
             short_name: TextFieldState::new(""),
             emoji: TextFieldState::new("🦀"),
+            next_pick_id: mutableStateOf(0),
             picked_file: mutableStateOf(None),
             cutout: StickerCutoutControls::new(),
             error: mutableStateOf(None),
@@ -457,6 +459,7 @@ fn CreatePackSection(
         let Ok(Some(handle)) = picked else {
             return;
         };
+        let next_id_state = form.next_pick_id;
         let picked_state = form.picked_file;
         let err_state = form.error;
         scope.get().launch(async move {
@@ -468,7 +471,13 @@ fn CreatePackSection(
             };
             match handle.read_all().await {
                 Ok(bytes) => {
-                    picked_state.set(Some((name, Arc::from(bytes))));
+                    let id = next_id_state.get_non_reactive().saturating_add(1);
+                    next_id_state.set(id);
+                    picked_state.set(Some(PickedStickerFile {
+                        id,
+                        name,
+                        bytes: Arc::from(bytes),
+                    }));
                     err_state.set(None);
                 }
                 Err(err) => {
@@ -529,13 +538,14 @@ fn CreatePackSection(
             Text(
                 current_file.as_ref().map_or_else(
                     || "No image attached".into(),
-                    |(n, b)| format!("{n} ({} B)", b.len()),
+                    |f| format!("{} ({} B)", f.name, f.bytes.len()),
                 ),
                 Modifier::empty().weight(1.0),
                 text_style(12.0, FontWeight::NORMAL, palette.text_muted),
             );
         },
     );
+    let cutout_busy = form.cutout.is_busy_for(cutout_file.as_ref());
     StickerCutoutPanel(cutout_file, form.cutout, palette);
     if let Some(err) = form.error.get() {
         Text(
@@ -545,19 +555,20 @@ fn CreatePackSection(
         );
     }
     PillButtonEnabled(
-        "Create Sticker Pack".into(),
+        if cutout_busy {
+            "Cutting Out Subject…"
+        } else {
+            "Create Sticker Pack"
+        }
+        .into(),
         palette.accent,
         palette.text_on_accent,
-        !busy,
+        !busy && !cutout_busy,
         Modifier::empty()
             .fill_max_width()
             .test_tag("sticker-create-submit-btn"),
         move || {
-            let (raw_name, raw_bytes) = form
-                .picked_file
-                .get()
-                .map_or_else(|| (String::new(), Vec::new()), |(n, b)| (n, b.to_vec()));
-            let (file_name, bytes) = match form.cutout.apply_if_active(raw_name, raw_bytes) {
+            let (file_name, bytes) = match form.cutout.resolve_upload(form.picked_file.get()) {
                 Ok(out) => out,
                 Err(msg) => {
                     form.error.set(Some(format!("Photo cutout failed: {msg}")));

@@ -1,5 +1,5 @@
 //! Tests pure-Rust photo subject cutout, interior highlight preservation, anti-aliased white
-//! sticker outline generation, and 512px sticker canvas sizing (`README.md:513`).
+//! sticker outline generation, and exact Telegram 512px sticker canvas sizing (`README.md:513`).
 
 use crangram_client::{
     MAX_STICKER_DIMENSION, MediaEditError, RgbaImage, StickerCutoutOptions, cutout_sticker_png,
@@ -61,8 +61,7 @@ fn cutout_removes_exterior_backdrop_preserves_interior_and_adds_white_outline() 
     let decoded = decode_png(&res.png_bytes).expect("round-trip decode output PNG");
     assert_eq!(decoded.width, res.image.width);
     assert_eq!(decoded.height, res.image.height);
-    assert!(decoded.width <= MAX_STICKER_DIMENSION);
-    assert!(decoded.height <= MAX_STICKER_DIMENSION);
+    assert_eq!(decoded.width.max(decoded.height), MAX_STICKER_DIMENSION);
 
     let px_at = |x: u32, y: u32| -> [u8; 4] {
         let i = ((y * decoded.width + x) * 4) as usize;
@@ -83,24 +82,52 @@ fn cutout_removes_exterior_backdrop_preserves_interior_and_adds_white_outline() 
     assert_eq!(center[3], 255);
     assert_eq!([center[0], center[1], center[2]], [230, 232, 236]);
 
-    // Just outside the crimson subject (radius ~40 from center) sits a crisp white sticker outline.
-    let outline_probe = px_at(decoded.width / 2 + 44, decoded.height / 2);
-    assert_eq!(outline_probe, [255, 255, 255, 255]);
+    // Just outside the crimson subject (radius ~165 on 512px canvas) sits a crisp white outline.
+    let subject_edge = (decoded.width / 2..decoded.width)
+        .find(|&x| px_at(x, decoded.height / 2) == [255, 255, 255, 255]);
+    assert!(
+        subject_edge.is_some(),
+        "expected white sticker outline ring"
+    );
 }
 
 #[test]
-fn cutout_scales_large_photos_to_telegram_512px_limit_and_rejects_empty_input() {
+fn cutout_enforces_exact_max_dimension_for_small_large_and_tight_outline_bounds() {
     assert_eq!(
         cutout_sticker_png(&[], StickerCutoutOptions::default()),
         Err(MediaEditError::EmptyInput)
     );
 
+    // Large photo scales down so longest side == 512.
     let big = studio_portrait(800, 600);
     let res = cutout_sticker_rgba(&big, StickerCutoutOptions::default()).expect("large cutout");
+    assert_eq!(res.image.width.max(res.image.height), MAX_STICKER_DIMENSION);
     assert!(res.image.width <= MAX_STICKER_DIMENSION);
     assert!(res.image.height <= MAX_STICKER_DIMENSION);
     assert!(res.removed_pixels > 0);
     assert!(res.outline_pixels > 0);
+
+    // Small rectangular photo upscales so longest side == 512 (Telegram static sticker requirement).
+    let small = studio_portrait(40, 20);
+    let small_res =
+        cutout_sticker_rgba(&small, StickerCutoutOptions::default()).expect("small cutout");
+    assert_eq!(
+        small_res.image.width.max(small_res.image.height),
+        MAX_STICKER_DIMENSION
+    );
+    assert!(small_res.image.height < MAX_STICKER_DIMENSION);
+
+    // Tight max_dimension (64) with large outline_px (24) never exceeds max_dimension.
+    let tight = cutout_sticker_rgba(
+        &studio_portrait(100, 100),
+        StickerCutoutOptions {
+            max_dimension: 64,
+            outline_px: 24,
+            ..StickerCutoutOptions::default()
+        },
+    )
+    .expect("tight cutout");
+    assert_eq!(tight.image.width.max(tight.image.height), 64);
 
     // Uniform solid image never erases itself to invisible transparency.
     let uniform = RgbaImage {
@@ -110,5 +137,9 @@ fn cutout_scales_large_photos_to_telegram_512px_limit_and_rejects_empty_input() 
     };
     let safe = cutout_sticker_rgba(&uniform, StickerCutoutOptions::default()).expect("uniform");
     assert_eq!(safe.removed_pixels, 0);
-    assert_eq!(safe.foreground_pixels, 32 * 32);
+    assert_eq!(
+        safe.image.width.max(safe.image.height),
+        MAX_STICKER_DIMENSION
+    );
+    assert!(safe.foreground_pixels > 0);
 }

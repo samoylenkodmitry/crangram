@@ -1,14 +1,16 @@
 //! Sticker photo subject cutout and white outline controls inside the Sticker Pack Creator
 //! (`README.md:513`).
 
-use std::{cell::RefCell, sync::Arc};
+use std::sync::Arc;
 
+use coroflow::{Dispatchers, with_context};
 use crangram_client::{StickerCutoutOptions, StickerCutoutResult, cutout_sticker_png};
 use cranpose::{
+    LaunchedEffect,
     prelude::{
         Alignment, Box, BoxSpec, Brush, Canvas, Color, Column, ColumnSpec, ImageBitmap,
         LinearArrangement, Modifier, MutableState, Point, Rect, Row, RowSpec, Size, Text,
-        VerticalAlignment, composable, mutableStateOf, remember,
+        VerticalAlignment, composable, mutableStateOf,
     },
     text::FontWeight,
     widgets::{FlowRow, FlowSpec},
@@ -19,11 +21,79 @@ use crate::{
     widgets::{PillButton, PillButtonEnabled},
 };
 
+#[derive(Clone)]
+pub(crate) struct PickedStickerFile {
+    pub(crate) id: u64,
+    pub(crate) name: String,
+    pub(crate) bytes: Arc<[u8]>,
+}
+
+impl PartialEq for PickedStickerFile {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id && self.name == other.name && Arc::ptr_eq(&self.bytes, &other.bytes)
+    }
+}
+
+pub(crate) type CutoutKey = (u64, u8, u8);
+
+#[derive(Clone, Default)]
+pub(crate) enum CutoutJobState {
+    #[default]
+    Idle,
+    Running {
+        key: CutoutKey,
+    },
+    Ready {
+        key: CutoutKey,
+        png_bytes: Arc<[u8]>,
+        bitmap: Option<ImageBitmap>,
+        width: u32,
+        height: u32,
+        outline_px: u8,
+    },
+    Failed {
+        key: CutoutKey,
+        error: String,
+    },
+}
+
+impl PartialEq for CutoutJobState {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Idle, Self::Idle) => true,
+            (Self::Running { key: a }, Self::Running { key: b }) => a == b,
+            (
+                Self::Ready {
+                    key: ka,
+                    png_bytes: pa,
+                    width: wa,
+                    height: ha,
+                    outline_px: oa,
+                    ..
+                },
+                Self::Ready {
+                    key: kb,
+                    png_bytes: pb,
+                    width: wb,
+                    height: hb,
+                    outline_px: ob,
+                    ..
+                },
+            ) => ka == kb && wa == wb && ha == hb && oa == ob && Arc::ptr_eq(pa, pb),
+            (Self::Failed { key: ka, error: ea }, Self::Failed { key: kb, error: eb }) => {
+                ka == kb && ea == eb
+            }
+            _ => false,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct StickerCutoutControls {
     pub(crate) enabled: MutableState<bool>,
     pub(crate) tolerance: MutableState<u8>,
     pub(crate) outline_px: MutableState<u8>,
+    pub(crate) job: MutableState<CutoutJobState>,
 }
 
 impl StickerCutoutControls {
@@ -32,28 +102,55 @@ impl StickerCutoutControls {
             enabled: mutableStateOf(false),
             tolerance: mutableStateOf(36),
             outline_px: mutableStateOf(10),
+            job: mutableStateOf(CutoutJobState::Idle),
         }
     }
 
-    pub(crate) fn apply_if_active(
-        self,
-        file_name: String,
-        bytes: Vec<u8>,
-    ) -> Result<(String, Vec<u8>), String> {
-        if !self.enabled.get_non_reactive() {
-            return Ok((file_name, bytes));
-        }
-        let opts = StickerCutoutOptions {
-            remove_background: true,
-            tolerance: self.tolerance.get_non_reactive(),
-            outline_px: self.outline_px.get_non_reactive(),
-            ..StickerCutoutOptions::default()
+    pub(crate) fn active_key(self, file_id: u64) -> Option<CutoutKey> {
+        self.enabled
+            .get()
+            .then_some((file_id, self.tolerance.get(), self.outline_px.get()))
+    }
+
+    pub(crate) fn is_busy_for(self, file: Option<&PickedStickerFile>) -> bool {
+        let Some(file) = file else {
+            return false;
         };
-        let res = cutout_sticker_png(&bytes, opts).map_err(|err| err.to_string())?;
-        let stem = file_name
-            .rsplit_once('.')
-            .map_or(file_name.as_str(), |(base, _)| base);
-        Ok((format!("{stem}.png"), res.png_bytes))
+        let Some(expected) = self.active_key(file.id) else {
+            return false;
+        };
+        !matches!(
+            self.job.get(),
+            CutoutJobState::Ready { key, .. } | CutoutJobState::Failed { key, .. } if key == expected
+        )
+    }
+
+    pub(crate) fn resolve_upload(
+        self,
+        picked: Option<PickedStickerFile>,
+    ) -> Result<(String, Vec<u8>), String> {
+        let Some(file) = picked else {
+            return Ok((String::new(), Vec::new()));
+        };
+        if !self.enabled.get_non_reactive() {
+            return Ok((file.name, file.bytes.to_vec()));
+        }
+        let expected = (
+            file.id,
+            self.tolerance.get_non_reactive(),
+            self.outline_px.get_non_reactive(),
+        );
+        match self.job.get_non_reactive() {
+            CutoutJobState::Ready { key, png_bytes, .. } if key == expected => {
+                let stem = file
+                    .name
+                    .rsplit_once('.')
+                    .map_or(file.name.as_str(), |(base, _)| base);
+                Ok((format!("{stem}.png"), png_bytes.to_vec()))
+            }
+            CutoutJobState::Failed { key, error } if key == expected => Err(error),
+            _ => Err("Preparing sticker cutout…".to_owned()),
+        }
     }
 }
 
@@ -66,70 +163,101 @@ fn preview_bitmap(result: &StickerCutoutResult) -> Option<ImageBitmap> {
     .ok()
 }
 
-#[derive(Clone)]
-struct CachedCutoutPreview {
-    key: (usize, usize, u8, u8),
-    bitmap: Option<ImageBitmap>,
-    summary: Option<String>,
-}
-
 #[composable]
 pub(crate) fn StickerCutoutPanel(
-    picked_file: Option<(String, Arc<[u8]>)>,
+    picked_file: Option<PickedStickerFile>,
     controls: StickerCutoutControls,
     palette: CrangramPalette,
 ) {
-    let preview_cache = remember(|| RefCell::new(None::<CachedCutoutPreview>));
-    let Some((_, bytes)) = picked_file else {
-        return;
-    };
     let active = controls.enabled.get();
     let tol = controls.tolerance.get();
     let outline = controls.outline_px.get();
+    let effect_key = picked_file
+        .as_ref()
+        .filter(|_| active)
+        .map(|f| (f.id, tol, outline));
+    let effect_bytes = picked_file.as_ref().map(|f| Arc::clone(&f.bytes));
 
-    let (preview_bmp, summary_text) = if active {
-        let key = (
-            Arc::as_ptr(&bytes) as *const u8 as usize,
-            bytes.len(),
-            tol,
-            outline,
-        );
-        preview_cache.with(|slot| {
-            let mut cache = slot.borrow_mut();
-            let hit = cache.as_ref().is_some_and(|c| c.key == key);
-            if !hit {
-                let res = cutout_sticker_png(
-                    &bytes,
-                    StickerCutoutOptions {
-                        remove_background: true,
-                        tolerance: tol,
-                        outline_px: outline,
-                        ..StickerCutoutOptions::default()
-                    },
-                )
-                .ok();
-                let bitmap = res.as_ref().and_then(preview_bitmap);
-                let summary = res.as_ref().map(|r| {
-                    format!(
-                        "{}×{} PNG · {}px border · {} B",
-                        r.image.width,
-                        r.image.height,
-                        outline,
-                        r.png_bytes.len()
-                    )
-                });
-                *cache = Some(CachedCutoutPreview {
+    LaunchedEffect(effect_key, move |_| async move {
+        let Some(key @ (_, tol, outline)) = effect_key else {
+            if controls.job.get_non_reactive() != CutoutJobState::Idle {
+                controls.job.set(CutoutJobState::Idle);
+            }
+            return;
+        };
+        if matches!(
+            controls.job.get_non_reactive(),
+            CutoutJobState::Ready { key: k, .. } if k == key
+        ) {
+            return;
+        }
+        let Some(bytes) = effect_bytes else {
+            controls.job.set(CutoutJobState::Idle);
+            return;
+        };
+        controls.job.set(CutoutJobState::Running { key });
+        let opts = StickerCutoutOptions {
+            remove_background: true,
+            tolerance: tol,
+            outline_px: outline,
+            ..StickerCutoutOptions::default()
+        };
+        let outcome = with_context(&Dispatchers::default_pool(), async move {
+            cutout_sticker_png(&bytes, opts)
+        })
+        .await;
+        match outcome {
+            Ok(Ok(res)) => {
+                let bitmap = preview_bitmap(&res);
+                controls.job.set(CutoutJobState::Ready {
                     key,
+                    png_bytes: Arc::from(res.png_bytes),
                     bitmap,
-                    summary,
+                    width: res.image.width,
+                    height: res.image.height,
+                    outline_px: outline,
                 });
             }
-            cache
-                .as_ref()
-                .map_or((None, None), |c| (c.bitmap.clone(), c.summary.clone()))
-        })
+            Ok(Err(err)) => {
+                controls.job.set(CutoutJobState::Failed {
+                    key,
+                    error: err.to_string(),
+                });
+            }
+            Err(_) => {}
+        }
+    });
+
+    let Some(file) = picked_file else {
+        return;
+    };
+    let expected_key = (file.id, tol, outline);
+    let job_state = controls.job.get();
+    let (preview_bmp, summary_text, error_text, processing) = if active {
+        match job_state {
+            CutoutJobState::Ready {
+                key,
+                png_bytes,
+                bitmap,
+                width,
+                height,
+                outline_px,
+            } if key == expected_key => (
+                bitmap,
+                Some(format!(
+                    "{width}×{height} PNG · {outline_px}px border · {} B",
+                    png_bytes.len()
+                )),
+                None,
+                false,
+            ),
+            CutoutJobState::Failed { key, error } if key == expected_key => {
+                (None, None, Some(error), false)
+            }
+            _ => (None, None, None, true),
+        }
     } else {
-        (None, None)
+        (None, None, None, false)
     };
 
     Column(
@@ -230,10 +358,19 @@ pub(crate) fn StickerCutoutPanel(
                         });
                     },
                 );
+            } else if processing {
+                Text(
+                    "Cutting out subject…",
+                    Modifier::empty().test_tag("sticker-cutout-processing"),
+                    text_style(11.5, FontWeight::NORMAL, palette.text_muted),
+                );
             } else {
                 Text(
-                    "Pick a PNG photo to preview automatic subject cutout.",
-                    Modifier::empty(),
+                    error_text.clone().map_or_else(
+                        || "Select a PNG photo to cut out the subject.".to_owned(),
+                        |msg| format!("Cutout requires a PNG image: {msg}"),
+                    ),
+                    Modifier::empty().test_tag("sticker-cutout-error"),
                     text_style(11.5, FontWeight::NORMAL, palette.text_muted),
                 );
             }
@@ -242,82 +379,88 @@ pub(crate) fn StickerCutoutPanel(
                 Text(
                     summary,
                     Modifier::empty().test_tag("sticker-cutout-summary"),
-                    text_style(11.0, FontWeight::MEDIUM, palette.text_secondary),
+                    text_style(11.0, FontWeight::NORMAL, palette.text_secondary),
                 );
             }
 
-            FlowRow(
+            Column(
                 Modifier::empty().fill_max_width(),
-                FlowSpec::new()
-                    .main_axis_spacing(6.0)
-                    .cross_axis_spacing(6.0),
+                ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(6.0)),
                 move || {
                     Text(
-                        "Edge:",
+                        "Edge Sensitivity",
                         Modifier::empty(),
                         text_style(11.5, FontWeight::MEDIUM, palette.text_secondary),
                     );
-                    for (label, value, tag) in [
-                        ("Tight", 22u8, "sticker-cutout-tol-low"),
-                        ("Auto", 36u8, "sticker-cutout-tol-med"),
-                        ("Wide", 58u8, "sticker-cutout-tol-high"),
-                    ] {
-                        let selected = tol == value;
-                        PillButtonEnabled(
-                            label.to_owned(),
-                            if selected {
-                                palette.accent
-                            } else {
-                                palette.surface_elevated
-                            },
-                            if selected {
-                                palette.text_on_accent
-                            } else {
-                                palette.text_primary
-                            },
-                            true,
-                            Modifier::empty().test_tag(tag),
-                            move || controls.tolerance.set(value),
-                        );
-                    }
-                },
-            );
-
-            FlowRow(
-                Modifier::empty().fill_max_width(),
-                FlowSpec::new()
-                    .main_axis_spacing(6.0)
-                    .cross_axis_spacing(6.0),
-                move || {
+                    FlowRow(
+                        Modifier::empty().fill_max_width(),
+                        FlowSpec::new()
+                            .main_axis_spacing(6.0)
+                            .cross_axis_spacing(6.0),
+                        move || {
+                            for (label, value, tag) in [
+                                ("Tight", 22u8, "sticker-cutout-tol-low"),
+                                ("Auto", 36u8, "sticker-cutout-tol-med"),
+                                ("Wide", 58u8, "sticker-cutout-tol-high"),
+                            ] {
+                                let selected = tol == value;
+                                PillButtonEnabled(
+                                    label.to_owned(),
+                                    if selected {
+                                        palette.accent
+                                    } else {
+                                        palette.surface_elevated
+                                    },
+                                    if selected {
+                                        palette.text_on_accent
+                                    } else {
+                                        palette.text_secondary
+                                    },
+                                    true,
+                                    Modifier::empty().test_tag(tag),
+                                    move || controls.tolerance.set(value),
+                                );
+                            }
+                        },
+                    );
                     Text(
-                        "Outline:",
+                        "White Sticker Outline",
                         Modifier::empty(),
                         text_style(11.5, FontWeight::MEDIUM, palette.text_secondary),
                     );
-                    for (label, px, tag) in [
-                        ("None", 0u8, "sticker-cutout-outline-0"),
-                        ("Thin", 6u8, "sticker-cutout-outline-6"),
-                        ("Med", 12u8, "sticker-cutout-outline-12"),
-                        ("Bold", 18u8, "sticker-cutout-outline-18"),
-                    ] {
-                        let selected = outline == px;
-                        PillButtonEnabled(
-                            label.to_owned(),
-                            if selected {
-                                palette.accent
-                            } else {
-                                palette.surface_elevated
-                            },
-                            if selected {
-                                palette.text_on_accent
-                            } else {
-                                palette.text_primary
-                            },
-                            true,
-                            Modifier::empty().test_tag(tag),
-                            move || controls.outline_px.set(px),
-                        );
-                    }
+                    FlowRow(
+                        Modifier::empty().fill_max_width(),
+                        FlowSpec::new()
+                            .main_axis_spacing(6.0)
+                            .cross_axis_spacing(6.0),
+                        move || {
+                            for (label, value) in [
+                                ("None", 0u8),
+                                ("Thin", 6u8),
+                                ("Medium", 12u8),
+                                ("Bold", 18u8),
+                            ] {
+                                let selected = outline == value;
+                                PillButtonEnabled(
+                                    label.to_owned(),
+                                    if selected {
+                                        palette.accent
+                                    } else {
+                                        palette.surface_elevated
+                                    },
+                                    if selected {
+                                        palette.text_on_accent
+                                    } else {
+                                        palette.text_secondary
+                                    },
+                                    true,
+                                    Modifier::empty()
+                                        .test_tag(format!("sticker-cutout-outline-{value}")),
+                                    move || controls.outline_px.set(value),
+                                );
+                            }
+                        },
+                    );
                 },
             );
         },
