@@ -77,7 +77,13 @@ pub(crate) fn SaveExportedFiles(services: Handle<AppServices>) {
         };
         saved.get().0.replace(Some(export));
         match path {
-            Some(path) => save_file.launch(path, request),
+            Some(path) => save_file.launch_if(path, request, move || {
+                let saved = saved.get();
+                let pending = saved.0.borrow();
+                pending
+                    .as_ref()
+                    .is_some_and(|export| services.get().telegram.can_export(export))
+            }),
             None => save_bytes.launch(request),
         }
     });
