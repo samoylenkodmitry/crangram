@@ -23,8 +23,8 @@ use crate::{
     },
     theme::{CrangramPalette, text_style},
     widgets::{
-        Callback, CrangramVerticalScrollbar, InputFieldSpec, PillButton, PillButtonEnabled,
-        StyledTextField, glass_modal_modifier,
+        CrangramVerticalScrollbar, InputFieldSpec, PillButton, PillButtonEnabled, StyledTextField,
+        glass_modal_modifier,
     },
 };
 
@@ -533,8 +533,14 @@ fn AlbumSendControls(
     let mut button = Modifier::empty()
         .fill_max_width()
         .test_tag("album-composer-send");
-    if matches!(chat, ChatId::User(_)) && can_send {
-        let picker = viewModel(EffectTarget::Album(chat), move |scope| {
+    let owner = services
+        .get()
+        .telegram
+        .profile()
+        .collectAsStateWithLifecycle()
+        .read(|profile| profile.as_ref().map(|me| me.user_id));
+    if chat.is_other_user(owner) && can_send {
+        let picker = viewModel(("album-effects", chat), move |scope| {
             EffectPickerViewModel::new(
                 scope,
                 services.get().telegram.clone(),
@@ -542,34 +548,13 @@ fn AlbumSendControls(
             )
         });
         let open = rememberMutableStateOf(|| false);
-        if open.get() {
-            crate::effects_dice_emoji_ui::MediaEffectPicker(
-                chat,
-                selected,
-                palette,
-                picker,
-                Callback::new(move || open.set(false)),
-            );
-        }
-        let label = if let Some(id) = selected {
-            let catalog = picker.get().state().collectAsStateWithLifecycle().get();
-            catalog
-                .available_effects
-                .iter()
-                .find(|item| item.id == id)
-                .map_or_else(
-                    || "Change or remove effect".to_owned(),
-                    |item| format!("{} Message effect", item.emoticon),
-                )
-        } else {
-            "Add message effect".to_owned()
-        };
-        PillButton(
-            label,
-            palette.surface,
-            palette.accent_text,
-            Modifier::empty().fill_max_width().test_tag("album-effect"),
-            move || open.set(true),
+        crate::effects_dice_emoji_ui::MediaEffectAction(
+            chat,
+            selected,
+            picker,
+            open,
+            crate::effects_dice_emoji_ui::MediaEffectPlacement::Album,
+            palette,
         );
         button = button.on_long_press("Choose a message effect", move || open.set(true));
     }

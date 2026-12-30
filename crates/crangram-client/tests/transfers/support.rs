@@ -2,6 +2,7 @@
 
 pub(crate) mod blobs;
 pub(crate) mod cinema;
+pub(crate) mod effect_catalog;
 mod folders;
 pub(crate) mod user;
 

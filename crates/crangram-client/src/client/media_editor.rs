@@ -26,6 +26,13 @@ pub(crate) fn handle_send_edited_media(
         c.mark_dirty_slices(DirtySlices::BANNER);
         return;
     }
+    if let Err(reason) =
+        super::effects_dice_emoji::validate_media_effect(c, chat, request.effect_id)
+    {
+        c.status_banner = Some(reason.to_owned());
+        c.mark_dirty_slices(DirtySlices::BANNER);
+        return;
+    }
     let processed = match process_media_bytes(
         &request.bytes,
         &request.file_name,
@@ -169,6 +176,7 @@ pub(crate) fn handle_send_edited_media(
             reply_to: reply.header,
             random_id,
             animation,
+            effect_id: request.effect_id,
             delivery: request.spec.delivery,
             spoiler: request.spec.spoiler,
             caption_placement: request.spec.caption_placement,

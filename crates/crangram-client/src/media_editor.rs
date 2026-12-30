@@ -523,6 +523,8 @@ impl RgbaImage {
 /// Request payload dispatched when sending media from the pre-send editor.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EditedMediaRequest {
+    /// Independent effect selected in this editor. The text draft keeps its own selection.
+    pub effect_id: Option<i64>,
     /// Delivery choice captured by the composer before opening the picker.
     pub delivery: crate::SendDeliveryMode,
     /// Original file name.

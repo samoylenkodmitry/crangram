@@ -276,7 +276,7 @@ fn media_editor_video_offers_mute_as_gif_toggle_and_dispatches_muted_gif() {
 
     let sent = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&sent);
-    let mut robot = render(conversation(), move |cmd| sink.borrow_mut().push(cmd));
+    let mut robot = render(private_editor(), move |cmd| sink.borrow_mut().push(cmd));
     robot.set_viewport(390, 844);
     robot.wait_for_motion();
 
@@ -287,6 +287,10 @@ fn media_editor_video_offers_mute_as_gif_toggle_and_dispatches_muted_gif() {
     assert!(robot.find_by_tag("media-editor-tab-options").click());
     robot.wait_for_motion();
     assert!(robot.find_by_tag("media-editor-mute-gif-toggle").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("media-editor-effect").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("c08-effect-71").click());
     robot.wait_for_motion();
     assert!(robot.find_by_tag("media-editor-send-btn").click());
     robot.wait_for_motion();
@@ -301,4 +305,103 @@ fn media_editor_video_offers_mute_as_gif_toggle_and_dispatches_muted_gif() {
         .expect("SendEditedMedia dispatched");
     assert_eq!(req.spec.delivery, MediaDeliveryFormat::MutedGif);
     assert_eq!(req.mime_type, "video/mp4");
+    assert_eq!(req.effect_id, Some(71));
+}
+
+fn private_editor() -> crangram_client::AppSnapshot {
+    let mut snap = conversation();
+    snap.effects_dice_emoji
+        .available_effects
+        .push(crangram_client::MessageEffectItem {
+            id: 71,
+            emoticon: "🍀".into(),
+            static_icon_id: None,
+            effect_sticker_id: 41,
+            effect_animation_id: None,
+            premium_required: false,
+        });
+    snap.effects_dice_emoji.selected_effect_id = Some(89);
+    snap
+}
+
+#[test]
+fn private_photo_effect_stays_in_the_editor_until_the_user_sends() {
+    set_platform_file_picker(Rc::new(PngPicker(sample_png())));
+    let _guard = PickerGuard;
+    let snap = private_editor();
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&sent);
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+    robot.set_viewport(320, 568);
+    robot
+        .shell_mut()
+        .set_pointer_source(cranpose::prelude::PointerSource::Touch);
+    for tag in ["composer-attach-btn", "composer-attach-edit-media"] {
+        robot.wait_for_motion();
+        assert!(robot.find_by_tag(tag).click(), "{tag}");
+    }
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("media-editor-send-btn").long_press());
+    robot.wait_for_motion();
+    assert!(
+        !sent
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::SendEditedMedia { .. })),
+        "holding Send must open the effect picker without sending"
+    );
+    robot.find_by_tag("message-effect-grid").assert_exists();
+    assert!(!robot.find_by_tag("c08-effect-clear").exists());
+    assert!(robot.find_by_tag("c08-effect-71").click());
+    robot.wait_for_motion();
+    robot.find_by_text("🍀").assert_exists();
+    for tag in [
+        "media-editor-effect",
+        "c08-effect-clear",
+        "media-editor-effect",
+        "c08-effect-71",
+        "media-editor-send-btn",
+    ] {
+        assert!(robot.find_by_tag(tag).click(), "{tag}");
+        robot.wait_for_motion();
+    }
+    assert!(!sent.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::SelectMessageEffect(_) | ClientCommand::SetAlbumEffect { .. }
+    )));
+    for tag in [
+        "composer-attach-btn",
+        "composer-attach-edit-media",
+        "media-editor-send-btn",
+    ] {
+        assert!(robot.find_by_tag(tag).click(), "{tag}");
+        robot.wait_for_motion();
+    }
+    let requests: Vec<_> = sent
+        .borrow()
+        .iter()
+        .filter_map(|cmd| match cmd {
+            ClientCommand::SendEditedMedia { request, .. } => Some(request.effect_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(requests, [Some(71), None]);
+}
+
+#[test]
+fn groups_do_not_offer_editor_effects() {
+    set_platform_file_picker(Rc::new(PngPicker(sample_png())));
+    let _guard = PickerGuard;
+    let mut snap = private_editor();
+    let chat = crangram_client::ChatId::Group(4);
+    snap.active_chat = Some(chat);
+    snap.dialogs[0].id = chat;
+    let mut robot = render(snap, |_| {});
+    for tag in ["composer-attach-btn", "composer-attach-edit-media"] {
+        robot.wait_for_motion();
+        assert!(robot.find_by_tag(tag).click(), "{tag}");
+    }
+    robot.wait_for_motion();
+    robot.find_by_tag("media-editor-send-btn").assert_exists();
+    assert!(!robot.find_by_tag("media-editor-effect").exists());
 }
