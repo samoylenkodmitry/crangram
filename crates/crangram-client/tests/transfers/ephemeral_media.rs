@@ -909,3 +909,34 @@ fn timed_photo_expires_and_outgoing_ephemeral_media_sends_ttl_without_disk_cache
         }
     }
 }
+
+#[test]
+fn saved_messages_rejects_expiring_uploads_before_creating_a_local_copy() {
+    let chat = ChatId::User(super::support::ACCOUNT);
+    let mut app = SignedIn::new(|_| Reply::Silence);
+    app.client.dispatch(ClientCommand::OpenChat(Some(chat)));
+    for mode in [
+        EphemeralMediaMode::ViewOnce,
+        EphemeralMediaMode::TimedSecs(15),
+    ] {
+        app.client
+            .dispatch(ClientCommand::SendEphemeralMedia(EphemeralMediaSend {
+                reply: None,
+                chat,
+                file_name: "note.jpg".into(),
+                mime_type: "image/jpeg".into(),
+                bytes: vec![0xff, 0xd8, 0xff, 0xd9],
+                caption: String::new(),
+                mode,
+                video_shape: EphemeralVideoShape::Standard,
+            }));
+        app.client.tick();
+        let view = app.client.snapshot();
+        assert!(view.active_messages.is_empty());
+        assert!(
+            view.status_banner
+                .as_deref()
+                .is_some_and(|line| line.contains("private chats"))
+        );
+    }
+}
