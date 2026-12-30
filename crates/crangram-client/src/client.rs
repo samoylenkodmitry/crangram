@@ -6947,8 +6947,7 @@ impl TelegramClient {
                 self.active_ephemeral.as_ref().map(|s| s.viewer.clone());
         }
         if mask.intersects(DirtySlices::EFFECTS_DICE_EMOJI.union(DirtySlices::ACTIVE_CHAT)) {
-            self.cached_snapshot.effects_dice_emoji =
-                self.effects_dice_emoji.snapshot(self.active_chat);
+            self.cached_snapshot.effects_dice_emoji = self.effects_dice_emoji.snapshot(self);
         }
         if mask.intersects(DirtySlices::CHAT_STATS) {
             self.cached_snapshot.chat_stats = self.chat_stats.state.clone();

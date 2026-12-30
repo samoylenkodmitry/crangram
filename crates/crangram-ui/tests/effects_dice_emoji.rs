@@ -11,7 +11,7 @@ use crangram_client::{
     ActiveEffectBurst, AnimatedReactionBurst, ChatMessage, ClientCommand, CustomEmojiMatch,
     CustomEmojiPackSummary, DeliveryState, MessageAttachment, MessageEffectItem,
 };
-use support::{CHAT, conversation, render};
+use support::{CHAT, Robot, conversation, render};
 
 fn dice_message(id: i64, emoticon: &str, value: i32) -> ChatMessage {
     ChatMessage {
@@ -181,4 +181,115 @@ fn c08_picker_sheet_switches_tabs_sends_dice_arms_effects_and_installs_emoji_pac
         c,
         ClientCommand::SendDice { chat, emoticon, .. } if *chat == CHAT && emoticon == "🎯"
     )));
+}
+
+#[test]
+fn effects_show_emoji_and_reach_the_last_choice_on_a_narrow_screen() {
+    let mut snap = conversation();
+    snap.effects_dice_emoji.available_effects = (1..=18)
+        .map(|id| MessageEffectItem {
+            id,
+            emoticon: if id == 18 { "🎉" } else { "🔥" }.into(),
+            static_icon_id: None,
+            effect_sticker_id: id,
+            effect_animation_id: None,
+            premium_required: id == 1,
+        })
+        .collect();
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let record = Rc::clone(&sent);
+    let mut robot = render(snap, move |cmd| record.borrow_mut().push(cmd));
+    robot.set_viewport(320, 560);
+    robot.wait_for_motion();
+    open_effects(&mut robot);
+    assert!(!robot.find_by_text("Effect #1").exists());
+    robot.find_by_tag("c08-effect-1").click();
+    assert!(
+        !sent
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::SelectMessageEffect(Some(_))))
+    );
+    let grid = robot
+        .find_by_tag("message-effect-grid")
+        .bounds()
+        .expect("effects grid");
+    let x = grid.x + grid.width / 2.0;
+    robot.drag(x, grid.y + grid.height * 0.9, x, grid.y + grid.height * 0.1);
+    robot.wait_for_motion();
+    robot.find_by_text("🎉").assert_exists();
+    assert!(robot.find_by_tag("c08-effect-18").click());
+    assert!(
+        sent.borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::SelectMessageEffect(Some(18))))
+    );
+}
+
+fn open_effects(robot: &mut Robot) {
+    assert!(robot.find_by_tag("composer-attach-btn").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("composer-effects-dice-btn").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("c08-tab-effects").click());
+    robot.wait_for_motion();
+}
+
+fn selected_effect() -> crangram_client::AppSnapshot {
+    let mut snap = conversation();
+    snap.effects_dice_emoji
+        .available_effects
+        .push(MessageEffectItem {
+            id: 71,
+            emoticon: "🍀".to_owned(),
+            static_icon_id: None,
+            effect_sticker_id: 41,
+            effect_animation_id: None,
+            premium_required: true,
+        });
+    snap.effects_dice_emoji.premium_effects_available = true;
+    snap.effects_dice_emoji.selected_effect_id = Some(71);
+    snap
+}
+
+#[test]
+fn selected_effects_are_visible_and_removable_without_reopening_the_picker() {
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let record = Rc::clone(&sent);
+    let mut robot = render(selected_effect(), move |cmd| record.borrow_mut().push(cmd));
+    robot.find_by_text("🍀 Message effect").assert_exists();
+    assert!(robot.find_by_tag("composer-remove-effect").click());
+    assert!(
+        sent.borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::SelectMessageEffect(None)))
+    );
+    open_effects(&mut robot);
+    robot.find_by_text("Selected").assert_exists();
+    assert!(robot.find_by_tag("c08-effect-71").click());
+    assert_eq!(
+        sent.borrow()
+            .iter()
+            .filter(|cmd| matches!(cmd, ClientCommand::SelectMessageEffect(None)))
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn groups_never_offer_effects_from_another_conversation() {
+    let mut snap = selected_effect();
+    let group = crangram_client::ChatId::Group(4);
+    snap.dialogs[0].id = group;
+    snap.active_chat = Some(group);
+    let mut robot = render(snap, |cmd| {
+        assert!(!matches!(cmd, ClientCommand::LoadMessageEffects))
+    });
+    assert!(!robot.find_by_tag("composer-remove-effect").exists());
+    open_effects(&mut robot);
+    robot
+        .find_by_text("Message effects are available in private 1-to-1 chats")
+        .assert_exists();
+    assert!(!robot.find_by_tag("c08-effect-71").exists());
+    assert!(!robot.find_by_tag("c08-effect-clear").exists());
 }
