@@ -323,7 +323,6 @@ pub(crate) fn VideoAttachment(
     let message_id = data.message_id;
     let downloaded = data.downloaded;
     let loads = data.downloading;
-    // A GIF plays after all of it is here. A video plays while it loads.
     let busy = loads && data.is_gif;
     let active_round = if data.is_round {
         media_state
@@ -332,7 +331,13 @@ pub(crate) fn VideoAttachment(
     } else {
         None
     };
-    let inline_gif = data.is_gif && downloaded && !veiled;
+    let percent = if !data.is_round && loads {
+        rememberDownloadPercent(vm, chat, message_id)
+    } else {
+        None
+    };
+    let progressive = cfg!(feature = "video") && loads && !chat.is_secret();
+    let inline_gif = data.is_gif && !veiled && (downloaded || progressive);
     let badge = if data.is_round {
         format!(
             "VIDEO NOTE · {}",
@@ -406,13 +411,7 @@ pub(crate) fn VideoAttachment(
                     Callback::new(move || media_vm.get().on_stop_round()),
                 );
             } else if inline_gif {
-                InlineGifSurface(
-                    chat,
-                    message_id,
-                    data.file_name.clone(),
-                    data.thumb_bytes.clone(),
-                    palette,
-                );
+                InlineGifSurface(data.clone(), percent.is_some(), media_vm, palette);
             } else if let Some(raw) = data.thumb_bytes.clone().filter(|b| !b.is_empty()) {
                 let prefix = format!("vid-thumb-{}-{message_id}", chat.stable_key());
                 let key = content_image_key(&prefix, &raw);
@@ -497,7 +496,6 @@ pub(crate) fn VideoAttachment(
                     },
                 );
             } else if loads && !data.is_round {
-                let percent = rememberDownloadPercent(vm, chat, message_id);
                 Box(
                     Modifier::empty()
                         .align(Alignment::BOTTOM_END)

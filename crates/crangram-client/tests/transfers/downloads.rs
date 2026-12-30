@@ -396,6 +396,103 @@ fn a_message_only_blob_cannot_replace_the_current_cloud_document() {
 }
 
 #[test]
+fn a_gif_plays_and_exports_from_the_same_parts_before_the_last_byte_arrives() {
+    let last = 11 * PART;
+    let size = last + 49;
+    let (asked, mut answer) = cinema(size, move |offset| (offset == last).then_some(Reply::Hold));
+    let mut app = SignedIn::new(move |query| {
+        if calls::<functions::messages::GetHistory>(query) {
+            return Reply::Result(history(&[(FILM, gif(size))]));
+        }
+        if calls::<functions::account::GetAccountTtl>(query)
+            && let Reply::Result(bytes) = file(film(last..size))
+        {
+            return Reply::FlushOldestHeldResult(bytes);
+        }
+        answer(query)
+    });
+    wait_for_film(&mut app);
+    let loading = app.client.snapshot_ref().active_messages.iter().any(|row| {
+        matches!(
+            row.attachment,
+            Some(MessageAttachment::Video {
+                is_gif: true,
+                downloading: true,
+                downloaded: false,
+                ..
+            })
+        )
+    });
+    assert!(
+        loading,
+        "the automatic transfer exposes its progressive source"
+    );
+    let reader = stream(&mut app, FILM, size);
+    assert_eq!(
+        read(&mut app, &reader, 0, 1024).expect("opening bytes"),
+        film(0..1024)
+    );
+    request_export(&mut app, FILM);
+    assert!(app.tick_until(|_| lock(&asked).contains(&last)));
+    assert!(app.client.snapshot_ref().pending_export.is_none());
+    app.client.dispatch(ClientCommand::LoadInactivity);
+    assert!(exported_bytes(&mut app) == film(0..size));
+    wait_for_whole_film(&mut app);
+    assert_each_part_once(&asked, size);
+    let replay = stream(&mut app, FILM, size);
+    assert_eq!(
+        read(&mut app, &replay, 0, 1024).expect("cached bytes"),
+        film(0..1024)
+    );
+    assert_each_part_once(&asked, size);
+}
+
+#[test]
+fn a_caption_edit_leaves_a_gif_paused_until_the_next_tap() {
+    let bytes = history(&[(FILM, gif(11 * PART))]);
+    let mut page = types::messages::Messages::from_bytes(&bytes).expect("history");
+    let mut message = page.messages.pop().expect("animation");
+    if let enums::Message::Message(animation) = &mut message {
+        animation.message = "New caption".into();
+        animation.edit_date = Some(animation.date + 1);
+    }
+    let mut app = SignedIn::new(move |query| {
+        if calls::<functions::messages::GetHistory>(query) {
+            return Reply::Result(bytes.clone());
+        }
+        Reply::Silence
+    });
+    wait_for_film(&mut app);
+    app.client.dispatch(ClientCommand::PauseDownload {
+        chat: CHAT,
+        message_id: i64::from(FILM),
+    });
+    app.deliver(
+        types::UpdateShort {
+            update: enums::Update::EditMessage(types::UpdateEditMessage {
+                message,
+                pts: 1,
+                pts_count: 1,
+            }),
+            date: 1,
+        }
+        .to_bytes(),
+    );
+    assert!(app.tick_until(|client| {
+        client
+            .snapshot_ref()
+            .active_messages
+            .iter()
+            .any(|row| row.text == "New caption")
+    }));
+    assert!(
+        matches!(&*app.client.snapshot_ref().downloads, [file] if file.status==DownloadStatus::Paused)
+    );
+    download(&mut app);
+    assert!(app.tick_until(|client| matches!(&*client.snapshot_ref().downloads, [file] if file.status==DownloadStatus::Loading)));
+}
+
+#[test]
 fn a_gif_of_an_earlier_run_plays_from_the_blob_store() {
     let size = 300_000;
     let blobs = Blobs::default();

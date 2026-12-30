@@ -32,7 +32,7 @@ use cranpose::{
     prelude::{
         AudioPlayerBar, AudioPlayerSpec, Brush, Canvas, ContentFrame, Key, KeyEventType,
         MediaPlayback, PlayMedia, PlaybackNotice, Point, Stroke, StrokeCap, UnhandledKeyEvents,
-        VideoPlayer, VideoPlayerSpec, produceState, rememberMuteButtonState,
+        VideoPlayer, VideoPlayerSpec, mutableStateOf, rememberKeyed, rememberMuteButtonState,
         rememberPlayPauseButtonState, rememberPlaybackSpeedState, rememberPlaybackStatus,
         rememberPlaybackTimeline, rememberPlayer, rememberPlayerWith,
     },
@@ -57,6 +57,15 @@ use crate::{
     theme::{CrangramPalette, text_style},
     widgets::{Callback, PillButton, content_image_key, single_line_options},
 };
+
+// PlayMedia compares the identity of the byte source. A redraw must keep the current item.
+#[cfg(feature = "video")]
+#[composable]
+fn rememberStreamItem(stream: &crangram_client::MediaStream, mime: &str) -> MediaItem {
+    rememberKeyed((stream.clone(), mime.to_owned()), |(stream, mime)| {
+        MediaItem::from_source(stream.clone(), mime)
+    })
+}
 
 #[composable]
 pub(crate) fn GlobalAudioBar(media_vm: Handle<MediaPlayerViewModel>, palette: CrangramPalette) {
@@ -103,7 +112,7 @@ fn GlobalAudioBarContent(
     }
     PlayMedia(
         player.clone(),
-        MediaItem::from_source(audio.stream.clone(), &*audio.mime_type).with_metadata(metadata),
+        rememberStreamItem(&audio.stream, &audio.mime_type).with_metadata(metadata),
         MediaPlayback::Once,
     );
     let play_pause = rememberPlayPauseButtonState(&player);
@@ -279,7 +288,7 @@ fn VideoPlayerModalBody(
     palette: CrangramPalette,
 ) {
     let player = rememberPlayer();
-    let item = MediaItem::from_source(video.stream.clone(), &*video.mime_type);
+    let item = rememberStreamItem(&video.stream, &video.mime_type);
     if video.is_gif {
         PlayMedia(player.clone(), item, MediaPlayback::Loop);
     } else {
@@ -454,7 +463,7 @@ fn VideoPipMiniPlayer(
     #[cfg(feature = "video")]
     let pip_player = {
         let player = rememberPlayer();
-        let item = MediaItem::from_source(video.stream.clone(), &*video.mime_type);
+        let item = rememberStreamItem(&video.stream, &video.mime_type);
         let handle = player.clone();
         let stream = video.stream.clone();
         let duration = video.duration_secs;
@@ -689,38 +698,64 @@ enum GifSource {
     Loading,
     Missing,
     Cached(SharedBytes),
+    Stream(crangram_client::MediaStream),
 }
 
 #[composable]
 pub(crate) fn InlineGifSurface(
-    chat: ChatId,
-    message_id: i64,
-    file_name: String,
-    thumb_bytes: Option<SharedBytes>,
+    data: crate::media_cards::VideoViewData,
+    has_parts: bool,
+    media_vm: Handle<MediaPlayerViewModel>,
     palette: CrangramPalette,
 ) {
+    let crate::media_cards::VideoViewData {
+        chat,
+        message_id,
+        file_name,
+        thumb_bytes,
+        ..
+    } = data;
     #[cfg(feature = "video")]
     {
-        let cached = produceState(
-            GifSource::Loading,
-            (chat, message_id),
-            move |clip| async move {
+        let size = data.size_bytes;
+        let can_stream =
+            !chat.is_secret() && size > 0 && data.mime_type.eq_ignore_ascii_case("video/mp4");
+        // The downloads flow can drop its row before the message reports completion.
+        // Progress determines when we can open a source, never when we dispose it.
+        let identity = (chat, message_id, size, can_stream);
+        let clip = rememberKeyed(identity, |_| mutableStateOf(GifSource::Loading));
+        let ready = has_parts || data.downloaded;
+        LaunchedEffect((identity, ready), async move |_| {
+            if !ready || clip.get() != GifSource::Loading {
+                return;
+            }
+            if data.downloaded {
                 let read = async move { load_cached_message_media(chat, message_id) };
-                let bytes = with_context(&Dispatchers::io(), read)
-                    .await
-                    .unwrap_or_default();
-                clip.set(bytes.map_or(GifSource::Missing, GifSource::Cached));
-            },
-        );
-        let source = cached.get();
-        if let GifSource::Cached(bytes) = source {
+                if let Ok(Some(bytes)) = with_context(&Dispatchers::io(), read).await {
+                    clip.set(GifSource::Cached(bytes));
+                    return;
+                }
+            }
+            if can_stream {
+                clip.set(GifSource::Stream(
+                    media_vm.get().stream(chat, message_id, size),
+                ));
+            } else {
+                clip.set(GifSource::Missing);
+            }
+        });
+        let source = clip.get();
+        let item = match &source {
+            GifSource::Cached(bytes) => Some(MediaItem::from_bytes(
+                bytes.to_arc(),
+                sniff_media_mime(bytes, &file_name),
+            )),
+            GifSource::Stream(stream) => Some(rememberStreamItem(stream, &data.mime_type)),
+            GifSource::Loading | GifSource::Missing => None,
+        };
+        if let Some(item) = item {
             let player = rememberPlayerWith(|builder| builder.with_audio_role(AudioRole::Muted));
-            let mime = sniff_media_mime(&bytes, &file_name);
-            PlayMedia(
-                player.clone(),
-                MediaItem::from_bytes(bytes.to_arc(), mime),
-                MediaPlayback::Loop,
-            );
+            PlayMedia(player.clone(), item, MediaPlayback::Loop);
             let error = rememberPlayerError(&player);
             ContentFrame(
                 player.clone(),
@@ -763,6 +798,7 @@ pub(crate) fn InlineGifSurface(
     }
     #[cfg(not(feature = "video"))]
     {
+        let _ = (has_parts, media_vm);
         ThumbShutter(chat, message_id, thumb_bytes, file_name, ContentScale::Crop);
         GifHint("GIF preview unavailable", palette);
     }
@@ -790,7 +826,7 @@ pub(crate) fn InlineRoundVideoSurface(
         let player = rememberPlayer();
         PlayMedia(
             player.clone(),
-            MediaItem::from_source(round.stream.clone(), &*round.mime_type),
+            rememberStreamItem(&round.stream, &round.mime_type),
             MediaPlayback::Once,
         );
         let play_pause = rememberPlayPauseButtonState(&player);
