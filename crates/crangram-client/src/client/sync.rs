@@ -183,6 +183,7 @@ pub(super) fn open_chat(
             c.mark_dirty();
             return;
         }
+        super::effects_dice_emoji::ensure_draft_catalog(c, chat_id);
         compute_first_unread_id(c, chat_id);
         queue_peer_avatar(c, chat_id);
         super::pinned::ensure_loaded(c, chat_id, None);
@@ -609,7 +610,7 @@ fn ingest_dialog_entries(
                     chat: chat_id,
                     topic_id: None,
                 }
-                .seed_preview(c, raw.draft.as_ref());
+                .seed_options(c, raw.draft.as_ref());
             }
             if summary.last_date > 0
                 && let Some(peer) = c.input_peer_for(chat_id)
