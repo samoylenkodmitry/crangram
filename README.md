@@ -37,7 +37,7 @@ Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/sa
 
 ## Feature Parity with Official Telegram Clients
 
-This audit compares **578 individual behaviors** in [Telegram’s official apps](https://telegram.org/apps) with [CranGram v0.1.19](https://github.com/samoylenkodmitry/crangram/releases/tag/v0.1.19). The reference includes [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). Platform availability, server settings and account eligibility vary. The tables cover user actions, failure cases and the related CranGram layout checks. They do not certify every client version or every server experiment.
+This audit compares **581 individual behaviors** in [Telegram’s official apps](https://telegram.org/apps) with [CranGram v0.1.19](https://github.com/samoylenkodmitry/crangram/releases/tag/v0.1.19). The reference includes [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). Platform availability, server settings and account eligibility vary. The tables cover user actions, failure cases and the related CranGram layout checks. They do not certify every client version or every server experiment.
 
 [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) tracks implementation. [Issue #52](https://github.com/samoylenkodmitry/crangram/issues/52) tracks release packages and device checks. The section summaries refer to issue #39 task IDs. Free features take priority. The last sections also record optional services and paid features.
 
@@ -401,7 +401,7 @@ This audit compares **578 individual behaviors** in [Telegram’s official apps]
 ### Scheduled messages and reminders
 
 <details>
-<summary>13 checks · M09 G02</summary>
+<summary>16 checks · M09 G02</summary>
 
 [Scheduled messages](https://core.telegram.org/api/scheduled-messages) · [Recurring messages](https://telegram.org/blog/live-stories-gift-auctions)
 
@@ -416,7 +416,10 @@ This audit compares **578 individual behaviors** in [Telegram’s official apps]
 | Send now or delete | Tested | Both actions require confirmation in the correct queue. | [UI](crates/crangram-ui/tests/scheduled_outbox.rs) |
 | Recover a failed scheduled queue | Tested | The queue offers refresh and blocks destructive actions until ready. | [UI](crates/crangram-ui/tests/scheduled_outbox.rs) |
 | Create a repeating schedule | Partial | Existing repeat data can survive edits. Creation still needs controls. | [UI](crates/crangram-ui/tests/scheduled_outbox.rs) |
-| Schedule new attachments | Partial | Text and queued captions have coverage. Check new document and album sends. | [UI](crates/crangram-ui/tests/scheduled_outbox.rs) |
+| Schedule a photo or video album | Later PR | The picker stages a UTC date. Only Schedule Album submits it. Clear restores immediate delivery. | [Telegram](https://core.telegram.org/method/messages.sendMultiMedia) · [UI](crates/crangram-ui/tests/album_composer.rs) |
+| Queue an album for a contact’s return | Later PR | Eligible private chats offer When online. The client checks eligibility again after upload. | [UI](crates/crangram-ui/tests/album_composer.rs) · [Client](crates/crangram-client/tests/transfers/album_composer.rs) |
+| Retry an unconfirmed album | Later PR | The client keeps the photos and date until Telegram confirms each item in the original thread. Check the queue before retrying. | [Client](crates/crangram-client/tests/transfers/album_composer.rs) |
+| Schedule a new single attachment | Partial | Queued captions have coverage. New documents and single media sends still need a scheduling control. | [UI](crates/crangram-ui/tests/scheduled_outbox.rs) |
 | Pick a delivery time in the local time zone | Gap | The current scheduler uses UTC. The user needs local time and an unambiguous date. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
 | Schedule across a time zone change | Device | Verify local time conversion across daylight saving changes. | [UI](crates/crangram-ui/tests/scheduled_outbox.rs) |
 | Set a reminder in Saved Messages | Unverified | Check reminder labels and delivery to the current account. | — |

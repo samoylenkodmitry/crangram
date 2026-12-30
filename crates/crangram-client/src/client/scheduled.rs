@@ -13,6 +13,26 @@ use crate::{
     schedule_now, scheduled_timestamp,
 };
 
+pub(super) fn validate_delivery(
+    c: &TelegramClient,
+    chat: ChatId,
+    date: crate::ScheduleDate,
+) -> Result<(), &'static str> {
+    match date {
+        crate::ScheduleDate::At(at)
+            if scheduled_timestamp(i64::from(at), schedule_now()).is_none() =>
+        {
+            Err("Choose a later delivery time.")
+        }
+        crate::ScheduleDate::WhenOnline
+            if !super::scheduled_text::can_send_when_online(c, chat) =>
+        {
+            Err("This chat no longer supports sending when online. Pick a delivery time.")
+        }
+        _ => Ok(()),
+    }
+}
+
 pub(super) struct Session {
     pub(super) view: Arc<ScheduledOutbox>,
     pending: Option<i64>,

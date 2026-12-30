@@ -4308,6 +4308,13 @@ pub enum ClientCommand {
     SetAlbumCaptionPosition(crate::AlbumCaptionPosition),
     /// Sets normal or silent album delivery (`silent`).
     SetAlbumSendSilence(crate::AlbumSendSilence),
+    /// Changes delivery for the open album without starting an upload.
+    SetAlbumSchedule {
+        /// Destination that opened the picker.
+        chat: ChatId,
+        /// A date or presence condition. None restores immediate delivery.
+        date: Option<crate::ScheduleDate>,
+    },
     /// Selects or removes the effect on the current private album.
     SetAlbumEffect {
         /// Original picker destination. A late choice cannot change another chat.

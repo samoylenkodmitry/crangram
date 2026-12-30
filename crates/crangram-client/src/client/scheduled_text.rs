@@ -3,7 +3,7 @@
 use crangram_tl::{TlDeserialize, api::enums};
 
 use super::{DraftTarget, PendingRpc, TelegramClient, sync, text_request::TextRequest};
-use crate::{ChatId, DirtySlices, ScheduledSend, schedule_now, scheduled_timestamp};
+use crate::{ChatId, DirtySlices, ScheduledSend};
 
 pub(super) fn can_send_when_online(c: &TelegramClient, chat: ChatId) -> bool {
     matches!(chat,ChatId::User(id) if c.users.get(&id).is_some_and(crate::updates::UserRecord::can_send_when_online))
@@ -18,22 +18,9 @@ pub(super) fn send(
     if c.active_chat != Some(chat) || c.scheduled_send == ScheduledSend::Pending {
         return;
     }
-    match date {
-        crate::ScheduleDate::At(at)
-            if scheduled_timestamp(i64::from(at), schedule_now()).is_none() =>
-        {
-            failed(c, chat, "Choose a later delivery time.".into());
-            return;
-        }
-        crate::ScheduleDate::WhenOnline if !can_send_when_online(c, chat) => {
-            failed(
-                c,
-                chat,
-                "This chat no longer supports sending when online. Pick a delivery time.".into(),
-            );
-            return;
-        }
-        _ => {}
+    if let Err(reason) = super::scheduled::validate_delivery(c, chat, date) {
+        failed(c, chat, reason.into());
+        return;
     }
     match req.submit(&mut c.link) {
         Ok((id, text)) => {

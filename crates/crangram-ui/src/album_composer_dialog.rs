@@ -2,7 +2,7 @@
 
 use crangram_client::{
     AlbumCaptionPosition, AlbumComposerItem, AlbumMediaKind, AlbumMoveDirection, AlbumSendSilence,
-    AlbumSpoilerMode, ChatId, MAX_ALBUM_ITEMS, format_byte_size,
+    AlbumSpoilerMode, ChatId, MAX_ALBUM_ITEMS, ScheduleDate, format_byte_size,
 };
 use cranpose::{
     prelude::{
@@ -284,9 +284,13 @@ pub(crate) fn AlbumComposerSlot(
                             );
                         },
                     );
-                    let count = st.items.len();
-                    let sending = st.sending;
-                    let selected = st.effect_id;
+                    let actions = AlbumActions {
+                        count: st.items.len(),
+                        schedule: st.schedule,
+                        sending: st.sending,
+                        effect: st.effect_id,
+                    };
+
                     Column(
                         Modifier::empty()
                             .fill_max_width()
@@ -294,9 +298,7 @@ pub(crate) fn AlbumComposerSlot(
                         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
                         move || {
                             key(chat, || {
-                                AlbumSendControls(
-                                    chat, count, sending, selected, services, vm, palette,
-                                );
+                                AlbumSendControls(chat, actions, services, vm, palette);
                             });
                         },
                     );
@@ -434,16 +436,100 @@ fn AlbumItemCard(
 }
 
 #[composable]
+fn AlbumDelivery(
+    chat: ChatId,
+    schedule: Option<ScheduleDate>,
+    vm: Handle<AlbumComposerViewModel>,
+    palette: CrangramPalette,
+) {
+    let open = rememberMutableStateOf(|| false);
+    let online = matches!(chat, ChatId::User(_))
+        && vm
+            .get()
+            .can_send_when_online()
+            .collectAsStateWithLifecycle()
+            .get();
+    let initial = match schedule {
+        Some(ScheduleDate::At(at)) => Some(at),
+        _ => None,
+    };
+    if open.get() {
+        crate::schedule_picker::SchedulePicker(
+            initial,
+            palette,
+            move || open.set(false),
+            move |at| {
+                open.set(false);
+                vm.get().on_schedule(chat, Some(ScheduleDate::At(at)));
+            },
+        );
+    }
+    Row(
+        Modifier::empty().fill_max_width(),
+        RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(8.0)),
+        move || {
+            let label = match schedule {
+                Some(ScheduleDate::At(at)) => crate::schedule_picker::delivery_label(at),
+                Some(ScheduleDate::WhenOnline) => "When online".to_owned(),
+                None => "Schedule".to_owned(),
+            };
+            PillButton(
+                label,
+                palette.surface,
+                palette.accent_text,
+                Modifier::empty().weight(1.0).test_tag("album-schedule"),
+                move || open.set(true),
+            );
+            if schedule.is_some() {
+                PillButton(
+                    "Clear".into(),
+                    palette.surface,
+                    palette.text_secondary,
+                    Modifier::empty().test_tag("album-schedule-clear"),
+                    move || vm.get().on_schedule(chat, None),
+                );
+            } else if online {
+                PillButton(
+                    "When online".into(),
+                    palette.surface,
+                    palette.accent_text,
+                    Modifier::empty()
+                        .weight(1.0)
+                        .test_tag("album-schedule-online"),
+                    move || vm.get().on_schedule(chat, Some(ScheduleDate::WhenOnline)),
+                );
+            }
+        },
+    );
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct AlbumActions {
+    count: usize,
+    schedule: Option<ScheduleDate>,
+    sending: bool,
+    effect: Option<i64>,
+}
+
+#[composable]
 fn AlbumSendControls(
     chat: ChatId,
-    count: usize,
-    sending: bool,
-    selected: Option<i64>,
+    actions: AlbumActions,
     services: Handle<AppServices>,
     vm: Handle<AlbumComposerViewModel>,
     palette: CrangramPalette,
 ) {
+    let AlbumActions {
+        count,
+        schedule,
+        sending,
+        effect: selected,
+    } = actions;
     let can_send = !sending && count > 0;
+    let scheduled = schedule.is_some();
+    if can_send {
+        AlbumDelivery(chat, schedule, vm, palette);
+    }
     let mut button = Modifier::empty()
         .fill_max_width()
         .test_tag("album-composer-send");
@@ -490,6 +576,8 @@ fn AlbumSendControls(
     PillButtonEnabled(
         if sending {
             "Sending Album…".into()
+        } else if scheduled {
+            format!("Schedule Album ({count})")
         } else {
             format!("Send Album ({count})")
         },
