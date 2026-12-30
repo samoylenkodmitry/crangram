@@ -7,13 +7,11 @@ use super::{
     TelegramClient, chat_info, expressions, messaging, notify_settings, random_i64, scheduled,
     secret,
     social::{self, Destination},
-    sync, text_request,
+    sync,
 };
 use crate::{
-    AuthStage, ChatId, ChatMessage, ConnectionStatus, DeliveryState, DirtySlices, LinkPreview,
-    NotificationLink, NotificationQuickAction, NotifyMutePreset, SendDeliveryMode,
-    notification_link::Target,
-    updates::{chat_protected, format_time_label},
+    AuthStage, ChatId, ConnectionStatus, DirtySlices, LinkPreview, NotificationLink,
+    NotificationQuickAction, NotifyMutePreset, SendDeliveryMode, notification_link::Target,
 };
 
 fn post(c: &TelegramClient, target: Target, title: &str, body: &str) {
@@ -299,77 +297,18 @@ fn apply_cloud_inline_reply(
     topic: Option<i32>,
     text: &str,
 ) -> bool {
-    let body = text.trim();
-    if body.is_empty() {
-        return false;
-    }
-    let Some(peer) = c.input_peer_for(chat) else {
-        return false;
-    };
-    let reply_to = Some(enums::InputReplyTo::Message(Box::new(
-        types::InputReplyToMessage {
-            reply_to_msg_id: msg_id,
-            top_msg_id: topic,
-            reply_to_peer_id: None,
-            quote_text: None,
-            quote_entities: None,
-            quote_offset: None,
-            quote_rich: None,
-            monoforum_peer_id: None,
-            todo_item_id: None,
-            poll_option: None,
+    messaging::handle_send_text(
+        c,
+        chat,
+        crate::RichText {
+            text: text.to_owned(),
+            entities: Vec::new(),
         },
-    )));
-    let random_id = random_i64();
-    let now_secs = unix_time_secs() as i32;
-    let mut req = messaging::text_request(
-        peer,
-        body.to_owned(),
-        Vec::new(),
-        reply_to,
-        random_id,
+        messaging::TextReply::Direct {
+            topic_id: topic,
+            parent: Some(i64::from(msg_id)),
+        },
         SendDeliveryMode::Normal,
-    );
-    // OS notification replies must never discard the user's open draft in the app.
-    req.clear_draft = false;
-    req.send_as = super::send_as::input_peer_for(c, chat);
-    let text_req = text_request::TextRequest::new(req, LinkPreview::default());
-    let Ok(sent_body) = text_req.submit_now(c, chat, random_id, None, None) else {
-        return false;
-    };
-    let reply_preview = messaging::resolve_reply_preview(c, chat, i64::from(msg_id));
-    let local_msg = ChatMessage {
-        protected: chat_protected(chat, &c.chats),
-        comments: None,
-        id: random_id,
-        sender_id: c.session.user_id.map(ChatId::User),
-        sender_name: "You".to_owned(),
-        outgoing: true,
-        text: sent_body,
-        entities: Vec::new(),
-        date: now_secs,
-        time_label: format_time_label(now_secs, now_secs),
-        edited: false,
-        pinned: false,
-        forwarded_from: None,
-        forwarded_from_chat: None,
-        reply_to_id: Some(i64::from(msg_id)),
-        reply_preview: reply_preview.map(Into::into),
-        delivery: DeliveryState::Pending,
-        reactions: Vec::new(),
-        attachment: None,
-        ttl_seconds: 0,
-        ttl_remaining_secs: None,
-        is_service: false,
-        views: None,
-        post_author: None,
-        grouped_id: None,
-        fact_check: None,
-    };
-    let origin = topic.map_or(
-        messaging::MessageOrigin::Live,
-        messaging::MessageOrigin::ForumTopic,
-    );
-    messaging::append_message(c, chat, local_msg, origin);
-    true
+        LinkPreview::Automatic,
+    ) == super::DispatchFeedback::Handled
 }

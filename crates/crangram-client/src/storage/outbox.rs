@@ -1,0 +1,214 @@
+//! A pending text is local user input. Rebuild its request with the current
+//! account's peers only when the user explicitly chooses Retry.
+
+use super::{
+    AccountKey, ChatId, ClientError, MAX_STORED_BYTES, MAX_STORED_ITEMS, STORE_NAMESPACE,
+    SessionRecord, SliceReader, account_blob_key, blob_store, read_entities, remove_and_flush,
+    write_and_flush, write_entities, write_opt_i64, write_string,
+};
+use crate::{LinkPreview, PreviewLayout, PreviewSize, RichText, client::DraftTarget};
+
+pub(crate) struct Options {
+    pub(crate) silent: bool,
+    pub(crate) effect: Option<i64>,
+    pub(crate) send_as: Option<ChatId>,
+    pub(crate) preview: LinkPreview,
+}
+
+pub(crate) struct Entry {
+    pub(crate) target: DraftTarget,
+    pub(crate) random_id: i64,
+    pub(crate) date: i32,
+    pub(crate) parent: Option<i64>,
+    pub(crate) body: RichText,
+    pub(crate) options: Options,
+}
+
+pub(super) fn prefix(account: AccountKey) -> String {
+    format!("{}_", account_blob_key(account, "pending_text_v1"))
+}
+
+fn key(account: AccountKey, id: i64) -> String {
+    format!("{}{id}", prefix(account))
+}
+
+fn write_peer(out: &mut Vec<u8>, chat: ChatId) -> Result<(), ClientError> {
+    let (kind, id) = match chat {
+        ChatId::User(id) => (1, id),
+        ChatId::Group(id) => (2, id),
+        ChatId::Channel(id) => (3, id),
+        ChatId::Secret(_) => return Err(ClientError::InvalidState("secret chat in cloud outbox")),
+    };
+    out.push(kind);
+    out.extend_from_slice(&id.to_le_bytes());
+    Ok(())
+}
+
+fn peer(input: &mut SliceReader<'_>) -> Result<ChatId, ClientError> {
+    let kind = input.u8()?;
+    let id = input.i64()?;
+    if !(1..ChatId::CHANNEL_OFFSET).contains(&id) {
+        return Err(ClientError::InvalidState("invalid outbox peer ID"));
+    }
+    match kind {
+        1 => Ok(ChatId::User(id)),
+        2 => Ok(ChatId::Group(id)),
+        3 => Ok(ChatId::Channel(id)),
+        _ => Err(ClientError::InvalidState("invalid outbox peer")),
+    }
+}
+
+pub(crate) fn save(
+    session: &SessionRecord,
+    target: DraftTarget,
+    message: &crate::ChatMessage,
+    options: &Options,
+) -> Result<(), ClientError> {
+    let Some(account) = session.account_key() else {
+        return Ok(());
+    };
+    if message.text.len() > MAX_STORED_BYTES || message.entities.len() > MAX_STORED_ITEMS {
+        return Err(ClientError::InvalidState("outbox message exceeds limit"));
+    }
+    let mut bytes = Vec::new();
+    write_peer(&mut bytes, target.chat)?;
+    write_opt_i64(&mut bytes, target.topic_id.map(i64::from));
+    bytes.extend_from_slice(&message.date.to_le_bytes());
+    write_opt_i64(&mut bytes, message.reply_to_id);
+    bytes.push(u8::from(options.silent));
+    write_opt_i64(&mut bytes, options.effect);
+    bytes.push(u8::from(options.send_as.is_some()));
+    if let Some(sender) = options.send_as {
+        write_peer(&mut bytes, sender)?;
+    }
+    write_string(&mut bytes, &message.text);
+    write_entities(&mut bytes, &message.entities);
+    match &options.preview {
+        LinkPreview::Automatic => bytes.push(0),
+        LinkPreview::Hidden => bytes.push(1),
+        LinkPreview::Selected { url, layout } => {
+            bytes.push(2);
+            bytes.push(u8::from(layout.above));
+            bytes.push(match layout.size {
+                PreviewSize::Automatic => 0,
+                PreviewSize::Small => 1,
+                PreviewSize::Large => 2,
+            });
+            write_string(&mut bytes, url);
+        }
+    }
+    if bytes.len() > MAX_STORED_BYTES {
+        return Err(ClientError::InvalidState("outbox record exceeds limit"));
+    }
+    write_and_flush(&key(account, message.id), &bytes)
+}
+
+fn decode(random_id: i64, bytes: &[u8]) -> Result<Entry, ClientError> {
+    let invalid = || ClientError::InvalidState("invalid outbox record");
+    if bytes.len() > MAX_STORED_BYTES {
+        return Err(invalid());
+    }
+    let mut input = SliceReader::new(bytes);
+    let chat = peer(&mut input)?;
+    let topic_id = input
+        .opt_i64()?
+        .map(i32::try_from)
+        .transpose()
+        .map_err(|_| invalid())?;
+    let date = input.i32()?;
+    let parent = input.opt_i64()?;
+    let positive = |id| (1..=i64::from(i32::MAX)).contains(&id);
+    if topic_id.is_some_and(|id| id <= 0 || !matches!(chat, ChatId::Channel(_)))
+        || parent.is_some_and(|id| !positive(id))
+    {
+        return Err(invalid());
+    }
+    let silent = input.bool_u8()?;
+    let effect = input.opt_i64()?;
+    let send_as = input.bool_u8()?.then(|| peer(&mut input)).transpose()?;
+    let text = input.string()?;
+    let entities = read_entities(&mut input)?;
+    if text.trim().is_empty()
+        || entities
+            .iter()
+            .any(|span| span.start >= span.end || text.get(span.start..span.end).is_none())
+    {
+        return Err(invalid());
+    }
+    let preview = match input.u8()? {
+        0 => LinkPreview::Automatic,
+        1 => LinkPreview::Hidden,
+        2 => {
+            let above = input.bool_u8()?;
+            let size = match input.u8()? {
+                0 => PreviewSize::Automatic,
+                1 => PreviewSize::Small,
+                2 => PreviewSize::Large,
+                _ => return Err(invalid()),
+            };
+            LinkPreview::Selected {
+                url: input.string()?,
+                layout: PreviewLayout { above, size },
+            }
+            .checked(&text, &entities)
+        }
+        _ => return Err(invalid()),
+    };
+    if input.remaining() != 0 {
+        return Err(invalid());
+    }
+    Ok(Entry {
+        target: DraftTarget { chat, topic_id },
+        random_id,
+        date,
+        parent,
+        body: RichText { text, entities },
+        options: Options {
+            silent,
+            effect,
+            send_as,
+            preview,
+        },
+    })
+}
+
+pub(crate) fn load(session: &SessionRecord) -> Result<Vec<Entry>, ClientError> {
+    let Some(account) = session.account_key() else {
+        return Ok(Vec::new());
+    };
+    let store = blob_store();
+    let prefix = prefix(account);
+    let mut entries = Vec::new();
+    for name in store.list_keys(STORE_NAMESPACE)? {
+        let Some(id) = name
+            .strip_prefix(&prefix)
+            .and_then(|s| s.parse::<i64>().ok())
+        else {
+            continue;
+        };
+        if name != key(account, id) {
+            continue;
+        }
+        let bytes = match store.read(STORE_NAMESPACE, &name) {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => continue,
+            Err(err) => {
+                log::warn!("failed to read pending text: {err}");
+                continue;
+            }
+        };
+        match decode(id, &bytes) {
+            Ok(entry) => entries.push(entry),
+            Err(err) => log::warn!("skipped invalid pending text: {err}"),
+        }
+    }
+    entries.sort_by_key(|entry| (entry.date, entry.random_id));
+    Ok(entries)
+}
+
+pub(crate) fn remove(session: &SessionRecord, id: i64) -> Result<(), ClientError> {
+    if let Some(account) = session.account_key() {
+        remove_and_flush(&key(account, id))?;
+    }
+    Ok(())
+}

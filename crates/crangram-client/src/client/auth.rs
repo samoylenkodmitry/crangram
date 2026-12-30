@@ -455,6 +455,7 @@ pub(crate) fn reset_in_memory_session_state(c: &mut TelegramClient) {
 }
 
 pub(crate) fn clear_local_auth_state(c: &mut TelegramClient) {
+    super::outgoing::forget(c, |_, _| true);
     super::downloads::restore::clear(c);
     super::search_history::clear(c);
     super::send_as::clear_state(c);

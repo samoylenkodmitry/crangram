@@ -359,6 +359,7 @@ pub(crate) fn handle_sign_out_account(c: &mut TelegramClient, target: AccountKey
 }
 
 pub(crate) fn reload_account_stores(c: &mut TelegramClient) {
+    super::outgoing::restore(c);
     c.secret_chats = load_secrets_for_session(&c.session).unwrap_or_else(|err| {
         log::warn!("failed to load secret chats for account: {err}");
         Vec::new()

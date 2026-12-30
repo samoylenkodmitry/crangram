@@ -493,6 +493,15 @@ pub(super) fn show_topic(c: &mut TelegramClient, chat: ChatId, next: Option<Topi
     c.history_error = None;
     if c.topic_id() != next.as_ref().map(|target| target.topic_id) {
         c.active_topic = next;
+        if let Some(topic) = &mut c.active_topic {
+            for (&id, pending) in &c.pending_random_ids {
+                if pending.chat == chat
+                    && pending.topic_id.unwrap_or(TopicHistory::GENERAL) == topic.topic_id
+                {
+                    topic.include(id);
+                }
+            }
+        }
         super::scheduled::switch_chat(c, Some(chat));
         let previous = c.in_chat_search.take();
         super::chat_tools::cancel_chat_navigation(c);

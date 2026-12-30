@@ -1997,6 +1997,7 @@ impl TelegramClient {
             cached_snapshot: empty_snapshot(),
         };
         downloads::restore::load(&mut client);
+        outgoing::restore(&mut client);
         secret::restore_secret_messages(&mut client);
         secret::seed_secret_dialogs(&mut client);
         data_usage::prune_expired_on_startup(&mut client);
@@ -2154,7 +2155,10 @@ impl TelegramClient {
                     self,
                     chat,
                     parsed,
-                    messaging::TextReply::Direct { topic_id },
+                    messaging::TextReply::Direct {
+                        topic_id,
+                        parent: None,
+                    },
                     crate::SendDeliveryMode::Normal,
                     crate::LinkPreview::Automatic,
                 );
@@ -3051,7 +3055,10 @@ impl TelegramClient {
                         text,
                         entities: Vec::new(),
                     },
-                    messaging::TextReply::Direct { topic_id: None },
+                    messaging::TextReply::Direct {
+                        topic_id: None,
+                        parent: None,
+                    },
                     crate::SendDeliveryMode::Normal,
                     crate::LinkPreview::Automatic,
                 );
@@ -6598,7 +6605,7 @@ impl TelegramClient {
                 chat, random_id, ..
             }
             | PendingRpc::SendMedia { chat, random_id } => {
-                self.pending_random_ids.remove(&random_id);
+                outgoing::discard(self, random_id);
                 if let Some(list) = self.messages.get_mut(&chat.stable_key())
                     && let Some(msg) = list.iter_mut().find(|m| m.id == random_id)
                 {

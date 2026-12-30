@@ -889,6 +889,7 @@ fn verify_recovery(mut snap: crangram_client::AppSnapshot) {
         assert!(action.y >= card.y && action.y + action.height <= card.y + card.height);
     }
     robot.find_by_text("Delivery unconfirmed").assert_exists();
+    robot.find_by_text("Reconnect to retry.").assert_exists();
     let draft = editor_text(&mut robot);
     let enabled = |robot: &mut Robot| {
         let tree =
@@ -904,11 +905,20 @@ fn verify_recovery(mut snap: crangram_client::AppSnapshot) {
     updates.set(connected);
     robot.wait_for_motion();
     assert!(!enabled(&mut robot));
+    assert!(!robot.find_by_text("Reconnect to retry.").exists());
+    robot
+        .find_by_text("You cannot send messages here.")
+        .assert_exists();
     let mut writable = updates.value();
     writable.dialogs[0].can_post = true;
     updates.set(writable);
     robot.wait_for_motion();
     assert!(enabled(&mut robot));
+    assert!(
+        !robot
+            .find_by_text("You cannot send messages here.")
+            .exists()
+    );
     assert!(submitted.borrow().is_empty());
     assert!(robot.find_by_tag("retry-message").click());
     robot.wait_for_motion();
