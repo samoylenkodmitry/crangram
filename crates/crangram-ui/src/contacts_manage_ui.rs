@@ -10,6 +10,10 @@ use cranpose::{
     text::FontWeight,
 };
 use cranpose_coroflow::{Handle, StateFlowCollect};
+use cranpose_services::{
+    ContactsStatus, ContactsWatch, refresh_contacts, rememberDeviceContacts,
+    request_contacts_permission,
+};
 
 use crate::{
     presentation::{NewChatViewModel, SettingsViewModel},
@@ -261,6 +265,23 @@ pub(crate) fn ContactsSyncSettingsCard(
     let saved_count = sync_state.saved_contacts.len();
     let status = sync_state.status_message;
     let error = import_error.or(sync_state.error);
+    let device_contacts = rememberDeviceContacts(ContactsWatch::Paused).value();
+    let device_status = device_contacts.status;
+    let device_count = device_contacts.contacts.len();
+    let device_status_text = match device_status {
+        ContactsStatus::Ready => format!("Device address book: Ready ({device_count} contacts)"),
+        ContactsStatus::Loading => "Device address book: Reading contacts…".to_owned(),
+        ContactsStatus::Idle => "Device address book: Permitted".to_owned(),
+        ContactsStatus::NeedsPermission => {
+            "Device address book: Permission required for automatic sync".to_owned()
+        }
+        ContactsStatus::Denied => {
+            "Device address book: Access denied in system settings".to_owned()
+        }
+        ContactsStatus::Unavailable => {
+            "Device address book: File import mode (.vcf / .csv)".to_owned()
+        }
+    };
 
     Column(
         crate::glass::card(Modifier::empty().fill_max_width(), 14.0, palette)
@@ -291,10 +312,29 @@ pub(crate) fn ContactsSyncSettingsCard(
                 },
             );
             Text(
-                "Opt in to import contacts from an exported address book (.vcf or .csv), or wipe previously synced contacts from Telegram.",
+                "Opt in to automatically follow changes in your device address book, import from .vcf/.csv, or wipe synced contacts from Telegram.",
                 Modifier::empty(),
                 text_style(12.0, FontWeight::NORMAL, palette.text_secondary),
             );
+            Text(
+                device_status_text.clone(),
+                Modifier::empty().test_tag("settings-contacts-device-status"),
+                text_style(12.0, FontWeight::MEDIUM, palette.text_muted),
+            );
+            if matches!(
+                device_status,
+                ContactsStatus::NeedsPermission | ContactsStatus::Denied
+            ) {
+                PillButton(
+                    "Allow Address-Book Access".to_owned(),
+                    palette.accent_soft,
+                    palette.accent_text,
+                    Modifier::empty()
+                        .fill_max_width()
+                        .test_tag("settings-contacts-allow-btn"),
+                    request_contacts_permission,
+                );
+            }
             PillButton(
                 if enabled {
                     "Address-Book Sync: On".to_owned()
@@ -317,6 +357,24 @@ pub(crate) fn ContactsSyncSettingsCard(
                 },
             );
             if enabled {
+                if matches!(
+                    device_status,
+                    ContactsStatus::Idle | ContactsStatus::Ready | ContactsStatus::Loading
+                ) {
+                    PillButton(
+                        "Sync Device Contacts Now".to_owned(),
+                        palette.accent_soft,
+                        palette.accent_text,
+                        Modifier::empty()
+                            .fill_max_width()
+                            .test_tag("settings-contacts-sync-now-btn"),
+                        move || {
+                            if !busy {
+                                let _ = refresh_contacts();
+                            }
+                        },
+                    );
+                }
                 let picker = import_picker.clone();
                 PillButton(
                     "Import Address Book (.vcf / .csv)".to_owned(),

@@ -96,6 +96,8 @@ mod topic_links;
 mod transcribe_translate;
 mod two_step;
 mod voice_recorder;
+mod voip_screen_share;
+mod watch_companion;
 
 mod devices;
 mod websites;

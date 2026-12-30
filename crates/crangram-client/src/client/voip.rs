@@ -21,11 +21,15 @@ use crangram_voip::{
     },
 };
 use cranpose_services::{
-    AccessUnit, CameraError, CameraFrame, CameraState, DecodeOrder, DecodedFrames, DecoderConfig,
+    AccessUnit, CallMuteState, CallUiDescriptor, CallUiEndReason, CallUiEvent, CallUiMedia,
+    CameraError, CameraFrame, CameraState, DecodeOrder, DecodedFrames, DecoderConfig,
     DecoderOutput, EncodeFrame, EncoderConfig, EncoderError, EncoderInputFormat, FrameFormat,
-    KeyframeRequest, LensFacing, UdpSocketHandle, VideoCodec, VideoDecoder, VideoEncoder,
-    VideoRotation, acquire_background_work, camera, camera_lenses, camera_state, fill_random,
-    latest_camera_frame, sockets, start_camera, stop_camera, unix_time_ms,
+    KeyframeRequest, LensFacing, ScreenCaptureConfig, ScreenCaptureError, UdpSocketHandle,
+    VideoCodec, VideoDecoder, VideoEncoder, VideoRotation, acquire_background_work, camera,
+    camera_lenses, camera_state, fill_random, latest_camera_frame, latest_screen_frame,
+    report_call_connected, report_call_ended, report_incoming_call, report_outgoing_call,
+    set_call_ui_muted, sockets, start_camera, start_screen_capture_stream, stop_camera,
+    stop_screen_capture_stream, unix_time_ms,
 };
 use zeroize::Zeroize;
 
@@ -285,6 +289,7 @@ pub(crate) struct CallUiState {
     muted: bool,
     peer_muted: bool,
     local_video_active: bool,
+    screen_share_active: bool,
     peer_video_active: bool,
     peer_video_rotation: i32,
     active_endpoint: Option<EndpointKind>,
@@ -380,7 +385,12 @@ pub(crate) fn handle_accept_call(c: &mut TelegramClient) {
             c.mark_dirty();
         }
         Some(Err(err)) => {
-            end_call_with_reason(c, CallEndReason::Disconnect, Some(err.to_string()));
+            end_call_with_reason(
+                c,
+                CallEndReason::Disconnect,
+                CallUiEndReason::Failed,
+                Some(err.to_string()),
+            );
         }
         None => {}
     }
@@ -400,18 +410,69 @@ pub(crate) fn handle_hangup_call(c: &mut TelegramClient) {
         dispatch_call_action(c, action);
     }
     if c.active_call.is_some() {
-        end_call_with_reason(c, CallEndReason::Hangup, None);
+        end_call_with_reason(c, CallEndReason::Hangup, CallUiEndReason::LocalEnded, None);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CallUiSync {
+    NotifyOs,
+    FromOs,
+}
+
+fn set_call_muted_inner(c: &mut TelegramClient, state: CallMuteState, sync: CallUiSync) {
+    if let Some(ref mut call) = c.active_call {
+        let muted = state.is_muted();
+        call.session.set_muted(muted);
+        if let Some(ref mut tg) = call.tgcalls {
+            tg.set_muted(muted);
+        }
+        if sync == CallUiSync::NotifyOs && call.call_ui_reported {
+            let _ = set_call_ui_muted(call.call_ui_id, state);
+        }
+        c.mark_dirty();
     }
 }
 
 pub(crate) fn handle_toggle_call_mute(c: &mut TelegramClient) {
-    if let Some(ref mut call) = c.active_call {
-        let next_muted = !call.session.metrics(unix_time_ms()).muted;
-        call.session.set_muted(next_muted);
-        if let Some(ref mut tg) = call.tgcalls {
-            tg.set_muted(next_muted);
+    let Some(ref call) = c.active_call else {
+        return;
+    };
+    let next_muted = !call.session.metrics(unix_time_ms()).muted;
+    set_call_muted_inner(
+        c,
+        CallMuteState::from_muted(next_muted),
+        CallUiSync::NotifyOs,
+    );
+}
+
+pub(crate) fn handle_call_ui_event(c: &mut TelegramClient, event: CallUiEvent) {
+    let event_call_id = match event {
+        CallUiEvent::Answer(id)
+        | CallUiEvent::Decline(id)
+        | CallUiEvent::End(id)
+        | CallUiEvent::SetMuted { call_id: id, .. }
+        | CallUiEvent::SetHeld { call_id: id, .. } => id,
+    };
+    let matches_active = c
+        .active_call
+        .as_ref()
+        .is_some_and(|call| call.call_ui_id == event_call_id && call.end_reason.is_none());
+    if !matches_active {
+        return;
+    }
+    match event {
+        CallUiEvent::Answer(_) => handle_accept_call(c),
+        CallUiEvent::Decline(_) | CallUiEvent::End(_) => handle_hangup_call(c),
+        CallUiEvent::SetMuted { muted, .. } => {
+            set_call_muted_inner(c, CallMuteState::from_muted(muted), CallUiSync::FromOs);
         }
-        c.mark_dirty();
+        CallUiEvent::SetHeld { held, .. } => {
+            if let Some(ref mut call) = c.active_call {
+                call.held = held;
+            }
+            set_call_muted_inner(c, CallMuteState::from_muted(held), CallUiSync::FromOs);
+        }
     }
 }
 
@@ -483,7 +544,12 @@ pub(crate) fn handle_toggle_call_video(c: &mut TelegramClient) {
         let Some(ref mut call) = c.active_call else {
             return;
         };
-        let next = !call.local_video_active;
+        let next = !call.local_video_active || call.screen_share_active;
+        if call.screen_stream_started {
+            let _ = stop_screen_capture_stream();
+            call.screen_stream_started = false;
+        }
+        call.screen_share_active = false;
         call.local_video_active = next;
         let mut error_banner = None;
         if next {
@@ -503,6 +569,70 @@ pub(crate) fn handle_toggle_call_video(c: &mut TelegramClient) {
     c.mark_dirty();
 }
 
+fn format_screen_capture_error(err: &ScreenCaptureError) -> String {
+    match err {
+        ScreenCaptureError::Unsupported => {
+            "Live screen sharing is not available on this device.".to_owned()
+        }
+        ScreenCaptureError::Busy => "Another screen capture request is already active.".to_owned(),
+        ScreenCaptureError::NotRecording | ScreenCaptureError::NotStreaming => {
+            "Screen sharing is not active.".to_owned()
+        }
+        ScreenCaptureError::Failed(msg) => format!("Screen sharing unavailable: {msg}"),
+    }
+}
+
+pub(crate) fn handle_toggle_call_screen_share(c: &mut TelegramClient) {
+    let banner = {
+        let Some(ref mut call) = c.active_call else {
+            return;
+        };
+        if call.screen_share_active {
+            if call.screen_stream_started {
+                let _ = stop_screen_capture_stream();
+                call.screen_stream_started = false;
+            }
+            call.screen_share_active = false;
+            call.local_video_active = false;
+            if let Some(ref mut tg) = call.tgcalls {
+                tg.set_local_video_active(false);
+            }
+            None
+        } else {
+            if call.camera_started {
+                stop_camera();
+                call.camera_started = false;
+            }
+            match start_screen_capture_stream(ScreenCaptureConfig::default()) {
+                Ok(()) => {
+                    call.screen_stream_started = true;
+                    call.screen_share_active = true;
+                    call.local_video_active = true;
+                    call.last_screen_seq = 0;
+                    if let Some(ref mut tg) = call.tgcalls {
+                        tg.set_local_video_active(true);
+                    }
+                    None
+                }
+                Err(err) => {
+                    log::warn!("call screen sharing unavailable: {err}");
+                    call.screen_stream_started = false;
+                    call.screen_share_active = false;
+                    call.local_video_active = false;
+                    if let Some(ref mut tg) = call.tgcalls {
+                        tg.set_local_video_active(false);
+                    }
+                    Some(format_screen_capture_error(&err))
+                }
+            }
+        }
+    };
+    if let Some(msg) = banner {
+        c.status_banner = Some(msg);
+    }
+    c.mark_dirty();
+}
+
 pub(crate) fn on_call_config(c: &mut TelegramClient, body: &[u8]) {
     if let Ok(cfg) = types::DataJson::from_bytes(body) {
         c.call_config_json = Some(cfg.data);
@@ -512,10 +642,74 @@ pub(crate) fn on_call_config(c: &mut TelegramClient, body: &[u8]) {
 pub(crate) fn on_call_rpc_error(c: &mut TelegramClient, message: String) {
     if c.active_call.is_some() || c.pending_call_request.is_some() {
         c.pending_call_request = None;
-        end_call_with_reason(c, CallEndReason::Disconnect, Some(message));
+        end_call_with_reason(
+            c,
+            CallEndReason::Disconnect,
+            CallUiEndReason::Failed,
+            Some(message),
+        );
     } else {
         c.status_banner = Some(message);
         c.mark_dirty();
+    }
+}
+
+fn alloc_call_ui_id(c: &mut TelegramClient, server_id: Option<i64>) -> u64 {
+    if let Some(id) = server_id.and_then(|raw| u64::try_from(raw).ok())
+        && id != 0
+    {
+        return id;
+    }
+    let id = c.next_call_ui_id.max(1);
+    c.next_call_ui_id = id.wrapping_add(1).max(1);
+    id
+}
+
+fn resolve_call_handle(c: &TelegramClient, user_id: i64, fallback: &str) -> String {
+    if let Some(user) = c.users.get(&user_id) {
+        if let Some(username) = user.username.as_deref()
+            && !username.trim().is_empty()
+        {
+            return format!("@{username}");
+        }
+        if let Some(phone) = user.phone.as_deref()
+            && !phone.trim().is_empty()
+        {
+            return phone.to_owned();
+        }
+    }
+    fallback.to_owned()
+}
+
+fn build_call_ui_descriptor(
+    call_ui_id: u64,
+    peer_name: &str,
+    handle: &str,
+    media: CallMedia,
+) -> CallUiDescriptor {
+    let display_name = if peer_name.trim().is_empty() {
+        "Telegram Call"
+    } else {
+        peer_name
+    };
+    CallUiDescriptor {
+        call_id: call_ui_id,
+        display_name: display_name.to_owned(),
+        handle: handle.to_owned(),
+        media: if media.is_video() {
+            CallUiMedia::Video
+        } else {
+            CallUiMedia::Audio
+        },
+    }
+}
+
+const fn map_remote_end_reason(reason: CallEndReason) -> CallUiEndReason {
+    match reason {
+        CallEndReason::Hangup => CallUiEndReason::RemoteEnded,
+        CallEndReason::Missed => CallUiEndReason::Unanswered,
+        CallEndReason::Busy => CallUiEndReason::DeclinedElsewhere,
+        CallEndReason::Disconnect => CallUiEndReason::Failed,
     }
 }
 
@@ -547,6 +741,10 @@ fn begin_outgoing_call(
     let Ok((session, action)) = res else {
         return;
     };
+    let call_ui_id = alloc_call_ui_id(c, None);
+    let call_handle = resolve_call_handle(c, user_id, &peer_name);
+    let descriptor = build_call_ui_descriptor(call_ui_id, &peer_name, &call_handle, media);
+    let call_ui_reported = report_outgoing_call(&descriptor).is_ok();
     c.call_ended_at_ms = None;
     c.active_call = Some(ActiveCall {
         session,
@@ -556,6 +754,9 @@ fn begin_outgoing_call(
         local_video_active: media.is_video(),
         camera_started: false,
         last_camera_seq: 0,
+        screen_share_active: false,
+        screen_stream_started: false,
+        last_screen_seq: 0,
         last_video_tx_ms: 0,
         pending_signaling: Vec::new(),
         peer_name,
@@ -571,6 +772,10 @@ fn begin_outgoing_call(
         handoff_count: 0,
         end_reason: None,
         last_ui_state: None,
+        call_ui_id,
+        call_ui_reported,
+        call_ui_connected_reported: false,
+        held: false,
     });
     let mut camera_banner = None;
     {
@@ -622,6 +827,10 @@ fn begin_incoming_call(c: &mut TelegramClient, req: types::PhoneCallRequested, p
         UserRecord::display_name,
     );
     super::notifications::incoming_call(c, req.id, &peer_name);
+    let call_ui_id = alloc_call_ui_id(c, Some(req.id));
+    let call_handle = resolve_call_handle(c, req.admin_id, &peer_name);
+    let descriptor = build_call_ui_descriptor(call_ui_id, &peer_name, &call_handle, media);
+    let call_ui_reported = report_incoming_call(&descriptor).is_ok();
     c.call_ended_at_ms = None;
     c.active_call = Some(ActiveCall {
         session,
@@ -631,6 +840,9 @@ fn begin_incoming_call(c: &mut TelegramClient, req: types::PhoneCallRequested, p
         local_video_active: media.is_video(),
         camera_started: false,
         last_camera_seq: 0,
+        screen_share_active: false,
+        screen_stream_started: false,
+        last_screen_seq: 0,
         last_video_tx_ms: 0,
         pending_signaling: Vec::new(),
         peer_name,
@@ -646,6 +858,10 @@ fn begin_incoming_call(c: &mut TelegramClient, req: types::PhoneCallRequested, p
         handoff_count: 0,
         end_reason: None,
         last_ui_state: None,
+        call_ui_id,
+        call_ui_reported,
+        call_ui_connected_reported: false,
+        held: false,
     });
     for action in actions {
         dispatch_call_action(c, action);
@@ -818,7 +1034,7 @@ pub(crate) fn handle_phone_call(
                 call.end_reason = Some(reason);
                 call.session.on_call_discarded(reason);
             }
-            end_call_with_reason(c, reason, None);
+            end_call_with_reason(c, reason, map_remote_end_reason(reason), None);
             if let Some(fb) = feedback {
                 call_history::record_pending_feedback(c, fb);
             }
@@ -1027,6 +1243,10 @@ fn start_call_media(c: &mut TelegramClient, webrtc_servers: Vec<WebRtcIceServer>
         if call.bg_lease.is_none() {
             call.bg_lease = Some(acquire_background_work("Active Telegram call"));
         }
+        if call.call_ui_reported && !call.call_ui_connected_reported {
+            let _ = report_call_connected(call.call_ui_id);
+            call.call_ui_connected_reported = true;
+        }
     }
     if let Some(msg) = camera_banner {
         c.status_banner = Some(msg);
@@ -1066,14 +1286,28 @@ fn bind_call_udp(
         .ok()
 }
 
-fn end_call_with_reason(c: &mut TelegramClient, reason: CallEndReason, banner: Option<String>) {
+fn end_call_with_reason(
+    c: &mut TelegramClient,
+    reason: CallEndReason,
+    ui_reason: CallUiEndReason,
+    banner: Option<String>,
+) {
     c.audio.stop_capture();
     c.audio.stop_playback();
     if let Some(ref mut call) = c.active_call {
+        if call.call_ui_reported {
+            let _ = report_call_ended(call.call_ui_id, ui_reason);
+            call.call_ui_reported = false;
+        }
         if call.camera_started {
             stop_camera();
             call.camera_started = false;
         }
+        if call.screen_stream_started {
+            let _ = stop_screen_capture_stream();
+            call.screen_stream_started = false;
+        }
+        call.screen_share_active = false;
         call.local_video_active = false;
         call.video.reset();
         call.udp = None;
@@ -1092,10 +1326,17 @@ fn end_call_with_reason(c: &mut TelegramClient, reason: CallEndReason, banner: O
 fn clear_call(c: &mut TelegramClient) {
     c.audio.stop_capture();
     c.audio.stop_playback();
-    if let Some(ref call) = c.active_call
-        && call.camera_started
-    {
-        stop_camera();
+    if let Some(ref mut call) = c.active_call {
+        if call.call_ui_reported {
+            let _ = report_call_ended(call.call_ui_id, CallUiEndReason::LocalEnded);
+            call.call_ui_reported = false;
+        }
+        if call.camera_started {
+            stop_camera();
+        }
+        if call.screen_stream_started {
+            let _ = stop_screen_capture_stream();
+        }
     }
     c.active_call = None;
     c.call_ended_at_ms = None;
@@ -1179,12 +1420,30 @@ pub(crate) fn tick_active_call(c: &mut TelegramClient, now_ms: u64) {
             if call.local_video_active
                 && tg.is_connected()
                 && now_ms.saturating_sub(call.last_video_tx_ms) >= VIDEO_TX_INTERVAL_MS
-                && let Some(cam_frame) = latest_camera_frame()
-                && cam_frame.sequence != call.last_camera_seq
             {
-                call.last_camera_seq = cam_frame.sequence;
-                call.last_video_tx_ms = now_ms;
-                call.video.send_tx(tg, &cam_frame, now_ms);
+                if call.screen_share_active {
+                    if let Some(screen) = latest_screen_frame()
+                        && screen.sequence != call.last_screen_seq
+                    {
+                        call.last_screen_seq = screen.sequence;
+                        call.last_video_tx_ms = now_ms;
+                        let screen_as_cam = CameraFrame {
+                            sequence: screen.sequence,
+                            width: screen.width,
+                            height: screen.height,
+                            format: screen.format,
+                            rotation_degrees: 0,
+                            bytes: screen.bytes.clone(),
+                        };
+                        call.video.send_tx(tg, &screen_as_cam, now_ms);
+                    }
+                } else if let Some(cam_frame) = latest_camera_frame()
+                    && cam_frame.sequence != call.last_camera_seq
+                {
+                    call.last_camera_seq = cam_frame.sequence;
+                    call.last_video_tx_ms = now_ms;
+                    call.video.send_tx(tg, &cam_frame, now_ms);
+                }
             }
             tg.tick(now_ms);
             send_tgcalls_udp(&mut call.udp, &tg.drain_udp());
@@ -1198,6 +1457,10 @@ pub(crate) fn tick_active_call(c: &mut TelegramClient, now_ms: u64) {
                 match ev {
                     TgCallsOutput::Connected => {
                         call.tgcalls_connected_at_ms.get_or_insert(now_ms);
+                        if call.call_ui_reported && !call.call_ui_connected_reported {
+                            let _ = report_call_connected(call.call_ui_id);
+                            call.call_ui_connected_reported = true;
+                        }
                     }
                     TgCallsOutput::Disconnected(reason) => {
                         fatal_disconnect = Some(reason);
@@ -1217,6 +1480,7 @@ pub(crate) fn tick_active_call(c: &mut TelegramClient, now_ms: u64) {
                 muted: metrics.muted,
                 peer_muted: tg.is_peer_muted(),
                 local_video_active: call.local_video_active,
+                screen_share_active: call.screen_share_active,
                 peer_video_active: tg.is_peer_video_active(),
                 peer_video_rotation: tg.peer_video_rotation(),
                 active_endpoint: if connected {
@@ -1287,6 +1551,7 @@ pub(crate) fn tick_active_call(c: &mut TelegramClient, now_ms: u64) {
                 muted: metrics.muted,
                 peer_muted: call.session.is_peer_muted(),
                 local_video_active: call.local_video_active,
+                screen_share_active: call.screen_share_active,
                 peer_video_active: false,
                 peer_video_rotation: 0,
                 active_endpoint: metrics.active_endpoint,
@@ -1308,7 +1573,12 @@ pub(crate) fn tick_active_call(c: &mut TelegramClient, now_ms: u64) {
         dispatch_tgcalls_signaling(c, call_id, access_hash, payloads);
     }
     if let Some(reason) = fatal_disconnect {
-        end_call_with_reason(c, CallEndReason::Disconnect, Some(reason));
+        end_call_with_reason(
+            c,
+            CallEndReason::Disconnect,
+            CallUiEndReason::Failed,
+            Some(reason),
+        );
     } else if mark_dirty {
         c.mark_dirty();
     }

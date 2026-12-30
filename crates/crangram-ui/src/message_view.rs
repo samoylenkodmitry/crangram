@@ -2593,10 +2593,9 @@ fn MessageItemRowContent(
     } else {
         palette.text_muted
     };
-    let alignment = if outgoing {
-        LinearArrangement::End
-    } else {
-        LinearArrangement::Start
+    let layout = crate::glass::BubbleLayout {
+        outgoing,
+        grouped_with_prev: data.grouped_with_prev,
     };
     let delivery_icon = match data.msg.delivery {
         DeliveryState::Pending => IconKind::Clock,
@@ -2611,15 +2610,6 @@ fn MessageItemRowContent(
         palette.danger_red
     } else {
         meta_color
-    };
-    let bubble_shape = if outgoing {
-        let tr = if data.grouped_with_prev { 4.0 } else { 16.0 };
-        let br = if data.grouped_with_next { 4.0 } else { 4.0 };
-        RoundedCornerShape::new(16.0, tr, br, 16.0)
-    } else {
-        let tl = if data.grouped_with_prev { 4.0 } else { 16.0 };
-        let bl = if data.grouped_with_next { 4.0 } else { 4.0 };
-        RoundedCornerShape::new(tl, 16.0, 16.0, bl)
     };
     let bubble_max_w = data.bubble_max_w;
     let chat_id = data.chat_id;
@@ -2652,7 +2642,7 @@ fn MessageItemRowContent(
     Row(
         Modifier::empty().fill_max_width(),
         RowSpec::new()
-            .horizontal_arrangement(alignment)
+            .horizontal_arrangement(layout.arrangement())
             .vertical_alignment(VerticalAlignment::Bottom),
         move || {
             let msg_outer = data.msg.clone();
@@ -2707,21 +2697,13 @@ fn MessageItemRowContent(
                 Modifier::empty().width_in(64.0, effective_max_w),
                 ColumnSpec::new()
                     .vertical_arrangement(LinearArrangement::SpacedBy(3.0))
-                    .horizontal_alignment(if outgoing {
-                        HorizontalAlignment::End
-                    } else {
-                        HorizontalAlignment::Start
-                    }),
+                    .horizontal_alignment(layout.alignment()),
                 move || {
                     let msg_body = msg_outer.clone();
                     let first_body = Rc::clone(&first_column);
                     let jump_reply = jump.clone();
 
-                    let mut bubble_mod =
-                        crate::glass::bubble(Modifier::empty(), bubble_shape, bubble_bg);
-                    if ring.3 > 0.01 {
-                        bubble_mod = bubble_mod.border(2.0, Brush::solid(ring), bubble_shape);
-                    }
+                    let bubble_mod = layout.surface(bubble_bg, ring);
                     let bubble_focus = local_focus_manager().current();
                     let on_single_click = move |_: Point| {
                         if unconfirmed {
@@ -2879,6 +2861,10 @@ fn MessageItemRowContent(
                                     if source.message_id.is_some() {
                                         reply_mod = reply_mod
                                             .test_tag(format!("quoted-source-{msg_id}"))
+                                            .content_description(format!(
+                                                "Open original from {}",
+                                                source.author
+                                            ))
                                             .clickable(move |_: Point| {
                                                 vm.get().on_open_quote(chat_id, msg_id);
                                             });

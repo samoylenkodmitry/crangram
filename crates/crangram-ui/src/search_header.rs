@@ -249,7 +249,13 @@ fn OpenSearch(
                     .test_tag("dialog-search-input"),
                 palette,
                 Some(Callback::new(move || on_clear.clear(vm))),
-                can_submit.then(|| Callback::new(move || vm.get().on_open_search_link())),
+                can_submit.then(|| {
+                    Callback::new(move || {
+                        search
+                            .text
+                            .with_text(|text| vm.get().on_submit_search(text));
+                    })
+                }),
             );
         },
     );

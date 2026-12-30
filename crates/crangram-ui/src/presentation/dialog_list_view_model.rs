@@ -43,7 +43,7 @@ pub(crate) struct DialogListUiState {
     pub(crate) folder_pages: Arc<[FolderPage]>,
     pub(crate) dialog_batch: Option<crangram_client::DialogBatchSummary>,
     pub(crate) recent_searches: Arc<[crangram_client::RecentPeer]>,
-    pub(crate) showing_search: bool,
+    query: Arc<str>,
     pub(crate) link: Option<SearchLink>,
     pub(crate) search_phase: SearchPhase,
     pub(crate) public_prompt: Option<PublicPostPrompt>,
@@ -59,6 +59,20 @@ pub(crate) struct DialogListUiState {
 }
 
 impl DialogListUiState {
+    pub(crate) fn showing_search(&self) -> bool {
+        !self.query.is_empty()
+    }
+
+    pub(crate) fn can_submit_search(&self) -> bool {
+        if let Some(link) = &self.link {
+            return link.can_open;
+        }
+        self.showing_search()
+            && (!self.hits.is_empty()
+                || (self.filters.peers != SearchPeers::PublicPosts
+                    && !self.visible_dialogs.is_empty()))
+    }
+
     /// The chats of a folder, active or not.
     pub(crate) fn chats_of(&self, folder_id: i32) -> Arc<[DialogSummary]> {
         if folder_id == self.active_folder_id {
@@ -106,7 +120,7 @@ fn build_dialog_list_state(
         recent_searches: Arc::clone(&dialogs.recent_searches),
         folder_pages: Arc::clone(&dialogs.folder_pages),
         dialog_batch: dialogs.dialog_batch.clone(),
-        showing_search,
+        query: Arc::from(query),
         filters,
         hits: if showing_search && current && link.is_none() {
             Arc::clone(&dialogs.dialog_search.hits)
@@ -241,6 +255,26 @@ impl DialogListViewModel {
     pub(crate) fn on_open_search_link(&self) {
         self.messages
             .open_link(&self.telegram, self.query().trim().to_owned());
+    }
+
+    pub(crate) fn on_submit_search(&self, text: &str) {
+        let state = self.ui_state.value();
+        let (query, filters) = self.query.value();
+        // The field, the debounced request and the displayed results may change on different frames.
+        if text.trim() != state.query.as_ref()
+            || query.trim() != state.query.as_ref()
+            || filters != state.filters
+            || !state.can_submit_search()
+        {
+            return;
+        }
+        if state.link.is_some() {
+            self.on_open_search_link();
+        } else if let Some(dialog) = state.visible_dialogs.first() {
+            self.on_open_search_chat(dialog.id);
+        } else if let Some(hit) = state.hits.first() {
+            self.on_open_hit(hit.dialog.id, hit.message_id);
+        }
     }
 
     pub(crate) fn on_retry_search(&self) {

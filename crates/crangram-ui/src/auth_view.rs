@@ -11,13 +11,18 @@ use cranpose::{
     prelude::{
         Alignment, BackHandler, Box, BoxSpec, Brush, Canvas, Color, Column, ColumnSpec,
         HorizontalAlignment, ImeAction, Key, KeyEventType, KeyboardOptions, KeyboardType,
-        LinearArrangement, Modifier, Point, Rect, RoundedCornerShape, Row, RowSpec, ScrollState,
-        Size, Text, TextFieldState, TextObfuscationMode, UnhandledKeyEvents, VerticalAlignment,
-        composable, key, local_uri_handler, remember, rememberMutableStateOf, window_insets,
+        LaunchedEffect, LinearArrangement, Modifier, Point, Rect, RoundedCornerShape, Row, RowSpec,
+        ScrollState, Size, Text, TextFieldState, TextObfuscationMode, UnhandledKeyEvents,
+        VerticalAlignment, composable, key, local_uri_handler, remember, rememberMutableStateOf,
+        window_insets,
     },
     text::FontWeight,
 };
 use cranpose_coroflow::{CollectFlow, Handle, StateFlowCollect, viewModel};
+use cranpose_services::{
+    PasskeyAvailability, PasskeyError, authenticate_passkey, base64url_encode,
+    rememberPasskeyAvailability,
+};
 
 use crate::{
     data::AppServices,
@@ -563,10 +568,60 @@ fn PhoneForm(
                 move || vm.get().on_start_qr(),
             );
             if let Some(challenge) = passkeys.pending_login.clone() {
+                let passkey_avail = rememberPasskeyAvailability();
+                let platform_trigger = rememberMutableStateOf(|| 0u64);
+                let platform_running = rememberMutableStateOf(|| false);
+                let options_for_effect = challenge.options_json.clone();
+                let seq = platform_trigger.get();
+                LaunchedEffect(seq, move |_| async move {
+                    if seq == 0 {
+                        return;
+                    }
+                    platform_running.set(true);
+                    let outcome = authenticate_passkey(&options_for_effect).await;
+                    platform_running.set(false);
+                    match outcome {
+                        Ok(resp) => {
+                            let raw_id = if resp.raw_id.is_empty() {
+                                resp.id.clone()
+                            } else {
+                                base64url_encode(&resp.raw_id)
+                            };
+                            let user_handle = String::from_utf8(resp.user_handle.clone())
+                                .unwrap_or_else(|_| base64url_encode(&resp.user_handle));
+                            error_msg.set(None);
+                            vm.get().on_finish_passkey_login(
+                                crangram_client::PasskeyLoginAssertion {
+                                    id: resp.id,
+                                    raw_id,
+                                    client_data_json: resp.client_data_json,
+                                    authenticator_data: resp.authenticator_data,
+                                    signature: resp.signature,
+                                    user_handle,
+                                    migration_origin: None,
+                                },
+                            );
+                        }
+                        Err(PasskeyError::Cancelled) => {
+                            error_msg.set(Some("Platform passkey sign-in cancelled.".to_owned()));
+                        }
+                        Err(PasskeyError::Unsupported) => {
+                            error_msg.set(Some(
+                                "Platform passkeys are unavailable on this device; enter assertion fields below."
+                                    .to_owned(),
+                            ));
+                        }
+                        Err(err) => {
+                            error_msg.set(Some(err.to_string()));
+                        }
+                    }
+                });
                 let rp_label = challenge.rp_id.as_deref().map_or_else(
                     || "Passkey sign-in · telegram.org".to_owned(),
                     |rp| format!("Passkey sign-in · {rp}"),
                 );
+                let can_prompt_platform = passkey_avail == PasskeyAvailability::Available;
+                let prompt_busy = busy || platform_running.get();
                 Column(
                     Modifier::empty()
                         .fill_max_width()
@@ -581,6 +636,26 @@ fn PhoneForm(
                             Modifier::empty(),
                             text_style(12.5, FontWeight::SEMI_BOLD, palette.accent_text),
                         );
+                        if can_prompt_platform {
+                            PillButtonEnabled(
+                                if platform_running.get() {
+                                    "Waiting for Platform Passkey…".to_string()
+                                } else {
+                                    "Use Platform Passkey".to_string()
+                                },
+                                palette.accent,
+                                palette.text_on_accent,
+                                !prompt_busy,
+                                Modifier::empty()
+                                    .fill_max_width()
+                                    .test_tag("auth-passkey-platform-btn"),
+                                move || {
+                                    error_msg.set(None);
+                                    platform_trigger
+                                        .set(platform_trigger.get_non_reactive().wrapping_add(1));
+                                },
+                            );
+                        }
                         StyledTextField(
                             passkey_cred_id,
                             InputFieldSpec::single_line("Credential ID"),

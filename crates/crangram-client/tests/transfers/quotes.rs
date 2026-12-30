@@ -180,6 +180,16 @@ fn quoted_post(source: i64) -> Vec<u8> {
     result.to_bytes()
 }
 
+fn original_post(source: i64) -> Vec<u8> {
+    let mut original = page();
+    let enums::Message::Message(post) = &mut original.messages[0] else {
+        panic!("original")
+    };
+    post.peer_id = enums::Peer::User(types::PeerUser { user_id: source });
+    post.message = "Original post".into();
+    original.to_bytes()
+}
+
 #[test]
 fn opening_a_cross_chat_quote_checks_the_peer_and_fetches_the_original_window() {
     use crangram_client::{ChatId, ClientCommand};
@@ -194,15 +204,7 @@ fn opening_a_cross_chat_quote_checks_the_peer_and_fetches_the_original_window() 
                 enums::InputPeer::User(user) if user.user_id == 77 => {
                     Reply::Result(quoted_post(source))
                 }
-                enums::InputPeer::Self_(_) => {
-                    let mut original = page();
-                    let enums::Message::Message(post) = &mut original.messages[0] else {
-                        panic!("original")
-                    };
-                    post.peer_id = enums::Peer::User(types::PeerUser { user_id: source });
-                    post.message = "Original post".into();
-                    Reply::Result(original.to_bytes())
-                }
+                enums::InputPeer::Self_(_) => Reply::Result(original_post(source)),
                 _ => panic!("unavailable peer must not receive a history request"),
             }
         });
@@ -235,4 +237,132 @@ fn opening_a_cross_chat_quote_checks_the_peer_and_fetches_the_original_window() 
             }));
         }
     }
+}
+
+#[test]
+fn a_missing_cross_chat_original_keeps_the_reader_in_the_conversation() {
+    use crangram_client::{ChatId, ClientCommand};
+    use functions::messages::GetHistory;
+
+    // The other conversation and the current one both contain a message with id 7.
+    for result in [
+        Reply::Result(history(&[])),
+        Reply::Result(page().to_bytes()),
+        Reply::Error(400, "MESSAGE_ID_INVALID".into()),
+    ] {
+        let mut response = Some(result);
+        let mut app = SignedIn::new(move |query| {
+            let Ok(request) = GetHistory::from_bytes(query) else {
+                return Reply::Silence;
+            };
+            match request.peer {
+                enums::InputPeer::User(user) if user.user_id == 77 => Reply::Result(quoted_post(5)),
+                enums::InputPeer::Self_(_) => {
+                    if let Some(first) = response.take() {
+                        assert_eq!(
+                            request.offset_id, 8,
+                            "a lookup must not open the other chat first"
+                        );
+                        first
+                    } else {
+                        Reply::Result(original_post(5))
+                    }
+                }
+                _ => Reply::Silence,
+            }
+        });
+        assert!(app.tick_until(|c| !c.snapshot_ref().active_messages.is_empty()));
+        app.client.dispatch(ClientCommand::OpenQuotedMessage {
+            chat: CHAT,
+            message_id: 7,
+        });
+        assert_eq!(app.client.snapshot_ref().active_chat, Some(CHAT));
+        assert!(app.tick_until(|c| c.snapshot_ref().status_banner.is_some()));
+        let snapshot = app.client.snapshot_ref();
+        assert_eq!(
+            snapshot.status_banner.as_deref(),
+            Some("The original message is unavailable")
+        );
+        assert_eq!(snapshot.active_chat, Some(ChatId::User(77)));
+        assert_eq!(snapshot.active_messages[0].text, "A response");
+        assert_eq!(
+            snapshot.active_messages[0].reply_preview.as_deref(),
+            Some("Original excerpt")
+        );
+        assert!(snapshot.jump_target_message_id.is_none());
+        app.client.dispatch(ClientCommand::OpenQuotedMessage {
+            chat: CHAT,
+            message_id: 7,
+        });
+        assert!(app.tick_until(|c| {
+            let state = c.snapshot_ref();
+            state.active_chat == Some(ChatId::User(5)) && state.jump_target_message_id == Some(7)
+        }));
+        assert_eq!(
+            app.client.snapshot_ref().status_banner,
+            None,
+            "a successful retry clears the lookup error"
+        );
+    }
+}
+
+#[test]
+fn a_deleted_cross_chat_reply_cannot_pull_the_reader_into_another_chat() {
+    use crangram_client::ClientCommand;
+    use functions::messages::GetHistory;
+
+    let mut app = SignedIn::new(move |query| {
+        let Ok(request) = GetHistory::from_bytes(query) else {
+            return Reply::Silence;
+        };
+        match request.peer {
+            enums::InputPeer::User(user) if user.user_id == 77 => Reply::Result(quoted_post(5)),
+            enums::InputPeer::Self_(_) => {
+                let deleted = types::UpdateShort {
+                    update: enums::Update::DeleteMessages(types::UpdateDeleteMessages {
+                        messages: vec![7],
+                        pts: 1,
+                        pts_count: 1,
+                    }),
+                    date: 10,
+                };
+                let original = original_post(5);
+                Reply::UpdateAndResult(deleted.to_bytes(), original)
+            }
+            _ => Reply::Silence,
+        }
+    });
+    assert!(app.tick_until(|c| !c.snapshot_ref().active_messages.is_empty()));
+    app.client.dispatch(ClientCommand::OpenQuotedMessage {
+        chat: CHAT,
+        message_id: 7,
+    });
+    assert!(
+        app.tick_until(|c| c.snapshot_ref().active_messages.is_empty()
+            || c.snapshot_ref().active_chat != Some(CHAT))
+    );
+    // The next update follows the lookup result on the same connection.
+    let mut next = page().messages.remove(0);
+    let enums::Message::Message(row) = &mut next else {
+        panic!("message")
+    };
+    row.id = 8;
+    row.message = "Next message".into();
+    app.deliver(
+        types::UpdateShort {
+            update: enums::Update::NewMessage(types::UpdateNewMessage {
+                message: next,
+                pts: 2,
+                pts_count: 1,
+            }),
+            date: 11,
+        }
+        .to_bytes(),
+    );
+    let state = app.client.snapshot_ref();
+    assert_eq!(state.active_chat, Some(CHAT));
+    assert_eq!(state.active_messages.len(), 1);
+    assert_eq!(state.active_messages[0].text, "Next message");
+    assert!(state.jump_target_message_id.is_none());
+    assert!(state.status_banner.is_none());
 }

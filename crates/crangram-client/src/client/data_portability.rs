@@ -14,7 +14,7 @@ use super::{PendingRpc, TelegramClient, format_rpc_error, tracked_rpc};
 use crate::{
     AccountExportFormat, AccountExportOptions, ChatId, DataPortabilityState, DirtySlices,
     ExportContent, ExportJobPhase, HistoryImportDraft, HistoryImportPhase, HistoryImportPreview,
-    SharedBytes, extract_import_head, html_escape, json_escape,
+    MessageAttachment, SharedBytes, extract_import_head, html_escape, json_escape,
     media::{NewUpload, UploadPayload},
 };
 
@@ -31,6 +31,7 @@ struct ActiveExportJob {
     contacts_chunk: Option<String>,
     dialogs_chunk: Option<String>,
     message_chunks: Vec<String>,
+    chat_index_entries: Vec<(i64, String, usize, bool)>,
 }
 
 #[derive(Clone, Debug)]
@@ -89,6 +90,7 @@ pub(crate) fn handle_start_export(c: &mut TelegramClient, options: AccountExport
         contacts_chunk: None,
         dialogs_chunk: None,
         message_chunks: Vec::new(),
+        chat_index_entries: Vec::new(),
     });
     c.data_portability.state.export_phase = ExportJobPhase::Running {
         completed: 0,
@@ -129,8 +131,11 @@ pub(crate) fn tick_export(c: &mut TelegramClient) {
     if job.next_chat_idx < job.chat_keys.len() {
         let key = job.chat_keys[job.next_chat_idx];
         job.next_chat_idx += 1;
-        let (chunk, exported, omitted, title) = render_chat_messages(c, key, job.options.format);
+        let (chunk, exported, omitted, title, protected) =
+            render_chat_messages(c, key, job.options.format);
         job.message_chunks.push(chunk);
+        job.chat_index_entries
+            .push((key, title.clone(), exported, protected));
         job.exported_messages = job.exported_messages.saturating_add(exported);
         job.protected_omitted = job.protected_omitted.saturating_add(omitted);
         job.completed_steps = job.completed_steps.saturating_add(1);
@@ -143,13 +148,11 @@ pub(crate) fn tick_export(c: &mut TelegramClient) {
     let output = assemble_export_document(&job);
     let bytes = output.into_bytes();
     let bytes_len = bytes.len();
+    let shared = SharedBytes::from(bytes);
     let file_name = job.options.format.file_name().to_owned();
-    super::media_export::queue(
-        c,
-        file_name.clone(),
-        ExportContent::Bytes(SharedBytes::from(bytes)),
-        None,
-    );
+    c.data_portability.state.last_export_json =
+        (job.options.format == AccountExportFormat::Json).then(|| shared.clone());
+    super::media_export::queue(c, file_name.clone(), ExportContent::Bytes(shared), None);
     c.data_portability.state.export_phase = ExportJobPhase::Completed {
         file_name: file_name.clone(),
         bytes_len,
@@ -570,7 +573,7 @@ fn render_chat_messages(
     c: &TelegramClient,
     chat_key: i64,
     fmt: AccountExportFormat,
-) -> (String, usize, usize, String) {
+) -> (String, usize, usize, String, bool) {
     let title = c
         .dialogs
         .get(&chat_key)
@@ -596,11 +599,11 @@ fn render_chat_messages(
                 json_escape(&title),
             ),
             AccountExportFormat::Html => format!(
-                "<article><h3>{}</h3><p>Protected content omitted.</p></article>",
+                "<article id=\"chat-{chat_key}\" class=\"chat\"><h3>{}</h3><p class=\"protected\">Protected content omitted.</p></article>",
                 html_escape(&title),
             ),
         };
-        return (chunk, 0, omitted, title);
+        return (chunk, 0, omitted, title, true);
     }
 
     let mut exported = 0usize;
@@ -621,36 +624,85 @@ fn render_chat_messages(
                 }
                 let _ = write!(
                     out,
-                    "{{\"id\":{},\"sender\":{},\"text\":{}}}",
+                    "{{\"id\":{},\"date\":{},\"sender\":{},\"text\":{}",
                     msg.id,
+                    msg.date,
                     json_escape(&msg.sender_name),
                     json_escape(&msg.text),
                 );
+                if let Some(label) = msg.attachment.as_ref().map(attachment_export_label) {
+                    let _ = write!(out, ",\"attachment\":{}", json_escape(&label));
+                }
+                out.push('}');
                 exported += 1;
             }
             out.push_str("]}");
-            (out, exported, omitted, title)
+            (out, exported, omitted, title, false)
         }
         AccountExportFormat::Html => {
-            let mut out = format!("<article><h3>{}</h3><ul>", html_escape(&title));
+            let mut out = format!(
+                "<article id=\"chat-{chat_key}\" class=\"chat\"><h3>{}</h3><ul class=\"messages\">",
+                html_escape(&title),
+            );
             for msg in messages {
                 if msg.protected {
                     omitted += 1;
                     continue;
                 }
+                let attach = msg.attachment.as_ref().map_or_default(|att| {
+                    format!(
+                        " <span class=\"att\">[{}]</span>",
+                        html_escape(&attachment_export_label(att))
+                    )
+                });
                 let _ = write!(
                     out,
-                    "<li><b>{}</b>: {}</li>",
+                    "<li class=\"msg\" data-ts=\"{}\"><b>{}</b>{}: {}</li>",
+                    msg.date,
                     html_escape(&msg.sender_name),
+                    attach,
                     html_escape(&msg.text),
                 );
                 exported += 1;
             }
             out.push_str("</ul></article>");
-            (out, exported, omitted, title)
+            (out, exported, omitted, title, false)
         }
     }
 }
+
+fn attachment_export_label(att: &MessageAttachment) -> String {
+    match att {
+        MessageAttachment::Photo { .. } => "Photo".into(),
+        MessageAttachment::Video {
+            is_gif: true,
+            file_name,
+            ..
+        } => format!("GIF: {file_name}"),
+        MessageAttachment::Video { is_round: true, .. } => "Video Note".into(),
+        MessageAttachment::Video { file_name, .. } => format!("Video: {file_name}"),
+        MessageAttachment::Audio { title, .. } => format!("Audio: {title}"),
+        MessageAttachment::VoiceNote { duration_secs, .. } => {
+            format!("Voice Note ({duration_secs}s)")
+        }
+        MessageAttachment::Document { file_name, .. } => format!("File: {file_name}"),
+        MessageAttachment::Sticker { alt, .. } => format!("Sticker {alt}"),
+        MessageAttachment::WebPage { url, .. } => format!("Link: {url}"),
+        MessageAttachment::Poll { question, .. } => format!("Poll: {question}"),
+        MessageAttachment::Checklist { title, .. } => format!("Checklist: {title}"),
+        MessageAttachment::Contact { name, .. } => format!("Contact: {name}"),
+        MessageAttachment::GeoPoint { lat, lon } => format!("Location ({lat:.4}, {lon:.4})"),
+        MessageAttachment::Venue { title, .. } => format!("Venue: {title}"),
+        MessageAttachment::GeoLive { .. } => "Live Location".into(),
+        MessageAttachment::InfoCard { badge, title, .. } => format!("{badge}: {title}"),
+        MessageAttachment::EphemeralMedia(_) => "Disappearing Media".into(),
+        MessageAttachment::Dice { emoticon, value } => format!("Dice {emoticon} ({value})"),
+    }
+}
+
+const OFFLINE_HTML_STYLE: &str = r"<style>:root{color-scheme:light dark;font-family:system-ui,-apple-system,sans-serif}body{margin:0;display:grid;grid-template-columns:260px 1fr;min-height:100vh}nav{padding:16px;border-right:1px solid rgba(128,128,128,.25);position:sticky;top:0;height:100vh;overflow:auto;box-sizing:border-box}nav a{display:block;padding:6px 8px;border-radius:8px;text-decoration:none;color:inherit}nav a:hover{background:rgba(128,128,128,.15)}main{padding:20px 24px;max-width:860px}input#offline-search{width:100%;padding:8px 10px;border-radius:8px;border:1px solid rgba(128,128,128,.35);margin-bottom:12px;box-sizing:border-box}.chat{margin-bottom:24px;padding:14px;border:1px solid rgba(128,128,128,.25);border-radius:12px}.messages{list-style:none;padding:0;margin:8px 0 0}.msg{padding:6px 0;border-bottom:1px solid rgba(128,128,128,.12)}.att{opacity:.75;font-size:.9em}.protected{opacity:.7;font-style:italic}@media(max-width:720px){body{grid-template-columns:1fr}nav{position:static;height:auto;border-right:none;border-bottom:1px solid rgba(128,128,128,.25)}}</style>";
+
+const OFFLINE_HTML_SEARCH_SCRIPT: &str = r"<script>(function(){var q=document.getElementById('offline-search');if(!q)return;q.addEventListener('input',function(){var v=q.value.trim().toLowerCase();document.querySelectorAll('.msg').forEach(function(li){li.style.display=!v||li.textContent.toLowerCase().indexOf(v)!==-1?'':'none';});});})();</script>";
 
 fn assemble_export_document(job: &ActiveExportJob) -> String {
     match job.options.format {
@@ -671,9 +723,22 @@ fn assemble_export_document(job: &ActiveExportJob) -> String {
             format!("{{{}}}", parts.join(","))
         }
         AccountExportFormat::Html => {
-            let mut out = String::from(
-                "<!doctype html><html><head><meta charset=\"utf-8\"><title>CranGram Export</title></head><body><h1>CranGram Account Export</h1>",
+            let mut out = format!(
+                "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>CranGram Offline Export</title>{OFFLINE_HTML_STYLE}</head><body><nav id=\"chat-index\"><h2>CranGram Export</h2><input id=\"offline-search\" type=\"search\" placeholder=\"Search exported messages…\" aria-label=\"Search exported messages\">"
             );
+            for (key, title, count, protected) in &job.chat_index_entries {
+                let badge = if *protected {
+                    "protected".to_owned()
+                } else {
+                    format!("{count}")
+                };
+                let _ = write!(
+                    out,
+                    "<a href=\"#chat-{key}\">{} ({badge})</a>",
+                    html_escape(title)
+                );
+            }
+            out.push_str("</nav><main><h1>CranGram Account Export</h1>");
             if let Some(p) = &job.profile_chunk {
                 out.push_str(p);
             }
@@ -690,6 +755,8 @@ fn assemble_export_document(job: &ActiveExportJob) -> String {
                 }
                 out.push_str("</section>");
             }
+            out.push_str("</main>");
+            out.push_str(OFFLINE_HTML_SEARCH_SCRIPT);
             out.push_str("</body></html>");
             out
         }

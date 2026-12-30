@@ -5,7 +5,8 @@ use std::sync::{Arc, Mutex};
 
 use crangram_client::{
     AccountExportFormat, AccountExportOptions, ChatId, ClientCommand, ExportContent,
-    ExportJobPhase, HistoryImportDraft, HistoryImportPhase,
+    ExportJobPhase, HistoryImportDraft, HistoryImportPhase, OfflineExportArchive,
+    OfflineExportError,
 };
 use crangram_tl::{
     TlDeserialize, TlSerialize,
@@ -234,8 +235,8 @@ fn account_data_export_honors_protected_content_and_cancellation() {
     ));
     assert!(s.tick_until(|c| {
         matches!(
-            c.snapshot_ref().data_portability.export_phase,
-            ExportJobPhase::Completed { .. }
+            &c.snapshot_ref().data_portability.export_phase,
+            ExportJobPhase::Completed { file_name, .. } if file_name == "crangram-export.json"
         )
     }));
     let snap = s.client.snapshot();
@@ -258,8 +259,46 @@ fn account_data_export_honors_protected_content_and_cancellation() {
         !json.contains("Secret Protected Message"),
         "protected message must never leak into export: {json}"
     );
+    let parsed = OfflineExportArchive::parse_json(raw.as_slice()).expect("parse exported json");
+    assert_eq!(parsed.profile.as_ref().map(|p| p.user_id), Some(5));
+    assert_eq!(parsed.chats.len(), 1);
+    assert_eq!(parsed.chats[0].messages.len(), 1);
+    assert_eq!(parsed.chats[0].messages[0].text, "Hello public export!");
+    assert_eq!(parsed.search_messages("public").len(), 1);
 
-    // 2. HTML export cancellation stops mid-flight cleanly.
+    // 2. HTML export builds a self-contained browsable archive with sidebar index and search.
+    s.client.dispatch(ClientCommand::StartAccountDataExport(
+        AccountExportOptions {
+            format: AccountExportFormat::Html,
+            include_profile: true,
+            include_contacts: true,
+            include_dialogs: true,
+            include_messages: true,
+        },
+    ));
+    assert!(s.tick_until(|c| {
+        matches!(
+            &c.snapshot_ref().data_portability.export_phase,
+            ExportJobPhase::Completed { file_name, .. } if file_name == "crangram-export.html"
+        )
+    }));
+    let html_export = s
+        .client
+        .snapshot()
+        .pending_export
+        .expect("pending html export");
+    assert_eq!(html_export.file_name, "crangram-export.html");
+    let ExportContent::Bytes(html_raw) = html_export.content else {
+        panic!("expected ExportContent::Bytes");
+    };
+    let html = std::str::from_utf8(html_raw.as_slice()).expect("utf8 html");
+    assert!(html.contains("id=\"chat-index\""));
+    assert!(html.contains("id=\"offline-search\""));
+    assert!(html.contains(&format!("href=\"#chat-{peer_uid}\"")));
+    assert!(html.contains("Hello public export!"));
+    assert!(!html.contains("Secret Protected Message"));
+
+    // 3. HTML export cancellation stops mid-flight cleanly.
     s.client.dispatch(ClientCommand::StartAccountDataExport(
         AccountExportOptions {
             format: AccountExportFormat::Html,
@@ -276,6 +315,47 @@ fn account_data_export_honors_protected_content_and_cancellation() {
             ExportJobPhase::Cancelled
         )
     }));
+}
+
+#[test]
+fn offline_export_parser_reads_telegram_desktop_result_json_and_rejects_bad_input() {
+    let tdesktop = br#"{
+        "personal_information": {"user_id": 77, "first_name": "Dmitry", "last_name": "S", "username": "dmitry", "phone_number": "+1000"},
+        "contacts": {"list": [{"user_id": 42, "first_name": "Alice", "last_name": "K"}]},
+        "chats": {
+            "list": [
+                {
+                    "id": 42,
+                    "name": "Alice K",
+                    "messages": [
+                        {"id": 10, "date_unixtime": "1770000100", "from": "Alice K", "text": ["Check ", {"type": "bold", "text": "CranGram"}, "!"], "media_type": "photo"}
+                    ]
+                }
+            ]
+        }
+    }"#;
+    let archive = OfflineExportArchive::parse_json(tdesktop).expect("parse tdesktop json");
+    assert_eq!(
+        archive.profile.as_ref().map(|p| p.name.as_str()),
+        Some("Dmitry S")
+    );
+    assert_eq!(archive.contacts.len(), 1);
+    assert_eq!(archive.chats.len(), 1);
+    assert_eq!(archive.chats[0].messages[0].text, "Check CranGram!");
+    assert_eq!(
+        archive.chats[0].messages[0].attachment.as_deref(),
+        Some("photo")
+    );
+    assert_eq!(archive.search_messages("crangram").len(), 1);
+
+    assert_eq!(
+        OfflineExportArchive::parse_json(b"{}"),
+        Err(OfflineExportError::UnrecognizedSchema)
+    );
+    assert_eq!(
+        OfflineExportArchive::parse_json(b""),
+        Err(OfflineExportError::Empty)
+    );
 }
 
 #[test]

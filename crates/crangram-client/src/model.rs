@@ -1251,6 +1251,8 @@ pub struct VoipCallView {
     pub peer_muted: bool,
     /// Whether local camera capture and H.264 transmission are active.
     pub local_video_active: bool,
+    /// Whether local screen capture streaming is active on this 1:1 call (`README.md:858`).
+    pub local_screen_share_active: bool,
     /// Whether the remote peer signaled an active video stream.
     pub peer_video_active: bool,
     /// Clockwise rotation in degrees (`0`, `90`, `180`, `270`) reported by the remote peer.
@@ -2208,6 +2210,8 @@ pub struct AppSnapshot {
     pub venue_search: crate::VenueSearchState,
     /// Multi-account registry and add-account onboarding state (`A05`).
     pub accounts: crate::AccountsState,
+    /// Apple Watch / Wear OS companion pairing, sync, and quick-reply state.
+    pub watch_companion: crate::WatchCompanionState,
 }
 
 /// User actions dispatched from `crangram-ui` into `TelegramClient`.
@@ -2572,6 +2576,10 @@ pub enum ClientCommand {
     TriggerCallNetworkHandoff,
     /// Toggles local camera video transmission during an active call.
     ToggleCallVideo,
+    /// Toggles local 1:1 screen-sharing stream during an active call (`README.md:858`).
+    ToggleCallScreenShare,
+    /// Applies an action received from the OS native call UI (CallKit / Android Telecom) (`README.md:868`).
+    HandleCallUiEvent(cranpose_services::CallUiEvent),
     /// Loads 1:1 call history with `All` or `Missed` filter (`messages.search`, `C03`).
     LoadCallHistory {
         /// Whether to load all 1:1 calls or missed calls only.
@@ -4740,5 +4748,36 @@ pub enum ClientCommand {
         target: crate::client::DraftTarget,
         /// Desired link-preview preference.
         preference: crate::DraftPreviewPreference,
+    },
+    /// Records the discovered wearable companion link availability and connected watch peers.
+    UpdateWatchCompanionPeers {
+        /// Whether the platform provides a wearable companion transport.
+        availability: crate::WatchLinkAvailability,
+        /// Connected watch devices returned by `cranpose_services::wearable_peers`.
+        peers: Vec<crate::WatchPeerSummary>,
+    },
+    /// Enables or pauses automatic phone-to-watch chat and unread syncing.
+    SetWatchSyncMode(crate::WatchSyncMode),
+    /// Replaces the customizable quick-reply presets synced to paired watches.
+    SetWatchQuickReplies(Vec<String>),
+    /// Builds and queues a fresh watch snapshot push for off-thread delivery.
+    SyncWatchCompanion,
+    /// Reports completion of an off-thread wearable sync push.
+    CompleteWatchSync {
+        /// Sequence number of the completed [`crate::WatchPushRequest`].
+        seq: u64,
+        /// Number of watch peers that accepted the sync packet.
+        delivered_peers: usize,
+        /// Transport error, if delivery failed.
+        error: Option<String>,
+    },
+    /// Handles an incoming message sent from a paired watch companion.
+    HandleWatchIncoming {
+        /// Originating watch peer ID.
+        peer: String,
+        /// Wearable message path (`/crangram/watch/v1/...`).
+        path: String,
+        /// Raw wire payload bytes.
+        data: Vec<u8>,
     },
 }

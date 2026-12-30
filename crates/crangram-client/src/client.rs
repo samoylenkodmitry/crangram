@@ -33,6 +33,7 @@ mod ephemeral_media;
 mod member_directory;
 mod saved;
 pub mod storage_usage;
+mod watch_companion;
 pub use discussion_peer::DiscussionPeer;
 mod draft_reply;
 mod draft_target;
@@ -76,6 +77,7 @@ mod polls;
 mod privacy;
 mod profile_media;
 mod proxy_diagnostics;
+mod quote_jump;
 mod quoted_reply;
 mod reactions;
 mod reporting;
@@ -373,6 +375,7 @@ pub(crate) enum PendingRpc {
     JumpToMessage {
         chat: ChatId,
         target_id: i64,
+        quote: Option<quote_jump::Origin>,
     },
     LoadUnreadAlerts {
         chat: ChatId,
@@ -1326,6 +1329,9 @@ pub(crate) struct ActiveCall {
     pub(crate) local_video_active: bool,
     pub(crate) camera_started: bool,
     pub(crate) last_camera_seq: u64,
+    pub(crate) screen_share_active: bool,
+    pub(crate) screen_stream_started: bool,
+    pub(crate) last_screen_seq: u64,
     pub(crate) last_video_tx_ms: u64,
     pub(crate) pending_signaling: Vec<Vec<u8>>,
     pub(crate) peer_name: String,
@@ -1341,6 +1347,10 @@ pub(crate) struct ActiveCall {
     pub(crate) handoff_count: u32,
     pub(crate) end_reason: Option<CallEndReason>,
     pub(crate) last_ui_state: Option<CallUiState>,
+    pub(crate) call_ui_id: u64,
+    pub(crate) call_ui_reported: bool,
+    pub(crate) call_ui_connected_reported: bool,
+    pub(crate) held: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1521,6 +1531,7 @@ pub struct TelegramClient {
     pub(crate) group_call_seq: u64,
     pub(crate) call_ended_at_ms: Option<u64>,
     pub(crate) last_call_ui_tick_ms: u64,
+    pub(crate) next_call_ui_id: u64,
     pub(crate) pending_rpcs: HashMap<i64, PendingRpc>,
     pub(crate) typing_labels: HashMap<i64, (String, u64)>,
     pub(crate) pending_export: Option<MediaExport>,
@@ -1588,6 +1599,7 @@ pub struct TelegramClient {
     pub(crate) data_usage: data_usage::DataUsageRuntime,
     pub(crate) proxy_diag: proxy_diagnostics::ProxyDiagnosticsRuntime,
     pub(crate) data_portability: data_portability::DataPortabilityRuntime,
+    pub(crate) watch_companion: watch_companion::WatchCompanionRuntime,
     dirty_rebuild: DirtySlices,
     dirty_publish: DirtySlices,
     cached_snapshot: AppSnapshot,
@@ -1956,6 +1968,7 @@ impl TelegramClient {
             group_call_seq: 0,
             call_ended_at_ms: None,
             last_call_ui_tick_ms: 0,
+            next_call_ui_id: 1,
             pending_rpcs: HashMap::new(),
             typing_labels: HashMap::new(),
             pending_export: None,
@@ -2023,6 +2036,7 @@ impl TelegramClient {
             data_usage,
             proxy_diag: proxy_diagnostics::ProxyDiagnosticsRuntime::default(),
             data_portability: data_portability::DataPortabilityRuntime::default(),
+            watch_companion: watch_companion::WatchCompanionRuntime::default(),
             dirty_rebuild: DirtySlices::ALL,
             dirty_publish: DirtySlices::ALL,
             cached_snapshot: empty_snapshot(),
@@ -2342,7 +2356,7 @@ impl TelegramClient {
                 social::open_audio_source(self, chat, message_id);
             }
             ClientCommand::OpenQuotedMessage { chat, message_id } => {
-                social::open_quote(self, chat, message_id);
+                quote_jump::open(self, chat, message_id);
             }
             ClientCommand::JumpToMessage { chat, message_id } => {
                 chat_tools::handle_jump_to_message(self, chat, message_id);
@@ -2640,6 +2654,8 @@ impl TelegramClient {
                 voip::handle_trigger_network_handoff(self);
             }
             ClientCommand::ToggleCallVideo => voip::handle_toggle_call_video(self),
+            ClientCommand::ToggleCallScreenShare => voip::handle_toggle_call_screen_share(self),
+            ClientCommand::HandleCallUiEvent(event) => voip::handle_call_ui_event(self, event),
             ClientCommand::LoadCallHistory { filter, page } => {
                 call_history::handle_load_call_history(self, filter, page);
             }
@@ -3663,6 +3679,31 @@ impl TelegramClient {
             ClientCommand::CancelHistoryImport => {
                 data_portability::handle_cancel_history_import(self);
             }
+            ClientCommand::UpdateWatchCompanionPeers {
+                availability,
+                peers,
+            } => {
+                watch_companion::handle_update_peers(self, availability, peers);
+            }
+            ClientCommand::SetWatchSyncMode(mode) => {
+                watch_companion::handle_set_sync_mode(self, mode);
+            }
+            ClientCommand::SetWatchQuickReplies(replies) => {
+                watch_companion::handle_set_quick_replies(self, replies);
+            }
+            ClientCommand::SyncWatchCompanion => {
+                watch_companion::handle_request_sync(self, None);
+            }
+            ClientCommand::CompleteWatchSync {
+                seq,
+                delivered_peers,
+                error,
+            } => {
+                watch_companion::handle_sync_completed(self, seq, delivered_peers, error);
+            }
+            ClientCommand::HandleWatchIncoming { peer, path, data } => {
+                watch_companion::handle_incoming(self, peer, path, data);
+            }
             ClientCommand::LoadFavedAndRecentStickers => {
                 stickers_gifs::handle_load_faved_and_recent_stickers(self);
             }
@@ -4447,8 +4488,12 @@ impl TelegramClient {
                 calendar::receive(self, window, through, body);
             }
             PendingRpc::JumpToDate(lookup) => lookup.on_result(self, body),
-            PendingRpc::JumpToMessage { chat, target_id } => {
-                chat_tools::on_jump_history(self, chat, target_id, body);
+            PendingRpc::JumpToMessage {
+                chat,
+                target_id,
+                quote,
+            } => {
+                chat_tools::on_jump_history(self, chat, target_id, quote, body);
             }
             PendingRpc::LoadUnreadAlerts {
                 chat,
@@ -5709,6 +5754,14 @@ impl TelegramClient {
             }
             PendingRpc::Calendar { .. } => {
                 calendar::failed(self);
+                return;
+            }
+            PendingRpc::JumpToMessage {
+                chat,
+                target_id,
+                quote: Some(origin),
+            } => {
+                origin.failed(self, chat, target_id);
                 return;
             }
             PendingRpc::JumpToDate(_) | PendingRpc::JumpToMessage { .. } => {
@@ -7191,6 +7244,7 @@ impl TelegramClient {
                     speaker: m.speaker,
                     peer_muted,
                     local_video_active: call.local_video_active,
+                    local_screen_share_active: call.screen_share_active,
                     peer_video_active,
                     peer_video_rotation_deg,
                     remote_video: call
@@ -7272,6 +7326,11 @@ impl TelegramClient {
             self.cached_snapshot
                 .channel_direct_messages
                 .clone_from(&self.channel_dm);
+        }
+
+        if mask.intersects(DirtySlices::ACCOUNT_SETTINGS.union(DirtySlices::DIALOGS)) {
+            watch_companion::refresh_snapshot_preview(self);
+            self.cached_snapshot.watch_companion = self.watch_companion.state.clone();
         }
 
         if mask.intersects(DirtySlices::ACCOUNT_SETTINGS) {
@@ -7530,6 +7589,7 @@ fn empty_snapshot() -> AppSnapshot {
         chat_peek: None,
         venue_search: crate::VenueSearchState::default(),
         accounts: crate::AccountsState::default(),
+        watch_companion: crate::WatchCompanionState::default(),
     }
 }
 
