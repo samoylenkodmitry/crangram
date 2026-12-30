@@ -23,6 +23,7 @@ use crate::{
 #[derive(Default)]
 pub(crate) struct DropDispatchGate {
     target_handled: Cell<u64>,
+    incoming_suppressed: Cell<u64>,
 }
 
 impl DropDispatchGate {
@@ -35,6 +36,22 @@ impl DropDispatchGate {
         let count = self.target_handled.get();
         if count > 0 {
             self.target_handled.set(count - 1);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn suppress_incoming(&self, items: usize) {
+        let add = u64::try_from(items).unwrap_or(u64::MAX);
+        self.incoming_suppressed
+            .set(self.incoming_suppressed.get().saturating_add(add));
+    }
+
+    pub(crate) fn take_incoming_suppressed(&self) -> bool {
+        let count = self.incoming_suppressed.get();
+        if count > 0 {
+            self.incoming_suppressed.set(count - 1);
             true
         } else {
             false

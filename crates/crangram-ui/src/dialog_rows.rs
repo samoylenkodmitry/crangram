@@ -556,6 +556,7 @@ fn DialogRow(
                     return false;
                 };
                 drop.gate.get().mark_handled();
+                drop.gate.get().suppress_incoming(dropped.items.len());
                 vm.get().on_open_chat(chat_id);
                 if !dropped.items.is_empty() {
                     send_dropped_items(

@@ -1088,6 +1088,13 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
         enums::Update::NewMessage(u) => {
             ingest_message(c, &u.message, now_secs, MessageOrigin::Live);
             c.sync.apply_pts(u.pts);
+            if let enums::Message::Message(ref m) = u.message {
+                super::transcribe_translate::maybe_auto_translate_incoming(
+                    c,
+                    peer_to_chat_id(&m.peer_id),
+                    i64::from(m.id),
+                );
+            }
         }
         enums::Update::NewChannelMessage(u) => {
             if let enums::Message::Message(ref m) = u.message
@@ -1096,6 +1103,13 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
                 record_channel_pts(c, ch.channel_id, u.pts);
             }
             ingest_message(c, &u.message, now_secs, MessageOrigin::Live);
+            if let enums::Message::Message(ref m) = u.message {
+                super::transcribe_translate::maybe_auto_translate_incoming(
+                    c,
+                    peer_to_chat_id(&m.peer_id),
+                    i64::from(m.id),
+                );
+            }
         }
         enums::Update::EditMessage(u) => {
             if let enums::Message::Message(ref m) = u.message {

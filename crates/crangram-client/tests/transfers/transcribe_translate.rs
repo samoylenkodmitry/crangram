@@ -5,8 +5,9 @@
 use std::sync::{Arc, Mutex};
 
 use crangram_client::{
-    ChatId, ClientCommand, ExcludedLanguageAction, PeerTranslationAction, TranscriptionRating,
-    TranscriptionStatus, TranslationPreferences, TranslationStatus, detect_language_hint,
+    ChatAutoTranslateMode, ChatId, ClientCommand, ExcludedLanguageAction, PeerTranslationAction,
+    TranscriptionRating, TranscriptionStatus, TranslationPreferences, TranslationStatus,
+    detect_language_hint,
 };
 use crangram_tl::{
     TlDeserialize, TlSerialize,
@@ -767,4 +768,151 @@ fn out_of_order_translation_reply_and_error_for_same_language_cannot_overwrite_n
                 if target_lang == "en" && text == "FRESH_RESULT_3"
         )
     }));
+}
+
+#[test]
+fn whole_chat_auto_translate_batches_existing_and_translates_live_incoming_messages() {
+    let dave_peer = enums::Peer::User(types::PeerUser { user_id: 604 });
+    let batches = Arc::new(Mutex::new(Vec::<(Vec<i32>, String)>::new()));
+    let batches_srv = Arc::clone(&batches);
+    let pin_step = Arc::new(Mutex::new(0usize));
+    let pin_srv = Arc::clone(&pin_step);
+
+    let mut app = SignedIn::new(move |query| {
+        if let Ok(req) = GetDialogs::from_bytes(query) {
+            if req.folder_id == Some(1) {
+                let empty = enums::messages::Dialogs::Dialogs(Box::new(types::messages::Dialogs {
+                    dialogs: vec![],
+                    messages: vec![],
+                    chats: vec![],
+                    users: vec![],
+                    topics: None,
+                }));
+                return Reply::Result(empty.to_bytes());
+            }
+            let dialogs = enums::messages::Dialogs::Dialogs(Box::new(types::messages::Dialogs {
+                dialogs: vec![sample_dialog(dave_peer.clone(), 41)],
+                messages: vec![],
+                chats: vec![],
+                users: vec![sample_user(604, 6004, "Dave")],
+                topics: None,
+            }));
+            return Reply::Result(dialogs.to_bytes());
+        }
+
+        if GetHistory::from_bytes(query).is_ok() {
+            let slice = enums::messages::Messages::Messages(Box::new(types::messages::Messages {
+                messages: vec![
+                    base_message(40, dave_peer.clone(), "Привет, мир", None),
+                    base_message(41, dave_peer.clone(), "Доброе утро", None),
+                ],
+                topics: vec![],
+                chats: vec![],
+                users: vec![sample_user(604, 6004, "Dave")],
+            }));
+            return Reply::Result(slice.to_bytes());
+        }
+
+        if let Ok(req) = TranslateText::from_bytes(query) {
+            let ids = req.id.unwrap_or_default();
+            lock(&batches_srv).push((ids.clone(), req.to_lang.clone()));
+            let result = ids
+                .into_iter()
+                .map(|id| types::TextWithEntities {
+                    text: format!("TR[{}:{}]", req.to_lang, id),
+                    entities: vec![],
+                })
+                .collect();
+            return Reply::Result(types::messages::TranslateResult { result }.to_bytes());
+        }
+
+        if ToggleDialogPin::from_bytes(query).is_ok() {
+            let mut step = lock(&pin_srv);
+            *step += 1;
+            let next_id = if *step == 1 { 42 } else { 43 };
+            let update = types::UpdateShort {
+                update: enums::Update::NewMessage(types::UpdateNewMessage {
+                    message: base_message(next_id, dave_peer.clone(), "Новое сообщение", None),
+                    pts: 100 + next_id,
+                    pts_count: 1,
+                }),
+                date: 1_700_000_200 + next_id,
+            };
+            return Reply::Update(update.to_bytes());
+        }
+
+        if TogglePeerTranslations::from_bytes(query).is_ok() {
+            return Reply::Result(true.to_bytes());
+        }
+
+        Reply::Silence
+    });
+
+    let dave = ChatId::User(604);
+    assert!(app.tick_until(|c| c.snapshot_ref().dialogs.iter().any(|d| d.id == dave)));
+    app.client.dispatch(ClientCommand::OpenChat(Some(dave)));
+    assert!(app.tick_until(|c| c.snapshot_ref().active_messages.len() == 2));
+
+    // 1. Enabling whole-chat auto-translate translates loaded messages in ONE batched RPC.
+    app.client.dispatch(ClientCommand::SetChatAutoTranslate {
+        chat: dave,
+        mode: ChatAutoTranslateMode::Enabled,
+    });
+    assert!(app.tick_until(|c| {
+        let tt = &c.snapshot_ref().transcribe_translate;
+        tt.active_chat_auto_translate
+            && matches!(
+                tt.translations.get(&(dave, 40)),
+                Some(TranslationStatus::Ready { text, .. }) if text == "TR[en:40]"
+            )
+            && matches!(
+                tt.translations.get(&(dave, 41)),
+                Some(TranslationStatus::Ready { text, .. }) if text == "TR[en:41]"
+            )
+    }));
+    assert_eq!(lock(&batches).len(), 1);
+    assert_eq!(lock(&batches)[0].0.len(), 2);
+
+    // 2. A live incoming UpdateNewMessage is translated automatically while auto-translate is on.
+    app.client.dispatch(ClientCommand::PinDialog {
+        chat: dave,
+        pinned: true,
+    });
+    assert!(app.tick_until(|c| {
+        matches!(
+            c.snapshot_ref()
+                .transcribe_translate
+                .translations
+                .get(&(dave, 42)),
+            Some(TranslationStatus::Ready { text, .. }) if text == "TR[en:42]"
+        )
+    }));
+
+    // 3. Disabling whole-chat auto-translate clears chat translations and stops auto-translating.
+    app.client.dispatch(ClientCommand::SetChatAutoTranslate {
+        chat: dave,
+        mode: ChatAutoTranslateMode::Disabled,
+    });
+    assert!(app.tick_until(|c| {
+        let tt = &c.snapshot_ref().transcribe_translate;
+        !tt.active_chat_auto_translate && tt.translations.is_empty()
+    }));
+    let batch_count_after_disable = lock(&batches).len();
+
+    app.client.dispatch(ClientCommand::PinDialog {
+        chat: dave,
+        pinned: false,
+    });
+    assert!(app.tick_until(|c| { c.snapshot_ref().active_messages.iter().any(|m| m.id == 43) }));
+    for _ in 0..8 {
+        app.client.tick();
+    }
+    assert_eq!(lock(&batches).len(), batch_count_after_disable);
+    assert!(
+        !app.client
+            .snapshot_ref()
+            .transcribe_translate
+            .translations
+            .contains_key(&(dave, 43))
+    );
 }

@@ -1074,6 +1074,7 @@ pub(crate) fn MessagePane(
                     return false;
                 }
                 drop_gate.get().mark_handled();
+                drop_gate.get().suppress_incoming(dropped.items.len());
                 if !dropped.items.is_empty() {
                     send_dropped_items(
                         drop_scope,
@@ -1384,6 +1385,7 @@ pub(crate) fn MessagePane(
         crate::header_blur::HeaderBlur(top_chrome_h, palette);
         crate::glass::ScrollEdgeOverlay(LiquidScrollEdge::Bottom, bottom_chrome_h + 12.0);
 
+        let msgs_top = Arc::clone(&msgs_col);
         Column(
             header_place
                 .clone()
@@ -1503,6 +1505,14 @@ pub(crate) fn MessagePane(
                         vm,
                     );
                 });
+                if !topics_open && !search_open {
+                    crate::chat_translation_bar::ChatTranslationBar(
+                        chat_id,
+                        Arc::clone(&msgs_top),
+                        palette,
+                        vm,
+                    );
+                }
                 if pending_secret && let ChatId::Secret(secret_id) = chat_id {
                     PendingSecretRequestBanner(secret_id, palette, vm);
                 }

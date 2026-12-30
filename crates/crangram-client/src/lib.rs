@@ -295,10 +295,10 @@ mod top_peers;
 pub use top_peers::{TopPeerCategoryKind, TopPeerEntry, TopPeersState};
 pub mod transcribe_translate;
 pub use transcribe_translate::{
-    ExcludedLanguageAction, PeerTranslationAction, TRANSLATION_LANGUAGES, TranscribeTranslateState,
-    TranscriptionQuota, TranscriptionRating, TranscriptionStatus, TranslationPreferences,
-    TranslationStatus, attachment_supports_transcription, detect_language_hint,
-    language_display_name, normalize_language_code,
+    ChatAutoTranslateMode, ExcludedLanguageAction, PeerTranslationAction, TRANSLATION_LANGUAGES,
+    TranscribeTranslateState, TranscriptionQuota, TranscriptionRating, TranscriptionStatus,
+    TranslationPreferences, TranslationStatus, attachment_supports_transcription,
+    detect_language_hint, language_display_name, normalize_language_code,
 };
 pub mod two_step;
 pub mod updates;
