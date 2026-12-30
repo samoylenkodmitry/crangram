@@ -440,3 +440,44 @@ fn top_peers_disabled_response_marks_account_opted_out_and_ignores_refresh() {
     assert!(app.client.snapshot_ref().top_peers.peers.is_empty());
     assert_eq!(*lock(&get_calls), before_refresh);
 }
+
+#[test]
+fn search_opens_a_frequent_peer_before_its_dialog_arrives() {
+    let mut app = SignedIn::new(|data| {
+        if GetTopPeers::from_bytes(data).is_ok() {
+            return Reply::Result(sample_top_peers_reply());
+        }
+        Reply::Silence
+    });
+    let chat = ChatId::User(20);
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .top_peers
+            .peers
+            .iter()
+            .any(|p| p.chat_id == chat)
+    }));
+    assert!(
+        !app.client
+            .snapshot_ref()
+            .dialogs
+            .iter()
+            .any(|d| d.id == chat)
+    );
+    app.client.dispatch(ClientCommand::OpenSearchChat(chat));
+    assert!(app.tick_until(|c| c.snapshot_ref().active_chat == Some(chat)));
+    let recent = &app.client.snapshot_ref().recent_searches;
+    assert_eq!(recent.len(), 1);
+    assert_eq!(recent[0].id, chat);
+    assert_eq!(recent[0].title, "Bob");
+    app.client.dispatch(ClientCommand::ForgetRecentSearch(chat));
+    assert!(app.tick_until(|c| c.snapshot_ref().recent_searches.is_empty()));
+    assert!(
+        app.client
+            .snapshot_ref()
+            .top_peers
+            .peers
+            .iter()
+            .any(|p| p.chat_id == chat)
+    );
+}
