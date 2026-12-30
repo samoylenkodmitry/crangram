@@ -395,12 +395,14 @@ fn create_poll_and_quiz_encode_rich_entities_and_validate_guards() {
     }));
     assert!(app.tick_until(|c| c.snapshot().active_messages.iter().any(|m| m.id == 102)));
 
-    // Valid multi-correct quiz encodes all selected correct indices and sets multiple_choice = true.
+    // Valid multi-correct quiz encodes all selected correct indices, sets multiple_choice = true,
+    // and passes server-governed close periods above 30 days without hardcoding a client upper cap.
     app.client.dispatch(ClientCommand::CreatePoll(PollDraft {
         question: "Prime numbers?".into(),
         options: vec!["2".into(), "4".into(), "5".into()],
         quiz: true,
         correct_options: vec![0, 2],
+        close_period_secs: Some(45 * 86_400),
         ..PollDraft::new(CHAT, None)
     }));
     assert!(app.tick_until(|c| c.snapshot().active_messages.iter().any(|m| m.id == 103)));
@@ -437,6 +439,7 @@ fn create_poll_and_quiz_encode_rich_entities_and_validate_guards() {
 
     assert!(recorded[2].0.poll.quiz);
     assert!(recorded[2].0.poll.multiple_choice);
+    assert_eq!(recorded[2].0.poll.close_period, Some(45 * 86_400));
     assert_eq!(recorded[2].0.correct_answers, Some(vec![0, 2]));
 
     let snap = app.client.snapshot();
@@ -449,12 +452,16 @@ fn create_poll_and_quiz_encode_rich_entities_and_validate_guards() {
         question_entities,
         options,
         public_voters,
+        revoting_disabled,
+        hide_results_until_close,
         ..
     }) = &msg101.attachment
     else {
         panic!("expected poll attachment");
     };
     assert!(*public_voters);
+    assert!(*revoting_disabled);
+    assert!(*hide_results_until_close);
     assert!(
         question_entities
             .iter()

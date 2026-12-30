@@ -23,9 +23,6 @@ pub const MAX_POLL_OPTIONS: usize = 12;
 /// Minimum auto-close period accepted by Telegram polls (5 seconds).
 pub const MIN_POLL_CLOSE_PERIOD_SECS: i32 = 5;
 
-/// Maximum auto-close period accepted by Telegram polls (30 days).
-pub const MAX_POLL_CLOSE_PERIOD_SECS: i32 = 30 * 86_400;
-
 /// User-authored poll or quiz payload sent through `messages.sendMedia`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PollDraft {
@@ -49,7 +46,7 @@ pub struct PollDraft {
     pub correct_options: Vec<usize>,
     /// Optional quiz explanation revealed after answering.
     pub solution: String,
-    /// Optional auto-close timer in seconds (`5..=2_592_000`).
+    /// Optional auto-close timer in seconds (`>= 5`; server enforces `poll_close_period_max`).
     pub close_period_secs: Option<i32>,
     /// Randomize answer order for each voter.
     pub shuffle_answers: bool,
@@ -91,8 +88,8 @@ pub enum PollValidationError {
     /// Quiz explanation exceeds Telegram's character limit.
     #[error("Quiz explanation cannot exceed {MAX_POLL_SOLUTION_CHARS} characters")]
     SolutionTooLong,
-    /// Auto-close timer outside Telegram's supported range.
-    #[error("Time limit must be between {MIN_POLL_CLOSE_PERIOD_SECS} seconds and 30 days")]
+    /// Auto-close timer below Telegram's minimum duration.
+    #[error("Time limit must be at least {MIN_POLL_CLOSE_PERIOD_SECS} seconds")]
     InvalidClosePeriod,
 }
 
@@ -161,7 +158,7 @@ impl PollDraft {
         let description = (!description_trimmed.is_empty()).then(|| description_trimmed.to_owned());
 
         if let Some(secs) = self.close_period_secs
-            && !(MIN_POLL_CLOSE_PERIOD_SECS..=MAX_POLL_CLOSE_PERIOD_SECS).contains(&secs)
+            && secs < MIN_POLL_CLOSE_PERIOD_SECS
         {
             return Err(PollValidationError::InvalidClosePeriod);
         }

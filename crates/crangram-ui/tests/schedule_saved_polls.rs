@@ -94,6 +94,8 @@ fn multi_choice_poll_submits_all_picked_options_and_quiz_shows_explanation() {
         public_voters: true,
         quiz: false,
         multiple_choice: true,
+        revoting_disabled: false,
+        hide_results_until_close: false,
         creator: true,
         poll_hash: 42,
         solution: None,
@@ -140,6 +142,8 @@ fn answered_quiz_shows_explanation_and_hides_retract() {
         public_voters: true,
         quiz: true,
         multiple_choice: false,
+        revoting_disabled: false,
+        hide_results_until_close: false,
         creator: true,
         poll_hash: 55,
         solution: Some("Basic arithmetic!".into()),
@@ -404,4 +408,153 @@ fn settings_saved_messages_opens_self_chat() {
             .iter()
             .any(|cmd| matches!(cmd, ClientCommand::OpenChat(Some(ChatId::User(4242)))))
     );
+}
+
+#[test]
+fn multi_correct_quiz_selects_multiple_answers_before_submitting() {
+    let mut snap = conversation();
+    snap.active_messages[0].attachment = Some(MessageAttachment::Poll {
+        poll_id: 79,
+        question: "Which numbers are prime?".into(),
+        question_entities: vec![],
+        options: vec![
+            PollOptionView {
+                text: "2".into(),
+                entities: vec![],
+                option: b"0".to_vec(),
+                voters: None,
+                chosen: false,
+                correct: false,
+            },
+            PollOptionView {
+                text: "4".into(),
+                entities: vec![],
+                option: b"1".to_vec(),
+                voters: None,
+                chosen: false,
+                correct: false,
+            },
+            PollOptionView {
+                text: "5".into(),
+                entities: vec![],
+                option: b"2".to_vec(),
+                voters: None,
+                chosen: false,
+                correct: false,
+            },
+        ],
+        total_voters: 0,
+        closed: false,
+        public_voters: false,
+        quiz: true,
+        multiple_choice: true,
+        revoting_disabled: false,
+        hide_results_until_close: false,
+        creator: false,
+        poll_hash: 88,
+        solution: None,
+        solution_entities: vec![],
+    });
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+
+    // Selecting the first option must stage it instead of locking the quiz on first tap.
+    assert!(robot.find_by_tag("poll-opt-0").click());
+    robot.wait_for_motion();
+    assert!(
+        !commands
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::VotePoll { .. })),
+        "multi-correct quiz must not submit on first option tap"
+    );
+
+    assert!(robot.find_by_tag("poll-opt-2").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("poll-submit-vote").click());
+    robot.wait_for_motion();
+
+    assert!(commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::VotePoll {
+            chat,
+            message_id: 1,
+            options,
+        } if *chat == CHAT && options == &[b"0".to_vec(), b"2".to_vec()]
+    )));
+}
+
+#[test]
+fn revoting_disabled_and_hide_results_until_close_enforce_poll_policies() {
+    let mut open_snap = conversation();
+    open_snap.active_messages[0].attachment = Some(MessageAttachment::Poll {
+        poll_id: 80,
+        question: "Locked blind poll".into(),
+        question_entities: vec![],
+        options: vec![
+            PollOptionView {
+                text: "Yes".into(),
+                entities: vec![],
+                option: b"0".to_vec(),
+                voters: Some(3),
+                chosen: true,
+                correct: false,
+            },
+            PollOptionView {
+                text: "No".into(),
+                entities: vec![],
+                option: b"1".to_vec(),
+                voters: Some(1),
+                chosen: false,
+                correct: false,
+            },
+        ],
+        total_voters: 4,
+        closed: false,
+        public_voters: true,
+        quiz: false,
+        multiple_choice: false,
+        revoting_disabled: true,
+        hide_results_until_close: true,
+        creator: false,
+        poll_hash: 91,
+        solution: None,
+        solution_entities: vec![],
+    });
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut open_robot = render(open_snap.clone(), move |cmd| sink.borrow_mut().push(cmd));
+
+    // Open poll with revoting disabled & hidden results: no Retract, no Voters, no % counts, no re-vote tap.
+    assert!(!open_robot.find_by_tag("poll-retract-vote").exists());
+    assert!(!open_robot.find_by_tag("poll-voters-btn").exists());
+    assert!(!open_robot.find_by_text("75%").exists());
+    assert!(
+        open_robot
+            .find_by_text("Public poll · Results hidden until close")
+            .exists()
+    );
+    let _ = open_robot.find_by_tag("poll-opt-1").click();
+    open_robot.wait_for_motion();
+    assert!(
+        !commands
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::VotePoll { .. })),
+        "revoting_disabled poll must ignore option taps once voted"
+    );
+    drop(open_robot);
+
+    // Once closed, percentages and public voter inspection become visible.
+    let mut closed_snap = open_snap;
+    if let Some(MessageAttachment::Poll { closed, .. }) =
+        &mut closed_snap.active_messages[0].attachment
+    {
+        *closed = true;
+    }
+    let mut closed_robot = render(closed_snap, |_| {});
+    assert!(closed_robot.find_by_text("75%").exists());
+    assert!(closed_robot.find_by_tag("poll-voters-btn").exists());
+    assert!(!closed_robot.find_by_tag("poll-retract-vote").exists());
 }

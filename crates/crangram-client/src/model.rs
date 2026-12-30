@@ -833,10 +833,14 @@ pub enum MessageAttachment {
         closed: bool,
         /// Whether individual voters are publicly visible (`messages.getPollVotes`).
         public_voters: bool,
-        /// Whether this poll is a quiz with a single correct answer.
+        /// Whether this poll is a quiz with one or more correct answers.
         quiz: bool,
         /// Whether multiple options may be chosen.
         multiple_choice: bool,
+        /// Whether voters are prevented from retracting or changing their vote.
+        revoting_disabled: bool,
+        /// Whether vote counts and percentages remain hidden until the poll closes.
+        hide_results_until_close: bool,
         /// Whether the logged-in account created this poll.
         creator: bool,
         /// Server poll state hash passed to `messages.getPollResults`.
