@@ -299,6 +299,12 @@ impl ChatId {
         matches!(self, Self::Secret(_))
     }
 
+    /// Whether this private conversation belongs to the current account.
+    #[must_use]
+    pub fn is_saved_messages(self, owner: Option<i64>) -> bool {
+        matches!(self, Self::User(id) if owner == Some(id))
+    }
+
     /// Stable numeric key for UI list keys and maps.
     pub const fn stable_key(self) -> i64 {
         match self {

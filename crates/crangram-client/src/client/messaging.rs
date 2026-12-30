@@ -38,6 +38,7 @@ pub(crate) const TYPING_EXPIRY_MS: u64 = 6_000;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MessageOrigin {
     Live,
+    Reminder,
     ForumTopic(i32),
     Popout(Option<i32>),
     History,
@@ -1117,7 +1118,7 @@ pub(crate) fn append_message(
     let topic = match origin {
         MessageOrigin::ForumTopic(id) => Some(id),
         MessageOrigin::Popout(id) => id,
-        MessageOrigin::Live | MessageOrigin::History => None,
+        MessageOrigin::Live | MessageOrigin::Reminder | MessageOrigin::History => None,
     };
     if msg.outgoing
         && msg.delivery == DeliveryState::Pending
@@ -1126,7 +1127,7 @@ pub(crate) fn append_message(
         && match origin {
             MessageOrigin::Popout(id) => id == Some(active.topic_id),
             MessageOrigin::ForumTopic(id) => id == active.topic_id,
-            MessageOrigin::Live | MessageOrigin::History => true,
+            MessageOrigin::Live | MessageOrigin::Reminder | MessageOrigin::History => true,
         }
     {
         active.include(msg.id);
@@ -1137,7 +1138,8 @@ pub(crate) fn append_message(
     let time_label = msg.time_label.clone();
     let viewing = c.viewing_message(chat, topic, msg.id);
     let now = unix_time_secs() as i32;
-    let unread = !msg.outgoing && origin != MessageOrigin::History && !viewing;
+    let reminder = origin == MessageOrigin::Reminder;
+    let unread = !msg.outgoing && !reminder && origin != MessageOrigin::History && !viewing;
     let existing = c
         .messages
         .get_mut(&key)
@@ -1148,8 +1150,16 @@ pub(crate) fn append_message(
         *existing = msg;
         false
     } else {
-        if unread && !super::notify_settings::effective_muted(c, chat, topic, now) {
-            super::notifications::message(c, chat, msg.id, topic, &msg.sender_name, &preview);
+        // Saved reminders are outgoing messages. They use the normal privacy and deduplication gates.
+        if (unread || (reminder && !viewing))
+            && !super::notify_settings::effective_muted(c, chat, topic, now)
+        {
+            let title = if reminder {
+                "Reminder"
+            } else {
+                &msg.sender_name
+            };
+            super::notifications::message(c, chat, msg.id, topic, title, &preview);
         }
         let list = c.messages.entry(key).or_default();
         list.push(msg);

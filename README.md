@@ -422,7 +422,7 @@ This audit compares **581 individual behaviors** in [Telegram’s official apps]
 | Schedule a new single attachment | Partial | Photos, files, edited images and video notes keep their delivery time through upload. Telegram confirmations and device delivery still need a live check. | [Picker](crates/crangram-ui/tests/composer/file_picker.rs) [Editor](crates/crangram-ui/tests/media_editor.rs) [Video note](crates/crangram-ui/tests/voice_recorder.rs) [Upload](crates/crangram-client/tests/transfers/offline_composer/media.rs) |
 | Pick a delivery time in the local time zone | Tested | The picker and outbox show the UTC offset at delivery. The client sends the corresponding Unix timestamp. | [UI](crates/crangram-ui/tests/schedule_local.rs) |
 | Schedule across a time zone change | Device | Offline tests cover skipped times and both occurrences of a repeated hour. Real devices still need a time zone change during scheduling. | [UI](crates/crangram-ui/tests/schedule_local.rs) |
-| Set a reminder in Saved Messages | Unverified | Check reminder labels and delivery to the current account. | — |
+| Set a reminder in Saved Messages | Partial | The picker and queue identify reminders by account. A live delivery can alert once without increasing the unread count. Background delivery still needs a device check. | [UI](crates/crangram-ui/tests/scheduled_outbox.rs) [Alerts](crates/crangram-client/tests/transfers/notifications.rs) [Telegram](https://telegram.org/blog/scheduled-reminders-themes) |
 
 </details>
 

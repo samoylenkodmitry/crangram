@@ -12,7 +12,7 @@ use cranpose_services::{Notifier, NotifyRequest, clear_platform_notifier, set_pl
 use super::{
     dialogs::{forum_dialogs, forum_peer, settings},
     forum::{self, FORUM},
-    support::{CHAT, Reply, SignedIn, blobs::lock},
+    support::{ACCOUNT, CHAT, Reply, SignedIn, blobs::lock},
 };
 
 #[derive(Default)]
@@ -285,4 +285,129 @@ fn a_locked_conversation_stays_unread_and_alerts_omit_the_sender_and_message() {
     assert_eq!(request.title, "CranGram");
     assert_eq!(request.body, "New message");
     assert!(request.deeplink.is_some());
+    app.deliver(delivered(saved_item(12, true), 12));
+    let reminder = lock(&alerts.0).pop().expect("a private reminder");
+    assert_eq!(reminder.title, "CranGram");
+    assert_eq!(reminder.body, "New message");
+}
+
+fn saved_item(id: i32, from_scheduled: bool) -> enums::Message {
+    let mut row = forum::message(id, id, "Bring notes", None);
+    let enums::Message::Message(m) = &mut row else {
+        panic!("message")
+    };
+    m.peer_id = enums::Peer::User(types::PeerUser { user_id: ACCOUNT });
+    m.out = true;
+    m.from_scheduled = from_scheduled;
+    row
+}
+
+fn delivered(message: enums::Message, pts: i32) -> Vec<u8> {
+    types::UpdateShort {
+        update: enums::Update::NewMessage(types::UpdateNewMessage {
+            message,
+            pts,
+            pts_count: 1,
+        }),
+        date: pts,
+    }
+    .to_bytes()
+}
+
+#[test]
+fn delivered_reminder_alerts_once_and_opens_the_exact_saved_message() {
+    let mut app = SignedIn::new(|_| Reply::Silence);
+    let alerts = Arc::new(Alerts::default());
+    set_platform_notifier(Arc::<Alerts>::clone(&alerts));
+    let _guard = NotificationHost;
+    let saved = ChatId::User(ACCOUNT);
+    app.deliver(delivered(saved_item(10, false), 10));
+    app.deliver(
+        types::UpdateShort {
+            update: enums::Update::NewScheduledMessage(types::UpdateNewScheduledMessage {
+                message: saved_item(11, false),
+            }),
+            date: 11,
+        }
+        .to_bytes(),
+    );
+    assert!(lock(&alerts.0).is_empty());
+    app.deliver(delivered(saved_item(12, true), 12));
+    app.deliver(delivered(saved_item(12, true), 12));
+    assert_eq!(lock(&alerts.0).len(), 1);
+    let alert = lock(&alerts.0).pop().expect("reminder");
+    assert_eq!(alert.title, "Reminder");
+    assert_eq!(alert.body, "Bring notes");
+    let snapshot = app.client.snapshot();
+    let dialog = snapshot
+        .dialogs
+        .iter()
+        .find(|d| d.id == saved)
+        .expect("saved");
+    assert_eq!(dialog.unread_count, 0);
+    let link = NotificationLink::for_profile(
+        &alert.deeplink.expect("tap"),
+        &snapshot.profile.expect("self"),
+    )
+    .expect("account");
+    app.client.dispatch(ClientCommand::OpenNotification(link));
+    app.client.tick();
+    let view = app.client.snapshot();
+    assert_eq!(view.active_chat, Some(saved));
+    assert_eq!(view.jump_target_message_id, Some(12));
+    app.deliver(delivered(saved_item(13, true), 13));
+    assert!(lock(&alerts.0).is_empty(), "the row is already visible");
+    app.client.dispatch(ClientCommand::OpenChat(None));
+    app.client.dispatch(ClientCommand::MuteDialog {
+        chat: saved,
+        muted: true,
+    });
+    app.deliver(delivered(saved_item(14, true), 14));
+    assert!(lock(&alerts.0).is_empty(), "Saved Messages is muted");
+}
+
+#[test]
+fn scheduling_a_reminder_targets_self_and_waits_for_delivery_before_notifying() {
+    use crangram_client::{LinkPreview, ScheduledSend, SendDeliveryMode, schedule_now};
+    let saved = ChatId::User(ACCOUNT);
+    let at = i32::try_from(schedule_now() + 3600).expect("future");
+    let mut app = SignedIn::new(move |query| {
+        let Ok(req) = functions::messages::SendMessage::from_bytes(query) else {
+            return Reply::Silence;
+        };
+        assert!(matches!(req.peer, enums::InputPeer::Self_(_)));
+        assert_eq!(req.schedule_date, Some(at));
+        let mut message = saved_item(23, false);
+        let enums::Message::Message(row) = &mut message else {
+            panic!("message")
+        };
+        row.date = at;
+        Reply::Result(
+            types::UpdateShort {
+                update: enums::Update::NewScheduledMessage(types::UpdateNewScheduledMessage {
+                    message,
+                }),
+                date: at,
+            }
+            .to_bytes(),
+        )
+    });
+    let alerts = Arc::new(Alerts::default());
+    set_platform_notifier(Arc::<Alerts>::clone(&alerts));
+    let _guard = NotificationHost;
+    app.client.dispatch(ClientCommand::OpenChat(Some(saved)));
+    app.client.dispatch(ClientCommand::SendText {
+        chat: saved,
+        text: "Bring notes".into(),
+        entities: vec![],
+        reply_to_id: None,
+        quote: None,
+        preview: LinkPreview::Automatic,
+        delivery_mode: SendDeliveryMode::Scheduled(at),
+    });
+    assert!(app.tick_until(|c| c.snapshot_ref().scheduled_send == ScheduledSend::Confirmed));
+    let snapshot = app.client.snapshot();
+    assert_eq!(snapshot.status_banner.as_deref(), Some("Reminder set"));
+    assert!(snapshot.active_messages.is_empty());
+    assert!(lock(&alerts.0).is_empty());
 }

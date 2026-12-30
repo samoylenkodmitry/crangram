@@ -40,6 +40,10 @@ impl OutboxViewModel {
         }
     }
 
+    pub(crate) fn account(&self) -> StateFlow<Option<crangram_client::AccountProfile>> {
+        self.telegram.profile()
+    }
+
     pub(crate) fn selection(&self) -> StateFlow<Option<Selection>> {
         self.selection.as_state_flow()
     }

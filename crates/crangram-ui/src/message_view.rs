@@ -4006,6 +4006,11 @@ pub(crate) fn ComposerArea(
         && !chat_id.is_secret()
         && !matches!(composer_mode, ComposerMode::Edit { .. });
     let can_schedule = scheduling_available && !pending;
+    let reminders = vm
+        .get()
+        .account()
+        .collectAsStateWithLifecycle()
+        .read(|me| chat_id.is_saved_messages(me.as_ref().map(|p| p.user_id)));
     let scheduled_attachment = scheduling_available && delivery_mode.schedule_date().is_some();
     let when_online = vm
         .get()
@@ -4299,7 +4304,12 @@ pub(crate) fn ComposerArea(
                             move || {
                                 if !disappearing && can_schedule {
                                     PillButton(
-                                        "Pick date".into(),
+                                        if reminders {
+                                            "Set reminder"
+                                        } else {
+                                            "Pick date"
+                                        }
+                                        .into(),
                                         palette.accent_soft,
                                         palette.accent_text,
                                         Modifier::empty().test_tag("composer-pick-date"),
@@ -4324,7 +4334,7 @@ pub(crate) fn ComposerArea(
                                 }
                                 if !disappearing && schedule_enabled && !chat_id.is_secret() {
                                     PillButton(
-                                        "Scheduled".into(),
+                                        if reminders { "Reminders" } else { "Scheduled" }.into(),
                                         palette.accent_soft,
                                         palette.accent_text,
                                         Modifier::empty().test_tag("composer-outbox"),

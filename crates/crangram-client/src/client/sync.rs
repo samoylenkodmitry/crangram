@@ -1788,6 +1788,12 @@ pub(crate) fn ingest_message(
         super::expressions::observe_topic_message(c, msg, extracted.chat, &extracted.message);
     }
     let origin = match extracted.chat {
+        chat if origin == MessageOrigin::Live
+            && chat.is_saved_messages(c.session.user_id)
+            && matches!(msg, enums::Message::Message(m) if m.from_scheduled) =>
+        {
+            MessageOrigin::Reminder
+        }
         ChatId::Channel(cid)
             if origin == MessageOrigin::Live
                 && c.chats.get(&cid).is_some_and(|record| record.is_forum) =>
