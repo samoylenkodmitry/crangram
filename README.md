@@ -409,7 +409,7 @@ This audit compares **581 individual behaviors** in [Telegram’s official apps]
 | --- | --- | --- | --- |
 | Stage a delivery time | Tested | The calendar waits for Send before submission. | [UI](crates/crangram-ui/tests/scheduled_outbox.rs) |
 | Send when a contact returns online | Tested | The option requires a private human chat with visible presence. | [Client](crates/crangram-client/tests/scheduled.rs) |
-| Wait for server confirmation | Tested | Only a matching scheduled update confirms queuing. | [Client](crates/crangram-client/tests/scheduled.rs) |
+| Wait for server confirmation | Tested | A matching queue update confirms scheduled text. A response for another chat or an ordinary send cannot confirm queuing. | [Client](crates/crangram-client/tests/scheduled.rs) |
 | Keep scheduled messages out of live history | Tested | The client separates scheduled link previews from live posts. | [Client](crates/crangram-client/tests/transfers/link_previews.rs) |
 | Reschedule a message | Tested | Editing starts at the existing timestamp and preserves the queue ID. | [UI](crates/crangram-ui/tests/scheduled_outbox.rs) |
 | Edit queued text or captions | Tested | The editor keeps rejected text and blocks a repeated submission. | [UI](crates/crangram-ui/tests/scheduled_outbox.rs) |
