@@ -23,6 +23,7 @@ mod chat_settings_dialog;
 mod chat_stats_dialog;
 mod checklist_card;
 mod checklist_dialogs;
+mod code_block;
 mod comment_thread_view;
 mod community_discovery_dialog;
 mod composer_assist;

@@ -138,7 +138,7 @@ fn private_chat_outgoing_read_message_requests_and_renders_read_time() {
 
 #[test]
 fn inline_custom_emoji_entity_renders_via_cranpose_inline_content() {
-    let text = "Launch 🚀 now";
+    let text = "🚀 Launch together";
     let start = text.find('🚀').expect("emoji start");
     let end = start + '🚀'.len_utf8();
     let doc_id = 5_368_324_170_671_202_286i64;
@@ -153,8 +153,37 @@ fn inline_custom_emoji_entity_renders_via_cranpose_inline_content() {
         },
     }];
 
-    let mut robot = render(snap, |_| {});
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&sent);
+    let mut robot = render(snap, move |cmd| {
+        if let ClientCommand::SendText {
+            reply_to_id, quote, ..
+        } = cmd
+        {
+            log.borrow_mut().push((reply_to_id, quote));
+        }
+    });
     robot
         .find_by_tag(&format!("custom-emoji-{doc_id}"))
         .assert_exists();
+    assert!(robot.find_by_text(text).long_press());
+    robot.wait_for_motion();
+    assert!(robot.find_by_text("Quote").click());
+    robot.wait_for_motion();
+    assert!(
+        robot
+            .shell_mut()
+            .on_ime_action(cranpose::prelude::ImeAction::Send)
+    );
+    robot.wait_for_motion();
+    let replies = sent.borrow();
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0].0, Some(1));
+    let quote = replies[0].1.as_ref().expect("quoted text");
+    let offset = text.find(quote.text()).expect("original text");
+    assert!(offset >= end);
+    assert_eq!(
+        usize::try_from(quote.offset()).expect("offset"),
+        text[..offset].encode_utf16().count()
+    );
 }
