@@ -937,6 +937,7 @@ fn caption_edit_before_opening_the_chat_keeps_the_interrupted_download() {
     let (mut app, asked) = interrupted_save(size, film_message(size));
     let before = lock(&asked).len();
     let queue = Arc::clone(&app.client.snapshot_ref().downloads);
+    let stored = app.client.storage_scan().measure().total_bytes();
     app.deliver(
         types::UpdateShort {
             update: film_edit(FILM, size),
@@ -945,8 +946,17 @@ fn caption_edit_before_opening_the_chat_keeps_the_interrupted_download() {
         .to_bytes(),
     );
     assert_eq!(*app.client.snapshot_ref().downloads, *queue);
+    assert_eq!(app.client.storage_scan().measure().total_bytes(), stored);
     app.client = TelegramClient::new();
-    assert_eq!(*app.client.snapshot_ref().downloads, *queue);
+
+    // Cranpose can finish writes from the first session between the two cache opens.
+    // This fixture has one file. Its durable parts determine the restored percentage.
+    let restored = app.client.storage_scan().measure().total_bytes();
+    assert!(restored >= stored && restored < size as u64);
+    assert!(restored <= (before * PART) as u64);
+    let mut expected = queue[0].clone();
+    expected.percent = u8::try_from(restored * 100 / size as u64).expect("partial file");
+    assert_eq!(app.client.snapshot_ref().downloads.as_ref(), &[expected]);
     assert_eq!(before, lock(&asked).len());
     assert!(app.client.snapshot_ref().pending_export.is_none());
 }

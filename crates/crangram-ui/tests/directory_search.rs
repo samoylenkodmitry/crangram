@@ -579,3 +579,64 @@ fn public_posts_require_an_explicit_tap_then_slot_consent_for_this_query_only() 
     assert!(!robot.find_by_tag("check-search-limit").exists());
     robot.find_by_tag("global-posts").assert_exists();
 }
+
+#[test]
+fn search_submission_opens_only_the_first_current_match() {
+    use crangram_client::GlobalHit;
+    use cranpose::prelude::{ImeAction, Key, KeyEvent};
+
+    let mut snap = conversation();
+    snap.active_chat = None;
+    let chat = snap.dialogs[0].id;
+    snap.dialogs[0].title = "Comet club".into();
+    snap.dialog_search.query = "Comet".into();
+    snap.search_results = snap.dialogs.clone();
+    let mut dialog = snap.dialogs[0].clone();
+    dialog.draft = None;
+    dialog.preview = "Comet entry".into();
+    snap.dialog_search.hits = std::sync::Arc::new(vec![GlobalHit {
+        dialog,
+        message_id: 19,
+    }]);
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&opened);
+    let updates = MutableStateFlow::new(snap.clone());
+    let observer = PreviewCommands::new(move |cmd| match cmd {
+        ClientCommand::OpenSearchChat(id) => log.borrow_mut().push((id, None)),
+        ClientCommand::OpenGlobalHit { chat, message_id } => {
+            log.borrow_mut().push((chat, Some(message_id)));
+        }
+        _ => {}
+    })
+    .with_snapshots(updates.as_state_flow());
+    let time = Rc::new(TestScheduler::new());
+    let mut robot = render_commands(snap.clone(), observer, Some(Rc::clone(&time)));
+    robot.set_viewport(320, 568);
+    open_search(&mut robot);
+    assert!(robot.shell_mut().on_paste("Comet"));
+    time.advance_until_idle();
+    robot.wait_for_motion();
+    robot.find_by_text("Comet club").assert_exists();
+    robot
+        .shell_mut()
+        .on_key_event(&KeyEvent::key_down(Key::Enter, ""));
+    time.run_current();
+    assert_eq!(&*opened.borrow(), &[(chat, None)]);
+    snap.search_results.clear();
+    updates.set(snap);
+    time.run_current();
+    robot.wait_for_motion();
+    robot.find_by_text("Comet entry").assert_exists();
+    assert!(robot.shell_mut().on_ime_action(ImeAction::Search));
+    time.run_current();
+    assert_eq!(&*opened.borrow(), &[(chat, None), (chat, Some(19))]);
+    assert!(robot.shell_mut().on_paste(" changed"));
+    robot
+        .shell_mut()
+        .on_key_event(&KeyEvent::key_down(Key::NumPadEnter, ""));
+    time.advance_until_idle();
+    robot.wait_for_motion();
+    robot.shell_mut().on_ime_action(ImeAction::Search);
+    time.run_current();
+    assert_eq!(opened.borrow().len(), 2, "a stale match must not open");
+}

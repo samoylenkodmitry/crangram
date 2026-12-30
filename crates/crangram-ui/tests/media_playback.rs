@@ -1251,6 +1251,13 @@ fn a_cross_chat_quote_opens_the_original_instead_of_seeking_a_local_note() {
     let mut robot = render(snapshot, move |command| sink.borrow_mut().push(command));
     robot.set_viewport(320, 568);
     robot.wait_for_motion();
+    robot.shell_mut().set_semantics_enabled(true);
+    robot.wait_for_motion();
+    let tree = robot.shell_mut().semantics_tree().expect("quote semantics");
+    assert!(cranpose_testing::robot_assertions::semantics_contain_text(
+        tree.root(),
+        "Open original from Travel journal"
+    ));
     robot.find_by_text("Travel journal").assert_exists();
     robot.find_by_text("Original excerpt").assert_exists();
     assert!(robot.find_by_tag("quoted-source-392").click());

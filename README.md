@@ -37,7 +37,7 @@ Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/sa
 
 ## Feature Parity with Official Telegram Clients
 
-This audit compares **587 individual behaviors** in [Telegram’s official apps](https://telegram.org/apps) with [CranGram v0.1.20](https://github.com/samoylenkodmitry/crangram/releases/tag/v0.1.20). The reference includes [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). Platform availability, server settings and account eligibility vary. The tables cover user actions, failure cases and the related CranGram layout checks. They do not certify every client version or every server experiment.
+This audit compares **589 individual behaviors** in [Telegram’s official apps](https://telegram.org/apps) with [CranGram v0.1.20](https://github.com/samoylenkodmitry/crangram/releases/tag/v0.1.20). The reference includes [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). Platform availability, server settings and account eligibility vary. The tables cover user actions, failure cases and the related CranGram layout checks. They do not certify every client version or every server experiment.
 
 [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) tracks implementation. [Issue #52](https://github.com/samoylenkodmitry/crangram/issues/52) tracks release packages and device checks. The section summaries refer to issue #39 task IDs. Free features take priority. The last sections also record optional services and paid features.
 
@@ -235,7 +235,7 @@ This audit compares **587 individual behaviors** in [Telegram’s official apps]
 ### Search and discovery
 
 <details>
-<summary>17 checks · S01–S07 D11</summary>
+<summary>18 checks · S01–S07 D11</summary>
 
 [Search](https://core.telegram.org/api/search) · [Mentions](https://core.telegram.org/api/mentions) · [Frequent peers](https://core.telegram.org/api/top-rating) · [Public posts](https://telegram.org/blog/post-search-story-albums-and-more)
 
@@ -256,6 +256,7 @@ This audit compares **587 individual behaviors** in [Telegram’s official apps]
 | Search public posts by keyword | Eligibility | Confirm the account quota and any charge prompt before expanding a search. | [Client](crates/crangram-client/tests/transfers/global_search.rs) |
 | Jump to a day in chat history | Tested | The date divider opens a calendar with marked days and retry. | [UI](crates/crangram-ui/tests/chat_menu.rs) · [Client](crates/crangram-client/tests/transfers/calendar.rs) |
 | Jump to an unread reaction or mention | Tested | Separate floating controls navigate and allow clearing all. | [UI](crates/crangram-ui/tests/unread_alerts.rs) |
+| Open a result with Enter or the Search key | Later PR | Search opens the first matching chat or the first message when no chat matches. A change to the field invalidates the previous result. Invitations still require review. | [UI](crates/crangram-ui/tests/directory_search.rs) |
 | Dictate a search query | Unverified | Check voice input permissions and an editable transcript. | — |
 | Search for related channels from a result | Unverified | Compare global recommendations with the profile suggestions. | [UI](crates/crangram-ui/tests/community_discovery.rs) |
 
@@ -328,7 +329,7 @@ This audit compares **587 individual behaviors** in [Telegram’s official apps]
 ### Selection and replies
 
 <details>
-<summary>12 checks · M03 M18 M23</summary>
+<summary>13 checks · M03 M18 M23</summary>
 
 [Replies and quotes](https://telegram.org/blog/reply-revolution) · [Threads](https://core.telegram.org/api/threads) · [Content protection](https://core.telegram.org/api/content-protection)
 
@@ -345,6 +346,7 @@ This audit compares **587 individual behaviors** in [Telegram’s official apps]
 | Reply with selected text in another chat | In v0.1.20 | The destination picker checks whether the new chat allows a reply. | [PR #128](https://github.com/samoylenkodmitry/crangram/pull/128) |
 | Reply to a comment in another chat | In v0.1.20 | The destination picker carries the excerpt and preserves both drafts. | [PR #128](https://github.com/samoylenkodmitry/crangram/pull/128) |
 | Change a reply target before sending | Later PR | Switching between a message and a selected excerpt keeps the draft. A tap on the reply banner opens the source without sending the draft. | [UI](crates/crangram-ui/tests/composer.rs) |
+| Retry a missing or inaccessible cross-chat quote | Later PR | CranGram checks the destination chat and message before leaving the current page. A missing original keeps the quote visible for a retry. Screen readers announce the source author. | [Client](crates/crangram-client/tests/transfers/quotes.rs) · [UI](crates/crangram-ui/tests/media_playback.rs) |
 | Navigate back after several reply jumps | Later PR | The arrow restores the previous row and scroll offset. A remote quote loads its own thread page. The return trip reloads the earlier page when needed. An unavailable target leaves the current page intact. | [UI](crates/crangram-ui/tests/discussion.rs) · [Topics](crates/crangram-ui/tests/forum_topics.rs) · [Chats](crates/crangram-client/tests/transfers/search_dates.rs) · [Comments](crates/crangram-client/tests/transfers/comments.rs) |
 
 </details>
