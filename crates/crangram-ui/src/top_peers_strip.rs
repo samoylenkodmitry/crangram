@@ -1,16 +1,20 @@
-// Horizontal frequent-peers strip for the dialog list and Settings management card (`D10`).
+// Horizontal frequent-peers strip for empty search and Settings management card (`D10`).
+
+use std::sync::Arc;
 
 use crangram_client::{TopPeerEntry, TopPeersState};
 use cranpose::{
     prelude::{
-        Column, ColumnSpec, LinearArrangement, Modifier, Row, RowSpec, ScrollState, Text,
-        TextWithOptions, VerticalAlignment, composable, remember, rememberMutableStateOf,
+        Column, ColumnSpec, LazyItems, LazyListScope, LazyRow, LazyRowSpec, LinearArrangement,
+        Modifier, Row, RowSpec, Text, TextWithOptions, VerticalAlignment, composable,
+        rememberLazyListState, rememberMutableStateOf,
     },
     text::FontWeight,
 };
 use cranpose_coroflow::Handle;
 
 use crate::{
+    icons::{IconButtonSpec, IconKind, VectorIconButtonWithModifier},
     presentation::{DialogListViewModel, SettingsViewModel},
     theme::{CrangramPalette, text_style},
     widgets::{Avatar, AvatarSpec, ConfirmActionRow, PillButton, single_line_options},
@@ -22,17 +26,14 @@ pub(crate) fn TopPeersStrip(
     palette: CrangramPalette,
     vm: Handle<DialogListViewModel>,
 ) {
-    if !top_peers.enabled || top_peers.peers.is_empty() {
-        return;
-    }
-    let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
-    let peers = top_peers.peers;
+    let scroll = rememberLazyListState();
+    let peers: Arc<[TopPeerEntry]> = top_peers.peers.into();
     let error = top_peers.error;
 
     Column(
         Modifier::empty()
             .fill_max_width()
-            .padding_each(12.0, 2.0, 12.0, 6.0)
+            .padding_each(6.0, 2.0, 6.0, 6.0)
             .test_tag("top-peers-strip"),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(6.0)),
         move || {
@@ -58,18 +59,19 @@ pub(crate) fn TopPeersStrip(
                     }
                 },
             );
-            let row_peers = peers.clone();
-            Row(
-                Modifier::empty()
-                    .fill_max_width()
-                    .horizontal_scroll(scroll, false),
-                RowSpec::new()
-                    .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
-                    .vertical_alignment(VerticalAlignment::CenterVertically),
-                move || {
-                    for entry in row_peers.clone() {
-                        TopPeerChip(entry, palette, vm);
-                    }
+            let row_peers = Arc::clone(&peers);
+            LazyRow(
+                Modifier::empty().fill_max_width(),
+                scroll,
+                LazyRowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(8.0)),
+                move |scope| {
+                    let keys = Arc::clone(&row_peers);
+                    let items = Arc::clone(&row_peers);
+                    scope.items(
+                        LazyItems::new(items.len())
+                            .key(move |i| keys[i].chat_id.stable_key().cast_unsigned()),
+                        move |i| TopPeerChip(items[i].clone(), palette, vm),
+                    );
                 },
             );
         },
@@ -81,7 +83,7 @@ fn TopPeerChip(entry: TopPeerEntry, palette: CrangramPalette, vm: Handle<DialogL
     let key = entry.chat_id.stable_key();
     let chat_id = entry.chat_id;
     let category = entry.category;
-    let title = entry.title.clone();
+    let title = entry.title;
     let avatar_color = entry.avatar_color;
     let avatar_bytes = entry.avatar_bytes;
 
@@ -97,7 +99,8 @@ fn TopPeerChip(entry: TopPeerEntry, palette: CrangramPalette, vm: Handle<DialogL
             let open_bytes = avatar_bytes.clone();
             Row(
                 Modifier::empty()
-                    .clickable(move |_| vm.get().on_open_chat(chat_id))
+                    .content_description(format!("Open {title}"))
+                    .clickable(move |_| vm.get().on_open_search_chat(chat_id))
                     .test_tag(format!("top-peer-open-{key}")),
                 RowSpec::new()
                     .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
@@ -124,13 +127,13 @@ fn TopPeerChip(entry: TopPeerEntry, palette: CrangramPalette, vm: Handle<DialogL
                     );
                 },
             );
-            Text(
-                "×",
+            VectorIconButtonWithModifier(
+                IconKind::Close,
+                IconButtonSpec::round(palette.surface, palette.text_secondary, 30.0),
                 Modifier::empty()
-                    .clickable(move |_| vm.get().on_remove_top_peer(chat_id, category))
-                    .padding_each(4.0, 2.0, 4.0, 2.0)
-                    .test_tag(format!("top-peer-remove-{key}")),
-                text_style(13.0, FontWeight::BOLD, palette.text_muted),
+                    .test_tag(format!("top-peer-remove-{key}"))
+                    .content_description(format!("Remove {title} from frequent contacts")),
+                move || vm.get().on_remove_top_peer(chat_id, category),
             );
         },
     );
