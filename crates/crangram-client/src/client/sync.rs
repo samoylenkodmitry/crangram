@@ -1675,7 +1675,9 @@ pub(crate) fn register_extracted_media(
         extracted.chat.stable_key(),
         extracted.message.id
     );
-    if let Some(target) = extracted.auto_download.take() {
+    if let Some(target) = extracted.auto_download.take()
+        && !downloads::preload_animation(c, &target, extracted.chat, &extracted.message)
+    {
         let dl_key = match target {
             crate::media::DownloadTarget::CloudDocumentThumb { .. } => {
                 format!(
@@ -1705,13 +1707,7 @@ pub(crate) fn register_extracted_media(
     }
     if let Some(target) = extracted.deferred_download.take() {
         let doc_key = (extracted.chat.stable_key(), extracted.message.id);
-        if c.media_cache.is_some()
-            && extracted
-                .message
-                .attachment
-                .as_ref()
-                .is_some_and(downloads::loads_by_parts)
-        {
+        if downloads::uses_parts(c, extracted.chat, &extracted.message) {
             downloads::mark_known(c, &target, extracted.chat, &mut extracted.message);
         } else {
             messaging::mark_media_downloaded_from_cache(

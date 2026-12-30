@@ -428,7 +428,7 @@ mod players {
         sink: Arc<PlayerSink>,
     }
     static CLIPS: Mutex<Vec<Clip>> = Mutex::new(Vec::new());
-    static STREAMS: Mutex<Vec<(u64, PlayerSink)>> = Mutex::new(Vec::new());
+    static STREAMS: Mutex<Vec<(u64, Arc<PlayerSink>, AudioRole)>> = Mutex::new(Vec::new());
 
     static OPENS: Mutex<Vec<(u64, Duration)>> = Mutex::new(Vec::new());
 
@@ -462,7 +462,7 @@ mod players {
                     .expect("open calls")
                     .push((source.size(), position));
                 let mut streams = STREAMS.lock().expect("streams");
-                streams.push((source.size(), (*self.0).clone()));
+                streams.push((source.size(), Arc::clone(&self.0), self.1));
             }
             self.0.set_playback_state(PlayerState::Buffering);
         }
@@ -479,6 +479,10 @@ mod players {
                 .lock()
                 .expect("clips")
                 .retain(|item| !Arc::ptr_eq(&item.sink, &self.0));
+            STREAMS
+                .lock()
+                .expect("streams")
+                .retain(|(_, sink, _)| !Arc::ptr_eq(sink, &self.0));
         }
     }
 
@@ -499,11 +503,15 @@ mod players {
 
     // The list lets go of the player, for its sink keeps the item.
     fn player_of(size: i64) -> Option<PlayerSink> {
+        stream_player(size).map(|(player, _)| player)
+    }
+    fn stream_player(size: i64) -> Option<(PlayerSink, AudioRole)> {
         let mut streams = STREAMS.lock().expect("streams");
         let at = streams
             .iter()
-            .position(|(bytes, _)| *bytes == size as u64)?;
-        Some(streams.swap_remove(at).1)
+            .position(|(bytes, ..)| *bytes == size as u64)?;
+        let (_, player, role) = streams.swap_remove(at);
+        Some(((*player).clone(), role))
     }
 
     fn film(is_gif: bool) -> MessageAttachment {
@@ -789,7 +797,114 @@ mod players {
 
         robot.find_by_tag("global-audio-bar").assert_exists();
         assert!(waits(&mut robot));
-        assert!(player_of(FILM_BYTES + 1).is_some());
+        let track = player_of(FILM_BYTES + 1).expect("compact player");
+        track.set_playback_state(PlayerState::Ready);
+        robot.wait_for_idle();
+        assert!(!waits(&mut robot));
+        assert!(
+            player_of(FILM_BYTES + 1).is_none(),
+            "a redraw reopened the track"
+        );
+    }
+
+    fn loading_gif(size: i64) -> MessageAttachment {
+        let mut clip = film(true);
+        if let MessageAttachment::Video {
+            downloading,
+            size_bytes,
+            ..
+        } = &mut clip
+        {
+            *downloading = true;
+            *size_bytes = size;
+        }
+        clip
+    }
+
+    #[test]
+    fn a_gif_keeps_its_first_frame_when_the_download_finishes() {
+        install_players();
+        let size = FILM_BYTES + 24;
+        let mut clip = loading_gif(size);
+        let first = loading(clip.clone());
+        let server = coroflow::MutableStateFlow::new(first.clone());
+        let mut robot = support::render_commands(
+            first,
+            PreviewCommands::new(|_| {}).with_snapshots(server.as_state_flow()),
+            None,
+        );
+        let player = player_of(size).expect("progressive GIF player");
+        player.set_playback_state(PlayerState::Ready);
+        player.notify_rendered_first_frame();
+        robot.wait_for_idle();
+        assert!(!robot.find_by_text("Opening GIF…").exists());
+        // The queue update can reach the card before the timeline update.
+        let mut completing = server.value();
+        completing.downloads = Arc::default();
+        server.set(completing);
+        robot.wait_for_idle();
+        assert!(!robot.find_by_text("Opening GIF…").exists());
+        if let MessageAttachment::Video {
+            downloading,
+            downloaded,
+            ..
+        } = &mut clip
+        {
+            *downloading = false;
+            *downloaded = true;
+        }
+        server.set(snapshot_with_message(
+            message_with_attachment(FILM, clip),
+            1.0,
+        ));
+        robot.wait_for_idle();
+        assert!(!robot.find_by_tag("video-stop-45").exists());
+        assert!(!robot.find_by_text("Opening GIF…").exists());
+        robot.find_by_tag("video-card-45").assert_exists();
+        assert!(player_of(size).is_none(), "the player reopened the stream");
+    }
+
+    #[test]
+    fn a_loading_gif_plays_inline_without_claiming_audio_or_requesting_the_whole_file_again() {
+        install_players();
+        let size = FILM_BYTES + 23;
+        let mut clip = loading_gif(size);
+        if let MessageAttachment::Video { spoiler, .. } = &mut clip {
+            *spoiler = true;
+        }
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let recorded = Rc::clone(&commands);
+        let mut robot = render(loading(clip), move |cmd| recorded.borrow_mut().push(cmd));
+        assert!(stream_player(size).is_none());
+        assert!(robot.find_by_tag("media-spoiler-veil-45").click());
+        robot.wait_for_idle();
+        let (player, role) = stream_player(size).expect("inline progressive source at 42 percent");
+        assert_eq!(role, AudioRole::Muted);
+        assert!(!robot.find_by_tag("video-player-modal").exists());
+        robot.find_by_text("Opening GIF…").assert_exists();
+        player.set_playback_state(PlayerState::Ready);
+        player.notify_rendered_first_frame();
+        robot.wait_for_idle();
+        assert!(!robot.find_by_text("Opening GIF…").exists());
+        assert!(robot.find_by_tag("video-stop-45").click());
+        robot.wait_for_idle();
+        let commands = commands.borrow();
+        let streams = commands.iter().filter(
+            |cmd| matches!(cmd, ClientCommand::StreamMedia(source) if source.is_of(CHAT, FILM)),
+        );
+        assert_eq!(streams.count(), 1);
+        assert!(
+            !commands
+                .iter()
+                .any(|cmd| matches!(cmd, ClientCommand::DownloadDocument { .. }))
+        );
+        assert!(commands.iter().any(|cmd| matches!(
+            cmd,
+            ClientCommand::PauseDownload {
+                message_id: FILM,
+                ..
+            }
+        )));
     }
 
     #[test]

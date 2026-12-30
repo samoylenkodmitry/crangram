@@ -103,12 +103,16 @@ fn percent(loaded: u64, size: u64) -> u8 {
 
 /// Whether the file of a message can stay on the disk from its first byte to its last one.
 ///
-/// A GIF plays in its message and an Ogg file plays as a voice note. Both need their bytes in
-/// memory.
+/// Inline MP4 animations share the video player's part cache. Voice notes need their whole file.
 pub(super) fn loads_by_parts(attachment: &MessageAttachment) -> bool {
     match attachment {
         MessageAttachment::Document { .. } => true,
-        MessageAttachment::Video { is_gif, .. } => !is_gif,
+        MessageAttachment::Video {
+            is_gif,
+            size_bytes,
+            mime_type,
+            ..
+        } => !is_gif || (*size_bytes > 0 && mime_type.eq_ignore_ascii_case("video/mp4")),
         MessageAttachment::Audio {
             mime_type, title, ..
         } => playable_mime(mime_type, title) != OGG_MIME,
@@ -116,14 +120,25 @@ pub(super) fn loads_by_parts(attachment: &MessageAttachment) -> bool {
     }
 }
 
-// A legacy message key does not distinguish two different files in the same post.
-pub(super) fn uses_document_cache(c: &TelegramClient, chat: ChatId, message_id: i64) -> bool {
+/// Previous versions kept animations under the message key. Keep that path for existing blobs.
+pub(super) fn uses_parts(c: &TelegramClient, chat: ChatId, message: &ChatMessage) -> bool {
+    let Some(attachment) = message.attachment.as_ref() else {
+        return false;
+    };
     c.media_cache.is_some()
-        && c.pending_doc_downloads
-            .contains_key(&(chat.stable_key(), message_id))
-        && cloud_message(c, chat, message_id)
-            .and_then(|message| message.attachment.as_ref())
-            .is_some_and(loads_by_parts)
+        && !chat.is_secret()
+        && loads_by_parts(attachment)
+        && !(matches!(attachment, MessageAttachment::Video { is_gif: true, .. })
+            && c.cached_media_keys
+                .contains(&media_blob_key(&storage::message_media_cache_key(
+                    chat, message.id,
+                ))))
+}
+
+pub(super) fn uses_document_cache(c: &TelegramClient, chat: ChatId, message_id: i64) -> bool {
+    c.pending_doc_downloads
+        .contains_key(&(chat.stable_key(), message_id))
+        && cloud_message(c, chat, message_id).is_some_and(|message| uses_parts(c, chat, message))
 }
 
 /// Opens the file of a message, whose missing parts then come for `reader`.
@@ -165,6 +180,26 @@ pub(super) fn start(
 ) -> Result<(), &'static str> {
     let size = file_size(c, chat, message_id).ok_or("the message has no file")?;
     let (media, document) = open(c, (chat, message_id), size, PartsFor::Download)?;
+    if !track(c, (chat, message_id), document, &media, export_as, None) {
+        return Ok(());
+    }
+    if !media.is_whole() {
+        mark(c, chat, message_id, FileState::Loading);
+    }
+    c.mark_dirty_slices(DirtySlices::DOWNLOADS);
+    tick(c);
+    Ok(())
+}
+
+// The message can be new to both the timeline and the discussion. Only explicit transfers persist.
+fn track(
+    c: &mut TelegramClient,
+    (chat, message_id): (ChatId, i64),
+    document: DocumentId,
+    media: &ProgressiveMedia,
+    export_as: Option<String>,
+    incoming: Option<&ChatMessage>,
+) -> bool {
     // An edit can reuse a message ID while its previous download is in flight.
     c.file_downloads
         .retain(|file| !file.is_of(chat, message_id) || file.document == document);
@@ -177,11 +212,14 @@ pub(super) fn start(
             running.export_as = export_as;
         }
         if matches!(running.transfer, Transfer::Loading(_)) {
-            return Ok(());
+            return false;
         }
         running.transfer = Transfer::Loading(media.download());
     } else {
-        let name = match cloud_message(c, chat, message_id).and_then(|m| m.attachment.as_ref()) {
+        let attachment = incoming
+            .or_else(|| cloud_message(c, chat, message_id))
+            .and_then(|m| m.attachment.as_ref());
+        let name = match attachment {
             Some(
                 MessageAttachment::Document { file_name, .. }
                 | MessageAttachment::Video { file_name, .. }
@@ -195,23 +233,58 @@ pub(super) fn start(
             chat,
             message_id,
             document,
-            size,
+            size: media.size(),
             name,
-            restorable: restore::eligible(c, chat, message_id),
+            restorable: incoming.is_none() && restore::eligible(c, chat, message_id),
             transfer: Transfer::Loading(media.download()),
             percent: 0,
             export_as,
         });
-        if !media.is_whole() {
+        if incoming.is_none() && !media.is_whole() {
             restore::save(c);
         }
     }
-    if !media.is_whole() {
-        mark(c, chat, message_id, FileState::Loading);
+    true
+}
+
+/// Redirect an existing automatic animation download into the same parts used by playback.
+/// A history refresh must not resume a paused transfer.
+pub(super) fn preload_animation(
+    c: &mut TelegramClient,
+    target: &DownloadTarget,
+    chat: ChatId,
+    message: &ChatMessage,
+) -> bool {
+    let Some(attachment @ MessageAttachment::Video { is_gif: true, .. }) =
+        message.attachment.as_ref()
+    else {
+        return false;
+    };
+    let (Some(document), Some(size)) = (DocumentId::of(target), attachment_size(attachment)) else {
+        return false;
+    };
+    if !uses_parts(c, chat, message) {
+        return false;
     }
-    c.mark_dirty_slices(DirtySlices::DOWNLOADS);
-    tick(c);
-    Ok(())
+    if c.file_downloads
+        .iter()
+        .any(|file| file.is_of(chat, message.id) && file.document == document)
+    {
+        return true;
+    }
+    let Ok((media, _)) = open_target(
+        c.media_cache.as_ref(),
+        &mut c.media,
+        target,
+        size,
+        PartsFor::Download,
+    ) else {
+        return false;
+    };
+    if !media.is_whole() && track(c, (chat, message.id), document, &media, None, Some(message)) {
+        c.mark_dirty_slices(DirtySlices::DOWNLOADS);
+    }
+    true
 }
 
 /// Stops the download of a file. The parts that are here stay for the next one.
