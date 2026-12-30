@@ -314,6 +314,7 @@ pub(super) fn edit_rich_document(
         .and_then(|list| list.iter().find(|m| m.id == message_id))
     {
         parsed.preserve_dates(&original.text, &original.entities);
+        parsed.preserve_custom_emoji(&original.text, &original.entities);
     }
     let fallback_text = if parsed.text.trim().is_empty() {
         markdown.clone()

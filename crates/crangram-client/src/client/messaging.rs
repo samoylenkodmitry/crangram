@@ -301,6 +301,7 @@ pub(crate) fn handle_edit_message(
         parsed.preserve_links(&original.text, &original.entities);
         parsed.preserve_mentions(&original.text, &original.entities);
         parsed.preserve_dates(&original.text, &original.entities);
+        parsed.preserve_custom_emoji(&original.text, &original.entities);
     }
     let body = parsed.text;
     let preview = preview.checked(&body, &parsed.entities);

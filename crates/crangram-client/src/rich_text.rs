@@ -703,44 +703,41 @@ impl RichText {
     /// Carry block quotation boundaries through a plain text edit. The editor
     /// supplies a replacement string without the original Telegram entities.
     pub fn preserve_quotes(&mut self, original: &str, entities: &[TextSpan]) {
-        self.retain_spans(original, entities, false);
-    }
-
-    /// Keep the targets of unmodified labels across an edit. Never attach a
-    /// previous destination to a replacement label.
-    pub fn preserve_links(&mut self, original: &str, entities: &[TextSpan]) {
-        self.retain_spans(original, entities, true);
-    }
-
-    /// Carry untouched [`TextStyleKind::FormattedDate`] entities through a plain-text edit.
-    pub fn preserve_dates(&mut self, original: &str, entities: &[TextSpan]) {
-        let is_date = |span: &TextSpan| matches!(span.kind, TextStyleKind::FormattedDate { .. });
-        if !entities.iter().any(is_date) {
-            return;
-        }
-        for span in edited_spans(original, &self.text, entities).filter(is_date) {
-            if !self
-                .entities
-                .iter()
-                .any(|s| is_date(s) && s.start < span.end && span.start < s.end)
-            {
-                self.entities.push(span);
-            }
-        }
-        self.entities
-            .sort_by_key(|span| (span.start, std::cmp::Reverse(span.end)));
-    }
-
-    fn retain_spans(&mut self, original: &str, entities: &[TextSpan], links: bool) {
-        let matches_kind = |span: &TextSpan| {
-            if links {
-                return matches!(span.kind, TextStyleKind::Link(_));
-            }
+        self.retain_spans(original, entities, |span| {
             matches!(
                 span.kind,
                 TextStyleKind::Blockquote | TextStyleKind::ExpandableBlockquote
             )
-        };
+        });
+    }
+
+    /// Keep the targets of unmodified labels across an edit.
+    pub fn preserve_links(&mut self, original: &str, entities: &[TextSpan]) {
+        self.retain_spans(original, entities, |span| {
+            matches!(span.kind, TextStyleKind::Link(_))
+        });
+    }
+
+    /// Carry untouched [`TextStyleKind::FormattedDate`] entities through a plain-text edit.
+    pub fn preserve_dates(&mut self, original: &str, entities: &[TextSpan]) {
+        self.retain_spans(original, entities, |span| {
+            matches!(span.kind, TextStyleKind::FormattedDate { .. })
+        });
+    }
+
+    /// Keep a custom emoji document only while its original text remains intact.
+    pub fn preserve_custom_emoji(&mut self, original: &str, entities: &[TextSpan]) {
+        self.retain_spans(original, entities, |span| {
+            matches!(span.kind, TextStyleKind::CustomEmoji { .. })
+        });
+    }
+
+    fn retain_spans(
+        &mut self,
+        original: &str,
+        entities: &[TextSpan],
+        matches_kind: fn(&TextSpan) -> bool,
+    ) {
         if !entities.iter().any(matches_kind) {
             return;
         }
@@ -845,8 +842,11 @@ pub(crate) fn edited_spans<'a>(
             (span.start, span.end)
         } else if span.start >= before {
             (after + (span.start - before), after + (span.end - before))
-        } else if matches!(span.kind, TextStyleKind::Link(_)) {
-            // A changed label must not silently point at its previous URL.
+        } else if matches!(
+            span.kind,
+            TextStyleKind::Link(_) | TextStyleKind::CustomEmoji { .. }
+        ) {
+            // Changed text loses its original URL or emoji document.
             return None;
         } else if span.start <= prefix && span.end >= before {
             (span.start, after + (span.end - before))

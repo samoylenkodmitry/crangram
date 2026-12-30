@@ -513,6 +513,8 @@ fn media_spoilers_custom_emoji_and_private_outbox_read_date_round_trip() {
 
     let read_date_hits = Arc::new(Mutex::new(Vec::<i32>::new()));
     let read_date_srv = Arc::clone(&read_date_hits);
+    let edits = Arc::new(Mutex::new(Vec::new()));
+    let sent_edits = Arc::clone(&edits);
 
     let mut app = SignedIn::new(move |data| {
         if functions::messages::GetHistory::from_bytes(data).is_ok() {
@@ -608,6 +610,10 @@ fn media_spoilers_custom_emoji_and_private_outbox_read_date_round_trip() {
                 .to_bytes(),
             );
         }
+        if let Ok(req) = functions::messages::EditMessage::from_bytes(data) {
+            sent_edits.lock().expect("edits").push(req);
+            return Reply::Silence;
+        }
         if let Ok(req) = functions::messages::GetOutboxReadDate::from_bytes(data) {
             read_date_srv.lock().expect("lock").push(req.msg_id);
             return Reply::Result(
@@ -680,4 +686,17 @@ fn media_spoilers_custom_emoji_and_private_outbox_read_date_round_trip() {
         !read_by.readers[0].read_time_label.is_empty(),
         "1:1 outbox read timestamp must populate a formatted read time label"
     );
+
+    app.client.dispatch(ClientCommand::EditMessage {
+        chat: CHAT,
+        message_id: 81,
+        text: "🌙 Surprise ⭐ photo".into(),
+        preview: LinkPreview::default(),
+    });
+    assert!(app.tick_until(|_| !edits.lock().expect("sent edits").is_empty()));
+    let sent = edits.lock().expect("edited caption");
+    assert!(matches!(sent[0].entities.as_deref(),
+        Some([enums::MessageEntity::CustomEmoji(emoji)])
+            if (emoji.offset, emoji.length, emoji.document_id) == (12, 1, 5_368_324_170_671_202_286)
+    ));
 }
