@@ -246,6 +246,7 @@ fn DiscussionPane(
         ComposerMode::Edit {
             message_id,
             original,
+            ..
         } => {
             if last_edit.get_non_reactive() != Some(*message_id) {
                 edit_state.set_text(original.clone());
@@ -531,6 +532,11 @@ fn DiscussionPane(
                     &target.text,
                     &target.entities,
                 ),
+                has_replaceable_media: target.ttl_seconds == 0
+                    && target
+                        .attachment
+                        .as_ref()
+                        .is_some_and(crangram_client::MessageAttachment::is_replaceable),
             });
         }
     });

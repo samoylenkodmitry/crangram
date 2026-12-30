@@ -53,6 +53,7 @@ pub(crate) enum ComposerMode {
     Edit {
         message_id: i64,
         original: String,
+        has_replaceable_media: bool,
     },
 }
 
@@ -826,6 +827,23 @@ impl ChatViewModel {
         let (target, options) = self.attachment(chat, kind);
         self.messages
             .send(AppEvent::PickAttachment(target, options));
+    }
+
+    pub(crate) fn on_replace_message_media(
+        &self,
+        chat: ChatId,
+        message_id: i64,
+        caption: Option<String>,
+        kind: AttachmentKind,
+    ) {
+        self.messages.send(AppEvent::PickAttachment(
+            AttachmentTarget::ReplaceMessageMedia {
+                chat,
+                message_id,
+                caption,
+            },
+            crangram_client::AttachmentOptions { kind, reply: None },
+        ));
     }
 
     pub(crate) fn on_pick_edited_media(&self, chat: ChatId) {

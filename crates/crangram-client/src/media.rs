@@ -320,6 +320,23 @@ pub struct CompletedDownload {
     pub persisted: bool,
 }
 
+/// Upload metadata carried until a replacement attachment finishes uploading (`messages.editMessage`).
+#[derive(Clone, Debug)]
+pub struct ReplaceMediaUpload {
+    /// Target cloud chat.
+    pub chat: ChatId,
+    /// Server message ID being edited.
+    pub message_id: i64,
+    /// Optional replacement caption (`None` preserves the existing caption).
+    pub caption: Option<String>,
+    /// Whether to send an image as a photo or preserve as an uncompressed file.
+    pub kind: crate::AttachmentKind,
+    /// Replacement filename.
+    pub file_name: String,
+    /// Replacement MIME type.
+    pub mime_type: String,
+}
+
 /// Semantic send operation queued once an upload finishes all parts.
 #[derive(Clone, Debug)]
 pub enum UploadPayload {
@@ -392,6 +409,8 @@ pub enum UploadPayload {
     StoryMedia(Box<crate::StoryPublishUpload>),
     /// One photo or video item inside an outgoing multi-media album (`M01`).
     AlbumItem(Box<crate::AlbumUploadSpec>),
+    /// Replacement media for an existing sent cloud message (`messages.editMessage`).
+    ReplaceMessageMedia(Box<ReplaceMediaUpload>),
     /// Secret Chat encrypted photo.
     SecretPhoto {
         /// Target secret chat ID.
@@ -1383,7 +1402,8 @@ impl MediaQueue {
             | UploadPayload::HistoryImport { .. }
             | UploadPayload::Ringtone { .. }
             | UploadPayload::EditedMedia { .. }
-            | UploadPayload::RoundVideo { .. } => {
+            | UploadPayload::RoundVideo { .. }
+            | UploadPayload::ReplaceMessageMedia(_) => {
                 let input_file = if finished.is_big {
                     enums::InputFile::Big(types::InputFileBig {
                         id: finished.file_id,

@@ -18,6 +18,7 @@ mod photos;
 mod pinned_list;
 mod reactions;
 mod registration;
+mod replace_media;
 mod reporting;
 mod search_dates;
 mod search_filters;

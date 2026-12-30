@@ -911,6 +911,46 @@ pub enum MessageAttachment {
     },
 }
 
+impl MessageAttachment {
+    /// Returns whether Telegram allows replacing this attachment in place via
+    /// `messages.editMessage` (`media`). Photos, standard videos/GIFs, documents,
+    /// and audio files are replaceable; voice notes, round video notes, stickers,
+    /// polls, contacts, locations, checklists, dice, and webpages are not.
+    #[must_use]
+    pub const fn is_replaceable(&self) -> bool {
+        matches!(
+            self,
+            Self::Photo { .. }
+                | Self::Video {
+                    is_round: false,
+                    ..
+                }
+                | Self::Document { .. }
+                | Self::Audio { .. }
+        )
+    }
+}
+
+/// Parameters for replacing the attachment on an existing outgoing cloud media message
+/// (`messages.editMessage` with `media`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReplaceMessageMediaDraft {
+    /// Target cloud chat.
+    pub chat: ChatId,
+    /// Server message ID to edit.
+    pub message_id: i64,
+    /// Optional updated caption (`None` preserves the existing caption on Telegram).
+    pub caption: Option<String>,
+    /// Whether to send an image as a compressed photo (`Media`) or keep it as a file (`File`).
+    pub kind: AttachmentKind,
+    /// Replacement filename.
+    pub file_name: String,
+    /// Replacement MIME type.
+    pub mime_type: String,
+    /// Raw replacement file bytes.
+    pub bytes: Vec<u8>,
+}
+
 /// Delivery status indicator for outgoing messages.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeliveryState {
@@ -2197,6 +2237,9 @@ pub enum ClientCommand {
         /// Link card for the replacement text.
         preview: crate::LinkPreview,
     },
+    /// Replaces the attachment on an existing outgoing cloud media message
+    /// (`messages.editMessage` with `media`), optionally updating its caption.
+    ReplaceMessageMedia(Box<ReplaceMessageMediaDraft>),
     /// Deletes a message for everyone where supported.
     DeleteMessage {
         /// Target chat.

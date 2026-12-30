@@ -440,18 +440,25 @@ fn AuthorizedShell(
                 return;
             }
             let kind = options.kind;
+            let replacing = matches!(destination, AttachmentTarget::ReplaceMessageMedia { .. });
             pick_target.set(Some((destination, options)));
             let picker = FilePickerOptions::default();
             attachment.launch(match kind {
-                AttachmentKind::Media => {
-                    picker
-                        .with_title("Choose photo")
-                        .with_filter(FileFilter::new(
-                            "Images",
-                            &["jpg", "jpeg", "png", "webp", "gif", "bmp"],
-                        ))
-                }
-                AttachmentKind::File => picker.with_title("Choose file"),
+                AttachmentKind::Media => picker
+                    .with_title(if replacing {
+                        "Choose replacement photo"
+                    } else {
+                        "Choose photo"
+                    })
+                    .with_filter(FileFilter::new(
+                        "Images",
+                        &["jpg", "jpeg", "png", "webp", "gif", "bmp"],
+                    )),
+                AttachmentKind::File => picker.with_title(if replacing {
+                    "Choose replacement media"
+                } else {
+                    "Choose file"
+                }),
             });
         }
         AppEvent::PickEditedMedia(draft_target, reply) => {
