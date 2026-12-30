@@ -310,6 +310,7 @@ fn switching_topics_flushes_the_original_field_and_never_writes_the_parent_draft
     .with_snapshots(updates.as_state_flow());
     let time = Rc::new(coroflow::TestScheduler::new());
     let mut robot = support::render_commands(snap, observer, Some(Rc::clone(&time)));
+    time.run_current();
     robot.wait_for_motion();
     robot.find_by_text("Quoting").assert_exists();
     assert_eq!(editor_text(&mut robot), "First");
