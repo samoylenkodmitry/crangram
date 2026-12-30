@@ -161,7 +161,7 @@ This audit compares **587 individual behaviors** in [Telegram’s official apps]
 | Save individual privacy exceptions | Tested | The editor waits for server data and preserves exceptions outside the first page. | [UI](crates/crangram-ui/tests/privacy.rs) |
 | Reach all privacy choices on short screens | In v0.1.20 | Short settings screens scroll to the last choice. Back returns to the previous screen. | [PR #129](https://github.com/samoylenkodmitry/crangram/pull/129) |
 | Set separate phone discoverability | Unverified | Check who can find an account by number independently of number visibility. | — |
-| Hide read time and last seen independently | Partial | Presence privacy is available. The read time switch remains open. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Hide read time and last seen independently | In v0.1.20 | The private read time switch changes the read timestamp setting. The request preserves the other privacy fields. | [UI](crates/crangram-ui/tests/passcode_privacy_cache.rs) · [Client](crates/crangram-client/tests/transfers/archive_snooze.rs) |
 | Restrict forwarding in a private chat | Unverified | Verify consent, disable sharing and reversal on eligible accounts. | — |
 | Prevent copying protected excerpts | Tested | The message and selection menus both reject copying and quoting. | [UI](crates/crangram-ui/tests/composer.rs) |
 | Prevent restricted forwards | Tested | The chooser excludes protected, pending and secret messages. | [UI](crates/crangram-ui/tests/forwarding.rs) |
@@ -694,7 +694,7 @@ This audit compares **587 individual behaviors** in [Telegram’s official apps]
 | Choose profile music and colors | Tested | The client supports updating personal profile details. | [Client](crates/crangram-client/tests/transfers/extended_profile.rs) |
 | Browse groups in common | Tested | The client loads further common-chat pages. | [Client](crates/crangram-client/tests/transfers/extended_profile.rs) |
 | Set or reset a contact-specific photo | Tested | The action stays attached to the opened contact. | [UI](crates/crangram-ui/tests/extended_profile.rs) · [Client](crates/crangram-client/tests/transfers/extended_profile.rs) |
-| Use profile actions on a narrow screen | Partial | Tabs scroll into view. Check longer action labels and large text. | [UI](crates/crangram-ui/tests/albums_and_info.rs) |
+| Use profile actions on a narrow screen | Partial | Tabs scroll into view. The channel profile keeps the Statistics and Admin Log actions on one line at 320 dp. Large text still needs a check. | [Tabs](crates/crangram-ui/tests/albums_and_info.rs) · [Actions](crates/crangram-ui/tests/code_block_and_chat_info.rs) |
 | Suggest a profile photo to a contact | Unverified | Check confirmation and how the recipient accepts a suggestion. | — |
 
 </details>
