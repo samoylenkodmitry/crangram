@@ -6,10 +6,15 @@
 
 #![cfg(feature = "preview")]
 
+#[cfg(feature = "video")]
+#[path = "support/ready_player.rs"]
+mod ready_player;
 #[path = "support/scroll.rs"]
 mod scroll;
 mod support;
 
+#[cfg(feature = "video")]
+use std::time::Duration;
 use std::{
     cell::RefCell,
     collections::BTreeMap,
@@ -18,7 +23,6 @@ use std::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
-    time::Duration,
 };
 
 use crangram_client::{
@@ -26,13 +30,14 @@ use crangram_client::{
     storage::{message_media_cache_key, save_media},
 };
 use cranpose_services::{
-    BatteryStatus, BlobStore, BlobStoreError, ClockProvider, MediaMetadata, PowerCapabilities,
-    PowerMonitor, PowerReading, PowerState, SystemTheme, ThermalState, UriHandler, UriHandlerError,
+    BatteryStatus, BlobStore, BlobStoreError, ClockProvider, PowerCapabilities, PowerMonitor,
+    PowerReading, PowerState, SystemTheme, ThermalState, UriHandler, UriHandlerError,
     clear_platform_clock, clear_platform_power_monitor, clear_platform_system_theme,
-    clear_platform_uri_handler, observe_media_metadata, publish_power_state,
-    set_platform_blob_store, set_platform_clock, set_platform_power_monitor,
-    set_platform_system_theme, set_platform_uri_handler,
+    clear_platform_uri_handler, publish_power_state, set_platform_blob_store, set_platform_clock,
+    set_platform_power_monitor, set_platform_system_theme, set_platform_uri_handler,
 };
+#[cfg(feature = "video")]
+use cranpose_services::{MediaMetadata, observe_media_metadata};
 use scroll::scroll_to;
 use support::{CHAT, conversation, render};
 
@@ -86,6 +91,7 @@ fn ensure_memory_store() {
     });
 }
 
+#[cfg(feature = "video")]
 fn synthetic_cover_png() -> Vec<u8> {
     let mut out = Vec::new();
     let mut encoder = png::Encoder::new(&mut out, 4, 4);
@@ -98,6 +104,7 @@ fn synthetic_cover_png() -> Vec<u8> {
     out
 }
 
+#[cfg(feature = "video")]
 fn mp3_with_id3v23_png_cover(png_bytes: &[u8]) -> Vec<u8> {
     let mut apic = Vec::new();
     apic.push(0x00); // ISO-8859-1 encoding
@@ -160,9 +167,11 @@ fn message_with_attachment(id: i64, attachment: MessageAttachment) -> ChatMessag
     }
 }
 
+#[cfg(feature = "video")]
 #[test]
 fn system_media_controls_receive_embedded_album_art_and_neutral_fallback() {
     ensure_memory_store();
+    ready_player::install();
     let cover = synthetic_cover_png();
     let with_art = mp3_with_id3v23_png_cover(&cover);
     save_media(&message_media_cache_key(CHAT, 901), &with_art).expect("cache track with art");
