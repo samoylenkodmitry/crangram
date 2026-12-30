@@ -380,11 +380,28 @@ fn playback_finishes_once_on_the_asset_clock_or_skips_invalid_and_reduced_motion
             .animation = data.map(|bytes| crangram_client::SharedBytes::from(bytes.to_vec()));
         let sent = Rc::new(RefCell::new(Vec::new()));
         let record = Rc::clone(&sent);
-        let mut robot = render(snap, move |cmd| record.borrow_mut().push(cmd));
+        let mut idle = snap.clone();
+        idle.effects_dice_emoji.active_effect_burst = None;
+        let updates = coroflow::MutableStateFlow::new(idle.clone());
+        let source = updates.clone();
+        let commands = crangram_ui::PreviewCommands::new(move |cmd| {
+            if matches!(cmd, ClientCommand::FinishMessageEffect(1)) {
+                let mut next = source.value();
+                next.effects_dice_emoji.active_effect_burst = None;
+                source.set(next);
+            }
+            record.borrow_mut().push(cmd);
+        })
+        .with_snapshots(updates.as_state_flow());
+        let mut robot = support::render_commands(idle, commands, None);
+        updates.set(snap);
+        robot.wait_for_idle();
         assert_eq!(
             robot.find_by_tag("message-effect-animation").exists(),
             visible
         );
+        robot.wait_for_motion();
+        assert!(!robot.find_by_tag("message-effect-animation").exists());
         assert!(
             !sent
                 .borrow()
