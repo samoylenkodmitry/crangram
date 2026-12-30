@@ -270,12 +270,14 @@ fn a_local_deletion_survives_remote_text_arriving_before_the_save() {
 
 #[test]
 fn switching_topics_flushes_the_original_field_and_never_writes_the_parent_draft() {
-    let snap = forum();
+    let mut snap = forum();
+    snap.active_draft_reply = Some(synced_excerpt());
     let updates = coroflow::MutableStateFlow::new(snap.clone());
     let server = updates.clone();
     let saved = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&saved);
     let observer = crangram_ui::PreviewCommands::new(move |command| match command {
+        ClientCommand::SetDraftReply { .. } => panic!("navigation must preserve both replies"),
         ClientCommand::SaveDraft { .. } => panic!("topic edit reached parent chat"),
         ClientCommand::SaveTopicDraft {
             chat,
@@ -299,6 +301,7 @@ fn switching_topics_flushes_the_original_field_and_never_writes_the_parent_draft
             server.update(|old| {
                 let mut state = old.clone();
                 state.active_forum_topic_id = topic_id;
+                state.active_draft_reply = (topic_id == Some(42)).then(synced_excerpt);
                 state
             });
         }
@@ -307,6 +310,8 @@ fn switching_topics_flushes_the_original_field_and_never_writes_the_parent_draft
     .with_snapshots(updates.as_state_flow());
     let time = Rc::new(coroflow::TestScheduler::new());
     let mut robot = support::render_commands(snap, observer, Some(Rc::clone(&time)));
+    robot.wait_for_motion();
+    robot.find_by_text("Quoting").assert_exists();
     assert_eq!(editor_text(&mut robot), "First");
     assert!(robot.shell_mut().on_paste(" topic\n "));
     time.run_current();
@@ -315,6 +320,7 @@ fn switching_topics_flushes_the_original_field_and_never_writes_the_parent_draft
     time.run_current();
     robot.wait_for_motion();
     assert_eq!(editor_text(&mut robot), "Second");
+    assert!(!robot.find_by_text("Quoting").exists());
     assert_eq!(
         saved.borrow().as_slice(),
         [(42, "First topic\n ".to_string())]
@@ -327,6 +333,7 @@ fn switching_topics_flushes_the_original_field_and_never_writes_the_parent_draft
     robot.wait_for_motion();
     time.advance_until_idle();
     robot.wait_for_motion();
+    robot.find_by_text("Quoting").assert_exists();
     assert_eq!(editor_text(&mut robot), "First topic\n ");
     assert_eq!(saved.borrow().len(), 2);
     assert_eq!(saved.borrow()[1], (61, "Second topic".to_string()));
@@ -465,9 +472,16 @@ fn confirming_a_scheduled_message_preserves_identical_text_in_a_different_topic(
 fn selecting_a_word_opens_one_quote_menu_and_submits_only_that_excerpt() {
     let mut snap = conversation();
     snap.active_messages[0].text = "🦀 цитата конце".to_owned();
+    let replies = Rc::new(RefCell::new(Vec::new()));
+    let save = Rc::clone(&replies);
     let sends = Rc::new(RefCell::new(Vec::new()));
     let record = Rc::clone(&sends);
     let mut robot = render(snap, move |cmd| {
+        if let ClientCommand::SetDraftReply { target, reply } = cmd {
+            assert_eq!((target.chat, target.topic_id), (CHAT, None));
+            save.borrow_mut().push(reply);
+            return;
+        }
         if let ClientCommand::SendText {
             reply_to_id,
             quote,
@@ -504,6 +518,8 @@ fn selecting_a_word_opens_one_quote_menu_and_submits_only_that_excerpt() {
     let quote = sent[0].1.as_ref().expect("selected words");
     assert_eq!(quote.text(), "цитата");
     assert_eq!(quote.offset(), 3);
+    assert!(matches!(replies.borrow().as_slice(), [Some(reply)]
+        if reply.message_id == 1 && reply.quote.as_ref() == Some(quote)));
     assert_eq!(sent[0].2, DRAFT);
 }
 
@@ -1018,4 +1034,94 @@ fn quoting_in_another_chat_keeps_the_composer_draft() {
     assert_eq!(selection.excerpt.offset(), 3);
     assert_eq!(response.text, "A different reply");
     assert!(selection_commands.next().is_none());
+}
+
+fn synced_excerpt() -> crangram_client::AttachmentReply {
+    crangram_client::AttachmentReply {
+        message_id: 1,
+        quote: crangram_client::MessageQuote::selected(
+            "🦀 blue",
+            &[],
+            "🦀 ".len(),
+            "🦀 blue".len(),
+        ),
+    }
+}
+
+#[test]
+fn a_restored_quote_survives_edit_mode_and_sends_the_original_excerpt() {
+    let mut snap = conversation();
+    snap.active_messages[0].text = "🦀 blue".into();
+    snap.active_draft_reply = Some(synced_excerpt());
+    let sent = Rc::new(std::cell::Cell::new(false));
+    let record = Rc::clone(&sent);
+    let mut robot = render(snap, move |cmd| match cmd {
+        ClientCommand::SetDraftReply { .. } => panic!("restoration echoed to Telegram"),
+        ClientCommand::SendText {
+            reply_to_id,
+            quote,
+            text,
+            ..
+        } => {
+            assert_eq!(reply_to_id, Some(1));
+            assert_eq!(quote, synced_excerpt().quote);
+            assert_eq!(text, DRAFT);
+            record.set(true);
+        }
+        _ => {}
+    });
+    robot.wait_for_motion();
+    robot.find_by_text("Quoting").assert_exists();
+    choose_action(&mut robot, "Edit");
+    robot.find_by_text("Editing").assert_exists();
+    assert!(
+        robot
+            .shell_mut()
+            .on_key_event(&KeyEvent::key_down(Key::Escape, ""))
+    );
+    robot.wait_for_motion();
+    robot.find_by_text("Quoting").assert_exists();
+    assert_eq!(editor_text(&mut robot), DRAFT);
+    assert!(robot.shell_mut().on_ime_action(ImeAction::Send));
+    robot.wait_for_motion();
+    assert!(sent.get());
+    assert!(!robot.find_by_text("Quoting").exists());
+}
+
+#[test]
+fn remote_quote_changes_do_not_echo_and_explicit_cancel_only_clears_the_reply() {
+    let snap = conversation();
+    let updates = coroflow::MutableStateFlow::new(snap.clone());
+    let saves = Rc::new(RefCell::new(Vec::new()));
+    let write = Rc::clone(&saves);
+    let observer = crangram_ui::PreviewCommands::new(move |cmd| match cmd {
+        ClientCommand::SetDraftReply { target, reply } => {
+            assert_eq!((target.chat, target.topic_id), (CHAT, None));
+            write.borrow_mut().push(reply);
+        }
+        ClientCommand::SaveDraft { .. } | ClientCommand::SendTyping { .. } => {
+            panic!("unexpected edit")
+        }
+        _ => {}
+    })
+    .with_snapshots(updates.as_state_flow());
+    let time = Rc::new(coroflow::TestScheduler::new());
+    let mut robot = support::render_commands(snap, observer, Some(Rc::clone(&time)));
+    for reply in [Some(synced_excerpt()), None, Some(synced_excerpt())] {
+        let mut state = updates.value();
+        let expected = reply.is_some();
+        state.active_draft_reply = reply;
+        updates.set(state);
+        time.advance_until_idle();
+        robot.wait_for_motion();
+        assert_eq!(robot.find_by_text("Quoting").exists(), expected);
+        robot.find_by_text(DRAFT).assert_exists();
+        assert!(saves.borrow().is_empty());
+    }
+    assert!(robot.find_by_tag("dismiss-composer-mode").click());
+    time.run_current();
+    robot.wait_for_motion();
+    assert!(!robot.find_by_text("Quoting").exists());
+    assert_eq!(saves.borrow().as_slice(), [None]);
+    assert_eq!(editor_text(&mut robot), DRAFT);
 }

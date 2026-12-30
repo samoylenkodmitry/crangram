@@ -687,7 +687,7 @@ pub enum AttachmentKind {
     File,
 }
 
-/// The specific message and optional selection addressed by an uploaded file.
+/// The specific message and optional selection addressed by a draft or uploaded file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AttachmentReply {
     /// Message identifier in the destination thread.
@@ -1818,6 +1818,8 @@ pub struct AppSnapshot {
     pub active_messages: Vec<ChatMessage>,
     /// Link preview choice of the active chat or forum topic draft.
     pub active_draft_preview: crate::DraftPreviewPreference,
+    /// Same-chat reply or selected excerpt in the open composer.
+    pub active_draft_reply: Option<AttachmentReply>,
     /// Info for the active secret chat, if one is open.
     pub active_secret_info: Option<SecretChatInfo>,
     /// Active or incoming VoIP call, if any.
@@ -4392,6 +4394,13 @@ pub enum ClientCommand {
     CancelAddAccount,
     /// Signs out one specific account independently and clears only its local stores (`A05`).
     SignOutAccount(crate::AccountKey),
+    /// Selects or cancels a reply on the open cloud draft.
+    SetDraftReply {
+        /// Chat or forum topic that owns the draft.
+        target: crate::client::DraftTarget,
+        /// Parent message with the optional selected excerpt.
+        reply: Option<AttachmentReply>,
+    },
     /// Updates and syncs the link-preview preference (`no_webpage` / `invert_media`) for a draft (`M04`).
     SetDraftPreviewPreference {
         /// Target chat or forum topic draft.

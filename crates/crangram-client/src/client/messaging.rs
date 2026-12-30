@@ -1211,6 +1211,7 @@ pub(crate) fn remove_cloud_messages(c: &mut TelegramClient, chat: ChatId, messag
         c.pending_doc_downloads
             .remove(&(chat.stable_key(), message_id));
     }
+    super::draft_reply::forget(c, chat, message_ids);
     super::effect_playback::forget(c, chat, message_ids);
     super::discussion::on_local_delete(c, chat, message_ids);
     if let Some(list) = c.messages.get_mut(&chat.stable_key()) {

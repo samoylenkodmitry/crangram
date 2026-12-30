@@ -34,6 +34,7 @@ mod member_directory;
 mod saved;
 pub mod storage_usage;
 pub use discussion_peer::DiscussionPeer;
+mod draft_reply;
 mod draft_target;
 pub use draft_target::{DraftPreviewPreference, DraftTarget};
 mod album_composer;
@@ -1992,6 +1993,7 @@ impl TelegramClient {
             ClientCommand::StartAddAccount => accounts::handle_start_add_account(self),
             ClientCommand::CancelAddAccount => accounts::handle_cancel_add_account(self),
             ClientCommand::SignOutAccount(key) => accounts::handle_sign_out_account(self, key),
+            ClientCommand::SetDraftReply { target, reply } => target.set_reply(self, reply),
             ClientCommand::SetDraftPreviewPreference { target, preference } => {
                 target.set_preview_preference(self, preference);
             }
@@ -6653,6 +6655,10 @@ impl TelegramClient {
                 Some(ChatId::Channel(id)) if self.chats.get(&id).is_some_and(|r| r.has_discussion)
             );
             self.cached_snapshot.active_messages = active_messages;
+            self.cached_snapshot.active_draft_reply = self
+                .active_chat
+                .and_then(|chat| DraftTarget::active(self, chat).reply(self))
+                .cloned();
             self.cached_snapshot.active_draft_preview = self
                 .active_chat
                 .map_or(DraftPreviewPreference::Automatic, |chat| {
@@ -7027,6 +7033,7 @@ fn empty_snapshot() -> AppSnapshot {
         active_chat: None,
         active_messages: Vec::new(),
         active_draft_preview: DraftPreviewPreference::Automatic,
+        active_draft_reply: None,
         active_secret_info: None,
         active_call: None,
         call_history: crate::CallHistoryState::default(),

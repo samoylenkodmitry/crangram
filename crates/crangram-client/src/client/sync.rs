@@ -605,13 +605,12 @@ fn ingest_dialog_entries(
             }
             if let Some(local_draft) = c.drafts.get(&key) {
                 summary.draft = Some(local_draft.clone());
-            } else {
-                super::DraftTarget {
-                    chat: chat_id,
-                    topic_id: None,
-                }
-                .seed_options(c, raw.draft.as_ref());
             }
+            super::DraftTarget {
+                chat: chat_id,
+                topic_id: None,
+            }
+            .seed_options(c, raw.draft.as_ref());
             if summary.last_date > 0
                 && let Some(peer) = c.input_peer_for(chat_id)
             {
