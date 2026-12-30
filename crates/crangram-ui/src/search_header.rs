@@ -32,9 +32,7 @@ const EDGE: f32 = 8.0;
 // The search button stands after the menu button.
 const SEARCH_AT: f32 = EDGE + HEIGHT;
 const GAP: f32 = 4.0;
-// The header keeps its name while there is room for it between the buttons. The narrowest one
-// gives up the lock first.
-const ROOM_FOR_NAME: f32 = 300.0;
+// The narrow header gives up the lock first.
 const ROOM_FOR_LOCK: f32 = 330.0;
 
 /// The search of the chat list: its text, its focus and whether its field is open.
@@ -122,9 +120,7 @@ pub(crate) fn DialogListHeader(
                         }),
                     BoxSpec::new().content_alignment(Alignment::CENTER),
                     move || {
-                        if width >= ROOM_FOR_NAME {
-                            DialogListTitle(connection.clone(), palette);
-                        }
+                        DialogListTitle(width, connection.clone(), palette);
                         HeaderButtons(
                             search.clone(),
                             width >= ROOM_FOR_LOCK,
@@ -286,25 +282,45 @@ fn OpenSearch(
     );
 }
 
-// The name in the middle of the header. The dot has a room of its own on each side, so the name
-// stays in place when the connection comes and goes.
+// The title stays centered between the widest pair of touch targets.
 #[composable]
-fn DialogListTitle(connection: ConnectionStatus, palette: CrangramPalette) {
+fn DialogListTitle(width: f32, connection: ConnectionStatus, palette: CrangramPalette) {
+    const TITLE: &str = "CranGram";
+    const TITLE_SIZE: f32 = 21.0;
     const DOT_ROOM: f32 = 14.0;
+    let hit = IconButtonSpec::round(palette.surface, palette.text_primary, BUTTON).hit_size;
+    let dot = if connection == ConnectionStatus::Connected {
+        0.0
+    } else {
+        DOT_ROOM
+    };
+    let room = width - 2.0 * (EDGE + 2.0 * hit + GAP + dot);
+    if room < hit {
+        return;
+    }
+    let natural = cranpose::text::measure_text(
+        &cranpose::text::AnnotatedString::from(TITLE),
+        &text_style(TITLE_SIZE, FontWeight::BOLD, palette.text_primary),
+    )
+    .width
+    .ceil();
+    let size = TITLE_SIZE * (room / natural.max(room));
     Row(
         Modifier::empty(),
         RowSpec::new().vertical_alignment(VerticalAlignment::CenterVertically),
         move || {
-            Spacer(Modifier::empty().width(DOT_ROOM));
+            Spacer(Modifier::empty().width(dot));
             TextWithOptions(
-                "CranGram",
-                Modifier::empty().test_tag("dialog-list-title"),
-                text_style(21.0, FontWeight::BOLD, palette.text_primary),
+                TITLE,
+                Modifier::empty()
+                    .width_in(0.0, room)
+                    .test_tag("dialog-list-title"),
+                text_style(size, FontWeight::BOLD, palette.text_primary),
                 single_line_options(),
             );
             let connection = connection.clone();
             Box(
-                Modifier::empty().width(DOT_ROOM),
+                Modifier::empty().width(dot),
                 BoxSpec::new().content_alignment(Alignment::CENTER_END),
                 move || {
                     if connection != ConnectionStatus::Connected {
