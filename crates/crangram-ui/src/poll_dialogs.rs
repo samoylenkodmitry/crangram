@@ -521,8 +521,8 @@ pub(crate) fn PollComposerDialog(
                                                             "poll-option-media-chip-{idx}"
                                                         )),
                                                         move || {
-                                                            let mut next = option_media_map
-                                                                .get_non_reactive();
+                                                            let mut next =
+                                                                option_media_map.get_non_reactive();
                                                             next.remove(&id);
                                                             option_media_map.set(next);
                                                         },

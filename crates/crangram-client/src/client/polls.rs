@@ -231,7 +231,11 @@ pub(crate) fn on_upload_media_result(
                 video: None,
             }),
             _ => {
-                fail_poll_upload(c, batch_id, "Telegram returned an empty photo for poll media");
+                fail_poll_upload(
+                    c,
+                    batch_id,
+                    "Telegram returned an empty photo for poll media",
+                );
                 return;
             }
         },
@@ -260,7 +264,11 @@ pub(crate) fn on_upload_media_result(
             }
         },
         _ => {
-            fail_poll_upload(c, batch_id, "Unexpected uploadMedia response for poll media");
+            fail_poll_upload(
+                c,
+                batch_id,
+                "Unexpected uploadMedia response for poll media",
+            );
             return;
         }
     };

@@ -1476,11 +1476,8 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
                             }) => attached_media.clone(),
                             _ => None,
                         };
-                        msg.attachment = Some(build_poll_attachment(
-                            poll,
-                            &u.results,
-                            existing_attached,
-                        ));
+                        msg.attachment =
+                            Some(build_poll_attachment(poll, &u.results, existing_attached));
                         updated = true;
                     } else if let Some(crate::model::MessageAttachment::Poll {
                         ref mut options,

@@ -651,14 +651,18 @@ fn poll_composer_attaches_question_option_and_explanation_media_and_poll_card_re
     robot.wait_for_motion();
     assert!(robot.find_by_tag("poll-attach-question-media").click());
     robot.wait_for_motion();
-    robot.find_by_tag("poll-question-media-chip").assert_exists();
+    robot
+        .find_by_tag("poll-question-media-chip")
+        .assert_exists();
 
     assert!(robot.find_by_tag("poll-option-input-0").click());
     assert!(robot.shell_mut().on_paste("Clip A"));
     robot.wait_for_motion();
     assert!(robot.find_by_tag("poll-attach-option-media-0").click());
     robot.wait_for_motion();
-    robot.find_by_tag("poll-option-media-chip-0").assert_exists();
+    robot
+        .find_by_tag("poll-option-media-chip-0")
+        .assert_exists();
 
     assert!(robot.find_by_tag("poll-option-input-1").click());
     assert!(robot.shell_mut().on_paste("Clip B"));
@@ -670,7 +674,9 @@ fn poll_composer_attaches_question_option_and_explanation_media_and_poll_card_re
     robot.wait_for_motion();
     assert!(robot.find_by_tag("poll-attach-solution-media").click());
     robot.wait_for_motion();
-    robot.find_by_tag("poll-solution-media-chip").assert_exists();
+    robot
+        .find_by_tag("poll-solution-media-chip")
+        .assert_exists();
 
     assert!(robot.find_by_tag("poll-create-submit").click());
     robot.wait_for_motion();
@@ -747,7 +753,13 @@ fn poll_composer_attaches_question_option_and_explanation_media_and_poll_card_re
         }),
     });
     let mut view_robot = render(snap, |_| {});
-    view_robot.find_by_tag("poll-attached-media").assert_exists();
-    view_robot.find_by_tag("poll-option-media-0").assert_exists();
-    view_robot.find_by_tag("poll-solution-media").assert_exists();
+    view_robot
+        .find_by_tag("poll-attached-media")
+        .assert_exists();
+    view_robot
+        .find_by_tag("poll-option-media-0")
+        .assert_exists();
+    view_robot
+        .find_by_tag("poll-solution-media")
+        .assert_exists();
 }

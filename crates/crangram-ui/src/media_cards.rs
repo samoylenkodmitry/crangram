@@ -1,24 +1,28 @@
 // Rich message attachment cards: stickers, videos/GIFs, audio tracks, web previews, polls, contacts, and maps.
 
-use std::rc::Rc;
+use std::{rc::Rc, sync::Arc, time::Duration};
 
-use crangram_client::model::{ChatId, PollOptionView, SharedBytes, TextSpan, TextStyleKind};
+use coroflow::{Dispatchers, with_context};
+use crangram_client::{
+    decode_webm_sticker, is_webm_payload,
+    model::{ChatId, PollOptionView, SharedBytes, TextSpan, TextStyleKind},
+};
 use cranpose::{
     AsyncImage, LottieAnimation, LottieAnimationAtProgress, LottiePlaybackConfig,
     liquid::LiquidMotion,
     prelude::{
         Alignment, AnimatedVisibility, Box, BoxSpec, Brush, Canvas, Color, Column, ColumnSpec,
-        ContentScale, CornerRadii, ImageRequest, LinearArrangement, LinkedText, Modifier, Point,
-        Rect, Row, RowSpec, Size, Text, TextOptions, TextOverflow, TextWithOptions,
-        VerticalAlignment, composable, expand_horizontally, fade_in, fade_out, key,
-        local_uri_handler, rememberLottieComposition, rememberMutableStateOf, scale_in, scale_out,
-        shrink_horizontally,
+        ContentScale, CornerRadii, ImageBitmap, ImageRequest, LaunchedEffect, LinearArrangement,
+        LinkedText, Modifier, Point, Rect, Row, RowSpec, Size, Text, TextOptions, TextOverflow,
+        TextWithOptions, VerticalAlignment, composable, expand_horizontally, fade_in, fade_out,
+        key, local_uri_handler, rememberLottieComposition, rememberMutableStateOf, scale_in,
+        scale_out, shrink_horizontally,
     },
     text::{AnnotatedString, FontWeight, LinkAnnotation},
     widgets::{CircularProgressIndicator, FlowRow, FlowSpec},
 };
 use cranpose_animation::{animateColorAsState, animateFloatAsState};
-use cranpose_coroflow::{Handle, StateFlowCollect, ViewModelStoreOwner};
+use cranpose_coroflow::{CollectFlow, Handle, StateFlowCollect, ViewModelStoreOwner};
 
 use crate::{
     file_progress::{DownloadRing, rememberDownloadPercent},
@@ -130,6 +134,117 @@ fn is_lottie_payload(bytes: &[u8]) -> bool {
             .is_some_and(|b| b == b'{')
 }
 
+#[derive(Clone)]
+struct WebmStickerBitmaps {
+    key: String,
+    frames: Arc<[(u32, ImageBitmap)]>,
+}
+
+impl PartialEq for WebmStickerBitmaps {
+    fn eq(&self, other: &Self) -> bool {
+        self.key == other.key && self.frames.len() == other.frames.len()
+    }
+}
+
+#[composable]
+fn WebmStickerCanvas(raw: SharedBytes, alt: String, fallback_size: f32, palette: CrangramPalette) {
+    let payload_key = content_image_key("webm", &raw);
+    let decoded = rememberMutableStateOf(|| None::<WebmStickerBitmaps>);
+    let frame_idx = rememberMutableStateOf(|| 0usize);
+    let raw_for_decode = raw.to_arc();
+    let effect_key = payload_key.clone();
+
+    LaunchedEffect(payload_key.clone(), move |_| async move {
+        if decoded
+            .get_non_reactive()
+            .as_ref()
+            .is_some_and(|ready| ready.key == effect_key)
+        {
+            return;
+        }
+        let outcome = with_context(&Dispatchers::default_pool(), async move {
+            decode_webm_sticker(&raw_for_decode)
+        })
+        .await;
+        if let Ok(Ok(sticker)) = outcome {
+            let bitmaps: Vec<(u32, ImageBitmap)> = sticker
+                .frames
+                .into_iter()
+                .filter_map(|frame| {
+                    ImageBitmap::from_rgba8(sticker.width, sticker.height, frame.rgba.to_vec())
+                        .ok()
+                        .map(|bmp| (frame.duration_ms, bmp))
+                })
+                .collect();
+            if !bitmaps.is_empty() {
+                frame_idx.set(0);
+                decoded.set(Some(WebmStickerBitmaps {
+                    key: effect_key,
+                    frames: Arc::from(bitmaps),
+                }));
+            }
+        }
+    });
+
+    let active = decoded.get().filter(|ready| ready.key == payload_key);
+    let Some(ready) = active else {
+        Text(
+            alt,
+            Modifier::empty(),
+            text_style(fallback_size, FontWeight::NORMAL, palette.text_primary),
+        );
+        return;
+    };
+
+    let reduce_motion = crate::motion::is_motion_reduced();
+    if ready.frames.len() > 1 && !reduce_motion {
+        let durations: Arc<[u32]> = ready.frames.iter().map(|(ms, _)| *ms).collect();
+        CollectFlow(
+            (payload_key, ready.frames.len()),
+            coroflow::flow(async move |emitter| {
+                let mut idx = 0usize;
+                loop {
+                    let wait_ms = u64::from(durations[idx].max(16));
+                    coroflow::delay(Duration::from_millis(wait_ms)).await;
+                    idx = (idx + 1) % durations.len();
+                    emitter.emit(idx).await;
+                }
+            }),
+            move |next| frame_idx.set(next),
+        );
+    }
+
+    let chosen = if reduce_motion {
+        0
+    } else {
+        frame_idx.get() % ready.frames.len()
+    };
+    let bitmap = ready.frames[chosen].1.clone();
+    Canvas(
+        Modifier::empty()
+            .size_points(148.0, 148.0)
+            .test_tag("animated-sticker-webm")
+            .content_description(format!("Animated video sticker {alt}")),
+        move |scope| {
+            let sz = scope.size();
+            let bw = bitmap.width() as f32;
+            let bh = bitmap.height() as f32;
+            if sz.width <= 0.0 || sz.height <= 0.0 || bw <= 0.0 || bh <= 0.0 {
+                return;
+            }
+            let scale = (sz.width / bw).min(sz.height / bh);
+            let dw = bw * scale;
+            let dh = bh * scale;
+            let dst = Rect::from_origin_size(
+                Point::new((sz.width - dw) * 0.5, (sz.height - dh) * 0.5),
+                Size::new(dw, dh),
+            );
+            let src = Rect::from_origin_size(Point::ZERO, Size::new(bw, bh));
+            scope.draw_image_src(bitmap.clone(), src, dst, 1.0, None);
+        },
+    );
+}
+
 #[composable]
 pub(crate) fn StickerAttachment(
     chat: ChatId,
@@ -149,12 +264,12 @@ pub(crate) fn StickerAttachment(
         Modifier::empty().padding(4.0),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(2.0)),
         move || {
-            let mut rendered_live_lottie = false;
+            let mut rendered_live_sticker = false;
             if let Some(raw) = bytes.clone().filter(|b| !b.is_empty()) {
                 if is_lottie_payload(raw.as_slice())
                     && let Ok(composition) = rememberLottieComposition(raw.as_slice())
                 {
-                    rendered_live_lottie = true;
+                    rendered_live_sticker = true;
                     let sticker_mod = Modifier::empty()
                         .size_points(148.0, 148.0)
                         .test_tag("animated-sticker-lottie")
@@ -164,6 +279,9 @@ pub(crate) fn StickerAttachment(
                     } else {
                         LottieAnimation(composition, sticker_mod, LottiePlaybackConfig::default());
                     }
+                } else if is_webm_payload(raw.as_slice()) {
+                    rendered_live_sticker = true;
+                    WebmStickerCanvas(raw, alt.clone(), fallback_size, palette);
                 } else {
                     let prefix = format!("sticker-{}-{message_id}", chat.stable_key());
                     let key = content_image_key(&prefix, &raw);
@@ -198,7 +316,7 @@ pub(crate) fn StickerAttachment(
                     text_style(fallback_size, FontWeight::NORMAL, palette.text_primary),
                 );
             }
-            if animated && !rendered_live_lottie {
+            if animated && !rendered_live_sticker {
                 Text(
                     "ANIMATED",
                     Modifier::empty()
@@ -1007,11 +1125,7 @@ pub(crate) fn PollAttachment(
                                         BoxSpec::new(),
                                         move || {
                                             PollOptionMediaThumb(
-                                                chat,
-                                                message_id,
-                                                opt_idx,
-                                                &media,
-                                                palette,
+                                                chat, message_id, opt_idx, &media, palette,
                                             );
                                         },
                                     );
@@ -1155,10 +1269,7 @@ pub(crate) fn PollAttachment(
                     },
                 );
             }
-            if show_results
-                && quiz
-                && (solution.is_some() || solution_media.is_some())
-            {
+            if show_results && quiz && (solution.is_some() || solution_media.is_some()) {
                 let expl = solution.clone();
                 let expl_entities = solution_entities.clone();
                 let expl_media = solution_media.clone();
@@ -1213,10 +1324,10 @@ fn PollEmbeddedMediaPreview(
     test_tag: &'static str,
     palette: CrangramPalette,
 ) {
-    let label = media
-        .file_name
-        .as_deref()
-        .map_or_else(|| media.kind_label.clone(), |name| format!("{} · {name}", media.kind_label));
+    let label = media.file_name.as_deref().map_or_else(
+        || media.kind_label.clone(),
+        |name| format!("{} · {name}", media.kind_label),
+    );
     if let Some(ref bytes) = media.preview_bytes
         && !bytes.is_empty()
     {
@@ -1603,7 +1714,7 @@ fn rememberLiveShareActive(deadline: Option<i64>) -> bool {
         coroflow::flow(async move |emitter| {
             let remaining = end.saturating_sub(cranpose_services::unix_time_ms());
             if remaining > 0 {
-                coroflow::delay(std::time::Duration::from_millis(remaining)).await;
+                coroflow::delay(Duration::from_millis(remaining)).await;
             }
             emitter.emit(false).await;
         })

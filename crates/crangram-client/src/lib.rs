@@ -44,6 +44,10 @@ pub use passkeys::{
     PasskeyChallengeView, PasskeyEntry, PasskeyLoginAssertion, PasskeyRegistrationCredential,
     PasskeysState, parse_passkey_challenge,
 };
+pub mod webm_sticker;
+pub use webm_sticker::{
+    DecodedWebmSticker, WebmStickerError, WebmStickerFrame, decode_webm_sticker, is_webm_payload,
+};
 pub mod archive_snooze;
 pub mod audio_bridge;
 mod audio_queue;

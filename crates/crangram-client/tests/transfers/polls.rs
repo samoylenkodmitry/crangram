@@ -1189,47 +1189,44 @@ fn poll_media_uploads_question_answer_and_solution_attachments_and_decodes_incom
                 ttl_seconds: None,
                 video: None,
             });
-            let answer_doc =
-                enums::MessageMedia::Document(Box::new(types::MessageMediaDocument {
-                    nopremium: false,
-                    spoiler: false,
-                    video: true,
-                    round: false,
-                    voice: false,
-                    document: Some(enums::Document::Document(Box::new(types::Document {
-                        id: 8_002,
-                        access_hash: 557,
-                        file_reference: vec![4, 5, 6],
-                        date: 1_770_000_000,
-                        mime_type: "video/mp4".into(),
-                        size: 128,
-                        thumbs: None,
-                        video_thumbs: None,
-                        dc_id: 2,
-                        attributes: vec![
-                            enums::DocumentAttribute::Filename(types::DocumentAttributeFilename {
-                                file_name: "option-clip.mp4".into(),
-                            }),
-                            enums::DocumentAttribute::Video(Box::new(
-                                types::DocumentAttributeVideo {
-                                    round_message: false,
-                                    supports_streaming: true,
-                                    nosound: false,
-                                    duration: 3.0,
-                                    w: 320,
-                                    h: 240,
-                                    preload_prefix_size: None,
-                                    video_start_ts: None,
-                                    video_codec: None,
-                                },
-                            )),
-                        ],
-                    }))),
-                    alt_documents: None,
-                    video_cover: None,
-                    video_timestamp: None,
-                    ttl_seconds: None,
-                }));
+            let answer_doc = enums::MessageMedia::Document(Box::new(types::MessageMediaDocument {
+                nopremium: false,
+                spoiler: false,
+                video: true,
+                round: false,
+                voice: false,
+                document: Some(enums::Document::Document(Box::new(types::Document {
+                    id: 8_002,
+                    access_hash: 557,
+                    file_reference: vec![4, 5, 6],
+                    date: 1_770_000_000,
+                    mime_type: "video/mp4".into(),
+                    size: 128,
+                    thumbs: None,
+                    video_thumbs: None,
+                    dc_id: 2,
+                    attributes: vec![
+                        enums::DocumentAttribute::Filename(types::DocumentAttributeFilename {
+                            file_name: "option-clip.mp4".into(),
+                        }),
+                        enums::DocumentAttribute::Video(Box::new(types::DocumentAttributeVideo {
+                            round_message: false,
+                            supports_streaming: true,
+                            nosound: false,
+                            duration: 3.0,
+                            w: 320,
+                            h: 240,
+                            preload_prefix_size: None,
+                            video_start_ts: None,
+                            video_codec: None,
+                        })),
+                    ],
+                }))),
+                alt_documents: None,
+                video_cover: None,
+                video_timestamp: None,
+                ttl_seconds: None,
+            }));
 
             let echoed_answers = poll_media
                 .poll
@@ -1368,7 +1365,10 @@ fn poll_media_uploads_question_answer_and_solution_attachments_and_decodes_incom
         Some("Photo")
     );
     assert_eq!(
-        options[0].media.as_ref().and_then(|m| m.file_name.as_deref()),
+        options[0]
+            .media
+            .as_ref()
+            .and_then(|m| m.file_name.as_deref()),
         Some("option-clip.mp4")
     );
     assert!(options[1].media.is_none());
