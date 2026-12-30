@@ -2438,6 +2438,8 @@ pub enum ClientCommand {
     LoadGroupCallStreamChannels,
     /// Seeks broadcast replay timestamp in milliseconds (`None` returns to live edge, `C02`).
     SeekGroupCallReplay(Option<i64>),
+    /// Clears only completed cloud media unique to the selected chat.
+    ClearChatCache(ChatId),
     /// Clears cached downloaded media blobs.
     ClearCache,
     /// Saves or clears text for the original forum topic even after navigation.

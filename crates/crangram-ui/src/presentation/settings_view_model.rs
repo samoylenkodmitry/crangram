@@ -54,6 +54,10 @@ use super::InactivityEditor;
 pub(crate) enum StorageState {
     Loading,
     Ready(Arc<crangram_client::client::storage_usage::StorageUsage>),
+    ConfirmClear {
+        report: Arc<crangram_client::client::storage_usage::StorageUsage>,
+        chat: ChatId,
+    },
     Unavailable,
 }
 
@@ -174,6 +178,31 @@ impl SettingsViewModel {
             let usage = repo.storage_usage().await;
             target.set(usage.map_or(StorageState::Unavailable, StorageState::Ready));
         });
+    }
+
+    pub(crate) fn on_request_clear_chat(&self, chat: ChatId) {
+        if let StorageState::Ready(report) = self.storage.value()
+            && !chat.is_secret()
+            && report.chats.iter().any(|row| row.chat == chat)
+        {
+            self.storage
+                .set(StorageState::ConfirmClear { report, chat });
+        }
+    }
+
+    pub(crate) fn on_cancel_clear_chat(&self) {
+        if let StorageState::ConfirmClear { report, .. } = self.storage.value() {
+            self.storage.set(StorageState::Ready(report));
+        }
+    }
+
+    pub(crate) fn on_confirm_clear_chat(&self, selected: ChatId) {
+        if let StorageState::ConfirmClear { chat, .. } = self.storage.value()
+            && chat == selected
+        {
+            self.telegram.dispatch(ClientCommand::ClearChatCache(chat));
+            self.on_refresh_storage();
+        }
     }
 
     pub(crate) fn on_open_downloads(&self) {

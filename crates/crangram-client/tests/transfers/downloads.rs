@@ -273,7 +273,10 @@ fn a_stopped_download_goes_on_from_its_last_part() {
         matches!(&**state, [file] if file.status == DownloadStatus::Paused && file.percent > 0)
     );
     let document_id = state[0].document_id;
+    let paused = app.client.storage_scan().measure();
+    app.client.dispatch(ClientCommand::ClearChatCache(CHAT));
     let usage = app.client.storage_scan().measure();
+    assert_eq!(usage, paused);
     assert!(usage.total_bytes() > 0 && usage.total_bytes() < size as u64);
     assert_eq!(usage.total_bytes(), usage.chats[0].bytes);
     wait_for_film(&mut app);
@@ -582,6 +585,12 @@ fn a_forward_in_another_conversation_moves_a_single_document_into_shared_files()
     assert_eq!(usage.total_bytes(), size as u64);
     assert_eq!(usage.shared_bytes, size as u64);
     assert!(usage.chats.is_empty());
+    app.client.dispatch(ClientCommand::ClearChatCache(CHAT));
+    assert_eq!(
+        app.client.storage_scan().measure(),
+        usage,
+        "the copy arrived after the scan"
+    );
 }
 
 #[test]
@@ -883,4 +892,51 @@ fn restart_forgets_a_protected_file_before_the_user_resumes_it() {
     app.client = TelegramClient::new();
     assert!(app.client.snapshot_ref().downloads.is_empty());
     assert_eq!(before, lock(&asked).len());
+}
+
+#[test]
+fn clear_chat_cache_releases_only_selected_cloud_files_and_allows_redownload() {
+    use crangram_client::{
+        ChatId,
+        storage::{load_media, save_media},
+    };
+    let size = PART + 11;
+    let (_, answer) = cinema(size, |_| None);
+    let mut app = SignedIn::new(answer);
+    wait_for_film(&mut app);
+    download(&mut app);
+    wait_for_whole_film(&mut app);
+    let cloud = message_media_cache_key(CHAT, 12);
+    let thumb = format!("cloud_thumb_{}_12", CHAT.stable_key());
+    let other = message_media_cache_key(ChatId::User(770), 12);
+    let secret = message_media_cache_key(ChatId::Secret(77), 12);
+    for raw in [&cloud, &thumb, &other, &secret] {
+        save_media(raw, b"data").expect("write media");
+    }
+    let before = app.client.storage_scan().measure();
+    app.client
+        .dispatch(ClientCommand::ClearChatCache(ChatId::Secret(77)));
+    app.client
+        .dispatch(ClientCommand::ClearChatCache(ChatId::User(770)));
+    assert_eq!(
+        app.client.storage_scan().measure(),
+        before,
+        "unavailable chat"
+    );
+    app.client.dispatch(ClientCommand::ClearChatCache(CHAT));
+    wait_for_film(&mut app);
+    let after = app.client.storage_scan().measure();
+    assert_eq!(before.total_bytes() - after.total_bytes(), size as u64 + 8);
+    for raw in [&cloud, &thumb] {
+        assert!(load_media(raw).expect("lookup").is_none());
+    }
+    for raw in [&other, &secret] {
+        assert_eq!(
+            load_media(raw).expect("lookup").as_deref(),
+            Some(b"data".as_slice())
+        );
+    }
+    download(&mut app);
+    wait_for_whole_film(&mut app);
+    assert!(save(&mut app, FILM) == film(0..size));
 }

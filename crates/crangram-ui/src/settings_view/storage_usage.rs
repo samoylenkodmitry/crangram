@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crangram_client::client::storage_usage::StorageUsage;
+use crangram_client::client::storage_usage::{ChatStorage, StorageUsage};
 use cranpose::{
     prelude::{
         Column, ColumnSpec, LazyColumn, LazyColumnSpec, LazyItems, LazyListScope,
@@ -39,7 +39,13 @@ pub(super) fn StorageDialog(vm: Handle<SettingsViewModel>, palette: CrangramPale
                     text_style(15.0, FontWeight::NORMAL, palette.text_primary),
                 );
             }
-            StorageState::Ready(report) => StorageReport(Arc::clone(report), palette),
+            StorageState::Ready(report) => StorageReport(Arc::clone(report), vm, palette),
+            StorageState::ConfirmClear { report, chat } => {
+                if let Some(row) = report.chats.iter().find(|row| row.chat == *chat) {
+                    ConfirmClearChat(row, vm, palette);
+                }
+                return;
+            }
         }
         PillButton(
             "Refresh".into(),
@@ -54,7 +60,54 @@ pub(super) fn StorageDialog(vm: Handle<SettingsViewModel>, palette: CrangramPale
 }
 
 #[composable]
-fn StorageReport(report: Arc<StorageUsage>, palette: CrangramPalette) {
+fn ConfirmClearChat(row: &ChatStorage, vm: Handle<SettingsViewModel>, palette: CrangramPalette) {
+    let chat = row.chat;
+    let title = row.title.clone();
+    Column(
+        glass_modal_modifier(Modifier::empty().fill_max_width(), 22.0, palette)
+            .padding(16.0)
+            .test_tag("chat-cache-confirmation"),
+        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(12.0)),
+        move || {
+            TextWithOptions(
+                title.clone(),
+                Modifier::empty().fill_max_width(),
+                text_style(18.0, FontWeight::BOLD, palette.text_primary),
+                single_line_options(),
+            );
+            Text(
+                "Remove downloaded media for this chat from this device? Shared files stay. Pending transfers and unsent attachments stay too.",
+                Modifier::empty(),
+                text_style(15.0, FontWeight::NORMAL, palette.text_secondary),
+            );
+            PillButton(
+                "Remove cached media".into(),
+                palette.accent,
+                palette.text_on_accent,
+                Modifier::empty()
+                    .fill_max_width()
+                    .test_tag("chat-cache-remove"),
+                move || vm.get().on_confirm_clear_chat(chat),
+            );
+            PillButton(
+                "Cancel".into(),
+                palette.surface,
+                palette.text_primary,
+                Modifier::empty()
+                    .fill_max_width()
+                    .test_tag("chat-cache-cancel"),
+                move || vm.get().on_cancel_clear_chat(),
+            );
+        },
+    );
+}
+
+#[composable]
+fn StorageReport(
+    report: Arc<StorageUsage>,
+    vm: Handle<SettingsViewModel>,
+    palette: CrangramPalette,
+) {
     let scroll = rememberLazyListState();
     let total = report.total_bytes();
     let incomplete = report.incomplete;
@@ -111,7 +164,23 @@ fn StorageReport(report: Arc<StorageUsage>, palette: CrangramPalette) {
                     .key(move |i| keys.chats[i].chat.stable_key().cast_unsigned()),
                 move |i| {
                     let row = &items.chats[i];
-                    StorageRow(row.title.clone(), row.bytes, palette);
+                    let chat = row.chat;
+                    let modifier = if chat.is_secret() {
+                        Modifier::empty()
+                    } else {
+                        Modifier::empty()
+                            .test_tag(format!("storage-chat-{}", chat.stable_key()))
+                            .clickable(move |_: cranpose::prelude::Point| {
+                                vm.get().on_request_clear_chat(chat);
+                            })
+                    };
+                    StorageRow(
+                        row.title.clone(),
+                        row.bytes,
+                        modifier,
+                        !chat.is_secret(),
+                        palette,
+                    );
                 },
             );
             for (name, bytes) in [
@@ -120,7 +189,9 @@ fn StorageReport(report: Arc<StorageUsage>, palette: CrangramPalette) {
                 ("Unsent attachments", report.unsent_bytes),
             ] {
                 if bytes > 0 {
-                    scope.item(move || StorageRow(name.into(), bytes, palette));
+                    scope.item(move || {
+                        StorageRow(name.into(), bytes, Modifier::empty(), false, palette);
+                    });
                 }
             }
             if report.unsent_bytes > 0 {
@@ -137,9 +208,16 @@ fn StorageReport(report: Arc<StorageUsage>, palette: CrangramPalette) {
 }
 
 #[composable]
-fn StorageRow(name: String, bytes: u64, palette: CrangramPalette) {
+fn StorageRow(
+    name: String,
+    bytes: u64,
+    modifier: Modifier,
+    selectable: bool,
+    palette: CrangramPalette,
+) {
     Row(
-        Modifier::empty()
+        modifier
+            .height_in(44.0, f32::INFINITY)
             .fill_max_width()
             .padding_each(0.0, 10.0, 0.0, 10.0),
         RowSpec::new()
@@ -157,6 +235,13 @@ fn StorageRow(name: String, bytes: u64, palette: CrangramPalette) {
                 Modifier::empty(),
                 text_style(15.0, FontWeight::MEDIUM, palette.accent_text),
             );
+            if selectable {
+                crate::icons::VectorIcon(
+                    crate::icons::IconKind::ChevronRight,
+                    palette.text_secondary,
+                    15.0,
+                );
+            }
         },
     );
 }

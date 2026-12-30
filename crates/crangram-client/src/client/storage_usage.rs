@@ -6,7 +6,7 @@ use cranpose_services::{BlobStoreRef, MediaCache, blob_store};
 
 use super::{
     TelegramClient,
-    downloads::{DocumentId, unsent_files},
+    downloads::{self, DocumentId, FileState, unsent_files},
     messaging,
 };
 use crate::{
@@ -121,14 +121,7 @@ impl StorageScan {
             usage.incomplete = true;
             return;
         };
-        // Forwarded posts share a document URI. A second chat makes ownership ambiguous.
-        let mut owners = HashMap::new();
-        for &(key, id) in &self.documents {
-            let owner = owners.entry(id).or_insert(Some(key));
-            if *owner != Some(key) {
-                *owner = None;
-            }
-        }
+        let owners = document_owners(self.documents.iter().copied());
         let mut accounted = 0;
         for (id, owner) in owners {
             let Some(bytes) = cache.stored_bytes(&id.uri()) else {
@@ -188,4 +181,71 @@ fn blob_chat(media: &str) -> Option<i64> {
         .into_iter()
         .find_map(|prefix| media.strip_prefix(prefix))?;
     rest.split_once('_')?.0.parse().ok()
+}
+
+fn document_owners(
+    documents: impl Iterator<Item = (i64, DocumentId)>,
+) -> HashMap<DocumentId, Option<i64>> {
+    let mut owners = HashMap::new();
+    // A second conversation shares this URI. Neither chat can evict it alone.
+    for (key, document) in documents {
+        let owner = owners.entry(document).or_insert(Some(key));
+        if *owner != Some(key) {
+            *owner = None;
+        }
+    }
+    owners
+}
+
+pub(super) fn clear_chat(
+    c: &mut TelegramClient,
+    chat: ChatId,
+) -> Result<bool, crate::error::ClientError> {
+    let key = chat.stable_key();
+    if chat.is_secret()
+        || !(c.active_chat == Some(chat) || c.dialogs.get(&key).is_some_and(|row| row.id == chat))
+    {
+        return Ok(false);
+    }
+    let documents = document_owners(
+        c.pending_doc_downloads
+            .iter()
+            .filter_map(|(&(owner, _), target)| Some((owner, DocumentId::of(target)?))),
+    );
+    let mut removed = HashSet::new();
+    if let Some(cache) = &c.media_cache {
+        for (document, owner) in documents {
+            if owner == Some(key) && !document.queued(c) && cache.contains(&document.uri()) {
+                cache.remove(&document.uri());
+                removed.insert(document);
+            }
+        }
+    }
+    let affected: Vec<_> = c
+        .pending_doc_downloads
+        .iter()
+        .filter_map(|(&(owner, message), target)| {
+            (owner == key && removed.contains(&DocumentId::of(target)?)).then_some(message)
+        })
+        .collect();
+    for id in affected {
+        downloads::mark(c, chat, id, FileState::Remote);
+    }
+    let store = blob_store();
+    let unsent = unsent_files(c);
+    let mut changed = false;
+    for blob in store.list_keys(STORE_NAMESPACE)? {
+        if blob.strip_prefix(MEDIA_KEY_PREFIX).and_then(blob_chat) != Some(key)
+            || unsent.contains(&blob)
+        {
+            continue;
+        }
+        store.remove(STORE_NAMESPACE, &blob)?;
+        c.cached_media_keys.remove(&blob);
+        changed = true;
+    }
+    if changed {
+        store.flush()?;
+    }
+    Ok(changed || !removed.is_empty())
 }

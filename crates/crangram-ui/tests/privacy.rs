@@ -17,6 +17,12 @@ use support::{conversation, render};
 
 #[test]
 fn settings_privacy_dialog_edits_audience_and_per_peer_exceptions_past_24_contacts() {
+    for selected in PrivacySettingKind::ALL {
+        save_exceptions(selected);
+    }
+}
+
+fn save_exceptions(selected: PrivacySettingKind) {
     let commands = Rc::new(RefCell::new(Vec::<ClientCommand>::new()));
     let sink = Rc::clone(&commands);
 
@@ -66,7 +72,9 @@ fn settings_privacy_dialog_edits_audience_and_per_peer_exceptions_past_24_contac
         );
     }
 
-    assert!(robot.find_by_tag("privacy-kind-phone-number").click());
+    let category = format!("privacy-kind-{}", selected.slug());
+    scroll_to(&mut robot, &category, 700.0);
+    assert!(robot.find_by_tag(&category).click());
     robot.wait_for_motion();
     assert!(robot.find_by_tag("privacy-audience-nobody").click());
     robot.wait_for_motion();
@@ -89,7 +97,7 @@ fn settings_privacy_dialog_edits_audience_and_per_peer_exceptions_past_24_contac
         commands.borrow().iter().any(|cmd| matches!(
             cmd,
             ClientCommand::SetPrivacySetting(update)
-                if update.kind == PrivacySettingKind::PhoneNumber
+                if update.kind == selected
                     && update.audience == PrivacyAudience::Nobody
                     && update.always_allow_users == vec![25]
                     && update.always_allow_chats == vec![700]
