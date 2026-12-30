@@ -142,6 +142,10 @@ fn ChatMenuCard(
                 close();
                 vm.get().on_open_chat_info(chat);
             });
+            ChatMenuRow(IconKind::Share, "Open in new window", palette, move || {
+                close();
+                vm.get().on_popout_chat(chat);
+            });
             if !chat.is_secret() {
                 let (label, action) = if menu.translations_disabled {
                     (

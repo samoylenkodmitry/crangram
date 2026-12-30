@@ -2157,6 +2157,16 @@ pub enum ClientCommand {
         /// Normal or silent notification delivery.
         delivery_mode: SendDeliveryMode,
     },
+    /// Sends a text message from a detached popout window to a captured chat or forum topic
+    /// without clearing the main composer's draft or consuming its armed message effect.
+    SendPopoutText {
+        /// Target chat captured when the popout window opened.
+        chat: ChatId,
+        /// Forum topic root captured when the popout window opened, if any.
+        topic_id: Option<i32>,
+        /// Plain or Markdown-formatted message body from the popout composer.
+        text: String,
+    },
     /// Resolves an unconfirmed local message after a lost receipt.
     RecoverMessage {
         /// Action selected by the author.

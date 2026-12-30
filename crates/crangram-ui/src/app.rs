@@ -609,6 +609,7 @@ fn AuthorizedShell(
             }
             pending_search.set(Some(query));
         }
+        AppEvent::PopoutChat { .. } => {}
     });
 
     // The platform retains a launch link until its first collector. Wait for
@@ -765,6 +766,7 @@ fn AuthorizedShell(
             DeepLinkSlot(services, colors);
             InstantViewSlot(services, colors);
             crate::mini_apps_ui::MiniAppsSlot(services, colors);
+            crate::desktop_host_ui::DesktopHostSlot(services, messages, colors);
             crate::rich_documents_ui::RichDocumentsSlot(services, colors);
             crate::album_composer_dialog::AlbumComposerSlot(services, messages, colors);
             crate::channel_direct_messages_dialog::ChannelDirectMessagesSlot(services, colors);

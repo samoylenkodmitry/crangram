@@ -89,6 +89,282 @@ fn draft(app: &SignedIn) -> Option<&str> {
 }
 
 #[test]
+fn popout_send_targets_captured_topic_preserves_main_draft_and_armed_effect_and_rejects_cleanly() {
+    use std::sync::{Arc, Mutex};
+
+    use crangram_client::client::DispatchFeedback;
+
+    const PRIVATE_USER: i64 = 555;
+    const PRIVATE_CHAT: ChatId = ChatId::User(PRIVATE_USER);
+
+    let sent_messages = Arc::new(Mutex::new(Vec::<messages::SendMessage>::new()));
+    let sent_srv = Arc::clone(&sent_messages);
+
+    let mut app = SignedIn::new(move |query| {
+        if let Ok(req) = messages::GetDialogs::from_bytes(query) {
+            return Reply::Result(if req.folder_id != Some(1) {
+                let mut dialogs = forum_dialogs();
+                if let enums::Dialog::Dialog(chat) = &mut dialogs.dialogs[0] {
+                    chat.folder_id = None;
+                }
+                dialogs
+                    .dialogs
+                    .push(enums::Dialog::Dialog(Box::new(types::Dialog {
+                        pinned: false,
+                        unread_mark: false,
+                        view_forum_as_messages: false,
+                        spam: false,
+                        peer: enums::Peer::User(types::PeerUser {
+                            user_id: PRIVATE_USER,
+                        }),
+                        top_message: 1,
+                        read_inbox_max_id: 1,
+                        read_outbox_max_id: 1,
+                        unread_count: 0,
+                        unread_mentions_count: 0,
+                        unread_reactions_count: 0,
+                        unread_poll_votes_count: 0,
+                        notify_settings: super::dialogs::settings(0),
+                        pts: None,
+                        draft: None,
+                        folder_id: None,
+                        ttl_period: None,
+                    })));
+                dialogs
+                    .users
+                    .push(super::member_directory::user(PRIVATE_USER));
+                dialogs.to_bytes()
+            } else {
+                types::messages::Dialogs {
+                    dialogs: vec![],
+                    messages: vec![],
+                    chats: vec![],
+                    users: vec![],
+                    topics: None,
+                }
+                .to_bytes()
+            });
+        }
+        if messages::GetForumTopics::from_bytes(query).is_ok() {
+            return Reply::Result(
+                super::forum::page(
+                    2,
+                    vec![
+                        super::forum::topic(42, "Topic A", 10, 0),
+                        super::forum::topic(99, "Topic B", 20, 0),
+                    ],
+                )
+                .to_bytes(),
+            );
+        }
+        if messages::GetHistory::from_bytes(query).is_ok()
+            || messages::GetReplies::from_bytes(query).is_ok()
+        {
+            return Reply::Result(
+                enums::messages::Messages::Messages(Box::new(types::messages::Messages {
+                    messages: vec![],
+                    topics: vec![],
+                    chats: vec![],
+                    users: vec![],
+                }))
+                .to_bytes(),
+            );
+        }
+        if messages::SaveDraft::from_bytes(query).is_ok() {
+            return Reply::Result(true.to_bytes());
+        }
+        if messages::GetAvailableEffects::from_bytes(query).is_ok() {
+            return Reply::Result(
+                enums::messages::AvailableEffects::AvailableEffects(
+                    types::messages::AvailableEffects {
+                        hash: 1,
+                        effects: vec![types::AvailableEffect {
+                            premium_required: false,
+                            id: 5159385139981059251,
+                            emoticon: "❤️".into(),
+                            static_icon_id: None,
+                            effect_sticker_id: 1001,
+                            effect_animation_id: None,
+                        }],
+                        documents: vec![],
+                    },
+                )
+                .to_bytes(),
+            );
+        }
+        if let Ok(req) = messages::SendMessage::from_bytes(query) {
+            sent_srv.lock().expect("lock").push(req);
+            return Reply::Result(
+                enums::Updates::Updates(Box::new(types::Updates {
+                    updates: vec![],
+                    users: vec![],
+                    chats: vec![],
+                    date: 1_760_000_000,
+                    seq: 1,
+                }))
+                .to_bytes(),
+            );
+        }
+        Reply::Silence
+    });
+
+    assert!(app.tick_until(|c| {
+        let dialogs = &c.snapshot_ref().dialogs;
+        dialogs.iter().any(|d| d.id == CHAT) && dialogs.iter().any(|d| d.id == PRIVATE_CHAT)
+    }));
+
+    // 1. Forum popout: save drafts in main chat & topic 42, switch main pane to topic 99,
+    //    then send from a popout captured on topic 42.
+    app.client.dispatch(ClientCommand::OpenChat(Some(CHAT)));
+    app.client.dispatch(ClientCommand::SaveDraft {
+        chat: CHAT,
+        text: "Main composer draft".into(),
+    });
+    app.client.dispatch(ClientCommand::SaveTopicDraft {
+        chat: CHAT,
+        topic_id: 42,
+        text: "Topic 42 composer draft".into(),
+    });
+    app.client.dispatch(ClientCommand::SelectForumTopic {
+        chat: CHAT,
+        topic_id: Some(99),
+    });
+    assert!(app.tick_until(|c| c.snapshot_ref().active_forum_topic_id == Some(99)));
+
+    let feedback = app
+        .client
+        .dispatch_with_feedback(ClientCommand::SendPopoutText {
+            chat: CHAT,
+            topic_id: Some(42),
+            text: "Popout to topic A".into(),
+        });
+    assert_eq!(feedback, DispatchFeedback::Handled);
+    app.client.tick();
+
+    {
+        let sent = sent_messages.lock().expect("lock");
+        assert_eq!(sent.len(), 1);
+        let req = &sent[0];
+        assert_eq!(req.message, "Popout to topic A");
+        assert!(!req.clear_draft, "popout send must never clear main draft");
+        assert_eq!(
+            req.effect, None,
+            "popout send must never consume armed effect"
+        );
+        let reply_msg_id = match &req.reply_to {
+            Some(enums::InputReplyTo::Message(m)) => (m.reply_to_msg_id, m.top_msg_id),
+            other => panic!("expected forum topic reply_to for topic 42, got {other:?}"),
+        };
+        assert_eq!(reply_msg_id, (42, None));
+    }
+
+    assert_eq!(draft(&app), Some("Main composer draft"));
+    assert_eq!(
+        storage::load_topic_drafts()
+            .expect("topics")
+            .get(&(CHAT.stable_key(), 42))
+            .map(String::as_str),
+        Some("Topic 42 composer draft")
+    );
+    assert!(
+        !app.client
+            .snapshot_ref()
+            .active_messages
+            .iter()
+            .any(|m| m.text == "Popout to topic A"),
+        "popout message for topic 42 must not leak into active topic 99 view"
+    );
+
+    // 2. Private chat popout: arm an effect & save a main draft, then send from popout.
+    //    Popout send must NOT clear the draft and must NOT consume the armed effect!
+    app.client
+        .dispatch(ClientCommand::OpenChat(Some(PRIVATE_CHAT)));
+    app.client.dispatch(ClientCommand::SaveDraft {
+        chat: PRIVATE_CHAT,
+        text: "Private composer draft".into(),
+    });
+    app.client.dispatch(ClientCommand::LoadMessageEffects);
+    assert!(app.tick_until(|c| {
+        !c.snapshot_ref()
+            .effects_dice_emoji
+            .available_effects
+            .is_empty()
+    }));
+    app.client.dispatch(ClientCommand::SelectMessageEffect(Some(
+        5159385139981059251,
+    )));
+    app.client.tick();
+    assert_eq!(
+        app.client
+            .snapshot_ref()
+            .effects_dice_emoji
+            .selected_effect_id,
+        Some(5159385139981059251),
+        "armed effect must be active on private chat before popout send"
+    );
+
+    let private_feedback = app
+        .client
+        .dispatch_with_feedback(ClientCommand::SendPopoutText {
+            chat: PRIVATE_CHAT,
+            topic_id: None,
+            text: "Popout to private".into(),
+        });
+    assert_eq!(private_feedback, DispatchFeedback::Handled);
+    app.client.tick();
+
+    {
+        let sent = sent_messages.lock().expect("lock");
+        assert_eq!(sent.len(), 2);
+        let req = &sent[1];
+        assert_eq!(req.message, "Popout to private");
+        assert!(
+            !req.clear_draft,
+            "private popout send must never clear main draft"
+        );
+        assert_eq!(
+            req.effect, None,
+            "private popout send must never consume armed effect"
+        );
+    }
+    assert_eq!(
+        app.client
+            .snapshot_ref()
+            .dialogs
+            .iter()
+            .find(|d| d.id == PRIVATE_CHAT)
+            .and_then(|d| d.draft.as_deref()),
+        Some("Private composer draft")
+    );
+    assert_eq!(
+        app.client
+            .snapshot_ref()
+            .effects_dice_emoji
+            .selected_effect_id,
+        Some(5159385139981059251),
+        "armed effect must stay armed after private popout send"
+    );
+
+    // 3. Invalid topic rejection returns KeepDraft without sending an RPC or clearing drafts/effects.
+    let rejected = app
+        .client
+        .dispatch_with_feedback(ClientCommand::SendPopoutText {
+            chat: PRIVATE_CHAT,
+            topic_id: Some(42),
+            text: "Should stay in popout".into(),
+        });
+    assert_eq!(rejected, DispatchFeedback::KeepDraft);
+    assert_eq!(sent_messages.lock().expect("lock").len(), 2);
+    assert_eq!(
+        app.client
+            .snapshot_ref()
+            .effects_dice_emoji
+            .selected_effect_id,
+        Some(5159385139981059251)
+    );
+}
+
+#[test]
 fn edits_and_clears_follow_the_addressed_thread_and_ignore_stale_or_saved_peer_updates() {
     let mut saved = incoming(8, Some("different folder"), None);
     saved.saved_peer_id = Some(forum_peer());
