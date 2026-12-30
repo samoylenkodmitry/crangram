@@ -2017,14 +2017,22 @@ pub fn message_preview(msg: &ChatMessage) -> String {
 }
 
 /// Extracts a compact inline preview thumbnail for a chat list row when the latest message carries
-/// visual media (photo, video, GIF, sticker, or document thumbnail).
+/// unmasked, non-protected visual media.
 #[must_use]
 pub fn message_preview_thumb(msg: &ChatMessage) -> Option<SharedBytes> {
+    if msg.protected || msg.ttl_seconds > 0 {
+        return None;
+    }
     match msg.attachment.as_ref()? {
-        MessageAttachment::Photo { bytes, .. } | MessageAttachment::Sticker { bytes, .. } => {
-            bytes.clone()
+        MessageAttachment::Photo { bytes, spoiler, .. } => {
+            (!*spoiler).then(|| bytes.clone()).flatten()
         }
-        MessageAttachment::Video { thumb_bytes, .. } => thumb_bytes.clone(),
+        MessageAttachment::Sticker { bytes, .. } => bytes.clone(),
+        MessageAttachment::Video {
+            thumb_bytes,
+            spoiler,
+            ..
+        } => (!*spoiler).then(|| thumb_bytes.clone()).flatten(),
         MessageAttachment::WebPage { photo_bytes, .. } => photo_bytes.clone(),
         _ => None,
     }

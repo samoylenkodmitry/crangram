@@ -276,3 +276,192 @@ fn dialog_preview_thumbnail_populates_from_photo_and_clears_on_newer_text_messag
         "newer plain text message must clear the stale photo mini-thumbnail"
     );
 }
+
+fn stripped_photo_media(id: i64, spoiler: bool) -> enums::MessageMedia {
+    enums::MessageMedia::Photo(types::MessageMediaPhoto {
+        spoiler,
+        live_photo: false,
+        photo: Some(enums::Photo::Photo(Box::new(types::Photo {
+            has_stickers: false,
+            id,
+            access_hash: 1,
+            file_reference: vec![1],
+            date: 1_700_000_000,
+            sizes: vec![enums::PhotoSize::PhotoStrippedSize(
+                types::PhotoStrippedSize {
+                    r#type: "i".to_owned(),
+                    bytes: vec![1, 16, 16, 0, 0],
+                },
+            )],
+            video_sizes: None,
+            dc_id: 2,
+        }))),
+        ttl_seconds: None,
+        video: None,
+    })
+}
+
+fn stripped_video_media(id: i64, spoiler: bool) -> enums::MessageMedia {
+    enums::MessageMedia::Document(Box::new(types::MessageMediaDocument {
+        nopremium: false,
+        spoiler,
+        video: true,
+        round: false,
+        voice: false,
+        document: Some(enums::Document::Document(Box::new(types::Document {
+            id,
+            access_hash: 2,
+            file_reference: vec![2],
+            date: 1_700_000_000,
+            mime_type: "video/mp4".to_owned(),
+            size: 1024,
+            thumbs: Some(vec![enums::PhotoSize::PhotoStrippedSize(
+                types::PhotoStrippedSize {
+                    r#type: "i".to_owned(),
+                    bytes: vec![1, 16, 16, 0, 0],
+                },
+            )]),
+            video_thumbs: None,
+            dc_id: 2,
+            attributes: vec![enums::DocumentAttribute::Video(Box::new(
+                types::DocumentAttributeVideo {
+                    round_message: false,
+                    supports_streaming: true,
+                    nosound: false,
+                    duration: 5.0,
+                    w: 320,
+                    h: 240,
+                    preload_prefix_size: None,
+                    video_start_ts: None,
+                    video_codec: None,
+                },
+            ))],
+        }))),
+        alt_documents: None,
+        video_cover: None,
+        video_timestamp: None,
+        ttl_seconds: None,
+    }))
+}
+
+#[test]
+fn dialog_preview_thumbnail_hides_spoilers_and_protected_media_and_clears_on_delete() {
+    let mut app = SignedIn::new(|query| {
+        if let Ok(req) = functions::messages::GetDialogs::from_bytes(query)
+            && req.folder_id != Some(1)
+        {
+            let mut page = forum_dialogs();
+            if let enums::Dialog::Dialog(dialog) = &mut page.dialogs[0] {
+                dialog.folder_id = None;
+            }
+            if let enums::Message::Message(msg) = &mut page.messages[0] {
+                msg.message = "Hidden spoiler photo".to_owned();
+                msg.media = Some(stripped_photo_media(601, true));
+            }
+            return Reply::Result(page.to_bytes());
+        }
+        if functions::channels::DeleteMessages::from_bytes(query).is_ok() {
+            return Reply::Result(
+                types::messages::AffectedMessages {
+                    pts: 12,
+                    pts_count: 1,
+                }
+                .to_bytes(),
+            );
+        }
+        Reply::Silence
+    });
+    app.client.dispatch(ClientCommand::OpenChat(None));
+    app.client.tick();
+
+    // 1. Spoiler photo must never leak a thumbnail into the chat list.
+    let dialog_row = |app: &SignedIn| {
+        app.client
+            .snapshot_ref()
+            .dialogs
+            .iter()
+            .find(|d| d.id == CHAT)
+            .expect("dialog row")
+            .clone()
+    };
+    assert!(
+        dialog_row(&app).preview_thumb_bytes.is_none(),
+        "spoiler photo must not expose a dialog preview thumbnail"
+    );
+
+    // 2. Spoiler video must also stay hidden in the chat list.
+    let mut spoiler_video = super::forum::message(42, 42, "Spoiler video", Some(9));
+    if let enums::Message::Message(ref mut msg) = spoiler_video {
+        msg.media = Some(stripped_video_media(602, true));
+    }
+    app.deliver(
+        types::UpdateShort {
+            update: enums::Update::NewChannelMessage(types::UpdateNewChannelMessage {
+                message: spoiler_video,
+                pts: 3,
+                pts_count: 1,
+            }),
+            date: 42,
+        }
+        .to_bytes(),
+    );
+    assert!(
+        dialog_row(&app).preview_thumb_bytes.is_none(),
+        "spoiler video must not expose a dialog preview thumbnail"
+    );
+
+    // 3. Protected (noforwards) photo must not expose a dialog preview thumbnail.
+    let mut protected_photo = super::forum::message(43, 43, "Protected photo", Some(9));
+    if let enums::Message::Message(ref mut msg) = protected_photo {
+        msg.noforwards = true;
+        msg.media = Some(stripped_photo_media(603, false));
+    }
+    app.deliver(
+        types::UpdateShort {
+            update: enums::Update::NewChannelMessage(types::UpdateNewChannelMessage {
+                message: protected_photo,
+                pts: 4,
+                pts_count: 1,
+            }),
+            date: 43,
+        }
+        .to_bytes(),
+    );
+    assert!(
+        dialog_row(&app).preview_thumb_bytes.is_none(),
+        "protected media must not expose a dialog preview thumbnail"
+    );
+
+    // 4. Normal photo populates the thumbnail; deleting it clears the stale thumbnail.
+    let mut visible_photo = super::forum::message(44, 44, "Visible photo", Some(9));
+    if let enums::Message::Message(ref mut msg) = visible_photo {
+        msg.media = Some(stripped_photo_media(604, false));
+    }
+    app.deliver(
+        types::UpdateShort {
+            update: enums::Update::NewChannelMessage(types::UpdateNewChannelMessage {
+                message: visible_photo,
+                pts: 5,
+                pts_count: 1,
+            }),
+            date: 44,
+        }
+        .to_bytes(),
+    );
+    assert!(
+        dialog_row(&app).preview_thumb_bytes.is_some(),
+        "normal visible photo should populate the preview thumbnail"
+    );
+
+    app.client.dispatch(ClientCommand::DeleteMessages {
+        chat: CHAT,
+        message_ids: vec![44],
+    });
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .dialogs
+            .iter()
+            .find(|d| d.id == CHAT)
+            .is_some_and(|d| d.preview == "Protected photo" && d.preview_thumb_bytes.is_none())
+    }));
+}

@@ -1247,8 +1247,16 @@ pub(crate) fn remove_cloud_messages(c: &mut TelegramClient, chat: ChatId, messag
     }
     super::effect_playback::forget(c, chat, message_ids);
     super::discussion::on_local_delete(c, chat, message_ids);
-    if let Some(list) = c.messages.get_mut(&chat.stable_key()) {
+    let key = chat.stable_key();
+    let removed = if let Some(list) = c.messages.get_mut(&key) {
+        let before = list.len();
         list.retain(|m| !message_ids.contains(&m.id));
+        list.len() != before
+    } else {
+        false
+    };
+    if removed {
+        super::history_cleanup::refresh_cloud_dialog_preview(c, key);
         c.mark_dirty();
     }
 }
