@@ -4133,6 +4133,11 @@ pub(crate) fn ComposerArea(
                                 palette,
                             );
                         }
+                        if disappearing
+                            && let crangram_client::EphemeralMediaMode::TimedSecs(seconds) = expiry
+                        {
+                            crate::ephemeral_media_view::PhotoExpirySlider(vm, seconds);
+                        }
                         let paste_menu_ctx = PasteContext {
                             chat_id,
                             scope,
@@ -4188,12 +4193,8 @@ pub(crate) fn ComposerArea(
                                 if private_chat
                                     && (delivery_mode == SendDeliveryMode::Normal || disappearing)
                                 {
-                                    crate::ephemeral_media_view::EphemeralComposerChip(
-                                        expiry,
-                                        palette,
-                                        Callback::new(move || {
-                                            vm.get().on_cycle_ephemeral_mode();
-                                        }),
+                                    crate::ephemeral_media_view::PhotoExpiryChoices(
+                                        vm, expiry, palette,
                                     );
                                 }
                                 if disappearing && delivery_mode != SendDeliveryMode::Normal {

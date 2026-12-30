@@ -6,6 +6,7 @@ use crangram_client::{
     EphemeralMediaViewer,
 };
 use cranpose::{
+    liquid::LiquidSlider,
     prelude::{
         Alignment, AsyncImage, Box, BoxSpec, Brush, Canvas, Column, ColumnSpec, ContentScale,
         CornerRadii, HorizontalAlignment, LinearArrangement, Modifier, Point, Rect,
@@ -216,33 +217,82 @@ pub(crate) fn EphemeralMediaBubbleCard(
 }
 
 #[composable]
-pub(crate) fn EphemeralComposerChip(
+pub(crate) fn PhotoExpiryChoices(
+    vm: Handle<ChatViewModel>,
     mode: EphemeralMediaMode,
     palette: CrangramPalette,
-    on_cycle: Callback,
 ) {
-    let active = mode.is_ephemeral();
-    let label = match mode {
-        EphemeralMediaMode::Standard => "View once off".to_owned(),
-        EphemeralMediaMode::ViewOnce => "View once".to_owned(),
-        EphemeralMediaMode::TimedSecs(_) => format!("Disappears after {}", mode.short_label()),
-    };
-    let bg = if active {
-        palette.accent
-    } else {
-        palette.surface_elevated
-    };
-    let fg = if active {
-        palette.text_on_accent
-    } else {
-        palette.text_primary
-    };
+    use EphemeralMediaMode::{Standard, TimedSecs, ViewOnce};
+    let timed = matches!(mode, TimedSecs(_));
+    let once = mode == ViewOnce;
     PillButton(
-        label,
-        bg,
-        fg,
+        "View once".to_owned(),
+        if once {
+            palette.accent
+        } else {
+            palette.surface_elevated
+        },
+        if once {
+            palette.text_on_accent
+        } else {
+            palette.text_primary
+        },
         Modifier::empty().test_tag("composer-ephemeral-toggle"),
-        move || on_cycle.call(),
+        move || vm.get().on_set_photo_expiry(ViewOnce),
+    );
+    if mode.is_ephemeral() {
+        PillButton(
+            if timed {
+                format!("Timer {}", mode.short_label())
+            } else {
+                "Timer".to_owned()
+            },
+            if timed {
+                palette.accent
+            } else {
+                palette.surface_elevated
+            },
+            if timed {
+                palette.text_on_accent
+            } else {
+                palette.text_primary
+            },
+            Modifier::empty().test_tag("composer-photo-timer"),
+            move || {
+                vm.get().on_set_photo_expiry(if timed {
+                    mode
+                } else {
+                    TimedSecs(crangram_client::MIN_EPHEMERAL_TIMED_SECS)
+                });
+            },
+        );
+        PillButton(
+            "Off".to_owned(),
+            palette.surface_elevated,
+            palette.text_primary,
+            Modifier::empty().test_tag("composer-photo-expiry-off"),
+            move || vm.get().on_set_photo_expiry(Standard),
+        );
+    }
+}
+
+#[composable]
+pub(crate) fn PhotoExpirySlider(vm: Handle<ChatViewModel>, seconds: i32) {
+    // The private media picker offers up to 30 s. Received messages can carry a longer TTL.
+    const MIN: i32 = crangram_client::MIN_EPHEMERAL_TIMED_SECS;
+    const SPAN: f32 = (30 - MIN) as f32;
+    LiquidSlider(
+        Modifier::empty()
+            .fill_max_width()
+            .padding_symmetric(16.0, 6.0)
+            .content_description(format!("Photo timer, {seconds}s"))
+            .test_tag("composer-photo-duration"),
+        (seconds - MIN) as f32 / SPAN,
+        move |position| {
+            let seconds = MIN + (position.clamp(0.0, 1.0) * SPAN).round() as i32;
+            vm.get()
+                .on_set_photo_expiry(EphemeralMediaMode::TimedSecs(seconds));
+        },
     );
 }
 

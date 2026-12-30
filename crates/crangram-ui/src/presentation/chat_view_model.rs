@@ -2029,13 +2029,8 @@ impl ChatViewModel {
         self.ephemeral_mode.as_state_flow()
     }
 
-    pub(crate) fn on_cycle_ephemeral_mode(&self) {
-        let next = match self.ephemeral_mode.value() {
-            EphemeralMediaMode::Standard => EphemeralMediaMode::ViewOnce,
-            EphemeralMediaMode::ViewOnce => EphemeralMediaMode::TimedSecs(10),
-            EphemeralMediaMode::TimedSecs(_) => EphemeralMediaMode::Standard,
-        };
-        self.ephemeral_mode.set(next);
+    pub(crate) fn on_set_photo_expiry(&self, mode: EphemeralMediaMode) {
+        self.ephemeral_mode.set(mode);
     }
 
     pub(crate) fn voice_expiry(&self) -> StateFlow<EphemeralMediaMode> {
