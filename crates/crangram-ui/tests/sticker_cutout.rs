@@ -5,13 +5,7 @@
 
 mod support;
 
-use std::{
-    cell::RefCell,
-    rc::Rc,
-    sync::Mutex,
-    thread,
-    time::{Duration, Instant},
-};
+use std::{cell::RefCell, rc::Rc, sync::Mutex, time::Duration};
 
 static PICKER_LOCK: Mutex<()> = Mutex::new(());
 
@@ -77,17 +71,10 @@ fn sample_photo_png() -> Vec<u8> {
 }
 
 fn wait_for_cutout_ready(robot: &mut support::Robot) {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while Instant::now() < deadline {
-        robot.advance_time(16_666_667);
-        robot.wait_for_idle();
-        if robot.find_by_tag("sticker-cutout-preview").exists()
-            && !robot.find_by_tag("sticker-cutout-processing").exists()
-        {
-            return;
-        }
-        thread::yield_now();
-    }
+    robot.wait_until(Duration::from_secs(5), |r| {
+        r.find_by_tag("sticker-cutout-preview").exists()
+            && !r.find_by_tag("sticker-cutout-processing").exists()
+    });
 }
 
 #[test]

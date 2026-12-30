@@ -12,7 +12,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use crangram_client::{ClientCommand, decode_png};
@@ -169,19 +169,11 @@ fn in_chat_round_video_recorder_flips_camera_and_sends_square_h264_mp4() {
 
     // Send encodes square H.264 MP4 off the UI thread and dispatches SendRoundVideo.
     assert!(robot.find_by_tag("round-video-send-btn").click());
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while Instant::now() < deadline {
-        robot.advance_time(16_666_667);
-        robot.wait_for_idle();
-        if sent
-            .borrow()
+    robot.wait_until(Duration::from_secs(5), |_| {
+        sent.borrow()
             .iter()
             .any(|c| matches!(c, ClientCommand::SendRoundVideo { .. }))
-        {
-            break;
-        }
-        std::thread::yield_now();
-    }
+    });
 
     let upload = sent
         .borrow()
@@ -244,16 +236,9 @@ fn story_composer_captures_and_publishes_dual_camera_photo_and_live_video() {
     assert!(robot.find_by_tag("story-dual-pip-corner-btn").click());
     robot.wait_for_motion();
     assert!(robot.find_by_tag("story-camera-snap-btn").click());
-
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while Instant::now() < deadline {
-        robot.advance_time(16_666_667);
-        robot.wait_for_idle();
-        if robot.find_by_tag("story-staged-media-badge").exists() {
-            break;
-        }
-        std::thread::yield_now();
-    }
+    robot.wait_until(Duration::from_secs(5), |r| {
+        r.find_by_tag("story-staged-media-badge").exists()
+    });
     robot
         .find_by_tag("story-staged-media-badge")
         .assert_exists();

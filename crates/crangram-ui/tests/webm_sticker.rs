@@ -4,16 +4,25 @@
 
 mod support;
 
-use std::time::{Duration, Instant};
+use std::{rc::Rc, time::Duration};
 
-use crangram_client::{ChatMessage, DeliveryState, MessageAttachment, SharedBytes};
-use support::{CHAT, conversation, render};
+use coroflow::TestScheduler;
+use crangram_client::{
+    ChatMessage, DeliveryState, MessageAttachment, SharedBytes, decode_webm_sticker,
+};
+use support::{CHAT, conversation, render_with_scheduler};
 
 const TRANSPARENT_STICKER_WEBM: &[u8] =
     include_bytes!("../../crangram-client/tests/fixtures/transparent_sticker.webm");
 
 #[test]
 fn transparent_webm_video_sticker_renders_live_canvas_without_static_fallback_badge() {
+    let decoded = decode_webm_sticker(TRANSPARENT_STICKER_WEBM).expect("valid webm fixture");
+    assert!(
+        decoded.frames.len() >= 2,
+        "fixture must contain multiple animated frames"
+    );
+
     let mut snap = conversation();
     snap.active_chat = Some(CHAT);
     snap.active_messages = vec![ChatMessage {
@@ -49,17 +58,13 @@ fn transparent_webm_video_sticker_renders_live_canvas_without_static_fallback_ba
         fact_check: None,
     }];
 
-    let mut robot = render(snap, |_| {});
+    let time = Rc::new(TestScheduler::new());
+    let mut robot = render_with_scheduler(snap, |_| {}, Some(Rc::clone(&time)));
     // Wait until background pool decodes the WebM VP9+alpha sticker into ImageBitmaps.
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while Instant::now() < deadline {
-        robot.advance_time(16_666_667);
-        robot.wait_for_idle();
-        if robot.find_by_tag("animated-sticker-webm").exists() {
-            break;
-        }
-        std::thread::yield_now();
-    }
+    robot.wait_until(Duration::from_secs(5), |r| {
+        time.run_current();
+        r.find_by_tag("animated-sticker-webm").exists()
+    });
 
     robot.find_by_tag("animated-sticker-webm").assert_exists();
     assert!(
@@ -67,10 +72,10 @@ fn transparent_webm_video_sticker_renders_live_canvas_without_static_fallback_ba
         "live WebM video sticker must replace the static ANIMATED fallback badge"
     );
 
-    // Advance across multiple frame intervals (100 ms each) to ensure smooth looping.
-    for _ in 0..16 {
-        robot.advance_time(16_666_667);
+    // Advance virtual time across a full cycle of the fixture's real frame durations.
+    for frame in &decoded.frames {
+        time.advance_time_by(Duration::from_millis(u64::from(frame.duration_ms.max(16))));
+        robot.wait_for_idle();
+        robot.find_by_tag("animated-sticker-webm").assert_exists();
     }
-    robot.wait_for_idle();
-    robot.find_by_tag("animated-sticker-webm").assert_exists();
 }
