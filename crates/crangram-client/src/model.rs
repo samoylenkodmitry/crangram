@@ -466,6 +466,8 @@ pub struct DialogSummary {
     pub username: Option<String>,
     /// Short preview of the latest message.
     pub preview: String,
+    /// Small inline media thumbnail preview for the latest photo, video, GIF, or sticker.
+    pub preview_thumb_bytes: Option<SharedBytes>,
     /// Formatted timestamp string (e.g. `14:32` or `Mon`).
     pub time_label: String,
     /// Unix timestamp of the last message for sorting.

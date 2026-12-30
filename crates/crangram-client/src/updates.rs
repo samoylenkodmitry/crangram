@@ -1536,9 +1536,9 @@ pub fn extract_dialog_summary(
             },
         ),
     };
-    let (preview, last_date) = top_message.map_or_else(
-        || (String::new(), 0),
-        |msg| (message_preview(msg), msg.date),
+    let (preview, preview_thumb_bytes, last_date) = top_message.map_or_else(
+        || (String::new(), None, 0),
+        |msg| (message_preview(msg), message_preview_thumb(msg), msg.date),
     );
     let time_label = format_time_label(last_date, now_secs);
     let avatar_color = (id.stable_key().unsigned_abs() % 8) as u8;
@@ -1553,6 +1553,7 @@ pub fn extract_dialog_summary(
         title,
         username,
         preview,
+        preview_thumb_bytes,
         time_label,
         last_date,
         unread_count: u32::try_from(d.unread_count.max(0)).unwrap_or(0),
@@ -2005,6 +2006,20 @@ pub fn message_preview(msg: &ChatMessage) -> String {
         return format!("Forwarded from {fwd}");
     }
     String::new()
+}
+
+/// Extracts a compact inline preview thumbnail for a chat list row when the latest message carries
+/// visual media (photo, video, GIF, sticker, or document thumbnail).
+#[must_use]
+pub fn message_preview_thumb(msg: &ChatMessage) -> Option<SharedBytes> {
+    match msg.attachment.as_ref()? {
+        MessageAttachment::Photo { bytes, .. } | MessageAttachment::Sticker { bytes, .. } => {
+            bytes.clone()
+        }
+        MessageAttachment::Video { thumb_bytes, .. } => thumb_bytes.clone(),
+        MessageAttachment::WebPage { photo_bytes, .. } => photo_bytes.clone(),
+        _ => None,
+    }
 }
 
 pub(crate) fn preview_line(line: &str) -> String {

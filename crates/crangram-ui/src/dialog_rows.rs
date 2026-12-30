@@ -11,13 +11,13 @@ use std::{
 use coroflow::{FlowExt, MainScope};
 use crangram_client::model::{ChatId, ConnectionStatus, DialogSummary, FolderTab, SearchPhase};
 use cranpose::{
-    MutableState,
+    AsyncImage, ImageRequest, MutableState,
     prelude::{
-        Alignment, Box, BoxSpec, Color, Column, ColumnSpec, DragAndDropTarget, DragHover,
-        DroppedData, LazyColumn, LazyColumnSpec, LazyItems, LazyListScope, LazyListState,
-        LinearArrangement, Modifier, PaddingValues, Point, RoundedCornerShape, Row, RowSpec, Text,
-        TextWithOptions, VerticalAlignment, composable, key, local_focus_manager, remember,
-        rememberMutableStateOf,
+        Alignment, Box, BoxSpec, Color, Column, ColumnSpec, ContentScale, DragAndDropTarget,
+        DragHover, DroppedData, LazyColumn, LazyColumnSpec, LazyItems, LazyListScope,
+        LazyListState, LinearArrangement, Modifier, PaddingValues, Point, RoundedCornerShape, Row,
+        RowSpec, SwipeDismissDirection, SwipeToDismiss, SwipeToDismissSpec, Text, TextWithOptions,
+        VerticalAlignment, composable, key, local_focus_manager, remember, rememberMutableStateOf,
     },
     text::FontWeight,
     widgets::CircularProgressIndicator,
@@ -25,6 +25,8 @@ use cranpose::{
 use cranpose_coroflow::{CollectFlow, Handle, snapshotFlow};
 
 use crate::{
+    chat_swipe_prefs::{ChatSwipeBackground, effective_row_swipe_direction, run_chat_swipe_action},
+    data::ChatSwipeAction,
     drop_handler::{dropped_text_payload, send_dropped_items},
     icons::{IconKind, VectorIcon},
     message_view::MessagePaneDrop,
@@ -34,7 +36,10 @@ use crate::{
     },
     presentation::{ChatList, DialogListViewModel, ListPlace},
     theme::{CrangramPalette, text_style},
-    widgets::{Avatar, AvatarSpec, CrangramVerticalScrollbar, GlassHairline, single_line_options},
+    widgets::{
+        Avatar, AvatarSpec, CrangramVerticalScrollbar, GlassHairline, content_image_key,
+        single_line_options,
+    },
 };
 
 const FIRST_SCREEN: usize = 14;
@@ -74,6 +79,9 @@ pub(crate) struct DialogRowsContext {
     pub(crate) drop: MessagePaneDrop,
     pub(crate) drop_scope: Handle<MainScope>,
     pub(crate) vm: Handle<DialogListViewModel>,
+    pub(crate) swipe_right: ChatSwipeAction,
+    pub(crate) swipe_left: ChatSwipeAction,
+    pub(crate) available_swipe: Option<SwipeDismissDirection>,
 }
 
 /// A list of chats that comes back to the place where the reader left it.
@@ -303,6 +311,9 @@ fn ChatRow(
             drop: ctx.drop,
             drop_scope: ctx.drop_scope,
             vm: ctx.vm,
+            swipe_right: ctx.swipe_right,
+            swipe_left: ctx.swipe_left,
+            available_swipe: ctx.available_swipe,
         },
         move |chat_id| {
             if let Some(id) = message_id {
@@ -437,6 +448,17 @@ fn EmptyDialogsState(
 }
 
 #[derive(Clone, Copy, PartialEq)]
+struct DialogRowColors {
+    ring: Color,
+    title: Color,
+    sub: Color,
+    meta: Color,
+    secret_icon: Color,
+    draft_prefix: Color,
+    drop_hover: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
 struct DialogRowContext {
     message_id: Option<i64>,
     index: usize,
@@ -448,6 +470,9 @@ struct DialogRowContext {
     drop: MessagePaneDrop,
     drop_scope: Handle<MainScope>,
     vm: Handle<DialogListViewModel>,
+    swipe_right: ChatSwipeAction,
+    swipe_left: ChatSwipeAction,
+    available_swipe: Option<SwipeDismissDirection>,
 }
 
 #[composable]
@@ -573,10 +598,76 @@ fn DialogRow(
             });
         row_modifier = row_modifier.drag_and_drop_target(target);
     }
+    let colors = DialogRowColors {
+        ring: ring_color,
+        title: title_color,
+        sub: sub_color,
+        meta: meta_color,
+        secret_icon: secret_icon_color,
+        draft_prefix: draft_prefix_color,
+        drop_hover: is_drop_hover,
+    };
+    let row_modifier = touch
+        .clickable(row_modifier, move |_: Point| on_click(chat_id))
+        .padding_each(12.0, 9.0, 12.0, 9.0);
+    let swipe_dir = if ctx.message_id.is_none() && ctx.selection_box.is_none() {
+        effective_row_swipe_direction(ctx.available_swipe, ctx.swipe_right, ctx.swipe_left)
+    } else {
+        None
+    };
+    if let Some(direction) = swipe_dir {
+        let confirm_dialog = dialog.clone();
+        let bg_dialog = dialog.clone();
+        let swipe_vm = ctx.vm;
+        let swipe_right = ctx.swipe_right;
+        let swipe_left = ctx.swipe_left;
+        let spec = SwipeToDismissSpec::default()
+            .with_direction(direction)
+            .with_threshold_fraction(0.22)
+            .with_max_offset_fraction(0.28)
+            .with_confirm_dismiss(move |side| {
+                run_chat_swipe_action(side, swipe_right, swipe_left, &confirm_dialog, swipe_vm);
+                false
+            })
+            .with_background(move |side| {
+                ChatSwipeBackground(side, bg_dialog.clone(), swipe_right, swipe_left, palette);
+            });
+        let row_dialog = dialog;
+        SwipeToDismiss(
+            Modifier::empty()
+                .fill_max_width()
+                .test_tag(format!("dialog-swipe-{}", chat_id.stable_key())),
+            spec,
+            || {},
+            move || {
+                DialogRowContent(row_dialog.clone(), ctx, row_modifier.clone(), colors);
+            },
+        );
+    } else {
+        DialogRowContent(dialog, ctx, row_modifier, colors);
+    }
+}
+
+#[composable]
+fn DialogRowContent(
+    dialog: DialogSummary,
+    ctx: DialogRowContext,
+    row_modifier: Modifier,
+    colors: DialogRowColors,
+) {
+    let selected = ctx.selected;
+    let palette = ctx.palette;
+    let DialogRowColors {
+        ring: ring_color,
+        title: title_color,
+        sub: sub_color,
+        meta: meta_color,
+        secret_icon: secret_icon_color,
+        draft_prefix: draft_prefix_color,
+        drop_hover,
+    } = colors;
     Row(
-        touch
-            .clickable(row_modifier, move |_: Point| on_click(chat_id))
-            .padding_each(12.0, 9.0, 12.0, 9.0),
+        row_modifier,
         RowSpec::new()
             .horizontal_arrangement(LinearArrangement::SpacedBy(10.0))
             .vertical_alignment(VerticalAlignment::CenterVertically),
@@ -700,6 +791,46 @@ fn DialogRow(
                                     },
                                 );
                             } else {
+                                if let Some(thumb) = dlg_bot
+                                    .preview_thumb_bytes
+                                    .clone()
+                                    .filter(|bytes| !bytes.is_empty())
+                                {
+                                    let thumb_key = content_image_key("dialog-preview", &thumb);
+                                    let request = ImageRequest::bytes(thumb_key, thumb.to_arc());
+                                    let thumb_tag =
+                                        format!("dialog-preview-thumb-{}", dlg_bot.id.stable_key());
+                                    AsyncImage(
+                                        request,
+                                        None,
+                                        Modifier::empty()
+                                            .size_points(16.0, 16.0)
+                                            .rounded_corners(4.0)
+                                            .clip_to_bounds()
+                                            .test_tag(thumb_tag),
+                                        ContentScale::Crop,
+                                        move || {
+                                            Box(
+                                                Modifier::empty()
+                                                    .size_points(16.0, 16.0)
+                                                    .background(palette.surface)
+                                                    .rounded_corners(4.0),
+                                                BoxSpec::new(),
+                                                || {},
+                                            );
+                                        },
+                                        move |_| {
+                                            Box(
+                                                Modifier::empty()
+                                                    .size_points(16.0, 16.0)
+                                                    .background(palette.surface)
+                                                    .rounded_corners(4.0),
+                                                BoxSpec::new(),
+                                                || {},
+                                            );
+                                        },
+                                    );
+                                }
                                 TextWithOptions(
                                     dlg_bot.preview.clone(),
                                     Modifier::empty().weight(1.0),
@@ -778,7 +909,7 @@ fn DialogRow(
                     );
                 },
             );
-            if is_drop_hover {
+            if drop_hover {
                 Box(
                     Modifier::empty()
                         .background(palette.accent)

@@ -1127,6 +1127,7 @@ pub(crate) fn append_message(
         active.include(msg.id);
     }
     let preview = message_preview(&msg);
+    let preview_thumb_bytes = crate::updates::message_preview_thumb(&msg);
     let date = msg.date;
     let time_label = msg.time_label.clone();
     let viewing = c.viewing_message(chat, topic, msg.id);
@@ -1155,6 +1156,7 @@ pub(crate) fn append_message(
         dialog.muted = dialog_muted;
         if date >= dialog.last_date {
             dialog.preview = preview;
+            dialog.preview_thumb_bytes = preview_thumb_bytes;
             dialog.last_date = date;
             dialog.time_label = time_label;
         }
@@ -1172,6 +1174,7 @@ pub(crate) fn append_message(
                 title,
                 username: None,
                 preview,
+                preview_thumb_bytes,
                 time_label,
                 last_date: date,
                 unread_count: u32::from(should_bump_unread),

@@ -193,3 +193,86 @@ fn stale_refresh_cannot_undo_a_pending_unread_mark() {
     app.client.tick();
     check(&app, true);
 }
+
+#[test]
+fn dialog_preview_thumbnail_populates_from_photo_and_clears_on_newer_text_message() {
+    let mut app = SignedIn::new(|query| {
+        if let Ok(req) = functions::messages::GetDialogs::from_bytes(query)
+            && req.folder_id != Some(1)
+        {
+            let mut page = forum_dialogs();
+            if let enums::Dialog::Dialog(dialog) = &mut page.dialogs[0] {
+                dialog.folder_id = None;
+            }
+            if let enums::Message::Message(msg) = &mut page.messages[0] {
+                msg.message = "Sunset photo".to_owned();
+                msg.media = Some(enums::MessageMedia::Photo(types::MessageMediaPhoto {
+                    spoiler: false,
+                    live_photo: false,
+                    photo: Some(enums::Photo::Photo(Box::new(types::Photo {
+                        has_stickers: false,
+                        id: 501,
+                        access_hash: 1,
+                        file_reference: vec![1],
+                        date: 1_700_000_000,
+                        sizes: vec![enums::PhotoSize::PhotoStrippedSize(
+                            types::PhotoStrippedSize {
+                                r#type: "i".to_owned(),
+                                bytes: vec![1, 16, 16, 0, 0],
+                            },
+                        )],
+                        video_sizes: None,
+                        dc_id: 2,
+                    }))),
+                    ttl_seconds: None,
+                    video: None,
+                }));
+            }
+            return Reply::Result(page.to_bytes());
+        }
+        Reply::Silence
+    });
+    app.client.dispatch(ClientCommand::OpenChat(None));
+    app.client.tick();
+
+    let thumb = app
+        .client
+        .snapshot_ref()
+        .dialogs
+        .iter()
+        .find(|d| d.id == CHAT)
+        .expect("dialog row")
+        .preview_thumb_bytes
+        .clone();
+    let bytes = thumb.expect("photo dialog must populate inline preview thumbnail");
+    assert!(
+        bytes.starts_with(&[0xFF, 0xD8]),
+        "expanded stripped preview thumbnail should be a JPEG"
+    );
+
+    let newer_text = super::forum::message(41, 41, "Plain text follow-up", Some(9));
+    app.deliver(
+        types::UpdateShort {
+            update: enums::Update::NewChannelMessage(types::UpdateNewChannelMessage {
+                message: newer_text,
+                pts: 2,
+                pts_count: 1,
+            }),
+            date: 41,
+        }
+        .to_bytes(),
+    );
+    let after = app
+        .client
+        .snapshot_ref()
+        .dialogs
+        .iter()
+        .find(|d| d.id == CHAT)
+        .expect("dialog row")
+        .clone();
+    assert_eq!(after.preview, "Plain text follow-up");
+    assert!(
+        after.preview_thumb_bytes.is_none(),
+        "newer plain text message must clear the stale photo mini-thumbnail"
+    );
+}

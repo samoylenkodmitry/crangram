@@ -151,18 +151,78 @@ impl GlassTint {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Configurable quick action triggered by swiping a chat row horizontally.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ChatSwipeAction {
+    /// Mark chat read or unread.
+    ReadUnread,
+    /// Move chat into or out of the Archived Chats folder.
+    Archive,
+    /// Toggle notifications mute for the chat.
+    Mute,
+    /// Pin or unpin the chat in its folder.
+    Pin,
+    /// Disable swipe action in this direction.
+    Off,
+}
+
+impl ChatSwipeAction {
+    pub(crate) const ALL: [Self; 5] = [
+        Self::ReadUnread,
+        Self::Archive,
+        Self::Mute,
+        Self::Pin,
+        Self::Off,
+    ];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::ReadUnread => "Read / Unread",
+            Self::Archive => "Archive",
+            Self::Mute => "Mute",
+            Self::Pin => "Pin",
+            Self::Off => "Off",
+        }
+    }
+
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::ReadUnread => "read",
+            Self::Archive => "archive",
+            Self::Mute => "mute",
+            Self::Pin => "pin",
+            Self::Off => "off",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Appearance {
     pub(crate) backdrop: Backdrop,
     pub(crate) tint: GlassTint,
+    pub(crate) swipe_right: ChatSwipeAction,
+    pub(crate) swipe_left: ChatSwipeAction,
+}
+
+impl Default for Appearance {
+    fn default() -> Self {
+        Self {
+            backdrop: Backdrop::default(),
+            tint: GlassTint::default(),
+            swipe_right: ChatSwipeAction::ReadUnread,
+            swipe_left: ChatSwipeAction::Archive,
+        }
+    }
 }
 
 impl Appearance {
     fn to_text(self) -> String {
         format!(
-            "backdrop = {}\ntint = {}\n",
+            "backdrop = {}\ntint = {}\nswipe_right = {}\nswipe_left = {}\n",
             self.backdrop.key(),
-            self.tint.key()
+            self.tint.key(),
+            self.swipe_right.key(),
+            self.swipe_left.key(),
         )
     }
 
@@ -182,6 +242,22 @@ impl Appearance {
                         .into_iter()
                         .find(|known| known.key() == value);
                     read.tint = known.unwrap_or_default();
+                }
+                "swipe_right" => {
+                    if let Some(known) = ChatSwipeAction::ALL
+                        .into_iter()
+                        .find(|known| known.key() == value)
+                    {
+                        read.swipe_right = known;
+                    }
+                }
+                "swipe_left" => {
+                    if let Some(known) = ChatSwipeAction::ALL
+                        .into_iter()
+                        .find(|known| known.key() == value)
+                    {
+                        read.swipe_left = known;
+                    }
                 }
                 _ => {}
             }
