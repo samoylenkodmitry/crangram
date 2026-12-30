@@ -948,6 +948,7 @@ dependencies = [
  "log",
  "png",
  "pollster",
+ "serde_json",
  "tempfile",
 ]
 

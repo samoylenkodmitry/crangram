@@ -348,13 +348,14 @@ fn mini_app_webview_js_bridge_handles_bidirectional_telegram_webapp_protocol() {
         "clicking native Back button must send back_button_pressed, got: {js_sent:?}"
     );
 
-    // 5. Incoming web_app_setup_main_button renders native CTA; clicking sends main_button_pressed.
+    // 5. Incoming web_app_setup_main_button decodes UTF-16 JSON surrogate pairs (non-BMP emoji),
+    // renders the native CTA, and clicking sends main_button_pressed.
     assert!(host.dispatch(
         view_id,
-        r#"message:{"eventType":"web_app_setup_main_button","eventData":"{\"is_visible\":true,\"is_active\":true,\"text\":\"Submit Order\"}"}"#
+        r#"message:{"eventType":"web_app_setup_main_button","eventData":"{\"is_visible\":true,\"is_active\":true,\"text\":\"\\uD83D\\uDE80 Submit Order\"}"}"#
     ));
     robot.wait_for_motion();
-    robot.find_by_text("Submit Order").assert_exists();
+    robot.find_by_text("🚀 Submit Order").assert_exists();
     assert!(robot.find_by_tag("mini-app-main-btn").click());
     robot.wait_for_motion();
     js_sent.clear();
@@ -366,7 +367,44 @@ fn mini_app_webview_js_bridge_handles_bidirectional_telegram_webapp_protocol() {
         "clicking native Main button must send main_button_pressed, got: {js_sent:?}"
     );
 
-    // 6. Incoming web_app_open_tg_link & web_app_close dispatch client commands.
+    // 6. Resizing to a short/narrow viewport constrains the WebView slot and emits viewport_changed
+    // with the actual laid-out height (not a fixed 280/420), both on resize and on web_app_expand.
+    robot.set_viewport(320, 420);
+    robot.wait_for_motion();
+    let resized_views = host.layout(robot.shell_mut().layout_tree());
+    assert_eq!(resized_views.len(), 1);
+    let constrained_h = resized_views[0].bounds.height.round() as i64;
+    assert!(
+        constrained_h < 280,
+        "expected WebView height constrained below 280 on 320x420 viewport, got {constrained_h}"
+    );
+    js_sent.clear();
+    host.drain_commands(view_id, |script| js_sent.push(script.to_owned()));
+    let expected_resize = format!("\"height\":{constrained_h}");
+    assert!(
+        js_sent.iter().any(|s| s.contains("\"viewport_changed\"")
+            && s.contains(&expected_resize)
+            && s.contains("\"is_expanded\":false")),
+        "resizing viewport must emit viewport_changed with actual height {constrained_h}, got: {js_sent:?}"
+    );
+
+    // Expanding while constrained must still report the real constrained height alongside is_expanded:true.
+    assert!(host.dispatch(view_id, r#"message:{"eventType":"web_app_expand"}"#));
+    robot.wait_for_motion();
+    let expanded_views = host.layout(robot.shell_mut().layout_tree());
+    let expanded_h = expanded_views[0].bounds.height.round() as i64;
+    assert_eq!(expanded_h, constrained_h);
+    js_sent.clear();
+    host.drain_commands(view_id, |script| js_sent.push(script.to_owned()));
+    let expected_expand = format!("\"height\":{expanded_h}");
+    assert!(
+        js_sent.iter().any(|s| s.contains("\"viewport_changed\"")
+            && s.contains(&expected_expand)
+            && s.contains("\"is_expanded\":true")),
+        "expanding on constrained viewport must emit actual height {expanded_h} and is_expanded:true, got: {js_sent:?}"
+    );
+
+    // 7. Incoming web_app_open_tg_link & web_app_close dispatch client commands.
     assert!(host.dispatch(
         view_id,
         r#"message:{"eventType":"web_app_open_tg_link","eventData":"{\"path_full\":\"/leetcode_daily\"}"}"#
