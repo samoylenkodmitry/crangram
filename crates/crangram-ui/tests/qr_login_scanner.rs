@@ -58,16 +58,8 @@ fn settings_qr_scanner_decodes_live_nv12_camera_frame_and_approves_login_token()
     snap.active_chat = None;
     snap.profile = Some(AccountProfile {
         user_id: 5,
-        first_name: "Dmitry".into(),
-        last_name: String::new(),
-        username: Some("notmyname2".into()),
-        phone: None,
-        dc_id: 2,
-        environment: "Production".into(),
-        secret_chat_count: 0,
-        cached_blobs: 0,
-        push_status: "Inactive".into(),
-        avatar_bytes: None,
+        first_name: "Test".into(),
+        ..AccountProfile::default()
     });
 
     let commands = Rc::new(RefCell::new(Vec::new()));
