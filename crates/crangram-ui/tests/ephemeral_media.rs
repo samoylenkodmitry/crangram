@@ -7,7 +7,7 @@ use std::{cell::RefCell, rc::Rc};
 mod support;
 
 use crangram_client::{
-    ChatId, ChatMessage, ClientCommand, DeliveryState, EphemeralMediaKind, EphemeralMediaLifecycle,
+    ChatMessage, ClientCommand, DeliveryState, EphemeralMediaKind, EphemeralMediaLifecycle,
     EphemeralMediaMode, EphemeralMediaSummary, EphemeralMediaViewer, MessageAttachment,
     SharedBytes,
 };
