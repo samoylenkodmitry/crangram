@@ -4,8 +4,8 @@
 use std::sync::Arc;
 
 use crangram_client::{
-    AutoDownloadRuleSet, DataUsageCounters, DataUsageSettingsState, FILE_LIMIT_PRESETS,
-    NetworkKind, PHOTO_LIMIT_PRESETS, VIDEO_LIMIT_PRESETS, format_byte_size,
+    AutoDownloadRuleSet, CacheRetention, DataUsageCounters, DataUsageSettingsState,
+    FILE_LIMIT_PRESETS, NetworkKind, PHOTO_LIMIT_PRESETS, VIDEO_LIMIT_PRESETS, format_byte_size,
 };
 use cranpose::{
     liquid::LiquidTheme,
@@ -164,6 +164,9 @@ fn DataUsageDialogBody(
                                         vm,
                                         palette,
                                     );
+
+                                    GlassHairline(palette, 2.0, 2.0);
+                                    CacheRetentionSection(st.cache_retention, vm, palette);
 
                                     GlassHairline(palette, 2.0, 2.0);
                                     DataUsageTotalsSection(
@@ -388,6 +391,65 @@ fn AutoDownloadRulesSection(
                     .fill_max_width()
                     .test_tag("data-autodl-save"),
                 move || vm.get().on_save_rules(network, draft.get()),
+            );
+        },
+    );
+}
+
+#[composable]
+fn CacheRetentionSection(
+    active: CacheRetention,
+    vm: Handle<DataUsageViewModel>,
+    palette: CrangramPalette,
+) {
+    Column(
+        Modifier::empty()
+            .fill_max_width()
+            .test_tag("data-cache-retention-section"),
+        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(6.0)),
+        move || {
+            Text(
+                format!("Keep Cached Media: {}", active.label()),
+                Modifier::empty().test_tag("data-cache-retention-label"),
+                text_style(13.5, FontWeight::BOLD, palette.text_primary),
+            );
+            Row(
+                Modifier::empty().fill_max_width(),
+                RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(6.0)),
+                move || {
+                    for (retention, tag) in [
+                        (CacheRetention::OneDay, "data-cache-retention-1d"),
+                        (CacheRetention::OneWeek, "data-cache-retention-1w"),
+                        (CacheRetention::OneMonth, "data-cache-retention-1m"),
+                        (CacheRetention::Forever, "data-cache-retention-forever"),
+                    ] {
+                        let selected = active == retention;
+                        PillButton(
+                            retention.label().to_owned(),
+                            if selected {
+                                palette.accent
+                            } else {
+                                palette.surface
+                            },
+                            if selected {
+                                palette.text_on_accent
+                            } else {
+                                palette.text_primary
+                            },
+                            Modifier::empty().weight(1.0).test_tag(tag),
+                            move || vm.get().on_set_cache_retention(retention),
+                        );
+                    }
+                },
+            );
+            PillButton(
+                "Clean Expired Cache Now".to_owned(),
+                palette.surface,
+                palette.accent_text,
+                Modifier::empty()
+                    .fill_max_width()
+                    .test_tag("data-cache-prune-now"),
+                move || vm.get().on_prune_expired_cache(),
             );
         },
     );

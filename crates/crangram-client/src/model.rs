@@ -4113,6 +4113,10 @@ pub enum ClientCommand {
     },
     /// Resets all persisted local data usage totals to zero.
     ResetDataUsage,
+    /// Updates the automatic age-based eviction policy for locally cached media and prunes old blobs.
+    SetCacheRetention(crate::CacheRetention),
+    /// Immediately prunes locally cached media blobs older than the active retention window.
+    PruneExpiredCache,
     /// Adds a validated MTProto or SOCKS5 proxy configuration (`X05`).
     AddProxy(crate::ProxyDraft),
     /// Removes a saved proxy configuration by local ID.

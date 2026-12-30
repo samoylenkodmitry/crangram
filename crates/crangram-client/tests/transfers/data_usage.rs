@@ -164,3 +164,37 @@ fn data_usage_totals_encode_decode_format_and_reset_cleanly() {
                 .is_some_and(|m| m.contains("reset"))
     }));
 }
+
+#[test]
+fn cache_retention_prunes_expired_media_blobs_and_preserves_recent_ones() {
+    use crangram_client::{
+        CacheRetention,
+        storage::{load_media, record_media_timestamp, save_media},
+    };
+
+    let mut s = SignedIn::new(|_| Reply::Silence);
+    let now = cranpose_services::unix_time_ms() / 1000;
+
+    save_media("retention_old_blob", b"old-payload").expect("save old");
+    record_media_timestamp("retention_old_blob", now.saturating_sub(3 * 86_400));
+    save_media("retention_fresh_blob", b"fresh-payload").expect("save fresh");
+    record_media_timestamp("retention_fresh_blob", now.saturating_sub(60));
+
+    s.client
+        .dispatch(ClientCommand::SetCacheRetention(CacheRetention::OneDay));
+    assert!(s.tick_until(|c| {
+        let st = &c.snapshot_ref().data_usage;
+        st.cache_retention == CacheRetention::OneDay && st.last_pruned_count >= 1
+    }));
+
+    assert_eq!(
+        load_media("retention_old_blob").expect("read old"),
+        None,
+        "media older than 1 day must be evicted"
+    );
+    assert_eq!(
+        load_media("retention_fresh_blob").expect("read fresh"),
+        Some(b"fresh-payload".to_vec()),
+        "recent media within 1 day must be preserved"
+    );
+}
