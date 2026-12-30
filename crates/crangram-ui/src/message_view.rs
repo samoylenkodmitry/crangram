@@ -4255,18 +4255,32 @@ pub(crate) fn ComposerArea(
                     .vertical_scroll(scroll, false),
                     ColumnSpec::new(),
                     move || {
-                        ComposerFormatStrip(
-                            composer_state,
-                            delivery_mode,
-                            can_schedule.then(|| {
-                                IdCallback::new(move |ts| {
-                                    vm.get().on_schedule_at(ts);
-                                    show_attach.set(false);
-                                })
-                            }),
-                            Callback::new(move || vm.get().on_toggle_silent_send()),
-                            palette,
-                        );
+                        let expiry = vm
+                            .get()
+                            .ephemeral_mode()
+                            .collectAsStateWithLifecycle()
+                            .get();
+                        let private_chat = schedule_enabled && matches!(chat_id, ChatId::User(_));
+                        let disappearing = private_chat && expiry.is_ephemeral();
+                        if !disappearing {
+                            ComposerFormatStrip(
+                                composer_state,
+                                delivery_mode,
+                                can_schedule.then(|| {
+                                    IdCallback::new(move |ts| {
+                                        vm.get().on_schedule_at(ts);
+                                        show_attach.set(false);
+                                    })
+                                }),
+                                Callback::new(move || vm.get().on_toggle_silent_send()),
+                                palette,
+                            );
+                        }
+                        if disappearing
+                            && let crangram_client::EphemeralMediaMode::TimedSecs(seconds) = expiry
+                        {
+                            crate::ephemeral_media_view::PhotoExpirySlider(vm, seconds);
+                        }
                         let paste_menu_ctx = PasteContext {
                             chat_id,
                             scope,
@@ -4282,7 +4296,7 @@ pub(crate) fn ComposerArea(
                                 .main_axis_spacing(8.0)
                                 .cross_axis_spacing(8.0),
                             move || {
-                                if can_schedule {
+                                if !disappearing && can_schedule {
                                     PillButton(
                                         "Pick date".into(),
                                         palette.accent_soft,
@@ -4294,7 +4308,7 @@ pub(crate) fn ComposerArea(
                                         },
                                     );
                                 }
-                                if can_schedule && when_online {
+                                if !disappearing && can_schedule && when_online {
                                     PillButton(
                                         "When online".into(),
                                         palette.accent_soft,
@@ -4307,7 +4321,7 @@ pub(crate) fn ComposerArea(
                                         },
                                     );
                                 }
-                                if schedule_enabled && !chat_id.is_secret() {
+                                if !disappearing && schedule_enabled && !chat_id.is_secret() {
                                     PillButton(
                                         "Scheduled".into(),
                                         palette.accent_soft,
@@ -4319,19 +4333,15 @@ pub(crate) fn ComposerArea(
                                         },
                                     );
                                 }
-                                if matches!(chat_id, ChatId::User(_)) {
-                                    let eph_mode = vm
-                                        .get()
-                                        .ephemeral_mode()
-                                        .collectAsStateWithLifecycle()
-                                        .get();
-                                    crate::ephemeral_media_view::EphemeralComposerChip(
-                                        eph_mode,
-                                        palette,
-                                        Callback::new(move || {
-                                            vm.get().on_cycle_ephemeral_mode();
-                                        }),
+                                if private_chat
+                                    && (delivery_mode == SendDeliveryMode::Normal || disappearing)
+                                {
+                                    crate::ephemeral_media_view::PhotoExpiryChoices(
+                                        vm, expiry, palette,
                                     );
+                                }
+                                if disappearing && delivery_mode != SendDeliveryMode::Normal {
+                                    return;
                                 }
                                 AttachmentAction(
                                     IconKind::Photo,
@@ -4346,6 +4356,10 @@ pub(crate) fn ComposerArea(
                                         vm.get().on_pick_attachment(chat_id, AttachmentKind::Media);
                                     },
                                 );
+                                // No file, editor or album route may silently drop expiry.
+                                if disappearing {
+                                    return;
+                                }
                                 if !chat_id.is_secret() {
                                     Box(
                                         Modifier::empty().test_tag("composer-attach-album"),
@@ -5066,11 +5080,7 @@ fn RecordingBar(
                         );
                     }
                     if matches!(chat_id, ChatId::User(_)) {
-                        let eph_mode = vm
-                            .get()
-                            .ephemeral_mode()
-                            .collectAsStateWithLifecycle()
-                            .get();
+                        let eph_mode = vm.get().voice_expiry().collectAsStateWithLifecycle().get();
                         crate::ephemeral_media_view::EphemeralVoiceTogglePill(
                             eph_mode,
                             palette,

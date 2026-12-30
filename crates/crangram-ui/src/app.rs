@@ -447,9 +447,13 @@ fn AuthorizedShell(
                 return;
             }
             let kind = options.kind;
+            let private_photo = matches!(destination, AttachmentTarget::Disappearing(..));
             pick_target.set(Some((destination, options)));
             let picker = FilePickerOptions::default();
             attachment.launch(match kind {
+                AttachmentKind::Media if private_photo => picker
+                    .with_title("Choose disappearing photo")
+                    .with_filter(FileFilter::new("Photos", &["jpg", "jpeg", "png", "webp"])),
                 AttachmentKind::Media => {
                     picker
                         .with_title("Choose photo")

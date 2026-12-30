@@ -184,6 +184,8 @@ pub enum EphemeralVideoShape {
 /// Request payload for [`crate::ClientCommand::SendEphemeralMedia`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EphemeralMediaSend {
+    /// Reply and optional excerpt selected before opening the picker.
+    pub reply: Option<crate::AttachmentReply>,
     /// Target private cloud chat.
     pub chat: ChatId,
     /// Original file name.

@@ -10,8 +10,8 @@ use std::{
 use coroflow::{FlowExt, MainScope, MutableStateFlow, SharingStarted, StateFlow, combine4};
 use crangram_client::{
     ChatQuery, ConnectionStatus, DiscussionAction, DiscussionTarget, EffectsDiceEmojiState,
-    EphemeralMediaMode, EphemeralMediaSend, EphemeralMediaViewer, EphemeralVideoShape, Posting,
-    RichText, ScheduledAction, ScheduledSend, SearchFilters,
+    EphemeralMediaMode, EphemeralMediaViewer, Posting, RichText, ScheduledAction, ScheduledSend,
+    SearchFilters,
     client::{DispatchFeedback, DraftTarget},
     model::{
         ChatId, ClientCommand, DialogSummary, ExpressionPickerState, FileProgress, GalleryPhoto,
@@ -148,6 +148,7 @@ pub(crate) struct ChatViewModel {
     last_typing_sent: RefCell<Option<(ChatId, i64)>>,
     pasted_rich: RefCell<Option<RichText>>,
     ephemeral_mode: MutableStateFlow<EphemeralMediaMode>,
+    voice_expiry: MutableStateFlow<EphemeralMediaMode>,
     _scope: MainScope,
 }
 
@@ -275,6 +276,7 @@ impl ChatViewModel {
             last_typing_sent: RefCell::new(None),
             pasted_rich: RefCell::new(None),
             ephemeral_mode: MutableStateFlow::new(EphemeralMediaMode::Standard),
+            voice_expiry: MutableStateFlow::new(EphemeralMediaMode::Standard),
             _scope: scope,
         }
     }
@@ -867,8 +869,25 @@ impl ChatViewModel {
         )
     }
 
-    pub(crate) fn on_pick_attachment(&self, chat: ChatId, kind: AttachmentKind) {
+    fn picked_attachment(
+        &self,
+        chat: ChatId,
+        kind: AttachmentKind,
+    ) -> (AttachmentTarget, crangram_client::AttachmentOptions) {
         let (target, options) = self.attachment(chat, kind);
+        let mode = self.ephemeral_mode.value();
+        if mode.is_ephemeral()
+            && matches!(target, AttachmentTarget::Chat(_))
+            && matches!(chat, ChatId::User(_))
+        {
+            return (AttachmentTarget::Disappearing(chat, mode), options);
+        }
+        (target, options)
+    }
+
+    pub(crate) fn on_pick_attachment(&self, chat: ChatId, kind: AttachmentKind) {
+        // The launcher can outlive this pane. Capture expiry before it suspends.
+        let (target, options) = self.picked_attachment(chat, kind);
         self.messages
             .send(AppEvent::PickAttachment(target, options));
     }
@@ -900,25 +919,10 @@ impl ChatViewModel {
         mime_type: String,
         bytes: Vec<u8>,
     ) {
-        let mode = self.ephemeral_mode.value();
-        if self.discussion_target.is_none()
-            && mode.is_ephemeral()
-            && matches!(chat, ChatId::User(_))
-        {
+        let (target, options) = self.picked_attachment(chat, AttachmentKind::Media);
+        if matches!(target, AttachmentTarget::Disappearing(..)) {
             self.ephemeral_mode.set(EphemeralMediaMode::Standard);
-            self.telegram
-                .dispatch(ClientCommand::SendEphemeralMedia(EphemeralMediaSend {
-                    chat,
-                    file_name,
-                    mime_type,
-                    bytes,
-                    caption: String::new(),
-                    mode,
-                    video_shape: EphemeralVideoShape::Standard,
-                }));
-            return;
         }
-        let (target, options) = self.attachment(chat, AttachmentKind::Media);
         self.telegram
             .dispatch(target.send(options, file_name, mime_type, bytes));
     }
@@ -1730,6 +1734,7 @@ impl ChatViewModel {
     }
 
     pub(crate) fn on_cancel_voice_recording(&self) {
+        self.voice_expiry.set(EphemeralMediaMode::Standard);
         self.telegram.dispatch(ClientCommand::CancelVoiceRecording);
     }
 
@@ -1770,9 +1775,9 @@ impl ChatViewModel {
             ));
             return;
         }
-        let mode = self.ephemeral_mode.value();
+        let mode = self.voice_expiry.value();
         if mode.is_ephemeral() && matches!(chat, ChatId::User(_)) {
-            self.ephemeral_mode.set(EphemeralMediaMode::Standard);
+            self.voice_expiry.set(EphemeralMediaMode::Standard);
             self.telegram
                 .dispatch(ClientCommand::StopAndSendEphemeralVoiceRecording { chat, mode });
             return;
@@ -2055,22 +2060,21 @@ impl ChatViewModel {
         self.ephemeral_mode.as_state_flow()
     }
 
-    pub(crate) fn on_cycle_ephemeral_mode(&self) {
-        let next = match self.ephemeral_mode.value() {
-            EphemeralMediaMode::Standard => EphemeralMediaMode::ViewOnce,
-            EphemeralMediaMode::ViewOnce => EphemeralMediaMode::TimedSecs(10),
-            EphemeralMediaMode::TimedSecs(_) => EphemeralMediaMode::Standard,
-        };
-        self.ephemeral_mode.set(next);
+    pub(crate) fn on_set_photo_expiry(&self, mode: EphemeralMediaMode) {
+        self.ephemeral_mode.set(mode);
+    }
+
+    pub(crate) fn voice_expiry(&self) -> StateFlow<EphemeralMediaMode> {
+        self.voice_expiry.as_state_flow()
     }
 
     pub(crate) fn on_toggle_ephemeral_voice_mode(&self) {
-        let next = if self.ephemeral_mode.value().is_ephemeral() {
+        let next = if self.voice_expiry.value().is_ephemeral() {
             EphemeralMediaMode::Standard
         } else {
             EphemeralMediaMode::ViewOnce
         };
-        self.ephemeral_mode.set(next);
+        self.voice_expiry.set(next);
     }
 
     pub(crate) fn on_open_ephemeral_media(&self, chat: ChatId, message_id: i64) {
