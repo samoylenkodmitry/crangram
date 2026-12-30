@@ -218,15 +218,26 @@ fn interactive_map_canvas_places_pin_zooms_and_searches_and_sends_nearby_venue()
     snap.dialogs[0].draft = None;
     snap.venue_search.lat = Some(48.8566);
     snap.venue_search.lon = Some(2.3522);
-    snap.venue_search.results = vec![VenueSearchResult {
-        title: "Cafe de Flore".into(),
-        address: "172 Bd Saint-Germain".into(),
-        lat: 48.854,
-        lon: 2.3325,
-        provider: "foursquare".into(),
-        venue_id: "flore-1".into(),
-        venue_type: "food/cafe".into(),
-    }];
+    snap.venue_search.results = vec![
+        VenueSearchResult {
+            title: "Cafe de Flore".into(),
+            address: "172 Bd Saint-Germain".into(),
+            lat: 48.854,
+            lon: 2.3325,
+            provider: "foursquare".into(),
+            venue_id: "flore-1".into(),
+            venue_type: "food/cafe".into(),
+        },
+        VenueSearchResult {
+            title: "Tokyo Tower".into(),
+            address: "4 Chome-2-8 Shibakoen".into(),
+            lat: 35.6586,
+            lon: 139.7454,
+            provider: "foursquare".into(),
+            venue_id: "tokyo-1".into(),
+            venue_type: "landmark".into(),
+        },
+    ];
 
     let commands = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&commands);
@@ -237,6 +248,11 @@ fn interactive_map_canvas_places_pin_zooms_and_searches_and_sends_nearby_venue()
     assert!(robot.find_by_tag("composer-attach-location").click());
     robot.wait_for_motion();
     robot.find_by_tag("location-map-canvas").assert_exists();
+    // In-viewport venue renders a marker on the map; far offscreen venue is clipped/omitted.
+    robot
+        .find_by_tag("location-map-venue-pin-0")
+        .assert_exists();
+    assert!(!robot.find_by_tag("location-map-venue-pin-1").exists());
 
     // Tapping on the map drops a movable pin and populates coordinates for submit & venue search.
     let map = robot

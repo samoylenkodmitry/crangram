@@ -9,10 +9,9 @@ use cranpose_services::unix_time_secs;
 
 use super::{PendingRpc, TelegramClient, format_rpc_error, random_i64, sync, tracked_rpc};
 use crate::{
-    ChatId, ContactShareDraft, DEFAULT_VENUE_SEARCH_USERNAME, DirtySlices, LiveLocationAction,
-    LocationShareDraft, LocationShareMode, MAX_LIVE_LOCATION_SECS, MIN_LIVE_LOCATION_SECS,
-    VenueSearchResult, VenueShareDraft, is_live_location_active, model::MessageAttachment,
-    validate_coordinates,
+    ChatId, ContactShareDraft, DirtySlices, LiveLocationAction, LocationShareDraft,
+    LocationShareMode, MAX_LIVE_LOCATION_SECS, MIN_LIVE_LOCATION_SECS, VenueSearchResult,
+    VenueShareDraft, is_live_location_active, model::MessageAttachment, validate_coordinates,
 };
 
 #[derive(Clone, Debug)]
@@ -168,8 +167,9 @@ pub(crate) fn handle_search_nearby_venues(
     }
     c.venue_search.loading = true;
     if let Some(bot) = c.venue_bot_user.clone() {
+        c.pending_venue_search = None;
         dispatch_inline_venue_query(c, seq, chat, bot, lat, lon, trimmed);
-    } else {
+    } else if let Some(username) = c.venue_search_username.clone() {
         c.pending_venue_search = Some(PendingVenueSearch {
             seq,
             chat,
@@ -177,24 +177,55 @@ pub(crate) fn handle_search_nearby_venues(
             lon,
             query: trimmed,
         });
-        let username = c
-            .venue_search_username
-            .clone()
-            .unwrap_or_else(|| DEFAULT_VENUE_SEARCH_USERNAME.to_owned());
-        let req = functions::contacts::ResolveUsername {
-            username,
-            referer: None,
-        };
-        if let Err(err) = tracked_rpc(
-            &mut c.link,
-            &mut c.pending_rpcs,
-            &req,
-            PendingRpc::ResolveVenueBot { seq },
-        ) {
-            c.venue_search.loading = false;
-            c.pending_venue_search = None;
-            c.venue_search.error = Some(err);
-        }
+        resolve_venue_bot(c, seq, username);
+    } else if !c.config_loaded && !c.config_failed {
+        c.pending_venue_search = Some(PendingVenueSearch {
+            seq,
+            chat,
+            lat,
+            lon,
+            query: trimmed,
+        });
+        super::transfers::request_config_if_needed(c);
+    } else {
+        c.venue_search.loading = false;
+        c.pending_venue_search = None;
+        c.venue_search.error = Some("Nearby place search is not configured by Telegram".into());
+    }
+    c.mark_dirty_slices(DirtySlices::MESSAGES);
+}
+
+fn resolve_venue_bot(c: &mut TelegramClient, seq: u64, username: String) {
+    let req = functions::contacts::ResolveUsername {
+        username,
+        referer: None,
+    };
+    if let Err(err) = tracked_rpc(
+        &mut c.link,
+        &mut c.pending_rpcs,
+        &req,
+        PendingRpc::ResolveVenueBot { seq },
+    ) {
+        c.venue_search.loading = false;
+        c.pending_venue_search = None;
+        c.venue_search.error = Some(err);
+    }
+}
+
+pub(crate) fn on_config_updated(c: &mut TelegramClient) {
+    let Some(pending) = c.pending_venue_search.as_ref() else {
+        return;
+    };
+    if pending.seq != c.venue_search_seq {
+        c.pending_venue_search = None;
+        return;
+    }
+    if let Some(username) = c.venue_search_username.clone() {
+        resolve_venue_bot(c, pending.seq, username);
+    } else {
+        c.pending_venue_search = None;
+        c.venue_search.loading = false;
+        c.venue_search.error = Some("Nearby place search is not configured by Telegram".into());
     }
     c.mark_dirty_slices(DirtySlices::MESSAGES);
 }
@@ -202,49 +233,54 @@ pub(crate) fn handle_search_nearby_venues(
 pub(crate) fn handle_clear_venue_search(c: &mut TelegramClient) {
     c.venue_search_seq = c.venue_search_seq.wrapping_add(1);
     c.pending_venue_search = None;
-    if !c.venue_search.results.is_empty()
-        || c.venue_search.loading
-        || c.venue_search.error.is_some()
-        || !c.venue_search.query.is_empty()
-    {
+    if c.venue_search != crate::VenueSearchState::default() {
         c.venue_search = crate::VenueSearchState::default();
         c.mark_dirty_slices(DirtySlices::MESSAGES);
     }
 }
 
 pub(crate) fn on_venue_bot_resolved(c: &mut TelegramClient, seq: u64, body: &[u8]) {
+    // Reject stale or canceled lookups before touching cached bot identity or pending state.
+    if seq != c.venue_search_seq {
+        return;
+    }
+    if !c
+        .pending_venue_search
+        .as_ref()
+        .is_some_and(|pending| pending.seq == seq)
+    {
+        return;
+    }
     let Ok(resolved) = types::contacts::ResolvedPeer::from_bytes(body) else {
-        if seq == c.venue_search_seq {
-            c.venue_search.loading = false;
-            c.pending_venue_search = None;
-            c.venue_search.error = Some("Failed to decode venue search bot".into());
-            c.mark_dirty_slices(DirtySlices::MESSAGES);
-        }
+        c.venue_search.loading = false;
+        c.pending_venue_search = None;
+        c.venue_search.error = Some("Failed to decode venue search bot".into());
+        c.mark_dirty_slices(DirtySlices::MESSAGES);
         return;
     };
-    let bot = resolved.users.iter().find_map(|u| match u {
-        enums::User::User(user) => Some(types::InputUser {
-            user_id: user.id,
-            access_hash: user.access_hash.unwrap_or(0),
+    let bot = match resolved.peer {
+        enums::Peer::User(peer_user) => resolved.users.iter().find_map(|u| match u {
+            enums::User::User(user) if user.id == peer_user.user_id && user.bot => {
+                user.access_hash.map(|access_hash| types::InputUser {
+                    user_id: user.id,
+                    access_hash,
+                })
+            }
+            _ => None,
         }),
-        enums::User::Empty(_) => None,
-    });
+        _ => None,
+    };
     let Some(bot) = bot else {
-        if seq == c.venue_search_seq {
-            c.venue_search.loading = false;
-            c.pending_venue_search = None;
-            c.venue_search.error = Some("Could not resolve venue search bot".into());
-            c.mark_dirty_slices(DirtySlices::MESSAGES);
-        }
+        c.venue_search.loading = false;
+        c.pending_venue_search = None;
+        c.venue_search.error = Some("Configured venue search peer is not a bot".into());
+        c.mark_dirty_slices(DirtySlices::MESSAGES);
         return;
     };
-    c.venue_bot_user = Some(bot.clone());
     let Some(pending) = c.pending_venue_search.take() else {
         return;
     };
-    if pending.seq != c.venue_search_seq {
-        return;
-    }
+    c.venue_bot_user = Some(bot.clone());
     dispatch_inline_venue_query(
         c,
         pending.seq,

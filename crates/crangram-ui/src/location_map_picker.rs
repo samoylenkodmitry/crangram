@@ -44,11 +44,22 @@ fn point_to_coords(pos: Point, size: Size, center: (f64, f64), zoom: u8) -> Opti
     Some((lat, lon))
 }
 
-fn coords_to_point(coords: (f64, f64), size: Size, center: (f64, f64), zoom: u8) -> Point {
+fn coords_to_point_in_bounds(
+    coords: (f64, f64),
+    size: Size,
+    center: (f64, f64),
+    zoom: u8,
+) -> Option<Point> {
+    if size.width <= 1.0 || size.height <= 1.0 {
+        return None;
+    }
     let (lat_span, lon_span) = map_spans(zoom);
-    let nx = ((coords.1 - center.1) / lon_span + 0.5).clamp(0.04, 0.96) as f32;
-    let ny = (0.5 - (coords.0 - center.0) / lat_span).clamp(0.08, 0.92) as f32;
-    Point::new(nx * size.width, ny * size.height)
+    let nx = (coords.1 - center.1) / lon_span + 0.5;
+    let ny = 0.5 - (coords.0 - center.0) / lat_span;
+    if !(0.0..=1.0).contains(&nx) || !(0.0..=1.0).contains(&ny) {
+        return None;
+    }
+    Some(Point::new(nx as f32 * size.width, ny as f32 * size.height))
 }
 
 fn write_coords(lat_field: TextFieldState, lon_field: TextFieldState, lat: f64, lon: f64) {
@@ -66,7 +77,10 @@ pub(crate) fn InteractiveMapPinCanvas(
     palette: CrangramPalette,
 ) {
     let zoom = rememberMutableStateOf(|| 10u8);
-    let center = rememberMutableStateOf(|| (0.0f64, 0.0f64));
+    let initial_center = pin
+        .or_else(|| venues.first().map(|v| (v.lat, v.lon)))
+        .unwrap_or((0.0f64, 0.0f64));
+    let center = rememberMutableStateOf(|| initial_center);
     let canvas_size = rememberMutableStateOf(|| Size::ZERO);
 
     let current_zoom = zoom.get();
@@ -93,7 +107,7 @@ pub(crate) fn InteractiveMapPinCanvas(
     };
     let pin_color = palette.danger_red;
     let accent = palette.accent;
-    let venues_draw = Arc::clone(&venues);
+    let venues_overlay = Arc::clone(&venues);
 
     Box(
         Modifier::empty()
@@ -144,31 +158,37 @@ pub(crate) fn InteractiveMapPinCanvas(
                         Stroke::new(1.0),
                     );
                 }
-                // Draw nearby venue pins.
-                for venue in venues_draw.iter().take(12) {
-                    let pt =
-                        coords_to_point((venue.lat, venue.lon), sz, current_center, current_zoom);
-                    scope.draw_circle(Brush::solid(accent), pt, 4.0);
-                }
-                // Draw active movable pin or subtle center crosshair.
+                // Draw active movable pin when within viewport, or subtle center crosshair.
                 if let Some(coords) = pin {
-                    let pt = coords_to_point(coords, sz, current_center, current_zoom);
-                    if live_mode {
-                        let halo = Color(accent.0, accent.1, accent.2, 0.28);
-                        scope.draw_circle(Brush::solid(halo), pt, 20.0);
-                        scope.draw_circle_stroked(Brush::solid(accent), pt, 20.0, Stroke::new(1.5));
+                    if let Some(pt) =
+                        coords_to_point_in_bounds(coords, sz, current_center, current_zoom)
+                    {
+                        if live_mode {
+                            let halo = Color(accent.0, accent.1, accent.2, 0.28);
+                            scope.draw_circle(Brush::solid(halo), pt, 20.0);
+                            scope.draw_circle_stroked(
+                                Brush::solid(accent),
+                                pt,
+                                20.0,
+                                Stroke::new(1.5),
+                            );
+                        }
+                        scope.draw_circle(
+                            Brush::solid(Color::from_rgba_u8(0, 0, 0, 72)),
+                            Point::new(pt.x, pt.y + 8.0),
+                            6.0,
+                        );
+                        scope.draw_circle(
+                            Brush::solid(pin_color),
+                            Point::new(pt.x, pt.y - 4.0),
+                            8.5,
+                        );
+                        scope.draw_circle(
+                            Brush::solid(Color::WHITE),
+                            Point::new(pt.x, pt.y - 4.0),
+                            3.2,
+                        );
                     }
-                    scope.draw_circle(
-                        Brush::solid(Color::from_rgba_u8(0, 0, 0, 72)),
-                        Point::new(pt.x, pt.y + 8.0),
-                        6.0,
-                    );
-                    scope.draw_circle(Brush::solid(pin_color), Point::new(pt.x, pt.y - 4.0), 8.5);
-                    scope.draw_circle(
-                        Brush::solid(Color::WHITE),
-                        Point::new(pt.x, pt.y - 4.0),
-                        3.2,
-                    );
                 } else {
                     let mid = Point::new(sz.width * 0.5, sz.height * 0.5);
                     scope.draw_rect_at(
@@ -228,6 +248,30 @@ pub(crate) fn InteractiveMapPinCanvas(
             }),
         BoxSpec::new(),
         move || {
+            let measured = canvas_size.get();
+            for (idx, venue) in venues_overlay.iter().take(12).enumerate() {
+                let Some(pt) = coords_to_point_in_bounds(
+                    (venue.lat, venue.lon),
+                    measured,
+                    current_center,
+                    current_zoom,
+                ) else {
+                    continue;
+                };
+                let (vlat, vlon) = (venue.lat, venue.lon);
+                Box(
+                    Modifier::empty()
+                        .align(Alignment::TOP_START)
+                        .offset((pt.x - 5.0).round(), (pt.y - 5.0).round())
+                        .size_points(10.0, 10.0)
+                        .rounded_corners(5.0)
+                        .background(palette.accent)
+                        .test_tag(format!("location-map-venue-pin-{idx}"))
+                        .clickable(move |_: Point| write_coords(lat_field, lon_field, vlat, vlon)),
+                    BoxSpec::new(),
+                    || {},
+                );
+            }
             let status_label = match pin {
                 Some((lat, lon)) => format!("{lat:.4}, {lon:.4} · z{current_zoom}"),
                 None => format!("Tap or drag map to place pin · z{current_zoom}"),

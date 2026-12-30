@@ -353,10 +353,9 @@ pub use invite_links::{
     JoinRequestDecision, PendingJoinRequestView,
 };
 pub use location_contact::{
-    ContactShareDraft, DEFAULT_VENUE_SEARCH_USERNAME, LiveLocationAction, LocationShareDraft,
-    LocationShareMode, MAX_LIVE_LOCATION_SECS, MIN_LIVE_LOCATION_SECS, VenueSearchResult,
-    VenueSearchState, VenueShareDraft, is_live_location_active, live_location_deadline,
-    validate_coordinates,
+    ContactShareDraft, LiveLocationAction, LocationShareDraft, LocationShareMode,
+    MAX_LIVE_LOCATION_SECS, MIN_LIVE_LOCATION_SECS, VenueSearchResult, VenueSearchState,
+    VenueShareDraft, is_live_location_active, live_location_deadline, validate_coordinates,
 };
 pub use member_actions::{
     GroupMemberEntry, GroupMemberRole, InvitePrivacyRestriction, MemberActionsState,

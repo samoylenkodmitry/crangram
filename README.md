@@ -723,7 +723,7 @@ This audit compares **573 individual behaviors** in [Telegram’s official apps]
 | Send a fixed location | Tested | The form validates coordinates. | [UI](crates/crangram-ui/tests/location_contact.rs) |
 | Update a live location | Tested | New coordinates update the original message. | [UI](crates/crangram-ui/tests/live_location_expiry.rs) |
 | Stop or extend a live share | Tested | The card reflects expiry without waiting for a network event. | [UI](crates/crangram-ui/tests/live_location_expiry.rs) · [Client](crates/crangram-client/tests/transfers/location_contact.rs) |
-| Pick a location on a map | Tested | The picker provides an interactive zoomable map canvas with tap/drag pin placement synced with the coordinate inputs. | [UI](crates/crangram-ui/tests/location_contact.rs) |
+| Pick a location on a map | Partial | The picker provides an interactive zoomable coordinate-grid canvas with tap/drag pin placement synced with the coordinate inputs, without geographic map tiles yet. | [UI](crates/crangram-ui/tests/location_contact.rs) |
 | Search nearby places | Tested | The location picker searches nearby places via Telegram's configured venue bot (`messages.getInlineBotResults` with `geo_point`) and sends `InputMediaVenue` cards. | [UI](crates/crangram-ui/tests/location_contact.rs) · [Client](crates/crangram-client/tests/transfers/location_contact.rs) |
 | Keep live position current in the background | Gap | Manual updates need a platform location stream and permission lifecycle. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
 | Set an arrival or proximity alert | Unverified | Check radius changes, cancellation and expiry. | — |

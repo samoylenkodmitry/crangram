@@ -6,8 +6,6 @@ use crate::ChatId;
 pub const MIN_LIVE_LOCATION_SECS: i32 = 60;
 /// Maximum Telegram live-location duration in seconds (24 hours).
 pub const MAX_LIVE_LOCATION_SECS: i32 = 86_400;
-/// Default Telegram inline venue search bot username when `help.getConfig` omits one.
-pub const DEFAULT_VENUE_SEARCH_USERNAME: &str = "foursquare";
 
 /// One nearby place returned by Telegram's inline venue search bot (`messages.getInlineBotResults`).
 #[derive(Clone, Debug, PartialEq)]
