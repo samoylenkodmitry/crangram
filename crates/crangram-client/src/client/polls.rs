@@ -90,16 +90,26 @@ pub(crate) fn handle_create_poll(c: &mut TelegramClient, draft: PollDraft) {
         None => (None, None),
     };
 
+    let (description_text, description_entities) = match validated.description {
+        Some(raw) => {
+            let parsed = parse_markdown(&raw);
+            let entities = encode_entities(&parsed.text, &parsed.entities);
+            let entities = (!entities.is_empty()).then_some(entities);
+            (parsed.text, entities)
+        }
+        None => (String::new(), None),
+    };
+
     let poll = types::Poll {
         id: 0,
         closed: false,
         public_voters: validated.public_voters,
         multiple_choice: validated.multiple_choice,
         quiz: validated.quiz,
-        open_answers: false,
-        revoting_disabled: false,
-        shuffle_answers: false,
-        hide_results_until_close: false,
+        open_answers: validated.open_answers,
+        revoting_disabled: validated.revoting_disabled,
+        shuffle_answers: validated.shuffle_answers,
+        hide_results_until_close: validated.hide_results_until_close,
         creator: true,
         subscribers_only: false,
         question: types::TextWithEntities {
@@ -107,15 +117,22 @@ pub(crate) fn handle_create_poll(c: &mut TelegramClient, draft: PollDraft) {
             entities: question_entities,
         },
         answers,
-        close_period: None,
+        close_period: validated.close_period_secs,
         close_date: None,
         countries_iso2: None,
         hash: 0,
     };
 
+    let correct_answers = (!validated.correct_options.is_empty()).then(|| {
+        validated
+            .correct_options
+            .iter()
+            .map(|&idx| idx as i32)
+            .collect()
+    });
     let media = enums::InputMedia::Poll(Box::new(types::InputMediaPoll {
         poll,
-        correct_answers: validated.correct_option.map(|idx| vec![idx as i32]),
+        correct_answers,
         attached_media: None,
         solution,
         solution_entities,
@@ -149,10 +166,10 @@ pub(crate) fn handle_create_poll(c: &mut TelegramClient, draft: PollDraft) {
         peer,
         reply_to,
         media,
-        message: String::new(),
+        message: description_text,
         random_id,
         reply_markup: None,
-        entities: None,
+        entities: description_entities,
         schedule_date: None,
         schedule_repeat_period: None,
         send_as: None,

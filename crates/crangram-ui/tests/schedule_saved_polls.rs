@@ -224,20 +224,36 @@ fn poll_composer_validates_and_creates_quiz_from_attach_tray_on_narrow_screen() 
     assert!(commands.borrow().is_empty());
     robot.find_by_tag("poll-composer-dialog").assert_exists();
 
-    // Fill question, two options, toggle public + quiz mode, mark option 1, enter explanation.
+    // Fill question, description, two options, toggle public + quiz mode, mark both options as
+    // correct, then scroll the narrow 320x640 form body to configure Polls 2.0 controls & explanation.
     assert!(robot.find_by_tag("poll-question-input").click());
     assert!(robot.shell_mut().on_paste("Best UI toolkit?"));
+    assert!(robot.find_by_tag("poll-description-input").click());
+    assert!(robot.shell_mut().on_paste("Choose every Rust option"));
     assert!(robot.find_by_tag("poll-option-input-0").click());
     assert!(robot.shell_mut().on_paste("Other"));
     assert!(robot.find_by_tag("poll-option-input-1").click());
     assert!(robot.shell_mut().on_paste("**Cranpose**"));
+    robot.drag(160.0, 480.0, 160.0, 180.0);
+    robot.wait_for_motion();
     assert!(robot.find_by_tag("poll-toggle-anonymous").click());
+    assert!(robot.find_by_tag("poll-toggle-open-answers").click());
     assert!(robot.find_by_tag("poll-toggle-quiz").click());
     robot.wait_for_motion();
     assert!(!robot.find_by_tag("poll-toggle-multiple").exists());
-    assert!(robot.find_by_tag("poll-correct-1").click());
+    assert!(!robot.find_by_tag("poll-toggle-open-answers").exists());
+    assert!(robot.find_by_tag("poll-toggle-shuffle").click());
+    assert!(robot.find_by_tag("poll-toggle-no-revote").click());
+    assert!(robot.find_by_tag("poll-toggle-hide-results").click());
+    robot.drag(160.0, 480.0, 160.0, 120.0);
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("poll-timer-300").click());
     assert!(robot.find_by_tag("poll-solution-input").click());
     assert!(robot.shell_mut().on_paste("Pure Rust!"));
+    robot.drag(160.0, 180.0, 160.0, 520.0);
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("poll-correct-0").click());
+    assert!(robot.find_by_tag("poll-correct-1").click());
     robot.wait_for_motion();
 
     assert_poll_submit(&mut robot, true);
@@ -250,11 +266,17 @@ fn poll_composer_validates_and_creates_quiz_from_attach_tray_on_narrow_screen() 
     };
     assert_eq!(draft.chat, CHAT);
     assert_eq!(draft.question, "Best UI toolkit?");
+    assert_eq!(draft.description, "Choose every Rust option");
     assert_eq!(draft.options, ["Other", "**Cranpose**"]);
     assert!(!draft.anonymous);
     assert!(draft.quiz);
     assert!(!draft.multiple_choice);
-    assert_eq!(draft.correct_option, Some(1));
+    assert!(!draft.open_answers);
+    assert!(draft.shuffle_answers);
+    assert!(draft.revoting_disabled);
+    assert!(draft.hide_results_until_close);
+    assert_eq!(draft.close_period_secs, Some(300));
+    assert_eq!(draft.correct_options, vec![0, 1]);
     assert_eq!(draft.solution, "Pure Rust!");
 }
 
@@ -320,6 +342,7 @@ fn poll_voters_dialog_filters_paginates_and_opens_voter_profile() {
     robot.wait_for_motion();
 
     robot.find_by_tag("poll-voters-dialog").assert_exists();
+    robot.find_by_text("@alice · Yes · 12:05").assert_exists();
     assert!(robot.find_by_tag("poll-voters-filter-1").click());
     robot.wait_for_motion();
     assert!(robot.find_by_tag("poll-voters-load-more").click());

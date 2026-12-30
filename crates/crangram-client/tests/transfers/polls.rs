@@ -259,7 +259,11 @@ fn poll_update_bytes(
 
 #[test]
 fn create_poll_and_quiz_encode_rich_entities_and_validate_guards() {
-    let sent_polls = Arc::new(Mutex::new(Vec::<types::InputMediaPoll>::new()));
+    let sent_polls = Arc::new(Mutex::new(Vec::<(
+        types::InputMediaPoll,
+        String,
+        Option<Vec<enums::MessageEntity>>,
+    )>::new()));
     let sent_polls_dc = Arc::clone(&sent_polls);
     let next_msg_id = Arc::new(Mutex::new(100i32));
     let next_msg_id_dc = Arc::clone(&next_msg_id);
@@ -271,10 +275,11 @@ fn create_poll_and_quiz_encode_rich_entities_and_validate_guards() {
         if let Ok(req) = functions::messages::SendMedia::from_bytes(body)
             && let enums::InputMedia::Poll(input_poll) = req.media
         {
-            sent_polls_dc
-                .lock()
-                .expect("lock")
-                .push((*input_poll).clone());
+            sent_polls_dc.lock().expect("lock").push((
+                (*input_poll).clone(),
+                req.message.clone(),
+                req.entities.clone(),
+            ));
             let mut id_guard = next_msg_id_dc.lock().expect("lock");
             *id_guard += 1;
             let msg_id = *id_guard;
@@ -332,85 +337,107 @@ fn create_poll_and_quiz_encode_rich_entities_and_validate_guards() {
 
     assert!(app.tick_until(|c| !c.snapshot().history_loading));
 
-    // Guard: secret chat and invalid quiz without correct option send zero RPCs.
+    // Guard: secret chat, invalid quiz without correct option, and out-of-range close timer send zero RPCs.
     app.client.dispatch(ClientCommand::CreatePoll(PollDraft {
-        chat: ChatId::Secret(9),
-        topic_id: None,
         question: "Secret?".into(),
         options: vec!["A".into(), "B".into()],
-        anonymous: true,
-        multiple_choice: false,
-        quiz: false,
-        correct_option: None,
-        solution: String::new(),
+        ..PollDraft::new(ChatId::Secret(9), None)
     }));
     app.client.tick();
     assert!(app.client.snapshot().status_banner.is_some());
     assert!(sent_polls.lock().expect("lock").is_empty());
 
     app.client.dispatch(ClientCommand::CreatePoll(PollDraft {
-        chat: CHAT,
-        topic_id: None,
         question: "Quiz missing answer".into(),
         options: vec!["A".into(), "B".into()],
-        anonymous: true,
         multiple_choice: true,
         quiz: true,
-        correct_option: None,
-        solution: String::new(),
+        ..PollDraft::new(CHAT, None)
     }));
     app.client.tick();
     assert!(sent_polls.lock().expect("lock").is_empty());
 
-    // Valid public multi-choice poll with rich Markdown in question & answers.
     app.client.dispatch(ClientCommand::CreatePoll(PollDraft {
-        chat: CHAT,
-        topic_id: None,
+        question: "Bad timer".into(),
+        options: vec!["A".into(), "B".into()],
+        close_period_secs: Some(1),
+        ..PollDraft::new(CHAT, None)
+    }));
+    app.client.tick();
+    assert!(sent_polls.lock().expect("lock").is_empty());
+
+    // Valid public multi-choice poll with rich Markdown, description, timer, shuffle, lock, open suggestions, and hidden results.
+    app.client.dispatch(ClientCommand::CreatePoll(PollDraft {
         question: "**Best** language?".into(),
+        description: "Pick with **care**".into(),
         options: vec!["`Rust`".into(), "__WGSL__".into()],
         anonymous: false,
         multiple_choice: true,
-        quiz: false,
-        correct_option: None,
-        solution: String::new(),
+        close_period_secs: Some(300),
+        shuffle_answers: true,
+        revoting_disabled: true,
+        open_answers: true,
+        hide_results_until_close: true,
+        ..PollDraft::new(CHAT, None)
     }));
     assert!(app.tick_until(|c| c.snapshot().active_messages.iter().any(|m| m.id == 101)));
 
-    // Valid quiz with correct option & rich explanation (multiple_choice forced off).
+    // Valid single-answer quiz with correct option & rich explanation (multiple_choice & open_answers forced off).
     app.client.dispatch(ClientCommand::CreatePoll(PollDraft {
-        chat: CHAT,
-        topic_id: None,
         question: "2 + 2?".into(),
         options: vec!["3".into(), "**4**".into()],
-        anonymous: true,
         multiple_choice: true,
         quiz: true,
-        correct_option: Some(1),
+        correct_options: vec![1],
         solution: "See `math`".into(),
+        open_answers: true,
+        ..PollDraft::new(CHAT, None)
     }));
     assert!(app.tick_until(|c| c.snapshot().active_messages.iter().any(|m| m.id == 102)));
 
+    // Valid multi-correct quiz encodes all selected correct indices and sets multiple_choice = true.
+    app.client.dispatch(ClientCommand::CreatePoll(PollDraft {
+        question: "Prime numbers?".into(),
+        options: vec!["2".into(), "4".into(), "5".into()],
+        quiz: true,
+        correct_options: vec![0, 2],
+        ..PollDraft::new(CHAT, None)
+    }));
+    assert!(app.tick_until(|c| c.snapshot().active_messages.iter().any(|m| m.id == 103)));
+
     let recorded = sent_polls.lock().expect("lock");
-    assert_eq!(recorded.len(), 2);
-    assert!(recorded[0].poll.public_voters);
-    assert!(recorded[0].poll.multiple_choice);
-    assert!(!recorded[0].poll.quiz);
-    assert_eq!(recorded[0].poll.question.text, "Best language?");
-    assert_eq!(recorded[0].poll.question.entities.len(), 1);
+    assert_eq!(recorded.len(), 3);
+    assert!(recorded[0].0.poll.public_voters);
+    assert!(recorded[0].0.poll.multiple_choice);
+    assert!(!recorded[0].0.poll.quiz);
+    assert_eq!(recorded[0].0.poll.close_period, Some(300));
+    assert!(recorded[0].0.poll.shuffle_answers);
+    assert!(recorded[0].0.poll.revoting_disabled);
+    assert!(recorded[0].0.poll.open_answers);
+    assert!(recorded[0].0.poll.hide_results_until_close);
+    assert_eq!(recorded[0].1, "Pick with care");
+    assert_eq!(recorded[0].2.as_ref().map(Vec::len), Some(1));
+    assert_eq!(recorded[0].0.poll.question.text, "Best language?");
+    assert_eq!(recorded[0].0.poll.question.entities.len(), 1);
     assert!(matches!(
-        recorded[0].poll.answers[0],
+        recorded[0].0.poll.answers[0],
         enums::PollAnswer::InputPollAnswer(ref a) if a.text.text == "Rust" && a.text.entities.len() == 1
     ));
 
-    assert!(recorded[1].poll.quiz);
-    assert!(!recorded[1].poll.multiple_choice);
-    assert!(!recorded[1].poll.public_voters);
-    assert_eq!(recorded[1].correct_answers, Some(vec![1]));
-    assert_eq!(recorded[1].solution.as_deref(), Some("See math"));
+    assert!(recorded[1].0.poll.quiz);
+    assert!(!recorded[1].0.poll.multiple_choice);
+    assert!(!recorded[1].0.poll.open_answers);
+    assert!(!recorded[1].0.poll.public_voters);
+    assert_eq!(recorded[1].0.correct_answers, Some(vec![1]));
+    assert_eq!(recorded[1].0.solution.as_deref(), Some("See math"));
     assert_eq!(
-        recorded[1].solution_entities.as_ref().map(Vec::len),
+        recorded[1].0.solution_entities.as_ref().map(Vec::len),
         Some(1)
     );
+
+    assert!(recorded[2].0.poll.quiz);
+    assert!(recorded[2].0.poll.multiple_choice);
+    assert_eq!(recorded[2].0.correct_answers, Some(vec![0, 2]));
 
     let snap = app.client.snapshot();
     let msg101 = snap

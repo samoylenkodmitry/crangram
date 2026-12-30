@@ -1,6 +1,6 @@
 //! Liquid Glass poll/quiz creation modal and paginated public poll voter list modal.
 
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 use crangram_client::{
     ChatId, ClientCommand, MAX_POLL_OPTIONS, MIN_POLL_OPTIONS, PollDraft, PollOptionView,
@@ -9,10 +9,10 @@ use crangram_client::{
 use cranpose::{
     liquid::LiquidTheme,
     prelude::{
-        Alignment, Box, BoxSpec, Column, ColumnSpec, LazyColumn, LazyColumnSpec, LazyItems,
-        LazyListScope, LinearArrangement, Modifier, Point, Row, RowSpec, ScrollState, Text,
-        TextFieldState, TextWithOptions, VerticalAlignment, composable, key, remember,
-        rememberLazyListState, rememberMutableStateOf,
+        Alignment, Box, BoxSpec, BoxWithConstraints, BoxWithConstraintsScope, Column, ColumnSpec,
+        LazyColumn, LazyColumnSpec, LazyItems, LazyListScope, LinearArrangement, Modifier, Point,
+        Row, RowSpec, ScrollState, Text, TextFieldState, TextWithOptions, VerticalAlignment,
+        composable, key, remember, rememberLazyListState, rememberMutableStateOf,
     },
     text::FontWeight,
     widgets::{CircularProgressIndicator, FlowRow, FlowSpec},
@@ -48,6 +48,42 @@ enum LoadState {
     Busy,
 }
 
+const CLOSE_TIMER_PRESETS: [(&str, Option<i32>, &str); 6] = [
+    ("No limit", None, "poll-timer-none"),
+    ("1m", Some(60), "poll-timer-60"),
+    ("5m", Some(300), "poll-timer-300"),
+    ("15m", Some(900), "poll-timer-900"),
+    ("1h", Some(3_600), "poll-timer-3600"),
+    ("24h", Some(86_400), "poll-timer-86400"),
+];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PollSettings {
+    anonymous: bool,
+    multiple_choice: bool,
+    quiz: bool,
+    shuffle_answers: bool,
+    revoting_disabled: bool,
+    open_answers: bool,
+    hide_results_until_close: bool,
+    close_period_secs: Option<i32>,
+}
+
+impl Default for PollSettings {
+    fn default() -> Self {
+        Self {
+            anonymous: true,
+            multiple_choice: false,
+            quiz: false,
+            shuffle_answers: false,
+            revoting_disabled: false,
+            open_answers: false,
+            hide_results_until_close: false,
+            close_period_secs: None,
+        }
+    }
+}
+
 #[composable]
 pub(crate) fn PollComposerDialog(
     chat: ChatId,
@@ -57,6 +93,7 @@ pub(crate) fn PollComposerDialog(
     on_close: Callback,
 ) {
     let question_field = remember(|| TextFieldState::new("")).with(|s| *s);
+    let description_field = remember(|| TextFieldState::new("")).with(|s| *s);
     let solution_field = remember(|| TextFieldState::new("")).with(|s| *s);
     let option_fields = rememberMutableStateOf(|| {
         vec![
@@ -65,281 +102,446 @@ pub(crate) fn PollComposerDialog(
         ]
     });
     let next_option_id = rememberMutableStateOf(|| 2u32);
-    let anonymous = rememberMutableStateOf(|| true);
-    let multiple_choice = rememberMutableStateOf(|| false);
-    let quiz = rememberMutableStateOf(|| false);
-    let correct_option = rememberMutableStateOf(|| Option::<usize>::None);
+    let settings = rememberMutableStateOf(PollSettings::default);
+    let correct_options = rememberMutableStateOf(BTreeSet::<usize>::new);
     let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
 
     crate::list_actions::ActionDialog(on_close.clone(), move |place| {
         let on_close = on_close.clone();
         LiquidTheme(palette.liquid_theme(), move || {
             let fields = option_fields.get();
-            let is_anon = anonymous.get();
-            let is_multi = multiple_choice.get();
-            let is_quiz = quiz.get();
-            let chosen_correct = correct_option.get();
+            let cfg = settings.get();
+            let chosen_correct = correct_options.get();
             let draft = PollDraft {
                 chat,
                 topic_id,
                 question: question_field.text(),
+                description: description_field.text(),
                 options: fields.iter().map(|(_, f)| f.text()).collect(),
-                anonymous: is_anon,
-                multiple_choice: !is_quiz && is_multi,
-                quiz: is_quiz,
-                correct_option: is_quiz.then_some(chosen_correct).flatten(),
+                anonymous: cfg.anonymous,
+                multiple_choice: !cfg.quiz && cfg.multiple_choice,
+                quiz: cfg.quiz,
+                correct_options: if cfg.quiz {
+                    chosen_correct.iter().copied().collect()
+                } else {
+                    Vec::new()
+                },
                 solution: solution_field.text(),
+                close_period_secs: cfg.close_period_secs,
+                shuffle_answers: cfg.shuffle_answers,
+                revoting_disabled: cfg.revoting_disabled,
+                open_answers: !cfg.quiz && cfg.open_answers,
+                hide_results_until_close: cfg.hide_results_until_close,
             };
             let validation = draft.validate();
             let can_create = validation.is_ok();
             let close_hdr = on_close.clone();
             let close_submit = on_close.clone();
+            let is_quiz = cfg.quiz;
 
-            Column(
-                glass_modal_modifier(
-                    place.padding(10.0).width_in(0.0, 440.0).fill_max_width(),
+            BoxWithConstraints(place, move |outer| {
+                let max_h = outer.constraints().max_height;
+                let dialog_mod = glass_modal_modifier(
+                    Modifier::empty()
+                        .padding(10.0)
+                        .width_in(0.0, 440.0)
+                        .fill_max_width(),
                     22.0,
                     palette,
-                )
-                .clickable(|_: Point| {})
-                .vertical_scroll(scroll, false)
-                .padding(12.0)
-                .test_tag("poll-composer-dialog"),
-                ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
-                move || {
-                    let close_btn = close_hdr.clone();
-                    Row(
-                        Modifier::empty()
-                            .fill_max_width()
-                            .padding_each(2.0, 0.0, 0.0, 0.0),
-                        RowSpec::new()
-                            .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
-                            .vertical_alignment(VerticalAlignment::CenterVertically),
-                        move || {
-                            VectorIcon(IconKind::Stats, palette.accent_text, 18.0);
-                            TextWithOptions(
-                                if is_quiz { "New Quiz" } else { "New Poll" }.to_owned(),
-                                Modifier::empty().weight(1.0),
-                                text_style(17.0, FontWeight::SEMI_BOLD, palette.text_primary),
-                                single_line_options(),
-                            );
-                            let close_cb = close_btn.clone();
-                            VectorIconButtonWithModifier(
-                                IconKind::Close,
-                                IconButtonSpec::round(
-                                    palette.surface,
-                                    palette.text_secondary,
-                                    32.0,
-                                ),
-                                Modifier::empty().test_tag("poll-composer-close"),
-                                move || close_cb.call(),
-                            );
-                        },
-                    );
+                );
+                let dialog_mod = if max_h.is_finite() && max_h > 0.0 {
+                    dialog_mod.height_in(0.0, (max_h - 20.0).max(240.0))
+                } else {
+                    dialog_mod
+                };
+                let fields = fields.clone();
+                let chosen_correct = chosen_correct.clone();
+                let validation = validation.clone();
+                let draft = draft.clone();
+                let close_hdr = close_hdr.clone();
+                let close_submit = close_submit.clone();
 
-                    Text(
-                        "Question",
-                        Modifier::empty().padding_symmetric(4.0, 0.0),
-                        text_style(12.5, FontWeight::SEMI_BOLD, palette.text_secondary),
-                    );
-                    StyledTextField(
-                        question_field,
-                        InputFieldSpec::single_line("Ask a question…"),
-                        Modifier::empty()
-                            .fill_max_width()
-                            .test_tag("poll-question-input"),
-                        palette,
-                    );
+                Column(
+                    dialog_mod
+                        .clickable(|_: Point| {})
+                        .padding(12.0)
+                        .test_tag("poll-composer-dialog"),
+                    ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
+                    move || {
+                        let close_btn = close_hdr.clone();
+                        Row(
+                            Modifier::empty()
+                                .fill_max_width()
+                                .padding_each(2.0, 0.0, 0.0, 0.0),
+                            RowSpec::new()
+                                .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
+                                .vertical_alignment(VerticalAlignment::CenterVertically),
+                            move || {
+                                VectorIcon(IconKind::Stats, palette.accent_text, 18.0);
+                                TextWithOptions(
+                                    if is_quiz { "New Quiz" } else { "New Poll" }.to_owned(),
+                                    Modifier::empty().weight(1.0),
+                                    text_style(17.0, FontWeight::SEMI_BOLD, palette.text_primary),
+                                    single_line_options(),
+                                );
+                                let close_cb = close_btn.clone();
+                                VectorIconButtonWithModifier(
+                                    IconKind::Close,
+                                    IconButtonSpec::round(
+                                        palette.surface,
+                                        palette.text_secondary,
+                                        32.0,
+                                    ),
+                                    Modifier::empty().test_tag("poll-composer-close"),
+                                    move || close_cb.call(),
+                                );
+                            },
+                        );
 
-                    Text(
-                        if is_quiz {
-                            "Answer options (mark the correct one)"
-                        } else {
-                            "Answer options"
-                        },
-                        Modifier::empty().padding_symmetric(4.0, 0.0),
-                        text_style(12.5, FontWeight::SEMI_BOLD, palette.text_secondary),
-                    );
+                        let body_fields = fields.clone();
+                        let body_correct = chosen_correct.clone();
+                        Column(
+                            Modifier::empty()
+                                .fill_max_width()
+                                .weight(1.0)
+                                .clip_to_bounds()
+                                .vertical_scroll(scroll, false),
+                            ColumnSpec::new()
+                                .vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
+                            move || {
+                                Text(
+                                    "Question",
+                                    Modifier::empty().padding_symmetric(4.0, 0.0),
+                                    text_style(12.5, FontWeight::SEMI_BOLD, palette.text_secondary),
+                                );
+                                StyledTextField(
+                                    question_field,
+                                    InputFieldSpec::single_line("Ask a question…"),
+                                    Modifier::empty()
+                                        .fill_max_width()
+                                        .test_tag("poll-question-input"),
+                                    palette,
+                                );
 
-                    let option_count = fields.len();
-                    for (idx, (id, field)) in fields.iter().copied().enumerate() {
-                        let is_correct = is_quiz && chosen_correct == Some(idx);
-                        key(id, move || {
-                            Row(
-                                Modifier::empty().fill_max_width(),
-                                RowSpec::new()
-                                    .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
-                                    .vertical_alignment(VerticalAlignment::CenterVertically),
-                                move || {
+                                Text(
+                                    "Description (optional)",
+                                    Modifier::empty().padding_symmetric(4.0, 0.0),
+                                    text_style(12.5, FontWeight::SEMI_BOLD, palette.text_secondary),
+                                );
+                                StyledTextField(
+                                    description_field,
+                                    InputFieldSpec::single_line("Add context or rules…"),
+                                    Modifier::empty()
+                                        .fill_max_width()
+                                        .test_tag("poll-description-input"),
+                                    palette,
+                                );
+
+                                Text(
                                     if is_quiz {
-                                        let bg = if is_correct {
-                                            palette.accent_soft
-                                        } else {
-                                            palette.surface
-                                        };
-                                        let fg = if is_correct {
-                                            palette.accent_text
-                                        } else {
-                                            palette.text_muted
-                                        };
-                                        VectorIconButtonWithModifier(
-                                            IconKind::Check,
-                                            IconButtonSpec::round(bg, fg, 34.0),
-                                            Modifier::empty()
-                                                .test_tag(format!("poll-correct-{idx}")),
-                                            move || correct_option.set(Some(idx)),
-                                        );
-                                    }
-                                    StyledTextField(
-                                        field,
-                                        InputFieldSpec::single_line("Option text"),
-                                        Modifier::empty()
-                                            .weight(1.0)
-                                            .test_tag(format!("poll-option-input-{idx}")),
-                                        palette,
-                                    );
-                                    if option_count > MIN_POLL_OPTIONS {
-                                        VectorIconButtonWithModifier(
-                                            IconKind::Trash,
-                                            IconButtonSpec::round(
-                                                palette.surface,
-                                                palette.text_secondary,
-                                                32.0,
-                                            ),
-                                            Modifier::empty()
-                                                .test_tag(format!("poll-remove-option-{idx}")),
+                                        "Answer options (mark one or more correct)"
+                                    } else {
+                                        "Answer options"
+                                    },
+                                    Modifier::empty().padding_symmetric(4.0, 0.0),
+                                    text_style(12.5, FontWeight::SEMI_BOLD, palette.text_secondary),
+                                );
+
+                                let option_count = body_fields.len();
+                                for (idx, (id, field)) in body_fields.iter().copied().enumerate() {
+                                    let is_correct = is_quiz && body_correct.contains(&idx);
+                                    key(id, move || {
+                                        Row(
+                                            Modifier::empty().fill_max_width(),
+                                            RowSpec::new()
+                                                .horizontal_arrangement(
+                                                    LinearArrangement::SpacedBy(6.0),
+                                                )
+                                                .vertical_alignment(
+                                                    VerticalAlignment::CenterVertically,
+                                                ),
                                             move || {
-                                                let mut next = option_fields.get_non_reactive();
-                                                if idx < next.len() && next.len() > MIN_POLL_OPTIONS
-                                                {
-                                                    next.remove(idx);
-                                                    option_fields.set(next);
-                                                    let cur = correct_option.get_non_reactive();
-                                                    let adjusted = match cur {
-                                                        Some(c) if c == idx => None,
-                                                        Some(c) if c > idx => Some(c - 1),
-                                                        other => other,
+                                                if is_quiz {
+                                                    let bg = if is_correct {
+                                                        palette.accent_soft
+                                                    } else {
+                                                        palette.surface
                                                     };
-                                                    correct_option.set(adjusted);
+                                                    let fg = if is_correct {
+                                                        palette.accent_text
+                                                    } else {
+                                                        palette.text_muted
+                                                    };
+                                                    VectorIconButtonWithModifier(
+                                                        IconKind::Check,
+                                                        IconButtonSpec::round(bg, fg, 34.0),
+                                                        Modifier::empty().test_tag(format!(
+                                                            "poll-correct-{idx}"
+                                                        )),
+                                                        move || {
+                                                            let mut next =
+                                                                correct_options.get_non_reactive();
+                                                            if !next.remove(&idx) {
+                                                                next.insert(idx);
+                                                            }
+                                                            correct_options.set(next);
+                                                        },
+                                                    );
+                                                }
+                                                StyledTextField(
+                                                    field,
+                                                    InputFieldSpec::single_line("Option text"),
+                                                    Modifier::empty().weight(1.0).test_tag(
+                                                        format!("poll-option-input-{idx}"),
+                                                    ),
+                                                    palette,
+                                                );
+                                                if option_count > MIN_POLL_OPTIONS {
+                                                    VectorIconButtonWithModifier(
+                                                        IconKind::Trash,
+                                                        IconButtonSpec::round(
+                                                            palette.surface,
+                                                            palette.text_secondary,
+                                                            32.0,
+                                                        ),
+                                                        Modifier::empty().test_tag(format!(
+                                                            "poll-remove-option-{idx}"
+                                                        )),
+                                                        move || {
+                                                            let mut next =
+                                                                option_fields.get_non_reactive();
+                                                            if idx < next.len()
+                                                                && next.len() > MIN_POLL_OPTIONS
+                                                            {
+                                                                next.remove(idx);
+                                                                option_fields.set(next);
+                                                                let adjusted = correct_options
+                                                                    .get_non_reactive()
+                                                                    .into_iter()
+                                                                    .filter_map(|c| {
+                                                                        if c == idx {
+                                                                            None
+                                                                        } else if c > idx {
+                                                                            Some(c - 1)
+                                                                        } else {
+                                                                            Some(c)
+                                                                        }
+                                                                    })
+                                                                    .collect();
+                                                                correct_options.set(adjusted);
+                                                            }
+                                                        },
+                                                    );
                                                 }
                                             },
                                         );
-                                    }
-                                },
-                            );
-                        });
-                    }
+                                    });
+                                }
 
-                    if option_count < MAX_POLL_OPTIONS {
-                        PillButton(
-                            format!("+ Add option ({option_count}/{MAX_POLL_OPTIONS})"),
-                            palette.surface,
-                            palette.accent_text,
-                            Modifier::empty()
-                                .fill_max_width()
-                                .test_tag("poll-add-option"),
-                            move || {
-                                let mut next = option_fields.get_non_reactive();
-                                if next.len() < MAX_POLL_OPTIONS {
-                                    let id = next_option_id.get_non_reactive();
-                                    next_option_id.set(id.wrapping_add(1));
-                                    next.push((id, TextFieldState::new("")));
-                                    option_fields.set(next);
+                                if option_count < MAX_POLL_OPTIONS {
+                                    PillButton(
+                                        format!("+ Add option ({option_count}/{MAX_POLL_OPTIONS})"),
+                                        palette.surface,
+                                        palette.accent_text,
+                                        Modifier::empty()
+                                            .fill_max_width()
+                                            .test_tag("poll-add-option"),
+                                        move || {
+                                            let mut next = option_fields.get_non_reactive();
+                                            if next.len() < MAX_POLL_OPTIONS {
+                                                let id = next_option_id.get_non_reactive();
+                                                next_option_id.set(id.wrapping_add(1));
+                                                next.push((id, TextFieldState::new("")));
+                                                option_fields.set(next);
+                                            }
+                                        },
+                                    );
+                                }
+
+                                PollSettingsSection(settings, palette);
+
+                                if is_quiz {
+                                    Text(
+                                        "Explanation (optional)",
+                                        Modifier::empty().padding_symmetric(4.0, 0.0),
+                                        text_style(
+                                            12.5,
+                                            FontWeight::SEMI_BOLD,
+                                            palette.text_secondary,
+                                        ),
+                                    );
+                                    StyledTextField(
+                                        solution_field,
+                                        InputFieldSpec::single_line("Shown after answering…"),
+                                        Modifier::empty()
+                                            .fill_max_width()
+                                            .test_tag("poll-solution-input"),
+                                        palette,
+                                    );
                                 }
                             },
                         );
-                    }
 
-                    FlowRow(
-                        Modifier::empty().fill_max_width(),
-                        FlowSpec::new()
-                            .main_axis_spacing(8.0)
-                            .cross_axis_spacing(8.0),
-                        move || {
-                            PollToggleChip(
-                                "Anonymous",
-                                ToggleState::from_flag(is_anon),
-                                "poll-toggle-anonymous",
-                                palette,
-                                Callback::new(move || anonymous.set(!anonymous.get_non_reactive())),
+                        if let Err(err) = validation.clone() {
+                            Text(
+                                err.to_string(),
+                                Modifier::empty()
+                                    .padding_symmetric(4.0, 0.0)
+                                    .test_tag("poll-validation-hint"),
+                                text_style(12.0, FontWeight::MEDIUM, palette.text_secondary),
                             );
-                            if !is_quiz {
-                                PollToggleChip(
-                                    "Multiple answers",
-                                    ToggleState::from_flag(is_multi),
-                                    "poll-toggle-multiple",
-                                    palette,
-                                    Callback::new(move || {
-                                        multiple_choice.set(!multiple_choice.get_non_reactive());
-                                    }),
-                                );
+                        }
+
+                        let submit_draft = draft.clone();
+                        let close_after = close_submit.clone();
+                        PillButtonEnabled(
+                            if is_quiz {
+                                "Create quiz"
+                            } else {
+                                "Create poll"
                             }
-                            PollToggleChip(
-                                "Quiz mode",
-                                ToggleState::from_flag(is_quiz),
-                                "poll-toggle-quiz",
-                                palette,
-                                Callback::new(move || {
-                                    let next = !quiz.get_non_reactive();
-                                    quiz.set(next);
-                                    if next {
-                                        multiple_choice.set(false);
-                                    }
-                                }),
-                            );
-                        },
-                    );
-
-                    if is_quiz {
-                        Text(
-                            "Explanation (optional)",
-                            Modifier::empty().padding_symmetric(4.0, 0.0),
-                            text_style(12.5, FontWeight::SEMI_BOLD, palette.text_secondary),
-                        );
-                        StyledTextField(
-                            solution_field,
-                            InputFieldSpec::single_line("Shown after answering…"),
+                            .to_owned(),
+                            palette.accent,
+                            palette.text_on_accent,
+                            can_create,
                             Modifier::empty()
                                 .fill_max_width()
-                                .test_tag("poll-solution-input"),
-                            palette,
+                                .test_tag("poll-create-submit"),
+                            move || {
+                                vm.get().on_create_poll(submit_draft.clone());
+                                close_after.call();
+                            },
                         );
-                    }
-
-                    if let Err(err) = validation.clone() {
-                        Text(
-                            err.to_string(),
-                            Modifier::empty()
-                                .padding_symmetric(4.0, 0.0)
-                                .test_tag("poll-validation-hint"),
-                            text_style(12.0, FontWeight::MEDIUM, palette.text_secondary),
-                        );
-                    }
-
-                    let submit_draft = draft.clone();
-                    let close_after = close_submit.clone();
-                    PillButtonEnabled(
-                        if is_quiz {
-                            "Create quiz"
-                        } else {
-                            "Create poll"
-                        }
-                        .to_owned(),
-                        palette.accent,
-                        palette.text_on_accent,
-                        can_create,
-                        Modifier::empty()
-                            .fill_max_width()
-                            .test_tag("poll-create-submit"),
-                        move || {
-                            vm.get().on_create_poll(submit_draft.clone());
-                            close_after.call();
-                        },
-                    );
-                },
-            );
+                    },
+                );
+            });
         });
     });
+}
+
+#[composable]
+fn PollSettingsSection(settings: cranpose::MutableState<PollSettings>, palette: CrangramPalette) {
+    let cfg = settings.get();
+    FlowRow(
+        Modifier::empty().fill_max_width(),
+        FlowSpec::new()
+            .main_axis_spacing(8.0)
+            .cross_axis_spacing(8.0),
+        move || {
+            PollToggleChip(
+                "Anonymous",
+                ToggleState::from_flag(cfg.anonymous),
+                "poll-toggle-anonymous",
+                palette,
+                Callback::new(move || {
+                    let mut next = settings.get_non_reactive();
+                    next.anonymous = !next.anonymous;
+                    settings.set(next);
+                }),
+            );
+            if !cfg.quiz {
+                PollToggleChip(
+                    "Multiple answers",
+                    ToggleState::from_flag(cfg.multiple_choice),
+                    "poll-toggle-multiple",
+                    palette,
+                    Callback::new(move || {
+                        let mut next = settings.get_non_reactive();
+                        next.multiple_choice = !next.multiple_choice;
+                        settings.set(next);
+                    }),
+                );
+            }
+            PollToggleChip(
+                "Quiz mode",
+                ToggleState::from_flag(cfg.quiz),
+                "poll-toggle-quiz",
+                palette,
+                Callback::new(move || {
+                    let mut next = settings.get_non_reactive();
+                    next.quiz = !next.quiz;
+                    if next.quiz {
+                        next.multiple_choice = false;
+                        next.open_answers = false;
+                    }
+                    settings.set(next);
+                }),
+            );
+            PollToggleChip(
+                "Shuffle options",
+                ToggleState::from_flag(cfg.shuffle_answers),
+                "poll-toggle-shuffle",
+                palette,
+                Callback::new(move || {
+                    let mut next = settings.get_non_reactive();
+                    next.shuffle_answers = !next.shuffle_answers;
+                    settings.set(next);
+                }),
+            );
+            PollToggleChip(
+                "No revoting",
+                ToggleState::from_flag(cfg.revoting_disabled),
+                "poll-toggle-no-revote",
+                palette,
+                Callback::new(move || {
+                    let mut next = settings.get_non_reactive();
+                    next.revoting_disabled = !next.revoting_disabled;
+                    settings.set(next);
+                }),
+            );
+            if !cfg.quiz {
+                PollToggleChip(
+                    "Allow suggestions",
+                    ToggleState::from_flag(cfg.open_answers),
+                    "poll-toggle-open-answers",
+                    palette,
+                    Callback::new(move || {
+                        let mut next = settings.get_non_reactive();
+                        next.open_answers = !next.open_answers;
+                        settings.set(next);
+                    }),
+                );
+            }
+            PollToggleChip(
+                "Hide results until close",
+                ToggleState::from_flag(cfg.hide_results_until_close),
+                "poll-toggle-hide-results",
+                palette,
+                Callback::new(move || {
+                    let mut next = settings.get_non_reactive();
+                    next.hide_results_until_close = !next.hide_results_until_close;
+                    settings.set(next);
+                }),
+            );
+        },
+    );
+
+    Text(
+        "Time limit",
+        Modifier::empty().padding_symmetric(4.0, 0.0),
+        text_style(12.5, FontWeight::SEMI_BOLD, palette.text_secondary),
+    );
+    FlowRow(
+        Modifier::empty().fill_max_width(),
+        FlowSpec::new()
+            .main_axis_spacing(8.0)
+            .cross_axis_spacing(8.0),
+        move || {
+            for (label, period, tag) in CLOSE_TIMER_PRESETS {
+                PollToggleChip(
+                    label,
+                    ToggleState::from_flag(cfg.close_period_secs == period),
+                    tag,
+                    palette,
+                    Callback::new(move || {
+                        let mut next = settings.get_non_reactive();
+                        next.close_period_secs = period;
+                        settings.set(next);
+                    }),
+                );
+            }
+        },
+    );
 }
 
 #[composable]
@@ -824,10 +1026,16 @@ fn PollVotersDialog(
 }
 
 fn voter_subtitle(entry: &PollVoterEntry) -> String {
-    match (&entry.username, entry.option_labels.is_empty()) {
-        (Some(u), false) => format!("@{u} · {}", entry.option_labels.join(", ")),
-        (Some(u), true) => format!("@{u}"),
-        (None, false) => entry.option_labels.join(", "),
-        (None, true) => String::new(),
+    let mut parts = Vec::with_capacity(3);
+    if let Some(u) = entry.username.as_deref().filter(|s| !s.is_empty()) {
+        parts.push(format!("@{u}"));
     }
+    if !entry.option_labels.is_empty() {
+        parts.push(entry.option_labels.join(", "));
+    }
+    let date = entry.date_label.trim();
+    if !date.is_empty() {
+        parts.push(date.to_owned());
+    }
+    parts.join(" · ")
 }
