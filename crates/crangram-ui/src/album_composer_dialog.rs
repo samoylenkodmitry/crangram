@@ -11,7 +11,7 @@ use cranpose::{
         rememberMutableStateOf,
     },
     text::FontWeight,
-    widgets::{CircularProgressIndicator, DialogSpec},
+    widgets::{CircularProgressIndicator, DialogSpec, FlowRow, FlowSpec},
 };
 use cranpose_coroflow::{Handle, StateFlowCollect, viewModel};
 
@@ -48,7 +48,7 @@ pub(crate) fn AlbumComposerSlot(
         move |_| vm.get().on_close(),
         move || {
             let st = std::sync::Arc::clone(&state);
-            Box(
+            Column(
                 glass_modal_modifier(
                     Modifier::empty()
                         .test_tag("album-composer-dialog")
@@ -58,194 +58,247 @@ pub(crate) fn AlbumComposerSlot(
                     palette,
                 )
                 .clip_to_bounds(),
-                BoxSpec::new(),
+                ColumnSpec::new(),
                 move || {
-                    let st_col = std::sync::Arc::clone(&st);
-                    Column(
-                        Modifier::empty()
-                            .fill_max_width()
-                            .vertical_scroll(scroll, false)
-                            .padding(18.0),
-                        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
+                    let content = std::sync::Arc::clone(&st);
+                    Box(
+                        Modifier::empty().weight(1.0).fill_max_width(),
+                        BoxSpec::new(),
                         move || {
-                            let st = std::sync::Arc::clone(&st_col);
-                            let count = st.items.len();
-                            Row(
-                                Modifier::empty().fill_max_width(),
-                                RowSpec::new()
-                                    .horizontal_arrangement(LinearArrangement::SpaceBetween)
-                                    .vertical_alignment(VerticalAlignment::CenterVertically),
+                            let st_col = std::sync::Arc::clone(&content);
+                            Column(
+                                Modifier::empty()
+                                    .fill_max_width()
+                                    .vertical_scroll(scroll, false)
+                                    .padding(18.0),
+                                ColumnSpec::new()
+                                    .vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
                                 move || {
-                                    Text(
-                                        format!("Send Album ({count}/{MAX_ALBUM_ITEMS})"),
-                                        Modifier::empty().test_tag("album-composer-title"),
-                                        text_style(17.0, FontWeight::BOLD, palette.text_primary),
+                                    let st = std::sync::Arc::clone(&st_col);
+                                    let count = st.items.len();
+                                    Row(
+                                        Modifier::empty().fill_max_width(),
+                                        RowSpec::new()
+                                            .horizontal_arrangement(LinearArrangement::SpaceBetween)
+                                            .vertical_alignment(
+                                                VerticalAlignment::CenterVertically,
+                                            ),
+                                        move || {
+                                            Text(
+                                                format!("Send Album ({count}/{MAX_ALBUM_ITEMS})"),
+                                                Modifier::empty().test_tag("album-composer-title"),
+                                                text_style(
+                                                    17.0,
+                                                    FontWeight::BOLD,
+                                                    palette.text_primary,
+                                                ),
+                                            );
+                                            VectorIconButton(
+                                                IconKind::Close,
+                                                IconButtonSpec::round(
+                                                    palette.surface,
+                                                    palette.text_secondary,
+                                                    34.0,
+                                                ),
+                                                move || vm.get().on_close(),
+                                            );
+                                        },
                                     );
-                                    VectorIconButton(
-                                        IconKind::Close,
-                                        IconButtonSpec::round(
-                                            palette.surface,
-                                            palette.text_secondary,
-                                            34.0,
-                                        ),
-                                        move || vm.get().on_close(),
-                                    );
-                                },
-                            );
 
-                            if let Some(err) = &st.error {
-                                Text(
-                                    err.clone(),
-                                    Modifier::empty().test_tag("album-composer-error"),
-                                    text_style(12.5, FontWeight::MEDIUM, palette.danger_red),
-                                );
-                            }
-                            if let Some(msg) = &st.status_message {
-                                Text(
-                                    msg.clone(),
-                                    Modifier::empty().test_tag("album-composer-status"),
-                                    text_style(12.5, FontWeight::MEDIUM, palette.accent_text),
-                                );
-                            }
-
-                            if st.sending {
-                                let uploaded = st.uploaded_count;
-                                let total_upload = st.total_count;
-                                Row(
-                                    Modifier::empty().fill_max_width(),
-                                    RowSpec::new()
-                                        .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
-                                        .vertical_alignment(VerticalAlignment::CenterVertically),
-                                    move || {
-                                        CircularProgressIndicator(
-                                            Modifier::empty().size_points(18.0, 18.0),
-                                            palette.accent,
-                                            2.0,
+                                    if let Some(reply) = &st.reply {
+                                        let label = reply.quote.as_ref().map_or_else(
+                                            || "Replying to a message".to_owned(),
+                                            |quote| format!("Replying to “{}”", quote.text()),
                                         );
                                         Text(
-                                            format!("Uploading album ({uploaded}/{total_upload})…",),
-                                            Modifier::empty().test_tag("album-composer-progress"),
+                                            label,
+                                            Modifier::empty().test_tag("album-reply"),
+                                            text_style(
+                                                13.0,
+                                                FontWeight::MEDIUM,
+                                                palette.accent_text,
+                                            ),
+                                        );
+                                    }
+                                    if let Some(err) = &st.error {
+                                        Text(
+                                            err.clone(),
+                                            Modifier::empty().test_tag("album-composer-error"),
                                             text_style(
                                                 12.5,
                                                 FontWeight::MEDIUM,
-                                                palette.text_secondary,
+                                                palette.danger_red,
                                             ),
                                         );
-                                    },
-                                );
-                            }
-
-                            if st.items.is_empty() {
-                                Text(
-                                    "Add up to 10 photos or videos to send together as one grouped album.",
-                                    Modifier::empty().test_tag("album-composer-empty"),
-                                    text_style(12.5, FontWeight::NORMAL, palette.text_muted),
-                                );
-                            } else {
-                                let total = st.items.len();
-                                let sending = st.sending;
-                                for (idx, item) in st.items.iter().enumerate() {
-                                    let item_owned = item.clone();
-                                    key(item_owned.id, || {
-                                        AlbumItemCard(
-                                            AlbumItemCardProps {
-                                                index: idx,
-                                                total,
-                                                sending,
-                                                item: item_owned.clone(),
-                                            },
-                                            palette,
-                                            vm,
+                                    }
+                                    if let Some(msg) = &st.status_message {
+                                        Text(
+                                            msg.clone(),
+                                            Modifier::empty().test_tag("album-composer-status"),
+                                            text_style(
+                                                12.5,
+                                                FontWeight::MEDIUM,
+                                                palette.accent_text,
+                                            ),
                                         );
-                                    });
-                                }
-                            }
+                                    }
 
-                            let can_add = !st.sending && count < MAX_ALBUM_ITEMS;
-                            PillButtonEnabled(
-                                "+ Add Photo / Video".into(),
-                                palette.surface_elevated,
-                                palette.accent_text,
-                                can_add,
-                                Modifier::empty()
-                                    .fill_max_width()
-                                    .test_tag("album-composer-add"),
-                                move || messages.get().send(AppEvent::PickAlbumMedia(chat)),
-                            );
+                                    if st.sending {
+                                        let uploaded = st.uploaded_count;
+                                        let total_upload = st.total_count;
+                                        Row(
+                                            Modifier::empty().fill_max_width(),
+                                            RowSpec::new()
+                                                .horizontal_arrangement(
+                                                    LinearArrangement::SpacedBy(8.0),
+                                                )
+                                                .vertical_alignment(
+                                                    VerticalAlignment::CenterVertically,
+                                                ),
+                                            move || {
+                                                CircularProgressIndicator(
+                                                    Modifier::empty().size_points(18.0, 18.0),
+                                                    palette.accent,
+                                                    2.0,
+                                                );
+                                                Text(
+                                                    format!(
+                                                        "Uploading album ({uploaded}/{total_upload})…",
+                                                    ),
+                                                    Modifier::empty()
+                                                        .test_tag("album-composer-progress"),
+                                                    text_style(
+                                                        12.5,
+                                                        FontWeight::MEDIUM,
+                                                        palette.text_secondary,
+                                                    ),
+                                                );
+                                            },
+                                        );
+                                    }
 
-                            let cap_pos = st.caption_position;
-                            let silence = st.silence;
-                            Row(
-                                Modifier::empty().fill_max_width(),
-                                RowSpec::new()
-                                    .horizontal_arrangement(LinearArrangement::SpacedBy(8.0)),
-                                move || {
-                                    PillButton(
-                                        match cap_pos {
-                                            AlbumCaptionPosition::Below => "Caption: Below",
-                                            AlbumCaptionPosition::Above => "Caption: Above",
+                                    if st.items.is_empty() {
+                                        Text(
+                                            "Add up to 10 photos or videos to send together as one grouped album.",
+                                            Modifier::empty().test_tag("album-composer-empty"),
+                                            text_style(
+                                                12.5,
+                                                FontWeight::NORMAL,
+                                                palette.text_muted,
+                                            ),
+                                        );
+                                    } else {
+                                        let total = st.items.len();
+                                        let sending = st.sending;
+                                        for (idx, item) in st.items.iter().enumerate() {
+                                            let item_owned = item.clone();
+                                            key(item_owned.id, || {
+                                                AlbumItemCard(
+                                                    AlbumItemCardProps {
+                                                        index: idx,
+                                                        total,
+                                                        sending,
+                                                        item: item_owned.clone(),
+                                                    },
+                                                    palette,
+                                                    vm,
+                                                );
+                                            });
                                         }
-                                        .into(),
-                                        palette.surface,
+                                    }
+
+                                    let can_add = !st.sending && count < MAX_ALBUM_ITEMS;
+                                    PillButtonEnabled(
+                                        "+ Add Photo / Video".into(),
+                                        palette.surface_elevated,
                                         palette.accent_text,
+                                        can_add,
                                         Modifier::empty()
-                                            .weight(1.0)
-                                            .test_tag("album-caption-position"),
-                                        move || {
-                                            let next = match cap_pos {
-                                                AlbumCaptionPosition::Below => {
-                                                    AlbumCaptionPosition::Above
-                                                }
-                                                AlbumCaptionPosition::Above => {
-                                                    AlbumCaptionPosition::Below
-                                                }
-                                            };
-                                            vm.get().on_set_caption_position(next);
-                                        },
+                                            .fill_max_width()
+                                            .test_tag("album-composer-add"),
+                                        move || messages.get().send(AppEvent::PickAlbumMedia(chat)),
                                     );
-                                    PillButton(
-                                        match silence {
-                                            AlbumSendSilence::Normal => "Notify: Normal",
-                                            AlbumSendSilence::Silent => "Notify: Silent",
-                                        }
-                                        .into(),
-                                        palette.surface,
-                                        palette.accent_text,
-                                        Modifier::empty()
-                                            .weight(1.0)
-                                            .test_tag("album-silence-toggle"),
+
+                                    let cap_pos = st.caption_position;
+                                    let silence = st.silence;
+                                    Row(
+                                        Modifier::empty().fill_max_width(),
+                                        RowSpec::new().horizontal_arrangement(
+                                            LinearArrangement::SpacedBy(8.0),
+                                        ),
                                         move || {
-                                            let next = match silence {
-                                                AlbumSendSilence::Normal => {
-                                                    AlbumSendSilence::Silent
+                                            PillButton(
+                                                match cap_pos {
+                                                    AlbumCaptionPosition::Below => "Caption: Below",
+                                                    AlbumCaptionPosition::Above => "Caption: Above",
                                                 }
-                                                AlbumSendSilence::Silent => {
-                                                    AlbumSendSilence::Normal
+                                                .into(),
+                                                palette.surface,
+                                                palette.accent_text,
+                                                Modifier::empty()
+                                                    .weight(1.0)
+                                                    .test_tag("album-caption-position"),
+                                                move || {
+                                                    let next = match cap_pos {
+                                                        AlbumCaptionPosition::Below => {
+                                                            AlbumCaptionPosition::Above
+                                                        }
+                                                        AlbumCaptionPosition::Above => {
+                                                            AlbumCaptionPosition::Below
+                                                        }
+                                                    };
+                                                    vm.get().on_set_caption_position(next);
+                                                },
+                                            );
+                                            PillButton(
+                                                match silence {
+                                                    AlbumSendSilence::Normal => "Notify: Normal",
+                                                    AlbumSendSilence::Silent => "Notify: Silent",
                                                 }
-                                            };
-                                            vm.get().on_set_silence(next);
+                                                .into(),
+                                                palette.surface,
+                                                palette.accent_text,
+                                                Modifier::empty()
+                                                    .weight(1.0)
+                                                    .test_tag("album-silence-toggle"),
+                                                move || {
+                                                    let next = match silence {
+                                                        AlbumSendSilence::Normal => {
+                                                            AlbumSendSilence::Silent
+                                                        }
+                                                        AlbumSendSilence::Silent => {
+                                                            AlbumSendSilence::Normal
+                                                        }
+                                                    };
+                                                    vm.get().on_set_silence(next);
+                                                },
+                                            );
                                         },
                                     );
                                 },
                             );
-
+                            CrangramVerticalScrollbar(
+                                scroll,
+                                palette,
+                                Modifier::empty().align(Alignment::CENTER_END),
+                            );
+                        },
+                    );
+                    let count = st.items.len();
+                    let sending = st.sending;
+                    let selected = st.effect_id;
+                    Column(
+                        Modifier::empty()
+                            .fill_max_width()
+                            .padding_symmetric(18.0, 10.0),
+                        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
+                        move || {
                             key(chat, || {
                                 AlbumSendControls(
-                                    chat,
-                                    count,
-                                    st.sending,
-                                    st.effect_id,
-                                    services,
-                                    vm,
-                                    palette,
+                                    chat, count, sending, selected, services, vm, palette,
                                 );
                             });
                         },
-                    );
-                    CrangramVerticalScrollbar(
-                        scroll,
-                        palette,
-                        Modifier::empty().align(Alignment::CENTER_END),
                     );
                 },
             );
@@ -300,9 +353,11 @@ fn AlbumItemCard(
                 Modifier::empty(),
                 text_style(12.5, FontWeight::SEMI_BOLD, palette.text_primary),
             );
-            Row(
+            FlowRow(
                 Modifier::empty().fill_max_width(),
-                RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(6.0)),
+                FlowSpec::new()
+                    .main_axis_spacing(6.0)
+                    .cross_axis_spacing(6.0),
                 move || {
                     PillButtonEnabled(
                         "Up".into(),

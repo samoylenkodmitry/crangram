@@ -3764,7 +3764,10 @@ impl TelegramClient {
                 rich_documents::edit_rich_document(self, chat, message_id, draft);
             }
             ClientCommand::OpenAlbumComposer { chat } => {
-                album_composer::open_composer(self, chat);
+                album_composer::open_composer(self, DraftTarget::active(self, chat), None);
+            }
+            ClientCommand::ComposeAlbum { target, reply } => {
+                album_composer::open_composer(self, target, reply);
             }
             ClientCommand::CloseAlbumComposer => {
                 album_composer::close_composer(self);

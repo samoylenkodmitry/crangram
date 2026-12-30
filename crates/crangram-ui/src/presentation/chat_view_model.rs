@@ -1258,8 +1258,16 @@ impl ChatViewModel {
     }
 
     pub(crate) fn on_open_album_composer(&self, chat: ChatId) {
-        self.telegram
-            .dispatch(ClientCommand::OpenAlbumComposer { chat });
+        let (target, options) = self.attachment(chat, AttachmentKind::Media);
+        let reply = options.reply;
+        let command = match target {
+            AttachmentTarget::Chat(target) => ClientCommand::ComposeAlbum { target, reply },
+            AttachmentTarget::Discussion(thread) => {
+                ClientCommand::Discussion(thread, DiscussionAction::OpenAlbum { reply })
+            }
+            _ => return,
+        };
+        self.telegram.dispatch(command);
     }
 
     pub(crate) fn on_start_bot(

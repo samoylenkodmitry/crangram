@@ -111,3 +111,31 @@ fn picking_a_file_keeps_the_selected_excerpt_separate_from_the_text_draft() {
     assert_eq!(quote.offset(), 3);
     assert_eq!(editor_text(&mut robot), DRAFT);
 }
+
+#[test]
+fn opening_an_album_captures_the_selected_quote_and_leaves_the_text_draft_intact() {
+    let mut snap = super::conversation();
+    snap.active_messages[0].text = "🦀 цитата конце".to_owned();
+    let submitted = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&submitted);
+    let mut robot = super::render(snap, move |cmd| {
+        if let ClientCommand::ComposeAlbum { target, reply } = cmd {
+            assert_eq!(target.chat, CHAT);
+            sink.borrow_mut().push(reply.expect("selected reply"));
+        }
+    });
+    super::selection::hold_message(&mut robot, "🦀 цитата конце");
+    assert!(robot.find_by_text("Quote").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("composer-attach-btn").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("composer-attach-album").click());
+    robot.wait_for_motion();
+    let replies = submitted.borrow();
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0].message_id, 1);
+    let quote = replies[0].quote.as_ref().expect("selected excerpt");
+    assert_eq!(quote.text(), "цитата");
+    assert_eq!(quote.offset(), 3);
+    assert_eq!(editor_text(&mut robot), DRAFT);
+}

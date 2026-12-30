@@ -254,3 +254,29 @@ fn the_upload_transition_removes_the_picker_action() {
     robot.find_by_tag("album-composer-progress").assert_exists();
     assert!(!robot.find_by_tag("album-effect").exists());
 }
+
+#[test]
+fn narrow_album_keeps_send_visible_and_gives_remove_a_full_touch_target() {
+    let mut robot = render(private_album(), |_| {});
+    robot.set_viewport(320, 568);
+    robot.wait_for_motion();
+    let panel = robot
+        .find_by_tag("album-composer-dialog")
+        .bounds()
+        .expect("album");
+    let send = robot
+        .find_by_tag("album-composer-send")
+        .bounds()
+        .expect("send");
+    let remove = robot
+        .find_by_tag("album-item-remove-11")
+        .bounds()
+        .expect("remove");
+    assert!(remove.width >= remove.height && remove.x + remove.width <= panel.x + panel.width);
+    assert!(send.y + send.height <= panel.y + panel.height);
+    assert!(robot.find_by_tag("album-composer-send").long_press());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("media-effect-back").click());
+    robot.wait_for_motion();
+    robot.find_by_tag("album-composer-send").assert_exists();
+}

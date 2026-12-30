@@ -37,7 +37,7 @@ Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/sa
 
 ## Feature Parity with Official Telegram Clients
 
-This audit compares **575 individual behaviors** in [Telegram’s official apps](https://telegram.org/apps) with [CranGram v0.1.19](https://github.com/samoylenkodmitry/crangram/releases/tag/v0.1.19). The reference includes [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). Platform availability, server settings and account eligibility vary. The tables cover user actions, failure cases and the related CranGram layout checks. They do not certify every client version or every server experiment.
+This audit compares **578 individual behaviors** in [Telegram’s official apps](https://telegram.org/apps) with [CranGram v0.1.19](https://github.com/samoylenkodmitry/crangram/releases/tag/v0.1.19). The reference includes [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). Platform availability, server settings and account eligibility vary. The tables cover user actions, failure cases and the related CranGram layout checks. They do not certify every client version or every server experiment.
 
 [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) tracks implementation. [Issue #52](https://github.com/samoylenkodmitry/crangram/issues/52) tracks release packages and device checks. The section summaries refer to issue #39 task IDs. Free features take priority. The last sections also record optional services and paid features.
 
@@ -528,12 +528,15 @@ This audit compares **575 individual behaviors** in [Telegram’s official apps]
 ### Photos and the media editor
 
 <details>
-<summary>17 checks · M01 M02 A13</summary>
+<summary>20 checks · M01 M02 A13</summary>
 
 [Files](https://core.telegram.org/api/files) · [HD photos](https://telegram.org/blog/direct-to-channel-trim-voice-and-more) · [Live photos](https://telegram.org/blog/ai-editor-mighty-polls-and-more)
 
 | Action or check | CranGram | Current behavior or next check | Evidence |
 | --- | --- | --- | --- |
+| Send an album to a forum topic | Later PR | A named topic keeps its root through uploads. General and All messages use the main history. | [Client](crates/crangram-client/tests/transfers/album_composer.rs) |
+| Attach an album to a reply or a comment | Later PR | The album keeps the selected excerpt and offset. A comment uses the linked group and the forwarded post. | [UI](crates/crangram-ui/tests/composer/file_picker.rs) · [Comments](crates/crangram-client/tests/transfers/comments.rs) |
+| Reach Remove and Send Album on a narrow phone | Later PR | Item controls wrap. Send stays visible while the list scrolls. | [UI](crates/crangram-ui/tests/album_composer.rs) |
 | Reorder a mixed album | Tested | The composer preserves per-item captions and order. | [UI](crates/crangram-ui/tests/album_composer.rs) · [Client](crates/crangram-client/tests/transfers/album_composer.rs) |
 | Reject an unsupported album | Tested | The client validates media types and item limits. It rejects secret chat albums. | [Client](crates/crangram-client/tests/transfers/album_composer.rs) |
 | Display grouped photos together | Tested | Consecutive photos with a group ID share a bubble. | [UI](crates/crangram-ui/tests/albums_and_info.rs) |
