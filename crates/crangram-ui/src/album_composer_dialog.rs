@@ -2,12 +2,13 @@
 
 use crangram_client::{
     AlbumCaptionPosition, AlbumComposerItem, AlbumMediaKind, AlbumMoveDirection, AlbumSendSilence,
-    AlbumSpoilerMode, MAX_ALBUM_ITEMS, format_byte_size,
+    AlbumSpoilerMode, ChatId, MAX_ALBUM_ITEMS, format_byte_size,
 };
 use cranpose::{
     prelude::{
         Alignment, Box, BoxSpec, Column, ColumnSpec, LinearArrangement, Modifier, Row, RowSpec,
         ScrollState, Text, TextFieldState, VerticalAlignment, composable, key, remember,
+        rememberMutableStateOf,
     },
     text::FontWeight,
     widgets::{CircularProgressIndicator, DialogSpec},
@@ -17,11 +18,13 @@ use cranpose_coroflow::{Handle, StateFlowCollect, viewModel};
 use crate::{
     data::AppServices,
     icons::{IconButtonSpec, IconKind, VectorIconButton},
-    presentation::{AlbumComposerViewModel, AppEvent, AppMessages},
+    presentation::{
+        AlbumComposerViewModel, AppEvent, AppMessages, EffectPickerViewModel, EffectTarget,
+    },
     theme::{CrangramPalette, text_style},
     widgets::{
-        CrangramVerticalScrollbar, InputFieldSpec, PillButton, PillButtonEnabled, StyledTextField,
-        glass_modal_modifier,
+        Callback, CrangramVerticalScrollbar, InputFieldSpec, PillButton, PillButtonEnabled,
+        StyledTextField, glass_modal_modifier,
     },
 };
 
@@ -226,21 +229,17 @@ pub(crate) fn AlbumComposerSlot(
                                 },
                             );
 
-                            let can_send = !st.sending && count > 0;
-                            PillButtonEnabled(
-                                if st.sending {
-                                    "Sending Album…".into()
-                                } else {
-                                    format!("Send Album ({count})")
-                                },
-                                palette.accent,
-                                palette.text_on_accent,
-                                can_send,
-                                Modifier::empty()
-                                    .fill_max_width()
-                                    .test_tag("album-composer-send"),
-                                move || vm.get().on_send(),
-                            );
+                            key(chat, || {
+                                AlbumSendControls(
+                                    chat,
+                                    count,
+                                    st.sending,
+                                    st.effect_id,
+                                    services,
+                                    vm,
+                                    palette,
+                                );
+                            });
                         },
                     );
                     CrangramVerticalScrollbar(
@@ -376,5 +375,73 @@ fn AlbumItemCard(
                 },
             );
         },
+    );
+}
+
+#[composable]
+fn AlbumSendControls(
+    chat: ChatId,
+    count: usize,
+    sending: bool,
+    selected: Option<i64>,
+    services: Handle<AppServices>,
+    vm: Handle<AlbumComposerViewModel>,
+    palette: CrangramPalette,
+) {
+    let can_send = !sending && count > 0;
+    let mut button = Modifier::empty()
+        .fill_max_width()
+        .test_tag("album-composer-send");
+    if matches!(chat, ChatId::User(_)) && can_send {
+        let picker = viewModel(EffectTarget::Album(chat), move |scope| {
+            EffectPickerViewModel::new(
+                scope,
+                services.get().telegram.clone(),
+                EffectTarget::Album(chat),
+            )
+        });
+        let open = rememberMutableStateOf(|| false);
+        if open.get() {
+            crate::effects_dice_emoji_ui::MediaEffectPicker(
+                chat,
+                selected,
+                palette,
+                picker,
+                Callback::new(move || open.set(false)),
+            );
+        }
+        let label = if let Some(id) = selected {
+            let catalog = picker.get().state().collectAsStateWithLifecycle().get();
+            catalog
+                .available_effects
+                .iter()
+                .find(|item| item.id == id)
+                .map_or_else(
+                    || "Change or remove effect".to_owned(),
+                    |item| format!("{} Message effect", item.emoticon),
+                )
+        } else {
+            "Add message effect".to_owned()
+        };
+        PillButton(
+            label,
+            palette.surface,
+            palette.accent_text,
+            Modifier::empty().fill_max_width().test_tag("album-effect"),
+            move || open.set(true),
+        );
+        button = button.on_long_press("Choose a message effect", move || open.set(true));
+    }
+    PillButtonEnabled(
+        if sending {
+            "Sending Album…".into()
+        } else {
+            format!("Send Album ({count})")
+        },
+        palette.accent,
+        palette.text_on_accent,
+        can_send,
+        button,
+        move || vm.get().on_send(),
     );
 }

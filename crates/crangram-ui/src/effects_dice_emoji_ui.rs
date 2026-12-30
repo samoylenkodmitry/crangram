@@ -19,11 +19,11 @@ use cranpose::{
     text::FontWeight,
     widgets::CircularProgressIndicator,
 };
-use cranpose_coroflow::Handle;
+use cranpose_coroflow::{Handle, StateFlowCollect, viewModel};
 
 use crate::{
     icons::{IconButtonSpec, IconKind, VectorIconButton},
-    presentation::ChatViewModel,
+    presentation::{ChatViewModel, EffectPickerViewModel, EffectTarget},
     theme::{CrangramPalette, text_style},
     widgets::{
         Callback, GlassHairline, PillButton, PillButtonEnabled, glass_modal_modifier,
@@ -268,6 +268,9 @@ pub(crate) fn EffectsDiceEmojiSheet(
     vm: Handle<ChatViewModel>,
     on_close: Callback,
 ) {
+    let picker = viewModel(EffectTarget::Text(chat), move |scope| {
+        vm.get().effect_picker(scope, chat)
+    });
     let active_tab = rememberMutableStateOf(move || match source {
         EffectPickerSource::Attachment => C08Tab::Dice,
         EffectPickerSource::Send => C08Tab::Effects,
@@ -375,7 +378,8 @@ pub(crate) fn EffectsDiceEmojiSheet(
                         Arc::clone(&state_col),
                         palette,
                         EffectSelection {
-                            vm,
+                            vm: picker,
+                            selected: state_col.selected_effect_id,
                             dismiss: (source == EffectPickerSource::Send)
                                 .then(|| close_body.clone()),
                         },
@@ -441,7 +445,8 @@ fn DicePickerTab(
 
 #[derive(Clone, PartialEq)]
 struct EffectSelection {
-    vm: Handle<ChatViewModel>,
+    vm: Handle<EffectPickerViewModel>,
+    selected: Option<i64>,
     dismiss: Option<Callback>,
 }
 
@@ -455,6 +460,71 @@ impl EffectSelection {
 }
 
 #[composable]
+pub(crate) fn MediaEffectPicker(
+    chat: ChatId,
+    selected: Option<i64>,
+    palette: CrangramPalette,
+    vm: Handle<EffectPickerViewModel>,
+    on_close: Callback,
+) {
+    let state = vm.get().state().collectAsStateWithLifecycle().get();
+    LaunchedEffect(chat, async move |_| vm.get().on_open());
+    crate::list_actions::ActionDialog(on_close.clone(), move |place| {
+        let state = Arc::clone(&state);
+        let close = on_close.clone();
+        Column(
+            glass_modal_modifier(
+                place.width_in(0.0, 480.0).test_tag("media-effect-picker"),
+                22.0,
+                palette,
+            )
+            .clickable(|_: Point| {})
+            .padding(16.0),
+            ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
+            move || {
+                let dismiss = close.clone();
+                Row(
+                    Modifier::empty().fill_max_width(),
+                    RowSpec::new().vertical_alignment(VerticalAlignment::CenterVertically),
+                    move || {
+                        Text(
+                            "Message effect",
+                            Modifier::empty().weight(1.0),
+                            text_style(16.0, FontWeight::BOLD, palette.text_primary),
+                        );
+                        let back = dismiss.clone();
+                        PillButton(
+                            "Back".into(),
+                            palette.surface_elevated,
+                            palette.accent_text,
+                            Modifier::empty().test_tag("media-effect-back"),
+                            move || back.call(),
+                        );
+                    },
+                );
+                if let Some(error) = state.error.as_ref() {
+                    Text(
+                        error.clone(),
+                        Modifier::empty(),
+                        text_style(12.5, FontWeight::MEDIUM, palette.danger_red),
+                    );
+                }
+                EffectsPickerTab(
+                    chat,
+                    Arc::clone(&state),
+                    palette,
+                    EffectSelection {
+                        vm,
+                        selected,
+                        dismiss: Some(close.clone()),
+                    },
+                );
+            },
+        );
+    });
+}
+
+#[composable]
 fn EffectsPickerTab(
     chat: ChatId,
     state: Arc<EffectsDiceEmojiState>,
@@ -462,7 +532,7 @@ fn EffectsPickerTab(
     selection: EffectSelection,
 ) {
     let is_private = matches!(chat, ChatId::User(_));
-    let selected = state.selected_effect_id;
+    let selected = selection.selected;
     let loading = state.effects_loading;
 
     Column(
@@ -631,7 +701,7 @@ fn EffectSticker(
     emoji: String,
     preview: Option<EffectPreview>,
     palette: CrangramPalette,
-    vm: Handle<ChatViewModel>,
+    vm: Handle<EffectPickerViewModel>,
 ) {
     let animation = if crate::motion::is_motion_reduced() {
         None

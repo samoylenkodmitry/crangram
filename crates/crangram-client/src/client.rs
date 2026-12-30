@@ -3765,6 +3765,9 @@ impl TelegramClient {
             ClientCommand::SetAlbumSendSilence(silence) => {
                 album_composer::set_silence(self, silence);
             }
+            ClientCommand::SetAlbumEffect { chat, effect_id } => {
+                album_composer::set_effect(self, chat, effect_id);
+            }
             ClientCommand::SendAlbum => {
                 album_composer::send_album(self);
             }

@@ -4301,6 +4301,13 @@ pub enum ClientCommand {
     SetAlbumCaptionPosition(crate::AlbumCaptionPosition),
     /// Sets normal or silent album delivery (`silent`).
     SetAlbumSendSilence(crate::AlbumSendSilence),
+    /// Selects or removes the effect on the current private album.
+    SetAlbumEffect {
+        /// Original picker destination. A late choice cannot change another chat.
+        chat: ChatId,
+        /// Catalog ID, or None for a plain album.
+        effect_id: Option<i64>,
+    },
     /// Uploads all queued items via `messages.uploadMedia` and sends them as one album (`messages.sendMultiMedia`).
     SendAlbum,
     /// Opens a broadcast channel's direct-messages monoforum inbox and loads its threads (`G09`).
