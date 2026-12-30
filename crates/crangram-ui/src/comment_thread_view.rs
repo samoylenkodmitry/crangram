@@ -1069,6 +1069,12 @@ fn DiscussionPane(
             Modifier::empty()
                 .fill_max_width()
                 .align(Alignment::BOTTOM_CENTER)
+                .padding_each(
+                    0.0,
+                    if show_attach.get() { top_chrome_h } else { 0.0 },
+                    0.0,
+                    0.0,
+                )
                 .report_size_state(bottom_overlay_size),
             ColumnSpec::new(),
             move || {

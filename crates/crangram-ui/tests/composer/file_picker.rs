@@ -174,3 +174,43 @@ fn scheduled_pickers_show_the_delivery_choice_and_keep_the_text_draft() {
         assert_eq!(editor_text(&mut robot), DRAFT);
     }
 }
+
+#[test]
+fn the_attachment_tray_scrolls_above_the_input_on_a_short_screen() {
+    let mut robot = conversation_screen(|_| {});
+    robot.set_viewport(320, 480);
+    robot.wait_for_motion();
+    let field = robot.find_by_tag("composer").bounds().expect("input");
+    assert!(robot.find_by_tag("composer-attach-btn").click());
+    robot.wait_for_motion();
+    let viewport = robot
+        .find_by_tag("composer-attachment-viewport")
+        .bounds()
+        .expect("attachment scroll area");
+    let bottom = viewport.y + viewport.height;
+    assert!(
+        viewport.y > 0.0 && viewport.height > 0.0 && bottom <= field.y,
+        "{viewport:?} {field:?}"
+    );
+    let last = "composer-attach-checklist";
+    let end = robot.find_by_tag(last).bounds().expect("last action");
+    assert!(end.y + end.height > bottom, "{end:?} {viewport:?}");
+    let center = robot
+        .find_by_tag("composer-attachment-viewport")
+        .center()
+        .expect("scroll center");
+    robot.mouse_move(center.x, center.y);
+    robot
+        .shell_mut()
+        .pointer_scrolled(0.0, -(end.y + end.height - viewport.y));
+    robot.wait_for_motion();
+    let item = robot.find_by_tag(last).center().expect("last action");
+    assert!(
+        item.y > viewport.y && item.y < bottom,
+        "{item:?} {viewport:?}"
+    );
+    assert_eq!(robot.find_by_tag("composer").bounds(), Some(field));
+    assert!(robot.find_by_tag(last).click());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("composer-attachment-viewport").exists());
+}
