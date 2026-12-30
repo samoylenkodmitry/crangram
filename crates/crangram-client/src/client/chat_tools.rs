@@ -6,7 +6,7 @@ use crangram_tl::{
 };
 use cranpose_services::unix_time_secs;
 
-use super::{PendingRpc, TelegramClient, messaging::MessageOrigin, sync};
+use super::{PendingRpc, TelegramClient, messaging::MessageOrigin, quote_jump, sync};
 use crate::{
     model::{ChatId, ChatSearchHit, DirtySlices, InChatSearchState, SearchPhase},
     updates::{extract_chat_message, message_preview},
@@ -331,6 +331,15 @@ pub(crate) fn handle_jump_to_message(c: &mut TelegramClient, chat: ChatId, messa
         c.mark_dirty_slices(DirtySlices::MESSAGES);
         return;
     }
+    request_jump(c, chat, message_id, None);
+}
+
+pub(super) fn request_jump(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    message_id: i64,
+    quote: Option<quote_jump::Origin>,
+) {
     let Ok(tl_id) = i32::try_from(message_id) else {
         return;
     };
@@ -355,24 +364,52 @@ pub(crate) fn handle_jump_to_message(c: &mut TelegramClient, chat: ChatId, messa
         PendingRpc::JumpToMessage {
             chat,
             target_id: message_id,
+            quote,
         },
     );
 }
 
-pub(crate) fn on_jump_history(c: &mut TelegramClient, chat: ChatId, target_id: i64, body: &[u8]) {
-    let Ok(resp) = enums::messages::Messages::from_bytes(body) else {
+pub(crate) fn on_jump_history(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    target_id: i64,
+    quote: Option<quote_jump::Origin>,
+    body: &[u8],
+) {
+    if quote.is_some_and(|origin| !origin.current(c, chat, target_id)) {
         return;
+    }
+    let (messages, chats, users) = match enums::messages::Messages::from_bytes(body) {
+        Ok(enums::messages::Messages::Messages(m)) => (m.messages, m.chats, m.users),
+        Ok(enums::messages::Messages::Slice(m)) => (m.messages, m.chats, m.users),
+        Ok(enums::messages::Messages::ChannelMessages(m)) => (m.messages, m.chats, m.users),
+        _ => {
+            if quote.is_some() {
+                quote_jump::unavailable(c);
+            }
+            return;
+        }
     };
-    let (messages, chats, users) = match resp {
-        enums::messages::Messages::Messages(m) => (m.messages, m.chats, m.users),
-        enums::messages::Messages::Slice(m) => (m.messages, m.chats, m.users),
-        enums::messages::Messages::ChannelMessages(m) => (m.messages, m.chats, m.users),
-        enums::messages::Messages::NotModified(_) => return,
-    };
+    // A history window for a deleted message may contain only neighboring messages.
+    if quote.is_some()
+        && !messages.iter().any(|row| {
+            crate::updates::message_date(row)
+                .is_some_and(|(peer, id, _)| peer == chat && i64::from(id) == target_id)
+        })
+    {
+        quote_jump::unavailable(c);
+        return;
+    }
     sync::ingest_users_chats(c, &users, &chats);
     let now_secs = unix_time_secs() as i32;
     for raw in &messages {
-        sync::ingest_message(c, raw, now_secs, MessageOrigin::History);
+        if crate::updates::message_date(raw).is_some_and(|(peer, _, _)| peer == chat) {
+            sync::ingest_message(c, raw, now_secs, MessageOrigin::History);
+        }
+    }
+    if quote.is_some() {
+        quote_jump::reveal(c, chat, target_id);
+        return;
     }
     if c.active_chat == Some(chat) {
         if let ChatId::Channel(id) = chat

@@ -139,7 +139,7 @@ pub(crate) fn DialogListPane(
         SidebarEdgeMode::FullScreen => insets.safe_area.bottom.max(insets.ime.bottom),
     };
     let top_inset = insets.safe_area.top;
-    let empty_search = search.open.get() && !state.showing_search;
+    let empty_search = search.open.get() && !state.showing_search();
     let frequent = if empty_search {
         let peers = vm.get().top_peers().collectAsStateWithLifecycle();
         peers
@@ -151,7 +151,7 @@ pub(crate) fn DialogListPane(
     let suggestions = empty_search && (frequent.is_some() || !state.recent_searches.is_empty());
     // The first frame has no measured header. A list at its end would come back in a wrong place
     // when the room over it changes, so the first frame starts from the usual height.
-    let has_tabs = !state.folders.is_empty() && !state.showing_search && !suggestions;
+    let has_tabs = !state.folders.is_empty() && !state.showing_search() && !suggestions;
     let header_size = rememberMutableStateOf(|| {
         let tabs = if has_tabs { TABS_HEIGHT } else { 0.0 };
         Size::new(0.0, top_inset + HEADER_HEIGHT + tabs)
@@ -206,7 +206,7 @@ pub(crate) fn DialogListPane(
                 BoxSpec::new(),
                 move || SearchLinkRow(link.clone(), palette, vm),
             );
-        } else if state.showing_search
+        } else if state.showing_search()
             && state.filters.peers == crangram_client::SearchPeers::PublicPosts
             && state.hits.is_empty()
         {
@@ -219,7 +219,7 @@ pub(crate) fn DialogListPane(
                 BoxSpec::new().content_alignment(Alignment::CENTER),
                 move || crate::public_post_prompt::PublicPostPromptView(prompt, phase, palette, vm),
             );
-        } else if state.showing_search {
+        } else if state.showing_search() {
             DialogRows(found_chats(&state), rows);
         } else if suggestions {
             crate::recent_searches::RecentSearches(
@@ -249,11 +249,11 @@ pub(crate) fn DialogListPane(
                 DialogListHeader(
                     state.connection.clone(),
                     search.clone(),
-                    state.link.as_ref().is_some_and(|link| link.can_open),
+                    state.can_submit_search() && selected_chats.read(BTreeSet::is_empty),
                     palette,
                     vm,
                 );
-                if state.showing_search {
+                if state.showing_search() {
                     if state.link.is_none() {
                         crate::global_filters::GlobalFiltersBar(state.filters, palette, vm);
                     }

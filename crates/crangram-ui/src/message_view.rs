@@ -2861,6 +2861,10 @@ fn MessageItemRowContent(
                                     if source.message_id.is_some() {
                                         reply_mod = reply_mod
                                             .test_tag(format!("quoted-source-{msg_id}"))
+                                            .content_description(format!(
+                                                "Open original from {}",
+                                                source.author
+                                            ))
                                             .clickable(move |_: Point| {
                                                 vm.get().on_open_quote(chat_id, msg_id);
                                             });

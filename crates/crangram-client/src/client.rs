@@ -75,6 +75,7 @@ mod polls;
 mod privacy;
 mod profile_media;
 mod proxy_diagnostics;
+mod quote_jump;
 mod quoted_reply;
 mod reactions;
 mod reporting;
@@ -372,6 +373,7 @@ pub(crate) enum PendingRpc {
     JumpToMessage {
         chat: ChatId,
         target_id: i64,
+        quote: Option<quote_jump::Origin>,
     },
     LoadUnreadAlerts {
         chat: ChatId,
@@ -2309,7 +2311,7 @@ impl TelegramClient {
                 social::open_audio_source(self, chat, message_id);
             }
             ClientCommand::OpenQuotedMessage { chat, message_id } => {
-                social::open_quote(self, chat, message_id);
+                quote_jump::open(self, chat, message_id);
             }
             ClientCommand::JumpToMessage { chat, message_id } => {
                 chat_tools::handle_jump_to_message(self, chat, message_id);
@@ -4383,8 +4385,12 @@ impl TelegramClient {
                 calendar::receive(self, window, through, body);
             }
             PendingRpc::JumpToDate(lookup) => lookup.on_result(self, body),
-            PendingRpc::JumpToMessage { chat, target_id } => {
-                chat_tools::on_jump_history(self, chat, target_id, body);
+            PendingRpc::JumpToMessage {
+                chat,
+                target_id,
+                quote,
+            } => {
+                chat_tools::on_jump_history(self, chat, target_id, quote, body);
             }
             PendingRpc::LoadUnreadAlerts {
                 chat,
@@ -5621,6 +5627,14 @@ impl TelegramClient {
             }
             PendingRpc::Calendar { .. } => {
                 calendar::failed(self);
+                return;
+            }
+            PendingRpc::JumpToMessage {
+                chat,
+                target_id,
+                quote: Some(origin),
+            } => {
+                origin.failed(self, chat, target_id);
                 return;
             }
             PendingRpc::JumpToDate(_) | PendingRpc::JumpToMessage { .. } => {
