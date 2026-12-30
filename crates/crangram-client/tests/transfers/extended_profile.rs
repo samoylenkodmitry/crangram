@@ -193,6 +193,21 @@ fn sample_audio_doc(id: i64, title: &str, performer: &str, duration: i32) -> enu
     }))
 }
 
+fn audio_message(doc: enums::Document) -> enums::MessageMedia {
+    enums::MessageMedia::Document(Box::new(types::MessageMediaDocument {
+        nopremium: false,
+        spoiler: false,
+        video: false,
+        round: false,
+        voice: false,
+        document: Some(doc),
+        alt_documents: None,
+        video_cover: None,
+        video_timestamp: None,
+        ttl_seconds: None,
+    }))
+}
+
 fn named_track(title: &str, artist: &str, file_name: &str) -> enums::Document {
     let mut doc = sample_audio_doc(71, title, artist, 90);
     let enums::Document::Document(music) = &mut doc else {
@@ -238,18 +253,7 @@ fn audio_in_a_chat_keeps_the_playback_format_when_the_file_becomes_a_readable_ti
             return Reply::unknown();
         }
         let doc = named_track(" ", "  Artist ", "Sample_Field_Recording.ogg");
-        let media = enums::MessageMedia::Document(Box::new(types::MessageMediaDocument {
-            nopremium: false,
-            spoiler: false,
-            video: false,
-            round: false,
-            voice: false,
-            document: Some(doc),
-            alt_documents: None,
-            video_cover: None,
-            video_timestamp: None,
-            ttl_seconds: None,
-        }));
+        let media = audio_message(doc);
         Reply::Result(history(&[(42, media)]))
     });
     assert!(app.tick_until(|client| !client.snapshot_ref().active_messages.is_empty()));
@@ -265,6 +269,48 @@ fn audio_in_a_chat_keeps_the_playback_format_when_the_file_becomes_a_readable_ti
     assert_eq!(title, "Sample Field Recording");
     assert_eq!(performer.as_deref(), Some("Artist"));
     assert_eq!(mime_type, "audio/ogg");
+}
+
+#[test]
+fn the_player_returns_to_the_audio_message_but_ignores_a_stale_source() {
+    use crangram_tl::api::functions::messages::GetHistory;
+
+    use super::support::{CHAT, calls, history, photo};
+
+    const TRACK: i32 = 81;
+    const PHOTO: i32 = 82;
+    let mut app = SignedIn::new(|query| {
+        if calls::<GetHistory>(query) {
+            let track = audio_message(sample_audio_doc(101, "Island", "CranArtist", 185));
+            return Reply::Result(history(&[(TRACK, track), (PHOTO, photo(PHOTO, 256))]));
+        }
+        Reply::unknown()
+    });
+    assert!(app.tick_until(|client| {
+        client
+            .snapshot_ref()
+            .active_messages
+            .iter()
+            .any(|m| m.id == i64::from(TRACK))
+    }));
+    let other = ChatId::User(82);
+    app.client.dispatch(ClientCommand::OpenChat(Some(other)));
+    app.client.tick();
+    let open = |id| ClientCommand::OpenAudioSource {
+        chat: CHAT,
+        message_id: i64::from(id),
+    };
+    for stale in [PHOTO, TRACK + 100] {
+        app.client.dispatch(open(stale));
+        app.client.tick();
+        assert_eq!(app.client.snapshot_ref().active_chat, Some(other));
+        assert_eq!(app.client.snapshot_ref().jump_target_message_id, None);
+    }
+    app.client.dispatch(open(TRACK));
+    app.client.tick();
+    let snap = app.client.snapshot_ref();
+    assert_eq!(snap.active_chat, Some(CHAT));
+    assert_eq!(snap.jump_target_message_id, Some(i64::from(TRACK)));
 }
 
 fn sample_photo(id: i64) -> enums::Photo {

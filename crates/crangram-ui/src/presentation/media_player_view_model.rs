@@ -2,7 +2,10 @@
 
 use std::{cell::RefCell, collections::HashMap, time::Duration};
 
-use coroflow::{FlowExt, MainScope, MutableStateFlow, SharingStarted, StateFlow, combine3};
+use coroflow::{
+    FlowExt, MainScope, MutableSharedFlow, MutableStateFlow, SharedFlow, SharingStarted, StateFlow,
+    combine3,
+};
 use crangram_client::{
     AudioQueueState, AudioQueueTrack, AudioStepTrigger, MediaStream, load_audio_queue,
     model::{ChatId, ChatMessage, ClientCommand, MessageAttachment, SharedBytes},
@@ -213,6 +216,7 @@ pub(crate) struct MediaPlayerViewModel {
     telegram: TelegramRepository,
     state: MutableStateFlow<MediaPlaybackState>,
     save_actions: StateFlow<SaveActions>,
+    comment_jumps: MutableSharedFlow<(ChatId, i64)>,
     _scope: MainScope,
 }
 
@@ -315,6 +319,7 @@ impl MediaPlayerViewModel {
         Self {
             positions: RefCell::default(),
             save_actions,
+            comment_jumps: MutableSharedFlow::new(0, 1),
             telegram,
             state,
             _scope: scope,
@@ -592,6 +597,33 @@ impl MediaPlayerViewModel {
             return;
         }
         self.state.set(next);
+    }
+
+    pub(crate) fn comment_jumps(&self) -> SharedFlow<(ChatId, i64)> {
+        self.comment_jumps.as_shared_flow()
+    }
+
+    pub(crate) fn on_open_audio_source(&self, chat: ChatId, message_id: i64) {
+        let current = self.state.value();
+        if !current
+            .active_audio
+            .as_ref()
+            .is_some_and(|audio| audio.stream.is_of(chat, message_id))
+        {
+            return;
+        }
+        if self.telegram.discussion().value().is_some_and(|thread| {
+            thread.group_chat == Some(chat)
+                && thread.messages.iter().any(|row| {
+                    row.id == message_id
+                        && matches!(row.attachment, Some(MessageAttachment::Audio { .. }))
+                })
+        }) {
+            let _ = self.comment_jumps.try_emit((chat, message_id));
+            return;
+        }
+        self.telegram
+            .dispatch(ClientCommand::OpenAudioSource { chat, message_id });
     }
 
     pub(crate) fn on_audio_next(&self, trigger: AudioStepTrigger) {

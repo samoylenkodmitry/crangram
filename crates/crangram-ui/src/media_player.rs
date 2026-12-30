@@ -128,8 +128,7 @@ fn GlobalAudioBarContent(
         }
     });
     Column(
-        crate::glass::floating_bar(entering(Modifier::empty(), Entrance::Piece(0)), palette)
-            .test_tag("global-audio-bar"),
+        audio_bar_modifier(&audio, media_vm, palette),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(4.0)),
         move || {
             AudioPlayerBar(
@@ -144,6 +143,19 @@ fn GlobalAudioBarContent(
             );
         },
     );
+}
+
+fn audio_bar_modifier(
+    audio: &ActiveAudio,
+    media_vm: Handle<MediaPlayerViewModel>,
+    palette: CrangramPalette,
+) -> Modifier {
+    let chat = audio.stream.chat();
+    let message_id = audio.stream.message_id();
+    crate::glass::floating_bar(entering(Modifier::empty(), Entrance::Piece(0)), palette)
+        .test_tag("global-audio-bar")
+        .content_description(format!("Show {} in chat", audio.title))
+        .clickable(move |_| media_vm.get().on_open_audio_source(chat, message_id))
 }
 
 #[composable]
@@ -175,40 +187,36 @@ fn GlobalAudioBarContent(
     media_vm: Handle<MediaPlayerViewModel>,
     palette: CrangramPalette,
 ) {
+    let bar = audio_bar_modifier(&audio, media_vm, palette);
     let display = match audio.performer.as_deref() {
         Some(artist) => format!("{} — {artist}", audio.title),
         None => audio.title,
     };
     let dur = format_duration(audio.duration_secs.max(0) as u32);
-    Column(
-        crate::glass::floating_bar(entering(Modifier::empty(), Entrance::Piece(0)), palette)
-            .test_tag("global-audio-bar"),
-        ColumnSpec::new(),
-        move || {
-            let display_row = display.clone();
-            let dur_row = dur.clone();
-            Row(
-                Modifier::empty()
-                    .fill_max_width()
-                    .padding_symmetric(12.0, 6.0),
-                RowSpec::new()
-                    .horizontal_arrangement(LinearArrangement::SpacedBy(10.0))
-                    .vertical_alignment(VerticalAlignment::CenterVertically),
-                move || {
-                    VectorIcon(IconKind::Speaker, palette.accent, 18.0);
-                    TextWithOptions(
-                        format!("{display_row} · {dur_row}"),
-                        Modifier::empty()
-                            .weight(1.0)
-                            .test_tag("global-audio-bar-title"),
-                        text_style(12.5, FontWeight::SEMI_BOLD, palette.text_primary),
-                        single_line_options(),
-                    );
-                    AudioBarActions(media_vm, palette);
-                },
-            );
-        },
-    );
+    Column(bar, ColumnSpec::new(), move || {
+        let display_row = display.clone();
+        let dur_row = dur.clone();
+        Row(
+            Modifier::empty()
+                .fill_max_width()
+                .padding_symmetric(12.0, 6.0),
+            RowSpec::new()
+                .horizontal_arrangement(LinearArrangement::SpacedBy(10.0))
+                .vertical_alignment(VerticalAlignment::CenterVertically),
+            move || {
+                VectorIcon(IconKind::Speaker, palette.accent, 18.0);
+                TextWithOptions(
+                    format!("{display_row} · {dur_row}"),
+                    Modifier::empty()
+                        .weight(1.0)
+                        .test_tag("global-audio-bar-title"),
+                    text_style(12.5, FontWeight::SEMI_BOLD, palette.text_primary),
+                    single_line_options(),
+                );
+                AudioBarActions(media_vm, palette);
+            },
+        );
+    });
 }
 
 // The dark ground covers the window. The controls keep clear of the bars of the system.

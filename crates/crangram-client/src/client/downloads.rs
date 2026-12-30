@@ -650,6 +650,20 @@ pub(super) fn cloud_message(
         .or_else(|| discussion::find_message(c, chat, message_id))
 }
 
+pub(super) fn media_message(
+    c: &TelegramClient,
+    chat: ChatId,
+    message_id: i64,
+) -> Option<&ChatMessage> {
+    match chat {
+        ChatId::Secret(id) => c
+            .secret_messages
+            .get(&id)
+            .and_then(|rows| rows.iter().find(|message| message.id == message_id)),
+        cloud => cloud_message(c, cloud, message_id),
+    }
+}
+
 /// The attachment of a message whose file may leave the app now.
 ///
 /// A file on the disk can outlive its message or a change to the permissions of the chat.
@@ -658,13 +672,7 @@ pub(super) fn exportable(
     chat: ChatId,
     message_id: i64,
 ) -> Option<&MessageAttachment> {
-    let message = match chat {
-        ChatId::Secret(id) => c
-            .secret_messages
-            .get(&id)
-            .and_then(|rows| rows.iter().find(|message| message.id == message_id)),
-        cloud => cloud_message(c, cloud, message_id),
-    }?;
+    let message = media_message(c, chat, message_id)?;
     if !message.can_save_attachment() || chat_protected(chat, &c.chats) {
         return None;
     }

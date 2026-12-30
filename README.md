@@ -602,7 +602,7 @@ This audit compares **584 individual behaviors** in [Telegram’s official apps]
 | Change repeat mode | Tested | The player cycles repeat options. | [UI](crates/crangram-ui/tests/audio_queue.rs) · [Client](crates/crangram-client/tests/audio_queue.rs) |
 | Restore the playback queue | Tested | The client covers persistence and excludes private secret history. | [Client](crates/crangram-client/tests/audio_queue.rs) |
 | Use previous and next on a small phone | Later PR | The queue sheet keeps transport actions separate from its scrolling list. The narrow test reaches track 12 and removes an entry. | [#135](https://github.com/samoylenkodmitry/crangram/pull/135) · [UI](crates/crangram-ui/tests/audio_queue.rs) |
-| Jump from the current track to its source | Unverified | Check a tap on the title after switching chats. | — |
+| Jump from the current track to its source | Tested | A tap on the player title opens the current track’s message after a chat switch or a skip. A playing comment stays in its thread. Missing messages leave the current chat open. | [Player](crates/crangram-ui/tests/audio_queue.rs) · [Comments](crates/crangram-ui/tests/discussion.rs) · [Client](crates/crangram-client/tests/transfers/extended_profile.rs) |
 | Show album art in system media controls | Unverified | Verify embedded covers and a neutral fallback for missing metadata. | — |
 | Continue audio with the screen locked | Device | Cranpose receives metadata and a background work request. Verify interruption and recovery. | [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.19/crates/crangram-ui/src/media_player.rs#L63) |
 | Lock a voice recording hands free | Tested | The bar supports lock, pause and resume. | [UI](crates/crangram-ui/tests/voice_recorder.rs) |

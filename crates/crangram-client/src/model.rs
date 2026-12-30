@@ -2803,6 +2803,13 @@ pub enum ClientCommand {
         /// Day from the history calendar.
         day: crate::HistoryDay,
     },
+    /// Opens the chat at a track in the audio player.
+    OpenAudioSource {
+        /// The conversation that owns the track.
+        chat: ChatId,
+        /// The message that contains the recording.
+        message_id: i64,
+    },
     /// Open the original message of a cross-chat quote.
     OpenQuotedMessage {
         /// Conversation that contains the reply.

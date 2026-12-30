@@ -369,6 +369,21 @@ fn ensure_dialog_exists(c: &mut TelegramClient, chat_id: ChatId) {
     let _ = extract_user_record;
 }
 
+pub(super) fn open_audio_source(c: &mut TelegramClient, chat: ChatId, message_id: i64) {
+    if !c.app_lock.admits_content() {
+        return;
+    }
+    // A queue can outlive a message. Navigation never grants permission to save it.
+    if !super::downloads::media_message(c, chat, message_id)
+        .is_some_and(|row| matches!(row.attachment, Some(crate::MessageAttachment::Audio { .. })))
+    {
+        c.status_banner = Some("The original audio message is unavailable".into());
+        c.mark_dirty_slices(DirtySlices::BANNER);
+        return;
+    }
+    open_destination(c, chat, Destination::Post(message_id));
+}
+
 pub(super) fn open_quote(c: &mut TelegramClient, chat: ChatId, message_id: i64) {
     // Read the live message again. A late tap cannot navigate after a deletion.
     let current = if c.discussion.is_some() {

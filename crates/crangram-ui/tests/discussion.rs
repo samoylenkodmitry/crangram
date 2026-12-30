@@ -4,6 +4,9 @@
 
 #[path = "support/header_blur.rs"]
 mod header_blur;
+#[cfg(feature = "video")]
+#[path = "support/ready_player.rs"]
+mod ready_player;
 #[path = "support/selection.rs"]
 mod selection;
 mod support;
@@ -301,6 +304,65 @@ fn retry_and_older_page_keep_the_original_target() {
     );
 }
 
+fn audio_comment(title: &str) -> ChatMessage {
+    let mut audio_comment = sample_comment(73, "Alex", "", "11:37");
+    audio_comment.attachment = Some(MessageAttachment::Audio {
+        title: title.into(),
+        performer: Some("Podcast".into()),
+        mime_type: "audio/mp4".into(),
+        duration_secs: 185,
+        size_bytes: 2_400_000,
+        downloaded: false,
+        downloading: false,
+    });
+    audio_comment
+}
+
+#[test]
+fn the_audio_bar_returns_to_the_playing_comment_without_leaving_the_thread() {
+    #[cfg(feature = "video")]
+    ready_player::install();
+    let mut snap = with_comments(DiscussionStatus::Ready);
+    let view = thread(&mut snap);
+    view.has_older = false;
+    view.messages = vec![audio_comment("Island")];
+    view.messages.extend(page(74..96));
+    view.total = view.messages.len();
+    let (mut robot, _, actions) = live(&snap);
+    assert!(robot.find_by_text("Island").click());
+    robot.wait_for_motion();
+    let list = robot
+        .find_by_tag("discussion-pane")
+        .bounds()
+        .expect("comments");
+    let x = list.x + list.width / 2.0;
+    robot.drag(
+        x,
+        list.y + list.height * 0.8,
+        x,
+        list.y + list.height * 0.25,
+    );
+    robot.wait_for_motion();
+    assert!(top_now(&mut robot, "Island").is_none_or(|y| y < list.y));
+    #[cfg(feature = "video")]
+    assert!(robot.find_by_text("Island — Podcast").click());
+    #[cfg(not(feature = "video"))]
+    assert!(robot.find_by_tag("global-audio-bar-title").click());
+    robot.wait_for_motion();
+    let y = top_now(&mut robot, "Island").expect("playing comment");
+    assert!(
+        y >= list.y && y < list.y + list.height,
+        "comment at {y} outside {list:?}"
+    );
+    robot.find_by_tag("discussion-input").assert_exists();
+    assert!(
+        !actions
+            .borrow()
+            .iter()
+            .any(|action| matches!(action, DiscussionAction::Close))
+    );
+}
+
 #[test]
 fn comment_media_cards_render_and_play_files_and_reply() {
     let plays = Rc::new(RefCell::new(Vec::new()));
@@ -319,16 +381,7 @@ fn comment_media_cards_render_and_play_files_and_reply() {
         downloading: false,
         spoiler: false,
     });
-    let mut audio_comment = sample_comment(73, "D NeverAsk", "", "11:37");
-    audio_comment.attachment = Some(MessageAttachment::Audio {
-        title: "Why_Engineers_Overengineer_a_Traffic_Light.m4a".into(),
-        performer: Some("Podcast".into()),
-        mime_type: "audio/mp4".into(),
-        duration_secs: 185,
-        size_bytes: 2_400_000,
-        downloaded: false,
-        downloading: false,
-    });
+    let audio_comment = audio_comment("Why_Engineers_Overengineer_a_Traffic_Light.m4a");
     disc.messages.push(photo_comment);
     disc.messages.push(audio_comment);
 

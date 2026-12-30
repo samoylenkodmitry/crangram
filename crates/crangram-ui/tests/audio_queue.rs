@@ -13,50 +13,16 @@ static MEDIA_SESSION: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 // A ready backend makes the public player deterministic without advancing an arbitrary clock.
 #[cfg(feature = "video")]
-mod session {
-    use std::{sync::Arc, time::Duration};
+#[path = "support/ready_player.rs"]
+mod ready_player;
 
-    use cranpose_services::{
-        AudioRole, LoadControl, MediaItem, PlaybackParameters, PlaybackState, PlayerBackend,
-        PlayerBackendFactory, PlayerError, PlayerSink, PlayerState, TrackSelectionParameters,
-        current_media_item, playback_progress, playback_state, set_platform_player_factory,
-    };
+#[cfg(feature = "video")]
+mod session {
+    use std::time::Duration;
+
+    use cranpose_services::{PlaybackState, current_media_item, playback_progress, playback_state};
 
     use super::*;
-
-    struct Factory;
-    struct Output(PlayerSink);
-
-    impl PlayerBackendFactory for Factory {
-        fn create(
-            &self,
-            sink: PlayerSink,
-            _: LoadControl,
-            _: AudioRole,
-        ) -> Result<Arc<dyn PlayerBackend>, PlayerError> {
-            Ok(Arc::new(Output(sink)))
-        }
-    }
-
-    impl PlayerBackend for Output {
-        fn open(&self, _: &MediaItem, _: Duration) {
-            self.0.set_playback_state(PlayerState::Ready);
-        }
-        fn play(&self) {}
-        fn pause(&self) {}
-        fn stop(&self) {}
-        fn seek_to(&self, position: Duration) {
-            self.0.set_progress(position, position);
-        }
-        fn set_volume(&self, _: f32) {}
-        fn set_playback_parameters(&self, _: PlaybackParameters) {}
-        fn set_track_selection(&self, _: &TrackSelectionParameters) {}
-        fn release(&self) {}
-    }
-
-    pub(super) fn install() {
-        set_platform_player_factory(Arc::new(Factory));
-    }
 
     pub(super) fn check_track(title: &str) {
         let item = current_media_item().expect("active queue item");
@@ -130,7 +96,7 @@ fn audio_msg(id: i64, title: &str) -> ChatMessage {
 fn global_audio_bar_builds_queue_toggles_shuffle_repeat_and_responds_to_lock_screen_commands() {
     let _session = MEDIA_SESSION.lock().expect("system media session");
     #[cfg(feature = "video")]
-    session::install();
+    ready_player::install();
     let mut snap = conversation();
     snap.active_chat = Some(CHAT);
     snap.active_messages = vec![
@@ -228,7 +194,7 @@ fn check_long_queue() {
 fn a_protection_change_revokes_both_save_buttons_without_stopping_playback() {
     let _session = MEDIA_SESSION.lock().expect("system media session");
     #[cfg(feature = "video")]
-    session::install();
+    ready_player::install();
     let mut snap = conversation();
     snap.active_chat = Some(CHAT);
     snap.active_messages = vec![audio_msg(17, "Harbor")];
@@ -265,4 +231,59 @@ fn a_protection_change_revokes_both_save_buttons_without_stopping_playback() {
     publish_media_command(MediaCommand::Stop);
     robot.wait_for_motion();
     assert!(!robot.find_by_tag("global-audio-bar").exists());
+}
+
+#[test]
+fn tapping_the_playing_title_follows_the_track_across_chats_and_skips() {
+    use std::{cell::RefCell, rc::Rc};
+
+    use crangram_client::{ChatId, ClientCommand};
+
+    let _session = MEDIA_SESSION.lock().expect("system media session");
+    #[cfg(feature = "video")]
+    ready_player::install();
+    let mut snap = conversation();
+    snap.active_chat = Some(CHAT);
+    snap.active_messages = vec![audio_msg(16, "Island"), audio_msg(17, "Harbor")];
+    let updates = coroflow::MutableStateFlow::new(snap.clone());
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&commands);
+    let observer = crangram_ui::PreviewCommands::new(move |cmd| {
+        if let ClientCommand::OpenAudioSource { chat, message_id } = cmd {
+            seen.borrow_mut().push((chat, message_id));
+        }
+    })
+    .with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(snap.clone(), observer, None);
+    robot.set_viewport(320, 568);
+    robot.wait_for_motion();
+    assert!(robot.find_by_text("Island").click());
+    robot.wait_for_motion();
+    snap.active_chat = Some(ChatId::User(82));
+    snap.active_messages = vec![audio_msg(16, "Elsewhere")];
+    updates.set(snap);
+    robot.wait_for_motion();
+    robot.find_by_tag("global-audio-bar").assert_exists();
+    assert!(robot.find_by_tag("audio-bar-queue-btn").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("audio-queue-close").click());
+    robot.wait_for_motion();
+    assert!(commands.borrow().is_empty());
+    for (title, id) in [("Island", 16), ("Harbor", 17)] {
+        if id == 17 {
+            publish_media_command(MediaCommand::Next);
+            robot.wait_for_motion();
+        }
+        #[cfg(feature = "video")]
+        assert!(robot.find_by_text(&format!("{title} — CranArtist")).click());
+        #[cfg(not(feature = "video"))]
+        assert!(robot.find_by_tag("global-audio-bar-title").click());
+        robot.wait_for_motion();
+        assert_eq!(commands.take(), [(CHAT, id)], "open {title}");
+        #[cfg(feature = "video")]
+        session::check_track(title);
+        robot.find_by_tag("global-audio-bar").assert_exists();
+    }
+    publish_media_command(MediaCommand::Stop);
+    robot.wait_for_motion();
 }
