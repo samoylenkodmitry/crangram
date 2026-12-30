@@ -1,50 +1,49 @@
 // Video player modal, persistent cross-chat audio bar, inline looping GIFs, and circular video notes.
 
 #[cfg(feature = "video")]
-use std::{
-    f32::consts::{FRAC_PI_2, TAU},
-    time::Duration,
-};
+use std::f32::consts::{FRAC_PI_2, TAU};
+use std::time::Duration;
 
-#[cfg(feature = "video")]
 use coroflow::{Dispatchers, with_context};
 #[cfg(feature = "video")]
-use crangram_client::storage::{load_cached_message_media, sniff_media_mime};
+use crangram_client::storage::sniff_media_mime;
 use crangram_client::{
     AudioStepTrigger,
     model::{ChatId, SharedBytes},
+    storage::load_cached_message_media,
 };
-#[cfg(not(feature = "video"))]
-use cranpose::prelude::rememberMutableStateOf;
 use cranpose::{
-    AsyncImage, DisposableEffect,
+    AsyncImage, DisposableEffect, LaunchedEffect,
     prelude::{
         Alignment, Box, BoxSpec, CollectEvents, Color, Column, ColumnSpec, ContentScale,
         GraphicsLayer, ImageRequest, LinearArrangement, Modifier, Row, RowSpec, Text,
-        TextWithOptions, VerticalAlignment, composable, window_insets,
+        TextWithOptions, VerticalAlignment, composable, rememberMutableStateOf, window_insets,
     },
     text::FontWeight,
     widgets::{DialogSpec, FlowRow, FlowSpec},
 };
 #[cfg(feature = "video")]
 use cranpose::{
-    LaunchedEffect, PlayerDisplayMode,
+    PlayerDisplayMode,
     prelude::{
         AudioPlayerBar, AudioPlayerSpec, Brush, Canvas, ContentFrame, Key, KeyEventType,
         MediaPlayback, PlayMedia, PlaybackNotice, Point, Stroke, StrokeCap, UnhandledKeyEvents,
-        VideoPlayer, VideoPlayerSpec, mutableStateOf, rememberKeyed, rememberMutableStateOf,
-        rememberMuteButtonState, rememberPlayPauseButtonState, rememberPlaybackSpeedState,
-        rememberPlaybackStatus, rememberPlaybackTimeline, rememberPlayer, rememberPlayerWith,
+        VideoPlayer, VideoPlayerSpec, mutableStateOf, rememberKeyed, rememberMuteButtonState,
+        rememberPlayPauseButtonState, rememberPlaybackSpeedState, rememberPlaybackStatus,
+        rememberPlaybackTimeline, rememberPlayer, rememberPlayerWith,
     },
     rememberPictureInPictureButtonState, request_player_display_mode,
 };
 use cranpose_coroflow::{Handle, StateFlowCollect};
 #[cfg(feature = "video")]
 use cranpose_services::{
-    AudioRole, MediaItem, MediaMetadata, PlayerState, TrackSelectionParameters, TrackType,
-    rememberPlayerError, rememberPlayerState,
+    AudioRole, MediaItem, PlayerState, TrackSelectionParameters, TrackType, rememberPlayerError,
+    rememberPlayerState,
 };
-use cranpose_services::{MediaCommand, acquire_background_work, rememberMediaCommands};
+use cranpose_services::{
+    MediaArtwork, MediaCommand, MediaMetadata, acquire_background_work, rememberMediaCommands,
+    set_media_metadata,
+};
 
 #[cfg(not(feature = "video"))]
 use crate::{icons::VectorIcon, widgets::format_duration};
@@ -68,12 +67,68 @@ fn rememberStreamItem(stream: &crangram_client::MediaStream, mime: &str) -> Medi
     })
 }
 
+fn build_audio_metadata(audio: &ActiveAudio, artwork: MediaArtwork) -> MediaMetadata {
+    let mut metadata = MediaMetadata::titled(&audio.title).artwork(artwork);
+    if let Some(artist) = audio.performer.as_deref() {
+        metadata = metadata.artist(artist);
+    }
+    if let Some(duration) = seconds(audio.duration_secs) {
+        metadata = metadata.duration(duration);
+    }
+    metadata
+}
+
+fn read_stream_prefix(stream: &crangram_client::MediaStream) -> Vec<u8> {
+    if let Some(cached) = load_cached_message_media(stream.chat(), stream.message_id()) {
+        let len = cached
+            .as_slice()
+            .len()
+            .min(crate::audio_artwork::ARTWORK_PROBE_BYTES);
+        return cached.as_slice()[..len].to_vec();
+    }
+    let target = usize::try_from(stream.size())
+        .unwrap_or(crate::audio_artwork::ARTWORK_PROBE_BYTES)
+        .min(crate::audio_artwork::ARTWORK_PROBE_BYTES);
+    let mut buf = vec![0u8; target];
+    let mut offset = 0usize;
+    while offset < target {
+        match stream.read_at(
+            offset as u64,
+            &mut buf[offset..],
+            Duration::from_millis(500),
+        ) {
+            Ok(0) | Err(_) => break,
+            Ok(read) => offset += read,
+        }
+    }
+    buf.truncate(offset);
+    buf
+}
+
 #[composable]
 pub(crate) fn GlobalAudioBar(media_vm: Handle<MediaPlayerViewModel>, palette: CrangramPalette) {
     let state = media_vm.get().state().collectAsStateWithLifecycle().get();
     let Some(audio) = state.active_audio else {
         return;
     };
+    let embedded_artwork = rememberMutableStateOf(|| Option::<MediaArtwork>::None);
+    let probe_audio = audio.clone();
+    LaunchedEffect(audio.stream.clone(), async move |_| {
+        embedded_artwork.set(None);
+        let fallback =
+            build_audio_metadata(&probe_audio, crate::audio_artwork::default_audio_artwork());
+        set_media_metadata(fallback);
+        let stream = probe_audio.stream.clone();
+        let extracted = with_context(&Dispatchers::io(), async move {
+            let prefix = read_stream_prefix(&stream);
+            crate::audio_artwork::extract_embedded_artwork(&prefix)
+        })
+        .await;
+        if let Ok(Some(art)) = extracted {
+            embedded_artwork.set(Some(art.clone()));
+            set_media_metadata(build_audio_metadata(&probe_audio, art));
+        }
+    });
     CollectEvents(rememberMediaCommands(), (), move |cmd| match cmd {
         MediaCommand::Next => media_vm.get().on_audio_next(AudioStepTrigger::Manual),
         MediaCommand::Previous => media_vm.get().on_audio_previous(),
@@ -88,7 +143,13 @@ pub(crate) fn GlobalAudioBar(media_vm: Handle<MediaPlayerViewModel>, palette: Cr
         let lease = acquire_background_work("CranGram audio");
         scope.on_dispose(move || drop(lease))
     });
-    GlobalAudioBarContent(audio, state.audio_toggle_nonce, media_vm, palette);
+    GlobalAudioBarContent(
+        audio,
+        state.audio_toggle_nonce,
+        embedded_artwork.get(),
+        media_vm,
+        palette,
+    );
     if state.audio_queue_open {
         crate::audio_queue_sheet::AudioQueueSheet(state.audio_queue, media_vm, palette);
     }
@@ -99,25 +160,36 @@ pub(crate) fn GlobalAudioBar(media_vm: Handle<MediaPlayerViewModel>, palette: Cr
 fn GlobalAudioBarContent(
     audio: ActiveAudio,
     toggle_nonce: u64,
+    embedded_artwork: Option<MediaArtwork>,
     media_vm: Handle<MediaPlayerViewModel>,
     palette: CrangramPalette,
 ) {
     let player = rememberPlayer();
     let duration = seconds(audio.duration_secs);
-    let mut metadata = MediaMetadata::titled(&audio.title);
-    if let Some(artist) = audio.performer.as_deref() {
-        metadata = metadata.artist(artist);
-    }
-    if let Some(duration) = duration {
-        metadata = metadata.duration(duration);
-    }
+    let initial_metadata =
+        build_audio_metadata(&audio, crate::audio_artwork::default_audio_artwork());
     PlayMedia(
         player.clone(),
-        rememberStreamItem(&audio.stream, &audio.mime_type).with_metadata(metadata),
+        rememberStreamItem(&audio.stream, &audio.mime_type).with_metadata(initial_metadata),
         MediaPlayback::Once,
     );
     let play_pause = rememberPlayPauseButtonState(&player);
     let playback_state = rememberPlayerState(&player).value();
+    // Re-publish embedded artwork once the player opens so PlayMedia's initial fallback
+    // metadata can never overwrite an earlier off-thread ID3/MP4/FLAC cover extraction.
+    let meta_audio = audio.clone();
+    LaunchedEffect(
+        (
+            audio.stream.clone(),
+            playback_state,
+            embedded_artwork.is_some(),
+        ),
+        async move |_| {
+            if let Some(art) = embedded_artwork {
+                set_media_metadata(build_audio_metadata(&meta_audio, art));
+            }
+        },
+    );
     LaunchedEffect((audio.stream.clone(), toggle_nonce), async move |_| {
         if toggle_nonce > 0 {
             play_pause.on_click();
@@ -175,7 +247,6 @@ fn AudioBarActions(media_vm: Handle<MediaPlayerViewModel>, palette: CrangramPale
     });
 }
 
-#[cfg(feature = "video")]
 fn seconds(whole: i32) -> Option<Duration> {
     u64::try_from(whole).ok().map(Duration::from_secs)
 }
@@ -185,6 +256,7 @@ fn seconds(whole: i32) -> Option<Duration> {
 fn GlobalAudioBarContent(
     audio: ActiveAudio,
     _toggle_nonce: u64,
+    _embedded_artwork: Option<MediaArtwork>,
     media_vm: Handle<MediaPlayerViewModel>,
     palette: CrangramPalette,
 ) {

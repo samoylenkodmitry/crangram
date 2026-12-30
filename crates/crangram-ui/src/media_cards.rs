@@ -202,8 +202,9 @@ pub(crate) fn WebmStickerCanvas(
         return;
     };
 
-    let reduce_motion = crate::motion::is_motion_reduced();
-    if ready.frames.len() > 1 && !reduce_motion {
+    let pause_video_sticker =
+        crate::motion::is_motion_reduced() || !crate::motion::is_video_autoplay_allowed();
+    if ready.frames.len() > 1 && !pause_video_sticker {
         let durations: Arc<[u32]> = ready.frames.iter().map(|(ms, _)| *ms).collect();
         CollectFlow(
             (payload_key, ready.frames.len()),
@@ -220,7 +221,7 @@ pub(crate) fn WebmStickerCanvas(
         );
     }
 
-    let chosen = if reduce_motion {
+    let chosen = if pause_video_sticker {
         0
     } else {
         frame_idx.get() % ready.frames.len()
@@ -467,7 +468,10 @@ pub(crate) fn VideoAttachment(
         None
     };
     let progressive = cfg!(feature = "video") && loads && !chat.is_secret();
-    let inline_gif = data.is_gif && !veiled && (downloaded || progressive);
+    let inline_gif = data.is_gif
+        && !veiled
+        && (downloaded || progressive)
+        && crate::motion::is_gif_autoplay_allowed();
     let badge = if data.is_round {
         format!(
             "VIDEO NOTE · {}",

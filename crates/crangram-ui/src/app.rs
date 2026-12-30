@@ -172,6 +172,13 @@ fn CrangramRoot(services: Handle<AppServices>, initial_overlays: InitialOverlays
         .get();
     let text_scale = appearance_prefs.text_scale_factor();
     crate::theme::set_active_text_scale(text_scale);
+    let power_state = cranpose_services::rememberPowerState().value();
+    let power_active = look.power_saving.is_active(power_state);
+    crate::motion::set_power_saving_effect(if power_active {
+        crate::motion::PowerSavingEffect::Active(look.power_saving)
+    } else {
+        crate::motion::PowerSavingEffect::Inactive
+    });
     crate::motion::set_user_reduce_motion(appearance_prefs.reduce_motion);
     let layout_direction = if localization.rtl {
         cranpose::LayoutDirection::Rtl
@@ -179,7 +186,14 @@ fn CrangramRoot(services: Handle<AppServices>, initial_overlays: InitialOverlays
         cranpose::LayoutDirection::Ltr
     };
     crate::widgets::set_active_localization(localization);
-    let colors = palette(auth_slice.dark_theme_override, look)
+    let effective_dark = auth_slice.dark_theme_override.or_else(|| {
+        look.night_mode.resolve_dark(
+            cranpose_services::unix_time_secs() as i64,
+            look.night_start_hour,
+            look.night_end_hour,
+        )
+    });
+    let colors = palette(effective_dark, look)
         .with_accent_and_scale(appearance_prefs.accent_theme, text_scale);
     ApplySystemBars(colors.is_dark);
     let locked = lock_state.is_some_and(|state| !state.admits_content());

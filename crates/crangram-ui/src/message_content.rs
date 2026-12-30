@@ -1986,6 +1986,11 @@ pub(crate) fn DocumentAttachment(
     let message_id = data.message_id;
     let downloaded = data.downloaded;
     let downloading = data.downloading;
+    let is_markdown = downloaded
+        && !downloading
+        && crate::markdown_reader::is_markdown_document(&data.file_name, &data.mime_type);
+    let markdown_content = rememberMutableStateOf(|| Option::<String>::None);
+    let reader_title = data.file_name.clone();
 
     Row(
         Modifier::empty()
@@ -2052,15 +2057,61 @@ pub(crate) fn DocumentAttachment(
                         text_style(11.5, FontWeight::NORMAL, meta_fg),
                         single_line_options(),
                     );
-                    Text(
-                        status_col.clone(),
-                        Modifier::empty(),
-                        text_style(12.0, FontWeight::MEDIUM, icon_fg),
+                    let status_row = status_col.clone();
+                    Row(
+                        Modifier::empty().fill_max_width(),
+                        RowSpec::new()
+                            .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
+                            .vertical_alignment(VerticalAlignment::CenterVertically),
+                        move || {
+                            Text(
+                                status_row.clone(),
+                                Modifier::empty(),
+                                text_style(12.0, FontWeight::MEDIUM, icon_fg),
+                            );
+                            if is_markdown {
+                                Box(
+                                    Modifier::empty()
+                                        .background(icon_bg)
+                                        .rounded_corners(8.0)
+                                        .padding_symmetric(8.0, 2.0)
+                                        .test_tag(format!("document-read-md-{message_id}"))
+                                        .clickable(move |_: Point| {
+                                            if let Some(raw) =
+                                                crangram_client::storage::load_cached_message_media(
+                                                    chat, message_id,
+                                                )
+                                            {
+                                                markdown_content.set(Some(
+                                                    String::from_utf8_lossy(raw.as_slice())
+                                                        .into_owned(),
+                                                ));
+                                            }
+                                        }),
+                                    BoxSpec::new(),
+                                    move || {
+                                        Text(
+                                            "Read",
+                                            Modifier::empty(),
+                                            text_style(11.5, FontWeight::SEMI_BOLD, icon_fg),
+                                        );
+                                    },
+                                );
+                            }
+                        },
                     );
                 },
             );
         },
     );
+    if let Some(text) = markdown_content.get() {
+        crate::markdown_reader::MarkdownReaderDialog(
+            reader_title,
+            text,
+            palette,
+            Callback::new(move || markdown_content.set(None)),
+        );
+    }
 }
 
 /// The reactions that a bubble had when it first appeared. Only those that come later pop in.

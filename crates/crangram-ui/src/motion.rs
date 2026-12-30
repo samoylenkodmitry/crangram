@@ -13,20 +13,51 @@ use cranpose_animation::{
 };
 use cranpose_ui_graphics::{TransformOrigin, accessibility::platform_accessibility_options};
 
-use crate::{theme::text_style, widgets::format_compact_u32};
+use crate::{data::PowerSavingPrefs, theme::text_style, widgets::format_compact_u32};
 
 const OVERSHOOT: Easing = Easing::CubicBezier(0.34, 1.45, 0.64, 1.0);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PowerSavingEffect {
+    Inactive,
+    Active(PowerSavingPrefs),
+}
+
 thread_local! {
     static USER_REDUCE_MOTION: Cell<bool> = const { Cell::new(false) };
+    static POWER_SAVING_EFFECT: Cell<PowerSavingEffect> = const { Cell::new(PowerSavingEffect::Inactive) };
 }
 
 pub(crate) fn set_user_reduce_motion(reduced: bool) {
     USER_REDUCE_MOTION.with(|slot| slot.set(reduced));
 }
 
+pub(crate) fn set_power_saving_effect(effect: PowerSavingEffect) {
+    POWER_SAVING_EFFECT.with(|slot| slot.set(effect));
+}
+
 pub(crate) fn is_motion_reduced() -> bool {
-    platform_accessibility_options().reduce_motion || USER_REDUCE_MOTION.with(Cell::get)
+    let power_reduced = matches!(
+        POWER_SAVING_EFFECT.with(Cell::get),
+        PowerSavingEffect::Active(prefs) if prefs.disable_animations
+    );
+    platform_accessibility_options().reduce_motion
+        || USER_REDUCE_MOTION.with(Cell::get)
+        || power_reduced
+}
+
+pub(crate) fn is_gif_autoplay_allowed() -> bool {
+    !matches!(
+        POWER_SAVING_EFFECT.with(Cell::get),
+        PowerSavingEffect::Active(prefs) if prefs.disable_autoplay_gifs
+    )
+}
+
+pub(crate) fn is_video_autoplay_allowed() -> bool {
+    !matches!(
+        POWER_SAVING_EFFECT.with(Cell::get),
+        PowerSavingEffect::Active(prefs) if prefs.disable_autoplay_videos
+    )
 }
 
 /// The spring answer of one control to a finger or to a pointer that rests on it.

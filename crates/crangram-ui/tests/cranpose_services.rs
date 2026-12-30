@@ -32,16 +32,16 @@ use crangram_mtproto::Environment;
 use crangram_ui::PreviewCommands;
 use crangram_voip::protocol::CallState;
 use cranpose_services::{
-    CallUiEvent, ContactsError, ContactsPermission, ContactsProvider, DeviceContact,
+    CallUiEvent, ContactsError, ContactsPermission, ContactsProvider, DeviceContact, HttpError,
     LifecycleState, LocationAccuracy, LocationError, LocationFix, LocationPermission,
     LocationProvider, LocationReading, LocationStatus, PasskeyAssertionResponse,
     PasskeyAvailability, PasskeyProvider, PasskeyRegistrationResponse, PasskeyRequest,
-    SpeechAvailability, SpeechBackend, SpeechError, SpeechEvent, SpeechRequest,
-    clear_platform_contacts, clear_platform_location, clear_platform_speech,
-    dispatch_lifecycle_state, finish_passkey_assertion, finish_passkey_registration,
-    publish_call_ui_event, publish_contacts, publish_location, publish_speech_event,
-    set_platform_contacts, set_platform_location, set_platform_passkey_provider,
-    set_platform_speech, unix_time_ms,
+    SpeechAvailability, SpeechBackend, SpeechError, SpeechEvent, SpeechRequest, StubHttpClient,
+    clear_platform_contacts, clear_platform_http_client, clear_platform_location,
+    clear_platform_speech, dispatch_lifecycle_state, finish_passkey_assertion,
+    finish_passkey_registration, publish_call_ui_event, publish_contacts, publish_location,
+    publish_speech_event, set_platform_contacts, set_platform_http_client, set_platform_location,
+    set_platform_passkey_provider, set_platform_speech, unix_time_ms,
 };
 use scroll::scroll_to;
 use support::{CHAT, conversation, render, render_commands, render_with_scheduler};
@@ -265,6 +265,21 @@ fn live_location_picker_fills_gps_and_background_effect_tracks_and_throttles_fix
         .filter(|c| matches!(c, ClientCommand::UpdateLiveLocation { .. }))
         .count();
     assert_eq!(count_after_move, 2);
+
+    // Keep map tile fetches strictly offline during this headless location test.
+    struct OfflineHttpGuard;
+    impl Drop for OfflineHttpGuard {
+        fn drop(&mut self) {
+            clear_platform_http_client();
+        }
+    }
+    set_platform_http_client(Arc::new(StubHttpClient::new(|req| {
+        Err(HttpError::RequestFailed {
+            url: req.url.clone(),
+            message: "offline".into(),
+        })
+    })));
+    let _http = OfflineHttpGuard;
 
     // Opening LocationPickerDialog and clicking "Use My Location" populates coordinates.
     assert!(robot.find_by_tag("composer-attach-btn").click());

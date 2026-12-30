@@ -257,7 +257,7 @@ This audit compares **589 individual behaviors** in [Telegram’s official apps]
 | Jump to a day in chat history | Tested | The date divider opens a calendar with marked days and retry. | [UI](crates/crangram-ui/tests/chat_menu.rs) · [Client](crates/crangram-client/tests/transfers/calendar.rs) |
 | Jump to an unread reaction or mention | Tested | Separate floating controls navigate and allow clearing all. | [UI](crates/crangram-ui/tests/unread_alerts.rs) |
 | Open a result with Enter or the Search key | Later PR | Search opens the first matching chat or the first message when no chat matches. A change to the field invalidates the previous result. Invitations still require review. | [UI](crates/crangram-ui/tests/directory_search.rs) |
-| Dictate a search query | Tested | Search fields expose a microphone button via Cranpose `speech` (`SFSpeechRecognizer`, Android `SpeechRecognizer`, Windows WinRT `SpeechRecognizer`, Web Speech API), streaming live partial and editable final transcripts into the query and cancelling cleanly on close. | [UI](crates/crangram-ui/tests/cranpose_services.rs) |
+| Dictate a search query | Tested | Search fields expose a microphone button via Cranpose `speech` (`SFSpeechRecognizer`, Android `SpeechRecognizer`, Windows WinRT `SpeechRecognizer`, Web Speech API), streaming live partial and editable final transcripts into the query and cancelling cleanly on close. Headless UI tests cover the stubbed flow; live device microphone permission and recognition checks stay open. | [UI](crates/crangram-ui/tests/cranpose_services.rs) |
 | Search for related channels from a result | Unverified | Compare global recommendations with the profile suggestions. | [UI](crates/crangram-ui/tests/community_discovery.rs) |
 
 </details>
@@ -606,7 +606,7 @@ This audit compares **589 individual behaviors** in [Telegram’s official apps]
 | Restore the playback queue | Tested | The client covers persistence and excludes private secret history. | [Client](crates/crangram-client/tests/audio_queue.rs) |
 | Use previous and next on a small phone | In v0.1.20 | The queue sheet keeps transport actions separate from its scrolling list. The narrow test reaches track 12 and removes an entry. | [#135](https://github.com/samoylenkodmitry/crangram/pull/135) · [UI](crates/crangram-ui/tests/audio_queue.rs) |
 | Jump from the current track to its source | Tested | A tap on the player title opens the current track’s message after a chat switch or a skip. A playing comment stays in its thread. Missing messages leave the current chat open. | [Player](crates/crangram-ui/tests/audio_queue.rs) · [Comments](crates/crangram-ui/tests/discussion.rs) · [Client](crates/crangram-client/tests/transfers/extended_profile.rs) |
-| Show album art in system media controls | Unverified | Verify embedded covers and a neutral fallback for missing metadata. | — |
+| Show album art in system media controls | Tested | The global audio player extracts embedded cover art from MP3 ID3v2 (`APIC`/`PIC`), MP4/M4A (`covr`), and FLAC (`PICTURE`) headers and publishes a neutral fallback PNG cover when missing via Cranpose `MediaMetadata::artwork`. | [UI](crates/crangram-ui/tests/power_night_media_markdown.rs) |
 | Continue audio with the screen locked | Device | Cranpose receives metadata and a background work request. Verify interruption and recovery. | [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.20/crates/crangram-ui/src/media_player.rs#L87) |
 | Lock a voice recording hands free | Tested | The bar supports lock, pause and resume. | [UI](crates/crangram-ui/tests/voice_recorder.rs) |
 | Preview or discard before sending | Tested | The recorder supports waveform seeking and discard. | [UI](crates/crangram-ui/tests/voice_recorder.rs) · [Client](crates/crangram-client/tests/transfers/voice_recorder.rs) |
@@ -719,7 +719,7 @@ This audit compares **589 individual behaviors** in [Telegram’s official apps]
 | Forward a selection from older pages | Tested | Restricted rows stay outside the selection. | [Client](crates/crangram-client/tests/transfers/shared_media.rs) |
 | Pinch to change gallery column count | Unverified | Check zoom levels and preservation of the current month. | — |
 | Scrub years of shared media by month | Unverified | Verify the timeline handle, date overlay and item anchor. | — |
-| Open a Markdown file in a formatted reader | Unverified | Verify headings, code and links from a downloaded document. | — |
+| Open a Markdown file in a formatted reader | Tested | Downloaded `.md` / `.markdown` attachments expose a formatted Liquid Glass reader supporting headings, bold/italic/inline code, lists, blockquotes, copyable fenced code blocks, and clickable links via Cranpose `UriHandler`. | [UI](crates/crangram-ui/tests/power_night_media_markdown.rs) |
 
 </details>
 
@@ -737,7 +737,7 @@ This audit compares **589 individual behaviors** in [Telegram’s official apps]
 | Send a fixed location | Tested | The form validates coordinates. | [UI](crates/crangram-ui/tests/location_contact.rs) |
 | Update a live location | Tested | New coordinates update the original message. | [UI](crates/crangram-ui/tests/live_location_expiry.rs) |
 | Stop or extend a live share | Tested | The card reflects expiry without waiting for a network event. | [UI](crates/crangram-ui/tests/live_location_expiry.rs) · [Client](crates/crangram-client/tests/transfers/location_contact.rs) |
-| Pick a location on a map | Partial | The picker provides an interactive zoomable coordinate-grid canvas with tap/drag pin placement synced with the coordinate inputs, without geographic map tiles yet. | [UI](crates/crangram-ui/tests/location_contact.rs) |
+| Pick a location on a map | Tested | The picker renders Web Mercator geographic raster tiles through Cranpose’s shared image loader and HTTP client with attribution, offline graticule fallback, zoom controls, tap/drag pin placement, and venue pins synced with coordinate inputs. | [UI](crates/crangram-ui/tests/location_contact.rs) |
 | Search nearby places | Tested | The location picker searches nearby places via Telegram's configured venue bot (`messages.getInlineBotResults` with `geo_point`) and sends `InputMediaVenue` cards. | [UI](crates/crangram-ui/tests/location_contact.rs) · [Client](crates/crangram-client/tests/transfers/location_contact.rs) |
 | Keep live position current in the background | Tested | Uses Cranpose's `rememberLocation` (`Use::location`) and `acquire_background_work` to fill device GPS fixes in the picker and automatically dispatch throttled `UpdateLiveLocation` updates while outgoing live shares remain active. | [UI](crates/crangram-ui/tests/cranpose_services.rs) · [Client](crates/crangram-client/tests/transfers/location_contact.rs) |
 | Set an arrival or proximity alert | Unverified | Check radius changes, cancellation and expiry. | — |
@@ -1033,9 +1033,9 @@ This audit compares **589 individual behaviors** in [Telegram’s official apps]
 | Use a phone with the keyboard visible | Device | Check safe areas and the bottom action at the largest text size. | [UI](crates/crangram-ui/tests/sign_in.rs) |
 | Navigate with VoiceOver or TalkBack | Device | Check icon names, selected states and focus after overlays close. | [UI](crates/crangram-ui/tests/forum_topics.rs) |
 | Navigate all screens with a keyboard | Unverified | Check focus order, Escape, shortcut hints and restoration. | — |
-| Use power saving mode | Unverified | Check a battery threshold and separate animation and autoplay settings. | — |
+| Use power saving mode | Tested | Appearance & Accessibility exposes battery-threshold (`Off` / `10%` / `20%` / `30%` / `Always`) and thermal power-saving rules driven by Cranpose `rememberPowerState()` with independent toggles for animations, inline GIF autoplay, and animated video stickers. | [UI](crates/crangram-ui/tests/power_night_media_markdown.rs) |
 | Switch the app icon | Unverified | Check alternate icons and how the OS confirms a change. | — |
-| Switch automatically between day and night | Unverified | Check schedule, ambient light and system theme preferences. | — |
+| Switch automatically between day and night | Tested | Day & Night Theme switches automatically via Cranpose’s OS `SystemTheme` (`System`) or configurable schedule hours (`Scheduled`) alongside explicit Day/Night overrides. | [UI](crates/crangram-ui/tests/power_night_media_markdown.rs) |
 
 </details>
 

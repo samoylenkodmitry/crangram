@@ -2,7 +2,12 @@
 
 #![cfg(feature = "preview")]
 
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 mod support;
 
@@ -10,11 +15,49 @@ use crangram_client::{
     ClientCommand, ContactSummary, LiveLocationAction, LocationShareMode, MessageAttachment,
     VenueSearchResult,
 };
-use cranpose_services::unix_time_secs;
+use cranpose_services::{
+    BytesBody, HttpError, HttpResponse, StubHttpClient, clear_platform_http_client, http_body_ref,
+    set_platform_http_client, unix_time_secs,
+};
 use support::{CHAT, conversation, render};
+
+static MAP_HTTP_TEST: Mutex<()> = Mutex::new(());
+
+struct HttpGuard;
+impl Drop for HttpGuard {
+    fn drop(&mut self) {
+        clear_platform_http_client();
+    }
+}
+
+fn synthetic_map_tile_png() -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, 4, 4);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().expect("png header");
+    let pixels = [0x48, 0x9C, 0x72, 0xFF].repeat(16);
+    writer.write_image_data(&pixels).expect("png pixels");
+    drop(writer);
+    out
+}
+
+fn install_offline_http() -> HttpGuard {
+    set_platform_http_client(Arc::new(StubHttpClient::new(|req| {
+        Err(HttpError::RequestFailed {
+            url: req.url.clone(),
+            message: "offline test".into(),
+        })
+    })));
+    HttpGuard
+}
 
 #[test]
 fn attach_menu_opens_empty_location_picker_requires_valid_input_and_dispatches_live_share() {
+    let _serial = MAP_HTTP_TEST
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _http = install_offline_http();
     let mut snap = conversation();
     snap.dialogs[0].draft = None;
     let commands = Rc::new(RefCell::new(Vec::new()));
@@ -214,6 +257,25 @@ fn outgoing_active_live_location_shows_stop_control_while_stopped_expired_and_in
 
 #[test]
 fn interactive_map_canvas_places_pin_zooms_and_searches_and_sends_nearby_venue() {
+    let _serial = MAP_HTTP_TEST
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let tile_png = synthetic_map_tile_png();
+    let requested_urls = Arc::new(Mutex::new(Vec::<String>::new()));
+    let urls_sink = Arc::clone(&requested_urls);
+    set_platform_http_client(Arc::new(StubHttpClient::new(move |req| {
+        urls_sink
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(req.url.clone());
+        Ok(HttpResponse::new(
+            req.url.clone(),
+            200,
+            http_body_ref(BytesBody::new(tile_png.clone())),
+        ))
+    })));
+    let _http = HttpGuard;
+
     let mut snap = conversation();
     snap.dialogs[0].draft = None;
     snap.venue_search.lat = Some(48.8566);
@@ -248,6 +310,24 @@ fn interactive_map_canvas_places_pin_zooms_and_searches_and_sends_nearby_venue()
     assert!(robot.find_by_tag("composer-attach-location").click());
     robot.wait_for_motion();
     robot.find_by_tag("location-map-canvas").assert_exists();
+    // Wait for Web Mercator tile decoding off-thread for Paris (z10: x=518, y=352).
+    robot.wait_until(Duration::from_secs(5), |r| {
+        r.find_by_tag("location-map-tile-10-518-352").exists()
+    });
+    robot
+        .find_by_tag("location-map-attribution")
+        .assert_exists();
+    {
+        let urls = requested_urls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(
+            urls.iter()
+                .any(|u| u == "https://tile.openstreetmap.org/10/518/352.png"),
+            "map must request Web Mercator tile URLs through Cranpose HttpClient, saw {urls:?}"
+        );
+    }
+
     // In-viewport venue renders a marker on the map; far offscreen venue is clipped/omitted.
     robot
         .find_by_tag("location-map-venue-pin-0")
@@ -264,6 +344,13 @@ fn interactive_map_canvas_places_pin_zooms_and_searches_and_sends_nearby_venue()
     assert!(robot.find_by_tag("location-map-zoom-in").click());
     robot.wait_for_motion();
     robot.find_by_text("z11").assert_exists();
+    robot.wait_until(Duration::from_secs(5), |_| {
+        requested_urls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .any(|u| u.starts_with("https://tile.openstreetmap.org/11/"))
+    });
 
     // Search nearby places around the dropped pin.
     assert!(robot.find_by_tag("location-venue-search-input").click());

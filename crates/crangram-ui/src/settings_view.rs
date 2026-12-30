@@ -14,6 +14,7 @@ mod localization;
 pub(crate) mod notifications;
 mod offline_export_viewer;
 mod passkeys;
+mod power_night_prefs;
 mod profile_media;
 mod proxy_diagnostics;
 mod storage_usage;
