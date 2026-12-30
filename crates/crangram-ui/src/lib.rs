@@ -37,6 +37,7 @@ mod dialog_batch_bar;
 mod dialog_list;
 mod dialog_rows;
 mod dialog_snooze;
+mod dice_roll_view;
 mod drop_handler;
 mod dye;
 mod effects_dice_emoji_ui;

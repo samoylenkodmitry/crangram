@@ -419,3 +419,51 @@ fn playback_finishes_once_on_the_asset_clock_or_skips_invalid_and_reduced_motion
         assert!(robot.find_by_tag("msg-effect-10").click());
     }
 }
+
+#[test]
+fn dice_roll_animates_before_settling_on_server_value_and_respects_reduce_motion() {
+    let mut snap = conversation();
+    snap.active_messages = vec![
+        dice_message(21, "🎲", 6),
+        dice_message(22, "🎰", 64),
+        dice_message(23, "🎯", 0),
+    ];
+
+    let mut robot = render(snap.clone(), |_| {});
+    // After render() finishes wait_for_motion(), both rolled dice have settled on server values,
+    // while pending roll (value == 0) remains in rolling state.
+    robot.find_by_tag("dice-settled-21").assert_exists();
+    robot.find_by_text("Rolled 6!").assert_exists();
+    robot.find_by_tag("dice-settled-22").assert_exists();
+    robot.find_by_text("777 Jackpot!").assert_exists();
+    robot.find_by_tag("dice-rolling-23").assert_exists();
+
+    // Tapping the visual restarts the roll animation (`dice-rolling-21`), then settles back.
+    assert!(robot.find_by_tag("dice-visual-21").click());
+    robot.wait_for_idle();
+    robot.find_by_tag("dice-rolling-21").assert_exists();
+    robot.wait_for_motion();
+    robot.find_by_tag("dice-settled-21").assert_exists();
+    drop(robot);
+
+    // With reduce_motion enabled, tapping replay stays immediately settled and reaction burst settles immediately.
+    let mut reduced = snap;
+    reduced.appearance_prefs.reduce_motion = true;
+    reduced.effects_dice_emoji.active_reaction_bursts = vec![AnimatedReactionBurst {
+        chat: CHAT,
+        message_id: 21,
+        emoji: "🔥".into(),
+        started_at_ms: 1000,
+    }];
+    let mut reduced_robot = render(reduced, |_| {});
+    reduced_robot.find_by_tag("dice-settled-21").assert_exists();
+    reduced_robot
+        .find_by_tag("reaction-burst-21")
+        .assert_exists();
+    reduced_robot
+        .find_by_tag("reaction-burst-settled-21")
+        .assert_exists();
+    assert!(reduced_robot.find_by_tag("dice-visual-21").click());
+    reduced_robot.wait_for_idle();
+    reduced_robot.find_by_tag("dice-settled-21").assert_exists();
+}

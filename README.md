@@ -484,14 +484,14 @@ This audit compares **573 individual behaviors** in [Telegram’s official apps]
 | Respect the chat reaction policy | Tested | The quick row and expanded picker omit disallowed choices. | [UI](crates/crangram-ui/tests/reactions.rs) · [Client](crates/crangram-client/tests/transfers/reactions.rs) |
 | Inspect who reacted | Tested | The panel filters and pages results and opens profiles. | [UI](crates/crangram-ui/tests/reactions.rs) |
 | Double tap a bubble for a quick reaction | Gap | The existing path uses the menu and reaction buttons. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
-| Animate the reaction above a bubble | Partial | A transient badge displays an emoji. The full animation is missing. | [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.19/crates/crangram-ui/src/effects_dice_emoji_ui.rs#L214) |
+| Animate the reaction above a bubble | Tested | Reaction bursts animate a radial sparkle ring, scale pop, and float lift above the bubble on Cranpose Canvas and respect reduce-motion. | [UI](crates/crangram-ui/tests/effects_dice_emoji.rs) |
 | Attach an eligible effect to a private message | Tested | The picker arms a selection. The client checks the free or Premium flag. | [UI](crates/crangram-ui/tests/effects_dice_emoji.rs) · [Client](crates/crangram-client/tests/transfers/effects_dice_emoji.rs) |
 | Choose effects by holding Send | Unverified | Check the shortcut with a typed message and an attachment. | [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.19/crates/crangram-ui/src/effects_dice_emoji_ui.rs#L406) |
 | Watch an effect when opening a chat | Later PR | The first read of new private messages plays the newest incoming effect. Old history stays quiet. The sender sees the effect on immediate send. | [UI](crates/crangram-ui/tests/effects_dice_emoji.rs) · [Client](crates/crangram-client/tests/transfers/effects_dice_emoji.rs) |
 | Replay a received effect | Later PR | The icon beside the time replays the Telegram animation. Reduced motion skips the download. Real-device rendering still needs a check. | [UI](crates/crangram-ui/tests/effects_dice_emoji.rs) · [Client](crates/crangram-client/tests/transfers/effects_dice_emoji.rs) |
 | Play synchronized interactive emoji | Unverified | Check both participants, reduced motion and repeated taps. | — |
 | Roll dice or send an interactive game emoji | Tested | The client sends the request and decodes the server outcome. | [Client](crates/crangram-client/tests/transfers/effects_dice_emoji.rs) |
-| Watch a roll settle on the server result | Gap | The bubble presents the result without Telegram’s roll animation. | [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.19/crates/crangram-ui/src/effects_dice_emoji_ui.rs#L41) |
+| Watch a roll settle on the server result | Tested | Interactive dice, darts, basketball, football, bowling, and 3-reel slots animate on the Cranpose frame clock before settling onto Telegram's server outcome, with tap-to-replay and reduce-motion support. | [UI](crates/crangram-ui/tests/effects_dice_emoji.rs) |
 
 </details>
 
