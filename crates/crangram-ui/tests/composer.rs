@@ -525,6 +525,85 @@ fn selecting_a_word_opens_one_quote_menu_and_submits_only_that_excerpt() {
 }
 
 #[test]
+fn switching_between_a_message_and_an_excerpt_replaces_the_draft_reply() {
+    for end_with_quote in [true, false] {
+        let mut snapshot = conversation();
+        let mut other = snapshot.active_messages[0].clone();
+        other.id = 2;
+        other.text = "🦀 цитата конце".into();
+        other.time_label = "12:01".into();
+        snapshot.active_messages.push(other);
+        let sent = Rc::new(RefCell::new(Vec::new()));
+        let record = Rc::clone(&sent);
+        let mut robot = render(snapshot, move |command| {
+            if let ClientCommand::SendText {
+                reply_to_id,
+                quote,
+                text,
+                ..
+            } = command
+            {
+                record.borrow_mut().push((reply_to_id, quote, text));
+            }
+        });
+        choose_action(&mut robot, "Reply");
+        robot.find_by_text("Replying").assert_exists();
+        selection::hold_message(&mut robot, "🦀 цитата конце");
+        assert!(robot.find_by_text("Quote").click());
+        robot.wait_for_motion();
+        robot.find_by_text("Quoting").assert_exists();
+        if !end_with_quote {
+            choose_action(&mut robot, "Reply");
+            robot.find_by_text("Replying").assert_exists();
+        }
+        assert_eq!(editor_text(&mut robot), DRAFT);
+        assert!(robot.shell_mut().on_ime_action(ImeAction::Send));
+        robot.wait_for_motion();
+        let sent = sent.borrow();
+        assert_eq!(sent.len(), 1);
+        let (id, quote, text) = &sent[0];
+        assert_eq!(*id, Some(if end_with_quote { 2 } else { 1 }));
+        assert_eq!(
+            quote.as_ref().map(|q| (q.text(), q.offset())),
+            end_with_quote.then_some(("цитата", 3))
+        );
+        assert_eq!(text, DRAFT);
+    }
+}
+
+#[test]
+fn tapping_the_draft_reply_opens_the_source_and_returns_without_sending() {
+    let mut snapshot = conversation();
+    let template = snapshot.active_messages[0].clone();
+    snapshot.active_messages = (1..=40)
+        .map(|id| crangram_client::ChatMessage {
+            id,
+            text: format!("Note {id}"),
+            ..template.clone()
+        })
+        .collect();
+    snapshot.active_draft_reply = Some(crangram_client::AttachmentReply {
+        message_id: 12,
+        quote: None,
+    });
+    let mut robot = render(snapshot, |command| {
+        assert!(!matches!(
+            command,
+            ClientCommand::SendText { .. } | ClientCommand::SetDraftReply { .. }
+        ));
+    });
+    robot.find_by_text("Note 40").assert_exists();
+    assert!(robot.find_by_text("Replying").click());
+    robot.wait_for_motion();
+    robot.find_by_text("Note 11").assert_exists();
+    assert!(robot.find_by_tag("scroll-to-newest").click());
+    robot.wait_for_motion();
+    robot.find_by_text("Note 40").assert_exists();
+    robot.find_by_text("Replying").assert_exists();
+    assert_eq!(editor_text(&mut robot), DRAFT);
+}
+
+#[test]
 fn retry_belongs_to_the_conversation_with_the_failure() {
     let mut snap = conversation();
     snap.history_error = Some("Channel unavailable".into());
