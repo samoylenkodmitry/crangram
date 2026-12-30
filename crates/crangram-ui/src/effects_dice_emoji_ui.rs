@@ -12,9 +12,9 @@ use cranpose::{
     prelude::{
         Alignment, Box, BoxSpec, Column, ColumnSpec, GridCells, HorizontalAlignment,
         LaunchedEffect, LazyItems, LazyListScope, LazyVerticalGrid, LazyVerticalGridSpec,
-        LinearArrangement, Modifier, Point, Row, RowSpec, Text, TextFieldState, TextWithOptions,
-        VerticalAlignment, composable, rememberLazyGridState, rememberLottieComposition,
-        rememberMutableStateOf,
+        LinearArrangement, Modifier, MutableState, Point, Row, RowSpec, Text, TextFieldState,
+        TextWithOptions, VerticalAlignment, composable, rememberLazyGridState,
+        rememberLottieComposition, rememberMutableStateOf,
     },
     text::FontWeight,
     widgets::CircularProgressIndicator,
@@ -23,7 +23,7 @@ use cranpose_coroflow::{Handle, StateFlowCollect, viewModel};
 
 use crate::{
     icons::{IconButtonSpec, IconKind, VectorIconButton},
-    presentation::{ChatViewModel, EffectPickerViewModel, EffectTarget},
+    presentation::{ChatViewModel, EffectPickerViewModel},
     theme::{CrangramPalette, text_style},
     widgets::{
         Callback, GlassHairline, PillButton, PillButtonEnabled, glass_modal_modifier,
@@ -135,8 +135,8 @@ pub(crate) fn EffectsDiceEmojiSheet(
     vm: Handle<ChatViewModel>,
     on_close: Callback,
 ) {
-    let picker = viewModel(EffectTarget::Text(chat), move |scope| {
-        vm.get().effect_picker(scope, chat)
+    let picker = viewModel(("text-effects", chat), move |scope| {
+        vm.get().effect_picker(scope)
     });
     let active_tab = rememberMutableStateOf(move || match source {
         EffectPickerSource::Attachment => C08Tab::Dice,
@@ -326,8 +326,68 @@ impl EffectSelection {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum MediaEffectPlacement {
+    Album,
+    Caption,
+}
+
 #[composable]
-pub(crate) fn MediaEffectPicker(
+pub(crate) fn MediaEffectAction(
+    chat: ChatId,
+    selected: Option<i64>,
+    picker: Handle<EffectPickerViewModel>,
+    open: MutableState<bool>,
+    placement: MediaEffectPlacement,
+    palette: CrangramPalette,
+) {
+    if open.get() {
+        MediaEffectPicker(
+            chat,
+            selected,
+            palette,
+            picker,
+            Callback::new(move || open.set(false)),
+        );
+    }
+    let catalog = picker.get().state().collectAsStateWithLifecycle();
+    let symbol = catalog.read(|state| {
+        selected.and_then(|id| {
+            state
+                .available_effects
+                .iter()
+                .find(|item| item.id == id)
+                .map(|item| item.emoticon.clone())
+        })
+    });
+    let description = match (&symbol, selected) {
+        (Some(emoji), _) => format!("{emoji} Message effect"),
+        (None, Some(_)) => "Change or remove effect".to_owned(),
+        (None, None) => "Add message effect".to_owned(),
+    };
+    let (label, modifier) = match placement {
+        MediaEffectPlacement::Album => (
+            description,
+            Modifier::empty().fill_max_width().test_tag("album-effect"),
+        ),
+        MediaEffectPlacement::Caption => (
+            symbol.unwrap_or_else(|| "Effects".to_owned()),
+            Modifier::empty()
+                .test_tag("media-editor-effect")
+                .content_description(description),
+        ),
+    };
+    PillButton(
+        label,
+        palette.surface,
+        palette.accent_text,
+        modifier,
+        move || open.set(true),
+    );
+}
+
+#[composable]
+fn MediaEffectPicker(
     chat: ChatId,
     selected: Option<i64>,
     palette: CrangramPalette,

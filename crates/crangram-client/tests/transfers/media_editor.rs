@@ -212,6 +212,7 @@ fn send_edited_media_crops_rotates_draws_scales_and_sets_spoiler_and_invert_medi
 
     let source_png = test_rgba_png(1000, 800);
     let request = EditedMediaRequest {
+        effect_id: None,
         file_name: "sunset.jpg".to_owned(),
         mime_type: "image/jpeg".to_owned(),
         bytes: source_png,
@@ -349,6 +350,7 @@ fn send_edited_media_as_original_file_preserves_bytes_and_sets_force_file() {
 
     let raw_bytes = b"exact-original-uncompressed-payload".to_vec();
     let request = EditedMediaRequest {
+        effect_id: None,
         file_name: "raw_capture.jpg".to_owned(),
         mime_type: "image/jpeg".to_owned(),
         bytes: raw_bytes.clone(),
@@ -563,6 +565,7 @@ fn send_edited_video_muted_gif_sets_nosound_video_and_animated_attribute() {
     app.client.dispatch(ClientCommand::OpenChat(Some(chat)));
 
     let request = EditedMediaRequest {
+        effect_id: None,
         file_name: "clip.mp4".to_owned(),
         mime_type: "video/mp4".to_owned(),
         bytes: include_bytes!("../support/tone.mp4").to_vec(),

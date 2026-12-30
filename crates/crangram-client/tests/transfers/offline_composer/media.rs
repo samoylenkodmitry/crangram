@@ -606,6 +606,7 @@ fn edited_photos_and_video_notes_schedule_without_live_bubbles_or_lost_metadata(
         ClientCommand::SendEditedMedia {
             target,
             request: Box::new(EditedMediaRequest {
+                effect_id: None,
                 delivery,
                 file_name: "preview.png".into(),
                 mime_type: "image/png".into(),

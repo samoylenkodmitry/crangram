@@ -112,6 +112,7 @@ impl AttachmentTarget {
             Self::MediaEditor(target) => ClientCommand::SendEditedMedia {
                 target,
                 request: Box::new(crangram_client::EditedMediaRequest {
+                    effect_id: None,
                     file_name,
                     mime_type,
                     bytes,

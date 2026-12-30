@@ -18,7 +18,7 @@ use cranpose::{
     text::FontWeight,
     widgets::{FlowRow, FlowSpec},
 };
-use cranpose_coroflow::{Handle, StateFlowCollect};
+use cranpose_coroflow::{Handle, StateFlowCollect, viewModel};
 use cranpose_services::{ImageLoadState, ImageRequest, rememberAsyncImage};
 
 use crate::{
@@ -732,20 +732,59 @@ fn MediaEditorFooter(
         Modifier::empty().fill_max_width(),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
         move || {
-            StyledTextField(
-                caption_state,
-                InputFieldSpec::single_line("Add a caption (supports **Markdown**)..."),
-                Modifier::empty()
-                    .fill_max_width()
-                    .test_tag("media-editor-caption-input"),
-                palette,
+            let chat = session.target.chat;
+            let owner = editor_vm
+                .get()
+                .profile()
+                .collectAsStateWithLifecycle()
+                .read(|profile| profile.as_ref().map(|me| me.user_id));
+            let private = chat.is_other_user(owner);
+            let open = rememberMutableStateOf(|| false);
+            Row(
+                Modifier::empty().fill_max_width(),
+                RowSpec::new()
+                    .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
+                    .vertical_alignment(VerticalAlignment::CenterVertically),
+                move || {
+                    StyledTextField(
+                        caption_state,
+                        InputFieldSpec::single_line("Add a caption"),
+                        Modifier::empty()
+                            .weight(1.0)
+                            .test_tag("media-editor-caption-input"),
+                        palette,
+                    );
+                    if private {
+                        let picker = viewModel(("editor-effects", chat), move |scope| {
+                            editor_vm.get().effect_picker(scope)
+                        });
+                        let selected = editor_vm
+                            .get()
+                            .effect_id()
+                            .collectAsStateWithLifecycle()
+                            .get();
+                        crate::effects_dice_emoji_ui::MediaEffectAction(
+                            chat,
+                            selected,
+                            picker,
+                            open,
+                            crate::effects_dice_emoji_ui::MediaEffectPlacement::Caption,
+                            palette,
+                        );
+                    }
+                },
             );
+            let mut send = Modifier::empty().test_tag("media-editor-send-btn");
+            if private && can_send {
+                send = send.on_long_press("Choose a message effect", move || open.set(true));
+            }
             Row(
                 Modifier::empty().fill_max_width(),
                 RowSpec::new()
                     .horizontal_arrangement(LinearArrangement::SpaceBetween)
                     .vertical_alignment(VerticalAlignment::CenterVertically),
                 move || {
+                    let send = send.clone();
                     PillButton(
                         "Reset".to_owned(),
                         palette.surface,
@@ -769,7 +808,7 @@ fn MediaEditorFooter(
                                 palette.accent,
                                 palette.text_on_accent,
                                 can_send,
-                                Modifier::empty().test_tag("media-editor-send-btn"),
+                                send.clone(),
                                 move || {
                                     editor_vm.get().on_set_caption(caption_state.text());
                                     editor_vm.get().on_send();
