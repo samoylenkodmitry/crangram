@@ -30,6 +30,7 @@ use support::{CHAT, SENT, conversation, render_commands};
 static HOST: Mutex<()> = Mutex::new(());
 fn profile() -> AccountProfile {
     AccountProfile {
+        premium: false,
         user_id: 7,
         first_name: "Test".into(),
         last_name: String::new(),

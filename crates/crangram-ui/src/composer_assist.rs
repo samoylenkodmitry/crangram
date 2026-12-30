@@ -350,7 +350,10 @@ pub(crate) fn ComposerFormatStrip(
     palette: CrangramPalette,
 ) {
     let silent = delivery_mode == SendDeliveryMode::Silent;
-    let scheduled = matches!(delivery_mode, SendDeliveryMode::Scheduled(_));
+    let scheduled = matches!(
+        delivery_mode.schedule_date(),
+        Some(crangram_client::ScheduleDate::At(_))
+    );
     FlowRow(
         Modifier::empty()
             .fill_max_width()

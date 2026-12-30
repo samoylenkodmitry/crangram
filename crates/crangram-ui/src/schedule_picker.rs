@@ -8,11 +8,11 @@ use cranpose::{
     },
     prelude::{
         Column, ColumnSpec, LinearArrangement, Modifier, Row, RowSpec, ScrollState, Text,
-        composable, remember, rememberKeyed, rememberMutableStateOf,
+        VerticalAlignment, composable, remember, rememberKeyed, rememberMutableStateOf,
     },
     text::FontWeight,
 };
-use cranpose_coroflow::ViewModelStoreOwner;
+use cranpose_coroflow::{Handle, StateFlowCollect, ViewModelStoreOwner};
 use cranpose_services::{
     LocalTimeResolution, format_utc_offset, local_utc_offset_secs, resolve_local_time,
     utc_to_local_secs,
@@ -354,4 +354,97 @@ fn PickerBody(
             );
         },
     );
+}
+
+#[composable]
+pub(crate) fn RepeatChoice(
+    vm: Handle<crate::presentation::ChatViewModel>,
+    selected: Option<crangram_client::ScheduleRepeat>,
+    palette: CrangramPalette,
+) {
+    let premium = vm
+        .get()
+        .account()
+        .collectAsStateWithLifecycle()
+        .read(|profile| profile.as_ref().is_some_and(|account| account.premium));
+    if !premium && selected.is_none() {
+        return;
+    }
+    let open = rememberMutableStateOf(|| false);
+    PillButton(
+        "Repeat".into(),
+        palette.surface,
+        palette.accent_text,
+        Modifier::empty().test_tag("composer-repeat"),
+        move || open.set(true),
+    );
+    if open.get() {
+        PickerDialog(
+            palette,
+            move || open.set(false),
+            move |panel| {
+                Column(
+                    panel.padding(12.0).test_tag("schedule-repeat"),
+                    ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(4.0)),
+                    move || {
+                        Row(
+                            Modifier::empty().fill_max_width(),
+                            RowSpec::new().vertical_alignment(VerticalAlignment::CenterVertically),
+                            move || {
+                                Text(
+                                    "Repeat message",
+                                    Modifier::empty().weight(1.0),
+                                    text_style(17.0, FontWeight::SEMI_BOLD, palette.text_primary),
+                                );
+                                PillButton(
+                                    "Cancel".into(),
+                                    palette.surface,
+                                    palette.text_secondary,
+                                    Modifier::empty().test_tag("repeat-cancel"),
+                                    move || open.set(false),
+                                );
+                            },
+                        );
+                        let choices = crangram_client::ScheduleRepeat::ALL
+                            .into_iter()
+                            .filter(move |_| premium)
+                            .map(Some);
+                        for period in std::iter::once(None).chain(choices) {
+                            let active = selected == period;
+                            let label = period.map_or_else(
+                                || "Once".to_owned(),
+                                |every| {
+                                    let name = crate::presentation::period_label(every);
+                                    let days = i64::from(every.seconds()) / DAY;
+                                    if days >= 30 {
+                                        format!("{name} ({days} days)")
+                                    } else {
+                                        name.to_owned()
+                                    }
+                                },
+                            );
+                            PillButton(
+                                label,
+                                if active {
+                                    palette.accent_soft
+                                } else {
+                                    palette.surface
+                                },
+                                if active {
+                                    palette.accent_text
+                                } else {
+                                    palette.text_primary
+                                },
+                                Modifier::empty().fill_max_width(),
+                                move || {
+                                    vm.get().on_repeat(period);
+                                    open.set(false);
+                                },
+                            );
+                        }
+                    },
+                );
+            },
+        );
+    }
 }

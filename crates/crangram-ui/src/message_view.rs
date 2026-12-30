@@ -4029,7 +4029,9 @@ pub(crate) fn ComposerArea(
     }
     if pick_schedule.get() && can_schedule {
         let initial = match delivery_mode {
-            SendDeliveryMode::Scheduled(ts) => Some(ts),
+            SendDeliveryMode::Scheduled(ts) | SendDeliveryMode::Recurring { at: ts, .. } => {
+                Some(ts)
+            }
             _ => None,
         };
         crate::schedule_picker::SchedulePicker(
@@ -4037,8 +4039,7 @@ pub(crate) fn ComposerArea(
             palette,
             move || pick_schedule.set(false),
             move |ts| {
-                vm.get()
-                    .on_set_delivery_mode(SendDeliveryMode::Scheduled(ts));
+                vm.get().on_delivery_time(ts);
                 pick_schedule.set(false);
             },
         );
@@ -4593,7 +4594,7 @@ fn ComposerNotice<A>(
         crate::glass::panel(
             modifier.fill_max_width().padding_symmetric(8.0, 3.0),
             18.0,
-            palette.accent_soft,
+            palette.surface,
         )
         .padding_symmetric(12.0, 5.0),
         RowSpec::new()
@@ -4606,7 +4607,7 @@ fn ComposerNotice<A>(
             Text(
                 label.clone(),
                 Modifier::empty().weight(1.0),
-                text_style(12.0, FontWeight::SEMI_BOLD, palette.accent_text),
+                text_style(12.0, FontWeight::SEMI_BOLD, palette.text_primary),
             );
             action();
         },
@@ -4659,7 +4660,17 @@ fn DeliveryBanner(
     let (icon, label) = match mode {
         SendDeliveryMode::WhenOnline if pending => (IconKind::Clock, WAITING.to_owned()),
         SendDeliveryMode::WhenOnline => (IconKind::Clock, "Send when online".to_owned()),
-        SendDeliveryMode::Scheduled(_) if pending => (IconKind::Clock, WAITING.to_owned()),
+        SendDeliveryMode::Scheduled(_) | SendDeliveryMode::Recurring { .. } if pending => {
+            (IconKind::Clock, WAITING.to_owned())
+        }
+        SendDeliveryMode::Recurring { at, every } => (
+            IconKind::Clock,
+            format!(
+                "{} · {}",
+                crate::presentation::period_label(every),
+                crate::schedule_picker::delivery_label(at)
+            ),
+        ),
         SendDeliveryMode::Scheduled(at) => {
             (IconKind::Clock, crate::schedule_picker::delivery_label(at))
         }
@@ -4675,6 +4686,12 @@ fn DeliveryBanner(
         palette,
         move || {
             if !pending {
+                if matches!(
+                    mode.schedule_date(),
+                    Some(crangram_client::ScheduleDate::At(_))
+                ) {
+                    crate::schedule_picker::RepeatChoice(vm, mode.repeat(), palette);
+                }
                 PillButton(
                     "Clear".into(),
                     palette.surface,

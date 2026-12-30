@@ -3,6 +3,7 @@
 pub(crate) mod blobs;
 pub(crate) mod cinema;
 mod folders;
+pub(crate) mod user;
 
 use core::net::SocketAddr;
 use std::{
@@ -359,6 +360,7 @@ fn without_init(body: &[u8]) -> &[u8] {
 }
 
 /// The chat that [`SignedIn`] opens.
+pub(crate) const ACCOUNT: i64 = 5;
 pub(crate) const CHAT: ChatId = ChatId::User(77);
 
 /// A client that is signed in to a data center in memory and shows [`CHAT`].
@@ -383,7 +385,7 @@ impl SignedIn {
         blobs: Blobs,
         answer: impl FnMut(&[u8]) -> Reply + Send + 'static,
     ) -> Self {
-        let mut app = Self::connect(Some(5), blobs, answer);
+        let mut app = Self::connect(Some(ACCOUNT), blobs, answer);
         app.client.dispatch(ClientCommand::OpenChat(Some(CHAT)));
         app
     }

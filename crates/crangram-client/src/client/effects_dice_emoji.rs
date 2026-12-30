@@ -42,7 +42,7 @@ impl EffectsDiceEmojiStore {
     pub(crate) fn snapshot(&self, c: &TelegramClient) -> EffectsDiceEmojiState {
         let active_chat = c.active_chat;
         let mut out = self.state.clone();
-        out.premium_effects_available = self_user_is_premium(c);
+        out.premium_effects_available = c.is_premium();
         out.selected_effect_id = active_chat.and_then(|chat| armed_effect_for_chat(c, chat));
         out.active_chat_message_effects = active_chat
             .and_then(|chat| self.message_effects_by_chat.get(&chat.stable_key()))
@@ -125,7 +125,7 @@ pub(super) fn allowed_effect(c: &TelegramClient, id: i64) -> Result<(), &'static
         .iter()
         .find(|effect| effect.id == id)
         .ok_or("This effect is no longer available")?;
-    if item.premium_required && !self_user_is_premium(c) {
+    if item.premium_required && !c.is_premium() {
         return Err("This message effect requires Telegram Premium");
     }
     Ok(())
@@ -796,13 +796,6 @@ pub(crate) fn on_rpc_error(c: &mut TelegramClient, error: &RpcErrorInfo) {
     c.effects_dice_emoji.state.error = Some(msg.clone());
     c.status_banner = Some(msg);
     c.mark_dirty_slices(DirtySlices::EFFECTS_DICE_EMOJI.union(DirtySlices::BANNER));
-}
-
-fn self_user_is_premium(c: &TelegramClient) -> bool {
-    c.session
-        .user_id
-        .and_then(|uid| c.users.get(&uid))
-        .is_some_and(|u| u.premium)
 }
 
 fn installed_pack_ids(c: &TelegramClient) -> HashSet<i64> {

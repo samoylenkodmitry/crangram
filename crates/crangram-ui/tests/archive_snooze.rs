@@ -20,6 +20,7 @@ fn settings_snapshot(archive_settings: ArchiveSettingsState) -> crangram_client:
     let mut snap = conversation();
     snap.active_chat = None;
     snap.profile = Some(AccountProfile {
+        premium: false,
         user_id: 7,
         first_name: "Dmitry".into(),
         last_name: String::new(),

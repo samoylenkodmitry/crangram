@@ -19,6 +19,7 @@ fn settings_snapshot(profile_media: ProfileMediaState) -> crangram_client::AppSn
     let mut snap = conversation();
     snap.active_chat = None;
     snap.profile = Some(AccountProfile {
+        premium: false,
         user_id: 5,
         first_name: "Dmitry".into(),
         last_name: String::new(),

@@ -36,24 +36,39 @@ pub(super) fn validate_delivery(
     }
 }
 
+pub(super) fn validate_single(
+    c: &TelegramClient,
+    chat: ChatId,
+    delivery: crate::SendDeliveryMode,
+) -> Result<crate::ScheduleDate, &'static str> {
+    let date = delivery.schedule_date().ok_or("Choose a delivery time.")?;
+    validate_delivery(c, chat, date)?;
+    if delivery.repeat().is_some() && !c.is_premium() {
+        return Err("Repeating messages require Telegram Premium.");
+    }
+    Ok(date)
+}
+
 pub(super) fn send_attachment(
     c: &mut TelegramClient,
     target: DraftTarget,
     mut request: messages::SendMedia,
-    date: crate::ScheduleDate,
+    delivery: crate::SendDeliveryMode,
 ) {
     // Uploading a large file can outlast its delivery time or a presence permission.
-    if let Err(reason) = validate_delivery(c, target.chat, date) {
-        c.status_banner = Some(reason.into());
-    } else {
-        request.schedule_date = Some(date.wire_date());
-        match super::request_id(&mut c.link, &request) {
-            Ok(id) => {
-                c.pending_rpcs
-                    .insert(id, PendingRpc::ScheduleAttachment(target));
-                c.status_banner = Some("Scheduling attachment…".into());
+    match validate_single(c, target.chat, delivery) {
+        Err(reason) => c.status_banner = Some(reason.into()),
+        Ok(date) => {
+            request.schedule_date = Some(date.wire_date());
+            request.schedule_repeat_period = delivery.repeat().map(crate::ScheduleRepeat::seconds);
+            match super::request_id(&mut c.link, &request) {
+                Ok(id) => {
+                    c.pending_rpcs
+                        .insert(id, PendingRpc::ScheduleAttachment(target, delivery));
+                    c.status_banner = Some("Scheduling attachment…".into());
+                }
+                Err(reason) => c.status_banner = Some(reason),
             }
-            Err(reason) => c.status_banner = Some(reason),
         }
     }
     c.mark_dirty_slices(DirtySlices::BANNER);
@@ -62,12 +77,14 @@ pub(super) fn send_attachment(
 pub(super) fn process_receipt(
     c: &mut TelegramClient,
     target: DraftTarget,
+    delivery: crate::SendDeliveryMode,
     body: &[u8],
     now_ms: u64,
 ) -> Option<crate::ScheduleReceipt> {
     let chat = target.chat;
     enums::Updates::from_bytes(body).ok().and_then(|updates| {
-        let receipt = crate::scheduled::receipt_for(chat, target.topic_id, &updates);
+        let receipt =
+            crate::scheduled::receipt_for(chat, target.topic_id, &updates, Some(delivery));
         if let enums::Updates::UpdateShortSentMessage(short) = updates {
             // The short reply lacks a message body. This send has no optimistic bubble.
             c.sync.apply_pts(short.pts);
@@ -83,10 +100,11 @@ pub(super) fn process_receipt(
 pub(super) fn on_attachment_result(
     c: &mut TelegramClient,
     target: DraftTarget,
+    delivery: crate::SendDeliveryMode,
     body: &[u8],
     now_ms: u64,
 ) {
-    let message = match process_receipt(c, target, body, now_ms) {
+    let message = match process_receipt(c, target, delivery, body, now_ms) {
         Some(crate::ScheduleReceipt::Queued) => "Attachment scheduled",
         Some(crate::ScheduleReceipt::Sent) => "Telegram sent the attachment immediately",
         None => {
@@ -133,7 +151,7 @@ pub(super) fn switch_chat(c: &mut TelegramClient, chat: Option<ChatId>) {
 pub(super) fn disconnected(c: &mut TelegramClient) {
     if c.pending_rpcs
         .values()
-        .any(|rpc| matches!(rpc, PendingRpc::ScheduleAttachment(_)))
+        .any(|rpc| matches!(rpc, PendingRpc::ScheduleAttachment(..)))
     {
         c.status_banner =
             Some("Connection lost. Check scheduled attachments before retrying.".into());

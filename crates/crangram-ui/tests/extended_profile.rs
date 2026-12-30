@@ -21,6 +21,7 @@ fn settings_snapshot(state: SelfExtendedProfileState) -> crangram_client::AppSna
     let mut snap = conversation();
     snap.active_chat = None;
     snap.profile = Some(AccountProfile {
+        premium: false,
         user_id: 5,
         first_name: "Dmitry".into(),
         last_name: String::new(),
@@ -57,6 +58,7 @@ fn open_extended_profile_from_settings(robot: &mut support::Robot) {
 fn chat_info_displays_extended_profile_loads_common_chats_and_resets_contact_photo() {
     let mut snap = conversation();
     snap.profile = Some(AccountProfile {
+        premium: false,
         user_id: 5,
         first_name: "Dmitry".into(),
         last_name: String::new(),

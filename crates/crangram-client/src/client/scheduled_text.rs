@@ -10,13 +10,13 @@ pub(super) fn can_send_when_online(c: &TelegramClient, chat: ChatId) -> bool {
 pub(super) fn send(
     c: &mut TelegramClient,
     chat: ChatId,
-    date: crate::ScheduleDate,
+    delivery: crate::SendDeliveryMode,
     req: TextRequest,
 ) {
     if c.active_chat != Some(chat) || c.scheduled_send == ScheduledSend::Pending {
         return;
     }
-    if let Err(reason) = super::scheduled::validate_delivery(c, chat, date) {
+    if let Err(reason) = super::scheduled::validate_single(c, chat, delivery) {
         failed(c, chat, reason.into());
         return;
     }
@@ -26,6 +26,7 @@ pub(super) fn send(
                 id,
                 PendingRpc::ScheduleText {
                     target: DraftTarget::active(c, chat),
+                    delivery,
                     text,
                 },
             );
@@ -52,11 +53,12 @@ pub(super) fn fail_for(c: &mut TelegramClient, target: DraftTarget, reason: Stri
 pub(super) fn on_result(
     c: &mut TelegramClient,
     target: DraftTarget,
+    delivery: crate::SendDeliveryMode,
     text: &str,
     body: &[u8],
     now_ms: u64,
 ) {
-    let receipt = super::scheduled::process_receipt(c, target, body, now_ms);
+    let receipt = super::scheduled::process_receipt(c, target, delivery, body, now_ms);
     let Some(receipt) = receipt else {
         fail_for(
             c,

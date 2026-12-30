@@ -622,7 +622,8 @@ fn MediaEditorFooter(
         crangram_client::SendDeliveryMode::Silent => "Send silently",
         crangram_client::SendDeliveryMode::Normal => "Send Media",
         crangram_client::SendDeliveryMode::WhenOnline => "When online",
-        crangram_client::SendDeliveryMode::Scheduled(_) => "Schedule",
+        crangram_client::SendDeliveryMode::Recurring { .. }
+        | crangram_client::SendDeliveryMode::Scheduled(_) => "Schedule",
     };
     Column(
         Modifier::empty().fill_max_width(),

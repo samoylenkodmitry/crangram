@@ -108,7 +108,7 @@ pub(crate) use member_actions_view_model::MemberActionsViewModel;
 pub(crate) use mini_apps_view_model::MiniAppsViewModel;
 pub(crate) use new_chat_view_model::NewChatViewModel;
 pub(crate) use notify_settings_view_model::NotifySettingsViewModel;
-pub(crate) use outbox_view_model::{OutboxViewModel, Selection, repeat_label};
+pub(crate) use outbox_view_model::{OutboxViewModel, Selection, period_label, repeat_label};
 pub(crate) use passkeys_view_model::PasskeysViewModel;
 pub(crate) use profile_media_view_model::ProfileMediaViewModel;
 pub(crate) use proxy_diagnostics_view_model::ProxyDiagnosticsViewModel;

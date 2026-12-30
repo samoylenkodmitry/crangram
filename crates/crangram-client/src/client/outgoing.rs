@@ -81,9 +81,9 @@ pub(super) fn submit_upload(c: &mut TelegramClient, chat: ChatId, mut request: S
     };
     request.clear_draft = false;
     request.silent = delivery == SendDeliveryMode::Silent;
-    if let Some(date) = delivery.schedule_date() {
+    if delivery.schedule_date().is_some() {
         c.pending_random_ids.remove(&random_id);
-        super::scheduled::send_attachment(c, DraftTarget { chat, topic_id }, request, date);
+        super::scheduled::send_attachment(c, DraftTarget { chat, topic_id }, request, delivery);
         return;
     }
     let result = super::request_id(&mut c.link, &request);

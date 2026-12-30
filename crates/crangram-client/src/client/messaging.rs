@@ -173,8 +173,8 @@ pub(super) fn handle_send_text(
     req.effect = armed_effect;
     let layout = preview.layout();
     let req = super::text_request::TextRequest::new(req, preview);
-    if let Some(date) = schedule {
-        super::scheduled_text::send(c, chat, date, req);
+    if schedule.is_some() {
+        super::scheduled_text::send(c, chat, delivery_mode, req);
         return if c.scheduled_send == crate::ScheduledSend::Pending {
             super::effects_dice_emoji::consume_selected_effect(
                 c,
@@ -291,7 +291,7 @@ pub(super) fn text_request(
         schedule_date: delivery_mode
             .schedule_date()
             .map(crate::ScheduleDate::wire_date),
-        schedule_repeat_period: None,
+        schedule_repeat_period: delivery_mode.repeat().map(crate::ScheduleRepeat::seconds),
         send_as: None,
         quick_reply_shortcut: None,
         effect: None,
