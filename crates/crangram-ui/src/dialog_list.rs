@@ -69,6 +69,7 @@ pub(crate) fn DialogListPane(
     });
     let drop_scope = rememberCoroutineScope();
     let state = vm.get().ui_state().collectAsStateWithLifecycle().get();
+    let chat_peek = vm.get().chat_peek().collectAsStateWithLifecycle().get();
     let quick_actions = rememberMutableStateOf(|| None::<DialogSummary>);
     let selected_chats = rememberMutableStateOf(BTreeSet::<ChatId>::new);
     let shared_folder_modal = rememberMutableStateOf(|| None::<Option<i32>>);
@@ -186,6 +187,7 @@ pub(crate) fn DialogListPane(
     };
     let modal_folder_id = state.active_folder_id;
     let modal_dialogs = Arc::clone(&state.visible_dialogs);
+    let modal_folder_pages = Arc::clone(&state.folder_pages);
     let shared_folders_state = Arc::clone(&state.shared_folders);
     let shared_folders_tabs = Arc::clone(&state.folders);
     let shared_folders_dialogs = Arc::clone(&state.visible_dialogs);
@@ -354,6 +356,21 @@ pub(crate) fn DialogListPane(
             Callback::new(move || quick_actions.set(None)),
             vm,
         );
+    }
+
+    if let Some(peek) = chat_peek {
+        let peek_dialog = modal_dialogs
+            .iter()
+            .find(|d| d.id == peek.chat)
+            .cloned()
+            .or_else(|| {
+                modal_folder_pages
+                    .iter()
+                    .flat_map(|page| page.dialogs.iter())
+                    .find(|d| d.id == peek.chat)
+                    .cloned()
+            });
+        crate::chat_peek_dialog::ChatPeekDialog(peek, peek_dialog, palette, vm);
     }
 
     if shared_folder_modal.get().is_some() || shared_folders_state.invite_preview.is_some() {
@@ -554,6 +571,18 @@ fn DialogQuickActionsModal(
     let dlg = dialog;
     let close = on_dismiss.clone();
     crate::list_actions::QuickMenu(dlg.title.clone(), palette, on_dismiss, move || {
+        let c_peek = close.clone();
+        Box(
+            Modifier::empty().test_tag("dialog-action-preview"),
+            BoxSpec::new(),
+            move || {
+                let cp = c_peek.clone();
+                QuickMenuItem(IconKind::Eye, "Preview chat", palette, move || {
+                    vm.get().on_peek_chat(Some(chat_id));
+                    cp.call();
+                });
+            },
+        );
         let c_info = close.clone();
         Box(
             Modifier::empty().test_tag("dialog-action-info"),
