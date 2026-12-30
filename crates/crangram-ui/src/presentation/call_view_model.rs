@@ -156,6 +156,15 @@ impl CallViewModel {
         self.telegram.dispatch(ClientCommand::DismissCallFeedback);
     }
 
+    pub(crate) fn on_create_conference(&self) {
+        self.telegram.dispatch(ClientCommand::CreateConferenceCall);
+    }
+
+    pub(crate) fn on_open_conference_link(&self, link: String) {
+        self.telegram
+            .dispatch(ClientCommand::OpenConferenceCallLink(link));
+    }
+
     pub(crate) fn on_open_chat(&self, chat: ChatId) {
         self.telegram.dispatch(ClientCommand::OpenChat(Some(chat)));
     }

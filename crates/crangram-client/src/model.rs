@@ -2397,10 +2397,16 @@ pub enum ClientCommand {
         /// Voice chat vs RTMP/channel live broadcast.
         kind: crate::GroupCallKind,
     },
+    /// Starts a standalone end-to-end encrypted conference call with a shareable `t.me/call/` link
+    /// (`phone.createConferenceCall`).
+    CreateConferenceCall,
+    /// Opens a standalone conference call from a `t.me/call/<slug>`, `tg://call?slug=<slug>`,
+    /// or bare slug (`phone.getGroupCall` with `InputGroupCallSlug`).
+    OpenConferenceCallLink(String),
     /// Loads details and participants for an existing group call (`phone.getGroupCall`, `C01`).
     LoadGroupCall {
-        /// Owning group or channel chat ID.
-        chat: ChatId,
+        /// Owning group or channel chat ID (`None` for standalone conference calls).
+        chat: Option<ChatId>,
         /// Telegram group call reference.
         call_ref: crate::GroupCallRef,
     },

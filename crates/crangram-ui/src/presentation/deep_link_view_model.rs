@@ -60,6 +60,12 @@ impl DeepLinkViewModel {
             .dispatch(ClientCommand::ApplyShareIntent { chat });
     }
 
+    pub(crate) fn on_open_conference_link(&self, slug: String) {
+        self.telegram.dispatch(ClientCommand::CloseDeepLinkPreview);
+        self.telegram
+            .dispatch(ClientCommand::OpenConferenceCallLink(slug));
+    }
+
     pub(crate) fn on_close(&self) {
         self.telegram.dispatch(ClientCommand::CloseDeepLinkPreview);
     }

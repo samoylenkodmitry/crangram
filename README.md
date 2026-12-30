@@ -856,7 +856,7 @@ This audit compares **573 individual behaviors** in [Telegram’s official apps]
 | Submit a call rating | Tested | The post-call dialog dispatches feedback. | [UI](crates/crangram-ui/tests/call_history.rs) |
 | Use the native incoming call screen | Gap | System CallKit and Android Telecom integration remain open. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
 | Share a screen in a private call | Gap | The group control does not cover one-to-one screen sharing. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
-| Start a conference from a standalone link | Gap | A standalone encrypted conference needs its own creation flow. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Start a conference from a standalone link | Tested | Creates standalone encrypted conference links via `phone.createConferenceCall`, copies `t.me/call/<slug>`, and opens/joins rooms by slug (`InputGroupCallSlug`). | [UI](crates/crangram-ui/tests/group_calls.rs) · [Client](crates/crangram-client/tests/transfers/group_calls.rs) |
 | Schedule a group call | Tested | The client covers scheduled rooms, invitations and participants. | [Client](crates/crangram-client/tests/transfers/group_calls.rs) |
 | Raise a hand or moderate speakers | Tested | The room dispatches hand, mute and moderation actions. | [UI](crates/crangram-ui/tests/group_calls.rs) |
 | Hear and see multiple participants | Partial | Room signaling has tests. Live multiparty media transport remains open. | [Client](crates/crangram-client/tests/transfers/group_calls.rs) |

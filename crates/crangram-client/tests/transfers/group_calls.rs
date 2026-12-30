@@ -15,11 +15,11 @@ use crangram_tl::{
         functions::{
             messages::GetDialogs,
             phone::{
-                CreateGroupCall, DiscardGroupCall, EditGroupCallParticipant, ExportGroupCallInvite,
-                GetGroupCall, GetGroupCallStreamChannels, GetGroupParticipants, JoinGroupCall,
-                JoinGroupCallPresentation, LeaveGroupCall, LeaveGroupCallPresentation,
-                StartScheduledGroupCall, ToggleGroupCallRecord, ToggleGroupCallSettings,
-                ToggleGroupCallStartSubscription,
+                CreateConferenceCall, CreateGroupCall, DiscardGroupCall, EditGroupCallParticipant,
+                ExportGroupCallInvite, GetGroupCall, GetGroupCallStreamChannels,
+                GetGroupParticipants, JoinGroupCall, JoinGroupCallPresentation, LeaveGroupCall,
+                LeaveGroupCallPresentation, StartScheduledGroupCall, ToggleGroupCallRecord,
+                ToggleGroupCallSettings, ToggleGroupCallStartSubscription,
             },
         },
         types,
@@ -445,7 +445,7 @@ fn group_call_scheduled_room_participants_raise_hand_moderation_and_invites() {
 
     // 2. Load room + paginate participants.
     app.client.dispatch(ClientCommand::LoadGroupCall {
-        chat: group,
+        chat: Some(group),
         call_ref: GroupCallRef {
             id: CALL_ID,
             access_hash: CALL_HASH,
@@ -623,7 +623,7 @@ fn live_broadcast_viewer_mode_screen_sharing_recording_and_stream_replay() {
     // 1. Load live broadcast channel -> auto-loads stream channels for viewer replay.
     let chan = ChatId::Channel(CHANNEL_ID);
     app.client.dispatch(ClientCommand::LoadGroupCall {
-        chat: chan,
+        chat: Some(chan),
         call_ref: GroupCallRef {
             id: CALL_ID,
             access_hash: CALL_HASH,
@@ -724,4 +724,168 @@ fn live_broadcast_viewer_mode_screen_sharing_recording_and_stream_replay() {
             .is_some_and(|r| r.record_start_date.is_none())
     }));
     assert_eq!(*lock(&record_events), vec![(true, true), (false, false)]);
+}
+
+#[test]
+fn standalone_conference_call_creates_link_opens_by_slug_joins_and_rejects_invalid_links() {
+    const CONF_ID: i64 = 990_011;
+    const CONF_HASH: i64 = 770_022;
+    const CONF_SLUG: &str = "confSlug42";
+    const CONF_URL: &str = "https://t.me/call/confSlug42";
+
+    let created_count = Arc::new(Mutex::new(0usize));
+    let opened_slugs = Arc::new(Mutex::new(Vec::<String>::new()));
+    let joined_ids = Arc::new(Mutex::new(Vec::<i64>::new()));
+    let discarded_ids = Arc::new(Mutex::new(Vec::<i64>::new()));
+
+    let created_dc = Arc::clone(&created_count);
+    let slugs_dc = Arc::clone(&opened_slugs);
+    let joined_dc = Arc::clone(&joined_ids);
+    let discarded_dc = Arc::clone(&discarded_ids);
+
+    let make_conf_call = || {
+        enums::GroupCall::GroupCall(Box::new(types::GroupCall {
+            join_muted: false,
+            can_change_join_muted: true,
+            join_date_asc: false,
+            schedule_start_subscribed: false,
+            can_start_video: true,
+            record_video_active: false,
+            rtmp_stream: false,
+            listeners_hidden: false,
+            conference: true,
+            creator: true,
+            messages_enabled: true,
+            can_change_messages_enabled: true,
+            min: false,
+            id: CONF_ID,
+            access_hash: CONF_HASH,
+            participants_count: 1,
+            title: None,
+            stream_dc_id: None,
+            record_start_date: None,
+            schedule_date: None,
+            unmuted_video_count: None,
+            unmuted_video_limit: 0,
+            version: 1,
+            invite_link: Some(CONF_URL.into()),
+            default_send_as: None,
+            send_paid_messages_stars: None,
+        }))
+    };
+
+    let mut app = SignedIn::new(move |query| {
+        if let Ok(req) = GetDialogs::from_bytes(query) {
+            if req.folder_id == Some(1) {
+                return Reply::Result(
+                    enums::messages::Dialogs::Dialogs(Box::new(types::messages::Dialogs {
+                        dialogs: vec![],
+                        messages: vec![],
+                        topics: None,
+                        chats: vec![],
+                        users: vec![],
+                    }))
+                    .to_bytes(),
+                );
+            }
+            return Reply::Result(sample_group_dialog().to_bytes());
+        }
+        if CreateConferenceCall::from_bytes(query).is_ok() {
+            *lock(&created_dc) += 1;
+            let upd = enums::Updates::Updates(Box::new(types::Updates {
+                updates: vec![enums::Update::GroupCall(types::UpdateGroupCall {
+                    live_story: false,
+                    peer: None,
+                    call: make_conf_call(),
+                })],
+                users: vec![],
+                chats: vec![],
+                date: 1_700_000_500,
+                seq: 1,
+            }));
+            return Reply::Result(upd.to_bytes());
+        }
+        if let Ok(req) = GetGroupCall::from_bytes(query) {
+            if let enums::InputGroupCall::Slug(slug) = req.call {
+                lock(&slugs_dc).push(slug.slug);
+            }
+            let resp = types::phone::GroupCall {
+                call: make_conf_call(),
+                participants: vec![],
+                participants_next_offset: String::new(),
+                chats: vec![],
+                users: vec![],
+            };
+            return Reply::Result(resp.to_bytes());
+        }
+        if let Ok(req) = JoinGroupCall::from_bytes(query) {
+            if let enums::InputGroupCall::InputGroupCall(gc) = req.call {
+                lock(&joined_dc).push(gc.id);
+            }
+            return Reply::Result(empty_updates());
+        }
+        if let Ok(req) = DiscardGroupCall::from_bytes(query) {
+            if let enums::InputGroupCall::InputGroupCall(gc) = req.call {
+                lock(&discarded_dc).push(gc.id);
+            }
+            return Reply::Result(empty_updates());
+        }
+        Reply::Silence
+    });
+
+    assert!(app.tick_until(|c| c.snapshot_ref().dialogs.len() >= 2));
+
+    // 1. Invalid conference links are rejected locally with zero RPCs.
+    app.client.dispatch(ClientCommand::OpenConferenceCallLink(
+        "not a link / bad".into(),
+    ));
+    app.client.tick();
+    assert!(app.client.snapshot_ref().group_call.error.is_some());
+    assert!(lock(&opened_slugs).is_empty());
+
+    // 2. CreateConferenceCall sends phone.createConferenceCall and surfaces the shareable link.
+    app.client.dispatch(ClientCommand::CreateConferenceCall);
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref().group_call.room.as_ref().is_some_and(|r| {
+            r.call_ref.id == CONF_ID
+                && r.chat.is_none()
+                && r.kind == GroupCallKind::Conference
+                && r.invite_link.as_deref() == Some(CONF_URL)
+        })
+    }));
+    assert_eq!(*lock(&created_count), 1);
+
+    // 3. Closing unjoined sheet clears room, and opening by https://t.me/call/<slug> loads via InputGroupCallSlug.
+    app.client.dispatch(ClientCommand::CloseGroupCallSheet);
+    app.client.tick();
+    assert!(app.client.snapshot_ref().group_call.room.is_none());
+
+    app.client
+        .dispatch(ClientCommand::OpenConferenceCallLink(CONF_URL.into()));
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref().group_call.room.as_ref().is_some_and(|r| {
+            r.call_ref.id == CONF_ID
+                && r.kind == GroupCallKind::Conference
+                && r.invite_link.as_deref() == Some(CONF_URL)
+        })
+    }));
+    assert_eq!(lock(&opened_slugs).as_slice(), [CONF_SLUG]);
+
+    // 4. Joining and discarding the standalone conference succeeds without an owning chat.
+    app.client.dispatch(ClientCommand::JoinGroupCall {
+        mode: GroupCallJoinMode::Speaker,
+        invite_hash: None,
+    });
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .group_call
+            .room
+            .as_ref()
+            .is_some_and(|r| r.joined)
+    }));
+    assert_eq!(lock(&joined_ids).as_slice(), [CONF_ID]);
+
+    app.client.dispatch(ClientCommand::DiscardGroupCall);
+    assert!(app.tick_until(|c| c.snapshot_ref().group_call.room.is_none()));
+    assert_eq!(lock(&discarded_ids).as_slice(), [CONF_ID]);
 }

@@ -20,6 +20,8 @@ pub enum GroupCallKind {
     VoiceChat,
     /// Channel live broadcast (RTMP or audience livestream).
     LiveStream,
+    /// Standalone end-to-end encrypted conference call created via a shareable link.
+    Conference,
 }
 
 impl GroupCallKind {
@@ -29,6 +31,7 @@ impl GroupCallKind {
         match self {
             Self::VoiceChat => "Voice Chat",
             Self::LiveStream => "Live Broadcast",
+            Self::Conference => "Encrypted Conference",
         }
     }
 }
@@ -187,8 +190,8 @@ pub struct GroupCallStreamChannelView {
 /// Active or scheduled group call / live broadcast room snapshot (`C01`, `C02`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ActiveGroupCall {
-    /// Owning group or channel chat ID.
-    pub chat: ChatId,
+    /// Owning group or channel chat ID (`None` for standalone conference links).
+    pub chat: Option<ChatId>,
     /// Owning chat display title.
     pub chat_title: String,
     /// Telegram `InputGroupCall` handle.

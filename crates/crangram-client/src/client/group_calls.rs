@@ -69,7 +69,7 @@ pub(crate) fn handle_open_sheet(c: &mut TelegramClient, chat: ChatId) {
             c.mark_dirty_slices(DirtySlices::CALL);
             return;
         }
-        handle_load_room(c, chat, call_ref);
+        handle_load_room(c, Some(chat), call_ref);
         return;
     }
     c.mark_dirty_slices(DirtySlices::CALL);
@@ -77,12 +77,137 @@ pub(crate) fn handle_open_sheet(c: &mut TelegramClient, chat: ChatId) {
 
 pub(crate) fn handle_close_sheet(c: &mut TelegramClient) {
     if c.group_call.open {
+        c.group_call_seq = c.group_call_seq.wrapping_add(1);
         c.group_call.open = false;
+        c.group_call.loading = false;
         if c.group_call.room.as_ref().is_some_and(|r| !r.joined) {
             c.group_call.room = None;
         }
         c.mark_dirty_slices(DirtySlices::CALL);
     }
+}
+
+pub(crate) fn extract_conference_slug(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(crate::TelegramDeepLink::Call {
+        username: None,
+        slug: Some(slug),
+        ..
+    }) = crate::parse_telegram_link(trimmed)
+    {
+        return Some(slug);
+    }
+    if !trimmed.contains('/')
+        && !trimmed.contains(':')
+        && !trimmed.contains('?')
+        && trimmed.len() <= 128
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return Some(trimmed.to_owned());
+    }
+    None
+}
+
+pub(crate) fn handle_create_conference(c: &mut TelegramClient) {
+    if c.group_call.loading || c.group_call.busy {
+        return;
+    }
+    if !c.link.is_ready() {
+        set_error(c, "Reconnect to create a conference link");
+        return;
+    }
+    c.group_call_seq = c.group_call_seq.wrapping_add(1);
+    let seq = c.group_call_seq;
+    c.group_call.open = true;
+    c.group_call.target_chat = None;
+    c.group_call.room = None;
+    c.group_call.loading = true;
+    c.group_call.error = None;
+    c.group_call.status_message = None;
+    let req = functions::phone::CreateConferenceCall {
+        muted: false,
+        video_stopped: true,
+        join: false,
+        random_id: random_i32(),
+        public_key: None,
+        block: None,
+        params: None,
+    };
+    if let Err(reason) = tracked_rpc(
+        &mut c.link,
+        &mut c.pending_rpcs,
+        &req,
+        PendingRpc::CreateConferenceCall { seq },
+    ) {
+        c.group_call.loading = false;
+        c.group_call.error = Some(reason);
+    }
+    c.mark_dirty_slices(DirtySlices::CALL);
+}
+
+pub(crate) fn on_create_conference_result(
+    c: &mut TelegramClient,
+    seq: u64,
+    body: &[u8],
+    now_ms: u64,
+) {
+    if seq != c.group_call_seq {
+        return;
+    }
+    c.group_call.loading = false;
+    sync::handle_updates_bytes(c, body, now_ms);
+    if let Some(ref mut room) = c.group_call.room
+        && room.chat.is_none()
+    {
+        room.kind = GroupCallKind::Conference;
+        c.group_call.status_message = Some(if room.invite_link.is_some() {
+            "Conference link ready to share".into()
+        } else {
+            "Encrypted conference created".into()
+        });
+    } else {
+        c.group_call.error = Some("Conference response did not include room details".into());
+    }
+    c.mark_dirty_slices(DirtySlices::CALL);
+}
+
+pub(crate) fn handle_open_conference_link(c: &mut TelegramClient, raw_link: String) {
+    let Some(slug) = extract_conference_slug(&raw_link) else {
+        c.group_call.open = true;
+        set_error(c, "Enter a valid t.me/call/ conference link or slug");
+        return;
+    };
+    if !c.link.is_ready() {
+        c.group_call.open = true;
+        set_error(c, "Reconnect to open this conference link");
+        return;
+    }
+    c.group_call_seq = c.group_call_seq.wrapping_add(1);
+    let seq = c.group_call_seq;
+    c.group_call.open = true;
+    c.group_call.target_chat = None;
+    c.group_call.loading = true;
+    c.group_call.error = None;
+    c.group_call.status_message = None;
+    let req = functions::phone::GetGroupCall {
+        call: enums::InputGroupCall::Slug(types::InputGroupCallSlug { slug }),
+        limit: PARTICIPANTS_PAGE_LIMIT,
+    };
+    if let Err(reason) = tracked_rpc(
+        &mut c.link,
+        &mut c.pending_rpcs,
+        &req,
+        PendingRpc::GetGroupCall { seq, chat: None },
+    ) {
+        c.group_call.loading = false;
+        c.group_call.error = Some(reason);
+    }
+    c.mark_dirty_slices(DirtySlices::CALL);
 }
 
 pub(crate) fn handle_create_room(
@@ -138,7 +263,7 @@ pub(crate) fn on_create_room_result(
     c.group_call.loading = false;
     sync::handle_updates_bytes(c, body, now_ms);
     if let Some(ref mut room) = c.group_call.room
-        && room.chat == chat
+        && room.chat == Some(chat)
     {
         if kind == GroupCallKind::LiveStream {
             room.kind = GroupCallKind::LiveStream;
@@ -149,13 +274,17 @@ pub(crate) fn on_create_room_result(
             format!("{} started", room.kind.label())
         });
     } else if let Some(&call_ref) = c.chat_group_calls.get(&chat.stable_key()) {
-        handle_load_room(c, chat, call_ref);
+        handle_load_room(c, Some(chat), call_ref);
         return;
     }
     c.mark_dirty_slices(DirtySlices::CALL);
 }
 
-pub(crate) fn handle_load_room(c: &mut TelegramClient, chat: ChatId, call_ref: GroupCallRef) {
+pub(crate) fn handle_load_room(
+    c: &mut TelegramClient,
+    chat: Option<ChatId>,
+    call_ref: GroupCallRef,
+) {
     if !c.link.is_ready() {
         set_error(c, "Reconnect to load room details");
         return;
@@ -163,7 +292,7 @@ pub(crate) fn handle_load_room(c: &mut TelegramClient, chat: ChatId, call_ref: G
     c.group_call_seq = c.group_call_seq.wrapping_add(1);
     let seq = c.group_call_seq;
     c.group_call.open = true;
-    c.group_call.target_chat = Some(chat);
+    c.group_call.target_chat = chat;
     c.group_call.loading = true;
     c.group_call.error = None;
     let req = functions::phone::GetGroupCall {
@@ -182,7 +311,12 @@ pub(crate) fn handle_load_room(c: &mut TelegramClient, chat: ChatId, call_ref: G
     c.mark_dirty_slices(DirtySlices::CALL);
 }
 
-pub(crate) fn on_load_room_result(c: &mut TelegramClient, seq: u64, chat: ChatId, body: &[u8]) {
+pub(crate) fn on_load_room_result(
+    c: &mut TelegramClient,
+    seq: u64,
+    chat: Option<ChatId>,
+    body: &[u8],
+) {
     if seq != c.group_call_seq {
         return;
     }
@@ -194,7 +328,9 @@ pub(crate) fn on_load_room_result(c: &mut TelegramClient, seq: u64, chat: ChatId
     sync::ingest_users_chats(c, &resp.users, &resp.chats);
     match resp.call {
         enums::GroupCall::Discarded(disc) => {
-            c.chat_group_calls.remove(&chat.stable_key());
+            if let Some(chat) = chat {
+                c.chat_group_calls.remove(&chat.stable_key());
+            }
             refresh_active_chat_call(c);
             if c.group_call
                 .room
@@ -215,7 +351,9 @@ pub(crate) fn on_load_room_result(c: &mut TelegramClient, seq: u64, chat: ChatId
                 resp.participants_next_offset,
             );
             let should_load_channels = room.kind == GroupCallKind::LiveStream || room.rtmp_stream;
-            c.chat_group_calls.insert(chat.stable_key(), room.call_ref);
+            if let Some(chat) = chat {
+                c.chat_group_calls.insert(chat.stable_key(), room.call_ref);
+            }
             c.group_call.room = Some(room);
             refresh_active_chat_call(c);
             c.mark_dirty_slices(DirtySlices::CALL);
@@ -391,14 +529,16 @@ pub(crate) fn handle_discard_room(c: &mut TelegramClient) {
 
 pub(crate) fn on_discard_room_result(
     c: &mut TelegramClient,
-    chat: ChatId,
+    chat: Option<ChatId>,
     call_id: i64,
     body: &[u8],
     now_ms: u64,
 ) {
     c.group_call.busy = false;
     sync::handle_updates_bytes(c, body, now_ms);
-    c.chat_group_calls.remove(&chat.stable_key());
+    if let Some(chat) = chat {
+        c.chat_group_calls.remove(&chat.stable_key());
+    }
     refresh_active_chat_call(c);
     if c.group_call
         .room
@@ -1042,6 +1182,13 @@ pub(crate) fn handle_seek_replay(c: &mut TelegramClient, timestamp_ms: Option<i6
     c.mark_dirty_slices(DirtySlices::CALL);
 }
 
+pub(crate) fn on_sequenced_group_call_error(c: &mut TelegramClient, seq: u64, err: &RpcErrorInfo) {
+    if seq != c.group_call_seq {
+        return;
+    }
+    on_group_call_error(c, err);
+}
+
 pub(crate) fn on_group_call_error(c: &mut TelegramClient, err: &RpcErrorInfo) {
     c.group_call.loading = false;
     c.group_call.busy = false;
@@ -1080,17 +1227,18 @@ pub(crate) fn on_live_group_call_update(c: &mut TelegramClient, u: &types::Updat
                 c.chat_group_calls.insert(chat.stable_key(), call_ref);
             }
             let target = peer_chat
-                .or_else(|| c.group_call.room.as_ref().map(|r| r.chat))
+                .or_else(|| c.group_call.room.as_ref().and_then(|r| r.chat))
                 .or(c.group_call.target_chat);
-            if let Some(chat) = target {
-                if let Some(ref mut room) = c.group_call.room
-                    && room.call_ref.id == gc.id
-                {
-                    apply_tl_call_to_room(room, gc);
-                } else if c.group_call.open && c.group_call.target_chat == Some(chat) {
-                    let room = build_room_from_tl(c, chat, gc, &[], String::new());
-                    c.group_call.room = Some(room);
-                }
+            if let Some(ref mut room) = c.group_call.room
+                && room.call_ref.id == gc.id
+            {
+                apply_tl_call_to_room(room, gc);
+            } else if c.group_call.open
+                && ((target.is_some() && c.group_call.target_chat == target)
+                    || (peer_chat.is_none() && c.group_call.target_chat.is_none()))
+            {
+                let room = build_room_from_tl(c, target, gc, &[], String::new());
+                c.group_call.room = Some(room);
             }
             refresh_active_chat_call(c);
             c.mark_dirty_slices(DirtySlices::CALL);
@@ -1156,15 +1304,22 @@ pub(crate) fn clear_state(c: &mut TelegramClient) {
 
 fn build_room_from_tl(
     c: &TelegramClient,
-    chat: ChatId,
+    chat: Option<ChatId>,
     gc: &types::GroupCall,
     raw_participants: &[types::GroupCallParticipant],
     next_offset: String,
 ) -> ActiveGroupCall {
-    let chat_title = resolve_chat_title(c, chat);
-    let is_broadcast =
-        matches!(chat, ChatId::Channel(cid) if c.chats.get(&cid).is_some_and(|ch| ch.is_broadcast));
-    let kind = if gc.rtmp_stream || gc.listeners_hidden || is_broadcast {
+    let chat_title = chat.map_or_else(
+        || "Encrypted Conference".to_owned(),
+        |id| resolve_chat_title(c, id),
+    );
+    let is_broadcast = matches!(
+        chat,
+        Some(ChatId::Channel(cid)) if c.chats.get(&cid).is_some_and(|ch| ch.is_broadcast)
+    );
+    let kind = if gc.conference || chat.is_none() {
+        GroupCallKind::Conference
+    } else if gc.rtmp_stream || gc.listeners_hidden || is_broadcast {
         GroupCallKind::LiveStream
     } else {
         GroupCallKind::VoiceChat
@@ -1239,6 +1394,9 @@ fn build_room_from_tl(
 }
 
 fn apply_tl_call_to_room(room: &mut ActiveGroupCall, gc: &types::GroupCall) {
+    if gc.conference {
+        room.kind = GroupCallKind::Conference;
+    }
     room.participants_count = gc.participants_count;
     if let Some(title) = gc.title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
         title.clone_into(&mut room.title);
