@@ -110,7 +110,7 @@ This audit compares **581 individual behaviors** in [Telegram’s official apps]
 | Choose whether contacts receive a join notice | Tested | Registration accepts the opt-out even without a terms prompt. | [UI](crates/crangram-ui/tests/sign_in.rs) |
 | Handle expired registration | Tested | A stale verification cannot create an account. | [Client](crates/crangram-client/tests/transfers/registration.rs) |
 | Refresh an expired login QR code | Tested | Only the visible code refreshes. Reconnection consumes one expiry. | [UI](crates/crangram-ui/tests/qr_expiry.rs) |
-| Scan a QR code to approve a login | Gap | Displaying a sign-in code works. An in-app scanner for another session is missing. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Scan a QR code to approve a login | Tested | Settings → Active Sessions opens the cross-platform camera QR scanner (`rememberCameraQrCodes`) or manual `tg://login?token=` fallback and confirms via `auth.acceptLoginToken`. | [UI](crates/crangram-ui/tests/qr_login_scanner.rs) · [Client](crates/crangram-client/tests/transfers/devices.rs) |
 | Recover a forgotten two-step password | Tested | The password screen offers email recovery and cancellation. | [UI](crates/crangram-ui/tests/two_step.rs) |
 | Change or disable two-step verification | Tested | The panel handles pending email verification and confirms removal. | [UI](crates/crangram-ui/tests/two_step.rs) · [Client](crates/crangram-client/tests/transfers/two_step.rs) |
 | Start or cancel passkey login | Tested | The sign-in screen dispatches the challenge and cancellation. | [UI](crates/crangram-ui/tests/passkeys.rs) |

@@ -92,6 +92,7 @@ mod presentation;
 mod preview;
 mod privacy_dialog;
 mod public_post_prompt;
+mod qr_login_scanner_dialog;
 mod reaction_picker;
 mod reading_order;
 mod recent_searches;

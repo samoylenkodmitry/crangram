@@ -1087,6 +1087,14 @@ fn ActiveSessionsSection(
 ) {
     let is_open = expanded.get();
     let selected = rememberMutableStateOf(|| None::<i64>);
+    let qr_scanner_open = rememberMutableStateOf(|| false);
+    if is_open && qr_scanner_open.get() {
+        crate::qr_login_scanner_dialog::QrLoginScannerDialog(
+            palette,
+            vm,
+            Callback::new(move || qr_scanner_open.set(false)),
+        );
+    }
     if is_open
         && let Some(hash) = selected.get()
         && let Some(device) = sessions.iter().find(|s| !s.current && s.hash == hash)
@@ -1135,6 +1143,15 @@ fn ActiveSessionsSection(
             if !is_open {
                 return;
             }
+            PillButton(
+                "Link Desktop Device (Scan QR)".to_string(),
+                palette.accent,
+                palette.text_on_accent,
+                Modifier::empty()
+                    .fill_max_width()
+                    .test_tag("settings-link-device-qr-btn"),
+                move || qr_scanner_open.set(true),
+            );
             if loading {
                 Row(
                     Modifier::empty().fill_max_width(),

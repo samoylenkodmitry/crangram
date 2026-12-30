@@ -2346,6 +2346,7 @@ impl TelegramClient {
             ClientCommand::ChangeDevice { hash, setting } => devices::change(self, hash, setting),
             ClientCommand::TerminateSession(hash) => devices::revoke(self, hash),
             ClientCommand::TerminateOtherSessions => devices::revoke_others(self),
+            ClientCommand::AcceptLoginToken(uri) => devices::accept_login_token(self, uri),
             ClientCommand::LoadStickerSets => expressions::handle_load_sticker_sets(self),
             ClientCommand::SelectStickerSet {
                 set_id,
@@ -5632,8 +5633,8 @@ impl TelegramClient {
                 history_cleanup::on_default_history_ttl_error(self, &error);
                 return;
             }
-            PendingRpc::Devices(_) => {
-                devices::failed(self, format_rpc_error(&error));
+            PendingRpc::Devices(request) => {
+                devices::on_rpc_error(self, request, &error);
                 return;
             }
             PendingRpc::ClosePoll => {

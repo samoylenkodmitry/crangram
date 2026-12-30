@@ -380,7 +380,7 @@ pub use profile_media::{
     ProfileMediaState, ProfilePhotoEntry, ProfilePhotoVisibility, ProfileUsernameCheckState,
     PublicUsername, normalize_username_for_check, normalize_username_for_update,
 };
-pub use qr::QrMatrix;
+pub use qr::{QrMatrix, parse_login_qr_token};
 pub use rich_text::{
     RichText, encode_entities, format_entities_as_markdown, parse_clipboard_html, parse_markdown,
     rebase_spans,
