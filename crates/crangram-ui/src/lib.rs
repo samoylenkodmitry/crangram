@@ -103,6 +103,7 @@ mod reaction_picker;
 mod reading_order;
 mod recent_searches;
 mod registration_form;
+mod reply_trail;
 mod report_dialog;
 mod rich_documents_ui;
 mod save_files;

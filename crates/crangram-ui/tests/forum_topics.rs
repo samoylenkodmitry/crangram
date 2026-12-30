@@ -143,6 +143,38 @@ fn a_topic_opens_with_its_name_in_the_header_and_back_returns_to_the_topics() {
 }
 
 #[test]
+fn reply_trail_leaves_no_return_arrow_in_general_or_all_messages() {
+    let mut snapshot = forum();
+    let template = snapshot.active_messages[0].clone();
+    snapshot.active_messages = (1..=40)
+        .map(|id| {
+            let mut row = template.clone();
+            row.id = id;
+            row.text = format!("Update {id}");
+            if id == 39 {
+                row.reply_to_id = Some(12);
+                row.reply_preview = Some("Earlier release".into());
+            }
+            row
+        })
+        .collect();
+    let mut forum = open(snapshot);
+    for next in ["forum-topic-1", "forum-topic-all"] {
+        forum.tap("forum-topic-42");
+        assert!(forum.robot.find_by_text("Earlier release").click());
+        forum.robot.wait_for_motion();
+        forum.robot.find_by_text("Update 12").assert_exists();
+        forum.robot.find_by_tag("scroll-to-newest").assert_exists();
+        forum.tap("chat-back");
+        assert!(forum.shows_topics());
+        forum.tap(next);
+        forum.robot.find_by_text("Update 40").assert_exists();
+        assert!(!forum.robot.find_by_tag("scroll-to-newest").exists());
+        forum.tap("chat-back");
+    }
+}
+
+#[test]
 fn the_messages_of_every_topic_open_from_the_first_row() {
     let mut forum = open(forum());
     forum.tap("forum-topic-all");

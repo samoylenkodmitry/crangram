@@ -343,8 +343,8 @@ This audit compares **584 individual behaviors** in [Telegram’s official apps]
 | Disambiguate matching message numbers | Tested | A cross-chat quote opens the source instead of seeking local audio. | [UI](crates/crangram-ui/tests/media_playback.rs) |
 | Reply with selected text in another chat | Later PR | The destination picker and permission checks belong to a later change. | [PR #128](https://github.com/samoylenkodmitry/crangram/pull/128) |
 | Reply to a comment in another chat | Later PR | The destination picker carries the excerpt and preserves both drafts. | [PR #128](https://github.com/samoylenkodmitry/crangram/pull/128) |
-| Change a reply target before sending | Unverified | Check switching between a whole reply and a shorter selection. | — |
-| Navigate back after several reply jumps | Unverified | Verify the return stack and precise scroll anchor after following nested quotes. | — |
+| Change a reply target before sending | Later PR | Switching between a message and a selected excerpt keeps the draft. A tap on the reply banner opens the source without sending the draft. | [UI](crates/crangram-ui/tests/composer.rs) |
+| Navigate back after several reply jumps | Later PR | The return arrow retraces nested quotes in chats and comments. Each tap restores the previous row and its scroll offset. The arrow then resumes its normal jump to the newest message. | [UI](crates/crangram-ui/tests/discussion.rs) · [Topics](crates/crangram-ui/tests/forum_topics.rs) · [Client](crates/crangram-client/tests/transfers/search_dates.rs) |
 
 </details>
 
