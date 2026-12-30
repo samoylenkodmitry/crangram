@@ -409,9 +409,9 @@ mod players {
         model::FileProgress,
     };
     use cranpose_services::{
-        AudioRole, LoadControl, MediaCache, MediaItem, PlaybackParameters, PlayerBackend,
-        PlayerBackendFactory, PlayerError, PlayerSink, PlayerState, TrackSelectionParameters,
-        set_platform_player_factory,
+        AudioRole, LoadControl, MediaByteSourceRef, MediaCache, MediaItem, MediaProperties,
+        PlaybackParameters, PlayerBackend, PlayerBackendFactory, PlayerError, PlayerSink,
+        PlayerState, TrackSelectionParameters, set_platform_player_factory,
     };
     use cranpose_testing::placed_semantics_from_shell;
 
@@ -428,13 +428,23 @@ mod players {
         sink: Arc<PlayerSink>,
     }
     static CLIPS: Mutex<Vec<Clip>> = Mutex::new(Vec::new());
-    static STREAMS: Mutex<Vec<(u64, Arc<PlayerSink>, AudioRole)>> = Mutex::new(Vec::new());
+    struct StreamOpen {
+        source: MediaByteSourceRef,
+        start: Duration,
+        screen: Screen,
+    }
+    static STREAMS: Mutex<Vec<StreamOpen>> = Mutex::new(Vec::new());
 
     static OPENS: Mutex<Vec<(u64, Duration)>> = Mutex::new(Vec::new());
 
     struct Players;
 
-    struct Screen(Arc<PlayerSink>, AudioRole);
+    #[derive(Clone)]
+    struct Screen {
+        sink: Arc<PlayerSink>,
+        role: AudioRole,
+        seeks: Arc<Mutex<Vec<Duration>>>,
+    }
 
     impl PlayerBackendFactory for Players {
         fn create(
@@ -443,7 +453,11 @@ mod players {
             _: LoadControl,
             role: AudioRole,
         ) -> Result<Arc<dyn PlayerBackend>, PlayerError> {
-            Ok(Arc::new(Screen(Arc::new(sink), role)))
+            Ok(Arc::new(Screen {
+                sink: Arc::new(sink),
+                role,
+                seeks: Arc::default(),
+            }))
         }
     }
 
@@ -452,8 +466,8 @@ mod players {
             if let Some(bytes) = &item.bytes {
                 CLIPS.lock().expect("clips").push(Clip {
                     bytes: Arc::clone(bytes),
-                    role: self.1,
-                    sink: Arc::clone(&self.0),
+                    role: self.role,
+                    sink: Arc::clone(&self.sink),
                 });
             }
             if let Some(source) = &item.source {
@@ -462,14 +476,20 @@ mod players {
                     .expect("open calls")
                     .push((source.size(), position));
                 let mut streams = STREAMS.lock().expect("streams");
-                streams.push((source.size(), Arc::clone(&self.0), self.1));
+                streams.push(StreamOpen {
+                    source: source.clone(),
+                    start: position,
+                    screen: self.clone(),
+                });
             }
-            self.0.set_playback_state(PlayerState::Buffering);
+            self.sink.set_playback_state(PlayerState::Buffering);
         }
         fn play(&self) {}
         fn pause(&self) {}
         fn stop(&self) {}
-        fn seek_to(&self, _: Duration) {}
+        fn seek_to(&self, position: Duration) {
+            self.seeks.lock().expect("seek").push(position);
+        }
         fn set_volume(&self, _: f32) {}
         fn set_playback_parameters(&self, _: PlaybackParameters) {}
         fn set_track_selection(&self, _: &TrackSelectionParameters) {}
@@ -478,11 +498,11 @@ mod players {
             CLIPS
                 .lock()
                 .expect("clips")
-                .retain(|item| !Arc::ptr_eq(&item.sink, &self.0));
+                .retain(|item| !Arc::ptr_eq(&item.sink, &self.sink));
             STREAMS
                 .lock()
                 .expect("streams")
-                .retain(|(_, sink, _)| !Arc::ptr_eq(sink, &self.0));
+                .retain(|stream| !Arc::ptr_eq(&stream.screen.sink, &self.sink));
         }
     }
 
@@ -506,12 +526,121 @@ mod players {
         stream_player(size).map(|(player, _)| player)
     }
     fn stream_player(size: i64) -> Option<(PlayerSink, AudioRole)> {
+        let screen = take_stream(size)?.screen;
+        Some(((*screen.sink).clone(), screen.role))
+    }
+
+    fn take_stream(size: i64) -> Option<StreamOpen> {
         let mut streams = STREAMS.lock().expect("streams");
         let at = streams
             .iter()
-            .position(|(bytes, ..)| *bytes == size as u64)?;
-        let (_, player, role) = streams.swap_remove(at);
-        Some(((*player).clone(), role))
+            .position(|stream| stream.source.size() == size as u64)?;
+        Some(streams.swap_remove(at))
+    }
+
+    fn open_seekable_film(size: i64) -> (Robot, StreamOpen, Rc<Cell<usize>>) {
+        install_players();
+        let mut clip = film(false);
+        if let MessageAttachment::Video { size_bytes, .. } = &mut clip {
+            *size_bytes = size;
+        }
+        let requests = Rc::new(Cell::new(0));
+        let count = Rc::clone(&requests);
+        let snapshot = snapshot_with_message(message_with_attachment(FILM, clip), 1.0);
+        let mut robot = render(snapshot, move |cmd| {
+            if matches!(cmd, ClientCommand::StreamMedia(_)) {
+                count.set(count.get() + 1);
+            }
+        });
+        robot.shell_mut().set_semantics_enabled(true);
+        assert!(robot.find_by_tag("video-card-45").click());
+        robot.wait_for_idle();
+        let main = take_stream(size).expect("primary video");
+        main.screen.sink.set_media_properties(MediaProperties {
+            duration: Some(Duration::from_secs(100)),
+            is_live: false,
+            is_seekable: true,
+        });
+        main.screen.sink.set_playback_state(PlayerState::Ready);
+        main.screen.sink.notify_rendered_first_frame();
+        // The opening transition moves the timeline until the modal settles.
+        robot.wait_for_motion();
+        (robot, main, requests)
+    }
+
+    #[test]
+    fn video_zoom_consumes_the_first_double_tap_then_the_edges_seek() {
+        let (mut robot, main, requests) = open_seekable_film(FILM_BYTES + 102);
+        let center = robot
+            .find_by_tag("video-player-modal")
+            .center()
+            .expect("film");
+        let double_tap = |robot: &mut Robot, x| {
+            robot.click_at(x, center.y);
+            robot.click_at(x, center.y);
+            robot.wait_for_idle();
+        };
+        robot.mouse_move(center.x, center.y);
+        assert!(robot.shell_mut().pointer_zoomed(2.0));
+        robot.wait_for_idle();
+        assert!(robot.find_by_text("2.0×").exists());
+        let left = center.x * 0.3;
+        let right = center.x * 1.7;
+        double_tap(&mut robot, left);
+        assert!(!robot.find_by_text("2.0×").exists());
+        assert!(main.screen.seeks.lock().expect("reset").is_empty());
+        double_tap(&mut robot, right);
+        double_tap(&mut robot, left);
+        let seeks = main.screen.seeks.lock().expect("edge jumps");
+        assert_eq!(seeks.len(), 2);
+        assert!(
+            seeks[0].abs_diff(Duration::from_secs(10)) < Duration::from_secs(1),
+            "{seeks:?}"
+        );
+        assert!(seeks[1] < Duration::from_secs(1), "{seeks:?}");
+        assert_eq!(requests.get(), 1);
+    }
+
+    #[test]
+    fn scrubbing_a_stream_decodes_a_muted_preview_and_seeks_once_on_release() {
+        let size = FILM_BYTES + 101;
+        let (mut robot, main, requests) = open_seekable_film(size);
+        let bounds = placed_semantics_from_shell(robot.shell_mut())
+            .expect("player")
+            .flatten()
+            .into_iter()
+            .find(|node| node.label.as_deref() == Some("Position"))
+            .expect("video slider")
+            .target_bounds();
+        let point = |fraction: f32| bounds.x + bounds.width * fraction;
+        let y = bounds.y + bounds.height * 0.5;
+        robot.mouse_move(point(0.25), y);
+        robot.mouse_down();
+        robot.wait_for_idle();
+        let preview = take_stream(size).expect("frame under the finger");
+        assert_eq!(preview.screen.role, AudioRole::Muted);
+        assert_eq!(main.source, preview.source);
+        assert!(preview.start.abs_diff(Duration::from_secs(25)) < Duration::from_secs(1));
+        robot.mouse_move(point(0.75), y);
+        robot.wait_for_idle();
+        let target = *preview
+            .screen
+            .seeks
+            .lock()
+            .expect("drag")
+            .last()
+            .expect("preview seek");
+        assert!(
+            target.abs_diff(Duration::from_secs(75)) < Duration::from_secs(1),
+            "target {target:?}, track {bounds:?}, seeks {:?}",
+            preview.screen.seeks
+        );
+        assert!(main.screen.seeks.lock().expect("film").is_empty());
+        assert!(take_stream(size).is_none(), "one preview per drag");
+        robot.mouse_up();
+        robot.wait_for_idle();
+        assert_eq!(*main.screen.seeks.lock().expect("film"), [target]);
+        assert_eq!(requests.get(), 1, "preview reads from the existing stream");
     }
 
     fn film(is_gif: bool) -> MessageAttachment {

@@ -330,7 +330,7 @@ This audit compares **581 individual behaviors** in [Telegram’s official apps]
 
 | Action or check | CranGram | Current behavior or next check | Evidence |
 | --- | --- | --- | --- |
-| Swipe a message to reply | Gap | The action menu offers Reply. The horizontal gesture remains open. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Swipe a message to reply | Tested | A left swipe opens Reply and keeps the original bubble in place. | [UI](crates/crangram-ui/tests/cranpose_native_parity.rs) · [#140](https://github.com/samoylenkodmitry/crangram/pull/140) |
 | Select a word inside a bubble | Tested | The selection menu offers a quote of the selected excerpt. | [UI](crates/crangram-ui/tests/composer.rs) |
 | Move selection from post to comment | Tested | Only the newly selected comment supplies the quote. | [UI](crates/crangram-ui/tests/discussion.rs) |
 | Quote from an expanded block | Tested | The range keeps its offset in the original message. | [UI](crates/crangram-ui/tests/composer.rs) |
@@ -486,7 +486,7 @@ This audit compares **581 individual behaviors** in [Telegram’s official apps]
 | Choose a default quick reaction | Tested | Settings loads available reactions and saves a choice. | [UI](crates/crangram-ui/tests/reactions.rs) |
 | Respect the chat reaction policy | Tested | The quick row and expanded picker omit disallowed choices. | [UI](crates/crangram-ui/tests/reactions.rs) · [Client](crates/crangram-client/tests/transfers/reactions.rs) |
 | Inspect who reacted | Tested | The panel filters and pages results and opens profiles. | [UI](crates/crangram-ui/tests/reactions.rs) |
-| Double tap a bubble for a quick reaction | Gap | The existing path uses the menu and reaction buttons. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Double tap a bubble for a quick reaction | Tested | A double tap toggles the default reaction without opening the message menu. | [UI](crates/crangram-ui/tests/cranpose_native_parity.rs) · [#140](https://github.com/samoylenkodmitry/crangram/pull/140) |
 | Animate the reaction above a bubble | Partial | A transient badge displays an emoji. The full animation is missing. | [Code](https://github.com/samoylenkodmitry/crangram/blob/v0.1.19/crates/crangram-ui/src/effects_dice_emoji_ui.rs#L214) |
 | Attach an eligible effect to a private message | Tested | The picker arms a selection. The client checks the free or Premium flag. | [UI](crates/crangram-ui/tests/effects_dice_emoji.rs) · [Client](crates/crangram-client/tests/transfers/effects_dice_emoji.rs) |
 | Choose effects by holding Send | Later PR | A long press opens Effects for a private text draft. A choice returns to the composer. The user taps Send separately. | [UI](crates/crangram-ui/tests/effects_dice_emoji.rs) · [Telegram](https://telegram.org/blog/message-effects-and-more) |
@@ -516,7 +516,7 @@ This audit compares **581 individual behaviors** in [Telegram’s official apps]
 | Manage recent and favorite stickers | Tested | The catalog keeps these choices separate. | [UI](crates/crangram-ui/tests/stickers_gifs_catalog.rs) |
 | Create a pack from existing media | Tested | The form validates the pack and the client handles creation. | [UI](crates/crangram-ui/tests/stickers_gifs_catalog.rs) · [Client](crates/crangram-client/tests/transfers/stickers_gifs.rs) |
 | Cut a sticker out of a photo | Gap | The pack creator lacks subject cutout and outline tools. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
-| Animate TGS vector stickers | Partial | The fallback avoids empty bubbles. It does not animate the vector asset. | [UI](crates/crangram-ui/tests/composer.rs) |
+| Animate TGS vector stickers | Later PR | The sticker card renders a Lottie animation for supported TGS files. Other files keep a fallback. | [UI](crates/crangram-ui/tests/cranpose_native_parity.rs) · [#140](https://github.com/samoylenkodmitry/crangram/pull/140) |
 | Play transparent video stickers | Gap | Inline WebM sticker playback with transparency needs a renderer. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
 | Search and install custom emoji packs | Tested | A stale search cannot replace a newer pack result. | [Client](crates/crangram-client/tests/transfers/effects_dice_emoji.rs) |
 | Render a custom emoji inside text | Partial | Visible emoji use embedded previews or Unicode fallback. Edits preserve unchanged emoji. Full animation remains open. | [UI](crates/crangram-ui/tests/media_spoilers_read_emoji.rs) and [edits](crates/crangram-client/tests/transfers/outbox_edits.rs) |
@@ -629,9 +629,9 @@ This audit compares **581 individual behaviors** in [Telegram’s official apps]
 | Rotate or toggle captions | Tested | The player dispatches rotation and caption controls. | [UI](crates/crangram-ui/tests/video_controls.rs) |
 | Choose video quality | Partial | Presets exist. Adaptive switching between real stream variants needs verification. | [UI](crates/crangram-ui/tests/video_controls.rs) |
 | Use picture in picture | Partial | The in-app floating player has coverage. System picture in picture remains open. | [UI](crates/crangram-ui/tests/video_controls.rs) |
-| Double tap the video edges to skip | Gap | The player lacks the time-skip gesture. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
-| Preview frames while scrubbing | Gap | The progress control lacks a thumbnail strip. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
-| Pinch to scale video | Gap | Photo gesture coverage does not cover the video surface. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Double tap the video edges to skip | Tested | The right and left edges skip ten seconds. A double tap resets zoom first. | [UI](crates/crangram-ui/tests/media_playback.rs) |
+| Preview frames while scrubbing | Device | A muted decoder follows the slider on the active stream. The video seeks once on release. Phone checks remain open. | [UI](crates/crangram-ui/tests/media_playback.rs) · [Client](crates/crangram-client/tests/transfers/streams.rs) |
+| Pinch to scale video | Tested | The video surface handles zoom and reset without starting a second transfer. | [UI](crates/crangram-ui/tests/media_playback.rs) |
 | Recover from a network handoff | Device | Check progress and buffered playback after reconnect on a phone. | [Client](crates/crangram-client/tests/transfers/streams.rs) |
 | Route playback to a remote screen | Unverified | Check available system output routes and handoff. | — |
 | Attach a circular video note | Tested | The client marks the message as round and sends the dimensions. | [UI](crates/crangram-ui/tests/voice_recorder.rs) · [Client](crates/crangram-client/tests/transfers/voice_recorder.rs) |
@@ -896,7 +896,7 @@ This audit compares **581 individual behaviors** in [Telegram’s official apps]
 | Manage attachment menu bots | Tested | Settings toggles bots and opens the selected app. | [UI](crates/crangram-ui/tests/mini_apps.rs) |
 | Confirm a Mini App permission | Tested | The UI covers permission prompts and closing confirmation. | [UI](crates/crangram-ui/tests/mini_apps.rs) |
 | Reject unsupported Mini App targets | Tested | The client rejects insecure URLs and unsupported wallet requests. | [Client](crates/crangram-client/tests/transfers/mini_apps.rs) |
-| Run a Mini App inside Telegram | Partial | A browser can open the approved URL. An embedded view and Telegram event bridge remain open. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Run a Mini App inside Telegram | Partial | The embedded view unmounts for close confirmation. Check page navigation and permissions on each device. | [UI](crates/crangram-ui/tests/desktop_host_and_webview.rs) · [#142](https://github.com/samoylenkodmitry/crangram/pull/142) |
 | Keep multiple Mini Apps available | Unverified | Check minimization, reopening and dismissal without losing state. | — |
 | Use attachment or device features in a Mini App | Unverified | Check file, location and motion permissions and revocation separately. | — |
 | Add a Mini App to the home screen | Unverified | Check app identity and platform support. | — |
@@ -1044,9 +1044,9 @@ This audit compares **581 individual behaviors** in [Telegram’s official apps]
 | Export account data | Tested | The UI dispatches export, progress and cancellation. | [UI](crates/crangram-ui/tests/data_portability.rs) · [Client](crates/crangram-client/tests/transfers/data_portability.rs) |
 | Browse an offline export | Partial | The takeout flow exists. A browsable HTML or JSON archive still needs an exporter. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
 | Import a supported message history | Tested | The import screen handles progress and cancellation. | [UI](crates/crangram-ui/tests/data_portability.rs) |
-| Minimize the desktop app to a tray | Gap | The desktop shell lacks a tray or menu bar controller. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
-| Show unread counts on the app icon | Gap | Native launcher and dock badges remain open. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
-| Pop a chat into another window | Gap | The current app uses a single window with split navigation. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
+| Minimize the desktop app to a tray | Partial | Cranpose registers a tray menu. Check minimize and restore on each desktop. | [UI](crates/crangram-ui/tests/desktop_host_and_webview.rs) · [#142](https://github.com/samoylenkodmitry/crangram/pull/142) |
+| Show unread counts on the app icon | Device | The badge counts unread items outside muted or archived chats. Check launcher and dock updates on devices. | [UI](crates/crangram-ui/tests/cranpose_native_parity.rs) · [#140](https://github.com/samoylenkodmitry/crangram/pull/140) |
+| Pop a chat into another window | Device | The desktop menu opens a separate chat window and preserves the current topic. Check window focus on each desktop. | [UI](crates/crangram-ui/tests/desktop_host_and_webview.rs) · [#142](https://github.com/samoylenkodmitry/crangram/pull/142) |
 | Use a watch companion | Gap | Apple Watch and Wear OS companions remain open. | [Audit](https://github.com/samoylenkodmitry/crangram/pull/131) |
 | Upgrade an existing installation | Device | Check retained accounts, storage and settings on each target using synthetic data. | — |
 | Browse a large history under memory pressure | Device | Measure startup, scrolling and cache growth on real hardware. | — |

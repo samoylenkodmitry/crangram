@@ -61,6 +61,43 @@ fn a_film_starts_and_jumps_without_the_rest_of_the_file() {
 }
 
 #[test]
+fn dropping_a_scrub_reader_keeps_the_primary_stream_and_its_cached_ranges() {
+    let (asked, answer) = cinema(FILM_BYTES, |_| None);
+    let mut app = SignedIn::new(answer);
+    let primary = play(&mut app, FILM_BYTES);
+    let preview = primary.clone();
+    let middle = 90 << 20;
+    assert_eq!(read(&mut app, &primary, 0, PART).unwrap(), film(0..PART));
+    assert_eq!(
+        read(&mut app, &preview, middle, PART).unwrap(),
+        film(middle..middle + PART)
+    );
+    drop(preview);
+    settle(&mut app);
+    lock(&asked).clear();
+    for offset in [0, middle] {
+        assert_eq!(
+            read(&mut app, &primary, offset, PART).unwrap(),
+            film(offset..offset + PART)
+        );
+    }
+    settle(&mut app);
+    // The queue can read ahead of either range. It must not request either part twice.
+    {
+        let requests = lock(&asked);
+        assert!(
+            !requests.contains(&0) && !requests.contains(&middle),
+            "{requests:?}"
+        );
+    }
+    let end = FILM_BYTES - PART;
+    assert_eq!(
+        read(&mut app, &primary, end, PART).unwrap(),
+        film(end..FILM_BYTES)
+    );
+}
+
+#[test]
 fn a_closed_player_ends_its_requests() {
     let (asked, answer) = cinema(FILM_BYTES, |_| None);
     let mut app = SignedIn::new(answer);
