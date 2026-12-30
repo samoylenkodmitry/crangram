@@ -727,11 +727,12 @@ fn live_broadcast_viewer_mode_screen_sharing_recording_and_stream_replay() {
 }
 
 #[test]
-fn standalone_conference_call_creates_link_opens_by_slug_joins_and_rejects_invalid_links() {
+fn standalone_conference_call_creates_opens_by_slug_refuses_placeholder_join_and_guards_failures() {
     const CONF_ID: i64 = 990_011;
     const CONF_HASH: i64 = 770_022;
     const CONF_SLUG: &str = "confSlug42";
     const CONF_URL: &str = "https://t.me/call/confSlug42";
+    const EXPIRED_SLUG: &str = "expiredSlug99";
 
     let created_count = Arc::new(Mutex::new(0usize));
     let opened_slugs = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -790,6 +791,22 @@ fn standalone_conference_call_creates_link_opens_by_slug_joins_and_rejects_inval
             }
             return Reply::Result(sample_group_dialog().to_bytes());
         }
+        if CreateGroupCall::from_bytes(query).is_ok() {
+            return Reply::Result(
+                enums::Updates::Updates(Box::new(types::Updates {
+                    updates: vec![enums::Update::GroupCall(types::UpdateGroupCall {
+                        live_story: false,
+                        peer: Some(enums::Peer::Chat(types::PeerChat { chat_id: GROUP_ID })),
+                        call: sample_group_call(None, false, None),
+                    })],
+                    users: vec![],
+                    chats: vec![],
+                    date: 1_700_000_050,
+                    seq: 2,
+                }))
+                .to_bytes(),
+            );
+        }
         if CreateConferenceCall::from_bytes(query).is_ok() {
             *lock(&created_dc) += 1;
             let upd = enums::Updates::Updates(Box::new(types::Updates {
@@ -807,7 +824,10 @@ fn standalone_conference_call_creates_link_opens_by_slug_joins_and_rejects_inval
         }
         if let Ok(req) = GetGroupCall::from_bytes(query) {
             if let enums::InputGroupCall::Slug(slug) = req.call {
-                lock(&slugs_dc).push(slug.slug);
+                lock(&slugs_dc).push(slug.slug.clone());
+                if slug.slug == EXPIRED_SLUG {
+                    return Reply::Error(400, "INVITE_SLUG_EXPIRED".into());
+                }
             }
             let resp = types::phone::GroupCall {
                 call: make_conf_call(),
@@ -835,12 +855,13 @@ fn standalone_conference_call_creates_link_opens_by_slug_joins_and_rejects_inval
 
     assert!(app.tick_until(|c| c.snapshot_ref().dialogs.len() >= 2));
 
-    // 1. Invalid conference links are rejected locally with zero RPCs.
+    // 1. Invalid conference links are rejected locally with zero RPCs and no stale room.
     app.client.dispatch(ClientCommand::OpenConferenceCallLink(
         "not a link / bad".into(),
     ));
     app.client.tick();
     assert!(app.client.snapshot_ref().group_call.error.is_some());
+    assert!(app.client.snapshot_ref().group_call.room.is_none());
     assert!(lock(&opened_slugs).is_empty());
 
     // 2. CreateConferenceCall sends phone.createConferenceCall and surfaces the shareable link.
@@ -855,11 +876,47 @@ fn standalone_conference_call_creates_link_opens_by_slug_joins_and_rejects_inval
     }));
     assert_eq!(*lock(&created_count), 1);
 
-    // 3. Closing unjoined sheet clears room, and opening by https://t.me/call/<slug> loads via InputGroupCallSlug.
-    app.client.dispatch(ClientCommand::CloseGroupCallSheet);
+    // 3. Joining a standalone conference is refused until encrypted conference media transport works.
+    app.client.dispatch(ClientCommand::JoinGroupCall {
+        mode: GroupCallJoinMode::Speaker,
+        invite_hash: None,
+    });
     app.client.tick();
-    assert!(app.client.snapshot_ref().group_call.room.is_none());
+    assert!(
+        app.client
+            .snapshot_ref()
+            .group_call
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("not available yet"))
+    );
+    assert!(
+        app.client
+            .snapshot_ref()
+            .group_call
+            .room
+            .as_ref()
+            .is_some_and(|r| !r.joined)
+    );
+    assert!(lock(&joined_ids).is_empty());
 
+    // 4. Failed slug lookup clears the previous unjoined room so no stale room actions remain.
+    app.client
+        .dispatch(ClientCommand::OpenConferenceCallLink(format!(
+            "https://t.me/call/{EXPIRED_SLUG}"
+        )));
+    assert!(app.tick_until(|c| {
+        !c.snapshot_ref().group_call.loading
+            && c.snapshot_ref()
+                .group_call
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("INVITE_SLUG_EXPIRED"))
+    }));
+    assert!(app.client.snapshot_ref().group_call.room.is_none());
+    assert!(app.client.snapshot_ref().group_call.target_chat.is_none());
+
+    // 5. Opening a valid https://t.me/call/<slug> loads via InputGroupCallSlug and creator can discard.
     app.client
         .dispatch(ClientCommand::OpenConferenceCallLink(CONF_URL.into()));
     assert!(app.tick_until(|c| {
@@ -869,9 +926,26 @@ fn standalone_conference_call_creates_link_opens_by_slug_joins_and_rejects_inval
                 && r.invite_link.as_deref() == Some(CONF_URL)
         })
     }));
-    assert_eq!(lock(&opened_slugs).as_slice(), [CONF_SLUG]);
+    assert_eq!(lock(&opened_slugs).as_slice(), [EXPIRED_SLUG, CONF_SLUG]);
 
-    // 4. Joining and discarding the standalone conference succeeds without an owning chat.
+    app.client.dispatch(ClientCommand::DiscardGroupCall);
+    assert!(app.tick_until(|c| c.snapshot_ref().group_call.room.is_none()));
+    assert_eq!(lock(&discarded_ids).as_slice(), [CONF_ID]);
+
+    // 6. While an active voice chat is joined, opening or creating a conference link keeps the active call intact.
+    app.client.dispatch(ClientCommand::CreateGroupCall {
+        chat: ChatId::Group(GROUP_ID),
+        title: "Team Room".into(),
+        schedule_date: None,
+        kind: GroupCallKind::VoiceChat,
+    });
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .group_call
+            .room
+            .as_ref()
+            .is_some_and(|r| r.call_ref.id == CALL_ID)
+    }));
     app.client.dispatch(ClientCommand::JoinGroupCall {
         mode: GroupCallJoinMode::Speaker,
         invite_hash: None,
@@ -881,11 +955,43 @@ fn standalone_conference_call_creates_link_opens_by_slug_joins_and_rejects_inval
             .group_call
             .room
             .as_ref()
-            .is_some_and(|r| r.joined)
+            .is_some_and(|r| r.call_ref.id == CALL_ID && r.joined)
     }));
-    assert_eq!(lock(&joined_ids).as_slice(), [CONF_ID]);
+    let slugs_before = lock(&opened_slugs).len();
+    let created_before = *lock(&created_count);
 
-    app.client.dispatch(ClientCommand::DiscardGroupCall);
-    assert!(app.tick_until(|c| c.snapshot_ref().group_call.room.is_none()));
-    assert_eq!(lock(&discarded_ids).as_slice(), [CONF_ID]);
+    app.client
+        .dispatch(ClientCommand::OpenConferenceCallLink(format!(
+            "https://t.me/call/{EXPIRED_SLUG}"
+        )));
+    app.client.tick();
+    assert!(
+        app.client
+            .snapshot_ref()
+            .group_call
+            .room
+            .as_ref()
+            .is_some_and(|r| r.call_ref.id == CALL_ID
+                && r.joined
+                && r.chat == Some(ChatId::Group(GROUP_ID)))
+    );
+    assert_eq!(
+        app.client.snapshot_ref().group_call.target_chat,
+        Some(ChatId::Group(GROUP_ID))
+    );
+    assert!(app.client.snapshot_ref().group_call.error.is_some());
+
+    app.client.dispatch(ClientCommand::CreateConferenceCall);
+    app.client.tick();
+    assert!(
+        app.client
+            .snapshot_ref()
+            .group_call
+            .room
+            .as_ref()
+            .is_some_and(|r| r.call_ref.id == CALL_ID && r.joined)
+    );
+    assert_eq!(lock(&opened_slugs).len(), slugs_before);
+    assert_eq!(*lock(&created_count), created_before);
+    assert_eq!(lock(&joined_ids).as_slice(), [CALL_ID]);
 }

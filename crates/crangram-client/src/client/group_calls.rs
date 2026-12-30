@@ -117,7 +117,17 @@ pub(crate) fn handle_create_conference(c: &mut TelegramClient) {
     if c.group_call.loading || c.group_call.busy {
         return;
     }
+    if c.group_call.room.as_ref().is_some_and(|r| r.joined) {
+        c.group_call.open = true;
+        set_error(c, "Leave the active call before creating a conference link");
+        return;
+    }
     if !c.link.is_ready() {
+        c.group_call_seq = c.group_call_seq.wrapping_add(1);
+        c.group_call.open = true;
+        c.group_call.target_chat = None;
+        c.group_call.room = None;
+        c.group_call.status_message = None;
         set_error(c, "Reconnect to create a conference link");
         return;
     }
@@ -168,7 +178,7 @@ pub(crate) fn on_create_conference_result(
         c.group_call.status_message = Some(if room.invite_link.is_some() {
             "Conference link ready to share".into()
         } else {
-            "Encrypted conference created".into()
+            "Conference link created".into()
         });
     } else {
         c.group_call.error = Some("Conference response did not include room details".into());
@@ -177,23 +187,28 @@ pub(crate) fn on_create_conference_result(
 }
 
 pub(crate) fn handle_open_conference_link(c: &mut TelegramClient, raw_link: String) {
-    let Some(slug) = extract_conference_slug(&raw_link) else {
+    if c.group_call.room.as_ref().is_some_and(|r| r.joined) {
         c.group_call.open = true;
-        set_error(c, "Enter a valid t.me/call/ conference link or slug");
-        return;
-    };
-    if !c.link.is_ready() {
-        c.group_call.open = true;
-        set_error(c, "Reconnect to open this conference link");
+        set_error(c, "Leave the active call before opening a conference link");
         return;
     }
     c.group_call_seq = c.group_call_seq.wrapping_add(1);
     let seq = c.group_call_seq;
     c.group_call.open = true;
     c.group_call.target_chat = None;
+    c.group_call.room = None;
+    c.group_call.loading = false;
+    c.group_call.status_message = None;
+    let Some(slug) = extract_conference_slug(&raw_link) else {
+        set_error(c, "Enter a valid t.me/call/ conference link or slug");
+        return;
+    };
+    if !c.link.is_ready() {
+        set_error(c, "Reconnect to open this conference link");
+        return;
+    }
     c.group_call.loading = true;
     c.group_call.error = None;
-    c.group_call.status_message = None;
     let req = functions::phone::GetGroupCall {
         call: enums::InputGroupCall::Slug(types::InputGroupCallSlug { slug }),
         limit: PARTICIPANTS_PAGE_LIMIT,
@@ -376,6 +391,13 @@ pub(crate) fn handle_join_room(
         set_error(c, "Open a room before joining");
         return;
     };
+    if room.kind == GroupCallKind::Conference {
+        set_error(
+            c,
+            "Live encrypted conference media join is not available yet; share or open the conference link instead",
+        );
+        return;
+    }
     if !c.link.is_ready() {
         set_error(c, "Reconnect to join this room");
         return;

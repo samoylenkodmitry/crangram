@@ -227,7 +227,7 @@ fn standalone_conference_link_creates_copies_and_opens_from_history_and_deep_lin
     )));
     drop(robot);
 
-    // 2. Active standalone conference sheet renders Encrypted Conference badge, Copy Link, and Join Conference.
+    // 2. Active standalone conference sheet renders Encrypted Conference badge, note, Copy Link, and End Conference (no placeholder Join button).
     let mut conf_snap = with_profile(conversation());
     conf_snap.group_call = GroupCallState {
         open: true,
@@ -272,23 +272,43 @@ fn standalone_conference_link_creates_copies_and_opens_from_history_and_deep_lin
     conf_robot
         .find_by_text("Encrypted Conference")
         .assert_exists();
-    conf_robot.find_by_text("Join Conference").assert_exists();
+    conf_robot
+        .find_by_tag("group-call-conference-note")
+        .assert_exists();
+    assert!(!conf_robot.find_by_tag("group-call-join-speaker").exists());
     assert!(!conf_robot.find_by_tag("group-call-join-viewer").exists());
+    assert!(!conf_robot.find_by_tag("group-call-record-toggle").exists());
     assert!(conf_robot.find_by_tag("group-call-copy-invite").click());
     conf_robot.wait_for_motion();
     conf_robot.find_by_text("Copied").assert_exists();
-    assert!(conf_robot.find_by_tag("group-call-join-speaker").click());
+    assert!(conf_robot.find_by_tag("group-call-discard").click());
     conf_robot.wait_for_motion();
-    assert!(conf_cmds.borrow().iter().any(|c| matches!(
-        c,
-        ClientCommand::JoinGroupCall {
-            mode: GroupCallJoinMode::Speaker,
-            invite_hash: None,
-        }
-    )));
+    assert!(
+        conf_cmds
+            .borrow()
+            .iter()
+            .any(|c| matches!(c, ClientCommand::DiscardGroupCall))
+    );
     drop(conf_robot);
 
-    // 3. Standalone t.me/call/<slug> deep link sheet opens the conference by slug.
+    // 3. Failed conference lookup state renders only the error with no stale room actions.
+    let mut failed_snap = with_profile(conversation());
+    failed_snap.group_call = GroupCallState {
+        open: true,
+        target_chat: None,
+        room: None,
+        error: Some("INVITE_SLUG_EXPIRED".into()),
+        ..GroupCallState::default()
+    };
+    let mut failed_robot = render(failed_snap, |_| {});
+    failed_robot.find_by_tag("group-call-error").assert_exists();
+    assert!(!failed_robot.find_by_tag("group-call-copy-invite").exists());
+    assert!(!failed_robot.find_by_tag("group-call-discard").exists());
+    assert!(!failed_robot.find_by_tag("group-call-refresh").exists());
+    assert!(!failed_robot.find_by_tag("group-call-create-form").exists());
+    drop(failed_robot);
+
+    // 4. Standalone t.me/call/<slug> deep link sheet opens the conference by slug.
     let mut link_snap = with_profile(conversation());
     link_snap.deep_link_preview = DeepLinkPreviewState {
         raw_link: Some("https://t.me/call/standAlone99".into()),

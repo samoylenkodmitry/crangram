@@ -165,6 +165,12 @@ pub(crate) fn GroupCallSlot(services: Handle<AppServices>, palette: CrangramPale
                                     vm,
                                     palette,
                                 );
+                            } else if state.loading {
+                                Text(
+                                    "Loading conference…",
+                                    Modifier::empty().test_tag("group-call-loading"),
+                                    text_style(12.5, FontWeight::MEDIUM, palette.text_secondary),
+                                );
                             }
                         },
                     );
@@ -440,28 +446,34 @@ fn ActiveRoomBody(
     let self_muted = room.self_muted;
     let hand_raised = room.self_hand_raised;
     let screen_sharing = room.screen_sharing_active;
-    FlowRow(
-        Modifier::empty().fill_max_width(),
-        FlowSpec::new()
-            .main_axis_spacing(6.0)
-            .cross_axis_spacing(6.0),
-        move || {
-            if !joined {
-                let is_conference = room.kind == GroupCallKind::Conference;
-                PillButtonEnabled(
-                    if is_conference {
-                        "Join Conference"
-                    } else {
-                        "Join Voice"
-                    }
-                    .to_owned(),
-                    palette.accent,
-                    palette.text_on_accent,
-                    !busy,
-                    Modifier::empty().test_tag("group-call-join-speaker"),
-                    move || vm.get().on_join(GroupCallJoinMode::Speaker, None),
-                );
-                if !is_conference {
+    let is_conference = room.kind == GroupCallKind::Conference;
+    if is_conference && !joined {
+        Text(
+            "Share or open this conference link. Live encrypted conference media join is not yet available.",
+            Modifier::empty()
+                .fill_max_width()
+                .background(palette.surface)
+                .rounded_corners(12.0)
+                .padding(10.0)
+                .test_tag("group-call-conference-note"),
+            text_style(12.0, FontWeight::NORMAL, palette.text_secondary),
+        );
+    } else {
+        FlowRow(
+            Modifier::empty().fill_max_width(),
+            FlowSpec::new()
+                .main_axis_spacing(6.0)
+                .cross_axis_spacing(6.0),
+            move || {
+                if !joined {
+                    PillButtonEnabled(
+                        "Join Voice".to_owned(),
+                        palette.accent,
+                        palette.text_on_accent,
+                        !busy,
+                        Modifier::empty().test_tag("group-call-join-speaker"),
+                        move || vm.get().on_join(GroupCallJoinMode::Speaker, None),
+                    );
                     PillButtonEnabled(
                         "Watch as Viewer".to_owned(),
                         palette.surface_elevated,
@@ -470,103 +482,103 @@ fn ActiveRoomBody(
                         Modifier::empty().test_tag("group-call-join-viewer"),
                         move || vm.get().on_join(GroupCallJoinMode::ListenerViewer, None),
                     );
-                }
-            } else {
-                if let Some(me) = self_peer {
+                } else {
+                    if let Some(me) = self_peer {
+                        PillButtonEnabled(
+                            if self_muted { "Unmute" } else { "Mute" }.to_owned(),
+                            if self_muted {
+                                palette.surface_elevated
+                            } else {
+                                palette.accent
+                            },
+                            if self_muted {
+                                palette.text_primary
+                            } else {
+                                palette.text_on_accent
+                            },
+                            !busy,
+                            Modifier::empty().test_tag("group-call-self-mute"),
+                            move || {
+                                vm.get().on_edit_participant(
+                                    me,
+                                    if self_muted {
+                                        GroupCallParticipantAction::Unmute
+                                    } else {
+                                        GroupCallParticipantAction::Mute
+                                    },
+                                );
+                            },
+                        );
+                        PillButtonEnabled(
+                            if hand_raised {
+                                "Lower Hand"
+                            } else {
+                                "Raise Hand"
+                            }
+                            .to_owned(),
+                            if hand_raised {
+                                palette.warning_amber
+                            } else {
+                                palette.surface_elevated
+                            },
+                            if hand_raised {
+                                palette.text_on_accent
+                            } else {
+                                palette.text_primary
+                            },
+                            !busy,
+                            Modifier::empty().test_tag("group-call-raise-hand"),
+                            move || {
+                                vm.get().on_edit_participant(
+                                    me,
+                                    if hand_raised {
+                                        GroupCallParticipantAction::LowerHand
+                                    } else {
+                                        GroupCallParticipantAction::RaiseHand
+                                    },
+                                );
+                            },
+                        );
+                    }
                     PillButtonEnabled(
-                        if self_muted { "Unmute" } else { "Mute" }.to_owned(),
-                        if self_muted {
-                            palette.surface_elevated
+                        if screen_sharing {
+                            "Stop Screen Share"
                         } else {
-                            palette.accent
-                        },
-                        if self_muted {
-                            palette.text_primary
-                        } else {
-                            palette.text_on_accent
-                        },
-                        !busy,
-                        Modifier::empty().test_tag("group-call-self-mute"),
-                        move || {
-                            vm.get().on_edit_participant(
-                                me,
-                                if self_muted {
-                                    GroupCallParticipantAction::Unmute
-                                } else {
-                                    GroupCallParticipantAction::Mute
-                                },
-                            );
-                        },
-                    );
-                    PillButtonEnabled(
-                        if hand_raised {
-                            "Lower Hand"
-                        } else {
-                            "Raise Hand"
+                            "Share Screen"
                         }
                         .to_owned(),
-                        if hand_raised {
-                            palette.warning_amber
+                        if screen_sharing {
+                            palette.accent
                         } else {
                             palette.surface_elevated
                         },
-                        if hand_raised {
+                        if screen_sharing {
                             palette.text_on_accent
                         } else {
                             palette.text_primary
                         },
                         !busy,
-                        Modifier::empty().test_tag("group-call-raise-hand"),
+                        Modifier::empty().test_tag("group-call-screen-share"),
                         move || {
-                            vm.get().on_edit_participant(
-                                me,
-                                if hand_raised {
-                                    GroupCallParticipantAction::LowerHand
-                                } else {
-                                    GroupCallParticipantAction::RaiseHand
-                                },
-                            );
+                            vm.get().on_toggle_screen_share(if screen_sharing {
+                                GroupCallScreenShareAction::Stop
+                            } else {
+                                GroupCallScreenShareAction::Start
+                            });
                         },
                     );
+                    PillButtonEnabled(
+                        "Leave".to_owned(),
+                        palette.danger_red,
+                        palette.text_on_accent,
+                        !busy,
+                        Modifier::empty().test_tag("group-call-leave"),
+                        move || vm.get().on_leave(),
+                    );
                 }
-                PillButtonEnabled(
-                    if screen_sharing {
-                        "Stop Screen Share"
-                    } else {
-                        "Share Screen"
-                    }
-                    .to_owned(),
-                    if screen_sharing {
-                        palette.accent
-                    } else {
-                        palette.surface_elevated
-                    },
-                    if screen_sharing {
-                        palette.text_on_accent
-                    } else {
-                        palette.text_primary
-                    },
-                    !busy,
-                    Modifier::empty().test_tag("group-call-screen-share"),
-                    move || {
-                        vm.get().on_toggle_screen_share(if screen_sharing {
-                            GroupCallScreenShareAction::Stop
-                        } else {
-                            GroupCallScreenShareAction::Start
-                        });
-                    },
-                );
-                PillButtonEnabled(
-                    "Leave".to_owned(),
-                    palette.danger_red,
-                    palette.text_on_accent,
-                    !busy,
-                    Modifier::empty().test_tag("group-call-leave"),
-                    move || vm.get().on_leave(),
-                );
-            }
-        },
-    );
+            },
+        );
+    }
 
     // Host moderation, recording, and invite link controls.
     if room.can_manage {
@@ -582,7 +594,11 @@ fn ActiveRoomBody(
             ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(6.0)),
             move || {
                 Text(
-                    "Host Moderation & Recording",
+                    if is_conference {
+                        "Conference Link Management"
+                    } else {
+                        "Host Moderation & Recording"
+                    },
                     Modifier::empty(),
                     text_style(12.0, FontWeight::SEMI_BOLD, palette.text_secondary),
                 );
@@ -592,58 +608,59 @@ fn ActiveRoomBody(
                         .main_axis_spacing(6.0)
                         .cross_axis_spacing(6.0),
                     move || {
-                        PillButtonEnabled(
-                            if recording {
-                                "Stop Recording"
-                            } else {
-                                "Record Video"
-                            }
-                            .to_owned(),
-                            if recording {
-                                palette.danger_red
-                            } else {
-                                palette.surface_elevated
-                            },
-                            if recording {
-                                palette.text_on_accent
-                            } else {
-                                palette.text_primary
-                            },
-                            !busy,
-                            Modifier::empty().test_tag("group-call-record-toggle"),
-                            move || {
-                                vm.get().on_toggle_record(if recording {
-                                    GroupCallRecordAction::Stop
+                        if !is_conference {
+                            PillButtonEnabled(
+                                if recording {
+                                    "Stop Recording"
                                 } else {
-                                    GroupCallRecordAction::StartVideo {
-                                        title: None,
-                                        orientation: VideoOrientation::Landscape,
-                                    }
-                                });
-                            },
-                        );
-                        PillButtonEnabled(
-                            if join_muted {
-                                "Joiners: Muted"
-                            } else {
-                                "Joiners: Free"
-                            }
-                            .to_owned(),
-                            palette.surface_elevated,
-                            palette.accent_text,
-                            !busy,
-                            Modifier::empty().test_tag("group-call-join-muted-toggle"),
-                            move || {
-                                vm.get()
-                                    .on_update_settings(GroupCallSettingsAction::SetJoinMuted(
-                                        if join_muted {
+                                    "Record Video"
+                                }
+                                .to_owned(),
+                                if recording {
+                                    palette.danger_red
+                                } else {
+                                    palette.surface_elevated
+                                },
+                                if recording {
+                                    palette.text_on_accent
+                                } else {
+                                    palette.text_primary
+                                },
+                                !busy,
+                                Modifier::empty().test_tag("group-call-record-toggle"),
+                                move || {
+                                    vm.get().on_toggle_record(if recording {
+                                        GroupCallRecordAction::Stop
+                                    } else {
+                                        GroupCallRecordAction::StartVideo {
+                                            title: None,
+                                            orientation: VideoOrientation::Landscape,
+                                        }
+                                    });
+                                },
+                            );
+                            PillButtonEnabled(
+                                if join_muted {
+                                    "Joiners: Muted"
+                                } else {
+                                    "Joiners: Free"
+                                }
+                                .to_owned(),
+                                palette.surface_elevated,
+                                palette.accent_text,
+                                !busy,
+                                Modifier::empty().test_tag("group-call-join-muted-toggle"),
+                                move || {
+                                    vm.get().on_update_settings(
+                                        GroupCallSettingsAction::SetJoinMuted(if join_muted {
                                             JoinMutedPolicy::SpeakFreely
                                         } else {
                                             JoinMutedPolicy::JoinMuted
-                                        },
-                                    ));
-                            },
-                        );
+                                        }),
+                                    );
+                                },
+                            );
+                        }
                         PillButtonEnabled(
                             "Invite Link".to_owned(),
                             palette.surface_elevated,
@@ -653,7 +670,7 @@ fn ActiveRoomBody(
                             move || vm.get().on_export_invite(GroupCallInviteScope::Speakers),
                         );
                         PillButtonEnabled(
-                            if room.kind == GroupCallKind::Conference {
+                            if is_conference {
                                 "End Conference"
                             } else {
                                 "End Room"
