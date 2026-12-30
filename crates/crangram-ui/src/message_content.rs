@@ -418,13 +418,56 @@ pub(crate) fn RichMessageBody(
             .target(chat, message)
             .map(|target| (player, target)),
     };
-    let mut cursor = 0;
-    let mut blocks = message
+    let revealed_for_msg = revealed_spoilers.get().contains(&message.id);
+    enum RichBlock<'a> {
+        Quote {
+            start: usize,
+            end: usize,
+        },
+        Code {
+            start: usize,
+            end: usize,
+            language: &'a str,
+        },
+    }
+    impl RichBlock<'_> {
+        fn start(&self) -> usize {
+            match self {
+                Self::Quote { start, .. } | Self::Code { start, .. } => *start,
+            }
+        }
+        fn end(&self) -> usize {
+            match self {
+                Self::Quote { end, .. } | Self::Code { end, .. } => *end,
+            }
+        }
+    }
+    let spoiler_hides = |start: usize, end: usize| -> bool {
+        !revealed_for_msg
+            && message.entities.iter().any(|sp| {
+                matches!(sp.kind, TextStyleKind::Spoiler) && sp.start < end && sp.end > start
+            })
+    };
+    let mut blocks: Vec<RichBlock<'_>> = message
         .entities
         .iter()
-        .filter(|span| matches!(span.kind, TextStyleKind::ExpandableBlockquote))
-        .peekable();
-    if blocks.peek().is_none() {
+        .filter_map(|span| match &span.kind {
+            TextStyleKind::ExpandableBlockquote => Some(RichBlock::Quote {
+                start: span.start,
+                end: span.end,
+            }),
+            TextStyleKind::Pre { language } if !spoiler_hides(span.start, span.end) => {
+                Some(RichBlock::Code {
+                    start: span.start,
+                    end: span.end,
+                    language: language.as_str(),
+                })
+            }
+            _ => None,
+        })
+        .collect();
+    blocks.sort_by_key(RichBlock::start);
+    if blocks.is_empty() {
         MessagePart(
             chat,
             message,
@@ -437,16 +480,16 @@ pub(crate) fn RichMessageBody(
         FormattedDateBadges(message.id, &message.entities, palette);
         return;
     }
+    let mut cursor = 0;
     for block in blocks {
-        if block.start < cursor
-            || block.start >= block.end
-            || message.text.get(block.start..block.end).is_none()
-        {
+        let b_start = block.start();
+        let b_end = block.end();
+        if b_start < cursor || b_start >= b_end || message.text.get(b_start..b_end).is_none() {
             continue;
         }
-        let end = message.text[cursor..block.start]
+        let end = message.text[cursor..b_start]
             .strip_suffix('\n')
-            .map_or(block.start, |text| cursor + text.len());
+            .map_or(b_start, |text| cursor + text.len());
         if cursor < end {
             MessagePart(
                 chat,
@@ -458,37 +501,59 @@ pub(crate) fn RichMessageBody(
                 links,
             );
         }
-        key((chat, message.id, block.start, block.end), || {
-            let expanded = rememberMutableStateOf(|| false);
-            let shown = expanded.get();
-            let mode = if shown {
-                PartMode::Expanded
-            } else {
-                PartMode::Preview
-            };
-            MessagePart(
-                chat,
-                message,
-                block.start..block.end,
-                mode,
-                revealed_spoilers,
-                palette,
-                links,
-            );
-            crate::widgets::PillButton(
-                if shown {
-                    "Collapse quote"
-                } else {
-                    "Expand quote"
-                }
-                .into(),
-                palette.surface,
-                palette.accent_text,
-                Modifier::empty().test_tag(format!("toggle-quote-{}-{}", message.id, block.start)),
-                move || expanded.set(!shown),
-            );
-        });
-        cursor = block.end + usize::from(message.text[block.end..].starts_with('\n'));
+        match block {
+            RichBlock::Quote { start, end } => {
+                key((chat, message.id, start, end), || {
+                    let expanded = rememberMutableStateOf(|| false);
+                    let shown = expanded.get();
+                    let mode = if shown {
+                        PartMode::Expanded
+                    } else {
+                        PartMode::Preview
+                    };
+                    MessagePart(
+                        chat,
+                        message,
+                        start..end,
+                        mode,
+                        revealed_spoilers,
+                        palette,
+                        links,
+                    );
+                    crate::widgets::PillButton(
+                        if shown {
+                            "Collapse quote"
+                        } else {
+                            "Expand quote"
+                        }
+                        .into(),
+                        palette.surface,
+                        palette.accent_text,
+                        Modifier::empty()
+                            .test_tag(format!("toggle-quote-{}-{}", message.id, start)),
+                        move || expanded.set(!shown),
+                    );
+                });
+            }
+            RichBlock::Code {
+                start,
+                end,
+                language,
+            } => {
+                let lang = language.to_owned();
+                key((chat, message.id, start, end), || {
+                    crate::code_block::CodeBlockCard(crate::code_block::CodeBlockSpec {
+                        chat,
+                        message,
+                        range: start..end,
+                        language: lang.as_str(),
+                        vm,
+                        palette,
+                    });
+                });
+            }
+        }
+        cursor = b_end + usize::from(message.text[b_end..].starts_with('\n'));
     }
     if cursor < message.text.len() {
         MessagePart(
@@ -589,7 +654,7 @@ fn MessagePart(
         return;
     }
     let uri = local_uri_handler().current();
-    let body = move || {
+    SelectableMessageText(chat, message, range, spans.into_owned(), vm, move || {
         let ann = annotated.clone();
         let st = style.clone();
         let uri_inner = Rc::clone(&uri);
@@ -598,15 +663,27 @@ fn MessagePart(
                 log::warn!("failed to open message link {url}: {err}");
             }
         });
-    };
+    });
+}
+
+#[composable]
+pub(crate) fn SelectableMessageText(
+    chat: ChatId,
+    message: &crangram_client::ChatMessage,
+    range: std::ops::Range<usize>,
+    entities: Vec<TextSpan>,
+    vm: Handle<ChatViewModel>,
+    body: impl Fn() + 'static,
+) {
     if message.protected {
         body();
         return;
     }
+    let message_id = message.id;
+    let full = range.start == 0 && range.end == message.text.len();
     let external_id = message.external_quote_id(chat);
     let prefix_units = message.text[..range.start].encode_utf16().count();
     let text = message.text[range.clone()].to_owned();
-    let entities = spans.into_owned();
     SelectionContainerWithActions(
         Modifier::empty().test_tag(if full {
             format!("message-text-{message_id}")
