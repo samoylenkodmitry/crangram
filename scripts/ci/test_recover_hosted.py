@@ -51,6 +51,41 @@ class HostedRecovery(unittest.TestCase):
         self.run["head_sha"] = "older"
         self.check()
 
+    def release(self):
+        self.run.update(path=".github/workflows/release.yml", event="push",
+                        head_branch="v1.2.3", pull_requests=[])
+        self.jobs["jobs"].append({"conclusion": "skipped"})
+        self.jobs["total_count"] += 1
+        self.responses["releases/latest"] = {"tag_name": "v1.2.3"}
+        self.responses["commits/refs/tags/v1.2.3"] = {"sha": "head"}
+
+    def test_unassigned_package_on_latest_unchanged_release(self):
+        self.release()
+        self.check(True)
+        self.responses["commits/refs/tags/v1.2.3"]["sha"] = "moved"
+        self.check()
+        self.responses["commits/refs/tags/v1.2.3"]["sha"] = "head"
+        self.responses["releases/latest"]["tag_name"] = "v1.2.4"
+        self.check()
+
+    def test_release_dispatch_and_unrelated_branches_never_retry(self):
+        self.release()
+        for change in ({"event": "workflow_dispatch"}, {"head_branch": "main"},
+                       {"head_branch": "v1.2.3-beta"}, {"event": "pull_request"}):
+            with self.subTest(change=change):
+                self.responses["actions/runs/2"] = {**self.run, **change}
+                self.check()
+
+    def test_release_with_a_started_build_or_manual_cancellation_stays_put(self):
+        self.release()
+        self.job["steps"] = [{"name": "Build"}]
+        self.check()
+        self.job["steps"] = []
+        self.responses["check-runs/5/annotations"] = []
+        self.check()
+        self.job["conclusion"] = "success"
+        self.check()
+
     def test_real_failures_and_manual_cancellations_stay_visible(self):
         for change in ({"runner_id": 9}, {"steps": [{}]}, {"runner_name": "mac"}):
             with self.subTest(change=change):
